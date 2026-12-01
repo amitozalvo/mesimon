@@ -5,10 +5,12 @@
 
 mod background;
 pub(crate) mod boards;
+pub(crate) mod change_sheet;
 pub(crate) mod hand_answers;
 mod images;
 mod import;
 mod pr_preview;
+pub(crate) mod proposals;
 use background::ReadKey;
 pub(crate) use pr_preview::{PrAnchor, PrTip};
 pub(crate) mod launch;
@@ -80,6 +82,20 @@ pub(crate) static ANSWER_ASK: keymap::Binding = keymap::Binding {
     class: keymap::Class::Plain,
     group: keymap::Group::Ticket,
     mutates: true,
+    prio: 1,
+};
+
+/// A crown's setup proposal's key on the ticket page (T-1573 S3): Enter
+/// reviews it, it never answers it.
+pub(crate) static REVIEW_CHANGE: keymap::Binding = keymap::Binding {
+    keys: &[Key::Enter],
+    verb: Verb::Help,
+    show: "enter",
+    hint: |_| "review",
+    avail: |_| true,
+    class: keymap::Class::Plain,
+    group: keymap::Group::Ticket,
+    mutates: false,
     prio: 1,
 };
 
@@ -2971,6 +2987,9 @@ pub struct App {
     pub(crate) hand_reveal: std::cell::Cell<bool>,
     /// The answer sheet and the answers kept on the ticket page (T-1607).
     pub(crate) answers: hand_answers::Answers,
+    /// The crown's setup proposals' bodies as this computer holds them
+    /// (T-1573 S3).
+    pub(crate) proposals: proposals::Proposals,
     /// The screen row under NEEDS YOU's last drawn row, this frame.
     pub(crate) needs_you_bottom: std::cell::Cell<Option<u16>>,
     /// The archived tickets while something shows them (T-842): the
@@ -3534,7 +3553,9 @@ impl App {
             import_rx: None,
             import_scanned_at: None,
             import_parts: Default::default(),
-            machine_tiers: Default::default(),
+            // The proposals' planner reads them from the first frame
+            // (T-1573 S3): a machine tier's change is not held on a guess.
+            machine_tiers: snap.machine_tiers,
             model_homes: None,
             tier_models: Default::default(),
             tier_kept_model: String::new(),
@@ -3585,6 +3606,7 @@ impl App {
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             answers: hand_answers::Answers::default(),
+            proposals: proposals::Proposals::default(),
             needs_you_bottom: std::cell::Cell::new(None),
             archive: None,
             archived: snap.archived,
@@ -3722,6 +3744,9 @@ impl App {
         // collapsed would be expanded by the cursor landing in it (T-276).
         app.leave_pinned_column(None);
         app.seed_team_drafts();
+        // A proposal up when the board opens is read before the first frame
+        // asks whether it is this computer's (T-1573 S3).
+        app.poll_proposals();
         Ok(app)
     }
 
@@ -5730,9 +5755,9 @@ impl App {
             crate::title::board(
                 &self.board_name(),
                 self.prefs.tab_title == crate::prefs::TabTitle::Mesimon,
-                self.prefs
-                    .tab_title_needs_you
-                    .then(|| self.board.needs_you_count(mesimon_core::clock::now_ms())),
+                self.prefs.tab_title_needs_you.then(|| {
+                    self.board.needs_you_count_by(mesimon_core::clock::now_ms(), self.needs_here())
+                }),
             )
         })
     }
@@ -5772,7 +5797,8 @@ impl App {
     /// on every other terminal, so nothing is written there at all.
     pub(crate) fn tab_frame(&self, focus: bool) -> crate::title::Frame {
         use crate::title::{Mark, Progress, Terminal};
-        let needs_you = self.board.needs_you_count(mesimon_core::clock::now_ms());
+        let needs_you =
+            self.board.needs_you_count_by(mesimon_core::clock::now_ms(), self.needs_here());
         let working = self.board.sessions.iter().filter(|s| crate::glyphs::is_working(s)).count();
         let iterm2 = matches!(self.terminal, Terminal::ITerm2 { .. });
         // 3.7's escapes: the dot, the subtitle, the icon.
@@ -6622,6 +6648,7 @@ impl App {
             dirty |= self.poll_page_transcript();
             dirty |= self.hover_rail();
             dirty |= self.poll_notes();
+            dirty |= self.poll_proposals();
             dirty |= self.poll_summaries();
             dirty |= self.poll_transcript();
             dirty |= self.poll_archive();
@@ -6791,7 +6818,8 @@ impl App {
             {
                 return;
             }
-            let needs_you = self.board.needs_you_tickets(mesimon_core::clock::now_ms());
+            let needs_you =
+                self.board.needs_you_tickets_by(mesimon_core::clock::now_ms(), self.needs_here());
             if needs_you.is_empty() {
                 self.hover.set(None);
                 self.peeked.set(None);
@@ -6799,7 +6827,8 @@ impl App {
             }
             return;
         }
-        let needs_you = self.board.needs_you_tickets(mesimon_core::clock::now_ms());
+        let needs_you =
+            self.board.needs_you_tickets_by(mesimon_core::clock::now_ms(), self.needs_here());
         let calm = needs_you.is_empty() && !self.daemon_down;
         let mut slot = self.arcade.borrow_mut();
         let Some(game) = slot.as_mut() else { return };
@@ -10786,6 +10815,24 @@ impl App {
         // lowered; either is asked about where its agent can be.
         let Some(h) = self.lit_ask() else { return Vec::new() };
         let mut keys: Vec<&'static keymap::Binding> = Vec::new();
+        // A setup proposal (T-1573 S3) is reviewed, here and nowhere else:
+        // another computer's opens nothing and is asked nothing.
+        if mesimon_core::person_hand::is_change(h) {
+            if self.proposal_elsewhere(&h.id) {
+                return keys;
+            }
+            if proposals::live(h) {
+                keys.push(&REVIEW_CHANGE);
+                if Self::clarifiable(h) {
+                    keys.push(if self.shift_enter_native() {
+                        &CLARIFY_ASK
+                    } else {
+                        &CLARIFY_ASK_ALT
+                    });
+                }
+                return keys;
+            }
+        }
         // A hand of words alone that cannot be asked about is lowered, `X`
         // says so: Enter would open nothing more.
         if (Self::answerable(h) || Self::recovery(h)) && (h.ask.is_some() || Self::clarifiable(h)) {
@@ -10840,13 +10887,18 @@ impl App {
     /// [`LOWERED_HAND_MS`], it is forgotten.
     fn note_lowered_hands(&mut self, next: &Board) {
         let now = mesimon_core::clock::now_ms();
+        // Another computer's proposal is no hand up here (T-1573 S3).
+        let elsewhere = self.proposals.elsewhere.clone();
+        let here = |h: &mesimon_core::person_hand::OpenHand| {
+            h.needs_person() && !elsewhere.contains(&h.id)
+        };
         self.lowered.retain(|id, l| {
             now.saturating_sub(l.at_ms) < LOWERED_HAND_MS
-                && next.ticket(*id).is_some_and(|t| !t.hand_raised())
+                && next.ticket(*id).is_some_and(|t| !t.hand_raised_by(here))
         });
         for t in &self.board.tickets {
-            let Some(reason) = t.hand_reason() else { continue };
-            if next.ticket(t.id).is_some_and(|n| !n.hand_raised()) {
+            let Some(reason) = t.hand_reason_by(here) else { continue };
+            if next.ticket(t.id).is_some_and(|n| !n.hand_raised_by(here)) {
                 self.lowered.insert(t.id, LoweredHand { reason: reason.to_string(), at_ms: now });
             }
         }
@@ -10855,7 +10907,7 @@ impl App {
     /// The hand the cursor card's hand row shows (T-888): up, or lowered
     /// within [`LOWERED_HAND_MS`] — its words and whether it is still up.
     pub(crate) fn hand_words<'a>(&'a self, ticket: &'a Ticket) -> Option<(&'a str, bool)> {
-        if let Some(reason) = ticket.hand_reason() {
+        if let Some(reason) = ticket.hand_reason_by(self.needs_here()) {
             return Some((reason, true));
         }
         let l = self.lowered.get(&ticket.id)?;
@@ -11736,6 +11788,9 @@ impl App {
             answer_on_clarify: false,
             answer_stale: false,
             hand_focused: false,
+            change_enter: "",
+            change_space: "",
+            change_armed: false,
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
@@ -14415,7 +14470,11 @@ impl App {
             | Verb::PrevNote
             | Verb::ReaderWrap => {}
             // The answer sheet reads its own keys first (`answer_key`).
-            Verb::AnswerChoose | Verb::AnswerClarify | Verb::AnswerNote | Verb::AnswerCopy => {}
+            Verb::AnswerChoose
+            | Verb::AnswerClarify
+            | Verb::AnswerNote
+            | Verb::AnswerCopy
+            | Verb::ChangeSkip => {}
         }
         Ok(())
     }

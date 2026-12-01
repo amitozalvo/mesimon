@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  SESSIONS                                                                   1
+
+ ⠋ ✻ claude                                                                >1y
+
+
+  NOTES                                                                      0
+
+
+  PREVIEW
+ ▎ ! claude raised a hand  >1y ∙ 7 changes to this board's setup   enter review
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.
+ ▎ Nothing changes until you apply it.
+ enter review ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys

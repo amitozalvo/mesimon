@@ -3011,7 +3011,14 @@ impl Ticket {
     /// An agent asked for a person and nobody has answered yet (T-107): the
     /// other ticket-level way to wear needs-you.
     pub fn hand_raised(&self) -> bool {
-        self.raised.is_some() || self.open_hands.iter().any(|h| h.needs_person())
+        self.hand_raised_by(crate::person_hand::OpenHand::needs_person)
+    }
+
+    /// `hand_raised`, with `needs` saying which open hands wait on the
+    /// person here: a client that knows a hand is another computer's to
+    /// answer (T-1573 S3) counts it out.
+    pub fn hand_raised_by(&self, needs: impl Fn(&crate::person_hand::OpenHand) -> bool) -> bool {
+        self.raised.is_some() || self.open_hands.iter().any(needs)
     }
 
     /// Work retained by an answer after the person's active hand leaves the rail.
@@ -3034,7 +3041,15 @@ impl Ticket {
     /// The words a card shows for the ticket's hands: the oldest open hand
     /// for the person, else the crown's worker mark.
     pub fn hand_reason(&self) -> Option<&str> {
-        match self.open_hands.iter().find(|h| h.needs_person()) {
+        self.hand_reason_by(crate::person_hand::OpenHand::needs_person)
+    }
+
+    /// `hand_reason`, with `needs` as in [`Ticket::hand_raised_by`].
+    pub fn hand_reason_by(
+        &self,
+        needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
+    ) -> Option<&str> {
+        match self.open_hands.iter().find(|h| needs(h)) {
             Some(h) => Some(h.reason.as_str()),
             None => self.raised.as_ref().map(|r| r.reason.as_str()),
         }
@@ -3042,7 +3057,12 @@ impl Ticket {
 
     /// How many open hands for the person follow the oldest.
     pub fn hand_more(&self) -> usize {
-        self.open_hands.iter().filter(|h| h.needs_person()).count().saturating_sub(1)
+        self.hand_more_by(crate::person_hand::OpenHand::needs_person)
+    }
+
+    /// `hand_more`, with `needs` as in [`Ticket::hand_raised_by`].
+    pub fn hand_more_by(&self, needs: impl Fn(&crate::person_hand::OpenHand) -> bool) -> usize {
+        self.open_hands.iter().filter(|h| needs(h)).count().saturating_sub(1)
     }
 
     /// The person's hands as one record, for [`crate::person_hand::change`].
@@ -4673,7 +4693,15 @@ impl Board {
     /// Tickets whose agent asked for a person and has not been answered
     /// (T-107). `woke_tickets`' rule: an archived one never counts.
     pub fn raised_tickets(&self) -> Vec<&Ticket> {
-        self.tickets.iter().filter(|t| t.hand_raised() && !t.is_archived()).collect()
+        self.raised_tickets_by(crate::person_hand::OpenHand::needs_person)
+    }
+
+    /// `raised_tickets`, with `needs` as in [`Ticket::hand_raised_by`].
+    pub fn raised_tickets_by(
+        &self,
+        needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
+    ) -> Vec<&Ticket> {
+        self.tickets.iter().filter(|t| t.hand_raised_by(&needs) && !t.is_archived()).collect()
     }
 
     /// Tickets whose agent never got its first prompt (T-570): a seat with
@@ -4697,11 +4725,20 @@ impl Board {
     /// person, and counting it twice made `!N` a number nothing on screen
     /// could be matched against.
     pub fn needs_you_tickets(&self, now: u64) -> std::collections::HashSet<ulid::Ulid> {
+        self.needs_you_tickets_by(now, crate::person_hand::OpenHand::needs_person)
+    }
+
+    /// `needs_you_tickets`, with `needs` as in [`Ticket::hand_raised_by`].
+    pub fn needs_you_tickets_by(
+        &self,
+        now: u64,
+        needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
+    ) -> std::collections::HashSet<ulid::Ulid> {
         crate::attention::attention_queue(self)
             .iter()
             .map(|s| s.ticket)
             .chain(self.woke_tickets().iter().map(|t| t.id))
-            .chain(self.raised_tickets().iter().map(|t| t.id))
+            .chain(self.raised_tickets_by(needs).iter().map(|t| t.id))
             .chain(
                 self.sessions
                     .iter()
@@ -4723,6 +4760,15 @@ impl Board {
     /// one number.
     pub fn needs_you_count(&self, now: u64) -> usize {
         self.needs_you_tickets(now).len()
+    }
+
+    /// `needs_you_count`, with `needs` as in [`Ticket::hand_raised_by`].
+    pub fn needs_you_count_by(
+        &self,
+        now: u64,
+        needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
+    ) -> usize {
+        self.needs_you_tickets_by(now, needs).len()
     }
 
     /// Sessions of the ticket that hold (or should hold) a pane. The archive

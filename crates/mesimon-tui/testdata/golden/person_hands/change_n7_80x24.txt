@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.
+ ▎
+ ▎   Ask claude ❯ Can QA pull from REVIEW instead of REVIEW pushing?
+ ▎
+ ▎   claude gets this with all 7 changes quoted. Nothing is applied and your
+ ▎   skips are kept.
+
+
+
+ CLARIFY  enter send ∙ shift+enter newline ∙ esc back

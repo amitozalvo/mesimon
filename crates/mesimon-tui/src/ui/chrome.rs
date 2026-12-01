@@ -36,7 +36,7 @@ pub(super) fn breadcrumb(app: &App, ink: &Ramp) -> Vec<Span<'static>> {
     for ask in app.board.sessions.iter().filter_map(|s| s.close_asked(now)) {
         crate::frame_clock::before(now, ask.expires_ms);
     }
-    let needs_you = app.board.needs_you_count(now);
+    let needs_you = app.board.needs_you_count_by(now, app.needs_here());
     let sep = format!(" {} ", crate::glyphs::crumb(theme.glyph_tier()));
     let mut spans = vec![
         Span::styled("mesimon".to_string(), Style::default().fg(ink.dim2)),
@@ -765,7 +765,7 @@ pub(super) fn hand_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     // The oldest open hand, and ` +N` for the later ones (phase 1). ` ! `
     // before the words, one cell of page padding after them; a reason too
     // long for the rows gives up the cells the count needs on the last.
-    let more = ticket.hand_more();
+    let more = ticket.hand_more_by(app.needs_here());
     let room = width.saturating_sub(4);
     let suffix = if up && more > 0 { format!(" +{more}") } else { String::new() };
     let text = format!("{reason}{suffix}");

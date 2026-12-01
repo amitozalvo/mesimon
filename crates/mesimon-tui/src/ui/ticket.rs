@@ -894,6 +894,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             spin: app.spin_frame(),
             names_key: false,
             row: false,
+            elsewhere: &app.proposals.elsewhere,
         };
         super::card::render_ask_field(
             &ctx,
@@ -3441,6 +3442,12 @@ fn conversation_body(
             t.open_hands.iter().map(|h| (h.id.as_str(), h.status.as_str())).collect::<Vec<_>>()
         }),
         t.acts_stamp(),
+        // A proposal's closing line names where it is applied (T-1573 S3).
+        {
+            let mut e: Vec<&String> = app.proposals.elsewhere.iter().collect();
+            e.sort();
+            e
+        },
         now / 60_000,
     ));
     // Laid out already for all of that: as it is (the session's own
@@ -3636,6 +3643,10 @@ fn conversation_body(
                 rows.extend(entry.rows.iter().cloned());
             }
         }
+        // A folded setup proposal's closing line (T-1573 S3).
+        if let Some(words) = hand.and_then(|h| answers::change_trailer(app, &h.id)) {
+            rows.push(Line::from(vec![Span::raw(GUTTER), Span::styled(words, theme.dim1())]));
+        }
         if let Some(l) = lit_here {
             // Its rows wear the bar; an open hand's rows join them at draw
             // time (`answers::splice`).
@@ -3770,6 +3781,10 @@ fn answer_rows(app: &App, ticket: ulid::Ulid, id: &str, width: usize) -> Vec<Lin
             "clarify" => format!("Your question for {who}"),
             "done" => "Your report".to_string(),
             "acknowledge" => "You acknowledged it".to_string(),
+            // A setup proposal's Apply and Reject (T-1573 S3): the words are
+            // what its crown is told.
+            "applied" => "You applied it".to_string(),
+            "rejected" => "You rejected it".to_string(),
             _ => "Your answer".to_string(),
         };
         let time = super::transcript::when(Some(r.sent_ms.unwrap_or(r.queued_ms)), now);
@@ -3807,7 +3822,7 @@ fn answer_rows(app: &App, ticket: ulid::Ulid, id: &str, width: usize) -> Vec<Lin
 
 /// Whether the open hand `id` waits on its agent, not the person (T-1633).
 fn waits_on_agent(app: &App, id: &str) -> bool {
-    app.open_hand(id).is_some_and(|h| !h.needs_person())
+    app.open_hand(id).is_some_and(|h| !app.hand_needs_you(h))
 }
 
 /// Rows drawn in the needs-you ink, faded (T-1633): a hand that needs no
@@ -4170,6 +4185,11 @@ fn hand_rows(
                     Line::from(spans)
                 })
                 .collect();
+            // A folded setup proposal's closing line (T-1573 S3).
+            if let Some(words) = answers::change_trailer(app, &h.id) {
+                body_lines
+                    .push(Line::from(vec![Span::raw(GUTTER), Span::styled(words, theme.dim1())]));
+            }
             if let Some(l) = lit {
                 answers::lit_body(app, l, &mut body_lines);
             }
@@ -5175,7 +5195,7 @@ fn draw_rail(
         let right = app
             .board
             .ticket(ticket_id)
-            .map_or(0, |t| t.open_hands.iter().filter(|o| o.needs_person()).count())
+            .map_or(0, |t| t.open_hands.iter().filter(|o| app.hand_needs_you(o)).count())
             .to_string();
         let used: usize = 10 + right.width() + 1;
         head.push(Span::raw(" ".repeat(w.saturating_sub(used))));
@@ -5203,18 +5223,33 @@ fn draw_rail(
                 .board
                 .ticket(ticket_id)
                 .and_then(|t| t.open_hands.iter().find(|o| o.id == h.id));
-            let needs = state.is_some_and(|o| o.needs_person());
+            let needs = state.is_some_and(|o| app.hand_needs_you(o));
             let ink = if needs { theme.attn_text() } else { theme.attn_faded() };
             // The hand's own mark, selected or not: the row's highlight says
             // which is selected, as the sessions' and notes' rows do (the
             // person: no `›` on the rail).
             let mark = if up { "! ".to_string() } else { format!("{lowered} ") };
-            let kept = state.and_then(|o| match o.status.as_str() {
-                "queued" | "sending" | "delivered" => Some("sent"),
-                "waiting" => Some("waiting"),
-                _ => None,
+            // A setup proposal says what it holds, what was done with it,
+            // or that it is another computer's (T-1573 S3), the hand open
+            // or closed this visit.
+            // A count gives way to the reason on the wide page's narrow
+            // rail; what was done with it does not.
+            let change = app
+                .change_tail(ticket_id, &h.id)
+                .filter(|t| w >= 40 || !t.ends_with("change") && !t.ends_with("changes"))
+                .map(|t| match t.split_once(' ') {
+                    // `applied`, without its count, where the rail is narrow.
+                    Some(("applied", _)) if w < 40 => "applied".to_string(),
+                    _ => t,
+                });
+            let kept = change.or_else(|| {
+                state.and_then(|o| match o.status.as_str() {
+                    "queued" | "sending" | "delivered" => Some("sent".to_string()),
+                    "waiting" => Some("waiting".to_string()),
+                    _ => None,
+                })
             });
-            let tail = kept.map_or(0, |k| k.width() + 1);
+            let tail = kept.as_ref().map_or(0, |k| k.width() + 1);
             let budget = w.saturating_sub(2 + mark.width() + tail);
             let words = truncate(&h.reason, budget);
             let used = 1 + mark.width() + words.width() + tail;

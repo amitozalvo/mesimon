@@ -4347,6 +4347,7 @@ fn test_tag_count_keeps_the_title_editor_aligned() {
                 spin: 0,
                 names_key: true,
                 row: false,
+                elsewhere: &Default::default(),
             };
             let mut previous = None;
             for n in 0..=2 {

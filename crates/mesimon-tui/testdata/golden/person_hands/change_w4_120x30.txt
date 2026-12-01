@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! claude raised a hand  >1y                                                             ! Set up a QA lane before ~
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.                   SESSIONS                  1
+ ▎
+ ▎   [x] 1  New column QA ∙ after REVIEW ∙ 2 settings                                     ⠋ ✻ claude               >1y
+ ▎ ❯ [~] 2  REVIEW ∙ 1 of 2 settings held               acts by itself ∙ changed since
+ ▎       GOING OUT
+ ▎       [–] Branch merged           TODO → QA                                now TODO     NOTES                     0
+ ▎       FINISHED TICKETS
+ ▎       [x] Free worktree           off → on                           acts by itself     ♛ global CROWN.md  none yet
+ ▎       Branch merged changed since claude proposed this: it is TODO now.                 ♛ board CROWN.md   none yet
+ ▎       A held change is never applied; the others still can be.                          N new note
+ ▎   [x] 3  New tier verifier ∙ this board
+ ▎   [x] 4  Board CROWN.md ∙ this board ∙ 137 → 224 of 4096 B              crown rules
+ ▎       @@ Review & merge preferences
+ ▎            2  - **Review & merge preferences:**                                           ▀█ ▄▀▀   █▀
+ ▎       -    3    merge when the worker reports green                                      ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ ▎       +    3    a ticket leaves REVIEW once the verifier tier read it                    ███▀▀████▀▀█ █▀████
+ ▎       +    4  - raise a hand before any merge that touches ci/ or a release script       █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+ ▎            5  - **Workflow & conventions:**                                              ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+ ▎   ↓ 7 more rows
+ CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent ∙ esc close                                  ? keys

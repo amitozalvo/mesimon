@@ -11,6 +11,9 @@ use super::*;
 use crate::app::hand_answers::{Act, Drawn, DrawnLine, Row, Sheet, Spliced, Step};
 use mesimon_core::person_hand::OpenHand;
 
+#[path = "change.rs"]
+mod change;
+
 /// The bar's glyph: a quarter block, the description bar's stroke, and `|`
 /// on the profiles that draw no block.
 pub(crate) fn bar_char(theme: &crate::theme::Theme) -> char {
@@ -36,7 +39,8 @@ fn bar(theme: &crate::theme::Theme, needs: bool) -> Span<'static> {
 
 /// Whether `h` waits on the person now, as its ink says.
 fn needs(app: &App, h: &OpenHand) -> bool {
-    h.needs_person() && !app.sheet_hand().is_some_and(|(s, o)| o.id == h.id && s.closed.is_some())
+    app.hand_needs_you(h)
+        && !app.sheet_hand().is_some_and(|(s, o)| o.id == h.id && s.closed.is_some())
 }
 
 /// The words an earlier occurrence's `→ latest ask` row says.
@@ -67,9 +71,27 @@ pub(super) fn folded(app: &App, id: &str) -> bool {
     app.sheet_hand().is_some_and(|(s, _)| s.id == id)
 }
 
+/// The line a folded setup proposal closes its words with (T-1573 S3):
+/// that nothing changes before the person's Apply (N1), or, where its body
+/// is another computer's, where to apply it (N9).
+pub(super) fn change_trailer(app: &App, id: &str) -> Option<&'static str> {
+    let h = app.open_hand(id)?;
+    if !crate::app::proposals::live(h) || folded(app, id) {
+        return None;
+    }
+    Some(if app.proposal_elsewhere(id) {
+        "Proposed on another computer ∙ apply it there."
+    } else {
+        "Nothing changes until you apply it."
+    })
+}
+
 /// What a folded lit hand's head says Enter finds, and the key at its right.
 fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     let who = app.asker_word(h);
+    if mesimon_core::person_hand::is_change(h) {
+        return change_words(app, h);
+    }
     let Some(spec) = &h.ask else {
         return match h.status.as_str() {
             "" | "open" => (String::new(), "enter answer"),
@@ -87,6 +109,29 @@ fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
             "enter answer",
         ),
         other => status_words(other, who),
+    }
+}
+
+/// A setup proposal's folded head (T-1573 S3, N1, N8, N9): how many changes
+/// to review, what the person did with it, or where it can be applied.
+pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
+    if let Some(done) = crate::app::proposals::answered(h) {
+        return (done, "");
+    }
+    if app.proposal_elsewhere(&h.id) {
+        return ("a setup proposal on another computer".into(), "");
+    }
+    if h.status != "open" {
+        return status_words(&h.status, app.asker_word(h));
+    }
+    let n =
+        app.ticket_page().and_then(|t| app.proposal_body(t, &h.id)).map(|(p, _)| p.changes.len());
+    match n {
+        Some(n) => (
+            format!("{} to this board's setup", crate::app::proposals::changes_word(n)),
+            "enter review",
+        ),
+        None => ("a setup proposal".into(), "enter review"),
     }
 }
 
@@ -182,7 +227,15 @@ pub(super) fn lit_stamp(app: &App, id: Option<&str>) -> u64 {
         .sheet_hand()
         .filter(|(s, _)| s.id == id)
         .map(|(s, o)| (s.closed.clone(), s.revision, app.hand_place(o), o.status.clone()));
-    crate::text::hash64((open, h.map(|h| (h.status.as_str(), h.revision, h.ask.is_some()))))
+    // A proposal's head says what was read of it, and where (T-1573 S3).
+    let change = h.filter(|h| mesimon_core::person_hand::is_change(h)).map(|h| {
+        let n = app
+            .ticket_page()
+            .and_then(|t| app.proposal_body(t, &h.id))
+            .map(|(p, _)| p.changes.len());
+        (n, app.proposal_elsewhere(&h.id), h.responses.len())
+    });
+    crate::text::hash64((open, h.map(|h| (h.status.as_str(), h.revision, h.ask.is_some())), change))
 }
 
 /// The lit rows on screen inside `area`: the rows whose gutter holds the
@@ -295,8 +348,17 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone
     };
     let mut hits = app.hits.borrow_mut();
     let width = preview.right().saturating_sub(x);
+    let open = app.sheet_hand().map(|(s, _)| (s.id.clone(), s.revision));
     for (i, d) in drawn.lines.iter().enumerate() {
         let Some(y) = y_of(sp.at + i) else { continue };
+        // A `CROWN.md` diff drawn on screen to its last row is read
+        // (T-1573 S3): Apply's word moves on the next frame, asked now.
+        if let (Some(change), Some((id, revision))) = (d.read, open.clone()) {
+            if app.answers.read.borrow_mut().insert((id, revision, change)) {
+                app.ctx_dirty();
+                crate::frame_clock::after_ms(1);
+            }
+        }
         if let Some(r) = d.row {
             hits.record(Rect { x, y, width, height: 1 }, crate::mouse::Target::Answer(r));
         }
@@ -318,11 +380,14 @@ struct Built {
     line: Line<'static>,
     row: Option<usize>,
     clarify: Option<(u16, u16)>,
+    /// The last row of change `n`'s `CROWN.md` diff (T-1573 S3): on
+    /// screen, the diff has been read.
+    read: Option<usize>,
 }
 
 impl Built {
     fn of(line: Line<'static>) -> Self {
-        Built { line, row: None, clarify: None }
+        Built { line, row: None, clarify: None, read: None }
     }
 }
 
@@ -500,6 +565,7 @@ fn row_lines(
             line: bar_row(theme, lit, spans, width, ground),
             row: Some(idx),
             clarify: None,
+            read: None,
         });
     }
     if !inline_detail && !detail.is_empty() {
@@ -510,6 +576,7 @@ fn row_lines(
                 line: bar_row(theme, lit, spans, width, ground),
                 row: Some(idx),
                 clarify: None,
+                read: None,
             });
         }
     }
@@ -526,6 +593,7 @@ fn row_lines(
                 line: bar_row(theme, lit, spans, width, ground),
                 row: Some(idx),
                 clarify: None,
+                read: None,
             });
         }
     }
@@ -604,7 +672,12 @@ fn foot_line(
             spans.push(Span::styled(words, theme.dim2()));
         }
     }
-    Built { line: bar_row(theme, lit, spans, width, Style::default()), row: None, clarify }
+    Built {
+        line: bar_row(theme, lit, spans, width, Style::default()),
+        row: None,
+        clarify,
+        read: None,
+    }
 }
 
 /// The words the person's last operation carried, as the recovery states
@@ -643,7 +716,16 @@ fn draft_words(app: &App, lit: bool, s: &Sheet, who: &str, width: usize) -> Vec<
 
 /// The open hand's rows under its words (T-1633): what follows its last
 /// lit row, with its caret. `width` is the row's cells after the bar.
-fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Option<(usize, u16)>) {
+/// What `block` lays: its lines, the caret, and the lines the cursor's
+/// item spans (a proposal's: the window keeps them).
+type Block = (Vec<Built>, Option<(usize, u16)>, Option<(usize, usize)>);
+
+fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
+    // A crown's setup proposal on its own rows (T-1573 S3).
+    if let Some(c) = s.change.as_ref().filter(|_| crate::app::App::change_live(s, h)) {
+        let laid = change::block(app, s, h, c, width);
+        return (laid.lines, laid.caret, laid.focus);
+    }
     let theme = &app.theme;
     let lit = needs(app, h);
     let who = app.asker_word(h);
@@ -750,7 +832,15 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
         }
     } else {
         match s.step {
-            Step::Choose => push_rows(&mut out, &mut caret),
+            Step::Choose => {
+                // A proposal whose body is still on its way (T-1573 S3).
+                if crate::app::proposals::live(h) {
+                    out.pop();
+                    out.extend(change::reading(app, h, width));
+                    out.push(blank(theme, lit));
+                }
+                push_rows(&mut out, &mut caret)
+            }
             Step::Write => {
                 if h.status == "unsafe_input" {
                     out.pop();
@@ -798,21 +888,22 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> (Vec<Built>, Optio
                 out.extend(field);
                 out.push(blank(theme, lit));
                 let what = if h.ask.is_some() { "the ask" } else { "the hand" };
-                out.extend(words_lines(
-                    theme,
-                    lit,
-                    &format!("{who} gets this with {what} quoted; the hand goes back to {who}."),
-                    width,
-                    theme.dim2(),
-                    "  ",
-                ));
+                // A proposal is quoted whole, its skips with it (N7).
+                let words = match s.change.as_ref() {
+                    Some(c) => format!(
+                        "{who} gets this with all {} quoted. Nothing is applied and your skips are kept.",
+                        crate::app::proposals::changes_word(c.proposal.changes.len())
+                    ),
+                    None => format!("{who} gets this with {what} quoted; the hand goes back to {who}."),
+                };
+                out.extend(words_lines(theme, lit, &words, width, theme.dim2(), "  "));
             }
         }
     }
     if !app.answers.error.is_empty() {
         out.extend(words_lines(theme, lit, &app.answers.error, width, theme.err_text(), "  "));
     }
-    (out, caret)
+    (out, caret, None)
 }
 
 /// The row an open hand's lines keep in view: its caret's, else its cursor
@@ -841,20 +932,37 @@ pub(super) fn splice(
     let is_bar = |l: &Line<'static>| l.spans.first().is_some_and(|sp| sp.content == glyph);
     let head = rows.iter().position(|l| is_bar(l))?;
     let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
-    let (lines, caret) = block(app, s, h, width);
     let room = app.answers.room.get().max(4);
     let body = end - head - 1;
+    // A proposal's `CROWN.md` diffs open unfolded where the whole of it
+    // fits (W0), decided on its first draw; folded, unread, where not (N2).
+    if let Some(c) = s.change.as_ref().filter(|c| c.unfold.get().is_none()) {
+        c.unfold.set(Some(true));
+        let fits = app.answers.room.get() > 0 && 1 + body + block(app, s, h, width).0.len() <= room;
+        c.unfold.set(Some(fits));
+    }
+    let (lines, caret, focus) = block(app, s, h, width);
     let mut drawn = Drawn::default();
+    app.answers.diff_more.set(false);
     let (insert, removed) = if 1 + body + lines.len() <= room {
         drawn.caret = caret;
-        drawn.lines = lines.iter().map(|b| DrawnLine { row: b.row, clarify: b.clarify }).collect();
+        drawn.lines = lines
+            .iter()
+            .map(|b| DrawnLine { row: b.row, clarify: b.clarify, read: b.read })
+            .collect();
         (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
         // The head stays; the ask's words and the rows scroll under it.
         let mut all: Vec<Built> = rows[head + 1..end].iter().cloned().map(Built::of).collect();
         let off = all.len();
         all.extend(lines);
-        let active = active_line(&all, caret.map(|(y, x)| (y + off, x)), s.cursor);
+        // The cursor's item, its last line kept in, its first too where
+        // it fits: a diff is read down from its head (`diff_scroll`).
+        let focus = focus.map(|(top, bottom)| (top + off, bottom + off));
+        let active = match focus {
+            Some((_, bottom)) => bottom,
+            None => active_line(&all, caret.map(|(y, x)| (y + off, x)), s.cursor),
+        };
         let want = room - 1;
         let lit = needs(app, h);
         let cue = |n: usize, up: bool| {
@@ -886,13 +994,21 @@ pub(super) fn splice(
                 break;
             }
         }
+        if let Some((top, bottom)) = focus {
+            if from > top {
+                from = top;
+            }
+            let n = shown_of(from);
+            app.answers.diff_more.set(bottom >= from + n);
+            app.answers.diff_page.set(n.saturating_sub(1).max(1));
+        }
         let shown_n = shown_of(from);
         let top_cut = from > 0;
         let mut out = Vec::new();
         let mut meta = Vec::new();
         if top_cut {
             out.push(cue(from, true));
-            meta.push(DrawnLine { row: None, clarify: None });
+            meta.push(DrawnLine { row: None, clarify: None, read: None });
         }
         let stop = (from + shown_n).min(all.len());
         for (i, b) in all.iter().enumerate().take(stop).skip(from) {
@@ -902,11 +1018,11 @@ pub(super) fn splice(
                 }
             }
             out.push(b.line.clone());
-            meta.push(DrawnLine { row: b.row, clarify: b.clarify });
+            meta.push(DrawnLine { row: b.row, clarify: b.clarify, read: b.read });
         }
         if stop < all.len() {
             out.push(cue(all.len() - stop, false));
-            meta.push(DrawnLine { row: None, clarify: None });
+            meta.push(DrawnLine { row: None, clarify: None, read: None });
         }
         drawn.lines = meta;
         (out, body)

@@ -40,6 +40,17 @@ pub(super) struct CardCtx<'a> {
     /// screen, its tags and agent named on the title line, and at most one
     /// line under it, never the accordion.
     pub row: bool,
+    /// Hands whose setup proposal is another computer's (T-1573 S3): they
+    /// wait on the person there, not here.
+    pub elsewhere: &'a std::collections::HashSet<String>,
+}
+
+/// Whether hand `h` waits on the person on this computer (T-1573 S3).
+pub(super) fn here(
+    h: &mesimon_core::person_hand::OpenHand,
+    elsewhere: &std::collections::HashSet<String>,
+) -> bool {
+    h.needs_person() && !elsewhere.contains(&h.id)
 }
 
 /// A table row's tag names (T-1240): the cells they get on the title line.
@@ -891,7 +902,7 @@ pub(super) fn render(
     // Words a launch never delivered (T-570) are the third: the agent sits
     // at an empty prompt and the person is the only way forward.
     let glyph = if ticket.is_woke()
-        || ticket.hand_raised()
+        || ticket.hand_raised_by(|h| here(h, ctx.elsewhere))
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())
     {
@@ -1402,10 +1413,11 @@ pub(super) fn render(
     // reply, which is the transcript's and waits; the PR marks keep their
     // place beside it. Not on a trail, the delete flash or the move ghost,
     // which say something else.
-    let raised = ticket.hand_reason().filter(|_| !(trail || doomed || held));
+    let raised =
+        ticket.hand_reason_by(|h| here(h, ctx.elsewhere)).filter(|_| !(trail || doomed || held));
     // The oldest open hand stays in view (phase 1); ` +N` counts the later
     // ones, and the words give up the cells it needs.
-    let more = match ticket.hand_more() {
+    let more = match ticket.hand_more_by(|h| here(h, ctx.elsewhere)) {
         0 => String::new(),
         n => format!(" +{n}"),
     };
@@ -2082,9 +2094,13 @@ fn underline_row(
 /// agent's raised hand (T-107), or a launch's words its agent never got
 /// (T-570)? The one predicate the off-screen `!N` badge and the collapsed
 /// spine read, and it agrees with `Board::needs_you_count` term for term.
-pub(super) fn needs_you(ticket: &Ticket, sessions: &[&SessionRecord]) -> bool {
+pub(super) fn needs_you(
+    ticket: &Ticket,
+    sessions: &[&SessionRecord],
+    elsewhere: &std::collections::HashSet<String>,
+) -> bool {
     ticket.is_woke()
-        || ticket.hand_raised()
+        || ticket.hand_raised_by(|h| here(h, elsewhere))
         || is_waiting(sessions)
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())

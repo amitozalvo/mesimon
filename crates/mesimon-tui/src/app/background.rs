@@ -12,6 +12,9 @@ pub(super) enum ReadKey {
     /// so a snapshot landing mid-read keeps its answer.
     Keys(u64, u64),
     PrPreview(u64, mesimon_core::forge::PrIdentity, bool),
+    /// A crown's setup proposal's body (T-1573 S3): its ticket, its hand and
+    /// the hand's revision.
+    Proposal(ulid::Ulid, String, u64),
 }
 impl ReadKey {
     fn slot(&self) -> usize {
@@ -22,6 +25,7 @@ impl ReadKey {
             Self::Tail(..) => 3,
             Self::Keys(..) => 4,
             Self::PrPreview(..) => 5,
+            Self::Proposal(..) => 6,
         }
     }
 }
@@ -30,7 +34,7 @@ impl ReadKey {
 pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pending ∙ draft kept";
 
 #[derive(Default)]
-pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 6]);
+pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 7]);
 
 /// One worker, with duplicate acknowledgements coalesced until the board
 /// reflects them. Navigation never waits for these incidental writes.
@@ -350,7 +354,17 @@ impl App {
             // A note for a previous selection still belongs in the cache if
             // its revision is current. Otherwise summaries and the visible
             // note could keep discarding each other's completed reads.
-            if let (ReadKey::Note(ticket, id, rev), Ok(Response::Note { text, meta })) =
+            // A proposal read for a hand still live is that hand's body
+            // (T-1573 S3), whichever read is asked next.
+            if let ReadKey::Proposal(ticket, hand, rev) = &prior {
+                let still = self.board.ticket(*ticket).is_some_and(|t| {
+                    t.open_hands.iter().any(|h| h.id == *hand && h.revision == *rev)
+                });
+                if still {
+                    let response = self.answer(result);
+                    self.remember_proposal(*ticket, hand, *rev, response);
+                }
+            } else if let (ReadKey::Note(ticket, id, rev), Ok(Response::Note { text, meta })) =
                 (prior, result)
             {
                 if meta.id == id

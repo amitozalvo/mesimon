@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  0
+
+  ! Set up a QA lane before DONE                                applied 6 of 7
+
+  SESSIONS                                                                   1
+
+ ⠋ ✻ claude                                                                >1y
+
+
+  NOTES                                                                      0
+
+
+  PREVIEW
+ ▎ ! claude raised a hand  >1y ∙ applied 6 of 7
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.
+ ~
+ jk select row ∙ r rename ∙ d delete                                     ? keys

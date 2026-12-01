@@ -104,6 +104,19 @@ def receipt_words(text):
     return f"status {r['status']} ∙ id {r.get('id', '')} ∙ {r.get('open_count', '?')} open"
 
 
+def with_read(args, read):
+    """`args` with every string `$<key>` replaced by `read[key]`: what an
+    earlier call answered, as a crown passes `list_board`'s `setup` stamp
+    on to `propose_change`'s `seen`. A key nothing answered stays as written."""
+    if isinstance(args, dict):
+        return {k: with_read(v, read) for k, v in args.items()}
+    if isinstance(args, list):
+        return [with_read(v, read) for v in args]
+    if isinstance(args, str) and args.startswith("$") and args[1:] in read:
+        return read[args[1:]]
+    return args
+
+
 class Pane:
     """The pane: a scrolling log above, Claude Code's composer below."""
 
@@ -167,6 +180,9 @@ class Agent:
         self.shim = None
         self.next_id = 1
         self.calls = 0
+        # The top-level fields of the last answers, by name: `$<name>` in
+        # a later call's args (`with_read`).
+        self.read = {}
         self.turn_open = False
         self.begun = False
         self.steps_done = False
@@ -233,6 +249,7 @@ class Agent:
 
     def call(self, name, args, show):
         self.calls += 1
+        args = with_read(args, self.read)
         tool = f"mcp__mesimon__{name}"
         use = f"toolu_scripted_{os.getpid()}_{self.calls}"
         # A raise is one plain line in the pane; the receipt is shown where
@@ -251,6 +268,13 @@ class Agent:
                 text = reply["error"].get("message", "refused")
         except (OSError, RuntimeError, ValueError) as e:
             text, failed = str(e), True
+        if not failed:
+            try:
+                answer = json.loads(text)
+            except ValueError:
+                answer = None
+            if isinstance(answer, dict):
+                self.read.update({k: v for k, v in answer.items() if isinstance(v, str)})
         self.hook("PostToolUse", {"tool_name": tool, "tool_use_id": use, "tool_input": args,
                                   "tool_response": text}, tool)
         if plain and not failed:

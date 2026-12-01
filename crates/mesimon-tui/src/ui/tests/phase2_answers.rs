@@ -57,6 +57,76 @@ struct Tap {
     writes: Rc<RefCell<Vec<Value>>>,
     snapshot: Rc<RefCell<Board>>,
     refuse: Rc<RefCell<Option<String>>>,
+    daemon: Daemon,
+}
+
+/// What the fake daemon answers for a crown's setup proposal (T-1573 S3):
+/// its body (`ReadProposal`), the `CROWN.md` files on disk by scope (absent
+/// when not listed), and a refusal for the person's proposal writes.
+#[derive(Clone, Default)]
+pub(super) struct Daemon {
+    pub proposal: Rc<RefCell<Option<Response>>>,
+    pub docs: Rc<RefCell<Vec<(mesimon_core::command::CrownScope, String)>>>,
+    pub refuse_proposal: Rc<RefCell<Option<String>>>,
+    /// The page to open, by column and its first ticket; T-5 in REVIEW
+    /// when none.
+    pub open: Option<(usize, ulid::Ulid)>,
+    /// How many `ReadProposal`s were asked.
+    pub reads: Rc<std::cell::Cell<usize>>,
+    /// A refusal for every `ReadCrownDoc`: a file there but unreadable.
+    pub doc_error: Rc<RefCell<Option<String>>>,
+}
+
+impl Daemon {
+    fn answer(&self, command: &Command) -> Option<Response> {
+        Some(match command {
+            Command::ReadProposal { .. } => {
+                self.reads.set(self.reads.get() + 1);
+                self.proposal.borrow().clone()?
+            }
+            Command::ReadCrownDoc { .. } if self.doc_error.borrow().is_some() => {
+                Response::Err { message: self.doc_error.borrow().clone().unwrap_or_default() }
+            }
+            Command::ReadCrownDoc { scope } => {
+                match self.docs.borrow().iter().find(|(s, _)| s == scope) {
+                    Some((_, text)) => {
+                        let disk = mesimon_core::crowndoc::with_final_newline(text);
+                        let rev =
+                            mesimon_core::crowndoc::disk_rev(disk.as_bytes(), disk.len() as u64);
+                        Response::CrownDoc {
+                            meta: mesimon_core::command::CrownDocMeta {
+                                scope: *scope,
+                                rev,
+                                modified_ms: None,
+                            },
+                            text: text.clone(),
+                        }
+                    }
+                    None => Response::Err { message: format!("{} is absent", scope.rail_label()) },
+                }
+            }
+            Command::SetProposalSkips { .. }
+            | Command::ApplyProposal { .. }
+            | Command::RejectProposal { .. } => {
+                if let Some(message) = self.refuse_proposal.borrow().clone() {
+                    return Some(Response::Err { message });
+                }
+                match command {
+                    Command::ApplyProposal { hand, revision, .. }
+                    | Command::RejectProposal { hand, revision, .. } => Response::HandReceipt {
+                        receipt: mesimon_core::person_hand::HandReceipt {
+                            id: hand.clone(),
+                            revision: revision + 1,
+                            status: "queued".into(),
+                            route: "person".into(),
+                        },
+                    },
+                    _ => Response::Ok,
+                }
+            }
+            _ => return None,
+        })
+    }
 }
 
 impl Transport for Tap {
@@ -67,6 +137,9 @@ impl Transport for Tap {
     fn request(&mut self, command: Command) -> anyhow::Result<Response> {
         if command.meta().action != mesimon_core::authorize::Action::Read {
             self.writes.borrow_mut().push(serde_json::to_value(&command)?);
+            if let Some(r) = self.daemon.answer(&command) {
+                return Ok(r);
+            }
             if matches!(
                 command,
                 Command::SendHandAnswers { .. }
@@ -78,6 +151,9 @@ impl Transport for Tap {
                 }
                 return Ok(Response::Ok);
             }
+        }
+        if let Some(r) = self.daemon.answer(&command) {
+            return Ok(r);
         }
         let mut response = self.inner.request(command)?;
         if let Response::Board { board, .. } = &mut response {
@@ -93,6 +169,7 @@ pub(super) struct Page {
     writes: Rc<RefCell<Vec<Value>>>,
     snapshot: Rc<RefCell<Board>>,
     pub refuse: Rc<RefCell<Option<String>>>,
+    served: Daemon,
 }
 
 impl Page {
@@ -100,14 +177,21 @@ impl Page {
         Self::themed(b, size, Profile::TrueColor)
     }
     pub fn themed(b: Board, size: (u16, u16), profile: Profile) -> Self {
+        Self::served(b, size, profile, Daemon::default())
+    }
+    /// A page whose fake daemon also serves `daemon`'s proposal and files.
+    pub fn served(b: Board, size: (u16, u16), profile: Profile, daemon: Daemon) -> Self {
         let writes = Rc::default();
         let refuse = Rc::default();
         let snapshot = Rc::new(RefCell::new(b.clone()));
+        let open = daemon.open;
+        let served = daemon.clone();
         let tap = Tap {
             inner: app_graphite(b).client,
             writes: Rc::clone(&writes),
             snapshot: snapshot.clone(),
             refuse: Rc::clone(&refuse),
+            daemon,
         };
         let mut app = App::new(
             Box::new(tap),
@@ -125,12 +209,25 @@ impl Page {
         app.send_hold_ms = 0;
         app.reconcile_train();
         app.reconcile_worn_theme();
-        let mut p = Self { app, size, writes, snapshot, refuse };
-        hand_rail::open_ticket(&mut p.app);
+        let mut p = Self { app, size, writes, snapshot, refuse, served };
+        match open {
+            Some((col, id)) => {
+                p.app.cursor_col = col;
+                p.app.cursor_row = Some(0);
+                p.app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+                p.app.poll_page_transcript();
+                assert!(matches!(p.app.screen, Screen::Ticket { ticket, .. } if ticket == id));
+            }
+            None => hand_rail::open_ticket(&mut p.app),
+        }
         select_hand_from_top(&mut p.app, 0);
         p.frame();
         p.writes.borrow_mut().clear();
         p
+    }
+    /// The fake daemon's proposal answers, to change between keys.
+    pub fn daemon(&self) -> &Daemon {
+        &self.served
     }
     pub fn frame(&self) -> ratatui::buffer::Buffer {
         cells(&self.app, self.size.0, self.size.1)

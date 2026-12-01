@@ -251,6 +251,12 @@ class Hooks(unittest.TestCase):
                              "args": ["hook", "--event", "Stop"]}]}],
     }}
 
+    def test_a_later_call_reads_an_earlier_answer(self):
+        # A crown passes list_board's setup stamp on as propose_change's seen.
+        args = {"seen": "$setup", "changes": [{"text": "$setup"}], "reason": "$missing"}
+        self.assertEqual(scripted_agent.with_read(args, {"setup": "00ab"}),
+                         {"seen": "00ab", "changes": [{"text": "00ab"}], "reason": "$missing"})
+
     def test_a_matcher_is_the_subject_its_event_names(self):
         cmds = scripted_agent.hook_commands(self.SETTINGS, "SessionStart", "startup")
         self.assertEqual(cmds, [["/m", "hook", "--event", "SessionStart"]])

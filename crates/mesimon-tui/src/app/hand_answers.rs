@@ -112,6 +112,9 @@ pub(crate) struct Sheet {
     pub closed: Option<String>,
     /// When the hand unfolded, on the app's clock: the held-key guard.
     pub opened_ms: u64,
+    /// A crown's setup proposal, once its body is read (T-1573 S3): its
+    /// groups, skips and plan. The cursor walks its items.
+    pub change: Option<super::change_sheet::ChangeSheet>,
 }
 
 impl Sheet {
@@ -133,6 +136,7 @@ impl Sheet {
             seen: h.clone(),
             closed: None,
             opened_ms: now,
+            change: None,
         }
     }
 
@@ -176,6 +180,8 @@ impl Sheet {
 pub(crate) struct DrawnLine {
     pub row: Option<usize>,
     pub clarify: Option<(u16, u16)>,
+    /// The last row of this change's `CROWN.md` diff (T-1573 S3).
+    pub read: Option<usize>,
 }
 
 /// The open hand's rows as the frame's splice laid them (T-1633).
@@ -217,6 +223,13 @@ pub(crate) struct Answers {
     /// The narrow page's rail draws NEEDS YOU alone this frame: a hand is
     /// open under it and SESSIONS steps aside (T-1633).
     pub hands_only: std::cell::Cell<bool>,
+    /// The `CROWN.md` diffs drawn on screen to their last row (T-1573 S3),
+    /// by hand, revision and change: Apply opens an unread one first.
+    pub read: std::cell::RefCell<std::collections::BTreeSet<(String, u64, usize)>>,
+    /// The cursor's diff runs on below the window the last frame drew.
+    pub diff_more: std::cell::Cell<bool>,
+    /// Rows a page of the cursor's diff moves.
+    pub diff_page: std::cell::Cell<usize>,
 }
 
 /// The kind a typed ask's answer goes under, and whether it takes a note.
@@ -254,6 +267,11 @@ impl App {
     /// Whether an open hand takes an answer from the person now: an ask
     /// open or held, or a hand of words alone not yet asked about.
     pub(crate) fn answerable(h: &OpenHand) -> bool {
+        // A proposal the person already applied or rejected waits on its
+        // delivery alone (T-1573 S3).
+        if mesimon_core::person_hand::is_change(h) && !super::proposals::live(h) {
+            return false;
+        }
         match &h.ask {
             Some(_) => matches!(h.status.as_str(), "open" | "unsafe_input"),
             None => h.status.is_empty() || h.status == "open",
@@ -309,7 +327,8 @@ impl App {
     /// on the person, `None` while it is the only one or waits on no one.
     pub(crate) fn hand_place(&self, h: &OpenHand) -> Option<(usize, usize)> {
         let t = self.board.ticket(self.ticket_page()?)?;
-        let waiting: Vec<&OpenHand> = t.open_hands.iter().filter(|o| o.needs_person()).collect();
+        let waiting: Vec<&OpenHand> =
+            t.open_hands.iter().filter(|o| self.hand_needs_you(o)).collect();
         let at = waiting.iter().position(|o| o.id == h.id)?;
         (waiting.len() > 1).then_some((at + 1, waiting.len()))
     }
@@ -438,6 +457,12 @@ impl App {
             c.hand_focused = true;
         }
         let Some((s, h)) = self.sheet_hand() else { return };
+        if Self::change_live(s, h) {
+            self.change_ctx(s, h, c);
+            if s.note_edit.is_some() || !Self::sheet_typing_live(s, h) {
+                return;
+            }
+        }
         let live = s.closed.is_none() && s.revision == h.revision;
         let decision = h.ask.as_ref().filter(|a| a.kind == "decision");
         c.answer_choices = match decision {
@@ -483,6 +508,8 @@ impl App {
             Scope::AnswerNote
         } else if live {
             Scope::Clarify
+        } else if Self::change_live(s, h) {
+            Scope::Change
         } else {
             Scope::Answer
         })
@@ -534,6 +561,7 @@ impl App {
             s.note_on = d.note_on;
             if d.revision == h.revision {
                 s.cursor = d.cursor;
+                s.change = d.change;
             }
         }
         if h.status == "unsafe_input" && s.field.as_str().is_empty() {
@@ -542,12 +570,31 @@ impl App {
                 s.field.paste_lines(&r.text);
             }
         }
+        // A setup proposal (T-1573 S3): its body as read, the person's
+        // groups and cursor from an earlier opening of the same revision.
+        // The `CROWN.md` files are read afresh, a blank one included.
+        if super::proposals::live(h) {
+            let kept = s.change.take();
+            self.poll_proposal_docs(true);
+            if let Some((p, new)) =
+                self.proposal_body(ticket, &h.id).map(|(p, n)| (p.clone(), n.to_vec()))
+            {
+                let mut sheet = self.change_sheet(&p, &new);
+                if let Some(k) = kept {
+                    sheet.toggled = k.toggled;
+                    sheet.unfold = k.unfold;
+                } else {
+                    s.cursor = 0;
+                }
+                s.change = Some(sheet);
+            }
+        }
         self.answers.sheet = Some(s);
     }
 
     /// Opens the question back on `h` (T-1633), from `back`: the page (the
     /// hand folded), its choices or its written answer.
-    fn open_clarify(&mut self, h: &OpenHand, back: Back) {
+    pub(super) fn open_clarify(&mut self, h: &OpenHand, back: Back) {
         if !Self::clarifiable(h) {
             return;
         }
@@ -594,11 +641,11 @@ impl App {
         let at = hands.iter().position(|h| h.id == id).unwrap_or(0);
         (1..hands.len())
             .map(|k| &hands[(at + k) % hands.len()])
-            .find(|v| self.open_hand(&v.id).is_some_and(|h| h.needs_person() && h.id != id))
+            .find(|v| self.open_hand(&v.id).is_some_and(|h| self.hand_needs_you(h) && h.id != id))
             .map(|v| v.id.clone())
     }
 
-    fn answer_write(&mut self, cmd: Command) -> bool {
+    pub(super) fn answer_write(&mut self, cmd: Command) -> bool {
         match self.req(cmd) {
             Response::Err { message } => {
                 self.answers.error = message;
@@ -626,14 +673,21 @@ impl App {
         if !sent {
             return;
         }
+        self.after_send(ticket, &id, &h);
+    }
+
+    /// A send landed: the hand folds, its draft goes, and the cursor moves
+    /// to the next hand that waits on the person, or, with none left, back
+    /// to the asker's conversation.
+    pub(super) fn after_send(&mut self, ticket: Ulid, id: &str, h: &OpenHand) {
         self.answers.sheet = None;
         self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == id));
-        match self.next_open_ask(&id) {
+        match self.next_open_ask(id) {
             Some(next) => self.focus_answer(&next),
             None => {
                 // Back to the conversation the hand came from (T-1633): the
                 // page restores where its reader was (`return_to`).
-                if let Some(at) = self.asking_session_row(ticket, &h) {
+                if let Some(at) = self.asking_session_row(ticket, h) {
                     self.screen = Screen::Ticket { ticket, rail_idx: at };
                     self.ctx_dirty();
                 }
@@ -652,7 +706,7 @@ impl App {
 
     /// Whether a send from the rows comes too soon after the open, on a
     /// terminal that reports no key repeats: a held Enter's (T-1633).
-    fn held_too_soon(&self, s: &Sheet) -> bool {
+    pub(super) fn held_too_soon(&self, s: &Sheet) -> bool {
         !self.rich_keys && (self.now)().saturating_sub(s.opened_ms) < self.send_hold_ms
     }
 
@@ -739,7 +793,7 @@ impl App {
     /// Esc in the open hand: back to exactly where the person came from
     /// (T-1633). The note's field to the choices, the question back to
     /// where it was opened, the choices or the field to the page.
-    fn sheet_back(&mut self) {
+    pub(super) fn sheet_back(&mut self) {
         self.answers.error.clear();
         let Some(sh) = self.answers.sheet.as_mut() else { return };
         if sh.note_edit.take().is_some() {
@@ -814,6 +868,7 @@ impl App {
                 s.note_edit = None;
                 s.step = Step::Choose;
                 s.cursor = 0;
+                s.change = None;
             }
         }
     }
@@ -853,6 +908,10 @@ impl App {
                 if !(Self::answerable(&h) || Self::recovery(&h)) {
                     return Ok(true);
                 }
+                // Another computer's proposal opens nothing here (N9).
+                if self.proposal_elsewhere(&h.id) {
+                    return Ok(true);
+                }
                 if h.ask.is_none() && !self.hand_visible(ticket) {
                     return Ok(false);
                 }
@@ -861,7 +920,9 @@ impl App {
                 Ok(true)
             }
             KeyCode::Enter if shift_enter => {
-                self.open_clarify(&h, Back::Page);
+                if !self.proposal_elsewhere(&h.id) {
+                    self.open_clarify(&h, Back::Page);
+                }
                 self.ctx_dirty();
                 Ok(true)
             }
@@ -886,9 +947,15 @@ impl App {
         let newline = shift_enter || (code == KeyCode::Char('j') && mods == KeyModifiers::CONTROL);
         let typing = Self::sheet_typing_live(&s, &h);
         // The option under the cursor, by its words: the note's owner.
-        let cursor_words = {
-            let rows = self.sheet_rows(&s, &h);
-            rows.get(s.cursor.min(rows.len().saturating_sub(1))).map(|r| r.label.clone())
+        let cursor_words = match Self::change_item(&s) {
+            // A proposal's note is Apply's or Reject's (T-1573 S3).
+            Some(super::change_sheet::Item::Apply) => Some("apply".to_string()),
+            Some(super::change_sheet::Item::Reject) => Some("reject".to_string()),
+            Some(_) => None,
+            None => {
+                let rows = self.sheet_rows(&s, &h);
+                rows.get(s.cursor.min(rows.len().saturating_sub(1))).map(|r| r.label.clone())
+            }
         };
         // The note's field: one line.
         if s.note_edit.is_some() && typing {
@@ -987,6 +1054,10 @@ impl App {
             }
             self.ctx_dirty();
             return Ok(());
+        }
+        // A proposal's rows are its own (T-1573 S3).
+        if Self::change_live(&s, &h) {
+            return self.change_key(code, mods);
         }
         // The rows.
         let rows = self.sheet_rows(&s, &h);
@@ -1112,6 +1183,9 @@ impl App {
         // the words being written (T-1633).
         if Self::sheet_typing_live(&s, &h) {
             return Ok(false);
+        }
+        if Self::change_live(&s, &h) {
+            return self.change_point(row);
         }
         let rows = self.sheet_rows(&s, &h);
         let Some(r) = rows.get(row).cloned() else { return Ok(false) };

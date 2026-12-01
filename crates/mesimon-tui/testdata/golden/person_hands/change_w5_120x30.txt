@@ -1,0 +1,30 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! claude raised a hand  >1y                                                             ! Put QA before REVIEW and~
+ ▎ Put QA before REVIEW and call it VERIFY
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.                   SESSIONS                  1
+ ▎
+ ▎ ❯ [x] 1  VERIFY ∙ renamed, moved, 1 setting                          acts by itself    ⠋ ✻ claude               >1y
+ ▎       [x] Name                    QA → VERIFY                      1 ticket follows
+ ▎       [x] Place                   TODO  IN PROGRESS  ‹VERIFY›  REVIEW  DONE
+ ▎                                   was before DONE                                       NOTES                     0
+ ▎       GOING OUT
+ ▎       [x] Agent ends a turn       stays → REVIEW                     acts by itself     ♛ global CROWN.md  none yet
+ ▎   [x] 2  IN PROGRESS ∙ 1 setting                                     acts by itself     ♛ board CROWN.md   none yet
+ ▎                                                                                         N new note
+ ▎   Apply 4 changes
+ ▎   Reject
+ ▎
+ ▎   Clarify…  ask claude a question first                                 shift+enter       ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+
+ CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent ∙ esc close                                  ? keys

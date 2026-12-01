@@ -1,0 +1,43 @@
+# A crown proposes setup changes (T-1573): its scripted agent reads the
+# board's setup stamp and proposes a QA lane, seven changes in four groups,
+# one of them a new board CROWN.md. Nothing is written until the person
+# applies it on the crown's ticket page. Scripted, offline.
+
+title = "Crown proposes a setup change"
+start_here = [
+    "Space on the crown's ticket opens its page. NEEDS YOU lists the proposal: 7 changes to this board's setup. Enter unfolds it in place: four groups, then Apply, Reject and Clarify….",
+    "Up and down (or j and k) move; Enter opens or closes a group; Space keeps or skips a change or a whole group, and what leans on a skipped change says so at once.",
+    "The CROWN.md group is the crown's own instructions: Apply opens its diff first, and asks a second Enter once the diff has been on screen. Esc steps back.",
+    "Shift+Enter (Alt+Enter where your terminal sends a plain Enter for it) asks the crown first; nothing is applied and your skips are kept. Enter on the session opens its pane, with the words the crown got; leave it with {leave}.",
+    "To quit: Esc back to the board, then q stops the test board and removes everything.",
+]
+
+[[ticket]]
+name = "Crown"
+title = "Run the release queue"
+crown = true
+steps = [
+    { say = "Reading the board's setup…" },
+    { call = "list_board", args = {} },
+    { call = "propose_change", show = true, mark = "proposed", args = { reason = "Set up a QA lane before DONE", why = "Finished work reaches DONE unverified; QA holds it for a second read.", seen = "$setup", changes = [
+        { column = "QA", add = { after = "REVIEW" }, set = { description = "work a second agent checks before DONE", requires_merge = true }, why = "Finished work gets a second read before DONE." },
+        { column = "REVIEW", set = { on_merged = "QA", free_worktree = true }, why = "REVIEW should land by itself once its tests pass." },
+        { tier = { name = "verifier", provider = "codex", model = "gpt-6.2-astra", effort = "high", description = "cold reads of a finished diff" }, scope = "board", why = "A second family reads what the first one wrote." },
+        { crown_doc = "board", base = "absent", text = "- **Review & merge preferences:**\n  a ticket leaves REVIEW once the verifier tier read it\n- raise a hand before any merge that touches ci/ or a release script", why = "The playbook should say what QA is for." },
+    ] } },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "Notes"
+title = "Write the release notes"
+agent = false
+
+# What --check does, in order, and what must hold in the ticket files.
+[[check]]
+until = "Crown:proposed"
+
+[[check]]
+expect = "the proposal is a hand of kind change on the crown's ticket"
+ticket = "Crown"
+kinds = ["change"]

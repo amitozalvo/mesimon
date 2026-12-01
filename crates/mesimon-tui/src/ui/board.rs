@@ -215,8 +215,15 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
     };
     let count = rows.len() + ghost.map(|_| 1).unwrap_or(0);
 
-    let ctx =
-        CardCtx { theme, width, now_ms: now_ms(), spin: app.spin_frame(), names_key: true, row };
+    let ctx = CardCtx {
+        theme,
+        width,
+        now_ms: now_ms(),
+        spin: app.spin_frame(),
+        names_key: true,
+        row,
+        elsewhere: &app.proposals.elsewhere,
+    };
 
     // Marquee clock: reset when the cursor lands on a different ticket.
     let marquee_ms = |t: &Ticket| -> u64 {
@@ -275,7 +282,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
     let hovered = app.hover_peek();
     let build_card = |t: &Ticket, selected: bool, held: bool, left: bool, glide: bool| {
         let sessions = ticket_sessions(app, t.id);
-        let waiting = card::needs_you(t, &sessions);
+        let waiting = card::needs_you(t, &sessions, &app.proposals.elsewhere);
         // The registry lives on the board, so colours resolve here rather
         // than inside the card, which never sees it.
         let painted = crate::tags::painted(&app.board, &t.tags);
@@ -783,6 +790,7 @@ fn flatten(app: &App, ci: usize, name: &str, width: u16) -> Flat {
         spin: app.spin_frame(),
         names_key: true,
         row: false,
+        elsewhere: &app.proposals.elsewhere,
     };
     let (groups, count) = column_groups(app, ci, name, width, false);
 
@@ -1168,6 +1176,7 @@ pub(super) fn draw_table(f: &mut Frame, area: Rect, app: &App) {
         spin: app.spin_frame(),
         names_key: true,
         row: true,
+        elsewhere: &app.proposals.elsewhere,
     };
     let crown_glyph = crate::glyphs::crown(theme.glyph_tier());
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1196,7 +1205,9 @@ pub(super) fn draw_table(f: &mut Frame, area: Rect, app: &App) {
             app.board
                 .column_tickets(name)
                 .iter()
-                .filter(|t| card::needs_you(t, &ticket_sessions(app, t.id)))
+                .filter(|t| {
+                    card::needs_you(t, &ticket_sessions(app, t.id), &app.proposals.elsewhere)
+                })
                 .count()
         } else {
             0
@@ -1617,7 +1628,7 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
     let tickets = app.board.column_tickets(name);
     let waiting = tickets.iter().any(|t| {
         let sessions = ticket_sessions(app, t.id);
-        card::needs_you(t, &sessions)
+        card::needs_you(t, &sessions, &app.proposals.elsewhere)
     });
 
     let h = area.height as usize;
@@ -1658,7 +1669,9 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
 /// needs-you mark, the count block and a letter a row (T-1465).
 fn spine_need(app: &App, name: &str) -> u16 {
     let tickets = app.board.column_tickets(name);
-    let waiting = tickets.iter().any(|t| card::needs_you(t, &ticket_sessions(app, t.id)));
+    let waiting = tickets
+        .iter()
+        .any(|t| card::needs_you(t, &ticket_sessions(app, t.id), &app.proposals.elsewhere));
     let letters = name.chars().filter(|c| c.is_ascii_alphanumeric()).count();
     (usize::from(waiting) + 2 + letters).min(u16::MAX as usize) as u16
 }

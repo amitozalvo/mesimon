@@ -323,13 +323,16 @@ pub enum Scope {
     Clarify,
     /// The one-line note field on the answer sheet's confirm step (T-1607).
     AnswerNote,
+    /// A crown's setup proposal unfolded on its hand (T-1573 S3): its groups
+    /// and changes to keep or skip, then Apply and Reject.
+    Change,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 46] = [
+    pub const ALL: [Scope; 47] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -376,6 +379,7 @@ impl Scope {
         Scope::Answer,
         Scope::Clarify,
         Scope::AnswerNote,
+        Scope::Change,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -409,6 +413,7 @@ impl Scope {
             | Scope::Reader
             | Scope::PullRequests
             | Scope::Answer
+            | Scope::Change
             | Scope::Tour => Some(Scope::Global),
             Scope::Global
             | Scope::Arcade
@@ -482,6 +487,7 @@ impl Scope {
             Scope::Answer => "ANSWER",
             Scope::Clarify => "CLARIFY",
             Scope::AnswerNote => "NOTE",
+            Scope::Change => "CHANGE",
         }
     }
 }
@@ -1172,6 +1178,8 @@ pub enum Verb {
     AnswerNote,
     /// `d` on a kept answer's sheet (T-1607): the kept answer dropped.
     AnswerCopy,
+    /// Space on a proposal's group or change (T-1573 S3): kept, or skipped.
+    ChangeSkip,
 }
 
 /// 04 §2.0's legend. `Grace` actions land in the undo band; `Arm` actions name
@@ -1773,6 +1781,16 @@ pub struct Ctx {
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
+    /// What Enter does on the open proposal's row (T-1573 S3): `open`,
+    /// `close`, `read CROWN.md`, `apply`, `reject`, `ask agent`; empty on a
+    /// row where it does nothing.
+    pub change_enter: &'static str,
+    /// What Space does on the open proposal's row: `skip` or `keep`; empty
+    /// where the row has no tick, or its tick is the board's (held, or
+    /// leaning on a skipped change).
+    pub change_space: &'static str,
+    /// The proposal's Apply is armed: Enter applies, Esc steps back.
+    pub change_armed: bool,
     /// The terminal spells Shift+Enter itself (the kitty tier, or
     /// Terminal.app's Escape + Return): elsewhere the hints name Alt+Enter,
     /// whose Escape + Return is the same atom (T-1633).
@@ -7861,6 +7879,81 @@ pub fn column_group(verb: Verb) -> Option<&'static str> {
 /// does for a Settings row. The Name row has none: it is drawn alone, as a
 /// field.
 /// A stacked pair's shared row (T-1465): which two columns it is for.
+/// `c` read as the COLUMN dialog on `name` (left neighbour `left`) holding
+/// `cs` (T-1573 S3): the board's own flags as they are, every column field
+/// the dialog's detail lines read taken from `cs`. A proposal's `does` row
+/// is the dialog's own line for the setting as the change would leave it.
+pub fn column_ctx(c: &Ctx, name: &str, left: &str, cs: &crate::board::ColumnSettings) -> Ctx {
+    use crate::board::AgentTools;
+    let mut c = c.clone();
+    c.col_new = false;
+    c.col_naming = false;
+    c.col_name = name.to_string();
+    c.col_left = left.to_string();
+    // A stacked pair's shared rows speak for the pair; a proposal names the
+    // one column it changes.
+    c.col_pair = String::new();
+    c.col_stacked = false;
+    c.col_refuses_new = cs.refuses_new;
+    c.col_arrives_word = cs.arrives_on.word();
+    c.col_train_word = cs.train.word();
+    c.col_agy_mode_word = cs.agy_mode.word();
+    c.col_tools_word = match cs.agent_tools {
+        AgentTools::Full => "full",
+        AgentTools::Annotate => "notes + tags",
+        AgentTools::Read => "read only",
+        AgentTools::Off => "off",
+    };
+    c
+}
+
+/// What a column setting does, in the COLUMN dialog's own words (T-1573 S3):
+/// the detail line of the row that sets `key` (a `proposal::SETTINGS` key),
+/// read on `c` (see [`column_ctx`]). The settings the dialog has no row of
+/// their own for get one line here.
+pub fn column_setting_detail(key: &str, c: &Ctx) -> String {
+    let verb = match key {
+        "description" => Verb::ColumnDescription,
+        "collapsed" => Verb::ColumnCollapse,
+        "collapsed_when_empty" => {
+            return "a one-cell spine while it holds no ticket".into();
+        }
+        "width" => Verb::ColumnWidth,
+        "stacked" if c.col_left.is_empty() => {
+            return "shares the place of the column to its left, below it".into();
+        }
+        "stacked" => Verb::ColumnStack,
+        "refuses_new" => Verb::ColumnRefusesNew,
+        "workspace" => Verb::ColumnWorkspace,
+        "arrives_on" => Verb::ColumnArrives,
+        // The environment is the second half of `Moves in when`'s
+        // `deployed to`, which says what reaching it means.
+        "arrives_env" => {
+            let mut d = c.clone();
+            d.col_arrives_word = "deployed to";
+            return column_setting_detail("arrives_on", &d);
+        }
+        "requires_merge" => Verb::ColumnRequiresMerge,
+        "requires_pipeline" => Verb::ColumnRequiresPipeline,
+        "requires_ticked" => Verb::ColumnRequiresTicked,
+        "on_working" => Verb::ColumnOnWorking,
+        "on_done" => Verb::ColumnOnDone,
+        "on_merged" => Verb::ColumnOnMerged,
+        "free_worktree" => Verb::ColumnFreeWorktree,
+        // The dialog's one `Offer` row sets both.
+        "reclaim" | "offers" => Verb::ColumnReclaim,
+        "train" => Verb::ColumnTrain,
+        "claude_mode" => Verb::ColumnClaudeMode,
+        "codex_sandbox" => Verb::ColumnCodexSandbox,
+        "codex_approval" => Verb::ColumnCodexApproval,
+        "agy_mode" => Verb::ColumnAgyMode,
+        "agent_tools" => Verb::ColumnTools,
+        "sleep_after_minutes" => Verb::ColumnSleepAfter,
+        _ => return String::new(),
+    };
+    COLUMN_ITEMS.iter().find(|m| m.verb == verb).map(|m| (m.detail)(c)).unwrap_or_default()
+}
+
 fn shared_detail(c: &Ctx) -> Option<String> {
     if c.col_pair.is_empty() {
         return None;
@@ -8354,6 +8447,80 @@ static ANSWER: &[Binding] = &[
         verb: Verb::Back,
         show: "esc",
         hint: |_| "close",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
+/// A crown's setup proposal unfolded on its hand (T-1573 S3). Enter acts on
+/// the row (a group opens or closes; Apply reads first, then arms, then
+/// applies), Space keeps or skips. Digits do nothing here.
+static CHANGE: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "↑↓",
+        hint: |_| "move",
+        avail: |c| !c.change_armed,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| c.change_enter,
+        avail: |c| !c.change_enter.is_empty(),
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Space],
+        verb: Verb::ChangeSkip,
+        show: "space",
+        hint: |c| c.change_space,
+        avail: |c| !c.change_space.is_empty() && !c.change_armed,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 22,
+    },
+    Binding {
+        keys: &[Key::Char('n')],
+        verb: Verb::AnswerNote,
+        show: "n",
+        hint: |_| "note",
+        avail: |c| c.answer_notes && !c.change_armed,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 25,
+    },
+    Binding {
+        keys: &[Key::ShiftEnter],
+        verb: Verb::AnswerClarify,
+        show: "shift+enter",
+        hint: |_| "ask agent",
+        avail: |c| {
+            c.answer_clarifiable && !c.change_armed && (c.shift_enter() || !c.shift_enter_native)
+        },
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 30,
+    },
+    Binding {
+        keys: &[Key::Esc, Key::Ctrl(']')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |c| if c.change_armed { "back" } else { "close" },
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -9898,6 +10065,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Answer => ANSWER,
         Scope::Clarify => CLARIFY,
         Scope::AnswerNote => ANSWER_NOTE,
+        Scope::Change => CHANGE,
     }
 }
 
@@ -10404,6 +10572,7 @@ mod tests {
                 Scope::Answer => 43,
                 Scope::Clarify => 44,
                 Scope::AnswerNote => 45,
+                Scope::Change => 46,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -10883,6 +11052,66 @@ mod tests {
             hint_for(Scope::Input, Verb::CycleWorkspace, &plain),
             Some(("shift+tab", "now / queued"))
         );
+    }
+
+    /// The proposal's scope (T-1573 S3): Enter's hint is the row's own, Space
+    /// keeps or skips where the row has a tick that is the person's, digits
+    /// do nothing, and an armed Apply leaves Enter and Esc alone.
+    #[test]
+    fn a_proposal_takes_space_and_enter_and_no_digit() {
+        let open = Ctx {
+            change_enter: "open",
+            change_space: "skip",
+            answer_clarifiable: true,
+            shift_enter_native: true,
+            rich_keys: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve(Scope::Change, Key::Space, &open), Some(Verb::ChangeSkip));
+        assert_eq!(hint_for(Scope::Change, Verb::Act, &open), Some(("enter", "open")));
+        assert_eq!(hint_for(Scope::Change, Verb::ChangeSkip, &open), Some(("space", "skip")));
+        assert_eq!(resolve(Scope::Change, Key::Char('1'), &open), None);
+        assert_eq!(resolve(Scope::Change, Key::ShiftEnter, &open), Some(Verb::AnswerClarify));
+        let held = Ctx { change_space: "", ..open.clone() };
+        assert_eq!(resolve(Scope::Change, Key::Space, &held), None);
+        let armed = Ctx { change_enter: "apply", change_armed: true, ..open.clone() };
+        assert_eq!(resolve(Scope::Change, Key::Space, &armed), None);
+        assert_eq!(resolve(Scope::Change, Key::Char('j'), &armed), None);
+        assert_eq!(resolve(Scope::Change, Key::ShiftEnter, &armed), None);
+        assert_eq!(hint_for(Scope::Change, Verb::Back, &armed), Some(("esc", "back")));
+        assert_eq!(hint_for(Scope::Change, Verb::Back, &open), Some(("esc", "close")));
+        let nothing = Ctx { change_enter: "", ..open };
+        assert_eq!(resolve(Scope::Change, Key::Enter, &nothing), None);
+    }
+
+    /// Every column setting a proposal may change has the COLUMN dialog's
+    /// own words for what it does (T-1573 S3): none empty, none with a
+    /// hole where an empty field of the dialog would have stood.
+    #[test]
+    fn every_proposed_setting_says_what_it_does() {
+        let board = Ctx { merge_train: true, mcp_tools: true, ..Default::default() };
+        for left in ["", "REVIEW"] {
+            let c = column_ctx(&board, "QA", left, &Default::default());
+            for s in crate::proposal::SETTINGS {
+                let d = column_setting_detail(s.key, &c);
+                assert!(!d.trim().is_empty(), "{} has no words", s.key);
+                assert!(
+                    !d.contains("  ") && !d.contains("''") && !d.contains(" 's"),
+                    "{}: {d}",
+                    s.key
+                );
+            }
+        }
+        let on = crate::board::ColumnSettings {
+            train: crate::board::TrainReach::Merge,
+            ..Default::default()
+        };
+        let c = column_ctx(&board, "REVIEW", "IN PROGRESS", &on);
+        assert_eq!(
+            column_setting_detail("train", &c),
+            "ff-merges finished branches here, asks idle agents to rebase"
+        );
+        assert!(column_setting_detail("stacked", &c).contains("IN PROGRESS"));
     }
 
     /// `^p` (T-434): hinted exactly where the field's launch can take plan

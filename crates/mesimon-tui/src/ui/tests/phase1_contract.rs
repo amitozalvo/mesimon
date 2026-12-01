@@ -290,6 +290,9 @@ mod hand_invariant;
 #[path = "phase2_answers.rs"]
 mod phase2_answers;
 
+#[path = "change_proposals.rs"]
+mod change_proposals;
+
 /// T-1595: with a hand selected, the conversation around it is muted and
 /// `^n` walks the hand's own links, not the muted messages under it; the
 /// walked key hangs its tip. A hand with no link leaves the walk the

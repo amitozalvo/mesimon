@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎   ↑ 4 more rows
+ ▎   [~] 2  REVIEW ∙ 1 of 2 settings                            acts by itself
+ ▎       GOING OUT
+ ▎       [x] Branch merged           DONE → QA                  acts by itself
+ ▎       FINISHED TICKETS
+ ▎ ❯     [ ] Free worktree           off → on
+ ▎       does    on arrival ∙ merged and clean, after panes close ∙ keeps card
+ ▎               and branch
+ ▎       claude  “REVIEW should land by itself once its tests pass.”
+ ▎   ↓ 7 more rows
+ CHANGE  ↑↓ move ∙ enter close ∙ space keep ∙ shift+enter ask agent      ? keys

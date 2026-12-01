@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎   ↑ 4 more rows
+ ▎   [~] 2  REVIEW ∙ 1 of 2 settings                            acts by itself
+ ▎ ❯ [x] 3  New tier verifier ∙ this board
+ ▎           Provider                Codex
+ ▎           Model                   gpt-6.2-astra
+ ▎           Effort                  high
+ ▎           Description             cold reads of a finished diff
+ ▎       does    this board alone ∙ offered where a ticket picks its tier
+ ▎       claude  “A second family reads what the first one wrote.”
+ ▎   ↓ 6 more rows
+ CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent      ? keys

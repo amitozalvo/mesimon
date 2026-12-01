@@ -673,6 +673,18 @@ held, never written over yours. The crown is then told what was applied, skipped
 Taking the crown off its ticket withdraws its open proposals. While the row is off, the crown is
 refused in words that name it.
 
+On the crown's ticket page, Enter on the proposal's NEEDS YOU row unfolds it in place: its
+changes in groups (a column, a tier, a default, a `CROWN.md`), each a tick, then Apply, Reject
+and `Clarify…`. Enter opens or closes a group; Space keeps or skips a change or a whole group,
+and a change that leans on a skipped one (a rule sending tickets to a new column) says so at
+once. Each change says what it does in the words of the dialog that sets it, the crown's reason
+beside it in quotes, and its weight in the needs-you colour: `crown rules`, `acts by itself`,
+`gate off`, `removes`, `every board`, `new default`, `shared`. A `CROWN.md` change is a diff, and
+Apply opens it first until its last line has been on screen; whenever a kept change carries a
+word, the first Enter on Apply names them and the second applies. `n` on Apply or Reject adds a
+line for the crown. A proposal whose body is on another of your computers is drawn faded, counts
+in no needs-you there, and says to apply it where it was proposed.
+
 **Settings › Crown › Reaches boards** links this board with another mesimon board on the same
 machine, so the two crowns can talk. The list shows the boards whose daemon is up right now, by
 name and folder, with who wears the crown there; Enter on one links it, and a board that is not

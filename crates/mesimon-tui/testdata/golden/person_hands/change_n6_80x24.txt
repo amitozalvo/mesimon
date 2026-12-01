@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎   ↑ 12 more rows
+ ▎       ↳       script
+ ▎            5  - **Workflow & conventions:**
+ ▎       does    this board's crown reads it, from its next turn
+ ▎       claude  “The playbook should say what QA is for.”
+ ▎
+ ▎ ❯ Apply 6 changes ∙ 1 skipped                           enter again applies
+ ▎         acts by itself  REVIEW moves a ticket to QA when its branch merges
+ ▎         crown rules     this board's crown reads the new CROWN.md next turn
+ ▎   ↓ 3 more rows
+ CHANGE  enter apply ∙ esc back                                          ? keys

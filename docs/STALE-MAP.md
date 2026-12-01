@@ -57050,3 +57050,59 @@ Lower drawn on a setup hand it went red). "a phone ticket card shows the oldest 
 there at this branch's HEAD as well (a `FindList` stub without `unsettled`): pre-existing, not
 this slice's. The `proposal` ux flow passes on chromium and webkit at phone and tablet, then the
 full matrix once. No full workspace suite is owed (no `command.rs`/`mcp.rs`/`authorize.rs`/schema).
+## Crown-proposed setup changes: the TUI unfolds them on the raise-hand sheet (T-1648, T-1573 slice S3, 2026-12-01)
+
+Slice S3 of the approved Revision 2 (defaults D1–D15), revised before building after a cold
+cross-family plan review (five blockers, two seam notes, all folded in). A `change` hand now
+unfolds in place on T-1633's sheet; nothing about what the daemon accepts moved.
+
+- **The body.** `app/proposals.rs` reads each live proposal's body once per hand revision
+  (`ReadProposal`, background slot 7, seeded in `App::new` and polled every tick; answers already
+  in hand let the next read go at once). An answered hand (last response `applied`/`rejected`,
+  the daemon's `live`) is never read. The planner's `World` is the board, `machine_tiers` (now
+  taken from the first snapshot in `App::new`, which dropped them) and both `CROWN.md` files read
+  raw by `ReadCrownDoc`, a blank file included (the snapshot lists only non-empty ones), again
+  when the snapshot's rev moves or a sheet opens. A file not read is `pending`: never diffed
+  against nothing, never held, never read, and Apply opens it first. `shared` mirrors
+  `team_column_proposal`: board sharing on and this computer the owner.
+- **The sheet** (`app/change_sheet.rs`, `ui/ticket/change.rs`, scope `CHANGE`). Groups are
+  consecutive changes on one `proposal::target`; the cursor walks group heads, the changes of an
+  open group of more than one, Apply, Reject, `Clarify…`. Space keeps or skips and is written at
+  once through `answer_write` (synchronous, so skips never trail an Apply; a refusal puts the
+  tick back). `proposal::plan` runs on every Space and board change, so `needs change k`, `[–]`
+  held rows and the board's refusals show before Apply. Apply: an unread `CROWN.md` first (read =
+  its last diff row was on screen, recorded by `overlay`, the frame after redrawn), then the arm
+  when `proposal::arms`, then `ApplyProposal` with the hand's revision, the digest drawn and the
+  kept keys (those leaning on a skip included, so the crown hears them as skipped). Reject sends
+  at once; `n` writes a note beside Apply or Reject that goes with that one. The held-key guard and
+  dropped repeats cover both. A diff taller than the window is read by `j`/PgDn through it
+  (`diff_scroll`, the window anchored at its top); `CROWN.md` groups open unfolded where the whole
+  proposal fits the room on its first draw (W0), folded and `unread` where not (N2).
+- **Three voices.** `does` is the COLUMN dialog's own detail line for the setting as the change
+  leaves it (`keymap::column_ctx` + `column_setting_detail`, arms of its own for `arrives_env`,
+  `collapsed_when_empty`, `offers` and a first column's `stacked`); the crown's `why` is quoted
+  after its name; impact words sit at a row's right in the needs-you ink, faded once the hand
+  needs no one; a group of one says its words on its head only.
+- **Another computer's proposal (D14).** `ELSEWHERE` marks the hand; one predicate,
+  `App::hand_needs_you`, takes it out of every TUI count: header `!N`, tab, banner, card, spine,
+  arcade, Settings preview, the rail's NEEDS YOU and `i of N`, through new `_by` twins of
+  `Ticket::hand_raised`/`hand_reason`/`hand_more` and `Board::raised_tickets`/`needs_you_*` (the
+  old names delegate; nothing else moved). Faded, opens nothing, says where to apply it. Refuted:
+  rewriting such a hand's status in the TUI's copy of the board.
+- **Where it departs from the frames, on T-1633's refined contracts.** The bar is drawn on every
+  row (the frames left it out); `Clarify…` is a row after a gap, not a foot row with `n add a
+  note` (refuted by T-1633's owner); the hand's why line stays at 80×24; N9 says "on another
+  computer" (the hand does not name it); the 120-column rail drops a proposal's change count and
+  says `applied` without its count, where the reason needs the cells; W2's global diff opens
+  folded when it is one row taller than the room. `u undo` and `e edit it yourself` are S5's.
+- **Checks.** `change_proposals` (25: goldens `change_n1`–`n9` at 80×24, `n8` and `w0`–`w6` and
+  `mono` at 120×30, and the review's cases each a test); mutations reverted one at a time turned
+  named tests red: read-first (2), the arm (4), the bar on a spacer (6), the elsewhere filter (2).
+  Keymap units for the scope and every setting's `does`. `cargo ut --no-fail-fast` green
+  (`team::device::…round_trips…` red once on a held sign-in lock, green alone and on the rerun);
+  `cargo build --workspace`; e2es naming the twinned functions: `tools` proposal, raise_hand,
+  phase1_contract, told_hand; `crown` crown_e2e; `board` snooze; `agents` spawn_ready, ask_queue,
+  hook, provider. V1: `ci/demo/scenarios/crown-proposes.toml` (the scripted agent passes
+  `list_board`'s `setup` on as `$setup`), `--check` passes; the real TUI driven at 80×24 and
+  120×30 read the diff first, armed, applied, and wrote `columns.toml`, `CROWN.md` and six
+  `setup_change` lines. V2, the person's own use, is owed before the slice is called delivered.

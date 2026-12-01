@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.
+ ▎
+ ▎ ❯ [x] 1  New column QA ∙ after REVIEW ∙ 2 settings
+ ▎   [x] 2  REVIEW ∙ 2 settings                                 acts by itself
+ ▎   [x] 3  New tier verifier ∙ this board
+ ▎   [x] 4  Board CROWN.md ∙ +2 −1 lines                  crown rules ∙ unread
+ ▎
+ ▎   Apply 7 changes                                      opens CROWN.md first
+ ▎   ↓ 3 more rows
+ CHANGE  ↑↓ move ∙ enter open ∙ space skip ∙ shift+enter ask agent       ? keys
