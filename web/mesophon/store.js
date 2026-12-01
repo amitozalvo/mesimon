@@ -202,6 +202,7 @@ export class Store {
     // pane's screen (`raw`); app.js reads the remembered choice in.
     this.outputView = "chat";
     this.remembered = new Map(); // board id -> signature of the stored snapshot
+    this.boardReads = new Map(); // board id -> in-flight restore token
     this.sent = new Sent();
     this.sentLoaded = new Set(); // boards whose stored Sent list is read
     this.composer = emptyDraft(undefined);
@@ -373,40 +374,46 @@ export class Store {
   }
 
   // ---- remembered board ------------------------------------------------
-  rememberBoard() {
-    const id = this.active?.pin.board;
+  rememberBoard(id = this.active?.pin.board) {
+    const board = this.boards.get(id);
     // A board from the shelf (T-698) is the terminal's, as of when it wrote
-    // it: kept as a live one is, stripped of what is never kept.
-    if (!id || !this.board || (this.board.cached && !this.board.shelved)) return;
-    const snapshot = this.board.snapshot();
+    // it. Wait for the saved board's timestamp before writing the shelf.
+    if (!board || (board.cached && (!board.shelved || this.boardReads.has(id)))) return;
+    const snapshot = board.snapshot();
     const signature = JSON.stringify(snapshot);
     if (this.remembered.get(id) === signature) return;
     this.remembered.set(id, signature);
     this.storage
-      .saveBoard(id, { snapshot, savedAt: this.board.receivedAt })
+      .saveBoard(id, { snapshot, savedAt: board.receivedAt })
       .catch(() => this.remembered.delete(id));
   }
   async restoreBoard(chosen) {
+    const id = chosen.pin.board;
+    if (this.boardReads.has(id)) return;
+    const read = Symbol();
+    this.boardReads.set(id, read);
     let saved;
     try {
-      saved = await this.storage.readBoard(chosen.pin.board);
+      saved = await this.storage.readBoard(id);
     } catch {
-      return;
+      // The shelf can stand on its own when the saved board cannot be read.
     }
-    // A board laid meanwhile stands unless it is only an older remembered
-    // one (T-1630): one remerged from the computers' older boards before
-    // this read came back gives way to the board as it was last shown.
-    const held = this.boards.get(chosen.pin.board);
-    if (!saved?.snapshot || (held && (!held.cached || held.shelved || (held.receivedAt || 0) >= (saved.savedAt || 0)))) return;
-    const board = new BoardState(chosen.selected);
-    board.update(saved.snapshot, { cached: true, at: saved.savedAt });
-    this.boards.set(chosen.pin.board, board);
-    if (this.active === chosen && (!this.board || this.board === held)) {
-      this.board = board;
-      this.sync();
+    if (this.boardReads.get(id) !== read) return;
+    this.boardReads.delete(id);
+    // A live answer wins. An offline board, including one from the shelf,
+    // gives way to a newer saved board (T-1654).
+    const held = this.boards.get(id);
+    if (saved?.snapshot && (!held || (held.cached && (saved.savedAt || 0) > (held.receivedAt || 0)))) {
+      const board = held || new BoardState(chosen.selected);
+      board.update(saved.snapshot, { cached: true, at: saved.savedAt });
+      this.boards.set(id, board);
+      if (this.active === chosen) this.board = board;
     }
+    if (held?.shelved) this.rememberBoard(id);
+    if (this.active === chosen && this.board?.cached) this.sync();
   }
   forgetRemembered(board) {
+    this.boardReads.delete(board);
     this.remembered.delete(board);
     this.peeks.again(board);
     this.sent.purge(board);
@@ -2886,6 +2893,7 @@ export class Store {
     this.sessions.entries.clear();
     this.sessions.targets.clear();
     this.boards.clear();
+    this.boardReads.clear();
     this.forgetting = undefined;
     this.remembered.clear();
     this.sent = new Sent();
@@ -4047,7 +4055,8 @@ export class Store {
     // On a board on several computers, the ticket's own computer asleep is
     // away too (T-1618): its words wait for it, never another's agent.
     // A holder out of reach (T-1630) has no mailbox this page can name.
-    return !this.hostLive(ticket) && !this.holderAway(ticket) && this.collects && !!this.active?.mailPrompts && !!agent &&
+    return !this.boardReads.has(this.active?.pin.board) && !this.hostLive(ticket) && !this.holderAway(ticket) &&
+      this.collects && !!this.active?.mailPrompts && !!agent &&
       !["sleeping", "exited"].includes(agent.state);
   }
   // The ticket's letter on its way, or lost: one at a time, as the host
@@ -4089,6 +4098,8 @@ export class Store {
     this.emit();
   }
   sealPrompt(entry, ticket) {
+    // The shelf can show an older holder while the saved board is loading.
+    if (this.boardReads.has(this.active?.pin.board)) return;
     const text = entry.draft;
     if (!text.trim() || this.letterOf(ticket)) return;
     const bytes = new TextEncoder().encode(text).length;

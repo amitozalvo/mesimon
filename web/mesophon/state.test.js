@@ -3782,6 +3782,52 @@ function sealsFor(store, mail, pin) {
   assert.equal(mail.at(-1).envelope.pin.board, pin, "sealed to that computer's pin");
 }
 
+for (const shelfFirst of [true, false]) {
+  for (const shelfAt of [10, 90]) {
+    const savedAt = 50;
+    const shelfWins = shelfAt > savedAt;
+    test(`cold reload seals to the newer ${shelfWins ? "shelved" : "saved"} holder with the ${shelfFirst ? "shelf" : "cache"} first`, async (t) => {
+      const kept = { peers: [studioKept, miniKept] };
+      const { store, entry, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
+      t.mock.method(store, "detail", () => {});
+      const saved = new BoardState();
+      saved.update(boardOf([card("u1", working("s1"), takenOver(HEX("d"), savedAt))]));
+      const read = Promise.withResolvers();
+      store.storage.readBoard = () => read.promise;
+      store.rememberBoard.mock.restore();
+      const saveBoard = store.storage.saveBoard = t.mock.fn(async () => {});
+      store.crypto.shelf = (_pin, item) => JSON.stringify(JSON.parse(item).body);
+      const receiveShelf = () => store.onMail({ kind: "shelf", board: HEX("c"), items: [
+        shelved([card("u1", working("s1"), takenOver(HEX("b"), shelfAt))], shelfAt, { host_device: HEX("b") }),
+      ] });
+
+      store.openBoard(entry);
+      await Promise.resolve(); // The peer pins are back while the board read is pending.
+      if (shelfFirst) {
+        receiveShelf();
+        assert.equal(store.board.receivedAt, shelfAt);
+        assert.equal(saveBoard.mock.callCount(), 0, "the shelf is provisional until the saved board is read");
+        assert.equal(store.mailsPrompt(store.board.current), false);
+        store.entry.draft = "carry on";
+        store.awayAsk = { ticket: "u1" };
+        store.confirmAway();
+        assert.equal(store.letterOf(store.board.current), undefined);
+        assert.equal(store.entry.draft, "carry on");
+      }
+      read.resolve({ snapshot: saved.snapshot(), savedAt });
+      await read.promise;
+      if (!shelfFirst) receiveShelf();
+
+      assert.equal(store.board.receivedAt, Math.max(shelfAt, savedAt));
+      assert.equal(store.board.shelved, shelfWins);
+      assert.deepEqual(saveBoard.mock.calls.map(({ arguments: [, value] }) => value.savedAt), shelfWins ? [shelfAt] : []);
+      const pin = shelfWins ? HEX("c") : HEX("9");
+      assert.equal(store.routeOf("u1")?.key, pin);
+      sealsFor(store, mail, pin);
+    });
+  }
+}
+
 test("a remembered Studio session never routes or seals past Mini's newer holder card (T-1634)", async (t) => {
   const { store, mail } = await rememberedStudioNewerMini(t);
   const hosts = store.cluster.list();
