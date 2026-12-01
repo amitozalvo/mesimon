@@ -230,6 +230,11 @@ pub(crate) struct Answers {
     pub diff_more: std::cell::Cell<bool>,
     /// Rows a page of the cursor's diff moves.
     pub diff_page: std::cell::Cell<usize>,
+    /// The cursor's group head among the proposal's lines (the block's).
+    pub diff_head: std::cell::Cell<Option<usize>>,
+    /// How far into the cursor's group the last window really started: a
+    /// scroll asked past it moved nothing, and is taken back to it.
+    pub diff_at: std::cell::Cell<usize>,
 }
 
 /// The kind a typed ask's answer goes under, and whether it takes a note.

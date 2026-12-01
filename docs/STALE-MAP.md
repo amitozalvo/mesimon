@@ -57106,3 +57106,23 @@ unfolds in place on T-1633's sheet; nothing about what the daemon accepts moved.
   `list_board`'s `setup` on as `$setup`), `--check` passes; the real TUI driven at 80×24 and
   120×30 read the diff first, armed, applied, and wrote `columns.toml`, `CROWN.md` and six
   `setup_change` lines. V2, the person's own use, is owed before the slice is called delivered.
+- **Cold code review (HOLD at `a1ade1bf`), six defects and three cleanups, same slice.**
+  - A skip was written to the daemon and the open sheet but not to the body held here, so Esc
+    and Enter at the same revision brought it back kept (`remember_skips`).
+  - Space keeping a group back judged each change against the plan before the press, so a new
+    column's settings stayed skipped (`[~]`) behind the column itself; a change now comes back
+    with a parent the same press keeps.
+  - A body read for one revision was shown under the next while the renewal's read was on its
+    way: `proposal_body` wants the hand's revision, and an answer naming another is dropped.
+  - A `CROWN.md` already as proposed draws no diff row, so it was never read and Apply kept
+    opening it: such a change is never unread, and its group says "already matches the file".
+  - `Clarify…` kept a click target while a note was written, which dropped the note; it is a
+    row like the others, clicked through `point_answer`.
+  - Held and refused words, a place's `was`, a group's head and the armed impact lines are
+    drawn through `scrub_cells`. The test reads the block's spans: TestBackend drops a control
+    byte itself, so a screen-level check could not see it.
+  - Cleanups: Apply arms on what lands (a change leaning on a skip no longer arms it with no
+    row under it), a group's words are those of what lands; a scroll asked past the diff's end
+    is taken back to where the window went (`diff_at`); a file's read error is looked up by its
+    own scope.
+  Checks: `change_proposals` 33 (eight new, each red with its fix reverted).

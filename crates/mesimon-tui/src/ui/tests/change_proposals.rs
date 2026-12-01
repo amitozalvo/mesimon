@@ -907,3 +907,209 @@ fn only_this_computers_hands_are_counted() {
     let head = p.lines().into_iter().find(|l| l.contains("raised a hand")).unwrap();
     assert!(!head.contains("of 2"), "{head}");
 }
+
+// ---- the cold review of a1ade1bf -----------------------------------------
+
+/// A skip outlives a fold and a reopen at the same revision: the body held
+/// here keeps it, and Apply leaves it out.
+#[test]
+fn a_skip_outlives_esc_and_a_reopen() {
+    let (mut p, prop) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "New tier verifier");
+    p.press(KeyCode::Char(' '));
+    p.press(KeyCode::Esc);
+    assert!(p.app.answers.sheet.is_none(), "folded");
+    p.enter();
+    assert!(row_of(&p, "New tier verifier").contains("[ ]"), "{}", p.text());
+    cursor_to(&mut p, "Apply");
+    p.enter();
+    p.enter();
+    let apply = sent_of(&p, "apply_proposal");
+    assert_eq!(apply.len(), 1, "{}", p.text());
+    assert!(!apply[0]["keep"].as_array().unwrap().contains(&json!(prop.key(5))), "{apply:?}");
+}
+
+/// Space twice on a new column's group keeps it whole again: its settings
+/// come back with the column they lean on.
+#[test]
+fn a_group_skipped_and_kept_again_is_whole() {
+    let (mut p, prop) = qa_page((120, 30));
+    p.enter();
+    p.press(KeyCode::Char(' '));
+    assert!(row_of(&p, "New column QA").contains("[ ]"), "{}", p.text());
+    p.press(KeyCode::Char(' '));
+    assert!(row_of(&p, "New column QA").contains("[x]"), "{}", p.text());
+    let skips = sent_of(&p, "set_proposal_skips");
+    assert_eq!(skips.len(), 2);
+    assert_eq!(skips[1]["skipped"], json!([]), "{skips:?}");
+    p.enter();
+    for words in ["[x] QA", "[x] Description", "[x] Needs merged branch"] {
+        assert!(p.text().contains(words), "{words}: {}", p.text());
+    }
+    let _ = prop;
+}
+
+/// A body read for an earlier revision is never shown under the hand as it
+/// is now: the sheet waits for the renewal's own.
+#[test]
+fn a_body_of_another_revision_is_not_this_ones() {
+    let (mut p, prop) = qa_page((120, 30));
+    let b = crowned();
+    // The daemon's answer still names revision 1 when the hand is at 2.
+    p.refresh(with_hands(b, vec![change_hand(HAND, REASON, 2)]));
+    p.app.poll_proposals();
+    let at = p.app.ticket_page().unwrap();
+    assert!(p.app.proposal_body(at, HAND).is_none(), "revision 1's body under revision 2");
+    p.enter();
+    assert!(p.text().contains("Reading the proposal…"), "{}", p.text());
+    *p.daemon().proposal.borrow_mut() = Some(Response::Proposal {
+        ticket: ulid_n(3),
+        hand: HAND.into(),
+        revision: 2,
+        proposal: prop,
+        new: Vec::new(),
+    });
+    p.app.poll_proposals();
+    assert!(p.text().contains("New column QA"), "{}", p.text());
+}
+
+/// A `CROWN.md` already as proposed has no line to read: it says so, is
+/// never `unread`, and Apply goes on (it arms, as every CROWN.md change).
+#[test]
+fn a_file_already_as_proposed_never_holds_apply() {
+    let b = crowned();
+    let base = proposal::rev_stamp(doc_of(PLAYBOOK).rev.unwrap());
+    let changes = [
+        json!({"crown_doc":"board","text":PROPOSED,"base":base}),
+        json!({"column":"TODO","set":{"description":"what is next"}}),
+    ];
+    let p = built(&b, PLAYBOOK, &changes, "Settle the playbook");
+    // The person wrote the same text in the meantime.
+    let mut page = page_for(b, &p, PROPOSED, (80, 24));
+    page.enter();
+    assert!(!row_of(&page, "Board CROWN.md").contains("unread"), "{}", page.text());
+    // Apply at once, the group never opened: nothing to read first.
+    cursor_to(&mut page, "Apply");
+    assert!(!row_of(&page, "Apply").contains("opens CROWN.md first"), "{}", page.text());
+    page.enter();
+    assert!(row_of(&page, "Apply").contains("enter again applies"), "{}", page.text());
+    page.enter();
+    assert_eq!(sent_of(&page, "apply_proposal").len(), 1, "{}", page.text());
+    // Opened, it says why there is no diff.
+    let mut page = page_for(crowned(), &p, PROPOSED, (120, 30));
+    page.enter();
+    assert!(page.text().contains("already matches the file"), "{}", page.text());
+}
+
+/// A click on `Clarify…` while a note is written does nothing: the note
+/// is kept and no question opens.
+#[test]
+fn a_click_on_clarify_keeps_the_note_being_written() {
+    let (mut p, _) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "Apply");
+    p.press(KeyCode::Char('n'));
+    p.typed("QA first");
+    let lines = p.lines();
+    let at = spot_of(&lines, "Clarify…");
+    click(&mut p.app, at);
+    let s = p.app.answers.sheet.as_ref().expect("still open");
+    assert!(s.note_edit.as_ref().is_some_and(|b| b.as_str() == "QA first"), "{}", p.text());
+    assert!(!p.text().contains("Ask claude ❯"), "{}", p.text());
+    p.untouched();
+}
+
+/// Words from the crown or the board are drawn scrubbed: a control byte
+/// in a held change's reason never reaches the screen.
+#[test]
+fn held_words_are_scrubbed() {
+    let b = crowned();
+    let p = built(&b, PLAYBOOK, &qa_changes(PLAYBOOK), REASON);
+    let mut now = b.clone();
+    now.columns.iter_mut().find(|c| c.name == "REVIEW").unwrap().settings.on_merged =
+        Some("TO\u{7}DO\u{202e}".into());
+    let mut page = page_for(now, &p, PLAYBOOK, (120, 30));
+    page.enter();
+    cursor_to(&mut page, "2  REVIEW");
+    page.enter();
+    // The buffer drops a control byte itself; the spans must not carry one.
+    let words = crate::ui::ticket::answers::open_block_words(&page.app, 100).join("\n");
+    assert!(words.contains("now TODO"), "{words}");
+    assert!(!words.contains('\u{7}') && !words.contains('\u{202e}'), "{words:?}");
+}
+
+/// A scroll asked past the diff's end is taken back to where the window
+/// went: the next Up moves at once.
+#[test]
+fn a_scroll_past_the_end_is_taken_back() {
+    let b = crowned();
+    let before: String = (1..=40).map(|n| format!("- rule {n}\n")).collect();
+    let after: String = (1..=40).map(|n| format!("- rule {n} kept\n")).collect();
+    let before = before.trim_end().to_string();
+    let base = proposal::rev_stamp(doc_of(&before).rev.unwrap());
+    let p = built(
+        &b,
+        &before,
+        &[json!({"crown_doc":"board","text":after.trim_end(),"base":base})],
+        "Reword every rule",
+    );
+    let mut page = page_for(b, &p, &before, (80, 24));
+    page.enter();
+    cursor_to(&mut page, "Apply");
+    page.enter();
+    // Page down to the diff's end: the last page asks past it.
+    let on_diff = |p: &Page| {
+        let s = p.app.answers.sheet.as_ref().expect("open");
+        App::change_item(s) == Some(crate::app::change_sheet::Item::Group(0))
+    };
+    for _ in 0..30 {
+        page.frame();
+        if !page.app.answers.diff_more.get() {
+            break;
+        }
+        page.press(KeyCode::PageDown);
+    }
+    page.frame();
+    assert!(!page.app.answers.diff_more.get() && on_diff(&page), "{}", page.text());
+    let asked = page.app.answers.sheet.as_ref().unwrap().change.as_ref().unwrap().diff_scroll;
+    assert!(asked > page.app.answers.diff_at.get(), "the last page asked past the end");
+    let bottom = page.text();
+    page.press(KeyCode::Up);
+    assert!(on_diff(&page), "still on the diff: {}", page.text());
+    assert_ne!(page.text(), bottom, "the first Up after an overshoot moves");
+}
+
+/// A global file that could not be read says so on its own group; the
+/// board's file, read fine, diffs as ever.
+#[test]
+fn a_files_error_is_its_own() {
+    let b = crowned();
+    let machine = mesimon_core::tier::MachineTiers::default();
+    let w =
+        proposal::World { board: &b, machine: &machine, global: doc_of(""), doc: doc_of(PLAYBOOK) };
+    let base = proposal::rev_stamp(doc_of(PLAYBOOK).rev.unwrap());
+    let changes = [
+        json!({"crown_doc":"global","text":"- every board: read ci/ diffs","base":"absent"}),
+        json!({"crown_doc":"board","text":PROPOSED,"base":base}),
+    ];
+    let input = proposal::Input { reason: "Two files", why: "", changes: &changes };
+    let prop = proposal::build(input, &w, &mut || String::new()).unwrap().proposal;
+    let d = serving(Some(&prop), PLAYBOOK);
+    *d.doc_error.borrow_mut() = Some("could not read global CROWN.md".into());
+    let d = Daemon { doc_error_scope: Some(CrownScope::Global), ..d };
+    let mut page = Page::served(
+        with_hands(b, vec![change_hand(HAND, "Two files", 1)]),
+        (120, 30),
+        Profile::TrueColor,
+        d,
+    );
+    page.enter();
+    cursor_to(&mut page, "Global CROWN.md");
+    if !page.text().contains("could not read global CROWN.md") {
+        page.enter();
+    }
+    let text = page.text();
+    assert_eq!(text.matches("could not read global CROWN.md").count(), 1, "{text}");
+    assert!(text.contains("@@"), "the board's file diffs: {text}");
+}

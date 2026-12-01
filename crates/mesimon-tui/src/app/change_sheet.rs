@@ -303,8 +303,12 @@ impl App {
         c.groups.iter().position(|g| {
             g.doc()
                 && g.changes.iter().any(|i| {
+                    let pending = c.pending.get(*i).copied().unwrap_or(false);
+                    // A file already as proposed has nothing to read.
                     c.keep.get(*i).copied().unwrap_or(false)
-                        && (c.pending.get(*i).copied().unwrap_or(false) || !self.change_read(s, *i))
+                        && (pending
+                            || (!matches!(c.verdict(*i), Some(Verdict::AlreadySo))
+                                && !self.change_read(s, *i)))
                 })
         })
     }
@@ -344,7 +348,10 @@ impl App {
     /// Whether Apply asks twice: a kept change carries an impact word (D5).
     pub(crate) fn change_arms(&self, s: &Sheet) -> bool {
         let Some(c) = s.change.as_ref() else { return false };
-        proposal::arms(&c.proposal, &c.keep, &self.proposal_world(), self.proposal_shared())
+        // Only what lands arms it: the rows under an armed Apply name the
+        // same changes (`change_impacts`).
+        let lands: Vec<bool> = (0..c.proposal.changes.len()).map(|i| c.lands(i)).collect();
+        proposal::arms(&c.proposal, &lands, &self.proposal_world(), self.proposal_shared())
     }
 
     /// What Space does on the cursor's row: `skip`, `keep`, or nothing.
@@ -383,9 +390,26 @@ impl App {
             _ => return,
         };
         let mut next = c.proposal.clone();
-        for i in reach {
-            if c.tickable(i, &c.status(i, &w)) {
-                next.set_skipped(i, word == "skip");
+        if word == "skip" {
+            for i in reach {
+                if c.tickable(i, &c.status(i, &w)) {
+                    next.set_skipped(i, true);
+                }
+            }
+        } else {
+            // Kept back in order: a change whose parent this same press keeps
+            // comes back with it (a new column and its settings).
+            let mut kept_now = std::collections::BTreeSet::new();
+            for i in reach {
+                let pending = c.pending.get(i).copied().unwrap_or(false);
+                let free = pending || !matches!(c.status(i, &w), Status::Held(_));
+                let parents = proposal::parents(&c.proposal, i)
+                    .into_iter()
+                    .all(|k| c.lands(k) || kept_now.contains(&k));
+                if free && parents {
+                    next.set_skipped(i, false);
+                    kept_now.insert(i);
+                }
             }
         }
         let skipped = next.skipped.clone();
@@ -398,6 +422,9 @@ impl App {
         if !written {
             return;
         }
+        // The body this computer holds keeps them too: a fold and a
+        // reopen at the same revision read it again.
+        self.remember_skips(ticket, &h.id, &next.skipped);
         if let Some(c) = self.answers.sheet.as_mut().and_then(|s| s.change.as_mut()) {
             c.proposal = next;
         }
@@ -515,10 +542,16 @@ impl App {
         // drew it.
         let more_down = self.answers.diff_more.get();
         let page = self.answers.diff_page.get().max(1);
+        // A scroll asked past where the window could go is taken back to
+        // where it went, so the next step up moves at once.
+        let reached = self.answers.diff_at.get();
         let on_doc = matches!(Self::change_item(&s), Some(Item::Group(g)) if c.groups[g].doc() && c.is_open(g));
         let moved = |app: &mut App, down: bool, step: usize| {
             let Some(sh) = app.answers.sheet.as_mut() else { return };
             let Some(ch) = sh.change.as_mut() else { return };
+            if on_doc {
+                ch.diff_scroll = ch.diff_scroll.min(reached);
+            }
             if on_doc && down && more_down {
                 ch.diff_scroll += step;
                 return;
@@ -639,7 +672,8 @@ impl App {
                 {
                     continue;
                 }
-                let line = (word.word(), impact_words(p, i, word, &w));
+                let words = mesimon_core::text::scrub_cells(&impact_words(p, i, word, &w), false);
+                let line = (word.word(), words);
                 if !out.contains(&line) {
                     out.push(line);
                 }

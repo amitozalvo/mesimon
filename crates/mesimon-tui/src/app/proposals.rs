@@ -129,7 +129,13 @@ impl App {
 
     /// The proposal behind hand `id`, read at the hand's revision.
     pub(crate) fn proposal_body(&self, ticket: Ulid, id: &str) -> Option<(&Proposal, &[usize])> {
-        match &self.proposal_entry(ticket, id)?.body {
+        let e = self.proposal_entry(ticket, id)?;
+        // Never an earlier revision's body under the hand as it is now.
+        let now = self.board.ticket(ticket)?.open_hands.iter().find(|h| h.id == id)?.revision;
+        if e.revision != now {
+            return None;
+        }
+        match &e.body {
             Body::Ready { proposal, new } => Some((proposal, new.as_slice())),
             _ => None,
         }
@@ -152,6 +158,11 @@ impl App {
     }
 
     /// The `CROWN.md` of `scope` as read for the proposals, when loaded.
+    /// Why `scope`'s `CROWN.md` could not be read, if it could not.
+    pub(crate) fn proposal_doc_error(&self, scope: CrownScope) -> Option<&str> {
+        self.proposals.docs[slot(scope)].as_ref().and_then(|d| d.error.as_deref())
+    }
+
     pub(crate) fn proposal_doc(&self, scope: CrownScope) -> Option<&DocRead> {
         self.proposals.docs[slot(scope)].as_ref().filter(|d| d.error.is_none())
     }
@@ -300,6 +311,8 @@ impl App {
         response: Response,
     ) {
         let body = match response {
+            // A body read for another revision is not this one's.
+            Response::Proposal { revision: r, .. } if r != revision => return,
             Response::Proposal { proposal, new, .. } => Body::Ready { proposal, new },
             Response::Err { message } if message.starts_with(ELSEWHERE) => Body::Elsewhere,
             Response::Err { message } => Body::Failed(message),
@@ -313,6 +326,20 @@ impl App {
             body,
             tried: Instant::now(),
         });
+    }
+
+    /// The person's skips, written to the daemon, kept on the body held
+    /// here too (so a reopen at the same revision has them).
+    pub(crate) fn remember_skips(&mut self, ticket: Ulid, id: &str, skipped: &[String]) {
+        if let Some(Body::Ready { proposal, .. }) = self
+            .proposals
+            .entries
+            .iter_mut()
+            .find(|e| e.ticket == ticket && e.hand == id)
+            .map(|e| &mut e.body)
+        {
+            proposal.skipped = skipped.to_vec();
+        }
     }
 
     /// Reads the `CROWN.md` files a live proposal changes: again when the

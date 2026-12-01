@@ -75,6 +75,8 @@ pub(super) struct Daemon {
     pub reads: Rc<std::cell::Cell<usize>>,
     /// A refusal for every `ReadCrownDoc`: a file there but unreadable.
     pub doc_error: Rc<RefCell<Option<String>>>,
+    /// The one file `doc_error` is about, where it is not both.
+    pub doc_error_scope: Option<mesimon_core::command::CrownScope>,
 }
 
 impl Daemon {
@@ -84,7 +86,10 @@ impl Daemon {
                 self.reads.set(self.reads.get() + 1);
                 self.proposal.borrow().clone()?
             }
-            Command::ReadCrownDoc { .. } if self.doc_error.borrow().is_some() => {
+            Command::ReadCrownDoc { scope }
+                if self.doc_error.borrow().is_some()
+                    && self.doc_error_scope.is_none_or(|s| s == *scope) =>
+            {
                 Response::Err { message: self.doc_error.borrow().clone().unwrap_or_default() }
             }
             Command::ReadCrownDoc { scope } => {

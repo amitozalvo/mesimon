@@ -944,6 +944,7 @@ pub(super) fn splice(
     let (lines, caret, focus) = block(app, s, h, width);
     let mut drawn = Drawn::default();
     app.answers.diff_more.set(false);
+    app.answers.diff_at.set(0);
     let (insert, removed) = if 1 + body + lines.len() <= room {
         drawn.caret = caret;
         drawn.lines = lines
@@ -1001,6 +1002,9 @@ pub(super) fn splice(
             let n = shown_of(from);
             app.answers.diff_more.set(bottom >= from + n);
             app.answers.diff_page.set(n.saturating_sub(1).max(1));
+            if let Some(head) = app.answers.diff_head.get() {
+                app.answers.diff_at.set(from.saturating_sub(head + off));
+            }
         }
         let shown_n = shown_of(from);
         let top_cut = from > 0;
@@ -1037,6 +1041,18 @@ pub(super) fn splice(
     let spliced = Spliced { key, head, run, at: end - removed, removed, inserted };
     app.answers.spliced.set(Some(spliced));
     Some((doc, spliced))
+}
+
+/// The open hand's rows as the block lays them, each the raw words of its
+/// spans: what reaches the terminal before any buffer drops a byte.
+#[cfg(test)]
+pub(crate) fn open_block_words(app: &App, width: usize) -> Vec<String> {
+    let Some((s, h)) = app.sheet_hand() else { return Vec::new() };
+    block(app, s, h, width)
+        .0
+        .iter()
+        .map(|b| b.line.spans.iter().map(|sp| sp.content.as_ref()).collect())
+        .collect()
 }
 
 #[cfg(test)]

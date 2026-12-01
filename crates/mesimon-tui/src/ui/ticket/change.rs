@@ -245,9 +245,13 @@ fn change_right(
     match (status, c.verdict(i)) {
         // A file not read yet says so on its group's head.
         _ if c.pending.get(i).copied().unwrap_or(false) => {}
-        (Status::Held(why), _) | (_, Some(Verdict::Held(why))) => states.push(why.clone()),
+        (Status::Held(why), _) | (_, Some(Verdict::Held(why))) => {
+            states.push(mesimon_core::text::scrub_cells(why, false))
+        }
         (_, Some(Verdict::Needs(k))) => states.push(format!("needs change {}", group_no(c, *k))),
-        (_, Some(Verdict::Refused(why))) => states.push(why.clone()),
+        (_, Some(Verdict::Refused(why))) => {
+            states.push(mesimon_core::text::scrub_cells(why, false))
+        }
         _ if p.is_skipped(i) => {}
         _ => {
             if let Op::RenameColumn { col, .. } = &p.changes[i].op {
@@ -312,7 +316,10 @@ fn group_right(app: &App, s: &Sheet, lit: bool, c: &ChangeSheet, g: usize) -> Ve
     } else {
         let mut words: Vec<proposal::Impact> = Vec::new();
         for i in group.changes.iter().filter(|i| !p.is_skipped(**i)) {
-            if matches!(c.status(*i, &w), Status::Held(_)) {
+            // The words of what lands, as Apply's arm names them; a file not
+            // read yet speaks for itself.
+            let pending = c.pending.get(*i).copied().unwrap_or(false);
+            if matches!(c.status(*i, &w), Status::Held(_)) || (!pending && !c.lands(*i)) {
                 continue;
             }
             for m in proposal::impact(p, *i, &w, app.proposal_shared()) {
@@ -326,7 +333,12 @@ fn group_right(app: &App, s: &Sheet, lit: bool, c: &ChangeSheet, g: usize) -> Ve
         if held {
             states.push("changed since".into());
         }
-        if group.doc() && group.changes.iter().any(|i| c.keep[*i] && !app.change_read(s, *i)) {
+        let unread = |i: &usize| {
+            c.keep[*i]
+                && !matches!(c.verdict(*i), Some(Verdict::AlreadySo))
+                && !app.change_read(s, *i)
+        };
+        if group.doc() && group.changes.iter().any(unread) {
             states.push("unread".into());
         }
     }
@@ -545,7 +557,13 @@ fn change_row(
             out.push(Built::of(bar_row(
                 theme,
                 lit,
-                vec![Span::raw(pad), Span::styled(format!("was {}", r.before), theme.dim2())],
+                vec![
+                    Span::raw(pad),
+                    Span::styled(
+                        mesimon_core::text::scrub_cells(&format!("was {}", r.before), false),
+                        theme.dim2(),
+                    ),
+                ],
                 width,
                 Style::default(),
             )));
@@ -637,10 +655,29 @@ fn diff(app: &App, lit: bool, c: &ChangeSheet, i: usize, width: usize) -> Vec<Bu
         };
         out.push(Built::of(bar_row(theme, lit, spans, width, Style::default())));
     }
+    // A file already as proposed has no line to show: one quiet row says
+    // so, and it is the row that reads it.
+    if out.len() == usize::from(global_path(p, i)) {
+        out.push(Built::of(bar_row(
+            theme,
+            lit,
+            vec![Span::raw("      "), Span::styled("already matches the file", theme.dim2())],
+            width,
+            Style::default(),
+        )));
+    }
     if let Some(b) = out.last_mut() {
         b.read = Some(i);
     }
     out
+}
+
+/// Whether change `i` is the global file's, whose diff opens on its path.
+fn global_path(p: &proposal::Proposal, i: usize) -> bool {
+    matches!(
+        p.changes.get(i).map(|c| &c.op),
+        Some(Op::CrownDoc { scope: mesimon_core::command::CrownScope::Global, .. })
+    )
 }
 
 /// The open group's rows under its head.
@@ -672,11 +709,14 @@ fn group_body(
                 if app.proposal_docs_loaded(p, i) {
                     out.extend(diff(app, lit, c, i, width));
                 } else {
-                    let words =
-                        match app.proposals.docs.iter().flatten().find_map(|d| d.error.clone()) {
-                            Some(e) => e,
-                            None => "reading CROWN.md…".into(),
-                        };
+                    let scope = match &p.changes[i].op {
+                        Op::CrownDoc { scope, .. } => *scope,
+                        _ => mesimon_core::command::CrownScope::Board,
+                    };
+                    let words = match app.proposal_doc_error(scope) {
+                        Some(e) => e.to_string(),
+                        None => "reading CROWN.md…".into(),
+                    };
                     out.extend(sentence(app, lit, &words, width));
                 }
             }
@@ -793,6 +833,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
     let mut focus: Option<(usize, usize)> = None;
     let mut caret = None;
     let typing = s.note_edit.is_some();
+    app.answers.diff_head.set(None);
     for (g, _) in c.groups.iter().enumerate() {
         let at = items.iter().position(|it| *it == Item::Group(g));
         let selected = !typing && cursor == Some(Item::Group(g));
@@ -810,6 +851,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         let room = width.saturating_sub(lead_w + super::super::super::spans_width(&right) + 4);
         let long = summary(app, c, g, open, false);
         let words = if long.width() <= room { long } else { summary(app, c, g, open, true) };
+        let words = mesimon_core::text::scrub_cells(&words, false);
         let left = vec![
             Span::styled(lead.to_string(), label_style),
             Span::styled(format!("{tick} "), theme.base()),
@@ -830,6 +872,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             // A group's diff is read down from its head (`diff_scroll`).
             let top = (head_line + c.diff_scroll).min(out.len() - 1);
             focus = Some((top, out.len() - 1));
+            app.answers.diff_head.set(Some(head_line));
         }
         if let Some(Item::Change(i)) = cursor {
             if c.groups[g].changes.contains(&i) {
@@ -946,11 +989,12 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
     out.push(blank(theme, lit));
     let from = out.len();
     let (mut lines, _) = row_lines(app, lit, &row, idx, selected, width, Extra::None);
+    // A click reaches it as a row (`point_answer`), never while a note is
+    // written.
     for b in &mut lines {
         if typing {
             b.row = None;
         }
-        b.clarify = Some((2, width as u16));
     }
     out.extend(lines);
     if selected {
