@@ -1399,6 +1399,8 @@ mod tests {
                 seat.stop();
                 assert!(!plan(&seat.title("reviewing", 5)));
                 assert_eq!(seat.rec.agy_tray.len(), 2);
+                assert!(seat.rec.agy_touched.is_empty(), "neither is a note owed");
+                assert_eq!(seat.rec.agy_pending.len(), 1, "only the summary's");
             });
         }
 

@@ -2621,7 +2621,7 @@ pub(crate) mod tests {
             .map(|s| (s.state.clone(), s.agy_tray.len()))
             .collect();
         assert!(
-            trays.iter().all(|(s, n)| (*n == 1) == s.has_pane() || *s == SessionState::Sleeping),
+            trays.iter().all(|(s, n)| (*n == 1) == (s.has_pane() || *s == SessionState::Sleeping)),
             "{trays:?}"
         );
         assert_eq!(trays.iter().filter(|(_, n)| *n == 1).count(), 2, "{trays:?}");

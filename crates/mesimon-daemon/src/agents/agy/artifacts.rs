@@ -215,8 +215,11 @@ pub(super) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
 /// Whether a sidecar in the lead's folder modified at or after `since_ms`
 /// asks for feedback. Only one read whole says so: a sidecar caught half
 /// written must not hold the seat on a plan until the next prompt, and the
-/// tray already holds what this seat saw written.
+/// tray already holds what this seat saw written. A second's slack covers
+/// a filesystem clock that trails the daemon's: Linux stamps an mtime from
+/// `CLOCK_REALTIME_COARSE`, up to a tick behind `now_ms`.
 fn feedback_since(brain: &Path, lead: &str, since_ms: u64) -> bool {
+    let since_ms = since_ms.saturating_sub(1_000);
     let Some(dir) = conversation(brain, lead) else { return false };
     let Ok(entries) = rustix::fs::Dir::read_from(&dir) else { return false };
     entries.flatten().any(|entry| {
