@@ -250,9 +250,13 @@ impl BoardInput {
                 && !observation.transport_held()
         });
         let native_shell = self.native_shell.as_ref().is_some_and(|shell| shell.thread == r.thread);
+        // A failed turn is over and the thread takes the next one (T-1625):
+        // `Idle`-only deferred a crown's ask there on every pass.
         let idle = !native_shell
-            && ((matches!(ledger.state(), SessionState::Idle { .. })
-                && !observation.snapshot.observation_hold)
+            && ((matches!(
+                ledger.state(),
+                SessionState::Idle { .. } | SessionState::Failed { .. }
+            ) && !observation.snapshot.observation_hold)
                 || dismisses_this_plan);
         let running = ledger.state() == &SessionState::Running
             && !observation.native_requests.values().any(|req| req.role == Role::Foreground);
@@ -736,6 +740,62 @@ mod tests {
             assert!(!supports(version, true), "{version}");
         }
         assert!(!supports("0.172.0", false));
+    }
+
+    /// T-1625: a turn that ended `failed` is over and its thread takes the
+    /// next, so a bound seat's start goes out as `turn/start` there, as at an
+    /// idle; an observation hold still defers it.
+    #[test]
+    fn codex_board_start_goes_out_after_a_failed_turn_unless_held() {
+        for held in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = runtime_config(dir.path());
+            let mut observation = super::super::tests::selected();
+            observation.snapshot.bound_input = true;
+            let turn = |method, status: Option<&str>| {
+                let mut t = json!({"id":"turn","items":[]});
+                if let Some(status) = status {
+                    t["status"] = json!(status);
+                }
+                json!({"method":method,"params":{"threadId":"main","turn":t}})
+            };
+            observation.incoming(&config, turn("turn/started", None)).unwrap();
+            observation.incoming(&config, turn("turn/completed", Some("failed"))).unwrap();
+            assert!(
+                matches!(observation.ledger.as_ref().unwrap().state(), SessionState::Failed { .. }),
+                "{:?}",
+                observation.ledger.as_ref().unwrap().state()
+            );
+            assert_eq!(observation.snapshot.turn_id.as_deref(), Some("turn"));
+            observation.snapshot.observation_hold = held;
+            let mut input = BoardInput::default();
+            let request = Request {
+                id: uuid::Uuid::new_v4(),
+                session: config.session,
+                generation: config.generation,
+                thread: "main".into(),
+                expires: u64::MAX,
+                dismissed_plan: None,
+                action: Action::Start {
+                    text: "carry on".into(),
+                    plan: false,
+                    expected_turn: Some("turn".into()),
+                },
+            };
+            write_json(&dispatch::mailbox(&config.snapshot_path, config.generation), &request)
+                .unwrap();
+            let sent = input.next(&config, &mut observation).unwrap();
+            let outcome = &observation.snapshot.receipt.as_ref().unwrap().outcome;
+            if held {
+                assert!(sent.is_none(), "{sent:?}");
+                assert_eq!(*outcome, Outcome::Deferred);
+            } else {
+                let sent = sent.expect("a start on a failed turn goes out");
+                assert_eq!(sent["method"], "turn/start");
+                assert_eq!(sent["params"]["input"][0]["text"], "carry on");
+                assert_eq!(*outcome, Outcome::Pending);
+            }
+        }
     }
 
     #[test]

@@ -167,10 +167,17 @@ pub fn is_mid_turn(s: &SessionRecord) -> bool {
 /// `sleep_eligible` starts here before it adds what only it knows (the bulk
 /// sweep's age floor, the Codex observation hold, a shell's live children).
 /// A stop on a limit (T-808) or a plan can also be parked deliberately,
-/// keeping the conversation for a wake on this tier or another.
+/// keeping the conversation for a wake on this tier or another. So can a
+/// failed turn (T-1625): T-899's reading, a turn over with the agent at its
+/// composer. Only deliberately: a failure is the person's to see, so the
+/// bulk sweep, the inactivity park and a column's timer leave it, as they
+/// leave a plan.
 pub fn sleep_eligible(kind: SessionKind, state: &SessionState) -> Result<(), &'static str> {
     if kind.is_agent() {
-        if *state == (SessionState::RequiresAction { reason: Reason::Plan }) {
+        if matches!(
+            state,
+            SessionState::RequiresAction { reason: Reason::Plan } | SessionState::Failed { .. }
+        ) {
             return Ok(());
         }
         return bulk_sleep_eligible(kind, state);
@@ -870,5 +877,28 @@ mod shell_bulk_close_tests {
                 assert!(bulk_sleep_eligible(kind, &state).is_err(), "{kind:?} {state:?}");
             }
         }
+    }
+
+    /// T-1625: a failed turn ended with the agent at its composer, so the
+    /// crown's `sleep_agent` and a person's `z`/`x` park it; the bulk roads
+    /// leave it for the person to see.
+    #[test]
+    fn only_deliberate_sleep_parks_a_failed_turn() {
+        use crate::board::FailReason;
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            for reason in [
+                FailReason::Server,
+                FailReason::InvalidRequest,
+                FailReason::ModelNotFound,
+                FailReason::MaxOutputTokens,
+                FailReason::Unknown,
+            ] {
+                let failed = SessionState::Failed { reason };
+                assert_eq!(sleep_eligible(kind, &failed), Ok(()), "{kind:?} {reason:?}");
+                assert!(bulk_sleep_eligible(kind, &failed).is_err(), "{kind:?} {reason:?}");
+            }
+        }
+        let failed = SessionState::Failed { reason: FailReason::Unknown };
+        assert_eq!(sleep_eligible(SessionKind::Bash, &failed), Err("no live shell to sleep"));
     }
 }

@@ -1096,8 +1096,8 @@ pub fn tools() -> Vec<Value> {
             "description": "Parks another mesimon ticket's agent (crown only), as x on its \
                             card does: the conversation is kept, and a person's c wakes \
                             it, or start_agent one the crown started. Only an agent the \
-                            crown started or one on a ticket it watches, once idle or \
-                            stopped on a plan or a usage limit. A parked agent holds no seat in the crown's \
+                            crown started or one on a ticket it watches, once idle, \
+                            stopped on a plan or a usage limit, or ended on an error. A parked agent holds no seat in the crown's \
                             budget until it is woken, so parking a finished worker frees its \
                             seat; move_ticket then closes its ticket in the done column, and \
                             archive_ticket, where the board lets it, reclaims its worktree.",

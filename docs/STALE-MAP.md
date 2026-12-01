@@ -56511,3 +56511,62 @@ reproduced it at `artifact_count: 5`. It is a separate ticket.
     `write-tray`, a total count, and `reviewing` at every lead idle while its tray stands;
   - `cargo ut`, `agy_e2e::`;
   - the full workspace suite is owed after merge (`board.rs` schema, `server.rs`).
+## A failed turn parks, and a failed Codex seat takes its words (T-1625, 2026-12-01, "Allow sleep_agent to park failed sessions and unblock asks")
+
+**Seen.** On 2026-11-30 the crown's Codex worker T-1622 ended its turn `Failed{Unknown}`: a
+refusal banner over a composer that waited for input. `sleep_agent` refused it ("agent still
+awake — only idle sessions sleep"). The crown's `deliver: idle` ask read `ask_agent_sent` 8 ms
+after `queued`, then sat for 2.3 h until a daemon restart re-parked it (`prompt_resent`).
+
+**Where it stalled.**
+- **The park:** `quiet::sleep_eligible` takes an agent at a plan, `Idle` or a stop on a limit
+  (T-808). `Failed` was never there, though T-899 reads it as a turn over with the agent at its
+  composer.
+- **The ask, on Codex alone:** the queue let the words out, because `session_takes_words` takes
+  `Failed` (T-899). `paste_at` then hands a Codex seat's words to `codex_park`, and three gates
+  each required `Idle`:
+  - `codex_ready`, set from the runtime's snapshot;
+  - `codex_input_waiting`, which `drive_codex_inputs` reads for the paste road and the bound
+    start alike;
+  - the runtime's `BoardInput::frame`, whose `idle` defers a bound `Action::Start`. Widening
+    only the daemon's two gates would have dispatched a deferred start on every pass. A cold
+    review of the plan found this; the fake runtime accepts any start, so no e2e would.
+
+  T-899 fixed the Claude road and never reached these.
+
+**Decided.**
+- `quiet::sleep_eligible` takes `Failed` for an agent beside the plan: a deliberate park only (the
+  crown's `sleep_agent`, a person's `z`/`x`, the TUI's pre-judgement). `bulk_sleep_eligible` is
+  unchanged, so the automatic sweep, the inactivity park and a column's timer leave a failure for
+  the person to see, as they leave a plan. The refusal words are unchanged.
+- `codex_ready`, `codex_input_waiting` and `BoardInput::frame`'s `idle` take `Idle | Failed`. Each
+  keeps its other conditions: no observation hold, nothing pressed or dispatched, the composer read
+  `input_ready`, and the expected turn.
+- `sleep_agent`'s description adds "or ended on an error"; the tool-text size tests in `cargo ut`
+  still pass.
+
+**Not changed.** `session_idle` (plan relaunch) and `session_at_rest` (tier switch) stay strict,
+as T-899 left them: a tier switch on a failed seat is a separate question.
+`probe_codex_startup`'s `past_onboarding` keeps `Idle`, since a launch has no failed turn.
+
+**No rig case.** The crown already called `sleep_agent` on the failed seat unprompted, which is
+how this was found. The board's refusal was the defect, not the model's wording, so no words have
+to be found (the T-816 reading).
+
+Checks:
+- **Unit tests:**
+  - `quiet::only_deliberate_sleep_parks_a_failed_turn`: every `FailReason` × Claude, Codex and
+    Agy; bulk refuses; a shell does not change.
+  - `board_input::codex_board_start_goes_out_after_a_failed_turn_unless_held`: `turn/start` after
+    a `failed` `turn/completed`, and `Deferred` under an observation hold.
+- **e2e:** `provider_e2e::a_failed_codex_worker_takes_the_crown_s_ask_and_sleep_agent_parks_it`.
+  It covers a paste-road ask typed into the failed seat, a bound `turn/start` on a second
+  failure, and `sleep_agent` parking a third. With the server gates reverted it timed out at "the
+  ask is typed into the failed seat".
+- **Runs:**
+  - `cargo ut --no-fail-fast` green;
+  - `provider_e2e::` (47/47) and `crown_e2e::` (129/129);
+  - `cargo build --workspace`.
+- **Rerun:** `codex::runtime::tests::working_relay_survives_descendant_esrch` failed in the first
+  `cargo ut` and passed alone three times. It is outside this diff.
+- **Owed:** the full workspace suite after merge (`mcp.rs`, `server.rs`).

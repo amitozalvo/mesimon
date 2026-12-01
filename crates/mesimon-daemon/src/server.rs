@@ -6269,7 +6269,11 @@ impl Daemon {
                     );
                 }
             }
-            if !snapshot.observation_hold && matches!(snapshot.state, SessionState::Idle { .. }) {
+            // A failed turn is over with the composer back (T-899), so the
+            // runtime reads it ready for words as an idle (T-1625).
+            if !snapshot.observation_hold
+                && matches!(snapshot.state, SessionState::Idle { .. } | SessionState::Failed { .. })
+            {
                 self.codex_ready.insert(id);
             } else {
                 self.codex_ready.remove(&id);
@@ -6780,12 +6784,14 @@ impl Daemon {
         dirty
     }
 
-    /// A Codex seat with words to go in at its idle: a title to prefill,
+    /// A Codex seat with words to go in at its idle, or at a failed turn's
+    /// end (T-1625: the queue lets a crown's ask out there, T-899, and an
+    /// `Idle`-only gate kept it parked for good): a title to prefill,
     /// words parked or a `/plan` owed, none pressed yet, and the runtime
     /// reading it ready.
     fn codex_input_waiting(&self, s: &SessionRecord) -> bool {
         s.kind == SessionKind::Codex
-            && matches!(s.state, SessionState::Idle { .. })
+            && matches!(s.state, SessionState::Idle { .. } | SessionState::Failed { .. })
             && (s.pending_prefill || s.pending_submit || s.codex_plan_owed || self.parked(s.id))
             && !s.codex_submit_sent
             && s.codex_dispatch.is_none()

@@ -10,10 +10,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use mesimon_core::board::{
-    AgentProvider, ExitReason, SessionKind, SessionRecord, SessionState, StopReason,
+    AgentProvider, ExitReason, FailReason, SessionKind, SessionRecord, SessionState, StopReason,
     WorkspaceStrategy, CODEX_RESUME_FAILED,
 };
-use mesimon_core::command::{AgentTicketView, Command, PendingAction, Response, StartPrompt};
+use mesimon_core::command::{
+    AgentTicketView, Command, Deliver, PendingAction, Response, StartPrompt,
+};
 use mesimon_core::Principal;
 use serde_json::{json, Value};
 
@@ -1791,6 +1793,70 @@ fn a_bound_codex_crown_ask_settles_as_board_authored_and_keeps_the_hand() {
     assert_eq!(request["thread"], rec.codex_thread_id.unwrap());
     assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "handed");
     assert_eq!(c.board().ticket(worker).unwrap().raised.as_ref(), Some(&raised));
+}
+
+/// A Codex worker whose turn ended `failed` (T-1625: a refusal banner over a
+/// composer that waits) takes the crown's `deliver: idle` ask, typed on the
+/// paste road and as a bound `turn/start`, and `sleep_agent` parks it. Before,
+/// the queue let the words out (T-899) and the Codex input gate, `Idle` only,
+/// kept them parked until a restart, and the park was refused "still awake".
+#[test]
+fn a_failed_codex_worker_takes_the_crown_s_ask_and_sleep_agent_parks_it() {
+    let Some(h) = Fixture::boot("provider-failed-codex") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let crown_ticket = ticket(&mut c, "crown coordinator", None);
+    let crown_id = c.spawn_claude(crown_ticket);
+    h.codex_ready(&mut c, crown_id);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_ticket }), Response::Ok));
+    h.control(crown_id, json!({"state":{"state":"running"},"turn_id":"crown-active"}));
+    c.await_state(crown_id, "crown stays in its own turn", |s| *s == SessionState::Running);
+
+    let worker = ticket(&mut c, "worker whose turn fails", None);
+    assert!(matches!(c.crown_start(crown_id, "T-2", "worktree"), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "worker seat spawned", || {
+        c.board().live_agent(worker).is_some()
+    });
+    let id = c.board().live_agent(worker).unwrap().id;
+    h.codex_ready(&mut c, id);
+    wait_until(Duration::from_secs(10), "initial brief submitted", || submits(&h, id) == 1);
+    h.control(id, json!({"state":{"state":"running"},"turn_id":"initial-turn"}));
+    c.await_state(id, "initial brief started", |s| *s == SessionState::Running);
+    let failed = SessionState::Failed { reason: FailReason::Unknown };
+    let fail = json!({"state":"failed","reason":"unknown"});
+
+    // The paste road: typed into the composer the failed turn left.
+    h.control(id, json!({"state":fail,"turn_id":"initial-turn"}));
+    c.await_state(id, "the first turn failed", |s| *s == failed);
+    let answer = c.crown_ask(crown_id, "T-2", "try again", Deliver::Idle, None);
+    assert!(matches!(answer, Response::AgentAsked { .. }), "{answer:?}");
+    wait_until(Duration::from_secs(15), "the ask is typed into the failed seat", || {
+        submits(&h, id) == 2
+    });
+    c.await_state(id, "the ask started a turn", |s| *s == SessionState::Running);
+    wait_until(Duration::from_secs(10), "the ask is taken", || !session(&mut c, id).pending_submit);
+
+    // The bound road: a `turn/start` on the failed turn's thread.
+    h.control(id, json!({"state":fail,"bound_input":true,"consume_rpc":true}));
+    c.await_state(id, "the second turn failed", |s| *s == failed);
+    let words = "carry on from where it stopped";
+    let answer = c.crown_ask(crown_id, "T-2", words, Deliver::Idle, None);
+    assert!(matches!(answer, Response::AgentAsked { .. }), "{answer:?}");
+    c.await_state(id, "the bound ask started a turn", |s| *s == SessionState::Running);
+    assert_eq!(submits(&h, id), 2, "a bound start presses no key");
+    let rpc = std::fs::read_to_string(h.owner.dir.join(format!("{id}.rpc"))).unwrap();
+    let request: Value = serde_json::from_str(rpc.lines().last().unwrap()).unwrap();
+    assert_eq!(request["action"]["Start"]["text"], words);
+    wait_until(Duration::from_secs(10), "the bound ask is taken", || {
+        !session(&mut c, id).pending_submit
+    });
+
+    // A failed seat parks on the crown's word, conversation kept.
+    h.control(id, json!({"state":fail,"bound_input":true,"consume_rpc":true,"hold":false}));
+    c.await_state(id, "the third turn failed", |s| *s == failed);
+    let parked = c.crown_sleep(crown_id, "T-2");
+    assert!(matches!(parked, Response::AgentTicketUpdated { .. }), "{parked:?}");
+    c.await_state(id, "the failed seat is parked", |s| *s == SessionState::Sleeping);
 }
 
 /// The crown's `/new` into a bound Codex worker (T-1623), on Codex 0.172's
