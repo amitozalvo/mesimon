@@ -112,6 +112,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     crate::mouse::forget_hints();
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
+    // So is a muted conversation (T-1611): a frame that draws no zone (the
+    // narrow page) leaves the pointer its latest-ask rows.
+    app.preview_muted.set(false);
     app.tip_area.replace(None);
     app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);

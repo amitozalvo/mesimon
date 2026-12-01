@@ -1445,7 +1445,6 @@ fn draw_preview(
     };
     // Until something below measures a document, there is nothing to page.
     app.preview.view.set(View::default());
-    app.preview_muted.set(false);
     app.preview_measured();
     // The selected session's latest assistant reply, wrapped into whatever
     // height the zone has left. Absent transcript (bash, fresh spawn) means

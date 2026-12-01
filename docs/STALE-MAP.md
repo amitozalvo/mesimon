@@ -56296,7 +56296,10 @@ page lays it out and every cell through `Theme::muted` (T-1579's ink), the line'
 the person's prompt ground goes; every underline is stripped, so neither a link nor the
 renderers' sentinel marks (ticket keys, picks, questions) reach `pick::paint`. It is a picture:
 `page_doc` and `page_shown_keys` are cleared after the window (no `^n`, no Enter on a hidden
-link, no tip), `App::preview_muted` keeps `answers::latest_hits` from taking its rows; `{ }`
+link, no tip), `App::preview_muted` keeps `answers::latest_hits` from taking its rows (reset at
+the top of every frame in `ui::draw`, beside `live_rect`: reset in `draw_preview` alone, a wide
+wake left it set on a narrow page, which draws no zone, and its latest-ask rows lost the pointer;
+cold code review); `{ }`
 still page it (the window is the conversation's own key, the width with `GUTTER` as the other
 branches pass it). Its room is what the real foot box leaves (`foot_rows`, shared with the foot
 code: 3 rows, or 3–5 with a queued ask), so the box and a queued ask are never dropped; under
@@ -56316,4 +56319,5 @@ still says "opens".
   underline, no `selected_bg`, no `^n` target, golden `ticket_waking_120x30`; owed words and the
   fresh start unchanged; frame 1 before the poll; a long queued ask's box whole; every height
   8–30 keeps the list's and the box's rows where a fresh start has them; muted until the capture,
-  own inks after). Existing launch goldens unchanged; `cargo ut` green.
+  own inks after) and `a_wide_wakes_mute_ends_with_its_frame`, which fails with the reset back in
+  `draw_preview` alone. Existing launch goldens unchanged; `cargo ut` green.

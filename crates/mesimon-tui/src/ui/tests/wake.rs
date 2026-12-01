@@ -195,3 +195,17 @@ fn a_wake_keeps_the_conversation_until_the_panes_first_capture() {
     );
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// The mute is the frame's that draws it (T-1611 cold read): a narrow page
+/// draws no zone, and a wide wake's mute must not keep the pointer off the
+/// latest-ask rows there (`answers::latest_hits`).
+#[test]
+fn a_wide_wakes_mute_ends_with_its_frame() {
+    let (app, path) = app_waking("twake-narrow");
+    let _ = render(&app, 120, 30);
+    assert!(app.preview_muted.get(), "the wide wake draws it muted");
+    let narrow = super::super::ticket::TWO_ZONE_MIN_W - 1;
+    let lines = render(&app, narrow, 30);
+    assert!(!app.preview_muted.get(), "the narrow frame draws nothing muted: {lines:#?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
