@@ -245,6 +245,8 @@ function fixture() {
     // The crown's acts on the ticket (T-1264), sent whole with each page;
     // undefined is an older host's page, which carries none.
     acts: undefined,
+    // The person's delivered answers (T-1610), sent whole with each page.
+    handAnswers: undefined,
     conversation: "conversation-a",
     transcriptAsks: [],
     transcriptHold: false,
@@ -257,7 +259,8 @@ function fixture() {
       const rows = within.slice(-8);
       const from = within.length > 8 ? rows[0].at : floor;
       return { result: "transcript", conversation: this.conversation, rows, from, end: top,
-        ...(from > 0 ? { next_before: from } : {}), ...(this.acts ? { acts: this.acts } : {}) };
+        ...(from > 0 ? { next_before: from } : {}), ...(this.acts ? { acts: this.acts } : {}),
+        ...(this.handAnswers ? { answers: this.handAnswers } : {}) };
     },
     releaseTranscript() {
       for (const release of this.heldTranscript.splice(0)) release();
@@ -3333,6 +3336,33 @@ async function chatFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => {
       delete fixture.tickets[0].crowned;
       fixture.acts = undefined;
+      fixture.update();
+    });
+    // The person's answer to a raised hand (T-1610), as the ticket page
+    // shows it (T-1607): the prompt holding the words the daemon composed
+    // (a question back with the ask quoted) reads as the person's question,
+    // and a noted choice as the choice and its note.
+    await page.evaluate(() => {
+      const t0 = Date.now() - 300000;
+      fixture.conversation = "conversation-answers";
+      fixture.transcript = [
+        { at: 0, kind: "reply", text: "Which paper for the invitations?", ms: t0 },
+        { at: 10, kind: "prompt", text: "Is the silk heavier?\n> Which paper for the invitations?\nUpdate this ask or withdraw it if resolved.", ms: t0 + 60000 },
+        { at: 20, kind: "reply", text: "Yes, 300 gsm.", ms: t0 + 90000 },
+        { at: 30, kind: "prompt", text: "Silk, 300 gsm\nNote: Heavier stock please.", ms: t0 + 120000 },
+      ];
+      fixture.handAnswers = [
+        { ms: t0 + 59000, words: "c0bbd10f628aeb37", text: "Is the silk heavier?" },
+        { ms: t0 + 119000, words: "8a3f58f6bb5cb1c4", text: "Silk, 300 gsm\nNote: Heavier stock please." },
+      ];
+    });
+    await until(page, () => document.querySelector("#chat").textContent.includes("Yes, 300 gsm."));
+    assert.deepEqual(await chat.locator(".chat-prompt:not(.chat-ghost) p").evaluateAll((ps) => ps.map((p) => p.innerText)),
+      ["Is the silk heavier?", "Silk, 300 gsm\nNote: Heavier stock please."]);
+    assert.equal(await chat.getByText("Update this ask", { exact: false }).count(), 0, "the daemon's quote never shows");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-chat-hand-answers.png`) });
+    await page.evaluate(() => {
+      fixture.handAnswers = undefined;
       fixture.update();
     });
     // A raised hand (T-1304), as the ticket page draws it (T-1155): each

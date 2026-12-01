@@ -257,6 +257,7 @@ pub fn read_transcript_reply_observing(
         end: page.end,
         next_before: page.next_before,
         acts: None,
+        answers: None,
     })
 }
 
@@ -624,6 +625,90 @@ mod tests {
                 RecoverySample::Transcript,
             ] {
                 assert!(recovery.poll(&record, sample, u64::MAX).is_empty());
+            }
+        }
+    }
+
+    /// T-1610: a delivered answer's prompt, in each provider's own record,
+    /// is the row a phone's page swaps for the person's words: the host's
+    /// read of it keys as the dispatch did, and the answer the page is sent
+    /// beside it names that key and the person's words and note alone.
+    #[test]
+    fn a_delivered_answer_s_prompt_keys_as_the_phone_s_answer_on_every_provider() {
+        use mesimon_core::crownact::words_key;
+        use mesimon_core::mesophon::{AnswerRow, Reply, RowKind};
+        use mesimon_core::person_hand::{delivered_to, OpenHand, CLARIFY_TAIL};
+        use serde_json::json;
+        let session = uuid::Uuid::from_u128(51);
+        let at = "2027-01-15T08:00:01Z";
+        let sent_ms = 1_800_000_000_000u64;
+        let ask = "Which paper for the invitations?";
+        let noted = "Silk, 300 gsm\nNote: Heavier stock please.";
+        let clarify = format!("Is the silk heavier?\n> {ask}\n{CLARIFY_TAIL}");
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            for (words, shown, response) in [
+                (
+                    noted.to_string(),
+                    noted,
+                    json!({"kind":"answer","text":"Silk, 300 gsm","note":"Heavier stock please."}),
+                ),
+                (
+                    clarify.clone(),
+                    "Is the silk heavier?",
+                    json!({"kind":"clarify","text":"Is the silk heavier?"}),
+                ),
+            ] {
+                let line = match kind {
+                    SessionKind::Claude => json!({"uuid":"u1","type":"user","timestamp":at,
+                        "message":{"role":"user","content":words}}),
+                    SessionKind::Codex => json!({"timestamp":at,"type":"response_item",
+                        "payload":{"type":"message","role":"user",
+                                   "content":[{"type":"input_text","text":words}]}}),
+                    _ => json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT",
+                        "status":"DONE","created_at":at,
+                        "content":format!("<USER_REQUEST>\n{words}\n</USER_REQUEST>")}),
+                };
+                let path = dir.path().join(format!("{kind:?}-{}.jsonl", words.len()));
+                std::fs::write(&path, format!("{line}\n")).unwrap();
+                let Some(Reply::Transcript { rows, .. }) =
+                    read_transcript_reply(kind, &path, transcript::Ask::default(), None)
+                else {
+                    panic!("{kind:?}: a page")
+                };
+                let prompt = rows
+                    .iter()
+                    .find(|r| r.kind == RowKind::Prompt)
+                    .unwrap_or_else(|| panic!("{kind:?}: a prompt in {rows:?}"));
+                let mut r = response.clone();
+                r["revision"] = json!(1);
+                r["operation"] = json!(uuid::Uuid::from_u128(9));
+                r["recipient"] = json!({"session":session,"conversation":"c"});
+                r["wire_key"] = json!(words_key(&words).to_string());
+                r["sent_ms"] = json!(sent_ms);
+                let hand: OpenHand = serde_json::from_value(json!({
+                    "id":"h1","reason":ask,"by":format!("agent:{session}"),"revision":1,
+                    "responses":[r]
+                }))
+                .unwrap();
+                let answers = AnswerRow::page(&delivered_to(&[hand], &[], session));
+                assert_eq!(answers.len(), 1, "{kind:?}");
+                assert_eq!(
+                    answers[0].words,
+                    format!("{:016x}", words_key(&prompt.text)),
+                    "{kind:?}"
+                );
+                assert_eq!((answers[0].ms, answers[0].text.as_str()), (sent_ms, shown), "{kind:?}");
+                // Another conversation was sent none of it.
+                assert!(delivered_to(
+                    &[serde_json::from_value(
+                        json!({"id":"h1","reason":ask,"responses":[response]})
+                    )
+                    .unwrap()],
+                    &[],
+                    session
+                )
+                .is_empty());
             }
         }
     }

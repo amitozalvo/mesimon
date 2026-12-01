@@ -394,6 +394,64 @@ pub fn raise_order(at_ms: u64, id: &str) -> (u64, bool, &str) {
     (at_ms, !id.starts_with("legacy"), id)
 }
 
+/// One message of the person's answers as the asking conversation got it
+/// (T-1607): the delivered words' key (`crownact::words_key`) and when they
+/// went, and what a page shows in their place, the person's own words and
+/// notes. The ticket page and the phone (T-1610) read it alike.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Delivered {
+    pub key: u64,
+    pub sent_ms: u64,
+    pub shown: String,
+}
+
+/// How far a delivered answer's prompt may sit from its dispatch and still
+/// be it: the record is dated when the agent took the words.
+pub const DELIVERED_BEFORE_MS: u64 = 5_000;
+pub const DELIVERED_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// The answers `session` was sent from a ticket's hands, open and closed
+/// (T-1607), one per message, each member's words and its note in position
+/// order. A question back is its question alone: the quote the daemon added
+/// is the agent's, not the person's.
+pub fn delivered_to(open: &[OpenHand], closed: &[ClosedHand], session: Uuid) -> Vec<Delivered> {
+    // One message per operation: two operations that sent the same words
+    // (a resent question, two equal step reports) are two prompts.
+    let mut sent: Vec<(u64, Uuid, u64, usize, String)> = Vec::new();
+    let hands = open
+        .iter()
+        .chain(closed.iter().map(|c| &c.hand))
+        .flat_map(|h| std::iter::once(h).chain(h.history.iter()));
+    for h in hands {
+        for r in &h.responses {
+            let (Some(key), Some(ms)) = (r.wire_key, r.sent_ms) else { continue };
+            if r.recipient.as_ref().is_none_or(|dest| dest.session != session) {
+                continue;
+            }
+            let mut words = r.text.clone();
+            if let Some(n) = &r.note {
+                words.push_str("\nNote: ");
+                words.push_str(n);
+            }
+            if !sent.iter().any(|(_, op, _, p, _)| *op == r.operation && *p == r.position) {
+                sent.push((ms, r.operation, key, r.position, words));
+            }
+        }
+    }
+    sent.sort_by_key(|(ms, op, _, p, _)| (*ms, *op, *p));
+    let mut out: Vec<(Uuid, Delivered)> = Vec::new();
+    for (ms, op, key, _, words) in sent {
+        match out.iter_mut().find(|(o, _)| *o == op) {
+            Some((_, d)) => {
+                d.shown.push('\n');
+                d.shown.push_str(&words);
+            }
+            None => out.push((op, Delivered { key, sent_ms: ms, shown: words })),
+        }
+    }
+    out.into_iter().map(|(_, d)| d).collect()
+}
+
 /// Whole seconds from `at_ms` to `now_ms`, zero when the clock went back.
 pub fn age_secs(at_ms: u64, now_ms: u64) -> u64 {
     now_ms.saturating_sub(at_ms) / 1000

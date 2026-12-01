@@ -7,7 +7,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { arrivalPlan, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, groupRows, mergePage, stepParts, tailAsk, withActs, withHand, withLines, wordsKey } from "./transcript.js";
+import { arrivalPlan, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -1459,6 +1459,83 @@ test("each page brings the crown's acts whole", () => {
   assert.deepEqual(chat.acts, acts);
   assert.deepEqual(mergePage(chat, tailAsk(chat), { conversation: "a", rows: [], from: 0, end: 0 }).acts, acts, "kept within the conversation");
   assert.equal(mergePage(chat, tailAsk(chat), { conversation: "b", rows: [], from: 0, end: 0 }).acts, undefined, "not across one");
+});
+
+// T-1610: the person's answers to a raised hand read on the phone as on the
+// ticket page (T-1607): the prompt that holds the words the daemon composed
+// shows the person's own words and note, on each provider's page as the
+// host reads it (its prompt row's words, which key as the dispatch did;
+// `agents::tests::a_delivered_answer_s_prompt_keys_as_the_phone_s_answer_on_every_provider`
+// pins the host's half).
+test("a delivered answer's prompt shows the person's words on every provider", () => {
+  const ask = "Which paper for the invitations?";
+  const tail = "Update this ask or withdraw it if resolved.";
+  const sent = 1_800_000_000_000;
+  const cases = {
+    // Claude: one answer with its note.
+    claude: { words: "Silk, 300 gsm\nNote: Heavier stock please.", shown: "Silk, 300 gsm\nNote: Heavier stock please." },
+    // Codex (a bound start keeps the lines): a question back, the ask quoted.
+    codex: { words: `Is the silk heavier?\n> ${ask}\n${tail}`, shown: "Is the silk heavier?" },
+    // agy: a batch of two asks, a noted choice and a question back, in one message.
+    agy: {
+      words: `Silk, 300 gsm\nNote: Heavier stock please.\nIs gold foil extra?\n> Which finish?\n${tail}`,
+      shown: "Silk, 300 gsm\nNote: Heavier stock please.\nIs gold foil extra?",
+    },
+  };
+  for (const [provider, { words, shown }] of Object.entries(cases)) {
+    const rows = [
+      { at: 0, ms: sent - 60_000, kind: "reply", text: ask },
+      { at: 10, ms: sent + 900, kind: "prompt", text: words },
+      { at: 20, ms: sent + 2_000, kind: "reply", text: "Thanks." },
+    ];
+    const chat = { conversation: provider, rows, floor: null, answers: [{ ms: sent, words: wordsKey(words), text: shown }] };
+    const out = withAnswers(chat, rows);
+    assert.equal(out[1].answer.text, shown, provider);
+    assert.ok(!out[1].answer.text.includes(tail), provider);
+    assert.equal(out[1].text, words, `${provider}: the row keeps what the agent got`);
+    assert.deepEqual(out.map((r) => !!r.answer), [false, true, false], provider);
+  }
+});
+
+test("a delivered answer claims one prompt, near its dispatch, never the crown's", () => {
+  const words = "Silk, 300 gsm\nNote: Heavier stock please.";
+  const prompt = (at, ms) => ({ at, ms, kind: "prompt", text: words });
+  const answer = (ms) => ({ ms, words: wordsKey(words), text: "Silk, 300 gsm\nNote: Heavier stock please." });
+  const rows = [prompt(0, 1_000), prompt(10, 100_000), prompt(20, 200_000)];
+  const chat = { conversation: "a", rows, floor: null };
+  const marked = (answers, held = rows) => withAnswers({ ...chat, answers }, held).map((r) => r.answer?.ms ?? null);
+  // The first unclaimed prompt dated from just before the dispatch.
+  assert.deepEqual(marked([answer(99_000)]), [null, 99_000, null]);
+  assert.deepEqual(marked([answer(99_000), answer(150_000)]), [null, 99_000, 150_000], "the same words twice: two prompts");
+  // A prompt dated more than the slack before the dispatch, or more than
+  // the window after it, is not it.
+  assert.deepEqual(marked([answer(10_000)]), [null, 10_000, null], "1 s is past the slack");
+  assert.deepEqual(marked([answer(206_000)]), [null, null, null]);
+  const late = [prompt(20, 200_000)];
+  assert.deepEqual(marked([answer(200_000 - ANSWER_AFTER_MS - 1)], late), [null]);
+  assert.deepEqual(marked([answer(200_000 - ANSWER_AFTER_MS)], late), [200_000 - ANSWER_AFTER_MS]);
+  // Other words, or a prompt the crown's act claimed, stay as they are.
+  assert.deepEqual(marked([{ ...answer(99_000), words: wordsKey("other") }]), [null, null, null]);
+  const crowned = rows.map((r, i) => (i === 1 ? { ...r, crown: { ms: 99_000 } } : r));
+  assert.deepEqual(marked([answer(99_000)], crowned), [null, null, 99_000]);
+  // An undated prompt is judged by its words alone; none, or an older host: the rows.
+  assert.deepEqual(marked([answer(5)], [{ at: 0, kind: "prompt", text: words }]), [5]);
+  assert.equal(withAnswers(chat, rows), rows);
+  assert.equal(withAnswers({ ...chat, answers: [] }, rows), rows);
+  assert.equal(withAnswers({ ...chat, answers: [{ ...answer(1), words: "x" }] }, rows), rows);
+});
+
+test("each page brings the delivered answers whole", () => {
+  const answers = [{ ms: 1, words: "0000000000000007", text: "Silk" }];
+  let chat = mergePage(undefined, {}, { conversation: "a", rows: [], from: 0, end: 0 });
+  assert.equal(chat.answers, undefined);
+  chat = mergePage(chat, tailAsk(chat), { conversation: "a", rows: [], from: 0, end: 0, answers });
+  assert.deepEqual(chat.answers, answers);
+  assert.deepEqual(mergePage(chat, tailAsk(chat), { conversation: "a", rows: [], from: 0, end: 0 }).answers, answers, "kept within the conversation");
+  assert.deepEqual(mergePage(chat, tailAsk(chat), { conversation: "a", rows: [], from: 0, end: 0, answers: [] }).answers, [], "replaced whole");
+  assert.equal(mergePage(chat, tailAsk(chat), { conversation: "b", rows: [], from: 0, end: 0 }).answers, undefined, "not across one");
+  chat = { ...chat, floor: 40 };
+  assert.deepEqual(mergePage(chat, { before: 40 }, { conversation: "a", rows: [], from: 0, end: 40, answers }).answers, answers, "an earlier page too");
 });
 
 // T-626: the conversation's pages join by byte offset.

@@ -274,67 +274,18 @@ pub(crate) struct BoardHands {
     pub delivered: Vec<Delivered>,
 }
 
-/// One message of the person's answers as the asking conversation got it
-/// (T-1607): the delivered words' key and when they went, and what the
-/// page shows in their place, the person's own words and notes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Delivered {
-    pub key: u64,
-    pub sent_ms: u64,
-    pub shown: String,
-}
+pub(crate) use mesimon_core::person_hand::Delivered;
+use mesimon_core::person_hand::{DELIVERED_AFTER_MS, DELIVERED_BEFORE_MS};
 
-/// How far a delivered answer's prompt may sit from its dispatch and still
-/// be it: the record is dated when the agent took the words.
-const DELIVERED_BEFORE_MS: u64 = 5_000;
-const DELIVERED_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
-
-/// The answers `session` was sent on `ticket` (T-1607), one per message,
-/// each member's words and its note in position order. A question back is
-/// its question alone: the quote the daemon added is the agent's, not the
-/// person's.
+/// The answers `session` was sent on `ticket` (T-1607):
+/// `person_hand::delivered_to`, which the phone reads too (T-1610).
 pub(crate) fn delivered_to(
     board: &mesimon_core::board::Board,
     ticket: ulid::Ulid,
     session: uuid::Uuid,
 ) -> Vec<Delivered> {
     let Some(t) = board.ticket(ticket) else { return Vec::new() };
-    // One message per operation: two operations that sent the same words
-    // (a resent question, two equal step reports) are two prompts.
-    let mut sent: Vec<(u64, uuid::Uuid, u64, usize, String)> = Vec::new();
-    let hands = t
-        .open_hands
-        .iter()
-        .chain(t.closed_hands.iter().map(|c| &c.hand))
-        .flat_map(|h| std::iter::once(h).chain(h.history.iter()));
-    for h in hands {
-        for r in &h.responses {
-            let (Some(key), Some(ms)) = (r.wire_key, r.sent_ms) else { continue };
-            if r.recipient.as_ref().is_none_or(|dest| dest.session != session) {
-                continue;
-            }
-            let mut words = r.text.clone();
-            if let Some(n) = &r.note {
-                words.push_str("\nNote: ");
-                words.push_str(n);
-            }
-            if !sent.iter().any(|(_, op, _, p, _)| *op == r.operation && *p == r.position) {
-                sent.push((ms, r.operation, key, r.position, words));
-            }
-        }
-    }
-    sent.sort_by_key(|(ms, op, _, p, _)| (*ms, *op, *p));
-    let mut out: Vec<(uuid::Uuid, Delivered)> = Vec::new();
-    for (ms, op, key, _, words) in sent {
-        match out.iter_mut().find(|(o, _)| *o == op) {
-            Some((_, d)) => {
-                d.shown.push('\n');
-                d.shown.push_str(&words);
-            }
-            None => out.push((op, Delivered { key, sent_ms: ms, shown: words })),
-        }
-    }
-    out.into_iter().map(|(_, d)| d).collect()
+    mesimon_core::person_hand::delivered_to(&t.open_hands, &t.closed_hands, session)
 }
 
 impl From<Vec<PersonHand>> for BoardHands {

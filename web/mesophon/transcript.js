@@ -16,23 +16,25 @@ const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", min
 // the file's start).
 // The crown's acts on the ticket (T-1264) come whole with every page from
 // a host that reads them, and replace what was held; an older host's page
-// has none, and `acts` stays undefined.
+// has none, and `acts` stays undefined. The person's delivered answers
+// (T-1610) come and stay the same way.
 export function mergePage(chat, asked, reply) {
   const rows = Array.isArray(reply.rows) ? reply.rows : [];
   const floor = Number.isInteger(reply.next_before) ? reply.next_before : null;
   const same = chat && chat.conversation === reply.conversation;
   const acts = Array.isArray(reply.acts) ? reply.acts : same ? chat.acts : undefined;
+  const answers = Array.isArray(reply.answers) ? reply.answers : same ? chat.answers : undefined;
   if (asked.before != null) {
     // An earlier page joins only where the held part begins.
     if (!same || reply.end !== chat.floor) return chat;
-    return { ...chat, rows: [...rows, ...chat.rows], floor, acts };
+    return { ...chat, rows: [...rows, ...chat.rows], floor, acts, answers };
   }
   // What was written since: the rows past `from` are replaced, the rest kept.
   if (same && asked.after != null && reply.from <= chat.end)
-    return { ...chat, rows: [...chat.rows.filter((r) => r.at < reply.from), ...rows], end: reply.end, acts };
+    return { ...chat, rows: [...chat.rows.filter((r) => r.at < reply.from), ...rows], end: reply.end, acts, answers };
   // A new conversation, or more written than one page holds: start over at
   // the tail, and earlier pages are asked again as the reader scrolls.
-  return { conversation: reply.conversation, rows, end: reply.end, floor, acts };
+  return { conversation: reply.conversation, rows, end: reply.end, floor, acts, answers };
 }
 
 // The ask for the tail: only what was written since what is held.
@@ -467,6 +469,32 @@ export function withActs(chat, rows) {
   return out;
 }
 
+// How far a delivered answer's prompt may sit from its dispatch and still
+// be it (core's `person_hand::DELIVERED_BEFORE_MS`/`_AFTER_MS`): the record
+// is dated when the agent took the words.
+export const ANSWER_BEFORE_MS = 5000;
+export const ANSWER_AFTER_MS = 6 * 60 * 60 * 1000;
+
+// The person's answers to a raised hand (T-1610), as the ticket page shows
+// them (T-1607): the daemon composed what the agent got (the note's line,
+// a question back's quote of the ask and its tail), so the prompt that holds
+// those words, the first not yet claimed whose key is theirs and dated near
+// their dispatch, shows the person's own words in their place. A prompt the
+// crown's act already claimed stays the crown's.
+export function withAnswers(chat, rows) {
+  const answers = chat?.answers;
+  if (!answers?.length) return rows;
+  const marks = new Map();
+  for (const a of answers) {
+    const j = rows.findIndex((r, i) => r.kind === "prompt" && !r.crown && !marks.has(i)
+      && (r.ms == null || (r.ms + ANSWER_BEFORE_MS >= a.ms && r.ms <= a.ms + ANSWER_AFTER_MS))
+      && keyOf(r) === a.words);
+    if (j >= 0) marks.set(j, a);
+  }
+  if (!marks.size) return rows;
+  return rows.map((r, i) => (marks.has(i) ? { ...r, answer: marks.get(i) } : r));
+}
+
 // What the crown did, in the crown's ink (T-1264): the ticket page's row,
 // its mark, its sentence and its time, then the crown's own words where it
 // answered, and what started its turn on a quiet line.
@@ -552,7 +580,7 @@ function Step({ text }) {
 function Row({ row, rk }) {
   if (row.kind === "prompt" && row.crown) return html`<${Crowned} row=${row} rk=${rk} />`;
   if (row.kind === "prompt")
-    return html`<div class="chat-row chat-prompt" data-row-key=${rk}><p dir="auto"><${Linked} text=${row.text} /></p></div>`;
+    return html`<div class="chat-row chat-prompt" data-row-key=${rk}><p dir="auto"><${Linked} text=${row.answer ? row.answer.text : row.text} /></p></div>`;
   if (row.kind === "reply")
     return html`<div class="chat-row chat-reply" data-row-key=${rk}><${Markdown} text=${row.text} /></div>`;
   if (row.kind === "tool")
@@ -839,7 +867,7 @@ export function Chat({ store, entry, agent, tail }) {
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
   const drawn = store.live ? withVisit(hands, entry?.handVisit) : null;
-  const rows = withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (drawn?.length ? drawn : hand) : null)));
+  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (drawn?.length ? drawn : hand) : null))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;

@@ -1204,6 +1204,59 @@ impl ActRow {
     }
 }
 
+/// One of the person's answers a conversation was sent (T-1610), as a phone
+/// reads it: the page finds the prompt that holds the delivered words by
+/// their key near their dispatch, as the ticket page does (T-1607), and
+/// shows `text` in its place, the person's own words and `Note: …` lines,
+/// never the quote or the tail the daemon composed around them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerRow {
+    /// When the words went, epoch ms, the host's clock.
+    pub ms: u64,
+    /// The delivered words' key (`crownact::words_key`, sixteen hex digits,
+    /// as `ActRow::words`).
+    pub words: String,
+    /// What the prompt shows instead.
+    pub text: String,
+}
+
+/// The most a page's answers carry, serialized (T-1610): the newest that
+/// fit, beside a page of rows and its acts under a sealed answer's 48 KiB.
+pub const TRANSCRIPT_ANSWERS_BYTES: usize = 4 * 1024;
+/// The longest answer a phone is sent; a longer one is cut and says so.
+pub const ANSWER_MAX_BYTES: usize = 2 * 1024;
+
+impl AnswerRow {
+    /// A conversation's delivered answers as a phone is sent them: scrubbed
+    /// with their lines kept, each capped, the newest that fit in
+    /// `TRANSCRIPT_ANSWERS_BYTES`, oldest first.
+    pub fn page(delivered: &[crate::person_hand::Delivered]) -> Vec<Self> {
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        for d in delivered.iter().rev() {
+            let clean = crate::text::scrub_lines(&d.shown);
+            let clean = clean.trim();
+            let text = if clean.len() > ANSWER_MAX_BYTES {
+                let cut = crate::text::cap_bytes(clean, ANSWER_MAX_BYTES - 3).trim_end();
+                format!("{cut}…")
+            } else {
+                clean.to_string()
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let row = AnswerRow { ms: d.sent_ms, words: format!("{:016x}", d.key), text };
+            bytes += serde_json::to_string(&row).map_or(usize::MAX, |s| s.len() + 1);
+            if bytes > TRANSCRIPT_ANSWERS_BYTES {
+                break;
+            }
+            out.push(row);
+        }
+        out.reverse();
+        out
+    }
+}
+
 /// The tool a step's line names (`Read src/main.rs`, `Bash(cargo test)`).
 pub fn step_tool(text: &str) -> &str {
     let end = text
@@ -1387,6 +1440,12 @@ pub enum Reply {
         /// and from a page the shelf kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acts: Option<Vec<ActRow>>,
+        /// The person's answers this conversation was sent (T-1610), each
+        /// shown in place of the prompt that holds it. Present, empty or not,
+        /// on every page a host reads live; absent from an older host and
+        /// from a page the shelf kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<AnswerRow>>,
     },
     /// Where a command stands. A dialog answer (T-567) waits at
     /// `awaiting_delivery` until it settles as `answered` (the hook edge said
@@ -1971,6 +2030,31 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(old, Reply::Transcript { acts: None, .. }));
+    }
+
+    /// T-1610: a page's delivered answers, the newest that fit, scrubbed
+    /// with their lines kept, a long one cut, and absent from an older host.
+    #[test]
+    fn a_page_carries_the_newest_delivered_answers_that_fit() {
+        use crate::person_hand::Delivered;
+        let d = |n: u64, shown: String| Delivered { key: n, sent_ms: 1_000 + n, shown };
+        let mut sent: Vec<_> = (0..100).map(|n| d(n, format!("answer {n}"))).collect();
+        sent.push(d(100, format!("{}\nNote: \u{202e}heavier", "w".repeat(3000))));
+        sent.push(d(101, "  \n ".into()));
+        let rows = AnswerRow::page(&sent);
+        let bytes = serde_json::to_string(&rows).unwrap().len();
+        assert!(bytes <= TRANSCRIPT_ANSWERS_BYTES + 2, "{bytes}");
+        assert!(rows.len() < sent.len() && rows.windows(2).all(|w| w[0].ms < w[1].ms));
+        let last = rows.last().unwrap();
+        assert_eq!((last.ms, last.words.as_str()), (1_100, "0000000000000064"));
+        assert!(last.text.ends_with('…') && last.text.len() <= ANSWER_MAX_BYTES, "{}", last.text);
+        let two = AnswerRow::page(&[d(1, "Silk\nNote: \u{202e}heavier".into())]);
+        assert_eq!(two[0].text, "Silk\nNote: heavier");
+        let old: Reply = serde_json::from_str(
+            r#"{"result":"transcript","conversation":"c","rows":[],"from":0,"end":0}"#,
+        )
+        .unwrap();
+        assert!(matches!(old, Reply::Transcript { answers: None, .. }));
     }
 
     #[test]

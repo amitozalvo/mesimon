@@ -533,6 +533,9 @@ pub(super) struct TranscriptRead {
     pub command: u64,
     pub reply: Reply,
     pub ticket: ulid::Ulid,
+    /// The conversation's session, whose delivered answers (T-1610) the
+    /// page carries.
+    pub session: uuid::Uuid,
     pub acts: Vec<mesimon_core::crownact::CrownAct>,
 }
 /// How long a pane takes no other phone key after a phone's Escape
@@ -6794,7 +6797,7 @@ impl Daemon {
         self.control.reading += 1;
         let path = crate::cost::transcript_of(rec).map(|(p, _)| p);
         let (peer, grant, command) = (asker.0.to_string(), asker.1, asker.2);
-        let (kind, tx) = (rec.kind, self.control.tx.clone());
+        let (kind, session, tx) = (rec.kind, rec.id, self.control.tx.clone());
         let (ticket, acts_file) = (rec.ticket, self.paths.crown_acts_file());
         std::thread::spawn(move || {
             let reply = match path {
@@ -6812,6 +6815,7 @@ impl Daemon {
                     end: 0,
                     next_before: None,
                     acts: None,
+                    answers: None,
                 },
             };
             // The crown's acts on this ticket, or by it (T-1264): the page
@@ -6820,7 +6824,8 @@ impl Daemon {
                 .into_iter()
                 .filter(|a| a.ticket == ticket || a.crown == ticket)
                 .collect();
-            let read = Box::new(TranscriptRead { peer, grant, command, reply, ticket, acts });
+            let read =
+                Box::new(TranscriptRead { peer, grant, command, reply, ticket, session, acts });
             let _ = tx.send(Msg::TranscriptRead(read));
         });
         None
@@ -6829,16 +6834,22 @@ impl Daemon {
     /// while its grant still stands. Not kept as a receipt: a read is asked
     /// again, and a page is the largest answer there is.
     pub(super) fn control_transcript_read(&mut self, read: TranscriptRead) {
-        let TranscriptRead { peer, grant, command, mut reply, ticket, acts } = read;
+        let TranscriptRead { peer, grant, command, mut reply, ticket, session, acts } = read;
         let peer = peer.as_str();
         self.control.reading = self.control.reading.saturating_sub(1);
         let Some(p) = self.control.peers.get(peer).filter(|p| p.grant == grant) else { return };
         // Sentences need the board (a ticket's key and title, a tier's
         // name), so they are said here, as the ticket page says them.
-        if let Reply::Transcript { acts: said, .. } = &mut reply {
+        if let Reply::Transcript { acts: said, answers, .. } = &mut reply {
             let lines =
                 mesimon_core::crownact::lines_of(&self.board, &self.tier_book(), &acts, ticket);
             *said = Some(api::ActRow::page(&lines));
+            // The person's answers it was sent (T-1610), read off the board
+            // as the ticket page reads them (T-1607), as they stand now.
+            let delivered = self.board.ticket(ticket).map_or_else(Vec::new, |t| {
+                mesimon_core::person_hand::delivered_to(&t.open_hands, &t.closed_hands, session)
+            });
+            *answers = Some(api::AnswerRow::page(&delivered));
         }
         let reply = if self.control_granted(grant, p.device) { reply } else { Reply::Revoked };
         self.control.answer(peer, command, reply);

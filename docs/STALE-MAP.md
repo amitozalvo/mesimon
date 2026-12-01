@@ -57357,3 +57357,31 @@ page's next frame cannot tell: the running seat's spinner books 100 ms on every 
 `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`, red in both full runs and
 green alone; this diff touches no daemon code (T-1655 saw its `_esrch` sibling do the same). TUI
 only; no e2e reaches it, no post-merge suite owed.
+## Clean hand answers on the phone (T-1610, 2026-12-02)
+
+Follow-up to Phase 2's Slice 1 (T-1606) and the ticket page's clean rows (T-1607): Mesophon's
+conversation showed the bytes the daemon composed (a question back's `> ` quote and tail, a
+note's line glued on), not the person's words.
+
+- **The rule moved to core, shared.** `person_hand::delivered_to` (with `Delivered` and the
+  window, `DELIVERED_BEFORE_MS` 5 s / `DELIVERED_AFTER_MS` 6 h) is the TUI's T-1607 function
+  unchanged; `transcript::delivered_to` now calls it.
+- **Wire: `Reply::Transcript.answers`**, defaulted and absent from an older host and the shelf's
+  pages, `AnswerRow { ms, words, text }`: `words` is the key as sixteen hex digits, as
+  `ActRow::words` (not the ticket file's decimal `wire_key`, so the page's existing `wordsKey`
+  compares it), `text` scrubbed with its lines kept, each capped at 2 KiB, the newest that fit in
+  4 KiB (rows 32 + acts 8 + answers 4, under the sealed 48 KiB). Filled in
+  `control_transcript_read` from the board as it stands; the relay never reads it.
+- **Page.** `mergePage` keeps `answers` as it keeps `acts`; `withAnswers` runs after `withActs`
+  and claims, per answer, the first unclaimed prompt not the crown's whose key is the answer's and
+  dated from 5 s before the dispatch to 6 h after; the bubble draws `answer.text`. No CSS.
+- **`reply_step_index` is not read**, as on the ticket page (T-1607): the key and window decide.
+- **Checks.** `agents::tests::a_delivered_answer_s_prompt_keys_as_the_phone_s_answer_on_every_provider`
+  (Claude, Codex and agy records read by the host key as the dispatch did, the answer row names
+  that key and the person's words); `mesophon::tests::a_page_carries_the_newest_delivered_answers_that_fit`;
+  three `state.test.js` cases (the three providers' pages, window, crown claim, page merge); the
+  `chat` browser flow's hand-answers step (fails with the bubble swap removed). `cargo ut` green
+  on rerun (`agents::codex::runtime::tests::working_relay_survives_descendant_eperm` failed once
+  beside the browser matrix, passed in the full rerun); `node --test state.test.js
+  assets.test.js`; the full `ux.test.js` matrix once. No e2e names the changed functions; the
+  diff touches no post-merge-suite file.
