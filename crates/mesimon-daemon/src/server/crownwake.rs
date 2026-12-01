@@ -357,6 +357,13 @@ pub(super) enum WakeCause {
     /// a turn, the other a park), and under a finished turn, which says the
     /// same turn ended.
     Overrun,
+    /// A crown ask went `unknown` with no turn to come (T-1609): its
+    /// delivery stopped being tracked unconfirmed, its mod never took it,
+    /// or its dispatch failed after the crown's call returned. Above an
+    /// overrun, which a lost ask never meets (no turn runs), and under a
+    /// finished turn: any other news about the worker says the line's
+    /// clause, and the lost ask rides its brackets (`CrownWake::changed`).
+    Unconfirmed,
     Finished,
     /// Its pull request has news from the forge (T-739, T-744): a pipeline
     /// failed or passed, a job waits on a person, the merge reached an
@@ -398,6 +405,7 @@ impl WakeCause {
         match self {
             WakeCause::Lingering => "has been idle with background tasks",
             WakeCause::Overrun => "has run its turn past what it expected",
+            WakeCause::Unconfirmed => "did not confirm your ask",
             WakeCause::Finished => "finished its turn",
             WakeCause::Forge => "has news from the forge",
             WakeCause::Merged => "merged",
@@ -425,6 +433,7 @@ impl WakeCause {
         match self {
             WakeCause::Lingering => "lingering",
             WakeCause::Overrun => "overrun",
+            WakeCause::Unconfirmed => "unconfirmed",
             WakeCause::Finished => "finished",
             WakeCause::Forge => "forge",
             WakeCause::Merged => "merged",
@@ -506,6 +515,30 @@ pub(super) struct CrownWake {
     /// Said on an answer alone (`with 1 background task still running`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tasks: Option<usize>,
+    /// A crown ask that went `unknown` with no turn to come (T-1609), as
+    /// the board settled it: said in the line's brackets on any cause, so
+    /// stronger news folded over it still names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) unconfirmed: Option<LostAsk>,
+}
+
+/// The crown ask an `Unconfirmed` wake is about (T-1609): its id, and why
+/// the board no longer knows whether the agent has the words, in words the
+/// bracket can carry (`lost_why`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct LostAsk {
+    pub(super) ask: ulid::Ulid,
+    pub(super) why: String,
+}
+
+/// The cap on a lost ask's reason in the line.
+const LOST_WHY_MAX_BYTES: usize = 160;
+
+/// A lost ask's reason as one bracket part (T-1609): scrubbed, capped, with
+/// no `", "` (the bracket's separator) and no parentheses (its bounds).
+pub(super) fn lost_why(why: &str) -> String {
+    let why = mesimon_core::text::scrub_text(why).replace(", ", "; ").replace(['(', ')'], "");
+    mesimon_core::text::cap_bytes(why.trim(), LOST_WHY_MAX_BYTES).trim_end().to_string()
 }
 
 /// One failed turn (T-936): the seat, the turn (Codex's own turn id; on
@@ -604,10 +637,13 @@ pub(super) struct Entering {
 pub(super) const AGY_WAKE_MS: u64 = 30_000;
 
 /// The wake's owed entry, and so its `AgyWake`, waits `AGY_WAKE_MS` from
-/// the paste rather than `INFLIGHT_MS`.
+/// the paste rather than `INFLIGHT_MS`; so does any agy paste of words
+/// (T-1609), whose receipt is the same invocation. Absolute from the
+/// paste, so a second call (the paste's own, then the wake's) cannot
+/// stretch it.
 pub(super) fn agy_wake_window(owed: &mut crate::server::Owed) {
-    if let Some(at) = owed.expires.as_mut() {
-        *at += AGY_WAKE_MS - INFLIGHT_MS;
+    if let (Some(at), Some(sent)) = (owed.expires.as_mut(), owed.sent_at) {
+        *at = sent + AGY_WAKE_MS;
     }
 }
 
@@ -1067,6 +1103,7 @@ impl CrownWake {
             && self.unstarted.is_none()
             && self.exited.is_none()
             && self.promotion.is_none()
+            && self.unconfirmed.is_none()
     }
 
     fn says_merge(&self) -> bool {
@@ -1141,6 +1178,7 @@ impl CrownWake {
             hand: None,
             hand_turn: None,
             tasks,
+            unconfirmed: None,
         }
     }
 
@@ -1292,6 +1330,12 @@ impl CrownWake {
         }
         if let (WakeCause::Exited, Some(reason)) = (self.cause, self.exited) {
             out.insert(0, mesimon_core::board::agent_exit_word(reason).to_owned());
+        }
+        // After a failure's or an exit's word, which the reader takes first.
+        if let Some(lost) = &self.unconfirmed {
+            let at = usize::from(failed.is_some())
+                + usize::from(self.cause == WakeCause::Exited && self.exited.is_some());
+            out.insert(at.min(out.len()), format!("ask {}: unknown — {}", lost.ask, lost.why));
         }
         if self.late {
             out.push("after a restart".to_string());
@@ -3227,7 +3271,10 @@ impl Daemon {
         if worker == crown {
             return false;
         }
-        if cause == WakeCause::Answered || self.started_by_crown(worker, crown) {
+        // The crown's own ask (T-1609) is its news on any ticket.
+        if matches!(cause, WakeCause::Answered | WakeCause::Unconfirmed)
+            || self.started_by_crown(worker, crown)
+        {
             return true;
         }
         let watched_news = matches!(
@@ -3296,6 +3343,22 @@ impl Daemon {
         to: Option<Told>,
         owed: Owed,
     ) {
+        self.enter_wake_lost(crown, worker, cause, from, to, owed, None);
+    }
+
+    /// `enter_wake`, with the crown ask it is about lost (T-1609): kept on
+    /// the wake, the latest over an earlier one, and named in the feed.
+    #[allow(clippy::too_many_arguments)]
+    fn enter_wake_lost(
+        &mut self,
+        crown: ulid::Ulid,
+        worker: ulid::Ulid,
+        cause: WakeCause,
+        from: Option<Told>,
+        to: Option<Told>,
+        owed: Owed,
+        lost: Option<LostAsk>,
+    ) {
         // An overrun whose turn is over folds into nothing (T-1639): a
         // failure absorbed into it took its `after a restart` along.
         self.drop_stale_overruns();
@@ -3328,7 +3391,13 @@ impl Daemon {
             self.end_merge_watch(worker);
         }
         let named = ask.filter(|_| cause == WakeCause::Answered);
-        let named = named.map(|a| format!("{} {}", a.ask, a.said.word()));
+        let mut named = named.map(|a| format!("{} {}", a.ask, a.said.word()));
+        if let Some(lost) = lost {
+            named = named.or_else(|| Some(format!("{} unknown", lost.ask)));
+            if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
+                w.unconfirmed = Some(lost);
+            }
+        }
         self.feed.crown_wake(crown, worker, cause.word(), named);
         // No bolt yet (T-1486): owed news waits on the crown's page, and
         // strikes as the wake lands (`wake_landed`).
@@ -3465,6 +3534,28 @@ impl Daemon {
         if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
             say(w);
         }
+        self.drain_crown_wakes(None);
+        self.broadcast();
+    }
+
+    /// A crown ask on `worker` went `unknown` with no turn to come (T-1609):
+    /// the crown that sent it, if it is the crown worn now, is woken with
+    /// it at once. Before this, the crown read it only by polling `asked`,
+    /// and with no edge to poll on it waited for good.
+    pub(super) fn owe_unconfirmed(
+        &mut self,
+        sent_by: ulid::Ulid,
+        worker: ulid::Ulid,
+        ask: ulid::Ulid,
+        why: &str,
+    ) {
+        let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
+        if crown != sent_by || !self.crown_claims(worker, crown, WakeCause::Unconfirmed) {
+            return;
+        }
+        let lost = LostAsk { ask, why: lost_why(why) };
+        let owed = Owed::default();
+        self.enter_wake_lost(crown, worker, WakeCause::Unconfirmed, None, None, owed, Some(lost));
         self.drain_crown_wakes(None);
         self.broadcast();
     }
@@ -4261,6 +4352,7 @@ fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
             first.unstarted = w.unstarted.or(first.unstarted.take());
             first.failed = w.failed.or(first.failed.take());
             first.promotion = w.promotion.or(first.promotion.take());
+            first.unconfirmed = w.unconfirmed.or(first.unconfirmed.take());
             if w.hand.is_some() {
                 first.hand = w.hand;
                 first.hand_turn = w.hand_turn;
@@ -4291,6 +4383,11 @@ pub(in crate::server) mod tests {
         assert!(agy_wake_composer_ready(&compact));
         compact.lines.push("Sending to agent".into());
         assert!(!agy_wake_composer_ready(&compact));
+        // T-1609: a narrow pane cuts the compact status from the left.
+        let cut =
+            "…ss-verbose-transcript | ⎇ msmn/T-1586-clean… | Gemini 4 Carbon (Hi… | █████░░░░";
+        assert!(agy_wake_composer_ready(&screen(Some((2, 1)), cut)));
+        assert!(!agy_wake_composer_ready(&screen(Some((2, 1)), "…ss-verbose-transcript")));
     }
 
     #[test]
@@ -8386,6 +8483,84 @@ pub(in crate::server) mod tests {
         );
     }
 
+    /// T-1609: an ask that went `unknown` with no turn to come wakes the
+    /// crown that sent it, naming the ask and why, and the feed row names
+    /// it too. Its line parses alone and folded under stronger news, which
+    /// keeps naming it after a failure's or an exit's word; it is never
+    /// merge news a merge's receipt may consume; and it stamps `crown.json` 4.
+    #[test]
+    fn an_unconfirmed_ask_wakes_the_crown_and_rides_any_line() {
+        let mut b = crate::server::crownask::ledger_tests::bed("ask-unconfirmed");
+        let crown_key = b.d.board.ticket(b.crown).unwrap().short_key.clone();
+        let ask = ulid::Ulid(77);
+        let why = "delivery is no longer tracked; the agent's receipt was not confirmed";
+        b.d.owe_unconfirmed(ulid::Ulid(3), b.worker, ask, why);
+        assert!(owed_for(&b.d, b.worker).is_none(), "an ask another crown sent");
+        b.d.owe_unconfirmed(b.crown, b.crown, ask, why);
+        assert!(owed_for(&b.d, b.crown).is_none(), "never the crown's own ticket");
+        b.d.owe_unconfirmed(b.crown, b.worker, ask, why);
+        let w = owed_for(&b.d, b.worker).expect("the lost ask is owed").clone();
+        assert_eq!(
+            (w.cause, w.clause().as_str()),
+            (WakeCause::Unconfirmed, "did not confirm your ask")
+        );
+        let part = format!("ask {ask}: unknown — {why}");
+        assert_eq!(w.changed(), [part.clone()]);
+        assert!(!w.plain());
+        let text = b.d.crown_wake_text();
+        assert!(text.contains(&format!("did not confirm your ask ({part})")), "{text}");
+        let parsed = mesimon_core::crownact::parse_wake(&text, Some(&crown_key)).unwrap();
+        assert_eq!(parsed[0].summary, "did not confirm your ask", "{text}");
+        b.d.feed.flush().unwrap();
+        let feed = std::fs::read_to_string(b.d.paths.activity_log()).unwrap();
+        assert!(
+            feed.lines().any(|l| l.contains("\"cause\":\"unconfirmed\"")
+                && l.contains(&format!("{ask} unknown"))),
+            "{feed}"
+        );
+        b.d.persist_crown();
+        let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&file).unwrap()["schema_version"], 4);
+
+        let from = branch("aaa", "clean", 0, "IN PROGRESS");
+        let failed = FailedTurn {
+            session: b.seat,
+            turn: "t1".into(),
+            reason: mesimon_core::board::FailReason::Server,
+        };
+        let taken = AskSaid { ask: ulid::Ulid(78), said: Said::Taken };
+        for (cause, first) in [
+            (WakeCause::Delivered, None),
+            (WakeCause::Failed, Some("server error")),
+            (WakeCause::Exited, Some("crashed")),
+            (WakeCause::Answered, None),
+        ] {
+            let mut f = w.clone();
+            f.fold(cause, Some(from.clone()), Some(branch("bbb", "ahead", 1, "REVIEW")));
+            match cause {
+                WakeCause::Failed => f.failed = Some(failed.clone()),
+                WakeCause::Exited => f.exited = Some(mesimon_core::board::ExitReason::Crashed),
+                WakeCause::Answered => f.ask = Some(taken),
+                _ => {}
+            }
+            let changed = f.changed();
+            assert!(changed.contains(&part), "{cause:?}: {changed:?}");
+            if let Some(word) = first {
+                assert_eq!((changed[0].as_str(), &changed[1]), (word, &part), "{cause:?}");
+            }
+            *b.d.crown_wakes = vec![f];
+            let text = b.d.crown_wake_text();
+            assert!(
+                mesimon_core::crownact::parse_wake(&text, Some(&crown_key)).is_some(),
+                "{cause:?}: {text}"
+            );
+        }
+        // Folded into its merge, it is still news of its own.
+        let mut merged = w.clone();
+        merged.fold(WakeCause::Merged, Some(from), Some(branch("ccc", "merged", 0, "DONE")));
+        assert!(!merged.merge_fact_at("ccc") && !merged.turn_news());
+    }
+
     #[test]
     fn all_wake_causes_round_trip_through_parse_wake_and_detail() {
         let mut b = crate::server::crownask::ledger_tests::bed("wake-round-trip");
@@ -8553,6 +8728,24 @@ pub(in crate::server) mod tests {
             ),
             (
                 {
+                    let mut w = CrownWake::new(
+                        b.worker,
+                        WakeCause::Unconfirmed,
+                        None,
+                        None,
+                        Owed::default(),
+                    );
+                    // A hostile reason: the bracket's separator and bounds.
+                    w.unconfirmed = Some(LostAsk {
+                        ask: ulid::Ulid(77),
+                        why: lost_why("the dispatch failed: no pane, (gone) ok"),
+                    });
+                    w
+                },
+                "did not confirm your ask",
+            ),
+            (
+                {
                     let mut w =
                         CrownWake::new(b.crown, WakeCause::Promotion, None, None, Owed::default());
                     w.promotion = Some("develop → main (api, web)".into());
@@ -8561,7 +8754,7 @@ pub(in crate::server) mod tests {
                 "integration branch promoted to main",
             ),
         ];
-        assert_eq!(all_causes.len(), 15, "all 15 WakeCause variants covered");
+        assert_eq!(all_causes.len(), 16, "all 16 WakeCause variants covered");
 
         let second =
             CrownWake::new(ulid::Ulid(900), WakeCause::Merged, None, None, Owed::default());

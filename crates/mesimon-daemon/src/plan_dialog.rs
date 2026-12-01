@@ -164,10 +164,21 @@ pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView>
 /// rule, a panel, a busy footer or a mode that does not review. Read from
 /// the tail, so an older composer box in scrollback cannot stand in for it.
 fn survey_view(screen: &str) -> Option<ArtifactView> {
-    use crate::agents::claude::composer::is_rule;
     let rows: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let at = survey_at_tail(&rows)?;
+    (at > 0
+        && rows[at - 1] == "1 artifact · /artifact to review"
+        && !has_non_review_mode_badge(&rows[at + 2..]))
+    .then_some(ArtifactView::Survey)
+}
+
+/// The survey's two rows at the very end of the screen with at most three
+/// status lines under them, none a rule, a panel, a box or a busy footer:
+/// the row its question is on.
+fn survey_at_tail(rows: &[&str]) -> Option<usize> {
+    use crate::agents::claude::composer::is_rule;
     let ask = squeeze(SURVEY_ASK);
-    let at = (1..rows.len().saturating_sub(1)).rev().take(4).find(|&i| squeeze(rows[i]) == ask)?;
+    let at = (0..rows.len().saturating_sub(1)).rev().take(4).find(|&i| squeeze(rows[i]) == ask)?;
     let tail = &rows[at + 2..];
     let panel = |l: &&str| {
         l.starts_with("Action required")
@@ -177,13 +188,20 @@ fn survey_view(screen: &str) -> Option<ArtifactView> {
             || l.contains("esc Back")
             || l.contains("esc Close")
     };
-    (rows[at - 1] == "1 artifact · /artifact to review"
-        && squeeze(rows[at + 1]) == squeeze(SURVEY_CHOICES)
+    (squeeze(rows[at + 1]) == squeeze(SURVEY_CHOICES)
         && tail.len() <= 3
         && !tail.iter().any(|l| is_rule(l) || panel(l))
-        && !has_busy_agy_footer(tail)
-        && !has_non_review_mode_badge(tail))
-    .then_some(ArtifactView::Survey)
+        && !has_busy_agy_footer(tail))
+    .then_some(at)
+}
+
+/// agy's feedback survey in its box's place on an idle seat, with or
+/// without a review's count above it (T-1609: words pasted into it are
+/// eaten, and its `0` skips it). Any mode badge may stand under it: an
+/// idle seat is in any mode.
+pub(crate) fn survey_on_screen(screen: &str) -> bool {
+    let rows: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    survey_at_tail(&rows).is_some()
 }
 
 fn composer_view(screen: &str, request: &str) -> Option<ArtifactView> {
@@ -591,6 +609,35 @@ mod tests {
         }
         assert_eq!(artifact_view(SURVEY, "agy-plan/conversation/call"), None);
         assert_eq!(artifact_view(SURVEY, "plan/conversation/call/proposal.md"), None);
+    }
+
+    /// T-1609: on an idle seat the survey stands in the box's place with or
+    /// without a review's count, under any mode badge, and from the top row
+    /// of a short screen; a box, a panel or a busy footer under it is not it.
+    #[test]
+    fn the_survey_reads_on_an_idle_seat_without_a_review() {
+        assert!(survey_on_screen(SURVEY));
+        let bare = SURVEY.replace(
+            "                                                1 artifact · /artifact to review\n",
+            "",
+        );
+        assert!(survey_on_screen(&bare));
+        let (head, status) = SURVEY.rsplit_once("…ss").unwrap();
+        let status = format!("…ss{status}");
+        for mode in ["default · Gemini · high\n", "accept-edits · Gemini · high\n", ""] {
+            assert!(survey_on_screen(&bare.replace(&status, mode)), "{mode}");
+        }
+        let top = " How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n";
+        assert!(survey_on_screen(top));
+        for changed in [
+            format!("{head}──────────\n>\n──────────\n? for shortcuts\n"),
+            bare.replace(&status, "esc to cancel\n"),
+            bare.replace(&status, "Action required (1 left)\n"),
+            bare.replace("[0] Skip", "[0] Later"),
+            "──────────\n>\n──────────\n? for shortcuts\n".to_string(),
+        ] {
+            assert!(!survey_on_screen(&changed), "{changed}");
+        }
     }
 
     #[test]

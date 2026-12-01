@@ -3032,6 +3032,122 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
     assert_eq!(read(&mut c).ask, follow_up, "the crown can queue its next idle ask");
 }
 
+/// T-1609: a Claude crown asking an idle agy worker, at rest after its
+/// first turn: the seat, the crown, the worker's key.
+fn idle_agy_worker(bed: &Bed, c: &mut TestClient) -> (uuid::Uuid, uuid::Uuid, String) {
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let crown = ticket(c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let crown = c.spawn_claude(crown);
+    // The stand-in crown at rest, so the shared checkout it sits in holds
+    // no idle ask (`ask_holders`).
+    hook_send(
+        &bed.h.paths.hook_sock(),
+        &crown.to_string(),
+        "SessionStart",
+        r#"{"source":"startup"}"#,
+    );
+    c.await_state(crown, "crown at rest", |s| matches!(s, SessionState::Idle { .. }));
+    agy_board(c);
+    let worker = ticket(c, "Start here");
+    let key = c.key_of(worker);
+    assert!(matches!(c.crown_start(crown, &key, "shared_checkout"), Response::AgentStarted { .. }));
+    let sid = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(0, "turn", "Start here");
+    bed.cue("stop");
+    c.await_state(sid, "first turn ended", |s| {
+        matches!(s, SessionState::Idle { stop_reason: StopReason::EndTurn })
+    });
+    (sid, crown, key)
+}
+
+/// T-1609: agy's feedback survey drawn in its box's place on an idle seat,
+/// with no review under way, ate a crown ask's paste whole. The ask now
+/// waits, `queued`, while the board presses the survey's `0` once, and goes
+/// into the box once it is back; no key lands in the survey.
+#[test]
+fn a_crown_ask_waits_out_agys_survey_and_goes_into_its_box() {
+    let Some(bed) = Bed::boot("agy-ask-survey", true) else { return };
+    let mut c = TestClient::connect(&bed.h.paths.orch_sock());
+    let (sid, crown, key) = idle_agy_worker(&bed, &mut c);
+    bed.cue("survey");
+    wait_until(Duration::from_secs(10), "the survey stands in the box's place", || {
+        !bed.h.dir.join("agy-cue").join("survey").exists()
+    });
+    let words = "Read note 01M8 and reply with 2 lines.";
+    let Response::AgentAsked { asked: Some(ask), .. } =
+        c.crown_ask(crown, &key, words, Deliver::Idle, None)
+    else {
+        panic!("ask_agent")
+    };
+    assert_eq!(ask.status, "queued", "{ask:?}");
+    bed.await_prompt(1, "turn", words);
+    let skipped: Vec<serde_json::Value> = bed.jsonl("agy-survey.jsonl");
+    assert_eq!(skipped.len(), 1, "one `0`: {skipped:?}");
+    let wrong: Vec<String> = bed.jsonl("agy-wrong-view.jsonl");
+    assert!(wrong.is_empty(), "keys typed into the survey: {wrong:?}");
+    assert_eq!(feed_count(&bed.h, "agy_survey_skipped", c.board().session(sid).unwrap().ticket), 1);
+    bed.cue("stop");
+    wait_until(Duration::from_secs(15), "the ask is taken at its turn's end", || {
+        let a = c.agent_read(crown, &key).unwrap().asked.unwrap();
+        a.ask == ask.ask && a.status == "taken"
+    });
+}
+
+/// T-1609: a crown ask agy took the keys of and never ran settles `unknown`
+/// with no turn to come; the crown is woken with it, naming the ask and
+/// why, once, where before it waited for good.
+#[test]
+fn a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed() {
+    let Some(bed) = Bed::boot("agy-ask-lost", true) else { return };
+    let h = &bed.h;
+    let mut c = TestClient::connect(&h.paths.orch_sock());
+    let (_sid, crown, key) = idle_agy_worker(&bed, &mut c);
+    std::fs::write(h.dir.join("ignore-next-submit"), "").unwrap();
+    let words = "Reply with mango.";
+    let Response::AgentAsked { asked: Some(ask), .. } =
+        c.crown_ask(crown, &key, words, Deliver::Idle, None)
+    else {
+        panic!("ask_agent")
+    };
+    wait_until(Duration::from_secs(10), "agy took the keys and ran nothing", || {
+        bed.jsonl::<String>("agy-ignored-submit.jsonl") == [words]
+    });
+    let named = format!("\"ask\":\"{} unknown\"", ask.ask);
+    let owed = || {
+        h.feed()
+            .lines()
+            .filter(|l| l.contains("\"cause\":\"unconfirmed\"") && l.contains(&named))
+            .count()
+    };
+    // agy's words wait 30 s for their invocation (T-1588), then the tick.
+    wait_until(Duration::from_secs(50), "the crown is owed the lost ask", || owed() == 1);
+    let read = c.agent_read(crown, &key).unwrap().asked.unwrap();
+    assert_eq!((&read.ask, read.status.as_str()), (&ask.ask, "unknown"));
+    // The stand-in crown never confirms a wake, so the sentence stands on
+    // its card: the lost ask, its id and why.
+    let lost = format!(
+        "{key} \"Start here\" did not confirm your ask (ask {}: unknown — delivery is no longer \
+         tracked; the agent's receipt was not confirmed)",
+        ask.ask
+    );
+    let crown_ticket = c.board().session(crown).unwrap().ticket;
+    wait_until(Duration::from_secs(30), "the crown's line names the lost ask", || {
+        pending_of(&mut c, Some(crown_ticket)).iter().any(|p| {
+            p.action == PendingAction::CrownWake
+                && p.text.as_deref().is_some_and(|t| t.contains(&lost))
+        })
+    });
+    assert_eq!(bed.prompts().len(), 1, "the words were never pasted again");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(owed(), 1, "owed once");
+}
+
 /// T-1235: an autonomous crown answers an agy worker's `ask_question` stops
 /// (single and multi-select/write-in batch) via `get_ticket` + `answer_agent`,
 /// and is refused on a permission stop, which stays the person's alone.

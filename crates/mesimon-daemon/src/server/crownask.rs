@@ -493,7 +493,7 @@ impl Daemon {
             }
             _ => "the dispatch failed".to_string(),
         };
-        self.crown_ask_unknown(target, None, &why);
+        self.crown_ask_lost(target, None, &why);
     }
 
     /// A wake's words parked again after a rebuild: the owed entry the
@@ -957,7 +957,7 @@ impl Daemon {
     /// The frame's effect cannot be read: unknown, never resent.
     pub(super) fn crown_ask_unread(&mut self, session: uuid::Uuid, frame: &str, why: &str) -> bool {
         let Some((target, ask)) = self.crown_ask_by_frame(session, frame) else { return false };
-        self.crown_ask_unknown(target, Some(ask), why)
+        self.crown_ask_lost(target, Some(ask), why)
     }
 
     /// Dropped, confirmed before the agent had the words. `ask` fences it
@@ -990,6 +990,25 @@ impl Daemon {
             return false;
         }
         a.set(Stage::Unknown { why: why.to_string() }, now_ms());
+        true
+    }
+
+    /// `crown_ask_unknown` where the crown's call has returned and no
+    /// turn's end will speak for the ask (T-1609): the crown that sent it
+    /// is woken with it, naming the ask and why.
+    pub(super) fn crown_ask_lost(
+        &mut self,
+        target: ulid::Ulid,
+        ask: Option<ulid::Ulid>,
+        why: &str,
+    ) -> bool {
+        let sent = self.crown_ask_pick(target, ask).map(|a| (a.crown, a.id));
+        if !self.crown_ask_unknown(target, ask, why) {
+            return false;
+        }
+        if let Some((crown, id)) = sent {
+            self.owe_unconfirmed(crown, target, id, why);
+        }
         true
     }
 
@@ -1098,7 +1117,9 @@ impl Daemon {
     ///   to settle it, and the words may stand in the box. A turn still
     ///   running settles it at its end (`crown_ask_turn_ended`).
     ///
-    /// Neither says whether the agent read the words first: `unknown`.
+    /// Neither says whether the agent read the words first: `unknown`, and
+    /// the crown that sent it is woken with it (T-1609), since no turn's
+    /// end will tell it.
     pub(super) fn settle_crown_asks(&mut self) -> bool {
         // A worker the restart has yet to look at (T-602) is left to that
         // look: its kept ask's owed entry was memory, and the turn's end
@@ -1117,7 +1138,7 @@ impl Daemon {
             .collect();
         let mut changed = false;
         for (target, ask, why) in gone {
-            changed |= self.crown_ask_unknown(target, Some(ask), why);
+            changed |= self.crown_ask_lost(target, Some(ask), why);
         }
         changed
     }
@@ -1785,6 +1806,54 @@ pub(in crate::server) mod ledger_tests {
             let list = &self.d.crown_asks[&self.worker];
             list.iter().find(|a| a.id == ask).unwrap().stage.word()
         }
+    }
+
+    /// T-1609: the tick settling an untracked delivery `unknown` wakes the
+    /// crown that sent it, once, naming the ask and why; an ask a crown no
+    /// longer worn sent wakes nobody; and a queued dispatch that failed
+    /// after the crown's call returned wakes it too.
+    #[test]
+    fn an_ask_settled_unknown_wakes_its_crown_once() {
+        let mut b = bed("settle-wakes");
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.board.sessions[0].state = idle;
+        let ask = b.ask(Stage::Sent, true);
+        assert!(b.d.settle_crown_asks());
+        assert_eq!(b.word_of(ask), "unknown");
+        let owed = |b: &Bed| {
+            b.d.crown_wakes.iter().filter(|w| w.worker == b.worker).cloned().collect::<Vec<_>>()
+        };
+        let wakes = owed(&b);
+        assert_eq!(wakes.len(), 1);
+        assert_eq!(wakes[0].cause, crate::server::crownwake::WakeCause::Unconfirmed);
+        let lost = wakes[0].unconfirmed.clone().unwrap();
+        assert_eq!(lost.ask, ask);
+        assert_eq!(
+            lost.why,
+            "delivery is no longer tracked; the agent's receipt was not confirmed"
+        );
+        assert!(!b.d.settle_crown_asks(), "settled once");
+        assert_eq!(owed(&b).len(), 1);
+
+        b.d.crown_wakes.clear();
+        let other = b.ask(Stage::Sent, true);
+        b.d.crown_asks
+            .get_mut(&b.worker)
+            .unwrap()
+            .iter_mut()
+            .find(|a| a.id == other)
+            .unwrap()
+            .crown = ulid::Ulid(3);
+        assert!(b.d.settle_crown_asks());
+        assert_eq!(b.word_of(other), "unknown");
+        assert!(owed(&b).is_empty(), "another crown's ask");
+
+        let queued = b.ask(Stage::Queued, true);
+        let resp = Response::Err { message: "no pane, (gone)".into() };
+        b.d.crown_ask_failed(b.worker, Some(b.crown), &resp);
+        assert_eq!(b.word_of(queued), "unknown");
+        let lost = owed(&b)[0].unconfirmed.clone().unwrap();
+        assert_eq!((lost.ask, lost.why.as_str()), (queued, "the dispatch failed: no pane; gone"));
     }
 
     #[test]

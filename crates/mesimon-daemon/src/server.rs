@@ -297,6 +297,16 @@ fn submit_refused(outcome: &str, said: Option<&str>) -> String {
 
 /// No composer on the sample yet: still painting, not held.
 const BOX_NOT_READY: &str = "no composer yet";
+/// An idle agy seat whose screen is not its focused, empty box over its
+/// idle footer (T-1609): agy took the keys of two crown asks pasted into
+/// such a screen and ran neither. The words wait and are tried again.
+const AGY_BOX_NOT_READY: &str = "agy's box is not ready for words";
+/// agy's feedback survey drawn in its box's place (T-1593, T-1609): the
+/// board presses its `0` once and waits for the box.
+const AGY_SURVEY_OPEN: &str = "agy's feedback survey is open in its pane";
+/// How long the drain leaves a seat refused for either before it reads the
+/// pane again.
+const AGY_NOT_READY_RETRY_MS: u64 = 2_000;
 /// The tail `paste_at` puts on a refusal before any key.
 const NOT_SENT: &str = " ∙ the words were not sent";
 /// Why words for a seat are refused while another's still wait to go in
@@ -1281,6 +1291,15 @@ pub struct Daemon {
     /// Why `refuse_before_keys` last refused (its feed outcome): what
     /// `queue_kept` says kept the entry (T-1290), never a person by default.
     refused_why: &'static str,
+    /// An idle agy seat refused before keys for its screen (T-1609): when,
+    /// why, and whether the same reason was already said, so a wait says
+    /// it once and the drain reads the pane again only after
+    /// `AGY_NOT_READY_RETRY_MS`. Dropped at the seat's next paste.
+    agy_unready: HashMap<uuid::Uuid, AgyUnready>,
+    /// The pane an agy seat's feedback survey had its `0` pressed in
+    /// (T-1609): once per survey, so a survey that stays is never pressed
+    /// again; forgotten when a read shows no survey.
+    agy_survey_pressed: HashMap<uuid::Uuid, Option<String>>,
     /// A Claude seat's failed turn, by when the board saw it fail (T-936):
     /// what a refined reason names, while the seat stays failed.
     failing: HashMap<uuid::Uuid, String>,
@@ -2739,6 +2758,8 @@ impl Daemon {
             crown_wake_held: Default::default(),
             refused_for_person: None,
             refused_why: A_PERSON_ATTACHED,
+            agy_unready: HashMap::new(),
+            agy_survey_pressed: HashMap::new(),
             lingered: Default::default(),
             tasks_since: HashMap::new(),
             turn_since: HashMap::new(),
@@ -3170,6 +3191,26 @@ enum WakeBox {
     /// The box is not the wake: a person changed it, or the words are
     /// gone. Nothing is pressed, and the wake is owed again.
     Theirs,
+}
+
+/// Why an idle agy seat's screen takes no words (T-1609): its feedback
+/// survey in its box's place, or anything but a focused, empty box over
+/// its idle footer, as the crown's wake requires (T-1521).
+fn agy_screen_unready(screen: &mesimon_backend_tmux::InputScreen) -> Option<&'static str> {
+    if crate::plan_dialog::survey_on_screen(&screen.lines.join("\n")) {
+        return Some(AGY_SURVEY_OPEN);
+    }
+    (!crownwake::agy_wake_composer_ready(screen)).then_some(AGY_BOX_NOT_READY)
+}
+
+/// An idle agy seat `paste_at` refused for its screen (T-1609,
+/// `Daemon::agy_unready`).
+#[derive(Clone, Copy, Debug)]
+struct AgyUnready {
+    at: u64,
+    why: &'static str,
+    /// The seat's last refusal said the same, so this one is not said.
+    repeat: bool,
 }
 
 /// One paste of mesimon's own, waiting for the pane's `UserPromptSubmit`
@@ -17869,6 +17910,49 @@ impl Daemon {
         self.feed.board_outcome("daemon", "prompt_not_sent", Some(ticket), outcome);
     }
 
+    /// Why an idle agy seat's screen takes no words now (T-1609), read off
+    /// `screen`, the capture `paste_at` just took: its survey (whose `0`
+    /// is pressed once per pane, with no person attached), or anything but
+    /// a focused, empty box over the idle footer. A screen that could not
+    /// be read refuses nothing, as for a command.
+    fn agy_box_unready(
+        &mut self,
+        id: uuid::Uuid,
+        sid: &str,
+        ticket: ulid::Ulid,
+        screen: Option<&mesimon_backend_tmux::InputScreen>,
+    ) -> Option<&'static str> {
+        let why = agy_screen_unready(screen?);
+        if why != Some(AGY_SURVEY_OPEN) {
+            self.agy_survey_pressed.remove(&id);
+        } else {
+            let pane = self.pane_of(id);
+            if self.agy_survey_pressed.get(&id) != Some(&pane)
+                && matches!(
+                    self.backend.press_review_key(sid, "0"),
+                    Ok(mesimon_backend_tmux::ReviewKey::Sent)
+                )
+            {
+                self.agy_survey_pressed.insert(id, pane);
+                self.feed.board("daemon", "agy_survey_skipped", Some(ticket));
+            }
+        }
+        why
+    }
+
+    /// `refuse_before_keys` for an agy screen not ready (T-1609): the same
+    /// refusal a queue road keeps its entry on, said once while its reason
+    /// stands, and the seat left to `AGY_NOT_READY_RETRY_MS`.
+    fn refuse_agy_unready(&mut self, id: uuid::Uuid, ticket: ulid::Ulid, why: &'static str) {
+        let repeat = self.agy_unready.get(&id).is_some_and(|u| u.why == why);
+        self.agy_unready.insert(id, AgyUnready { at: now_ms(), why, repeat });
+        self.refused_for_person = Some(id);
+        self.refused_why = why;
+        if !repeat {
+            self.feed.board_outcome("daemon", "prompt_not_sent", Some(ticket), why);
+        }
+    }
+
     /// `paste_to_ticket`, or with `immediately` (T-601) Claude Code's
     /// send-now over the words: a WORKING Claude agent reads them at once,
     /// its running tool call moved to the background, where a plain send
@@ -18058,6 +18142,16 @@ impl Daemon {
                 self.refuse_before_keys(id, ticket, A_PERSON_ATTACHED);
                 return Err(format!("{why}{NOT_SENT}"));
             }
+            // An idle agy takes words only at its focused, empty box over
+            // its idle footer, as the crown's wake does (T-1521, T-1609): a
+            // paste into any other screen can be eaten whole. Its survey
+            // gets its `0` first.
+            if kind == SessionKind::Agy && foreground_idle && !agy_reviewing {
+                if let Some(why) = self.agy_box_unready(id, &sid, ticket, screen.as_ref()) {
+                    self.refuse_agy_unready(id, ticket, why);
+                    return Err(format!("{why}{NOT_SENT}"));
+                }
+            }
         }
         // agy's send-now is its own key (`road::AGY_SEND_NOW_KEY`, T-1233).
         let agy = kind == SessionKind::Agy;
@@ -18087,6 +18181,7 @@ impl Daemon {
             self.backend.paste_text(&sid, text).map_err(|e| format!("could not deliver: {e}"))?;
         }
         self.paste_entered(id, ticket, text, ack, None, !(agy && immediately));
+        self.agy_unready.remove(&id);
         // Words into a working agy turn fire no `PreInvocation` of their own
         // while it runs (1.5.9, T-1233): an Enter queues them under the turn,
         // run as a turn of their own after its `Stop`, and alt+m hands them
@@ -18095,6 +18190,13 @@ impl Daemon {
         if agy && !foreground_idle {
             if let Some(owed) = self.owed.get_mut(&id) {
                 owed.agy_entered_during_turn(immediately);
+            }
+        } else if agy && !command {
+            // Words into an idle agy are received by its invocation, and a
+            // healthy one came as late as 15.4 s (T-1588): the wake's
+            // window, so a slow start is not read lost (T-1609).
+            if let Some(owed) = self.owed.get_mut(&id) {
+                crownwake::agy_wake_window(owed);
             }
         }
         Ok(())
@@ -20129,6 +20231,13 @@ impl Daemon {
             if self.board.session(id).is_some_and(SessionRecord::agy_starting) {
                 return false;
             }
+            if self
+                .agy_unready
+                .get(&id)
+                .is_some_and(|u| now_ms() < u.at.saturating_add(AGY_NOT_READY_RETRY_MS))
+            {
+                return false;
+            }
             if let Some(at) = q.staged_at {
                 if !self.board.session(id).is_some_and(|r| {
                     r.launched_at == Some(at)
@@ -21040,9 +21149,17 @@ impl Daemon {
                 self.want_person(&sid);
             }
         }
+        let repeat = match entry.seat {
+            QueuedSeat::Pane(id) => {
+                self.agy_unready.get(&id).is_some_and(|u| u.repeat && u.why == self.refused_why)
+            }
+            _ => false,
+        };
         self.queued.insert(i.min(self.queued.len()), entry);
         self.persist_queue();
-        self.feed.board_outcome("daemon", "queued_ask_kept", Some(ticket), self.refused_why);
+        if !repeat {
+            self.feed.board_outcome("daemon", "queued_ask_kept", Some(ticket), self.refused_why);
+        }
     }
 
     fn send_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
@@ -26967,6 +27084,60 @@ fn mod_dir() -> Option<std::path::PathBuf> {
 /// while the remote flag has mods off.
 fn rig_no_flags() -> bool {
     std::env::var("MESIMON_RIG_NO_FLAGS").as_deref() == Ok("1")
+}
+
+#[cfg(test)]
+mod agy_ready_tests {
+    use super::*;
+
+    fn screen(rows: &[&str], cursor: Option<(usize, usize)>) -> mesimon_backend_tmux::InputScreen {
+        mesimon_backend_tmux::InputScreen {
+            lines: rows.iter().map(|r| (*r).to_owned()).collect(),
+            cursor,
+        }
+    }
+
+    /// T-1609: an idle agy takes words only at its focused, empty box over
+    /// its idle footer; its survey in the box's place says so by name.
+    #[test]
+    fn an_idle_agy_takes_words_only_at_its_ready_box() {
+        let rule = "────────────────────";
+        let ready = screen(&["done.", rule, "> ", rule, "? for shortcuts"], Some((2, 2)));
+        assert_eq!(agy_screen_unready(&ready), None);
+        let survey = screen(
+            &[
+                "done.",
+                " How's the CLI experience so far? Help us improve:",
+                " [1] Good  [2] Fine  [3] Bad  [0] Skip",
+                "/…/repo | ⎇ main | Gemini 4 Carbon (High) | 2%",
+            ],
+            Some((2, 0)),
+        );
+        assert_eq!(agy_screen_unready(&survey), Some(AGY_SURVEY_OPEN));
+        for (rows, cursor) in [
+            (vec!["done.", rule, "> ", rule, "? for shortcuts"], None),
+            (vec!["done.", rule, "> draft", rule, "? for shortcuts"], Some((9, 2))),
+            (vec!["done.", rule, "> ", rule, "Press up to edit queued messages"], Some((2, 2))),
+            (vec!["done.", rule, "> ", rule, "esc to cancel"], Some((2, 2))),
+            (vec!["Keyboard: esc Exit"], Some((0, 0))),
+        ] {
+            assert_eq!(
+                agy_screen_unready(&screen(&rows, cursor)),
+                Some(AGY_BOX_NOT_READY),
+                "{rows:?}"
+            );
+        }
+    }
+
+    /// T-1609, review fix 1: the window is absolute from the paste, so the
+    /// paste road's call and the wake's own cannot stretch it past 30 s.
+    #[test]
+    fn the_agy_receipt_window_is_thirty_seconds_however_often_it_is_set() {
+        let mut owed = Owed::pasted(ulid::Ulid(1), Ack::CROWN_WAKE, 1_000);
+        crownwake::agy_wake_window(&mut owed);
+        crownwake::agy_wake_window(&mut owed);
+        assert_eq!(owed.expires, Some(1_000 + crownwake::AGY_WAKE_MS));
+    }
 }
 
 #[cfg(test)]

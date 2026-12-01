@@ -38,7 +38,10 @@ use super::*;
 const PRE_EXIT_SCHEMA: u32 = 2;
 /// A build reading schema 2 cannot decode an exited wake. Stamp 3 only
 /// while one is queued or in delivery, so a downgrade leaves it intact.
-pub const CROWN_SCHEMA: u32 = 3;
+const EXIT_SCHEMA: u32 = 3;
+/// A build reading schema 3 cannot decode an unconfirmed ask's wake
+/// (T-1609). Stamp 4 only while one is queued or in delivery, the same way.
+pub const CROWN_SCHEMA: u32 = 4;
 
 /// How long after a start the restart's look waits for a worker's agent to
 /// settle (`hear_restored`) before letting it go to its turn's end.
@@ -145,8 +148,11 @@ impl Ledger {
             .chain(&self.taken)
             .flat_map(|e| &e.wakes)
             .chain(self.agy_wakes.iter().flat_map(|e| &e.wakes));
-        if self.wakes.iter().chain(in_delivery).any(|w| w.cause == crownwake::WakeCause::Exited) {
+        let causes: Vec<_> = self.wakes.iter().chain(in_delivery).map(|w| w.cause).collect();
+        if causes.contains(&crownwake::WakeCause::Unconfirmed) {
             CROWN_SCHEMA
+        } else if causes.contains(&crownwake::WakeCause::Exited) {
+            EXIT_SCHEMA
         } else {
             PRE_EXIT_SCHEMA
         }

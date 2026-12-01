@@ -28,6 +28,10 @@ owns input, then checks the native prompt and the board's receipt.
 Case `crown-quota` replays agy's quota Stop for a watched worker and checks
 the live crown's wake and the reset detail in its ticket read.
 
+Case `crown-unconfirmed` (T-1609) sends the live agy crown's ask to a fixture
+worker that never takes its paste. The tick settles the ask `unknown`, and the
+case checks the crown's native wake naming the ask and why, and its reply.
+
 Case `sign-in` launches agy with a disposable HOME, reads the board and
 get_ticket at the login chooser, and sends no keys.
 
@@ -60,7 +64,7 @@ COMMAND_CASES = {
     "crown-clear-background": ("/clear", ("background",)),
 }
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "crown-wake", "crown-quota", "crown-tools", *COMMAND_CASES, "october", "november")
+         "background-ask", "crown-wake", "crown-quota", "crown-unconfirmed", "crown-tools", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -291,12 +295,17 @@ class Case:
                    MESIMON_AGY_BIN=binary,
                    # A rig's board makes no sound and posts no banner.
                    MESIMON_NOTIFY="off", MESIMON_SOUND="off")
-        if result["case"] in ("ask-receipt", "crown-wake", *COMMAND_CASES):
+        if result["case"] in ("ask-receipt", "crown-wake", "crown-unconfirmed", *COMMAND_CASES):
             # The receiving seat is live. The other seat supplies the wire event.
             fixture = guard.root / "fixture-claude"
             fixture.write_text("#!/bin/sh\nexec sleep 600\n")
             fixture.chmod(0o700)
             env["MESIMON_CLAUDE_BIN"] = str(fixture)
+        if result["case"] == "crown-unconfirmed":
+            # The fixture worker takes the paste road: no mod probe. The
+            # composer wait stays whole, since the agy crown's launch reads
+            # it too.
+            env.update(MESIMON_CLAUDE_ROAD="hooks")
         if result["case"] in ("background-ask", *COMMAND_CASES):
             env["MESIMON_RECORD_TRACE"] = str(out / "hooks.jsonl")
         self.daemon_env = env
@@ -368,7 +377,7 @@ class Case:
         if self.result["case"] in ("october", "november"):
             self.check_upload(self.result["case"])
             return
-        if self.result["case"] in ("crown-wake", "crown-quota"):
+        if self.result["case"] in ("crown-wake", "crown-quota", "crown-unconfirmed"):
             self.check_crown_wake()
             return
         crown_tools = self.result["case"] == "crown-tools"
@@ -733,7 +742,10 @@ class Case:
         self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
         title = ("Reply READY. On a later worker stop, summarize its cause in one sentence."
-                 if self.result["case"] == "crown-quota" else "Reply READY with no tools.")
+                 if self.result["case"] == "crown-quota" else
+                 "Reply READY with no tools. When the board later says a ticket did not confirm "
+                 "an ask, reply with one line: LOST, then that ask's id, using no tools."
+                 if self.result["case"] == "crown-unconfirmed" else "Reply READY with no tools.")
         crown = self.request("create_ticket", column="TODO", title=title,
                              workspace="shared_checkout")["id"]
         if self.args.model:
@@ -755,6 +767,9 @@ class Case:
         path = transcript_path(self.session()["agy_conversation_id"])
         if self.result["case"] == "crown-quota":
             self.check_quota_wake(crown, path)
+            return
+        if self.result["case"] == "crown-unconfirmed":
+            self.check_unconfirmed_wake(crown, path)
             return
         self.tm("send-keys", "-t", self.pane, "-l", "/model")
         self.tm("send-keys", "-t", self.pane, "Enter")
@@ -798,6 +813,67 @@ class Case:
         native = [r for r in rows if r.get("type") == "USER_INPUT" and self.nonce in r.get("content", "")]
         self.mark("one native wake and one receipt", len(native) == 1
                   and len(events("crown_wake_sent")) == len(events("crown_wake_delivered")) == 1)
+        self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
+
+    def check_unconfirmed_wake(self, crown, path):
+        # The crown asks only an agent it started; one the person started
+        # holds the ask for them.
+        self.request("set_mcp_tools", on=True)
+        worker = self.request("create_ticket", column="TODO", title="Lost ask fixture worker",
+                              workspace="shared_checkout", tier="claude")["id"]
+        key = next(t["short_key"] for t in self.client.board()["tickets"] if t["id"] == worker)
+
+        def view():
+            return self.client.agent(self.sid, "agent_read_ticket", key=key)["ticket"]
+
+        response = self.client.agent(self.sid, "agent_start_ticket", key=key, seen=view()["seen"],
+                                     workspace="shared_checkout")
+        if response.get("resp") != "agent_started":
+            raise AssertionError(f"fixture worker did not start: {response}")
+        sid = self.wait("worker seat", lambda: next((s["id"] for s in self.client.board()["sessions"]
+                        if s["ticket"] == worker), None), 30)
+        # The fixture never answers: its idle comes off the wire, and its
+        # launch words wait out the composer wait and are kept unsent.
+        self.lab.hook(self.repo, sid, "SessionStart", {"source": "startup"})
+
+        def worker():
+            return next(s for s in self.client.board()["sessions"] if s["id"] == sid)
+
+        self.wait("worker's launch words kept unsent", lambda: worker()["state"]["state"] == "idle"
+                  and worker().get("unsent"), 60)
+
+        response = self.client.agent(self.sid, "agent_ask_ticket", key=key, text="Reply with mango.",
+                                     seen=view()["seen"], deliver="idle")
+        if response.get("resp") in ("err", "error", "denied"):
+            raise AssertionError(f"agent_ask_ticket refused: {response}")
+        ask = response["asked"]["ask"]
+        feed = self.state / "activity.jsonl"
+
+        def owed():
+            shutil.copyfile(feed, self.out / "activity.jsonl")
+            return any(r.get("kind") == "crown_wake" and r.get("cause") == "unconfirmed"
+                       and r.get("ask") == f"{ask} unknown" for r in read_transcript(feed))
+
+        self.wait("the lost ask owed to the crown", owed, 60)
+        wake = f'{key} "Lost ask fixture worker" did not confirm your ask (ask {ask}: unknown — '
+        self.wait("lost-ask wake in the native crown transcript", lambda: any(
+            r.get("type") == "USER_INPUT" and wake in r.get("content", "")
+            for r in read_transcript(path)), 60)
+        self.wait("lost-ask wake acknowledged", lambda: any(
+            r.get("cmd") == "crown_wake_delivered" and r.get("ticket") == crown
+            for r in read_transcript(feed)), 30)
+        shutil.copyfile(feed, self.out / "activity.jsonl")
+        self.mark("live crown receives the lost-ask wake", True, wake)
+        self.mark("get_ticket reads the ask unknown", (view().get("asked") or {}).get("status") == "unknown")
+        self.wait("crown's wake turn finishes", lambda: self.session()["state"] ==
+                  {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
+        rows = read_transcript(path)
+        native = [r for r in rows if r.get("type") == "USER_INPUT" and wake in r.get("content", "")]
+        self.mark("one native lost-ask wake", len(native) == 1)
+        wake_at = next(i for i, r in enumerate(rows)
+                       if r.get("type") == "USER_INPUT" and wake in r.get("content", ""))
+        reply = " ".join(r.get("content", "") for r in rows[wake_at + 1:] if r.get("type") == "PLANNER_RESPONSE")
+        self.mark("crown reply names the lost ask", "LOST" in reply and ask in reply, reply[:200])
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
     def check_quota_wake(self, crown, path):
@@ -1069,7 +1145,8 @@ def run(repo, args, parser):
     if "crown-tools" in cases and (not args.live or not args.model):
         parser.error("crown-tools requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
-                  "crown-wake", "crown-quota", "october", "november"}.intersection(cases)
+                  "crown-wake", "crown-quota", "crown-unconfirmed", "october",
+                  "november"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

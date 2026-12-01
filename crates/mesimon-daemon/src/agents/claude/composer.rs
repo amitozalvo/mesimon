@@ -400,7 +400,9 @@ pub fn agy_idle_footer(screen: &InputScreen) -> bool {
                 .any(|mode| line.contains(mode))
             // agy 1.5.18 can show only its compact path, branch and model
             // status after a menu closes. Busy indicators still veto it.
-            || ((line.starts_with('/') || line.starts_with("~/"))
+            // A narrow pane cuts that line from the left (`…ss-verbose |
+            // ⎇ …`, T-1593's pane), which is the same status (T-1609).
+            || ((line.starts_with('/') || line.starts_with("~/") || line.starts_with('…'))
                 && line.split_once(" | ⎇ ").is_some_and(|(_, rest)| rest.contains(" | ")))
     })
 }

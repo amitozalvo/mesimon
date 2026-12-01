@@ -502,6 +502,7 @@ fn starts_like_wake_clause(s: &str) -> bool {
         "has been idle with",
         "exited mid-turn",
         "could not start",
+        "did not confirm your ask",
         "merged",
         "integration branch promoted to main",
     ];
@@ -525,6 +526,7 @@ enum ParsedCause {
     Failed,
     Exited,
     Unstarted,
+    Unconfirmed,
     Promotion,
 }
 
@@ -711,6 +713,7 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         ("hit a usage limit", ParsedCause::Limited, "hit a usage limit"),
         ("stops on a plan", ParsedCause::Planned, "stops on a plan"),
         ("asks a question", ParsedCause::Asked, "asks a question"),
+        ("did not confirm your ask", ParsedCause::Unconfirmed, "did not confirm your ask"),
     ];
     for &(lit, cause, summary) in FIXED {
         if let Some(rest) = s.strip_prefix(lit) {
@@ -926,7 +929,9 @@ fn apply_changed(
             if rest.split_once(": ").is_some_and(|(id, said)| {
                 !id.is_empty()
                     && id.bytes().all(|b| b.is_ascii_alphanumeric())
-                    && matches!(said, "sent" | "handed" | "taken" | "unknown")
+                    && (matches!(said, "sent" | "handed" | "taken" | "unknown")
+                        // A lost ask with why (T-1609), on any cause.
+                        || said.strip_prefix("unknown — ").is_some_and(|why| !why.is_empty()))
             }) {
                 continue;
             }

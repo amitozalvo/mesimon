@@ -413,7 +413,7 @@ impl Daemon {
             Err(message) => {
                 let ticket = owed.ticket;
                 if let Some(ask) = owed.ask {
-                    self.crown_ask_unknown(ticket, Some(ask), message);
+                    self.crown_ask_lost(ticket, Some(ask), message);
                 }
                 self.control_unsent(id);
                 self.drop_owed(id);

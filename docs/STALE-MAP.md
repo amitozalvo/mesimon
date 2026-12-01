@@ -56321,3 +56321,108 @@ still says "opens".
   8–30 keeps the list's and the box's rows where a fresh start has them; muted until the capture,
   own inks after) and `a_wide_wakes_mute_ends_with_its_frame`, which fails with the reset back in
   `draw_preview` alone. Existing launch goldens unchanged; `cargo ut` green.
+## An idle agy takes words only at its ready box, and a lost crown ask wakes the crown (T-1609, 2026-12-01)
+
+The board's agy crown sent three idle asks to awake agy seats on 2026-11-30 (T-1586 once, T-1543
+twice). Each returned `sent`, no turn started, and the crown waited for good. The record for the
+two T-1543 asks (`activity.jsonl`, agy's `history.jsonl` and its `cli-*.log`) refuted two
+filed readings. Neither was a post-`Stop` race: the seat had been idle 38 s and 109 s. Neither
+was a write the daemon dropped: agy redrew its title 6–9 ms after each paste, which it does for
+every paste it takes (T-1588). agy then ran nothing. The words are absent from its history and
+its log is silent, and `paste_unacked` came 10 s later with no retry. The resend that worked
+redrew twice and invoked in 366 ms. Nothing recorded the screen. The leading reading, unproven,
+is 1.5.20's feedback survey drawn in the box's place outside a review (T-1593 read it only under
+a review's count). A digit in the words answers it and the rest is eaten.
+
+The code gap stood either way. With no client attached, `paste_at` typed into agy without the
+crown wake's ready-box test (`agy_wake_composer_ready`, T-1521). An idle agy seat now takes
+words, commands included, only at a focused, empty box over its idle footer
+(`agy_screen_unready`).
+
+- **Refusal.** Otherwise the paste is refused before any key: `agy's box is not ready for words`,
+  or `agy's feedback survey is open in its pane`.
+- **The survey's `0`.** On the survey the board presses `0` once per pane (`agy_survey_pressed`)
+  and never again while that survey stands.
+- **Retry.** A queued ask stays `queued` and is tried again after 2 s (`agy_unready`). Its
+  refusal is said once per reason, not once a drain.
+- **Gate order.** The gate runs after the menu, review and person refusals, which keep their
+  own words.
+- **The survey reader.** `survey_on_screen` reads the survey without the review count, under any
+  mode badge, and from row 0.
+- **Footer leniency.** `agy_idle_footer` also accepts the compact status cut from the left
+  (`…ss | ⎇ …`); the wake gate gains the same.
+- **Receipt window.** An idle agy paste of words waits `AGY_WAKE_MS` (30 s) for its invocation.
+  `agy_wake_window` is now absolute from the paste, so the wake's second call cannot stretch it.
+
+A crown ask that goes `unknown` with no turn to come now wakes the crown that sent it, if that
+crown is still worn (`crown_ask_lost`). The roads:
+
+- `settle_crown_asks`, for every `settle_why` reason;
+- `crown_ask_unread`;
+- a steer's failed dispatch;
+- `crown_ask_failed` from the drain.
+
+Within the crown's own `ask_agent` call the wake repeats the receipt, harmless behind its busy
+hold.
+
+- **The wake.** `WakeCause::Unconfirmed` sits between `Overrun` and `Finished`. Its clause is
+  `did not confirm your ask`, and `CrownWake::unconfirmed` (a `LostAsk`) puts
+  `ask <id>: unknown — <why>` in the brackets on any cause it folds into. The part sits after a
+  failure's or an exit's word, which `apply_changed` reads first.
+- **The reason** is one bracket part (`lost_why`: scrubbed, `, ` → `; `, no parentheses).
+- **Merge news.** `plain()` is false while it rides, so a merge's receipt cannot consume it.
+- **Schema.** `crown.json` stamps schema 4 only while such a wake is queued or in delivery, 3
+  with an exited one, 2 otherwise (T-936's rule).
+- **Parser and tool text.** `parse_wake` reads the clause. `CROWN_WAKES` names the event in the
+  lint's voice.
+
+This reverses T-938 ("no new wake kind; the crown sees it through `asked`") and T-894's "a new
+wake cause would change `crown.json`". With no edge to poll on, a crown that is waiting never
+reads `asked`, which is the stall reported here.
+
+- **The person's decision.** The person chose to press the survey's `0`, then send (2026-12-01),
+  which widens T-1593's press to the same two rows with no review count.
+- **The plan's cold review (REVISE, six fixes, all applied):**
+  - the additive receipt window;
+  - an unbounded `0` loop, and the mode-badge filter;
+  - commands kept in the gate, and its order;
+  - the bracket split and the index-1 qualifier;
+  - `plain()`;
+  - the tool-text lint.
+- **Refuted:**
+  - holding the paste a few seconds after `Stop` (the seats were long idle);
+  - resending on expiry (timeout alone proves no safe resend, T-1521);
+  - reusing `Answered` for the wake (its clause claims a turn ended).
+- **Not built:** a Claude rig case. The Claude rig drives real workers on a persistent board,
+  with no seam that loses a paste.
+
+Checks:
+
+- **Unit tests:**
+  - `an_idle_agy_takes_words_only_at_its_ready_box`;
+  - `the_agy_receipt_window_is_thirty_seconds_however_often_it_is_set`;
+  - `the_survey_reads_on_an_idle_seat_without_a_review`;
+  - `an_ask_settled_unknown_wakes_its_crown_once`;
+  - `an_unconfirmed_ask_wakes_the_crown_and_rides_any_line`;
+  - the 16-cause round trip.
+- **e2e:** `a_crown_ask_waits_out_agys_survey_and_goes_into_its_box` and
+  `a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed`. With the gate off, the first read
+  `sent` into the survey: the bug.
+- **Mutations:** each of the seven unit mutations and the gate mutation failed its test.
+- **Runs:**
+  - `cargo ut --no-fail-fast` green;
+  - `agy_e2e::` and `plan_accept_e2e::` (91/91);
+  - `crown_e2e::` (129/129);
+  - `cargo build --workspace`.
+- **Rerun:** `codex::runtime::tests::working_relay_survives_descendant_eperm` failed in the first
+  `cargo ut` and passed alone three times. It is outside this diff, the T-1588 rerun.
+- **Rig:** the new agy case `crown-unconfirmed` passed live on agy 1.5.21 with
+  `gemini-4-neon-high`, the board crown's model.
+  - Setup: the live crown starts a fixture worker that never takes its paste, then asks it.
+  - The tick settled the ask `unknown`, and the crown's own transcript held the wake once.
+  - The crown replied `LOST <ask id>`. `crown-wake` also passed on this build and on main's.
+  - Two runs on the way were the case's own setup. `MESIMON_COMPOSER_WAIT_MS` also cuts the
+    agy crown's launch wait, and the crown's ask to a seat the person started is held for the
+    person.
+- **Owed:** the full workspace suite after merge (`mcp.rs`, the `crown.json` schema and
+  `server.rs`).

@@ -192,7 +192,9 @@ pub const CROWN_TIERS: &str = crown_tiers!();
 pub const CROWN_WAKES: &str = concat!(
     "The board wakes this session on its own: when an agent the crown started delivers, \
      finishes a turn with nothing pending on it (no words queued for it, no hand up, no merge \
-     the merge train will make), is merged, ends a turn after the crown's ask went out, raises its hand, asks a \
+     the merge train will make), is merged, ends a turn after the crown's ask went out, leaves \
+     the crown's ask unconfirmed with no turn to come (did not confirm, with the ask and why; \
+     get_ticket's asked reads unknown), raises its hand, asks a \
      question, stops on a plan, hits a usage limit, ends its turn on an error (get_ticket's state \
      carries why, under failed), or its pull request has news from the forge (on an open PR, \
      a pipeline failed or passed, or a job waiting; on a merged PR, a deployment to an environment a column names, \
