@@ -57313,3 +57313,26 @@ due and sent, `loading…` becomes the details, a ctrl+click opens outside with 
 words kept), red with the fetch's old match restored. `cargo ut --no-fail-fast` green; one rerun:
 `agents::codex::runtime::tests::working_relay_survives_descendant_esrch` failed once in a daemon
 run and passed alone and in the full rerun. TUI only, no e2e reaches it; no post-merge suite owed.
+## A person's answer reaches an asker idle on background tasks (T-1659, 2026-12-02)
+
+An answer or a question back sent on a raised hand stayed `queued` while its asker sat at its
+composer with a background task or subagent running (`Idle{Background}`), until every task ended,
+though a queued ask and the crown's wake already went in there (T-599). The hand-answer gate,
+`ready_for_answer` (`person_hands/delivery.rs`), read the strict `session_idle`, the plan
+relaunch's test.
+
+- `ready_for_answer` now reads `session_takes_words`, the queued ask's and the wake's test:
+  `quiet::takes_words` (idle including a background wait for Claude and agy, a non-limit `Failed`
+  per T-899; a stop on a limit still holds), no failure class still being read off the tail, and
+  the mod's bridge waited for before the paste road is chosen. Every other guard stays: the
+  composer probe, owed words, a dialog, agy's review and sign-in, Codex's plan.
+- Codex is unchanged: `holds_against_words` keeps `is_working` for it, so a Codex seat parked on
+  side work or unobserved still holds the words.
+
+**Checks.** `review_delivery::an_answer_reaches_an_asker_idle_on_background_tasks_but_not_one_stopped_on_a_limit`
+(red on the old gate at `ready_for_answer`; also proves `Throttled` holds and the drain sends the
+dispatch probe once the seat is back in its background wait). `cargo test -p mesimon-daemon --lib
+person_hands` (58 passed); `cargo ut` (one red, `agents::codex::runtime::tests::working_relay_survives_descendant_esrch`,
+passed alone: a rerun, untouched code); the e2e files naming `send_hand_answers` (tools
+`phase2_answers_e2e`, board `team_adversarial_e2e`, agents `provider_e2e`, mods `mod_turns_e2e`,
+git `forge_e2e`: 111 passed). Daemon person-hands only, outside `server.rs`: no post-merge suite owed.

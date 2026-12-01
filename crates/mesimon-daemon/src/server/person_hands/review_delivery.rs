@@ -680,3 +680,38 @@ fn a_refused_or_abandoned_bound_answer_reads_unknown_and_never_becomes_unsent_wo
         assert_eq!(hand.status, "delivery_unknown", "{end}");
     }
 }
+
+/// T-1659: a Claude asker idle at its composer while a background task runs
+/// takes the person's answer, as it takes a queued ask (T-599); a stop on a
+/// limit still holds it.
+#[test]
+fn an_answer_reaches_an_asker_idle_on_background_tasks_but_not_one_stopped_on_a_limit() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, _, _rx) = daemon(dir.path());
+    let s = &mut d.board.sessions[0];
+    let (ticket, sid) = (s.ticket, s.id);
+    s.claude_session_id = Some(Uuid::new_v4());
+    s.pane_key = Some("%1".into());
+    s.confidence = Confidence::High;
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    d.queued.clear();
+    let id = open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"w"}));
+    let op = Uuid::new_v4();
+    assert!(matches!(
+        d.send_hand_answers(ticket, op, vec![answer(&id, "clarify", "Which printer?", None)]),
+        Response::HandReceipt { .. }
+    ));
+    let b = d.batch(ticket, op).unwrap();
+    let background = SessionState::Idle { stop_reason: StopReason::Background };
+    d.board.sessions[0].set_state(background);
+    assert!(!d.session_idle(sid), "the strict idle refuses a background wait");
+    assert!(d.ready_for_answer(&b));
+    d.board.sessions[0].set_state(SessionState::Throttled);
+    assert!(!d.ready_for_answer(&b), "a limit holds the words");
+    d.drain_hand_answers();
+    assert!(!d.answer_probes.contains(&op));
+    d.board.sessions[0].set_state(SessionState::Idle { stop_reason: StopReason::Background });
+    d.drain_hand_answers();
+    assert!(d.answer_probes.contains(&op), "the dispatch probe went out");
+    assert_eq!(member_stamps(&d, ticket, op)[0].2, "queued");
+}

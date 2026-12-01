@@ -108,10 +108,14 @@ impl Daemon {
             && self.hand_recipient(b.dest.session).as_ref() == Some(&b.dest)
     }
 
+    /// The asker takes these words now, by the wider test a queued ask and
+    /// the crown's wake read (`session_takes_words`, T-599): idle at its
+    /// composer while background tasks run counts (T-1659), a limit does
+    /// not, and the mod's bridge is waited for.
     fn ready_for_answer(&self, b: &Batch) -> bool {
         let id = b.dest.session;
         self.asker_available(b)
-            && self.session_idle(id)
+            && self.session_takes_words(id)
             && !self.owed.contains_key(&id)
             && self.board.session(id).is_some_and(|s| {
                 !s.pending_submit
