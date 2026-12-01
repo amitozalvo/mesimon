@@ -56360,7 +56360,9 @@ crown is still worn (`crown_ask_lost`). The roads:
 - `settle_crown_asks`, for every `settle_why` reason;
 - `crown_ask_unread`;
 - a steer's failed dispatch;
-- `crown_ask_failed` from the drain.
+- `crown_ask_failed` from the drain;
+- a Claude paste after a stop that failed part-way;
+- `release_codex_paste` (T-1623: a Codex paste never entered, or a `/new` that never switched).
 
 Within the crown's own `ask_agent` call the wake repeats the receipt, harmless behind its busy
 hold.
@@ -56369,7 +56371,11 @@ hold.
   `did not confirm your ask`, and `CrownWake::unconfirmed` (a `LostAsk`) puts
   `ask <id>: unknown — <why>` in the brackets on any cause it folds into. The part sits after a
   failure's or an exit's word, which `apply_changed` reads first.
-- **The reason** is one bracket part (`lost_why`: scrubbed, `, ` → `; `, no parentheses).
+- **The reason** is one bracket part (`lost_why`: scrubbed, parentheses stripped and then
+  `, ` → `; `, so a stripped one cannot join a separator; an empty reason reads
+  `receipt unconfirmed`).
+- **One drain a tick.** `settle_crown_asks` enters every lost ask's wake, then drains once, so
+  asks lost together reach the crown in one delivery.
 - **Merge news.** `plain()` is false while it rides, so a merge's receipt cannot consume it.
 - **Schema.** `crown.json` stamps schema 4 only while such a wake is queued or in delivery, 3
   with an exited one, 2 otherwise (T-936's rule).
@@ -56389,6 +56395,15 @@ reads `asked`, which is the stall reported here.
   - the bracket split and the index-1 qualifier;
   - `plain()`;
   - the tool-text lint.
+- **The code's cold review (HOLD, four fixes, all applied):**
+  - the rebase over T-1639: `drop_stale_overruns` heads `enter_wake_lost`, so an
+    `Unconfirmed` wake drops a stale overrun first too;
+  - the last two async `crown_ask_unknown` roads moved to `crown_ask_lost`;
+  - `lost_why`'s order and its empty fallback;
+  - one drain per tick in `settle_crown_asks`.
+  Its optional point 5 (daemon-level cases for the retry hold, the refusal order and
+  `/compact` into the survey) was not taken: the survey e2e covers the hold and the one `0`;
+  the order and a command into the survey have no case of their own.
 - **Refuted:**
   - holding the paste a few seconds after `Stop` (the seats were long idle);
   - resending on expiry (timeout alone proves no safe resend, T-1521);
@@ -56404,6 +56419,8 @@ Checks:
   - `the_survey_reads_on_an_idle_seat_without_a_review`;
   - `an_ask_settled_unknown_wakes_its_crown_once`;
   - `an_unconfirmed_ask_wakes_the_crown_and_rides_any_line`;
+  - `a_lost_ask_s_reason_is_always_one_part` and `asks_lost_on_one_tick_wake_the_crown_together`
+    (each failed with its fix reverted);
   - the 16-cause round trip.
 - **e2e:** `a_crown_ask_waits_out_agys_survey_and_goes_into_its_box` and
   `a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed`. With the gate off, the first read

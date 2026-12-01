@@ -7302,7 +7302,7 @@ impl Daemon {
             } else {
                 "its words were pasted and never entered; they may still stand in the box"
             };
-            self.crown_ask_unknown(ticket, Some(ask), why);
+            self.crown_ask_lost(ticket, Some(ask), why);
         }
         self.feed.board("daemon", "prompt_submit_not_ready", Some(ticket));
     }
@@ -8813,7 +8813,7 @@ impl Daemon {
                         // ask is unknown, never dropped (round 3), and is
                         // not tried again.
                         if let Some(ask) = owed.ask {
-                            self.crown_ask_unknown(
+                            self.crown_ask_lost(
                                 ticket,
                                 Some(ask),
                                 &format!(

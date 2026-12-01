@@ -1002,14 +1002,28 @@ impl Daemon {
         ask: Option<ulid::Ulid>,
         why: &str,
     ) -> bool {
+        let (changed, woke) = self.mark_ask_lost(target, ask, why);
+        if woke {
+            self.drain_crown_wakes(None);
+            self.broadcast();
+        }
+        changed
+    }
+
+    /// `crown_ask_lost` without the delivery: (the ask moved, a wake was
+    /// entered), and the caller drains.
+    fn mark_ask_lost(
+        &mut self,
+        target: ulid::Ulid,
+        ask: Option<ulid::Ulid>,
+        why: &str,
+    ) -> (bool, bool) {
         let sent = self.crown_ask_pick(target, ask).map(|a| (a.crown, a.id));
         if !self.crown_ask_unknown(target, ask, why) {
-            return false;
+            return (false, false);
         }
-        if let Some((crown, id)) = sent {
-            self.owe_unconfirmed(crown, target, id, why);
-        }
-        true
+        let woke = sent.is_some_and(|(crown, id)| self.enter_unconfirmed(crown, target, id, why));
+        (true, woke)
     }
 
     /// A turn of `worker`'s agent ended, proven (`turn_ended`), carrying
@@ -1136,9 +1150,18 @@ impl Daemon {
                 settle_why(a, live, owed, parked, now).map(|why| (t, a.id, why))
             })
             .collect();
-        let mut changed = false;
+        // Every wake is entered before one drain (T-1609 review): asks lost
+        // on one tick reach the crown together, never one alone and the
+        // rest held behind its delivery.
+        let (mut changed, mut woke) = (false, false);
         for (target, ask, why) in gone {
-            changed |= self.crown_ask_lost(target, Some(ask), why);
+            let (moved, entered) = self.mark_ask_lost(target, Some(ask), why);
+            changed |= moved;
+            woke |= entered;
+        }
+        if woke {
+            self.drain_crown_wakes(None);
+            self.broadcast();
         }
         changed
     }
@@ -1854,6 +1877,48 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(b.word_of(queued), "unknown");
         let lost = owed(&b)[0].unconfirmed.clone().unwrap();
         assert_eq!((lost.ask, lost.why.as_str()), (queued, "the dispatch failed: no pane; gone"));
+    }
+
+    /// T-1609 cold review: two asks lost on one tick reach the crown in one
+    /// delivery. Drained per ask, the first went alone down the crown's mod
+    /// and the second waited behind its frame.
+    #[test]
+    fn asks_lost_on_one_tick_wake_the_crown_together() {
+        let mut b = bed("settle-batch");
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let first = b.ask(Stage::Sent, true);
+        let (other, other_seat) = (ulid::Ulid(3), uuid::Uuid::from_u128(975));
+        let mut rec = b.d.board.sessions[0].clone();
+        rec.id = other_seat;
+        rec.ticket = other;
+        rec.pane_key = Some("100:%3".into());
+        b.d.board.sessions.push(rec);
+        b.d.crown_ask_queued(other, b.crown);
+        let a = b.d.crown_ask_latest(other).unwrap();
+        a.session = Some(other_seat);
+        a.pane = Some("100:%3".into());
+        a.own_turn = true;
+        a.stage = Stage::Sent;
+        let second = a.id;
+        // The crown's seat takes its wake by its mod's `submit`: no tmux.
+        let crown_seat = uuid::Uuid::from_u128(976);
+        let mut crown = b.d.board.sessions[0].clone();
+        crown.id = crown_seat;
+        crown.ticket = b.crown;
+        crown.road = Road::Mod;
+        crown.pane_key = Some("100:%2".into());
+        b.d.board.sessions.push(crown);
+        b.d.modroad.seat_bridge(crown_seat, &["submit"]);
+
+        assert!(b.d.settle_crown_asks());
+        let entering = b.d.crown_wake_entering.as_ref().expect("the wake went");
+        let mut asks: Vec<_> =
+            entering.wakes.iter().filter_map(|w| w.unconfirmed.as_ref().map(|l| l.ask)).collect();
+        let mut both = [first, second];
+        asks.sort();
+        both.sort();
+        assert_eq!(asks, both);
+        assert!(b.d.crown_wakes.is_empty(), "none held behind the first");
     }
 
     #[test]

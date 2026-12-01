@@ -535,10 +535,17 @@ pub(super) struct LostAsk {
 const LOST_WHY_MAX_BYTES: usize = 160;
 
 /// A lost ask's reason as one bracket part (T-1609): scrubbed, capped, with
-/// no `", "` (the bracket's separator) and no parentheses (its bounds).
+/// no parentheses (its bounds) and then no `", "` (the bracket's separator),
+/// in that order so a stripped parenthesis cannot join one. A reason with
+/// nothing left reads `receipt unconfirmed`: the part is never bare.
 pub(super) fn lost_why(why: &str) -> String {
-    let why = mesimon_core::text::scrub_text(why).replace(", ", "; ").replace(['(', ')'], "");
-    mesimon_core::text::cap_bytes(why.trim(), LOST_WHY_MAX_BYTES).trim_end().to_string()
+    let why = mesimon_core::text::scrub_text(why).replace(['(', ')'], "").replace(", ", "; ");
+    let why = mesimon_core::text::cap_bytes(why.trim(), LOST_WHY_MAX_BYTES).trim_end().to_string();
+    if why.is_empty() {
+        "receipt unconfirmed".to_string()
+    } else {
+        why
+    }
 }
 
 /// One failed turn (T-936): the seat, the turn (Codex's own turn id; on
@@ -3539,25 +3546,25 @@ impl Daemon {
     }
 
     /// A crown ask on `worker` went `unknown` with no turn to come (T-1609):
-    /// the crown that sent it, if it is the crown worn now, is woken with
-    /// it at once. Before this, the crown read it only by polling `asked`,
-    /// and with no edge to poll on it waited for good.
-    pub(super) fn owe_unconfirmed(
+    /// the crown that sent it, if it is the crown worn now, is owed a wake
+    /// with it, and the answer is whether one was entered. The caller drains,
+    /// once for a tick's several. Before this, the crown read it only by
+    /// polling `asked`, and with no edge to poll on it waited for good.
+    pub(super) fn enter_unconfirmed(
         &mut self,
         sent_by: ulid::Ulid,
         worker: ulid::Ulid,
         ask: ulid::Ulid,
         why: &str,
-    ) {
-        let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
+    ) -> bool {
+        let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         if crown != sent_by || !self.crown_claims(worker, crown, WakeCause::Unconfirmed) {
-            return;
+            return false;
         }
         let lost = LostAsk { ask, why: lost_why(why) };
         let owed = Owed::default();
         self.enter_wake_lost(crown, worker, WakeCause::Unconfirmed, None, None, owed, Some(lost));
-        self.drain_crown_wakes(None);
-        self.broadcast();
+        true
     }
 
     /// A worker's turn ended on an error (T-936): the crown that hears it
@@ -8483,6 +8490,29 @@ pub(in crate::server) mod tests {
         );
     }
 
+    /// T-1609 cold review: a lost ask's reason is one bracket part however
+    /// it is spelled: a parenthesis stripped beside a comma leaves no `", "`
+    /// behind, and a reason with nothing left reads `receipt unconfirmed`;
+    /// each parses back as the ask's part.
+    #[test]
+    fn a_lost_ask_s_reason_is_always_one_part() {
+        for (why, read) in [
+            ("a,) b", "a; b"),
+            ("a,() b", "a; b"),
+            ("(gone), (again)", "gone; again"),
+            ("", "receipt unconfirmed"),
+            ("  ()  ", "receipt unconfirmed"),
+        ] {
+            let part = lost_why(why);
+            assert_eq!(part, read, "{why:?}");
+            assert!(!part.contains(", ") && !part.contains(['(', ')']), "{why:?}");
+            let ask = ulid::Ulid(9);
+            let line = format!("T-2 did not confirm your ask (ask {ask}: unknown \u{2014} {part})");
+            let parsed = mesimon_core::crownact::parse_wake_detail(&line, Some("T-1"));
+            assert!(parsed.is_some_and(|e| e.len() == 1), "{line}");
+        }
+    }
+
     /// T-1609: an ask that went `unknown` with no turn to come wakes the
     /// crown that sent it, naming the ask and why, and the feed row names
     /// it too. Its line parses alone and folded under stronger news, which
@@ -8494,11 +8524,11 @@ pub(in crate::server) mod tests {
         let crown_key = b.d.board.ticket(b.crown).unwrap().short_key.clone();
         let ask = ulid::Ulid(77);
         let why = "delivery is no longer tracked; the agent's receipt was not confirmed";
-        b.d.owe_unconfirmed(ulid::Ulid(3), b.worker, ask, why);
+        assert!(!b.d.enter_unconfirmed(ulid::Ulid(3), b.worker, ask, why));
         assert!(owed_for(&b.d, b.worker).is_none(), "an ask another crown sent");
-        b.d.owe_unconfirmed(b.crown, b.crown, ask, why);
+        assert!(!b.d.enter_unconfirmed(b.crown, b.crown, ask, why));
         assert!(owed_for(&b.d, b.crown).is_none(), "never the crown's own ticket");
-        b.d.owe_unconfirmed(b.crown, b.worker, ask, why);
+        assert!(b.d.enter_unconfirmed(b.crown, b.worker, ask, why));
         let w = owed_for(&b.d, b.worker).expect("the lost ask is owed").clone();
         assert_eq!(
             (w.cause, w.clause().as_str()),
