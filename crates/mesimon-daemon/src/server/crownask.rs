@@ -646,7 +646,7 @@ impl Daemon {
         };
         let target = seat.ticket;
         if let Some(ask) = self.agy_queued_ask(target, session, pane, "/clear") {
-            return self.take_agy_clear(target, session, ask, pane);
+            return self.take_screen_command(target, session, ask, pane, "/clear");
         }
         let Some(owed) = self.owed.get_mut(&session).filter(|o| !o.agy_queued) else {
             return false;
@@ -674,22 +674,26 @@ impl Daemon {
         let Some(pane) = self.pane_of(session).filter(|p| p == sent_to) else {
             return false;
         };
-        self.take_agy_clear(owed.ticket, session, ask, &pane)
+        self.take_screen_command(owed.ticket, session, ask, &pane, "/clear")
     }
 
-    fn take_agy_clear(
+    /// A crown's `command` the pane ran with no turn of its own (agy's
+    /// `/clear`, Codex's `/new`, T-1623): taken, its words settled as the
+    /// box's own, and the crown's expectation of a turn answered now.
+    pub(super) fn take_screen_command(
         &mut self,
         target: ulid::Ulid,
         session: uuid::Uuid,
         ask: ulid::Ulid,
         pane: &str,
+        command: &str,
     ) -> bool {
         let Some(a) = self.crown_ask_mut(target, ask) else {
             return false;
         };
         if a.stage != Stage::Sent
             || a.session != Some(session)
-            || a.text.as_deref().map(str::trim) != Some("/clear")
+            || a.text.as_deref().map(str::trim) != Some(command)
             || !bind_pane(a, Some(pane))
         {
             return false;

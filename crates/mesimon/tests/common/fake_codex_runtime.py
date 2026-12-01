@@ -18,6 +18,13 @@ prior=None; submits=0; steers=0; pending=b''; pasted=False; stopping=False
 # Codex 0.163's `/plan` (T-847): typed, never pasted; the mode is then on the
 # snapshot (the server's thread/settings/updated) and/or in the footer.
 typed=b''; mode=None; plans=0
+# Codex 0.172's `/new` in a git checkout (T-1623), with `codex_new` on the
+# control: the pasted line stands in the box under its slash menu, its Enter
+# asks where the new conversation runs, and that question's Enter switches
+# to a new thread with no turn.
+pasted_text=b''; new_step=None; new_threads=0
+NEW_BOX='Synthetic provider fixture\r\n› /new  start a new chat during a conversation\r\n\r\n› /new\r\n\r\n  synthetic-model · /repo'
+NEW_ASKS='Synthetic provider fixture\r\n  Where should the new conversation run?\r\n\r\n› 1. Use current Git worktree  Keep this directory\r\n  2. Create new Git worktree   Another checkout\r\n\r\n  enter select · esc back'
 reveal=None
 def stop(*_):
     global stopping
@@ -131,11 +138,25 @@ while not stopping:
         pending+=data
         while pending:
             if pending.startswith(b'\x1b[200~'):
-                pasted=True;pending=pending[6:];continue
+                pasted=True;pasted_text=b'';pending=pending[6:];continue
             if pending.startswith(b'\x1b[201~'):
-                pasted=False;pending=pending[6:];continue
+                pasted=False;pending=pending[6:]
+                if instruction.get('codex_new') and pasted_text==b'/new':
+                    new_step='box'; render(NEW_BOX,[6,3])
+                continue
             if pending.startswith(b'\x1b') and len(pending)<6: break
             byte,pending=pending[:1],pending[1:]
+            if pasted: pasted_text+=byte
+            if byte in (b'\n',b'\r') and not pasted and new_step=='box':
+                new_step='asks'; render(NEW_ASKS,None)
+                (root/(config['session']+'.new-entered')).write_text('1')
+                continue
+            if byte in (b'\n',b'\r') and not pasted and new_step=='asks':
+                new_step=None; new_threads+=1
+                thread='synthetic-new-'+str(new_threads); turn=None; sequence+=1
+                render('Synthetic provider fixture\r\n› \r\nanything the user wants',[2,1])
+                (root/(config['session']+'.new-chosen')).write_text(str(new_threads))
+                continue
             # Codex's folder trust dialog (T-871): Enter on it starts Codex
             # at its composer, no turn begun; `.trusted` marks the accept.
             if byte in (b'\n',b'\r') and not pasted and 'Trust this folder?' in shown[0]:

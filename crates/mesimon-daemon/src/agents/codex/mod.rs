@@ -481,6 +481,37 @@ pub fn plan_dialog(screen: &mesimon_backend_tmux::InputScreen) -> bool {
         && !input_ready(screen)
 }
 
+/// Codex 0.172's question after `/new` in a git checkout (T-1623): where the
+/// new conversation runs, its first choice, `Use current Git worktree`,
+/// selected. Read whole and at the screen's foot, as measured: the question,
+/// the selected first choice, the second unselected (a narrow pane may wrap
+/// its description onto rows of its own, never another choice), the footer
+/// last, and no composer cursor. A person who moved the selection, or any
+/// other dialog, reads false.
+pub fn new_worktree_choice(screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    let Some(screen) = main_view(screen) else { return false };
+    let screen = &*screen;
+    if input_ready(screen) {
+        return false;
+    }
+    let rows: Vec<&str> =
+        screen.lines.iter().map(|l| l.trim_end()).filter(|l| !l.trim().is_empty()).collect();
+    let Some(at) = rows.iter().rposition(|r| r.trim() == "Where should the new conversation run?")
+    else {
+        return false;
+    };
+    let [_, first, second, wrapped @ .., footer] = &rows[at..] else { return false };
+    let choice = |row: &str| {
+        let row = row.trim_start_matches(['›', ' ']);
+        row.split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    first.starts_with("› 1. Use current Git worktree")
+        && second.starts_with("  2. Create new Git worktree")
+        && wrapped.iter().all(|row| !row.starts_with('›') && !choice(row))
+        && footer.trim() == "enter select · esc back"
+}
+
 /// Codex's `/hooks` inspector overlay (`Hooks` / `Lifecycle hooks from config…`
 /// / `… esc close`), whether hooks still await review or have already been
 /// trusted (`t trust all`).
@@ -1877,6 +1908,60 @@ That was the startup screen.
         assert!(!plan_dialog(&composer));
         assert!(input_ready(&composer));
         assert!(!plan_dialog(&screen("The answer is: Implement this plan?", None)));
+    }
+
+    /// Codex 0.172.0's own rows (T-1623), captured in a 120×40 pane after a
+    /// bracketed paste of `/new`: the slash menu is drawn ABOVE the box, the
+    /// box keeps its cursor at the line's end, and the footer under the
+    /// status line is gone while the menu is open.
+    const NEW_IN_THE_BOX: &str = "\n  >_ OpenAI Codex (v0.172.0)\n     ~/w/T-1623\n\n› /new  start a new chat during a conversation\n\n› /new\n\n  GPT-6.2-Astra medium · T-1623 · Context 100% left\n";
+    /// The same pane after that Enter, in a git checkout: `/new` ran, and
+    /// asks where the new conversation runs. No cursor is drawn.
+    const NEW_WORKTREE_CHOICE: &str = "\n  >_ OpenAI Codex (v0.172.0)\n     ~/w/T-1623\n\n  Where should the new conversation run?\n\n\n› 1. Use current Git worktree  Keep using the current working directory\n  2. Create new Git worktree   Create a separate checkout of this repository in another directory\n\n  enter select · esc back";
+
+    #[test]
+    fn a_pasted_slash_command_reads_as_the_box_under_its_menu() {
+        let pasted = screen(NEW_IN_THE_BOX, Some((6, 6)));
+        assert!(input_ready(&pasted));
+        assert!(composer_holds_text(&pasted));
+        assert!(composer_shows(&pasted, "/new"), "the box, not the menu row above it");
+        assert_eq!(composer_text(&pasted).as_deref(), Some("/new"));
+        assert!(!composer_shows(&pasted, "/new now"));
+        // A person's second line under the command is not the board's line.
+        let drafted = NEW_IN_THE_BOX.replace("› /new\n", "› /new\n  and a person's line\n");
+        assert!(!composer_shows(&screen(&drafted, Some((21, 7))), "/new"));
+        assert!(!composer_shows(&screen(&drafted, Some((6, 6))), "/new"));
+        assert!(!new_worktree_choice(&pasted));
+    }
+
+    #[test]
+    fn the_new_conversation_s_worktree_choice_is_read_whole() {
+        let choice = screen(NEW_WORKTREE_CHOICE, None);
+        assert!(new_worktree_choice(&choice));
+        assert!(!input_ready(&choice));
+        // The second choice selected is the person's.
+        let moved = NEW_WORKTREE_CHOICE
+            .replace("› 1. Use current", "  1. Use current")
+            .replace("  2. Create new", "› 2. Create new");
+        assert!(!new_worktree_choice(&screen(&moved, None)));
+        // A narrow pane wraps the second description; a third choice is
+        // another dialog.
+        let wrapped =
+            NEW_WORKTREE_CHOICE.replace("in another directory", "in another\n  directory");
+        assert!(new_worktree_choice(&screen(&wrapped, None)));
+        let third =
+            NEW_WORKTREE_CHOICE.replace("another directory\n", "another directory\n  3. Fork\n");
+        assert!(!new_worktree_choice(&screen(&third, None)));
+        // A composer with the words quoted in the conversation is no dialog.
+        let quoted = format!("{NEW_WORKTREE_CHOICE}\n\n› Ask Codex to do anything");
+        assert!(!new_worktree_choice(&screen(&quoted, Some((2, 12)))));
+        // Another dialog, or the question alone, is not this one.
+        let other = NEW_WORKTREE_CHOICE.replace(
+            "Where should the new conversation run?",
+            "Where should the forked conversation run?",
+        );
+        assert!(!new_worktree_choice(&screen(&other, None)));
+        assert!(!new_worktree_choice(&screen("  Where should the new conversation run?", None)));
     }
 }
 

@@ -56218,3 +56218,65 @@ nit, each pinned:
 
 Verified: `cargo ut` (green); the six e2e files (11/11); `fake_relay_test.py` (16); `py_compile`;
 `git diff --check`.
+## A crown's `/new` into a Codex seat runs and is taken (T-1623, 2026-12-01)
+
+On 2026-11-30 a crown's `ask_agent(text="/new", deliver="idle")` to a bound Codex 0.172 worker
+left `/new` standing in the box under its slash menu: the ask read `sent` and the seat stayed
+held. **Cause: the board never pressed the Enter.** T-1574 (`ee63cb07`) gave a bound seat's paste
+road an Enter guard: press only while the box shows `owed.sent`. The paste kept `sent` only for
+board words or a shell line, and a crown's ask is `Ack::QUEUED` (`board_authored: false`), so the
+guard waited for good with no timeout. Unbound seats press blind, which is why
+`crown_reads_e2e`'s Codex `/compact` stayed green.
+
+**Measured on Codex 0.172.0** in a private tmux server, with no model turn (fixtures in
+`agents/codex/mod.rs`):
+- Codex draws the slash menu *above* the box (`› /new  start a new chat…`). The box keeps its
+  cursor at the line's end, and `composer_shows` already reads it.
+- The `← for agents` footer goes while the menu is open.
+- In a git checkout, `/new`'s Enter then asks "Where should the new conversation run?", with
+  `› 1. Use current Git worktree` selected. The `worktrees` feature reads `removed true` in
+  `codex features list`, so it cannot be turned off.
+- That question's Enter switches the thread and starts no turn.
+
+**Changed:**
+- Every non-brief Codex paste keeps `sent`, and every submitted paste has the composer's wait
+  (`expires`). A paste never entered by then, a failed Enter, or a `/new` with no thread switch
+  goes to `release_codex_paste`:
+  - nothing is pressed again;
+  - `pending_submit`, `observation_hold` and `codex_submit_sent` clear;
+  - a crown ask on it reads `unknown`;
+  - the feed says `prompt_submit_not_ready`.
+
+  A crown's wake keeps its own wait.
+- A `/` command waits rather than being pasted onto a draft.
+- After the board's own `/new`, `drive_codex_new` answers that question once with its selected
+  first choice (feed `codex_new_in_this_checkout`). This was the author's decision: the seat stays
+  in the ticket's checkout. The question is read whole (`new_worktree_choice`) off a sample from
+  after the Enter, with nobody at the pane.
+- The thread switch is `/new`'s receipt (`codex_new_switched`). It goes through
+  `take_screen_command`, generalised from agy's `/clear`, so the ask is `taken`, never `handed`,
+  and queued words behind it keep their place.
+
+**Refuted:**
+- The menu absorbing the Enter. The incident's activity has no Enter at all.
+- Skipping rows below the cursor in `box_rows_show`: the menu is not there.
+
+**Pinned:** `provider_e2e::a_crown_s_new_into_a_bound_codex_worker_runs_and_is_taken` (the fake
+runtime's `codex_new` control). It hangs at "the `/new` pasted, then an Enter of its own" under
+main's `sent` rule. Two daemon unit tests cover the switch receipt and both releases. The switch
+one goes red without its call.
+
+**Known limits:**
+- `/status` and `/model` start no turn and switch no thread, so the seat stays held and the ask
+  `sent` until the next turn, as before. A Codex screen receipt would cover them, but it would
+  settle `/compact` before its compact turn.
+- On a seat with side chats, the main view cannot be proven while the menu hides the footer. A
+  `/new` there is given back at the composer's wait, as `unknown`.
+
+**Verified:** `cargo ut` green, `cargo build --workspace`, and the agents binary's `provider_e2e`,
+`codex_startup_recovery_e2e`, `trust_accept_e2e`, `tier_e2e` and `shell_line_e2e`, plus the
+crown binary's `crown_reads_e2e` and every `codex` case. One test,
+`provider_e2e::daemon_handover_keeps_sent_codex_prompt_held_without_pressing_enter_again`, timed
+out once in the first run (55 tests across five files). It then passed 4/4 alone and in a full
+`provider_e2e::` rerun (46/46): a rerun, not a repair. The diff touches `daemon/src/server.rs`
+outside its tests, so the full workspace suite is owed on the merged notice.

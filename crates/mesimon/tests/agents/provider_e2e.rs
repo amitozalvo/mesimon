@@ -1793,6 +1793,77 @@ fn a_bound_codex_crown_ask_settles_as_board_authored_and_keeps_the_hand() {
     assert_eq!(c.board().ticket(worker).unwrap().raised.as_ref(), Some(&raised));
 }
 
+/// The crown's `/new` into a bound Codex worker (T-1623), on Codex 0.172's
+/// road: pasted under its slash menu, entered, its question of where the new
+/// conversation runs answered with `Use current Git worktree`, and taken on
+/// the switch to the new thread, never `sent` for good. The seat then takes
+/// the crown's next words as a bound start on the new thread.
+#[test]
+fn a_crown_s_new_into_a_bound_codex_worker_runs_and_is_taken() {
+    let Some(h) = Fixture::boot("provider-bound-new") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let crown_ticket = ticket(&mut c, "crown coordinator", None);
+    let crown_id = c.spawn_claude(crown_ticket);
+    h.codex_ready(&mut c, crown_id);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_ticket }), Response::Ok));
+    h.control(crown_id, json!({"state":{"state":"running"},"turn_id":"crown-active"}));
+    c.await_state(crown_id, "crown stays in its own turn", |s| *s == SessionState::Running);
+
+    let worker = ticket(&mut c, "worker at a full context", None);
+    assert!(matches!(c.crown_start(crown_id, "T-2", "worktree"), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "worker seat spawned", || {
+        c.board().live_agent(worker).is_some()
+    });
+    let id = c.board().live_agent(worker).unwrap().id;
+    h.codex_ready(&mut c, id);
+    wait_until(Duration::from_secs(10), "initial brief submitted", || submits(&h, id) == 1);
+    h.control(id, json!({"state":{"state":"running"},"turn_id":"initial-turn"}));
+    c.await_state(id, "initial brief started", |s| *s == SessionState::Running);
+    let bound = json!({
+        "state":{"state":"idle","stop_reason":"end_turn"},
+        "bound_input":true,"consume_rpc":true,"codex_new":true
+    });
+    h.control(id, bound);
+    c.await_state(id, "bound worker becomes idle", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+    let before = input(&h, id).len();
+    let old_thread = session(&mut c, id).codex_thread_id.unwrap();
+
+    let asked = c.crown_ask(crown_id, "T-2", "/new", mesimon_core::command::Deliver::Idle, None);
+    assert!(matches!(asked, Response::AgentAsked { .. }), "{asked:?}");
+    let entered = h.owner.dir.join(format!("{id}.new-entered"));
+    wait_until(Duration::from_secs(10), "the `/new` pasted, then an Enter of its own", || {
+        entered.exists()
+    });
+    let typed = input(&h, id)[before..].to_string();
+    let (_, after) = typed.split_once("\x1b[200~/new\x1b[201~").expect("pasted");
+    assert!(after.starts_with('\r') || after.starts_with('\n'), "{typed:?}");
+    let chosen = h.owner.dir.join(format!("{id}.new-chosen"));
+    wait_until(Duration::from_secs(10), "the worktree question answered once", || chosen.exists());
+    wait_until(Duration::from_secs(10), "the switch takes the ask", || {
+        c.agent_read(crown_id, "T-2").unwrap().asked.is_some_and(|a| a.status == "taken")
+    });
+    let rec = session(&mut c, id);
+    assert!(!rec.pending_submit);
+    assert_ne!(rec.codex_thread_id.as_deref(), Some(old_thread.as_str()));
+    assert!(!h.owner.dir.join(format!("{id}.rpc")).exists(), "the command never went by the relay");
+    assert_eq!(submits(&h, id), 1, "no turn began");
+    assert_eq!(fed(&h, "codex_new_in_this_checkout", worker), 1);
+
+    // The next words go to the new thread as a bound start.
+    let words = "read the ticket again";
+    let next = c.crown_ask(crown_id, "T-2", words, mesimon_core::command::Deliver::Idle, None);
+    assert!(matches!(next, Response::AgentAsked { .. }), "{next:?}");
+    let rpc = h.owner.dir.join(format!("{id}.rpc"));
+    wait_until(Duration::from_secs(10), "the next ask by the relay", || rpc.exists());
+    let request: Value =
+        serde_json::from_str(std::fs::read_to_string(&rpc).unwrap().trim()).unwrap();
+    assert_eq!(request["action"]["Start"]["text"], words);
+    assert_eq!(request["thread"], session(&mut c, id).codex_thread_id.unwrap());
+}
+
 #[test]
 fn an_edited_codex_shell_line_releases_terminal_input_without_an_enter() {
     let Some(h) = Fixture::boot_configured(
