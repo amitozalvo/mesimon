@@ -68,18 +68,25 @@ pub fn text(dialogs: &BTreeMap<uuid::Uuid, PersistedDialog>) -> String {
 mod tests {
     use super::*;
 
-    fn paths(tag: &str) -> Paths {
-        let dir = std::env::temp_dir().join(format!("msmn-dialogs-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = Paths::for_repo(&dir).unwrap();
+    /// A board's paths wholly inside `dir`, so nothing lands under the real
+    /// state root and the directory's drop removes it all.
+    fn paths(dir: &std::path::Path) -> Paths {
+        let repo = dir.join("repo");
+        let p = Paths {
+            repo_root: repo.clone(),
+            proj16: "1641164116411641".into(),
+            rt_dir: dir.join("rt"),
+            state_dir: dir.join("state"),
+            board_dir: repo.join(".mesimon"),
+        };
         std::fs::create_dir_all(&p.state_dir).unwrap();
         p
     }
 
     #[test]
     fn a_dialog_round_trips_and_a_newer_file_bars_writes() {
-        let p = paths("trip");
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
         let (none, notices, barred) = load_or_recover(&p);
         assert!(none.is_empty() && notices.is_empty() && !barred, "a missing file is empty");
         let mut dialogs = BTreeMap::new();

@@ -463,9 +463,13 @@ pub(super) struct Control {
     /// each seat's a one-shot seed for `control_recover_dialogs`: taken
     /// whether it is admitted or refused.
     persisted_dialogs: HashMap<uuid::Uuid, crate::dialogs::PersistedDialog>,
-    /// The `(seat, request)` pairs `dialogs.json` was last derived from, and
-    /// its bytes: an unchanged tick serializes nothing and writes nothing.
-    dialogs_seen: Vec<(uuid::Uuid, String)>,
+    /// The `(seat, request, print)` triples `dialogs.json` was last derived
+    /// from, and its bytes: an unchanged tick serializes nothing and writes
+    /// nothing. The print is in it, so a call's input changed under the same
+    /// `tool_use_id` is written again (T-1641 review). `None` until the first
+    /// sync after a load that found seeds: the file then holds the last
+    /// life's set, whatever this one draws, and is rewritten even to empty.
+    dialogs_seen: Option<Vec<(uuid::Uuid, String, String)>>,
     dialogs_written: String,
     /// `dialogs.json` holds a newer build's bytes, or ones that could not be
     /// set aside: nothing is written over them this life.
@@ -589,7 +593,7 @@ impl Control {
             dialog_edges: HashMap::new(),
             dialogs_read: HashMap::new(),
             persisted_dialogs: HashMap::new(),
-            dialogs_seen: Vec::new(),
+            dialogs_seen: Some(Vec::new()),
             dialogs_written: String::new(),
             dialogs_barred: false,
             incarnation: ObjectId::random(),
@@ -710,6 +714,11 @@ impl Daemon {
         self.control.dialogs_barred = barred;
         if !dialogs.is_empty() {
             self.journal.line(&format!("dialogs.json: {} kept dialog(s)", dialogs.len()));
+            // The file holds the last life's seeds: the first sync rewrites
+            // it from what this life draws, empty included (T-1641 review).
+            // Its bytes are known, so an identical set costs no write.
+            self.control.dialogs_seen = None;
+            self.control.dialogs_written = crate::dialogs::text(&dialogs);
         }
         self.control.persisted_dialogs = dialogs.into_iter().collect();
         self.control.retired = std::fs::read(self.paths.state_dir.join(RETIRED_FILE))
@@ -2134,15 +2143,17 @@ impl Daemon {
                     && rec.dialog_print.is_some()
             })
         };
-        let mut seen: Vec<(uuid::Uuid, String)> = self
+        let mut seen: Vec<(uuid::Uuid, String, String)> = self
             .control
             .dialogs
             .iter()
-            .filter(|(id, dialog)| held(id, dialog).is_some())
-            .map(|(id, dialog)| (*id, dialog.request.clone()))
+            .filter_map(|(id, dialog)| {
+                let print = held(id, dialog)?.dialog_print.clone()?;
+                Some((*id, dialog.request.clone(), print))
+            })
             .collect();
         seen.sort();
-        if seen == self.control.dialogs_seen || self.control.dialogs_barred {
+        if self.control.dialogs_seen.as_ref() == Some(&seen) || self.control.dialogs_barred {
             return;
         }
         let dialogs: std::collections::BTreeMap<_, _> = self
@@ -2164,7 +2175,7 @@ impl Daemon {
         let path = self.paths.dialogs_file();
         let text = crate::dialogs::text(&dialogs);
         // A failed write is said once and tried again at the next change.
-        self.control.dialogs_seen = seen;
+        self.control.dialogs_seen = Some(seen);
         if let Err(e) = crate::store::write_if_changed(
             &path,
             text,
@@ -2223,9 +2234,14 @@ impl Daemon {
                 continue;
             }
             self.control.dialogs_read.insert(id, key);
+            // Never another call than the one the record names. An open call
+            // of another id (an older sibling still unanswered) is not this
+            // dialog's line, so the seed is still judged; a newer call says
+            // the conversation went on, which `dialog_superseded` reads.
             let open = path
                 .as_deref()
-                .and_then(|p| crate::agents::claude::tail::open_dialog(std::path::Path::new(p)));
+                .and_then(|p| crate::agents::claude::tail::open_dialog(std::path::Path::new(p)))
+                .filter(|open| named.as_ref().is_none_or(|named| *named == open.id));
             let Some(open) = open else {
                 // No open call on the tail: Claude Code 2.1.333 writes none
                 // while the dialog stands, so the seed is all there is.
@@ -2234,10 +2250,6 @@ impl Daemon {
                 }
                 continue;
             };
-            // Never another call than the one the record names.
-            if named.as_ref().is_some_and(|named| *named != open.id) {
-                continue;
-            }
             if self.control_dialog_edge(id, &open.id).is_some() {
                 continue;
             }
@@ -10930,6 +10942,59 @@ mod tests {
         );
         d.control_sync_dialogs();
         assert!(!file().contains("toolu_plan"), "a trust dialog is not kept: {}", file());
+
+        // Review 1: a load that found seeds, none of which comes back, leaves
+        // the file empty at the first sync, not the last life's set.
+        d.control.dialogs.clear();
+        write(&[&older, &flow]);
+        let mut kept = std::collections::BTreeMap::new();
+        kept.insert(id, seed());
+        std::fs::write(&dialogs_file, crate::dialogs::text(&kept)).unwrap();
+        d.control.dialogs_seen = Some(Vec::new());
+        d.control_start();
+        assert_eq!(d.control.persisted_dialogs.len(), 1, "the seed is loaded");
+        let loaded = d.control.persisted_dialogs[&id].clone();
+        assert_eq!(loaded, seed(), "the file's seed");
+        reset(&mut d, loaded);
+        d.board.sessions[0].dialog_call = Some("toolu_x".into());
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d), None, "refused");
+        d.control_sync_dialogs();
+        assert!(!file().contains("toolu_plan"), "the stale seed is pruned: {}", file());
+        // And a load whose seed comes back whole writes nothing new.
+        std::fs::write(&dialogs_file, crate::dialogs::text(&kept)).unwrap();
+        d.control_start();
+        let loaded = d.control.persisted_dialogs[&id].clone();
+        assert_eq!(loaded, seed(), "the file's seed");
+        reset(&mut d, loaded);
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d).as_deref(), Some("toolu_plan"));
+        d.control_sync_dialogs();
+        assert_eq!(file(), crate::dialogs::text(&kept), "the same set, the same bytes");
+
+        // Review 2: a new input under the same call id is written again, so
+        // the next life's print check holds.
+        d.board.sessions[0].dialog_print = Some("ExitPlanMode:11".into());
+        d.control_sync_dialogs();
+        assert!(file().contains("ExitPlanMode:11"), "the new print is kept: {}", file());
+
+        // Review 3: an older unanswered sibling call on the tail is not the
+        // record's call; the seed for the named call is still judged and drawn.
+        let sibling = serde_json::json!({"uuid": "q", "type": "assistant", "timestamp": at(25),
+            "message": {"content": [{"type": "tool_use", "id": "toolu_old",
+            "name": "AskUserQuestion", "input": {"questions": []}}]}});
+        write(&[&older, &sibling, &flow]);
+        reset(&mut d, seed());
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d).as_deref(), Some("toolu_plan"), "the sibling does not take the seed");
+        // A newer call than the spell is the conversation going on.
+        let newer = serde_json::json!({"uuid": "n", "type": "assistant", "timestamp": at(45),
+            "message": {"content": [{"type": "tool_use", "id": "toolu_new",
+            "name": "ExitPlanMode", "input": {"plan": "other"}}]}});
+        write(&[&older, &newer, &flow]);
+        reset(&mut d, seed());
+        d.control_recover_dialogs();
+        assert_eq!(drawn(&d), None, "a newer call refuses the seed");
     }
 
     fn question_frame(id: uuid::Uuid, event: &str, payload: serde_json::Value) -> HookFrame {

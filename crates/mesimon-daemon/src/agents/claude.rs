@@ -444,15 +444,16 @@ mod tier_tests {
         assert!(last_in_plan(&rec), "an argv-less record reads its frames too");
 
         // Through `resume`, both roads: the saved argv's and the empty one's.
-        let dir = std::env::temp_dir().join(format!("msmn-claude-wake-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let paths = crate::paths::Paths::for_repo(&dir).unwrap();
+        // No hook set, so nothing is written under the state root.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::for_repo(dir.path()).unwrap();
         let builtin = || Tier::builtin(AgentProvider::ClaudeCode);
         let manual = LaunchContext {
             column: ColumnSettings {
                 claude_mode: mesimon_core::board::ClaudeMode::Manual,
                 ..ColumnSettings::default()
             },
+            hook_set: HookSet::None,
             ..context(&paths, builtin())
         };
         for saved in [argv("plan"), Vec::new()] {
@@ -461,11 +462,17 @@ mod tier_tests {
             let woke = Claude.resume(&manual, &rec).unwrap();
             assert_eq!(pair(&woke.argv, "--permission-mode"), ["manual"], "{:?}", woke.argv);
             let planned = Claude
-                .resume(&LaunchContext { plan: true, ..context(&paths, builtin()) }, &rec)
+                .resume(
+                    &LaunchContext {
+                        plan: true,
+                        hook_set: HookSet::None,
+                        ..context(&paths, builtin())
+                    },
+                    &rec,
+                )
                 .unwrap();
             assert_eq!(pair(&planned.argv, "--permission-mode"), ["plan"], "{:?}", planned.argv);
         }
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// T-443: a tier's model and effort ride argv, a wake re-reads the

@@ -56803,3 +56803,22 @@ answered plans were written beside their results. So nothing on disk held the pl
     - both roads (`MESIMON_TEST_ROAD=mod` too), `plan_accept_e2e::` (28), `claude_mode_e2e::`,
       `crown_e2e::a_worker_s_` (3), `cargo ut`;
   - the full workspace suite is owed after merge (a new state file, `server.rs`).
+
+### Cold review (T-1641)
+
+1. **A load whose seeds all failed left them on disk.** `dialogs_seen` started equal to an empty
+   live set, so the first sync wrote nothing and a later life met the same stale seeds. It is now
+   `None` after a load that found seeds, so the first sync rewrites the file, empty included.
+   `dialogs_written` takes the loaded text, so an identical restored set costs no write.
+2. **The fingerprint now includes the print.** A new input under the same `tool_use_id` is written
+   again, so the next life's print check holds.
+3. **An older unanswered sibling call took the seed.** `open_dialog`'s answer is now filtered by
+   the record's `dialog_call` first. A sibling call then falls to the seed's own checks, and a call
+   newer than the spell is still refused by `dialog_superseded`.
+4. **Test temp dirs.** `dialogs.rs`'s test keeps its `Paths` inside a `tempfile` dir. The wake
+   test passes no hook set, so it writes nothing under the real state root.
+
+- **Checks:**
+  - `server::mesophon::tests::t1641_*` gained an assert for each of items 1–3, and each goes red
+    with its fix reverted;
+  - `cargo ut`, `cargo build --workspace`, `plan_mode_e2e::`, `crown_e2e::a_worker_s_` (3).
