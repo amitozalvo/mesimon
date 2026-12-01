@@ -183,7 +183,8 @@ roads, `ModUsage`) are described in `crates/mesimon-daemon/CLAUDE.md`.
 **The one deciding hook is `mesimon gate`**, a separate subcommand precisely so `mesimon hook`'s
 never-writes-stdout invariant stays literally true. It is the 32nd entry — `PreToolUse` matcher
 `"Edit,Write,NotebookEdit"`, synchronous — and it refuses structured writes under
-`<repo>/.mesimon` and the state dir; on the mod road the mod holds the same rules at `tool.call`,
+`<repo>/.mesimon`, the state dir and the state root above it (`~/.local/state/mesimon`, the
+machine's files, T-1644), this board's `worktrees/` excepted; on the mod road the mod holds the same rules at `tool.call`,
 in the same words, from the pane's `MESIMON_MOD_GATE_*` roots. **`core/src/verdict.rs`'s `Verdict` has `Deny` and
 `NoOpinion` and no `Allow`, ever**; a repo-wide test asserts no source line puts `"allow"` or
 `"ask"` in a `permissionDecision` position. The decision is local and static from argv, so a

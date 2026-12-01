@@ -134,6 +134,10 @@ fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything(
         "/agy/<session>/.agents/mcp_config.json",
         "~/.gemini/",
         "write_to_file, write_file",
+        // T-1644: the state root the gate guards, and the one exception.
+        "/.local/state/mesimon   (global CROWN.md, tiers, links, team/device.toml)",
+        "except this board's worktrees, the agent's own:",
+        "/worktrees",
     ] {
         assert!(mcp.contains(needle), "doctor --mcp missing {needle:?}:\n{mcp}");
     }

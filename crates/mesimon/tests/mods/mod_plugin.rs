@@ -65,6 +65,7 @@ fn the_laid_mod_validates_and_its_tests_pass_on_this_claude_code() {
         "MESIMON_MOD_SESSION",
         "MESIMON_MOD_GATE_BOARD",
         "MESIMON_MOD_GATE_STATE",
+        "MESIMON_MOD_GATE_ROOT",
         "MESIMON_MOD_GATE_ALLOW",
     ] {
         assert!(text.contains(env), "validate lists the variables the mod reads: {env}\n{text}");

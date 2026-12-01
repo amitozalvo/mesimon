@@ -106,6 +106,7 @@ fn a_ping_crosses_the_whole_road_and_survives_a_restart_and_a_dead_bridge() {
     for var in [
         "MESIMON_MOD_GATE_BOARD=",
         "MESIMON_MOD_GATE_STATE=",
+        "MESIMON_MOD_GATE_ROOT=",
         "MESIMON_MOD_GATE_ALLOW=",
         "MESIMON_MOD_TOOLS=full",
     ] {

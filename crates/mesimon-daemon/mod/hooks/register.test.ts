@@ -380,8 +380,9 @@ test('a question the person refuses is reported declined, and its result stands'
 const GATE_ENV = {
   ...ENV,
   MESIMON_MOD_GATE_BOARD: '/repo/.mesimon',
-  MESIMON_MOD_GATE_STATE: '/state',
-  MESIMON_MOD_GATE_ALLOW: '/state/worktrees',
+  MESIMON_MOD_GATE_STATE: '/state-root/abcd',
+  MESIMON_MOD_GATE_ROOT: '/state-root',
+  MESIMON_MOD_GATE_ALLOW: '/state-root/abcd/worktrees',
 }
 
 /**
@@ -402,7 +403,19 @@ function disk(on: any, dirs: string[], links: Record<string, string> = {}) {
   })
 }
 
-const DIRS = ['/', '/repo', '/repo/src', '/repo/.mesimon', '/repo/.mesimon/board', '/state', '/state/worktrees', '/state/worktrees/T-1-x']
+const DIRS = [
+  '/',
+  '/repo',
+  '/repo/src',
+  '/repo/.mesimon',
+  '/repo/.mesimon/board',
+  '/state-root',
+  '/state-root/team',
+  '/state-root/abcd',
+  '/state-root/abcd/worktrees',
+  '/state-root/abcd/worktrees/T-1-x',
+  '/state-root/abcd/worktrees/T-1-x/api',
+]
 
 /** The native tool beneath: counts the calls that reached it. */
 function nativeWrites(on: any) {
@@ -418,6 +431,8 @@ const BOARD_WORDS =
   'mesimon owns .mesimon/ — the board is edited through mesimon, not by writing its files. Use mesimon\'s scoped MCP tools instead.'
 const STATE_WORDS =
   'mesimon owns its state directory — sessions, worktree bindings and hook settings are not editable by an agent.'
+const ROOT_WORDS =
+  'mesimon owns ~/.local/state/mesimon: the machine\'s crown instructions, tiers, links and relay identity are changed through mesimon, not by an agent\'s write.'
 
 test('a write under the board dir is refused in mesimon gate\'s words, then reported', async ($, on) => {
   mock.env(on, GATE_ENV)
@@ -439,14 +454,39 @@ test('the state dir is refused, its worktrees and ordinary source are not', asyn
   recordRuns(on)
   disk(on, DIRS)
   const reached = nativeWrites(on)
-  const state: any = await $.tool.call({ tool: 'Edit', tool_use_id: 't2', file_path: '/state/sessions.json', old_string: 'a', new_string: 'b' } as any)
+  const state: any = await $.tool.call({ tool: 'Edit', tool_use_id: 't2', file_path: '/state-root/abcd/sessions.json', old_string: 'a', new_string: 'b' } as any)
   expect(state.deny).toBe(STATE_WORDS)
-  for (const file_path of ['/state/worktrees/T-1-x/src/main.rs', '/repo/src/main.rs', '/repo/.mesimon-notes/x.md']) {
+  for (const file_path of ['/state-root/abcd/worktrees/T-1-x/src/main.rs', '/repo/src/main.rs', '/repo/.mesimon-notes/x.md']) {
     const r: any = await $.tool.call({ tool: 'Write', tool_use_id: 't3', file_path, content: 'x' } as any)
     expect(r.deny).toBe(undefined)
   }
-  expect(reached).toEqual(['/state/worktrees/T-1-x/src/main.rs', '/repo/src/main.rs', '/repo/.mesimon-notes/x.md'])
+  expect(reached).toEqual(['/state-root/abcd/worktrees/T-1-x/src/main.rs', '/repo/src/main.rs', '/repo/.mesimon-notes/x.md'])
   await settle()
+})
+
+test('the state root\'s machine files are refused, this board\'s worktrees and nested legs are not (T-1644)', async ($, on) => {
+  mock.env(on, GATE_ENV)
+  const runs = recordRuns(on)
+  disk(on, DIRS)
+  const reached = nativeWrites(on)
+  for (const file_path of [
+    '/state-root/CROWN.md',
+    '/state-root/tiers.toml',
+    '/state-root/team/device.toml',
+    '/state-root/ef01/worktrees/T-2/x.rs',
+    '/state-root/abcd/../CROWN.md',
+  ]) {
+    const r: any = await $.tool.call({ tool: 'Write', tool_use_id: 't10', file_path, content: 'x' } as any)
+    expect(r.deny).toBe(ROOT_WORDS)
+  }
+  for (const file_path of ['/state-root/abcd/worktrees/T-1-x/src/main.rs', '/state-root/abcd/worktrees/T-1-x/api/src/lib.rs']) {
+    const r: any = await $.tool.call({ tool: 'Write', tool_use_id: 't11', file_path, content: 'x' } as any)
+    expect(r.deny).toBe(undefined)
+  }
+  expect(reached).toEqual(['/state-root/abcd/worktrees/T-1-x/src/main.rs', '/state-root/abcd/worktrees/T-1-x/api/src/lib.rs'])
+  await settle()
+  const gate = runs.filter(r => r.argv.includes('GateDenied'))
+  expect(gate.map(reasonOf)).toEqual(['state_root', 'state_root', 'state_root', 'state_root', 'state_root'])
 })
 
 test('.. cannot walk in sideways, and a link into the board dir is followed', async ($, on) => {
@@ -674,7 +714,7 @@ test('a gate whose roots cannot be read refuses, and the next write reads them a
   on('env.get', ($: any, e: any) => {
     if (String(e.name ?? e.key ?? e).includes('GATE')) {
       reads += 1
-      if (reads <= 3) throw new Error('the dispatch was abandoned')
+      if (reads <= 4) throw new Error('the dispatch was abandoned')
     }
     return { value: (GATE_ENV as any)[e.name ?? e.key ?? e] }
   })

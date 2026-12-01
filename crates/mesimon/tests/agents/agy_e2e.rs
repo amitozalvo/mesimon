@@ -954,29 +954,42 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
         })
         .to_string(),
     );
-    wait_until(Duration::from_secs(10), "the three PreToolUse gate runs", || {
-        bed.jsonl::<serde_json::Value>("agy-gate.jsonl").len() == 3
+    // T-1644: the machine's files above every board's state dir.
+    let machine = bed.h.paths.state_dir.parent().unwrap().join("CROWN.md");
+    bed.cue_with(
+        "gate-4-root",
+        &serde_json::json!({
+            "name": "write_file",
+            "args": {"Path": machine.display().to_string()}
+        })
+        .to_string(),
+    );
+    wait_until(Duration::from_secs(10), "the four PreToolUse gate runs", || {
+        bed.jsonl::<serde_json::Value>("agy-gate.jsonl").len() == 4
     });
     let gates = bed.jsonl::<serde_json::Value>("agy-gate.jsonl");
     assert_eq!(gates[0]["code"], 0);
     assert_eq!(gates[0]["stdout"], "", "an ordinary write must emit zero bytes");
-    for denied in [&gates[1], &gates[2]] {
+    for denied in [&gates[1], &gates[2], &gates[3]] {
         assert_eq!(denied["code"], 0);
         let out: serde_json::Value =
             serde_json::from_str(denied["stdout"].as_str().unwrap()).unwrap();
         assert_eq!(out["decision"], "deny", "{out}");
         assert!(out["reason"].as_str().unwrap().contains("mesimon"), "{out}");
     }
+    let root: serde_json::Value =
+        serde_json::from_str(gates[3]["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(root["reason"], mesimon_core::verdict::RuleId::StateRoot.reason(), "{root}");
     assert_eq!(
         bed.printed().len(),
-        3,
-        "only SessionStart brief and the two denied PreToolUse calls printed: {:?}",
+        4,
+        "only SessionStart brief and the three denied PreToolUse calls printed: {:?}",
         bed.printed()
     );
     wait_until(Duration::from_secs(5), "GateDenied in activity feed", || {
         let feed = std::fs::read_to_string(bed.h.paths.state_dir.join("activity.jsonl"))
             .unwrap_or_default();
-        feed.contains("board_dir") && feed.contains("state_dir")
+        feed.contains("board_dir") && feed.contains("state_dir") && feed.contains("state_root")
     });
 }
 

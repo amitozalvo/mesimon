@@ -105,6 +105,7 @@ fn gate_entry(
     hook_sock: &Path,
     board_dir: &Path,
     state_dir: &Path,
+    state_root: &Path,
     session: uuid::Uuid,
 ) -> Value {
     // One flag per rule rather than a repeatable `--deny-under`, so the
@@ -122,6 +123,9 @@ fn gate_entry(
         board_dir.display().to_string(),
         "--deny-state".into(),
         state_dir.display().to_string(),
+        // The machine's files beside every board's state dir (T-1644).
+        "--deny-root".into(),
+        state_root.display().to_string(),
         // Ticket worktrees sit under the state dir and are the agent's own.
         "--allow".into(),
         state_dir.join(crate::paths::WORKTREES_DIR).display().to_string(),
@@ -144,6 +148,7 @@ pub fn render_settings(
     session: uuid::Uuid,
     board_dir: &Path,
     state_dir: &Path,
+    state_root: &Path,
 ) -> Value {
     let e = |event: &str, matcher: Option<&str>, reason: Option<&str>| {
         entry(hook_bin, hook_sock, session, event, matcher, reason)
@@ -173,7 +178,7 @@ pub fn render_settings(
         "PreToolUse".into(),
         Value::Array(vec![
             e("PreToolUse", Some("AskUserQuestion,ExitPlanMode"), None),
-            gate_entry(hook_bin, hook_sock, board_dir, state_dir, session),
+            gate_entry(hook_bin, hook_sock, board_dir, state_dir, state_root, session),
         ]),
     );
     // PostToolUse is BROAD (deviation from 11 §11.2.5's verbose-tier ban,
@@ -228,8 +233,14 @@ pub enum HookSet {
 
 /// Write `state_dir/hooks/<session>.json`, mode 0600. Returns the abs path.
 pub fn write_settings(paths: &Paths, session: uuid::Uuid, hook_bin: &Path) -> Result<PathBuf> {
-    let value =
-        render_settings(hook_bin, &paths.hook_sock(), session, &paths.board_dir, &paths.state_dir);
+    let value = render_settings(
+        hook_bin,
+        &paths.hook_sock(),
+        session,
+        &paths.board_dir,
+        &paths.state_dir,
+        &paths.gate_root(),
+    );
     write_file(paths, session, &value)
 }
 
@@ -405,6 +416,7 @@ mod tests {
             "MESIMON_MOD_SESSION",
             "MESIMON_MOD_GATE_BOARD",
             "MESIMON_MOD_GATE_STATE",
+            "MESIMON_MOD_GATE_ROOT",
             "MESIMON_MOD_GATE_ALLOW",
             "MESIMON_MOD_TOOLS",
             "MESIMON_MOD_NATIVE",
@@ -456,7 +468,9 @@ mod tests {
         let mut ours = tools;
         ours.sort_unstable();
         assert_eq!(theirs, ours);
-        for (rule, name) in [(RuleId::BoardDir, "BOARD"), (RuleId::StateDir, "STATE")] {
+        for (rule, name) in
+            [(RuleId::BoardDir, "BOARD"), (RuleId::StateDir, "STATE"), (RuleId::StateRoot, "ROOT")]
+        {
             assert!(src.contains(&format!("const RULE_{name} = '{}'", rule.tag())), "{name}");
             let literal = rule.reason().replace('\\', "\\\\").replace('\'', "\\'");
             assert!(
@@ -549,6 +563,7 @@ mod tests {
             uuid::Uuid::nil(),
             Path::new("/repo/.mesimon"),
             Path::new("/state/abcd"),
+            Path::new("/state"),
         )
     }
 
@@ -629,9 +644,10 @@ mod tests {
         let val = |k: &str| args[args.iter().position(|a| *a == k).expect(k) + 1];
         assert_eq!(val("--deny-board"), "/repo/.mesimon");
         assert_eq!(val("--deny-state"), "/state/abcd");
+        assert_eq!(val("--deny-root"), "/state", "the machine's files (T-1644)");
         assert_eq!(val("--allow"), "/state/abcd/worktrees", "worktrees are the agent's own");
         assert!(val("--sock").starts_with('/'), "sock abs");
-        for k in ["--deny-board", "--deny-state", "--allow"] {
+        for k in ["--deny-board", "--deny-state", "--deny-root", "--allow"] {
             assert!(val(k).starts_with('/'), "guarded root must be absolute: {k}");
         }
     }

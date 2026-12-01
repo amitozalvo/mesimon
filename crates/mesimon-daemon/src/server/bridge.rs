@@ -660,6 +660,7 @@ impl Daemon {
             // the decision is the mod's alone, so a dead daemon still denies.
             ("MESIMON_MOD_GATE_BOARD".into(), self.paths.board_dir.display().to_string()),
             ("MESIMON_MOD_GATE_STATE".into(), self.paths.state_dir.display().to_string()),
+            ("MESIMON_MOD_GATE_ROOT".into(), self.paths.gate_root().display().to_string()),
             ("MESIMON_MOD_GATE_ALLOW".into(), self.paths.worktrees_root().display().to_string()),
         ]
     }

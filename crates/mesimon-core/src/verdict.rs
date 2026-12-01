@@ -17,6 +17,10 @@ pub enum RuleId {
     /// A structured write into `~/.local/state/mesimon/<proj16>/` — sessions,
     /// worktree bindings, hook settings, the feed.
     StateDir,
+    /// A structured write anywhere else under `~/.local/state/mesimon/` — the
+    /// machine's files beside every board's state dir: global `CROWN.md`,
+    /// `tiers.toml`, `links.toml`, `prefs.json`, `team/device.toml` (T-1644).
+    StateRoot,
 }
 
 impl RuleId {
@@ -25,6 +29,7 @@ impl RuleId {
         match self {
             RuleId::BoardDir => "board_dir",
             RuleId::StateDir => "state_dir",
+            RuleId::StateRoot => "state_root",
         }
     }
 
@@ -40,6 +45,10 @@ impl RuleId {
             RuleId::StateDir => {
                 "mesimon owns its state directory — sessions, worktree bindings and hook \
                  settings are not editable by an agent."
+            }
+            RuleId::StateRoot => {
+                "mesimon owns ~/.local/state/mesimon: the machine's crown instructions, tiers, \
+                 links and relay identity are changed through mesimon, not by an agent's write."
             }
         }
     }
@@ -126,7 +135,7 @@ mod tests {
     /// only decision mesimon can emit is "deny".
     #[test]
     fn the_only_decision_word_is_deny() {
-        for rule in [RuleId::BoardDir, RuleId::StateDir] {
+        for rule in [RuleId::BoardDir, RuleId::StateDir, RuleId::StateRoot] {
             let out = Verdict::deny(rule).to_hook_output().unwrap();
             assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
             let agy = Verdict::deny(rule).to_agy_hook_output().unwrap();
@@ -204,7 +213,7 @@ mod tests {
 
     #[test]
     fn every_rule_has_a_tag_and_a_reason() {
-        for rule in [RuleId::BoardDir, RuleId::StateDir] {
+        for rule in [RuleId::BoardDir, RuleId::StateDir, RuleId::StateRoot] {
             assert!(!rule.tag().is_empty());
             assert!(rule.reason().len() > 40, "a denial the agent cannot act on is a dead end");
         }

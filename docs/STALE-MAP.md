@@ -56661,3 +56661,79 @@ T-1566/T-1543 refuted was a draft drawn as a sent message, and nothing here is.
   `clarify_hands` (8), daemon `clarify_hands` (4, the crown probe's mutation-checked), keymap
   cases; `cargo ut` green; e2es: `tools`, `crown_e2e`, `forge_e2e`, `team_adversarial_e2e`. The
   live Opus rig run waits for the owner's screenshots.
+## The write gate covers the state root, `~/.local/state/mesimon` (T-1644, 2026-12-01, T-1573 S0)
+
+**What stood.** `mesimon gate` and the mod's copy refused structured writes under two roots:
+`<repo>/.mesimon` (`board_dir`) and `<state>/<proj16>` (`state_dir`), with `<state>/<proj16>/worktrees`
+exempt. Their parent holds the machine's files: global `CROWN.md`, `tiers.toml`, `links.toml`,
+`prefs.json`, `usage.json` and `team/device.toml`, the relay identity. Any agent's
+Edit/Write/apply_patch could write them. T-1573's proposal (D11) needs that closed before a crown
+proposes setup changes.
+
+**What changed.**
+- **The rule.** `RuleId::StateRoot` (tag `state_root`) is a third root, judged last so the board's
+  own state dir keeps `state_dir`. `--allow` (this board's worktrees) is still judged first.
+- **The root.** `Paths::gate_root()` is the state dir's parent when the state dir is
+  `<root>/<proj16>`, else the state dir itself, so a bed can never guard a temp parent that holds
+  its repo. It does no disk read and has no test bypass.
+- **Wired on every road:**
+  - Claude hook set: `--deny-root`.
+  - agy: `gate_command`'s `--deny-root`.
+  - Codex: `MESIMON_GATE_ROOT` in `--from-env`.
+  - The mod: `MESIMON_MOD_GATE_ROOT`. `RULE_ROOT` and `REASON_ROOT` are held to `RuleId` by
+    `the_mod_gate_says_what_mesimon_gate_says`, and `denial(rule)` gains its arm.
+  - `doctor --mcp` prints the root and the worktrees exception.
+
+**T-368 checked before widening.** Every worktree leg, a nested repository's included, is cut as
+`<worktrees_root>/<KEY-slug>/<child>` (`Binding::legs`), so the one `--allow` covers them all. The
+gate and mod tests write a nested leg.
+
+**Decided: Codex keeps its edits across a live update.** The ticket asked for a fail-closed gate
+when `MESIMON_GATE_ROOT` is unset. A Codex seat started before the update runs the new
+`mesimon gate --from-env` with its old environment, which has no root. Requiring the root
+would have refused every `apply_patch` on every running Codex seat at the first `U`.
+`guard_context_complete` still requires board, state and allow, present and absolute. It requires
+the root to be absolute only when present, so an empty or relative root still fails closed. Such
+a seat keeps its two rules until its next launch or wake (`prepare` runs on resume), as a running
+hook-set or agy seat (flags in its settings file) and a mod seat (its digest-versioned folder)
+do. This came from the cross-family plan review.
+
+**Now refused as well.**
+- Another board's state dir and worktrees (`<root>/<other16>/…`): only this board's worktrees are
+  the agent's own.
+- A joined team board's synthetic root (`<root>/team/boards/<b16>`, Teams held off behind
+  `MESIMON_TEAMS=1`).
+
+**Unchanged.** Bash and agy's `run_command` stay unhooked, as `docs/USING.md` says: `sed -i` into
+the root still works. The gate still has no allow verdict.
+
+Checks:
+- **Unit tests:**
+  - `gate::the_state_root_is_guarded_on_every_provider`: Claude, Codex and agy payloads. It
+    covers the three machine files plus links and prefs, another board's worktree, this board's
+    state dir as `state_dir`, a nested leg allowed, and `..`.
+  - `trusted_environment_hook_needs_all_absolute_guard_roots`: root absent passes; empty,
+    relative, or alone fails.
+  - `hook_settings` tests: argv and the mod's parity.
+  - `paths::the_gate_root_is_the_state_dirs_parent_or_the_state_dir`.
+  - agy's launch test, with a `proj16` state dir.
+  - Codex's env on start and resume.
+  - `doctor`'s `--mcp` page.
+  - The mod's `register.test.ts`: machine files denied in the root's words, worktree legs pass.
+- **e2e:**
+  - `mcp_e2e`'s gate block (the real binary, machine files and a leg).
+  - `agy_e2e`'s fourth gate cue.
+  - `doctor_e2e`.
+  - The mod variable lists in `mod_plugin` and `mod_bridge_e2e`.
+- **Runs:**
+  - `cargo ut --no-fail-fast` green (4,472) in 1 min 11 s;
+  - `cargo build --workspace`;
+  - through `ci/test-run.py`: `hook_e2e::` (8/8), `agy_e2e::` (66/66), `mcp_e2e::` (4/4),
+    `doctor_e2e::` (1/1), `mods mod_` (31/31);
+  - `mod_plugin::` again under `MESIMON_REQUIRE_CLAUDE=1` on Claude Code 2.1.333. The mod's own
+    `register.test.ts` ran, not skipped.
+- **No reruns.**
+- **Not owed:** the full workspace suite. No `command.rs`, `mcp.rs`, `authorize.rs`, `server.rs`,
+  schema, tmux or harness change.
+- **No rig case:** what an agent is told did not change. A denial's reason is the only new text,
+  emitted only when a write is already refused.

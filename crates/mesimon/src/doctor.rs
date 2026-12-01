@@ -1622,6 +1622,13 @@ fn render_mcp(repo: &std::path::Path) -> Result<String> {
     writeln!(out, "    {}", paths.state_dir.display())?;
     writeln!(
         out,
+        "    {}   (global CROWN.md, tiers, links, team/device.toml)",
+        paths.gate_root().display()
+    )?;
+    writeln!(out, "  except this board's worktrees, the agent's own:")?;
+    writeln!(out, "    {}", paths.worktrees_root().display())?;
+    writeln!(
+        out,
         "  Bash and agy run_command are NOT hooked: `sed -i` into those paths still works."
     )?;
     writeln!(out, "  The tiers govern mesimon's tools and its structured writes, not your shell.")?;
@@ -2181,8 +2188,21 @@ mod tests {
             "/agy/<session>.json",
             "~/.gemini/",
             "write_to_file, write_file",
+            "(global CROWN.md, tiers, links, team/device.toml)",
+            "except this board's worktrees, the agent's own:",
         ] {
             assert!(rendered.contains(needle), "missing {needle:?} in:\n{rendered}");
+        }
+        // The gate's three roots and its exception, as the daemon passes them.
+        let paths = mesimon_daemon::Paths::for_repo(&dir).unwrap();
+        for root in
+            [&paths.board_dir, &paths.state_dir, &paths.gate_root(), &paths.worktrees_root()]
+        {
+            assert!(
+                rendered.contains(&format!("    {}", root.display())),
+                "missing {} in:\n{rendered}",
+                root.display()
+            );
         }
         print_mcp(&dir).unwrap();
         for t in mesimon_core::mcp::tools() {

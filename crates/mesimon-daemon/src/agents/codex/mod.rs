@@ -757,6 +757,7 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
             ("MESIMON_SESSION".into(), id.to_string()),
             ("MESIMON_GATE_BOARD".into(), context.paths.board_dir.display().to_string()),
             ("MESIMON_GATE_STATE".into(), context.paths.state_dir.display().to_string()),
+            ("MESIMON_GATE_ROOT".into(), context.paths.gate_root().display().to_string()),
             ("MESIMON_GATE_ALLOW".into(), context.paths.worktrees_root().display().to_string()),
             ("MESIMON_HOOK_SOCK".into(), context.paths.hook_sock().display().to_string()),
         ],
@@ -2289,6 +2290,12 @@ mod tests {
                     cfg.config_flags
                 );
                 assert!(cfg.env.contains(&("MESIMON_AGENT_BRIEF".into(), "1".into())));
+                // The write gate's state root rides every start and wake
+                // (T-1644): a woken pre-update seat picks it up.
+                assert!(cfg.env.contains(&(
+                    "MESIMON_GATE_ROOT".into(),
+                    paths.gate_root().display().to_string()
+                )));
             }
             let off = inspect(false, false, resume);
             assert!(!off.config_flags.iter().any(|f| f.starts_with("hooks.SessionStart=")));

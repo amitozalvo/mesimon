@@ -872,6 +872,27 @@ fn agent_board_tools_tier_and_collisions() {
         &state_dir.join("sessions.json").display().to_string(),
     );
     assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+    // T-1644: the state root's machine files, in the state root's words; this
+    // board's worktrees are the agent's own.
+    let state_root = state_dir.parent().unwrap();
+    for machine in ["CROWN.md", "tiers.toml", "team/device.toml"] {
+        let denied = gate_verdict(
+            &hook_sock,
+            sid,
+            &repo,
+            &state_dir,
+            &state_root.join(machine).display().to_string(),
+        );
+        assert_eq!(
+            denied["hookSpecificOutput"]["permissionDecisionReason"],
+            mesimon_core::verdict::RuleId::StateRoot.reason(),
+            "{machine}: {denied}"
+        );
+    }
+    let own = state_dir.join("worktrees/T-1/api/src/lib.rs");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    let out = gate_raw(&hook_sock, sid, &repo, &state_dir, &own.display().to_string());
+    assert!(out.is_empty(), "a worktree leg is the agent's own, got {out:?}");
     // …and ordinary source is silent. Empty stdout, never `{"decision":"ask"}`:
     // `ask` collapses to a deny in headless, which would refuse every edit.
     let out = gate_raw(
@@ -895,6 +916,11 @@ fn agent_board_tools_tier_and_collisions() {
         ("write_file", "Path", agy_session_hooks.display().to_string()),
         ("sed_file", "target_file", state_dir.join("sessions.json").display().to_string()),
         ("notebook_edit", "NotebookPath", board_file.display().to_string()),
+        (
+            "write_file",
+            "Path",
+            state_dir.parent().unwrap().join("team/device.toml").display().to_string(),
+        ),
     ] {
         let out = gate_agy_raw(&hook_sock, sid, &repo, &state_dir, tool, field, &target);
         let denied: Value = serde_json::from_str(&out).expect("agy deny json");
@@ -1013,6 +1039,10 @@ fn gate_raw(
         .arg(repo.join(".mesimon"))
         .arg("--deny-state")
         .arg(state_dir)
+        .arg("--deny-root")
+        .arg(state_dir.parent().unwrap())
+        .arg("--allow")
+        .arg(state_dir.join("worktrees"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1057,6 +1087,8 @@ fn gate_agy_raw(
         .arg(repo.join(".mesimon"))
         .arg("--deny-state")
         .arg(state_dir)
+        .arg("--deny-root")
+        .arg(state_dir.parent().unwrap())
         .arg("--allow")
         .arg(state_dir.join("worktrees"))
         .stdin(Stdio::piped())

@@ -87,6 +87,7 @@
 //                          session_id, which `/clear` changes)
 //   MESIMON_MOD_GATE_BOARD the board dir, `<repo>/.mesimon` (the gate's)
 //   MESIMON_MOD_GATE_STATE the state dir
+//   MESIMON_MOD_GATE_ROOT  the state root above it, the machine's files (T-1644)
 //   MESIMON_MOD_GATE_ALLOW the worktrees under it, the agent's own
 //   MESIMON_MOD_TOOLS      the tier of tools to register (off: unset)
 //   MESIMON_MOD_NATIVE     `1`: relay from the native events (T-657); else
@@ -94,7 +95,7 @@
 import type { Register } from 'claude-code'
 
 type Config = { bin: string; hookSock: string; orchSock: string; session: string; native: boolean }
-type Roots = { board: string; state: string; allow: string }
+type Roots = { board: string; state: string; root: string; allow: string }
 
 // The hook set's matchers (`hook_settings.rs`), so each relayed frame has a
 // twin. The daemon's unit test holds these lists to the Rust ones.
@@ -129,10 +130,13 @@ const COMPACT_TRIGGERS = ['manual', 'auto']
 const GATE_TOOLS = ['Write', 'Edit', 'NotebookEdit']
 const RULE_BOARD = 'board_dir'
 const RULE_STATE = 'state_dir'
+const RULE_ROOT = 'state_root'
 const REASON_BOARD =
   'mesimon owns .mesimon/ — the board is edited through mesimon, not by writing its files. Use mesimon\'s scoped MCP tools instead.'
 const REASON_STATE =
   'mesimon owns its state directory — sessions, worktree bindings and hook settings are not editable by an agent.'
+const REASON_ROOT =
+  'mesimon owns ~/.local/state/mesimon: the machine\'s crown instructions, tiers, links and relay identity are changed through mesimon, not by an agent\'s write.'
 // Losing the roots must not turn a guarded write into no opinion
 // (`mesimon gate`'s trusted-environment rule).
 const REASON_NO_ROOTS = 'Mesimon write guard context is unavailable'
@@ -290,13 +294,14 @@ async function nativeRoad($: any, at: string): Promise<boolean> {
  * life (T-594's lesson).
  */
 async function gateRoots($: any): Promise<Roots | undefined> {
-  const [board, state, allow] = await Promise.all([
+  const [board, state, root, allow] = await Promise.all([
     $.env.get('MESIMON_MOD_GATE_BOARD'),
     $.env.get('MESIMON_MOD_GATE_STATE'),
+    $.env.get('MESIMON_MOD_GATE_ROOT'),
     $.env.get('MESIMON_MOD_GATE_ALLOW'),
   ])
-  if (![board, state, allow].every(r => typeof r === 'string' && r.startsWith('/'))) return undefined
-  return { board, state, allow }
+  if (![board, state, root, allow].every(r => typeof r === 'string' && r.startsWith('/'))) return undefined
+  return { board, state, root, allow }
 }
 
 /** `.` and `..` folded by spelling, before anything is asked of the disk:
@@ -348,13 +353,14 @@ const under = (path: string, root: string) => path === root || path.startsWith(r
 /**
  * Which rule a structured write lands under, if any: `mesimon gate`'s
  * `guarded_by`. The worktrees under the state dir are the agent's own and are
- * judged first; then the board dir, then the state dir.
+ * judged first; then the board dir, the state dir, and the state root above it.
  */
 export async function guardedBy($: any, path: string, r: Roots): Promise<string | undefined> {
   const target = await placed($, path)
   if (under(target, await placed($, r.allow))) return undefined
   if (under(target, await placed($, r.board))) return RULE_BOARD
   if (under(target, await placed($, r.state))) return RULE_STATE
+  if (under(target, await placed($, r.root))) return RULE_ROOT
   return undefined
 }
 
@@ -472,6 +478,7 @@ export function toolAnswer(out: any): any {
 function denial(rule: string): string {
   if (rule === RULE_BOARD) return REASON_BOARD
   if (rule === RULE_STATE) return REASON_STATE
+  if (rule === RULE_ROOT) return REASON_ROOT
   return REASON_NO_ROOTS
 }
 

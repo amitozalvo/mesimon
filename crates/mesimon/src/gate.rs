@@ -17,7 +17,9 @@
 //!    is never emitted either — it collapses to a deny in headless, which
 //!    would turn "no opinion" into a silent refusal in exactly the background
 //!    session path; on agy, `{}` or `{"decision":""}` also denies the call.
-//! 2. **The decision is local and static.** The guarded roots arrive in argv;
+//! 2. **The decision is local and static.** The guarded roots arrive in argv
+//!    (`<repo>/.mesimon`, the board's state dir, and since T-1644 the state
+//!    root `~/.local/state/mesimon` that holds the machine's files);
 //!    no daemon round trip is involved, so the gate is sub-millisecond on the
 //!    agent's critical path and, more importantly, a dead daemon cannot make
 //!    it fail open. Reporting the denial to the feed happens afterwards and is
@@ -52,6 +54,7 @@ pub fn run(args: &[String]) -> ! {
             ("--sock", "MESIMON_HOOK_SOCK"),
             ("--deny-board", "MESIMON_GATE_BOARD"),
             ("--deny-state", "MESIMON_GATE_STATE"),
+            ("--deny-root", "MESIMON_GATE_ROOT"),
             ("--allow", "MESIMON_GATE_ALLOW"),
         ] {
             if let Ok(value) = std::env::var(variable) {
@@ -94,6 +97,10 @@ fn decide(args: &[String]) {
     if let Some(p) = val(args, "--deny-state") {
         roots.push((RuleId::StateDir, PathBuf::from(p)));
     }
+    // Last: the board's own state dir sits under it and names its own rule.
+    if let Some(p) = val(args, "--deny-root") {
+        roots.push((RuleId::StateRoot, PathBuf::from(p)));
+    }
     let allow: Vec<PathBuf> = vals(args, "--allow").map(PathBuf::from).collect();
 
     let Some((rule, file_path)) = first_denied_path(&payload, args, cwd, &roots, &allow) else {
@@ -116,10 +123,16 @@ fn decide(args: &[String]) {
     }
 }
 
+/// The three roots every Codex launch has carried since T-1238, present and
+/// absolute. `--deny-root` (T-1644) must be absolute when it is there; a seat
+/// started before the binary that reads it has no `MESIMON_GATE_ROOT` and keeps
+/// its two rules until its next launch or wake, as the hook set and agy do,
+/// rather than losing every edit at an update.
 fn guard_context_complete(args: &[String]) -> bool {
     ["--deny-board", "--deny-state", "--allow"]
         .iter()
         .all(|key| val(args, key).is_some_and(|root| Path::new(root).is_absolute()))
+        && val(args, "--deny-root").is_none_or(|root| Path::new(root).is_absolute())
 }
 
 /// Normalize provider-specific structured writes before applying shared path
@@ -331,7 +344,7 @@ mod tests {
             &["--provider".into(), "codex".into()],
             &dir.join("repo").display().to_string(),
             &roots(dir),
-            &[dir.join("state/worktrees")],
+            &[dir.join("state-root/abcd/worktrees")],
         )
         .map(|(rule, path)| (rule, path.to_owned()))
     }
@@ -353,6 +366,105 @@ mod tests {
         relative[1] = ".mesimon".into();
         assert!(!guard_context_complete(&relative));
         assert!(!guard_context_complete(&[]));
+
+        // T-1644: the state root, absolute when present. A seat launched
+        // before it existed (no `MESIMON_GATE_ROOT`) keeps its two rules; one
+        // empty or relative is a malformed context, and refuses.
+        let with_root = |root: &str| {
+            let mut v = args.to_vec();
+            v.extend(["--deny-root".to_string(), root.to_string()]);
+            v
+        };
+        assert!(guard_context_complete(&with_root("/")));
+        assert!(guard_context_complete(&with_root("/home/u/.local/state/mesimon")));
+        assert!(!guard_context_complete(&with_root("")));
+        assert!(!guard_context_complete(&with_root(".local/state/mesimon")));
+        // A root alone is no context: the three roots are still required.
+        assert!(!guard_context_complete(&["--deny-root".into(), "/state".into()]));
+    }
+
+    /// T-1644 (T-1573 S0, R14): the machine's files beside every board's
+    /// state dir are refused on every provider's structured write, while this
+    /// board's worktrees (nested-repository legs included, T-368) stay the
+    /// agent's own and the board's own state dir keeps its own rule.
+    #[test]
+    fn the_state_root_is_guarded_on_every_provider() {
+        let d = tmp();
+        for dir in [
+            "state-root/team",
+            "state-root/abcd/worktrees/T-1/api/src",
+            "state-root/ef01/worktrees/T-2",
+        ] {
+            std::fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        let allow = [d.join("state-root/abcd/worktrees")];
+        let cwd = d.join("repo").display().to_string();
+        let judge = |provider: &str, path: &str| {
+            let payload = match provider {
+                "codex" => serde_json::json!({
+                    "tool_name": "apply_patch",
+                    "tool_input": {"command": format!("*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch")},
+                }),
+                "agy" => serde_json::json!({
+                    "toolCall": {"name": "write_file", "args": {"Path": path}},
+                }),
+                _ => serde_json::json!({"tool_name": "Write", "tool_input": {"file_path": path}}),
+            };
+            first_denied_path(
+                &payload,
+                &["--provider".into(), provider.into()],
+                &cwd,
+                &roots(&d),
+                &allow,
+            )
+            .map(|(rule, _)| rule)
+        };
+        let at = |p: &str| d.join(p).display().to_string();
+        for provider in ["claude", "codex", "agy"] {
+            for machine in
+                ["CROWN.md", "tiers.toml", "links.toml", "prefs.json", "team/device.toml"]
+            {
+                assert_eq!(
+                    judge(provider, &at(&format!("state-root/{machine}"))),
+                    Some(RuleId::StateRoot),
+                    "{provider} {machine}"
+                );
+            }
+            // Another board's state, its worktrees included: only this
+            // board's worktrees are exempt.
+            assert_eq!(
+                judge(provider, &at("state-root/ef01/worktrees/T-2/x.rs")),
+                Some(RuleId::StateRoot),
+                "{provider} other board"
+            );
+            // This board's own state keeps its own, more specific rule.
+            assert_eq!(
+                judge(provider, &at("state-root/abcd/sessions.json")),
+                Some(RuleId::StateDir),
+                "{provider} state dir"
+            );
+            for own in [
+                "state-root/abcd/worktrees/T-1/src/x.rs",
+                "state-root/abcd/worktrees/T-1/api/src/x.rs",
+            ] {
+                assert_eq!(judge(provider, &at(own)), None, "{provider} {own}");
+            }
+            assert_eq!(judge(provider, &at("repo/src/main.rs")), None, "{provider} source");
+            assert_eq!(
+                judge(provider, &at("state-root/abcd/../CROWN.md")),
+                Some(RuleId::StateRoot),
+                "{provider} dot-dot"
+            );
+        }
+        let v = Verdict::deny(RuleId::StateRoot);
+        assert_eq!(
+            v.to_agy_hook_output().unwrap(),
+            serde_json::json!({"decision": "deny", "reason": RuleId::StateRoot.reason()})
+        );
+        assert_eq!(
+            v.to_hook_output().unwrap()["hookSpecificOutput"]["permissionDecisionReason"],
+            RuleId::StateRoot.reason()
+        );
     }
 
     #[test]
@@ -391,14 +503,14 @@ mod tests {
     #[test]
     fn codex_preserves_worktree_allowlist_and_checks_state_beside_it() {
         let d = tmp();
-        let allowed = d.join("state/worktrees/T-1/src/new.rs");
+        let allowed = d.join("state-root/abcd/worktrees/T-1/src/new.rs");
         let patch =
             format!("*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch", allowed.display());
         assert!(codex_denial(&patch, &d).is_none());
         let patch = format!(
             "*** Begin Patch\n*** Add File: {}\n+x\n*** Delete File: {}\n*** End Patch",
             allowed.display(),
-            d.join("state/sessions.json").display(),
+            d.join("state-root/abcd/sessions.json").display(),
         );
         assert_eq!(codex_denial(&patch, &d).unwrap().0, RuleId::StateDir);
     }
@@ -455,9 +567,9 @@ mod tests {
     #[test]
     fn agy_judges_every_write_tool_denies_session_folder_and_allows_worktree() {
         let d = tmp();
-        std::fs::create_dir_all(d.join("state/agy/s1/.agents")).unwrap();
-        std::fs::create_dir_all(d.join("state/worktrees/T-1/src")).unwrap();
-        let allow = [d.join("state/worktrees")];
+        std::fs::create_dir_all(d.join("state-root/abcd/agy/s1/.agents")).unwrap();
+        std::fs::create_dir_all(d.join("state-root/abcd/worktrees/T-1/src")).unwrap();
+        let allow = [d.join("state-root/abcd/worktrees")];
         let cwd = d.join("repo").display().to_string();
         let judge = |tool: &str, args: serde_json::Value| {
             let payload = serde_json::json!({
@@ -497,12 +609,13 @@ mod tests {
             // `--add-dir` puts the session folder in agy's workspace, but `--allow`
             // exempts `state/worktrees` alone: structured edits to the session's
             // own hooks or settings file hit `StateDir`.
-            let own_hooks = d.join("state/agy/s1/.agents/hooks.json").display().to_string();
+            let own_hooks =
+                d.join("state-root/abcd/agy/s1/.agents/hooks.json").display().to_string();
             assert_eq!(
                 judge(tool, serde_json::json!({ key: own_hooks })).unwrap().0,
                 RuleId::StateDir
             );
-            let own_settings = d.join("state/agy/s1.json").display().to_string();
+            let own_settings = d.join("state-root/abcd/agy/s1.json").display().to_string();
             assert_eq!(
                 judge(tool, serde_json::json!({ key: own_settings })).unwrap().0,
                 RuleId::StateDir
@@ -510,7 +623,7 @@ mod tests {
 
             // Ordinary source and managed worktrees produce `None` (0 bytes on stdout).
             assert!(judge(tool, serde_json::json!({ key: "src/main.rs" })).is_none());
-            let wt = d.join("state/worktrees/T-1/src/lib.rs").display().to_string();
+            let wt = d.join("state-root/abcd/worktrees/T-1/src/lib.rs").display().to_string();
             assert!(judge(tool, serde_json::json!({ key: wt })).is_none());
         }
 
@@ -536,15 +649,22 @@ mod tests {
         assert!(structured_paths(&agy_payload, Some("codex")).is_empty());
     }
 
+    /// The three roots as the daemon passes them: the board, this board's
+    /// state dir, and the state root above it, in their own subtree so the
+    /// root never covers the repo.
     fn roots(dir: &Path) -> Vec<(RuleId, PathBuf)> {
-        vec![(RuleId::BoardDir, dir.join("repo/.mesimon")), (RuleId::StateDir, dir.join("state"))]
+        vec![
+            (RuleId::BoardDir, dir.join("repo/.mesimon")),
+            (RuleId::StateDir, dir.join("state-root/abcd")),
+            (RuleId::StateRoot, dir.join("state-root")),
+        ]
     }
 
     fn tmp() -> PathBuf {
         let d = std::env::temp_dir().join(format!("msmn-gate-{}", std::process::id()));
         std::fs::create_dir_all(d.join("repo/.mesimon/board/tickets")).unwrap();
         std::fs::create_dir_all(d.join("repo/src")).unwrap();
-        std::fs::create_dir_all(d.join("state/hooks")).unwrap();
+        std::fs::create_dir_all(d.join("state-root/abcd/hooks")).unwrap();
         d
     }
 
@@ -561,7 +681,7 @@ mod tests {
     #[test]
     fn a_state_write_is_denied() {
         let d = tmp();
-        let p = d.join("state/sessions.json");
+        let p = d.join("state-root/abcd/sessions.json");
         assert_eq!(
             guarded_by(&p.display().to_string(), "", &roots(&d), &[]),
             Some(RuleId::StateDir)
@@ -638,12 +758,12 @@ mod tests {
     #[test]
     fn a_worktree_under_the_state_dir_is_the_agents_own() {
         let d = tmp();
-        std::fs::create_dir_all(d.join("state/worktrees/T-1-x/src")).unwrap();
-        let allow = vec![d.join("state/worktrees")];
-        let p = d.join("state/worktrees/T-1-x/src/main.rs");
+        std::fs::create_dir_all(d.join("state-root/abcd/worktrees/T-1-x/src")).unwrap();
+        let allow = vec![d.join("state-root/abcd/worktrees")];
+        let p = d.join("state-root/abcd/worktrees/T-1-x/src/main.rs");
         assert_eq!(guarded_by(&p.display().to_string(), "", &roots(&d), &allow), None);
         // The exemption is the worktrees subtree and nothing beside it.
-        let s = d.join("state/sessions.json");
+        let s = d.join("state-root/abcd/sessions.json");
         assert_eq!(
             guarded_by(&s.display().to_string(), "", &roots(&d), &allow),
             Some(RuleId::StateDir)

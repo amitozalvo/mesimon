@@ -248,16 +248,18 @@ fn gate_command(
     sock: &Path,
     board_dir: &Path,
     state_dir: &Path,
+    state_root: &Path,
     session: uuid::Uuid,
 ) -> String {
     use mesimon_core::text::sh_quote;
     let allow = state_dir.join(crate::paths::WORKTREES_DIR);
     format!(
-        "{} gate --provider agy --session {session} --sock {} --deny-board {} --deny-state {} --allow {}",
+        "{} gate --provider agy --session {session} --sock {} --deny-board {} --deny-state {} --deny-root {} --allow {}",
         sh_quote(&bin.display().to_string()),
         sh_quote(&sock.display().to_string()),
         sh_quote(&board_dir.display().to_string()),
         sh_quote(&state_dir.display().to_string()),
+        sh_quote(&state_root.display().to_string()),
         sh_quote(&allow.display().to_string()),
     )
 }
@@ -282,6 +284,7 @@ fn render_hooks(
     sock: &Path,
     board_dir: &Path,
     state_dir: &Path,
+    state_root: &Path,
     session: uuid::Uuid,
     brief: bool,
 ) -> Value {
@@ -311,7 +314,7 @@ fn render_hooks(
                 "matcher": GATE_MATCHER,
                 "hooks": [{
                     "type": "command",
-                    "command": gate_command(bin, sock, board_dir, state_dir, session),
+                    "command": gate_command(bin, sock, board_dir, state_dir, state_root, session),
                     "timeout": HOOK_TIMEOUT_SECS,
                 }],
             },
@@ -460,6 +463,7 @@ fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, 
         &paths.hook_sock(),
         &paths.board_dir,
         &paths.state_dir,
+        &paths.gate_root(),
         session,
         context.brief && tools,
     );
@@ -2284,7 +2288,12 @@ mod tests {
     /// both on argv, and resumes by the conversation the record learned.
     #[test]
     fn a_launch_writes_its_folder_and_settings_and_a_wake_names_the_conversation() {
-        let (_root, paths, tree) = bed();
+        let (_root, mut paths, tree) = bed();
+        // The real layout, `<root>/<proj16>`, so the gate's state root (T-1644)
+        // is the state dir's parent and not the state dir.
+        paths.state_dir = paths.state_dir.join(&paths.proj16);
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        assert_ne!(paths.gate_root(), paths.state_dir);
         let tier = Tier {
             id: "A".into(),
             name: "flash".into(),
@@ -2330,6 +2339,13 @@ mod tests {
         );
         assert!(
             gate_cmd.contains(&format!("--deny-state '{}'", paths.state_dir.display())),
+            "{gate_cmd}"
+        );
+        assert!(
+            gate_cmd.contains(&format!(
+                "--deny-root '{}'",
+                paths.state_dir.parent().unwrap().display()
+            )),
             "{gate_cmd}"
         );
         assert!(

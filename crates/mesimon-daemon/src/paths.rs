@@ -130,6 +130,24 @@ impl Paths {
     pub fn worktrees_root(&self) -> PathBuf {
         self.state_dir.join(WORKTREES_DIR)
     }
+    /// The state root the write gate guards (T-1644): `~/.local/state/mesimon`,
+    /// the parent of this board's state dir, holding the machine's files
+    /// (global `CROWN.md`, `tiers.toml`, `links.toml`, `prefs.json`,
+    /// `team/device.toml`). Derived from `state_dir` with no disk read, so an
+    /// isolated `HOME` gets its own; a bed whose state dir is not
+    /// `<root>/<proj16>` gets the state dir itself, never a temp parent that
+    /// may hold the repo.
+    pub fn gate_root(&self) -> PathBuf {
+        match self.state_dir.parent() {
+            Some(parent)
+                if self.state_dir.file_name().and_then(|n| n.to_str())
+                    == Some(self.proj16.as_str()) =>
+            {
+                parent.to_path_buf()
+            }
+            _ => self.state_dir.clone(),
+        }
+    }
     /// User-authored global crown instructions (`~/.local/state/mesimon/CROWN.md`),
     /// derived from `state_dir` so subprocess harnesses with an isolated `HOME`
     /// and in-process unit tests never touch the developer's live machine file
@@ -391,6 +409,20 @@ mod tests {
         let pa = Paths::for_repo(&a).unwrap();
         let pb = Paths::for_repo(&b).unwrap();
         assert_ne!(pa.proj16, pb.proj16);
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn the_gate_root_is_the_state_dirs_parent_or_the_state_dir() {
+        let base = std::env::temp_dir().join(format!("msmn-gate-root-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let p = Paths::for_repo(&base).unwrap();
+        assert_eq!(p.gate_root(), state_root().unwrap());
+        assert!(p.state_dir.starts_with(p.gate_root()) && p.state_dir != p.gate_root());
+        assert!(p.worktrees_root().starts_with(p.gate_root()));
+        let mut bed = p;
+        bed.state_dir = base.join("state");
+        assert_eq!(bed.gate_root(), base.join("state"), "never the bed's temp parent");
         std::fs::remove_dir_all(base).ok();
     }
 
