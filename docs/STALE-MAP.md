@@ -56888,8 +56888,30 @@ so no rig run and no post-merge suite is owed by this slice.
   `CHANGE_CLARIFY_TAIL`; `compose_answer` reads a `change` hand's question back the same way with
   the reason alone. Unwired until S2, which owes the rig case.
 
-Checks: `cargo test -p mesimon-core --lib proposal` (39 tests: R1, R2, R3 and E4, E9, E10,
-E13–E19, E29–E31, E35, E37–E45, E47's core half); nine guards reverted one at a time each turned
-a named test red (`written_rev`, the straggler rule, `crown rules`, tier by id, a landed change
-counted, `parents`, D15, the filing guard, the continuation mark); `cargo ut --no-fail-fast`;
-`cargo build --workspace`. No e2e file names a changed function.
+- **Cold review (T-1543), five defects and four cleanups, same slice.**
+  - `arrives_on: deployed` with its `arrives_env` in one item always failed: the table's order
+    set the rule before its environment. The environment now goes in first and comes out last.
+  - A new column under a name the board has read as "already so", and its settings landed on
+    the column that was there. A name the board has when the crown proposes is now taken for the
+    whole proposal (`Builder::free`), one an earlier change renames away too: with no id,
+    nothing could tell the two columns apart once it landed. Refuted: allowing rename-then-re-add.
+  - A board's default carries its provider as `SetDefaultTier` does (`agent_provider`), and a
+    board from before tiers that chose Codex reads as that built-in (`default_id`). The machine
+    stores no `claude`, and its default is a built-in or a machine tier. Not taken from the
+    review: resetting the provider when a removed tier was the default. `DeleteTier` leaves it,
+    so the planner does, and the board falls back on that provider's built-in whoever removed it.
+  - A `null` in a tier's `set` was dropped as a missing key; it clears model, effort or
+    description, and a `null` name is "a tier needs a name".
+  - A column placed before itself was a silent no-op that never read as applied; refused when
+    read and when laid (`SELF_PLACED`).
+  - A rule whose target column is gone is `Held`; a place before a column yet to be made still
+    notices a move; a default naming a new tier keeps its key across a renewal (`Proposal::key`
+    replaces `Change::key`); a line ending in spaces wraps to no blank row.
+  - `compose_answer` reads the answered revision's reason from `history` before it branches on
+    `is_change`. The rebase onto T-1633 itself merged with no conflict.
+
+Checks: `cargo test -p mesimon-core --lib proposal` (51 tests: R1, R2, R3 and E4, E9, E10,
+E13–E19, E29–E31, E35, E37–E45, E47's core half, and one per review fix); twenty-four guards
+reverted one at a time each turned a named test red (nine of the first build, fifteen of the
+review's); `cargo ut --no-fail-fast`; `cargo build --workspace`. No e2e file names a changed
+function.

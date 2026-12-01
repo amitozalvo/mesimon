@@ -484,7 +484,7 @@ fn a_change_is_known_by_what_it_does_whoever_proposed_it_and_when_e31() {
         fx.proposal(item("two", "high")),
         fx.proposal(item("one", "low")),
     );
-    let keys = |p: &Proposal| p.changes.iter().map(Change::key).collect::<Vec<_>>();
+    let keys = |p: &Proposal| p.keys();
     assert_ne!(a.changes[0].op, b.changes[0].op, "each build mints its own tier id");
     assert_eq!(
         keys(&a),
@@ -1031,8 +1031,9 @@ fn a_plan_once_landed_leaves_every_change_already_so_and_nothing_to_write() {
     );
     assert_eq!(second.board.columns, fx.board.columns);
     assert_eq!(second.applied(), MAX_CHANGES);
-    // Proposed again, its new tier is another tier of the same name.
-    assert_eq!(fx.refusal(lane()), "change 3: there is already a tier called verifier");
+    // Proposed again, its new column is another column of the same name:
+    // refused, never read as this one made already.
+    assert_eq!(fx.refusal(lane()), "change 1: a column named QA already exists");
 }
 
 // ------------------------------------------------------------------- R3
@@ -1471,4 +1472,411 @@ fn ask_spec_gains_no_field_for_a_proposal_e35() {
         );
     }
     assert_eq!(KIND, "change");
+}
+
+// ------------------------------------------ the cold review of f0040cf5
+
+#[test]
+fn an_environment_goes_in_before_deployed_to_and_comes_out_after_it() {
+    let mut fx = Fx::new();
+    let both = json!([{ "column": "TODO", "set": { "arrives_on": "deployed", "arrives_env": "staging" } }]);
+    let p = fx.proposal(both.clone());
+    assert_eq!(lines(&p), ["TODO arrives_env staging", "TODO arrives_on deployed"]);
+    let plan = fx.all(&p);
+    assert_eq!(plan.verdicts, [Verdict::Apply, Verdict::Apply]);
+    let s = &plan.board.column("TODO").unwrap().settings;
+    assert_eq!((s.arrives_on, s.arrives_env.as_deref()), (Arrival::Deployed, Some("staging")));
+    // The person skips the environment: the rule cannot stand without one,
+    // and says so in the board's sentence the moment it is toggled.
+    let without = super::plan(&p, &keep_but(&p, &[0]), &fx.world());
+    assert_eq!(
+        without.verdicts,
+        [Verdict::Skipped, Verdict::Refused("deployed to: name the environment".into())]
+    );
+    assert!(!without.stands());
+
+    // A column that already waits on an environment: both changes stand
+    // alone, so skipping either still applies the other.
+    fx.land(&plan);
+    assert_eq!(fx.refusal(both), NOTHING);
+    let moved = fx.proposal(json!([{ "column": "TODO", "set": { "arrives_env": "production", "arrives_on": "merged" } }]));
+    assert_eq!(lines(&moved), ["TODO arrives_env production", "TODO arrives_on merged"]);
+    for skip in [0, 1] {
+        let one = super::plan(&moved, &keep_but(&moved, &[skip]), &fx.world());
+        assert!(
+            one.stands() && one.applied() == 1,
+            "skipping change {}: {:?}",
+            skip + 1,
+            one.verdicts
+        );
+    }
+
+    // Clearing both: the rule first, then its environment.
+    let clear = fx.proposal(
+        json!([{ "column": "TODO", "set": { "arrives_env": null, "arrives_on": null } }]),
+    );
+    assert_eq!(lines(&clear), ["TODO arrives_on default", "TODO arrives_env default"]);
+    let cleared = fx.all(&clear);
+    assert_eq!(cleared.verdicts, [Verdict::Apply, Verdict::Apply]);
+    assert_eq!(cleared.board.column("TODO").unwrap().settings, fx_default_todo());
+    // Keeping only the environment's removal leaves "deployed to" with none.
+    let half = super::plan(&clear, &keep_but(&clear, &[0]), &fx.world());
+    assert_eq!(half.verdicts[1], Verdict::Refused("deployed to: name the environment".into()));
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "set": { "arrives_env": null } }])),
+        "change 1: deployed to: name the environment"
+    );
+}
+
+fn fx_default_todo() -> ColumnSettings {
+    Board::with_default_columns().column("TODO").unwrap().settings.clone()
+}
+
+#[test]
+fn a_new_column_under_a_name_the_board_has_is_refused_and_touches_nothing() {
+    let fx = Fx::new();
+    // Exact case: before, this read as "already so" and its settings landed
+    // on the column that was there.
+    let onto = json!([{ "column": "DONE", "add": {}, "set": { "requires_merge": false, "train": "merge" } }]);
+    assert_eq!(fx.refusal(onto), "change 1: a column named DONE already exists");
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "add": { "after": "REVIEW" } }])),
+        "change 1: a column named TODO already exists"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "Todo", "add": {} }])),
+        "change 1: a column named Todo already exists"
+    );
+    // A name this proposal frees is still taken: with no id, nothing could
+    // tell the two columns apart once it landed.
+    assert_eq!(
+        fx.refusal(
+            json!([{ "column": "TODO", "rename": "BACKLOG" }, { "column": "TODO", "add": {} }])
+        ),
+        "change 2: a column named TODO already exists"
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "rename": "BACKLOG" }, { "column": "REVIEW", "rename": "TODO" }])),
+        "change 2: a column named TODO already exists"
+    );
+    // Two new columns of one name in one proposal.
+    assert_eq!(
+        fx.refusal(json!([{ "column": "QA", "add": {} }, { "column": "qa", "add": {} }])),
+        "change 2: a column named qa already exists"
+    );
+    // A column may still change its own name's case.
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([{ "column": "TODO", "rename": "Todo" }]));
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+    fx.land(&fx.all(&p));
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
+    // And once a new column landed, the stored change reads as done (E19).
+    let made =
+        fx.proposal(json!([{ "column": "QA", "add": {}, "set": { "requires_merge": true } }]));
+    fx.board.add_column("QA".into(), None).unwrap();
+    assert_eq!(fx.statuses(&made), [Status::AlreadySo, Status::Open]);
+    assert_eq!(fx.all(&made).verdicts, [Verdict::AlreadySo, Verdict::Apply]);
+}
+
+#[test]
+fn a_boards_default_carries_its_provider_as_set_default_tier_does() {
+    let mut fx = Fx::new();
+    fx.board.tiers.push(tier(
+        "01REVIEWER",
+        "reviewer",
+        AgentProvider::Codex,
+        "gpt-6.2-astra",
+        Effort::High,
+    ));
+    let default_of = |b: &Board, m: &MachineTiers| Book::new(m, b).default_tier().id;
+
+    let p = fx.proposal(json!([{ "default_tier": "reviewer", "scope": "board" }]));
+    let set = fx.all(&p);
+    assert_eq!(set.board.default_tier.as_deref(), Some("01REVIEWER"));
+    assert_eq!(set.board.agent_provider, AgentProvider::Codex);
+    assert_eq!(default_of(&set.board, &set.machine), "01REVIEWER");
+    fx.land(&set);
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
+
+    // Cleared, the provider goes back with it: a stale Codex would keep the
+    // board on the built-in codex (`Book::board_default`).
+    let clear = fx.proposal(json!([{ "default_tier": null, "scope": "board" }]));
+    assert_eq!(row(&clear, 0, &fx.world()).before, "reviewer");
+    let cleared = fx.all(&clear);
+    assert_eq!(
+        (cleared.board.default_tier.clone(), cleared.board.agent_provider),
+        (None, AgentProvider::ClaudeCode)
+    );
+    assert_eq!(default_of(&cleared.board, &cleared.machine), "claude");
+
+    // To a Claude tier from a Codex one: the provider follows.
+    let coder = fx.proposal(json!([{ "default_tier": "coder", "scope": "board" }]));
+    assert_eq!(fx.all(&coder).board.agent_provider, AgentProvider::ClaudeCode);
+
+    // A board from before tiers that chose Codex: that is its default.
+    let mut legacy = Fx::new();
+    legacy.board.agent_provider = AgentProvider::Codex;
+    assert_eq!(legacy.refusal(json!([{ "default_tier": "codex", "scope": "board" }])), NOTHING);
+    let off = legacy.proposal(json!([{ "default_tier": null, "scope": "board" }]));
+    assert_eq!(off.changes[0].base, Base::Value { value: json!("codex") });
+    assert_eq!(row(&off, 0, &legacy.world()).before, "codex");
+    let plan = legacy.all(&off);
+    assert_eq!(plan.board.agent_provider, AgentProvider::ClaudeCode);
+    legacy.land(&plan);
+    assert_eq!(legacy.statuses(&off), [Status::AlreadySo]);
+}
+
+#[test]
+fn removing_a_boards_default_tier_leaves_the_board_as_delete_tier_does() {
+    let mut fx = Fx::new();
+    fx.board.tiers.push(tier("01REVIEWER", "reviewer", AgentProvider::Codex, "", Effort::High));
+    fx.board.default_tier = Some("01REVIEWER".into());
+    fx.board.agent_provider = AgentProvider::Codex;
+    let p = fx.proposal(json!([{ "tier": "reviewer", "scope": "board", "remove": true }]));
+    let plan = fx.all(&p);
+    // `DeleteTier` clears the default and leaves the provider, so the board
+    // falls back on that provider's built-in: the same whoever removed it.
+    assert_eq!(
+        (plan.board.default_tier.clone(), plan.board.agent_provider),
+        (None, AgentProvider::Codex)
+    );
+    assert_eq!(Book::new(&plan.machine, &plan.board).default_tier().id, "codex");
+}
+
+#[test]
+fn the_machines_default_is_a_machine_tier_and_never_stores_claude() {
+    let mut fx = Fx::new();
+    let own = "scout is this board's tier; a machine default is a machine tier";
+    assert_eq!(
+        fx.refusal(json!([{ "default_tier": "scout", "scope": "machine" }])),
+        format!("change 1: {own}")
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "default_tier": SCOUT, "scope": "machine" }])),
+        format!("change 1: {own}")
+    );
+    assert_eq!(
+        fx.refusal(json!([
+            { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
+            { "default_tier": "verifier", "scope": "machine" },
+        ])),
+        "change 2: verifier is this board's tier; a machine default is a machine tier"
+    );
+    // A machine tier this proposal makes is one.
+    let p = fx.proposal(json!([
+        { "tier": { "name": "verifier", "provider": "codex" }, "scope": "machine" },
+        { "default_tier": "verifier", "scope": "machine" },
+    ]));
+    let plan = fx.all(&p);
+    assert_eq!(plan.machine.default_tier, plan.machine.tiers.last().map(|t| t.id.clone()));
+    // A stored proposal cannot slip a board's tier past the planner either.
+    let stored = Proposal {
+        changes: vec![Change {
+            op: Op::DefaultTier {
+                scope: TierScope::Machine,
+                id: Some(SCOUT.into()),
+                name: "scout".into(),
+            },
+            base: Base::Value { value: Value::Null },
+            why: String::new(),
+        }],
+        ..Proposal::default()
+    };
+    assert_eq!(fx.all(&stored).verdicts, [Verdict::Refused(own.into())]);
+
+    // `claude` on the machine is no choice: nothing to do where none is
+    // made, and what clears another.
+    assert_eq!(fx.refusal(json!([{ "default_tier": "claude", "scope": "machine" }])), NOTHING);
+    fx.machine.default_tier = Some(CODER.into());
+    let back = fx.proposal(json!([{ "default_tier": "claude", "scope": "machine" }]));
+    assert!(
+        matches!(&back.changes[0].op, Op::DefaultTier { id: None, name, .. } if name == "claude")
+    );
+    let plan = fx.all(&back);
+    assert_eq!(plan.machine.default_tier, None);
+    fx.land(&plan);
+    assert_eq!(fx.statuses(&back), [Status::AlreadySo]);
+    // A file that says `claude` reads as none too.
+    fx.machine.default_tier = Some("claude".into());
+    assert_eq!(fx.statuses(&back), [Status::AlreadySo]);
+    // A board may choose claude over the machine's default: that is a choice.
+    let board = fx.proposal(json!([{ "default_tier": "claude", "scope": "board" }]));
+    assert_eq!(fx.all(&board).board.default_tier.as_deref(), Some("claude"));
+}
+
+#[test]
+fn a_null_in_a_tiers_set_clears_the_field_and_a_tier_is_never_nameless() {
+    let mut fx = Fx::new();
+    fx.machine.tiers[0].description = "cross-crate refactors".into();
+    let p = fx.proposal(json!([{
+        "tier": "coder", "scope": "machine",
+        "set": { "model": null, "effort": null, "description": null },
+    }]));
+    assert_eq!(
+        lines(&p),
+        [
+            "tier coder (machine) model default",
+            "tier coder (machine) effort default",
+            "tier coder (machine) description default",
+        ],
+        "a null is a change, not a key left out"
+    );
+    let coder = fx.all(&p).machine.tiers.remove(0);
+    assert_eq!(
+        (coder.model.as_str(), coder.effort, coder.description.as_str()),
+        ("", Effort::Default, "")
+    );
+    assert_eq!(row(&p, 0, &fx.world()).after, "default");
+    let set =
+        |fields: Value| fx.refusal(json!([{ "tier": "coder", "scope": "machine", "set": fields }]));
+    assert_eq!(set(json!({ "name": null })), "change 1: a tier needs a name");
+    assert_eq!(set(json!({ "name": "  " })), "change 1: a tier needs a name");
+    assert_eq!(set(json!({ "model": 3 })), "change 1: model is text");
+    assert_eq!(set(json!({ "effort": true })), "change 1: effort is text");
+    // Already at the default: nothing to change, said as such.
+    assert_eq!(
+        fx.refusal(json!([{ "tier": "scout", "scope": "board", "set": { "description": null } }])),
+        NOTHING
+    );
+}
+
+#[test]
+fn a_column_is_never_placed_before_itself() {
+    let fx = Fx::new();
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "before": "TODO" }])),
+        format!("change 1: {SELF_PLACED}")
+    );
+    assert_eq!(
+        fx.refusal(json!([{ "column": "QA", "add": {}, "before": "QA" }])),
+        format!("change 1: {SELF_PLACED}")
+    );
+    // By its new name too: it is the same column.
+    assert_eq!(
+        fx.refusal(json!([{ "column": "TODO", "rename": "INBOX" }, { "column": "INBOX", "before": "INBOX" }])),
+        format!("change 2: {SELF_PLACED}")
+    );
+    // A stored one is refused by the planner, not laid as a no-op that
+    // could never come to read as applied.
+    let todo = ColRef::Name("TODO".into());
+    let stored = Proposal {
+        changes: vec![Change {
+            op: Op::PlaceColumn { col: todo.clone(), before: Some(todo) },
+            base: Base::Value { value: json!("IN PROGRESS") },
+            why: String::new(),
+        }],
+        ..Proposal::default()
+    };
+    assert_eq!(fx.statuses(&stored), [Status::Open]);
+    let plan = fx.all(&stored);
+    assert_eq!(plan.verdicts, [Verdict::Refused(SELF_PLACED.into())]);
+    assert!(!plan.stands());
+}
+
+#[test]
+fn a_rule_whose_target_is_gone_is_held_not_open() {
+    let mut fx = Fx::new();
+    fx.board.add_column("QA".into(), None).unwrap();
+    let p = fx.proposal(json!([{ "column": "TODO", "set": { "on_done": "QA" } }]));
+    assert_eq!(fx.statuses(&p), [Status::Open]);
+    // The person removes the column the rule would send tickets to.
+    fx.board.delete_column("QA").unwrap();
+    assert_eq!(fx.statuses(&p), [Status::Held("no such column: QA".into())]);
+    assert_eq!(kept(&p, &fx.world()), [false]);
+    // A target this proposal has yet to make is still open, by the name it
+    // will get.
+    let made = fx.proposal(
+        json!([{ "column": "QA", "add": {} }, { "column": "TODO", "set": { "on_done": "QA" } }]),
+    );
+    assert_eq!(fx.statuses(&made), [Status::Open, Status::Open]);
+}
+
+#[test]
+fn a_place_before_a_column_yet_to_be_made_still_notices_a_move() {
+    let mut fx = Fx::new();
+    let p =
+        fx.proposal(json!([{ "column": "QA", "add": {} }, { "column": "TODO", "before": "QA" }]));
+    assert_eq!(lines(&p), ["column QA last", "column TODO before QA"]);
+    assert_eq!(fx.statuses(&p), [Status::Open, Status::Open]);
+    // The person moves TODO themselves before applying.
+    fx.board.reorder_column("TODO", Some("DONE")).unwrap();
+    assert_eq!(fx.statuses(&p)[1], Status::Held("moved since".into()));
+    fx.board.reorder_column("TODO", Some("IN PROGRESS")).unwrap();
+    assert_eq!(fx.statuses(&p)[1], Status::Open);
+    let plan = fx.all(&p);
+    assert_eq!(order_strip(&plan.board, "TODO"), "IN PROGRESS  REVIEW  DONE  ‹TODO›  QA");
+    fx.land(&plan);
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo, Status::AlreadySo]);
+}
+
+#[test]
+fn a_default_naming_a_new_tier_keeps_its_key_and_its_skip_across_a_renewal() {
+    let fx = Fx::new();
+    let changes = json!([
+        { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
+        { "default_tier": "verifier", "scope": "board" },
+    ]);
+    let (mut old, mut new) = (fx.proposal(changes.clone()), fx.proposal(changes));
+    assert_ne!(
+        old.changes[1].op, new.changes[1].op,
+        "each build's default names its own minted id"
+    );
+    assert_eq!(old.keys(), new.keys());
+    old.set_skipped(1, true);
+    assert!(renew(&old, &mut new).is_empty(), "nothing is new in the renewal");
+    assert!(new.is_skipped(1), "the skip on the default holds");
+    // A default naming a tier that was there is known by that id.
+    let coder = fx.proposal(json!([{ "default_tier": "coder", "scope": "board" }]));
+    let scout = fx.proposal(json!([{ "default_tier": "scout", "scope": "board" }]));
+    assert_ne!(coder.key(0), scout.key(0));
+    assert_eq!(coder.key(7), "", "no such change");
+}
+
+#[test]
+fn a_line_that_ends_in_spaces_wraps_to_no_blank_row() {
+    let padded = format!("{}{}", "word ".repeat(8), " ".repeat(30));
+    let rows = diff_rows("", &padded, 40, 0);
+    assert_eq!(
+        rows.iter().map(|r| (r.mark, r.text.as_str())).collect::<Vec<_>>(),
+        [(Mark::Hunk, "line 1"), (Mark::Add, "word word word word word word word word")]
+    );
+    assert_eq!(wrap("", 40), [""], "an empty line is still a row");
+    assert_eq!(wrap(&"x".repeat(45), 40).len(), 2);
+    assert!(wrap(&format!("{} tail   ", "y".repeat(40)), 40).iter().all(|r| !r.trim().is_empty()));
+}
+
+#[test]
+fn a_question_back_on_an_earlier_revision_quotes_that_revisions_reason() {
+    let ask: AskSpec = serde_json::from_value(json!({ "kind": KIND, "why": "x" })).unwrap();
+    let earlier = OpenHand {
+        id: "01HAND".into(),
+        reason: "Set up a QA lane".into(),
+        details: AskState { ask: Some(ask.clone()), revision: 1, ..AskState::default() },
+        ..OpenHand::default()
+    };
+    let hand = OpenHand {
+        id: "01HAND".into(),
+        reason: "Set up a VERIFY lane".into(),
+        details: AskState {
+            ask: Some(ask),
+            revision: 2,
+            history: vec![earlier],
+            ..AskState::default()
+        },
+        ..OpenHand::default()
+    };
+    let about = |revision: u64| -> HandResponse {
+        serde_json::from_value(
+            json!({ "kind": "clarify", "text": "Why two columns?", "revision": revision }),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        person_hand::compose_answer(&hand, &about(1)),
+        "Why two columns?\n> Set up a QA lane\nUpdate this proposal or withdraw it if resolved."
+    );
+    assert_eq!(
+        person_hand::compose_answer(&hand, &about(2)),
+        "Why two columns?\n> Set up a VERIFY lane\nUpdate this proposal or withdraw it if resolved."
+    );
 }

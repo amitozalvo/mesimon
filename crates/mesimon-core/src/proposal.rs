@@ -57,6 +57,9 @@ pub const NOTHING: &str = "nothing to change";
 pub const PROVIDER_FIXED: &str =
     "a proposal cannot change a tier's provider; a different provider is a new tier";
 
+/// The refusal for a column placed before itself.
+pub const SELF_PLACED: &str = "a column cannot be placed before itself";
+
 /// A column, held by handle: the name it had when the crown proposed, or the
 /// change in this proposal that makes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -227,13 +230,17 @@ pub struct Change {
 }
 
 impl Change {
-    /// What the change is, whoever proposed it and whenever: the op alone,
-    /// a new tier's minted id aside. A skip and a "declined before" mark are
-    /// kept under it, so both survive the crown's renewal.
-    pub fn key(&self) -> String {
+    /// The op alone, the ids this proposal minted aside (`minted`): a new
+    /// tier's own, and a default's that names it, which is then known by
+    /// the tier's name.
+    fn key_among(&self, minted: &[&str]) -> String {
         let mut op = self.op.clone();
-        if let Op::NewTier { tier, .. } = &mut op {
-            tier.id.clear();
+        match &mut op {
+            Op::NewTier { tier, .. } => tier.id.clear(),
+            Op::DefaultTier { id, .. } if id.as_deref().is_some_and(|i| minted.contains(&i)) => {
+                *id = Some(String::new());
+            }
+            _ => {}
         }
         format!("{:016x}", fnv1a(serde_json::to_string(&op).unwrap_or_default().bytes()))
     }
@@ -248,20 +255,42 @@ pub struct Proposal {
     pub why: String,
     #[serde(default)]
     pub changes: Vec<Change>,
-    /// The [`Change::key`]s the person skipped, stored so they outlive a
+    /// The [`Proposal::key`]s the person skipped, stored so they outlive a
     /// closed screen, a question back, a renewal and a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
 }
 
 impl Proposal {
+    /// What change `i` is, whoever proposed it and whenever: its op, with
+    /// no id minted for this proposal in it. A skip and a "declined before"
+    /// mark are kept under it, so both survive the crown's renewal.
+    pub fn key(&self, i: usize) -> String {
+        let minted: Vec<&str> = self
+            .changes
+            .iter()
+            .filter_map(|c| match &c.op {
+                Op::NewTier { tier, .. } => Some(tier.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.changes.get(i).map(|c| c.key_among(&minted)).unwrap_or_default()
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        (0..self.changes.len()).map(|i| self.key(i)).collect()
+    }
+
     pub fn is_skipped(&self, i: usize) -> bool {
-        self.changes.get(i).is_some_and(|c| self.skipped.contains(&c.key()))
+        i < self.changes.len() && self.skipped.contains(&self.key(i))
     }
 
     /// Skip or keep change `i`.
     pub fn set_skipped(&mut self, i: usize, skip: bool) {
-        let Some(key) = self.changes.get(i).map(Change::key) else { return };
+        if i >= self.changes.len() {
+            return;
+        }
+        let key = self.key(i);
         self.skipped.retain(|k| *k != key);
         if skip {
             self.skipped.push(key);
@@ -574,11 +603,33 @@ fn layer<'a>(b: &'a Board, m: &'a MachineTiers, scope: TierScope) -> &'a [Tier] 
     }
 }
 
-fn layer_default<'a>(b: &'a Board, m: &'a MachineTiers, scope: TierScope) -> &'a Option<String> {
+/// A layer's default, as a tier's id. The machine's `claude` is no choice
+/// (`SetDefaultTier` stores none for it), and a board from before tiers
+/// that chose its provider chose that built-in (`Book::board_default`).
+fn default_id(b: &Board, m: &MachineTiers, scope: TierScope) -> Option<String> {
     match scope {
-        TierScope::Machine => &m.default_tier,
-        TierScope::Board => &b.default_tier,
+        TierScope::Machine => m.default_tier.clone().filter(|id| id != tier::CLAUDE),
+        TierScope::Board => b.default_tier.clone().or(match b.agent_provider {
+            AgentProvider::ClaudeCode => None,
+            provider => Some(tier::builtin_id(provider).to_string()),
+        }),
     }
+}
+
+/// The tier a default in `scope` may name: any the board resolves for the
+/// board's, and for the machine's a built-in or a machine tier, since a
+/// board's own tier is no tier on the machine's other boards.
+fn default_tier_of(b: &Board, m: &MachineTiers, scope: TierScope, id: &str) -> Option<Tier> {
+    let book = Book::new(m, b);
+    match scope {
+        TierScope::Board => book.get(id),
+        TierScope::Machine if tier::is_builtin_id(id) => book.get(id),
+        TierScope::Machine => m.tiers.iter().find(|t| t.id == id).cloned(),
+    }
+}
+
+fn boards_own(name: &str) -> String {
+    format!("{name} is this board's tier; a machine default is a machine tier")
 }
 
 /// The tier an edit in `scope` starts from: that layer's entry, and for a
@@ -706,14 +757,14 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             }
         }
         Op::DefaultTier { scope, id, .. } => {
-            let now = layer_default(b, m, *scope);
+            let now = default_id(b, m, *scope);
             let base = match &c.base {
                 Base::Value { value: Value::String(s) } => Some(s.clone()),
                 _ => None,
             };
-            if now == id {
+            if now == *id {
                 Status::AlreadySo
-            } else if *now == base {
+            } else if now == base {
                 Status::Open
             } else {
                 Status::Held("the default changed".into())
@@ -743,18 +794,21 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             let sorted = b.sorted_columns();
             let at = sorted.iter().position(|c| c.name == name);
             let next = at.and_then(|i| sorted.get(i + 1)).map(|c| c.name.clone());
+            // `None`: the column it goes before is yet to be made, so there
+            // is nowhere to be already; where this one stood still counts.
             let want = match before {
+                None => Some(None),
                 Some(r) => match live(p, r, b) {
-                    Some(n) => Some(n),
+                    Some(n) => Some(Some(n)),
+                    None if matches!(r, ColRef::Made(_)) => None,
                     None => return absent(r),
                 },
-                None => None,
             };
             let base = match &c.base {
                 Base::Value { value: Value::String(s) } => Some(s.clone()),
                 _ => None,
             };
-            if next == want {
+            if want.as_ref() == Some(&next) {
                 Status::AlreadySo
             } else if next == base {
                 Status::Open
@@ -779,12 +833,17 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             let Some(name) = live(p, col, b) else { return absent(col) };
             let now = b.column(&name).map(|c| setting(&c.settings, key)).unwrap_or(Value::Null);
             let want = match to {
-                // A column this proposal has yet to make: by the name it will get.
-                Some(r) => match chain(p, usize::MAX, r, b) {
-                    Some(n) => Value::String(n),
-                    None => return absent(r),
-                },
                 None => Value::Null,
+                Some(r) => match (live(p, r, b), r) {
+                    (Some(n), _) => Value::String(n),
+                    // A column this proposal has yet to make: by the name it will get.
+                    (None, ColRef::Made(_)) => match made_name(p, r) {
+                        Some(n) => Value::String(n),
+                        None => return absent(r),
+                    },
+                    // A column the board no longer has is no target.
+                    (None, ColRef::Name(n)) => return Status::Held(format!("no such column: {n}")),
+                },
             };
             if now == want {
                 Status::AlreadySo
@@ -964,7 +1023,10 @@ fn lay(
                 }
                 TierScope::Board => out.board.tiers.retain(|t| t.id != *id),
             }
-            // `DeleteTier`'s rule: what no longer resolves reads as the default.
+            // `DeleteTier`'s rule: what no longer resolves reads as the
+            // default. As there, the board's provider stays as it was, so a
+            // board whose default tier is removed falls back on that
+            // provider's built-in, the same whoever removed it.
             if Book::new(&out.machine, &out.board).get(id).is_none() {
                 if out.board.default_tier.as_deref() == Some(id.as_str()) {
                     out.board.default_tier = None;
@@ -978,14 +1040,28 @@ fn lay(
             }
         }
         Op::DefaultTier { scope, id, name } => {
-            if let Some(id) = id {
-                if Book::new(&out.machine, &out.board).get(id).is_none() {
-                    return Err(format!("no tier {name} on this machine"));
-                }
-            }
+            let named = match id {
+                None => None,
+                Some(id) => match default_tier_of(&out.board, &out.machine, *scope, id) {
+                    Some(t) => Some(t),
+                    None if Book::new(&out.machine, &out.board).get(id).is_some() => {
+                        return Err(boards_own(name));
+                    }
+                    None => return Err(format!("no tier {name} on this machine")),
+                },
+            };
+            // `SetDefaultTier`'s two halves: the machine keeps no `claude`,
+            // and a board's default carries its provider, which is what a
+            // board with no default of its own falls back on.
             match scope {
-                TierScope::Machine => out.machine.default_tier = id.clone(),
-                TierScope::Board => out.board.default_tier = id.clone(),
+                TierScope::Machine => {
+                    out.machine.default_tier = id.clone().filter(|i| i != tier::CLAUDE);
+                }
+                TierScope::Board => {
+                    out.board.default_tier = id.clone();
+                    out.board.agent_provider =
+                        named.map_or(AgentProvider::ClaudeCode, |t| t.provider);
+                }
             }
         }
         Op::NewColumn { name, after } => {
@@ -1017,6 +1093,11 @@ fn lay(
             cur.insert(col.clone(), to.clone());
         }
         Op::PlaceColumn { col, before } => {
+            // `reorder_column` takes this as done and moves nothing, so the
+            // change could never come to read as applied.
+            if before.as_ref() == Some(col) {
+                return Err(SELF_PLACED.into());
+            }
             let name = now_name(p, w, cur, &out.board, col)?;
             let before = match before {
                 Some(r) => Some(now_name(p, w, cur, &out.board, r)?),
@@ -1121,8 +1202,8 @@ struct Builder<'a, 'w> {
     p: Proposal,
     /// Each column's name as the crown may now write it, to its handle.
     alias: HashMap<String, ColRef>,
-    /// New tiers of this proposal: name and minted id.
-    minted: Vec<(String, String)>,
+    /// New tiers of this proposal: name, minted id and layer.
+    minted: Vec<(String, String, TierScope)>,
     already: Vec<String>,
     mint: &'a mut dyn FnMut() -> String,
 }
@@ -1192,6 +1273,21 @@ impl Builder<'_, '_> {
         self.alias.get(name).cloned().ok_or_else(|| format!("no such column: {name}"))
     }
 
+    /// A name the board has now is taken for the whole proposal, even one
+    /// an earlier change renames or removes: a column has no id, so once
+    /// the proposal landed nothing could tell the column that left the name
+    /// from the one that took it. `own` is the column that may keep it.
+    fn free(&self, name: &str, own: Option<&ColRef>) -> Result<(), String> {
+        let own = own.and_then(|r| live(&self.p, r, self.w.board));
+        let taken = |c: &&crate::board::Column| {
+            c.name.eq_ignore_ascii_case(name) && Some(&c.name) != own.as_ref()
+        };
+        match self.w.board.columns.iter().find(taken) {
+            Some(_) => Err(format!("a column named {name} already exists")),
+            None => Ok(()),
+        }
+    }
+
     fn base(&self, op: &Op) -> Base {
         let (b, m) = (self.w.board, self.w.machine);
         let of_col = |col: &ColRef, key: &str| {
@@ -1210,9 +1306,9 @@ impl Builder<'_, '_> {
                 .iter()
                 .find(|t| t.id == *id)
                 .map_or(Base::None, |t| Base::Tier { tier: t.clone() }),
-            Op::DefaultTier { scope, .. } => Base::Value {
-                value: layer_default(b, m, *scope).clone().map_or(Value::Null, Value::String),
-            },
+            Op::DefaultTier { scope, .. } => {
+                Base::Value { value: default_id(b, m, *scope).map_or(Value::Null, Value::String) }
+            }
             Op::Setting { col, key, .. } | Op::Target { col, key, .. } => of_col(col, key),
             Op::PlaceColumn { col, .. } => {
                 let Some(name) = live(&self.p, col, b) else { return Base::None };
@@ -1241,8 +1337,13 @@ impl Builder<'_, '_> {
         self.p.changes.push(Change { op, base, why: scrub_text(why).trim().to_string() });
         let i = self.p.changes.len() - 1;
         if status(&self.p, i, self.w) == Status::AlreadySo {
-            self.already.push(line(&self.p, i));
-            self.p.changes.pop();
+            let said = line(&self.p, i);
+            // A column of that name is another column, never this one made
+            // already: left in, its settings would land on the one there.
+            if let Some(Change { op: Op::NewColumn { name, .. }, .. }) = self.p.changes.pop() {
+                return Err(format!("a column named {name} already exists"));
+            }
+            self.already.push(said);
             return Ok(());
         }
         let keep = vec![true; i + 1];
@@ -1367,7 +1468,7 @@ impl Builder<'_, '_> {
                         text_of(t, "description")?.unwrap_or(""),
                     ),
                 };
-                self.minted.push((tier.name.clone(), tier.id.clone()));
+                self.minted.push((tier.name.clone(), tier.id.clone(), scope));
                 self.push(Op::NewTier { scope, tier }, why)
             }
             Some(Value::String(word)) => {
@@ -1395,7 +1496,14 @@ impl Builder<'_, '_> {
                     return Err("set is the fields to change".into());
                 }
                 for field in TierField::ALL {
-                    let Some(raw) = text_of(set, field.key())? else { continue };
+                    let raw = match set.get(field.key()) {
+                        None => continue,
+                        Some(Value::String(s)) => s.as_str(),
+                        // `null` leaves the field to the CLI; a tier is never nameless.
+                        Some(Value::Null) if field != TierField::Name => "",
+                        Some(Value::Null) => return Err("a tier needs a name".into()),
+                        Some(_) => return Err(format!("{} is text", field.key())),
+                    };
                     let value = match field {
                         TierField::Effort => effort_of(raw)?.word().to_string(),
                         TierField::Description => tier::sanitize_description(raw),
@@ -1417,16 +1525,26 @@ impl Builder<'_, '_> {
         let (id, name) = match m.get("default_tier") {
             Some(Value::Null) => (None, "the built-in".to_string()),
             Some(Value::String(word)) => {
-                let book = Book::new(self.w.machine, self.w.board);
+                let (b, m) = (self.w.board, self.w.machine);
+                let book = Book::new(m, b);
                 let known = book
                     .get(word)
                     .or_else(|| book.all().into_iter().find(|t| t.name.eq_ignore_ascii_case(word)));
-                let minted = self.minted.iter().find(|(n, id)| n == word || id == word).cloned();
-                match (known, minted) {
-                    (Some(t), _) => (Some(t.id), t.name),
-                    (None, Some((name, id))) => (Some(id), name),
+                let minted = self.minted.iter().find(|(n, id, _)| n == word || id == word).cloned();
+                let (id, name, machine) = match (known, minted) {
+                    (Some(t), _) => {
+                        let machine = default_tier_of(b, m, TierScope::Machine, &t.id).is_some();
+                        (t.id, t.name, machine)
+                    }
+                    (None, Some((name, id, layer))) => (id, name, layer == TierScope::Machine),
                     (None, None) => return Err(format!("no tier {word} on this machine")),
+                };
+                if scope == TierScope::Machine && !machine {
+                    return Err(boards_own(&name));
                 }
+                // The machine keeps no `claude`: it is what no choice means.
+                let id = Some(id).filter(|i| !(scope == TierScope::Machine && i == tier::CLAUDE));
+                (id, name)
             }
             _ => return Err("default_tier is a tier's id or name, or null".into()),
         };
@@ -1441,6 +1559,7 @@ impl Builder<'_, '_> {
                 let add = add.as_object().ok_or("add is an object")?;
                 fields(add, &["after"])?;
                 let name = column_name(raw)?;
+                self.free(&name, None)?;
                 let after = match text_of(add, "after")? {
                     Some(n) => Some(self.col(n)?),
                     None => None,
@@ -1451,13 +1570,18 @@ impl Builder<'_, '_> {
             None => self.col(raw)?,
         };
         if let Some(to) = text_of(m, "rename")? {
-            self.push(Op::RenameColumn { col: col.clone(), to: column_name(to)? }, why)?;
+            let to = column_name(to)?;
+            self.free(&to, Some(&col))?;
+            self.push(Op::RenameColumn { col: col.clone(), to }, why)?;
         }
         if m.contains_key("before") {
             let before = match text_of(m, "before")? {
                 Some(n) => Some(self.col(n)?),
                 None => None,
             };
+            if before.as_ref() == Some(&col) {
+                return Err(SELF_PLACED.into());
+            }
             self.push(Op::PlaceColumn { col: col.clone(), before }, why)?;
         }
         if let Some(set) = m.get("set") {
@@ -1465,7 +1589,19 @@ impl Builder<'_, '_> {
             if let Some(k) = set.keys().find(|k| spec(k).is_none()) {
                 return Err(format!("no column setting {k}"));
             }
-            for s in SETTINGS {
+            // `set_column_settings` refuses "deployed to" with no environment
+            // at every step, so the environment goes in before the rule that
+            // needs it and comes out after it.
+            let mut order: Vec<&SettingSpec> =
+                SETTINGS.iter().filter(|s| set.contains_key(s.key)).collect();
+            let at = |order: &[&SettingSpec], key: &str| order.iter().position(|s| s.key == key);
+            if set.get("arrives_env").is_some_and(|v| !v.is_null()) {
+                if let (Some(on), Some(env)) = (at(&order, "arrives_on"), at(&order, "arrives_env"))
+                {
+                    order.swap(on, env);
+                }
+            }
+            for s in order {
                 let Some(v) = set.get(s.key) else { continue };
                 if MOVES.contains(&s.key) {
                     let to = match v {
@@ -1498,8 +1634,7 @@ impl Builder<'_, '_> {
 /// every change the crown left as it was. Returns the changes that are new
 /// in this revision, for the screen to mark.
 pub fn renew(old: &Proposal, new: &mut Proposal) -> Vec<usize> {
-    let before: Vec<String> = old.changes.iter().map(Change::key).collect();
-    let keys: Vec<String> = new.changes.iter().map(Change::key).collect();
+    let (before, keys) = (old.keys(), new.keys());
     new.skipped = old.skipped.iter().filter(|k| keys.contains(k)).cloned().collect();
     keys.iter().enumerate().filter(|(_, k)| !before.contains(k)).map(|(i, _)| i).collect()
 }
@@ -1791,7 +1926,7 @@ pub fn row(p: &Proposal, i: usize, w: &World<'_>) -> Row {
         }
         Op::DefaultTier { scope, id, .. } => Row {
             label: "Default tier".into(),
-            before: tier_name(layer_default(b, m, *scope)),
+            before: tier_name(&default_id(b, m, *scope)),
             after: tier_name(id),
             ..Row::default()
         },
@@ -1959,10 +2094,15 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         // A space right after the room's last cell is a place to cut too.
         let cut =
             rest[..=width].iter().rposition(|c| *c == ' ').filter(|i| *i > 0).unwrap_or(width);
-        out.push(rest[..cut].iter().collect());
+        // The spaces a row is cut at are the break, on neither side of it.
+        let end = rest[..cut].iter().rposition(|c| *c != ' ').map_or(0, |i| i + 1);
+        out.push(rest[..end].iter().collect());
         rest = rest[cut..].iter().skip_while(|c| **c == ' ').copied().collect();
     }
-    out.push(rest.into_iter().collect());
+    // What is left after a cut may be only the spaces the line ended on.
+    if !rest.is_empty() || out.is_empty() {
+        out.push(rest.into_iter().collect());
+    }
     out
 }
 

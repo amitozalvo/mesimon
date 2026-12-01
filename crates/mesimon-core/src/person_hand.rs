@@ -264,11 +264,6 @@ pub fn compose_change(r: &HandResponse, quoted: &str) -> String {
 /// person's own words; the note and the quoted ask are added here, never by
 /// a client. A clarify quotes the reason of the revision it answers.
 pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
-    // A proposal's question back with no body at hand (the daemon passes the
-    // body to `compose_change`): the reason alone, under the proposal's tail.
-    if is_change(hand) && r.kind == "clarify" {
-        return compose_change(r, &hand.reason);
-    }
     if r.kind == "clarify" {
         let reason = hand
             .history
@@ -276,6 +271,12 @@ pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
             .rev()
             .find(|old| old.revision == r.revision)
             .map_or(hand.reason.as_str(), |old| old.reason.as_str());
+        // A proposal's question back with no body at hand (the daemon passes
+        // the body to `compose_change`): the reason of the revision it
+        // answers alone, under the proposal's tail.
+        if is_change(hand) {
+            return compose_change(r, reason);
+        }
         let tail = if hand.ask.is_none() { HAND_CLARIFY_TAIL } else { CLARIFY_TAIL };
         return format!("{}\n> {}\n{tail}", r.text, reason.replace('\n', "\n> "));
     }
