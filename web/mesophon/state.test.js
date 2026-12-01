@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, land, landed, receiptTick, reasonText } from "./sessions.js";
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
-import { BoardState, RECENT_MS, digestOf, digestWords, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
+import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
@@ -1857,20 +1857,6 @@ test("a note's Summary boxes are read and flipped as the desk reads them", async
   assert.equal(toggle(toggle(body, 6), 6), body);
 });
 
-// Since you left (T-1208): what the Inbox says changed while the page was
-// away, from the agents' states then and now.
-test("the digest counts turns that finished, new questions and who still works", () => {
-  const t = (id, state) => ({ id, agent: state ? { state } : null });
-  const was = [t("a", "working"), t("b", "working"), t("c", "idle"), t("d", "needs attention"), t("e", "starting"), t("f")];
-  const now = [t("a", "idle"), t("b", "needs attention"), t("c", "idle"), t("d", "needs attention"), t("e", "working"), t("f", "working"), t("g", "needs attention")];
-  assert.deepEqual(digestOf(was, now), { finished: 1, asked: 2, working: 2 });
-  assert.equal(digestWords(digestOf(was, now)), "1 finished, 2 new questions, 2 still working");
-  assert.equal(digestWords({ finished: 0, asked: 1, working: 0 }), "1 new question");
-  assert.equal(digestOf(was, was), undefined, "nothing finished or asked is no line");
-  assert.equal(digestOf([t("a", "working")], [t("a", "working"), t("b", "working")]), undefined);
-  assert.deepEqual(digestOf([t("a", "needs attention")], [t("a", "idle")]), { finished: 1, asked: 0, working: 0 });
-});
-
 // T-1476: a column whose `Filed here` is off takes no ticket from this page:
 // the sheet offers the columns that do, and filing from a closed one lands
 // where `o` there would, the nearest open column to its left, then right.
@@ -2238,8 +2224,6 @@ test("a ticket waiting on a hand alone needs you, however long its agent has bee
   ] });
   assert.deepEqual(board.sections().needs.map((t) => t.id), ["hand", "bare"]);
   assert.equal(board.tickets.filter(needsYou).length, 2);
-  const was = board.tickets.map((t) => ({ ...t, hand: t.id === "hand" ? { reason: "Pick one", more: 0 } : t.hand }));
-  assert.equal(digestOf(was, board.tickets)?.asked, 1, "a hand raised meanwhile is a new question");
 });
 
 test("a list holding a hand's place shows the hand again on a resize instead of keeping the end", (t) => {
@@ -4156,4 +4140,29 @@ test("a proposal read is dropped with its computer, its board or the page, and i
     assert.equal(store.proposalLoading.size, 0);
     assert.equal(store.proposalOpen, undefined);
   });
+});
+
+// T-1656: a reload of a paired browser opens on the board, never on the
+// pairing page first; and how the link stands is the pill's word alone.
+test("a page boots onto neither pairing nor the board, and a paired one goes straight to the board (T-1656)", async (t) => {
+  const ctx = clusterStore(t, { open: false });
+  assert.equal(ctx.store.screen, "boot", "before boot() knows, no pairing page");
+  const seen = [];
+  let screen = ctx.store.screen;
+  Object.defineProperty(ctx.store, "screen", { configurable: true, get: () => screen, set: (v) => seen.push((screen = v)) });
+  t.mock.method(ctx.store, "detail", () => {});
+  ctx.store.openBoard(ctx.entry);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(ctx.store.screen, "shell");
+  assert(!seen.includes("pair"), `never the pairing page: ${seen}`);
+});
+
+test("the link's own words are marked as the pill's, the page's other words are not (T-1656)", (t) => {
+  const { store } = clusterStore(t);
+  store.onState("reconnecting", "Reconnecting…");
+  assert.equal(store.status, store.linkStatus, "a retry is the pill's to say");
+  store.onState("connecting", "Connecting…");
+  assert.equal(store.status, store.linkStatus);
+  store.status = "Could not save the Sent list. It may be lost on reload.";
+  assert.notEqual(store.status, store.linkStatus, "a failed save stays on the strip");
 });

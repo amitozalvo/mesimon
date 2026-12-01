@@ -345,32 +345,6 @@ export function newHands(before, after, shown) {
   }
   return out;
 }
-export function digestOf(was, now) {
-  const before = new Map((was || []).map((t) => [t.id, t.agent?.state]));
-  const hands = new Map((was || []).map((t) => [t.id, handCount(t)]));
-  let finished = 0;
-  let asked = 0;
-  let working = 0;
-  for (const t of now || []) {
-    const state = t.agent?.state;
-    const old = before.get(t.id);
-    if (["working", "starting"].includes(state)) working++;
-    if (state === "needs attention" && old !== "needs attention") asked++;
-    // A hand raised meanwhile is a new question too.
-    else if (handCount(t) > (hands.get(t.id) || 0)) asked++;
-    if (state === "idle" && ["working", "starting", "needs attention"].includes(old)) finished++;
-  }
-  return finished + asked > 0 ? { finished, asked, working } : undefined;
-}
-export function digestWords({ finished, asked, working }) {
-  const parts = [
-    finished && `${finished} finished`,
-    asked && `${asked} new ${asked === 1 ? "question" : "questions"}`,
-    working && `${working} still working`,
-  ].filter(Boolean);
-  return parts.join(", ");
-}
-
 // The line under a board the host sent without its last tickets (T-1008).
 export function omittedWords(omitted) {
   if (!(omitted > 0)) return "";

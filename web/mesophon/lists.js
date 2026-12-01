@@ -10,7 +10,7 @@ import { CodeBox, DIALOG_OMITTED, RequestFields, TrustAccept, answerable, option
 import { startWaiting } from "./starts.js";
 import { copyText } from "./markdown.js";
 import { answerBusy, receiptTick } from "./sessions.js";
-import { RECENT_MS, omittedWords, digestWords, needsYou } from "./board.js";
+import { RECENT_MS, omittedWords, needsYou } from "./board.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
@@ -362,38 +362,6 @@ function Group({ label, count, attn, children }) {
   </section>`;
 }
 
-// Shown while this view is not live: what is known, and since when.
-function Asleep({ store }) {
-  const link = store.link;
-  if (link === "live" || link === "connecting") return null;
-  const nonet = link === "nonet" || link === "relay";
-  const seen = lastSeen(store.board);
-  const title = link === "nonet" ? "You’re offline" : link === "relay" ? "The relay is out of reach" : "Your terminal is out of reach";
-  // A board with tickets keeps its room: one line that opens the
-  // Connection page, where the whole explanation is (T-1600).
-  if (store.board?.tickets.length)
-    return html`<button id="away-note" type="button" class="away-note" aria-label=${`${title}. Open connection details`}
-      onClick=${() => store.openSettings(true)}>
-      <${Icon} name=${nonet ? "wifiOff" : "moon"} size=${16} />
-      <span>${title}<small>${seen ? `Last seen ${seen}` : "Not seen yet"} · tap for details</small></span></button>`;
-  return html`<section class="hero" aria-label="Connection">
-    <div class="hero-top">
-      <${Shin} size="medium" scale=${3} mood=${nonet ? "surprised" : "asleep"} light="dim" />
-      <div>
-        <h3>${title}</h3>
-        <p class="hero-sub">${seen ? `Last seen ${seen}` : "Not seen yet"}</p>
-      </div>
-    </div>
-    <p class="hero-body">${link === "asleep"
-      ? `Your machine may be asleep, or mesimon isn’t running. This is the board as it was then. ${store.collects
-        ? store.active?.mailPrompts
-          ? "Tickets and messages to awake agents wait for it; answering and starting agents need it back."
-          : "Tickets wait for it; answering and prompting need it back."
-        : "Answering, prompting and sending tickets need your terminal back."}`
-      : "This browser can’t reach the relay right now. This is the board as it was when it last could."}</p>
-  </section>`;
-}
-
 // A ticket the terminal refused, or whose delivery is unknown (T-1600): it
 // stays in Waiting until dismissed, its words one press from being copied.
 function Stuck({ store, item }) {
@@ -439,12 +407,6 @@ export function NowList({ store, board, live }) {
   const { needs, stopped, working, idle, created } = board.sections();
   const empty = !needs.length && !stopped.length && !working.length && !idle.length && !created.length;
   return html`
-    <${Asleep} store=${store} />
-    ${board.digest && html`<div id="digest" class="digest" role="status">
-      <${Icon} name="hourglass" size=${15} />
-      <span>Since ${clock(board.digest.since)}: ${digestWords(board.digest)}.</span>
-      <button id="digest-x" type="button" class="icon-btn" aria-label="Dismiss" onClick=${() => store.dismissDigest()}><${Icon} name="x" size=${15} /></button>
-    </div>`}
     <${Waiting} store=${store} />
     ${needs.length > 0 && html`<${Group} label="Needs you" count=${needs.length} attn=${true}>
       <div class="needs">${needs.map((t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} />`)}</div>

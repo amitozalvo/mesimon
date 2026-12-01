@@ -57415,3 +57415,34 @@ the_kept_answer_ends_where_the_document_drew_it` (both glyph tiers on a crafted 
 run cut at its foot over a `-` pane row, no blank). The last two red under the count clamp.
 `cargo ut --no-fail-fast` green on the rebased branch, no reruns (the first delivery's one red,
 `resources::tests::tree_bytes_counts_what_removing_the_tree_frees`, passed alone). TUI only: no e2e reaches it, no post-merge suite owed.
+### T-1656 · Mesophon: the pill alone says how the link stands; no boot flash, no digest (2026-12-02)
+
+**What changed** (`web/mesophon/lists.js`, `shell.js`, `store.js`, `app.js`, `board.js`, `style.css`):
+
+- **No away banner.** `Asleep` (the `.hero` for an empty board and T-1600's `#away-note` for one
+  with tickets) is gone with its CSS. The header's pill is the only place the link's state is
+  drawn; tapping it still opens Settings › Connection, where the hops and the asleep words are.
+  The `#connection` strip under the header stays, but words that only say how the link stands
+  (`store.linkStatus`: Connecting/Reconnecting/Terminal away/Checking/Connected and the kept
+  page's "Opened without the relay") are `sr-only`; the page's other words (a failed save, a
+  board too big, a forgotten board) are still drawn. The strip draws no link icon. The Inbox's
+  "As of" chip on a remembered board is back: T-1600 hid it while the away note said "Last seen".
+- **Pill divider.** On a narrow page the idle (≤420 px) and working (≤340 px) counts were hidden
+  by CSS while their `.pips` span stayed, so with no agent running the word's `border-left`
+  stood beside an empty slot. `Pill` now draws only the counts that fit (`pillRoom`, the same
+  420/340/280 px steps); the CSS hiding rules are gone, so the divider exists only beside a count.
+- **No pairing flash on reload.** `Store.screen` starts at `"boot"`: neither `#onboarding` nor
+  `#shell` shows (a `.booting` shin fades in only after 0.6 s) until `boot()` opens a board,
+  a pairing link, or, with no board, sets `"pair"`. A WASM/storage failure sets `"pair"` in
+  `app.js` so its words show on the pairing page's status line, as before.
+- **No digest.** The "Since X: …" line (`#digest`, `dismissDigest`, `Store.left`, `digestOf`,
+  `digestWords`, `DIGEST_AFTER_MS`) is removed.
+
+**Checks.** `state.test.js`: the boot screen never passes through `"pair"` for a paired board;
+`linkStatus` marks link words and not others; digest tests removed. `ux.test.js`: navigation's
+pill invariant (a divider iff a drawn count, no blank inset; with every agent idle a phone draws
+no count) and a `MutationObserver` that `#onboarding` was never shown on a paired reload, each
+red with the old code restored; ticket/shelf/kept assert no banner, a `sr-only` link line, the
+pill's word and the kept Inbox's "As of"; the start flow asserts no `#digest` after a long absence.
+`node --test state.test.js assets.test.js` 162 green. Full `node ux.test.js` matrix: one red,
+webkit/phone `scroll`, which then passed alone three times (webkit phone and tablet); named as a rerun.

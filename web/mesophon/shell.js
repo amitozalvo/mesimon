@@ -57,8 +57,8 @@ const linkLabel = {
   nonet: "No connection",
 };
 
-// The pill's word (T-1219): the strip's own state, so the two never say
-// different things at once.
+// The pill's word (T-1219): how the link stands, which the page draws
+// nowhere else (T-1656).
 const linkWord = (store) =>
   store.link === "connecting" && store.terminalAway
     ? "Terminal away"
@@ -78,9 +78,30 @@ function LinkIcon({ link, size = 14 }) {
 // idle, each a dot and its count (T-1219: a dot per agent pushed the board's
 // name out), and the link's word. A press opens Settings, where the
 // connection's hops are spelled out. On a narrow page the quieter counts
-// give way first (style.css), so the board's name keeps its room.
+// give way first, so the board's name keeps its room; a count that gives
+// way is not drawn at all, so no divider stands beside nothing.
 const PIPS = ["needs", "stopped", "working", "idle"];
+const pillRoom = () =>
+  matchMedia("(max-width: 280px)").matches
+    ? []
+    : matchMedia("(max-width: 340px)").matches
+      ? PIPS.slice(0, 2)
+      : matchMedia("(max-width: 420px)").matches
+        ? PIPS.slice(0, 3)
+        : PIPS;
+
+function usePillRoom() {
+  const [room, setRoom] = useState(pillRoom);
+  useEffect(() => {
+    const update = () => setRoom(pillRoom());
+    addEventListener("resize", update);
+    return () => removeEventListener("resize", update);
+  }, []);
+  return room;
+}
+
 function Pill({ store }) {
+  const room = usePillRoom();
   const link = store.link;
   const board = store.board;
   const counts = {};
@@ -91,13 +112,21 @@ function Pill({ store }) {
       if (pip === "idle" && ["sleeping", "exited"].includes(t.agent.state)) continue;
       counts[pip] = (counts[pip] || 0) + 1;
     }
-  const pips = PIPS.filter((p) => counts[p]);
+  const pips = room.filter((p) => counts[p]);
   return html`<button type="button" class="pill-button" aria-label=${`Connection: ${linkWord(store)}`}
     aria-haspopup="dialog" onClick=${() => store.openSettings(true)}>
     <span class="pill" data-link=${link}>
       ${link === "live" && pips.length > 0 && html`<span class="pips" aria-hidden="true">${pips.map((p) => html`<span class=${`pip-count pip-count-${p}`} key=${p}><i class=${`pip pip-${p}`}></i>${counts[p]}</span>`)}</span>`}
       ${link !== "live" && html`<${LinkIcon} link=${link} />`}<span class="pill-word">${linkWord(store)}</span></span>
   </button>`;
+}
+
+// While the page boots (store.boot() has not said whether a board is paired
+// here): neither the pairing page nor the board. A slow boot shows the shin.
+function Booting({ store, hidden }) {
+  return html`<div id="booting" class="booting" hidden=${hidden} aria-busy="true">
+    <${Shin} size="medium" scale=${4} mood="awake" light="dim" />
+    ${!hidden && html`<p id="connection" role="status" class="sr-only">${store.status}</p>`}</div>`;
 }
 
 function Pairing({ store, hidden }) {
@@ -212,8 +241,8 @@ function Install({ store }) {
 }
 
 // The three hops and what travels between them (T-506), in the Settings
-// dialog (T-548). What is out of reach is already the pill's and the
-// strip's word; the pill opens the dialog that says why.
+// dialog (T-548). What is out of reach is already the pill's word;
+// the pill opens the dialog that says why.
 function About({ store }) {
   const link = store.link;
   const seen = lastSeen(store.board);
@@ -497,7 +526,7 @@ function WorkList({ store, bp }) {
       <div class="list-heading">
         <h2 id="list-title">${{ agents: "Inbox", board: "Board", sent: "Sent", find: "Find" }[mode]}</h2>
         <span id="count">${count}</span>
-        ${board?.cached && !(mode === "agents" && board.tickets.length && !["live", "connecting"].includes(store.link)) && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
+        ${board?.cached && html`<span class="chip chip-quiet">As of ${lastSeen(board)}</span>`}
         ${bp === "desktop" && html`<${NewTicketButton} store=${store} board=${board} id="new-ticket" cls="btn btn-pri new-ticket" />`}
       </div>
       <${HostChips} store=${store} />
@@ -525,6 +554,15 @@ function WorkList({ store, bp }) {
   </section>`;
 }
 
+// The line under the header: the page's own words (a save that failed, a
+// board too big, a board forgotten). How the link stands is the pill's alone
+// (T-1656), so those words are read to a screen reader and not drawn.
+function Strip({ store }) {
+  if (store.status === store.linkStatus)
+    return html`<p id="connection" role="status" class="sr-only">${store.status}</p>`;
+  return html`<p id="connection" role="status" class="strip"><span>${store.status}</span></p>`;
+}
+
 function Shell({ store, bp, hidden }) {
   const board = store.board;
   const mode = board?.mode || "agents";
@@ -540,8 +578,7 @@ function Shell({ store, bp, hidden }) {
       </button>
       <${Pill} store=${store} />
     </header>
-    ${!hidden && html`<p id="connection" role="status" class=${store.status === "Connected" ? "sr-only" : "strip"}>
-      ${store.status !== "Connected" && html`<${LinkIcon} link=${store.phase === "reconnecting" ? "connecting" : store.link} />`}<span>${store.status}</span></p>`}
+    ${!hidden && html`<${Strip} store=${store} />`}
     <div class="workspace">
       <${WorkList} store=${store} bp=${bp} />
       ${bp === "desktop" && mode === "board" && store.detailOpen && html`<button type="button" class="detail-scrim" aria-label="Close the ticket" onClick=${() => store.back()}></button>`}
@@ -575,8 +612,9 @@ export function App({ store }) {
     if (target?.getClientRects().length) target.focus({ preventScroll: true });
   });
   return html`
+    <${Booting} store=${store} hidden=${store.screen !== "boot"} />
     <${Pairing} store=${store} hidden=${store.screen !== "pair"} />
-    <${Shell} store=${store} bp=${bp} hidden=${store.screen === "pair"} />
+    <${Shell} store=${store} bp=${bp} hidden=${store.screen !== "shell"} />
     <${NewTicket} store=${store} />
     <${StartSheet} store=${store} />
     <${CardSheet} store=${store} />

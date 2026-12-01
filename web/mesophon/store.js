@@ -2,7 +2,7 @@
 // re-renders on `emit`; nothing here touches the DOM except history, focus
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
-import { BoardState, digestOf, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
+import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
 import { Sessions, answerBusy, answerWords, dropPictures, ghostly, land, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
@@ -32,7 +32,6 @@ function ticketDetailKey(ticket) {
   ]]);
 }
 // How long away before the Inbox says what changed meanwhile (T-1208).
-const DIGEST_AFTER_MS = 5 * 60000;
 // Why a ticket needs you, in the words of the banner for the same thing.
 function needWhy(t) {
   const agent = t.agent;
@@ -168,8 +167,14 @@ export class Store {
     this.live = false;
     this.down = false; // the last attempt failed; retries keep that reading
     this.online = navigator.onLine !== false;
-    this.screen = "pair";
+    // Until boot() knows whether a board is paired here, neither the
+    // pairing page nor the board shows: a paired browser never flashes the
+    // pairing page on a reload.
+    this.screen = "boot";
     this.status = "Starting…";
+    // The status words that only say how the link stands: the header's pill
+    // says that, so the strip under it stays for everything else (T-1656).
+    this.linkStatus = undefined;
     this.pairReady = false;
     this.pairCode = "";
     this.deviceName = "";
@@ -3421,6 +3426,7 @@ export class Store {
     // terminal is away while the page keeps trying, not only "Reconnecting".
     if (state === "reconnecting" && this.terminalAway)
       this.status = "Terminal away · waiting for mesimon";
+    if (["connecting", "reconnecting", "loading"].includes(state)) this.linkStatus = this.status;
     let revocationSaved;
     if (state === "revoked" || state === "unverified") {
       this.cluster.stop(this.base);
@@ -3482,7 +3488,7 @@ export class Store {
   onLost() {
     this.live = false;
     // The next board is a baseline again (T-1598): what was raised meanwhile
-    // is the digest's to say, never a banner each.
+    // its cards and the pill's counts say, never a banner each.
     this.handCounts = undefined;
     this.ticketDetail = this.detailAsked = undefined;
     // A read in flight is not answered now; the next board asks again.
@@ -3569,23 +3575,9 @@ export class Store {
         this.board = new BoardState(this.active.selected);
         this.boards.set(this.active.pin.board, this.board);
       }
-      // What the page last showed before it was left (T-1208): the board
-      // remembered from the visit before, or the one on screen when the
-      // page was hidden. The first board read on coming back says what
-      // changed, when that was more than a few minutes ago.
       const here = this.active.pin.board;
-      const left = this.left?.board === here
-        ? this.left
-        : this.board.cached && !this.board.shelved && this.board.receivedAt
-          ? { board: here, at: this.board.receivedAt, tickets: this.board.tickets }
-          : undefined;
       this.board.update({ ...reply, tickets: this.edits.wear(this.active.pin.board, reply.tickets) });
       this.noticeHands(here);
-      if (left && !document.hidden) {
-        this.left = undefined;
-        const digest = Date.now() - left.at > DIGEST_AFTER_MS ? digestOf(left.tickets, this.board.tickets) : undefined;
-        if (digest) this.board.digest = { ...digest, since: left.at };
-      }
       this.notePickups(reply.tickets);
       this.startLanded(reply.tickets);
       if (this.active.title !== reply.title || this.active.selected !== this.board.selected) {
@@ -3597,7 +3589,7 @@ export class Store {
       this.down = false;
       this.peeks.again(this.active.pin.board);
       this.phase = "live";
-      this.status = "Connected";
+      this.status = this.linkStatus = "Connected";
       this.rememberBoard();
       this.sync();
       this.loadTicketDetail();
@@ -4291,22 +4283,14 @@ export class Store {
   }
 
   // ---- lifecycle -------------------------------------------------------------
-  dismissDigest() {
-    if (!this.board?.digest) return;
-    this.board.digest = undefined;
-    this.emit();
-  }
   visibility() {
-    // Left: what was on screen, for the line that says what changed since.
-    if (document.hidden && this.board && this.live && this.active)
-      this.left = { board: this.active.pin.board, at: Date.now(), tickets: this.board.tickets };
     this.foreground();
     if (!document.hidden && this.connection) {
       this.live = false;
       // A retry loop already says what it is doing (T-639).
       if (this.phase !== "reconnecting") {
         this.phase = "checking";
-        this.status = "Checking the connection…";
+        this.status = this.linkStatus = "Checking the connection…";
       }
       this.sync();
       for (const c of this.connections) c.tick();
@@ -4372,7 +4356,7 @@ export class Store {
     });
     this.pairReady = true;
     if (this.kept) {
-      this.status = "Opened without the relay: the board as this browser remembers it. It reconnects by itself.";
+      this.status = this.linkStatus = "Opened without the relay: the board as this browser remembers it. It reconnects by itself.";
       this.watchForRelay();
     }
     const link = new URLSearchParams(location.hash.slice(1));
@@ -4392,6 +4376,7 @@ export class Store {
         this.sync();
       }
     } else {
+      this.screen = "pair";
       this.status = "Enable Remote Control on the host, then pair with its code.";
       this.focus = "code";
       this.emit();

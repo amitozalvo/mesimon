@@ -1342,6 +1342,20 @@ select {
   grid-area: head;
   display: none;
 }
+/* While the page boots (T-1656): neither pairing nor the board, and the
+   shin only once a boot is slow enough to be seen. */
+.booting {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  animation: booting-in 0.3s ease-out 0.6s both;
+}
+@keyframes booting-in {
+  from {
+    opacity: 0;
+  }
+}
 #connection.strip {
   grid-area: strip;
   display: flex;
@@ -1980,66 +1994,8 @@ select {
   font-size: 0.8125rem;
 }
 
-/* while not live: what is known, and since when */
-.hero {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 20px;
-  border-radius: 24px;
-  background: var(--s1);
-}
-.hero-top {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-}
-.hero h3 {
-  font-size: 1.125rem;
-  line-height: 1.35;
-  font-weight: 600;
-}
-.hero-sub {
-  margin-top: 2px;
-  color: var(--ink3);
-  font-family: var(--mono);
-  font-size: 0.75rem;
-}
-.hero-body {
-  color: var(--ink2);
-  font-size: 0.90625rem;
-  line-height: 1.45;
-  text-wrap: pretty;
-}
-/* while not live, on a board that has tickets: one quiet line that opens
-   Settings › Connection (T-1600) */
-.away-note {
-  border: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 14px;
-  border-radius: 14px;
-  background: var(--s1);
-  color: var(--ink2);
-  font-size: 0.8125rem;
-  line-height: 1.35;
-  text-align: start;
-}
 .ticket.card.stuck:hover {
   background: var(--s1);
-}
-.away-note > .icon {
-  flex-shrink: 0;
-  color: var(--ink3);
-}
-.away-note small {
-  display: block;
-  color: var(--ink3);
-  font-family: var(--mono);
-  font-size: 0.6875rem;
 }
 #shell:not([data-link="live"]) #tickets .group {
   opacity: 0.6;
@@ -5854,17 +5810,9 @@ input[type="checkbox"][role="switch"]:checked::after {
   font-family: var(--mono);
   font-size: 0.75rem;
 }
-/* On a narrow page the quieter counts give way before the board's name does. */
-@media (max-width: 420px) {
-  .pip-count-idle {
-    display: none;
-  }
-}
-@media (max-width: 340px) {
-  .pip-count-working {
-    display: none;
-  }
-}
+/* On a narrow page the quieter counts give way before the board's name does:
+   shell.js draws only the counts that fit (420, 340 and 280 px), so the
+   divider before the link's word stands only beside a count. */
 @media (max-width: 1100px) {
   #board-header {
     min-width: 0;
@@ -5877,7 +5825,6 @@ input[type="checkbox"][role="switch"]:checked::after {
    brand's shin and chevron, and Settings leaves the tab bar (the pill opens
    it), so four tabs keep their 44 px and nothing scrolls sideways. */
 @media (max-width: 280px) {
-  .pill .pips,
   #board-menu .shin,
   #board-menu .muted {
     display: none;
@@ -6210,13 +6157,6 @@ input[type="checkbox"][role="switch"]:checked::before {
     bottom: calc(120px + var(--safe-bottom));
   }
 }
-@media (max-width: 280px) {
-  .pill .pips + .pill-word {
-    padding-left: 0;
-    border-left: 0;
-  }
-}
-
 /* ---- nothing scrolls sideways at 195 px (200 % zoom on a phone) ------------------ */
 .search input {
   min-width: 0;
@@ -6966,26 +6906,6 @@ button.set-row:hover {
 }
 .link-press:disabled {
   opacity: 0.45;
-}
-
-/* Since you left (T-1208): one line over the Inbox, dismissed by its x. */
-.digest {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 4px 0 12px;
-  border-radius: 12px;
-  background: var(--s1);
-  color: var(--ink2);
-  font-size: 0.8125rem;
-}
-.digest > span {
-  flex: 1;
-  min-width: 0;
-}
-.digest .icon {
-  flex: none;
-  color: var(--ink3);
 }
 
 /* The plus's menu (T-1208), in the box over its bar: a photo, the library,

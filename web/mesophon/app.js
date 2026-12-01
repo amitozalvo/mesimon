@@ -89,6 +89,8 @@ try {
   }
   store.boot(storage, identity);
 } catch {
+  // The pairing page carries the status line the failure is read from.
+  store.screen = "pair";
   store.status =
     "Could not load the browser module or device storage. Check the deployment and browser storage permissions.";
   store.emit();

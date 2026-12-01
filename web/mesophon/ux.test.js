@@ -953,13 +953,15 @@ async function ticketFlow(browser, engineName, size, viewport) {
           const seen = new Set();
           const sample = setInterval(() => {
             const line = document.querySelector("#connection");
-            seen.add(`${line.textContent}|${!!line.querySelector(".spin")}`);
+            seen.add(`${line.textContent}|${line.className}`);
           }, 50);
           setTimeout(() => (clearInterval(sample), done([...seen])), 3600);
         }),
     );
-    // The relay answers and the terminal does not: the line says so (T-1219).
-    assert.deepEqual(strip, ["Terminal away · waiting for mesimon|true"]);
+    // The relay answers and the terminal does not: the line says so (T-1219),
+    // to a screen reader; the pill alone draws how the link stands (T-1656).
+    assert.deepEqual(strip, ["Terminal away · waiting for mesimon|sr-only"]);
+    assert.notEqual(await page.locator(".pill-word").textContent(), "Live");
     await page.locator("#quick-more").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /waits at the relay/);
@@ -1790,9 +1792,8 @@ async function startFlow(browser, engineName, size, viewport) {
     await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
-    // Since you left (T-1208): the page hidden for more than a few minutes
-    // comes back to one line over the Inbox that says what changed, from
-    // the agents' states then and now; its x takes it away.
+    // The page hidden for more than a few minutes comes back to the board
+    // itself, with no line over the Inbox saying what changed (T-1656).
     assert.equal(await page.locator("#digest").count(), 0);
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
@@ -1806,10 +1807,8 @@ async function startFlow(browser, engineName, size, viewport) {
       document.dispatchEvent(new Event("visibilitychange"));
       fixture.update();
     });
-    await page.locator("#digest").waitFor();
-    assert.match(await page.locator("#digest").textContent(), /^\s*Since \d[^:]*:\d\d[^:]*: 1 finished, \d+ still working\.\s*$/);
-    await page.locator("#digest-x").click();
-    await page.locator("#digest").waitFor({ state: "detached" });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    assert.equal(await page.locator("#digest").count(), 0, "no since-you-left line");
     await page.evaluate(() => {
       Date.now = window.realNow;
       fixture.tickets.find((t) => t.id === window.digestTicket).agent.state = "working";
@@ -3894,7 +3893,9 @@ async function shelfFlow(browser, engineName, size, viewport) {
     await page.reload();
     await until(page, () => document.querySelector('.ticket[data-id="shelf-1"]'));
     assert.equal(await page.evaluate(() => fixture.peeks), 1);
-    assert.match(await page.locator("#away-note").textContent(), /Last seen/);
+    // Away, the pill alone says so: no banner over the Inbox (T-1656).
+    assert.equal(await page.locator("#away-note, .hero").count(), 0);
+    assert.notEqual(await page.locator(".pill-word").textContent(), "Live");
     assert.match(await page.locator('.ticket[data-id="shelf-1"]').textContent(), /Shelf said this/);
     assert(!(await page.locator("body").textContent()).includes("Forged board"), "the relay's own copy is not read");
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
@@ -5397,8 +5398,13 @@ async function keptFlow(browser, engineName) {
     // The list, from memory, with no ticket open (T-742).
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "false", "the kept copy opens on the list");
-    assert.match(await page.locator("#away-note").textContent(), /Last seen/);
+    // The relay out of reach is the pill's word alone (T-1656): no banner
+    // over the Inbox, and the strip's line is read, not drawn.
+    assert.equal(await page.locator("#away-note, .hero").count(), 0);
     assert.equal(await page.locator("#shell").getAttribute("data-link"), "relay");
+    assert.equal(await page.locator(".pill-word").textContent(), "Relay unreachable");
+    assert.equal(await page.locator("#connection").getAttribute("class"), "sr-only");
+    assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox still says when it was read");
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
     await page.locator("#new-ticket-fab").click();
     await sheet.waitFor({ state: "visible" });
@@ -5439,6 +5445,15 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     serviceWorkers: "block",
   });
   await context.addInitScript(fixture);
+  // T-1656: every change the page makes is read for the pairing page
+  // shown, so a paired browser's reload can say it never drew it.
+  await context.addInitScript(() => {
+    window.pairingShown = false;
+    new MutationObserver(() => {
+      const pairing = document.getElementById("onboarding");
+      if (pairing && !pairing.hidden) window.pairingShown = true;
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+  });
   await context.route("**/pkg/mesimon_web.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
   );
@@ -5450,6 +5465,28 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await page.locator("#back").click();
       await page.locator("#list-title").waitFor();
     }
+  };
+  // The header's pill (T-1656): a divider before the link's word only
+  // beside a drawn count, and no blank room where none is.
+  const pillDrawn = () => page.evaluate(() => {
+    const pill = document.querySelector("#board-header .pill");
+    const pips = pill.querySelector(".pips");
+    const word = pill.querySelector(".pill-word");
+    const children = pips ? [...pips.children] : [];
+    return {
+      drawn: children.length,
+      shown: children.filter((n) => n.getClientRects().length && n.getBoundingClientRect().width > 0).length,
+      border: parseFloat(getComputedStyle(word).borderLeftWidth),
+      inset: word.getBoundingClientRect().left - pill.getBoundingClientRect().left,
+      pad: parseFloat(getComputedStyle(pill).paddingLeft),
+    };
+  });
+  const pillClean = async (why) => {
+    const at = await pillDrawn();
+    assert.equal(at.shown, at.drawn, `${why}: every count drawn is seen (${JSON.stringify(at)})`);
+    assert.equal(at.border > 0, at.shown > 0, `${why}: a divider only beside a count (${JSON.stringify(at)})`);
+    if (!at.shown) assert(at.inset <= at.pad + 1, `${why}: no blank room before the word (${JSON.stringify(at)})`);
+    return at;
   };
   const select = async (id) => {
     await overview();
@@ -6251,6 +6288,25 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.keyboard.press("Escape");
     await settings.waitFor({ state: "hidden" });
     if (size !== "desktop") {
+      await pillClean("the board's own agents");
+      // No agent running, the idle ones alone (T-1656): a phone has no
+      // room for idle's count, and the pill is its word alone.
+      await page.evaluate(() => {
+        window.keptTickets = structuredClone(fixture.tickets);
+        for (const t of fixture.tickets) {
+          delete t.hand;
+          if (t.agent) t.agent = { ...t.agent, state: "idle", hands: [], dialog: undefined };
+        }
+        fixture.update();
+      });
+      await until(page, () => !document.querySelector("#board-header .pip-count-working, #board-header .pip-count-needs"));
+      const idle = await pillClean("no agent running");
+      if (size === "phone") assert.equal(idle.drawn, 0, "a phone draws no idle count");
+      await page.evaluate(() => {
+        fixture.tickets = window.keptTickets;
+        fixture.update();
+      });
+      await until(page, () => !!document.querySelector("#board-header .pip-count-working, #board-header .pip-count-needs"));
       await page.locator(".pill-button").click();
       await settings.waitFor({ state: "visible" });
       await page.locator("#settings-done").click();
@@ -6278,6 +6334,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       );
     }
     assert(await page.locator("#onboarding").isHidden());
+    // A paired browser's reload never drew the pairing page on its way to
+    // the board (T-1656).
+    assert.equal(await page.evaluate(() => window.pairingShown), false, "no pairing page before the board");
     assert.equal(
       await page.locator("html").getAttribute("data-theme"),
       "chalk",
