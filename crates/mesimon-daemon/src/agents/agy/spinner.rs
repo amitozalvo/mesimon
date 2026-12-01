@@ -98,8 +98,16 @@ pub(crate) fn thought(screen: &mesimon_backend_tmux::InputScreen) -> Option<Stri
     let spinner = above(rows, cols, slot)?;
     let text = rows[spinner].join(" ");
     let (text, _) = prose_and_clock(&text);
+    if is_chrome(text) {
+        return None;
+    }
+    detail_text(text)
+}
 
-    let label = text.trim_end_matches(['.', '…']).trim_end();
+/// Whether the spinner's words (`prose_and_clock`) are agy's own label, a
+/// tool's or the step count's, not a thought.
+pub fn is_chrome(words: &str) -> bool {
+    let label = words.trim_end_matches(['.', '…']).trim_end();
     let generic = ["Running command", "Reading file", "Thinking", "Calling MCP tool"]
         .iter()
         .any(|chrome| label.eq_ignore_ascii_case(chrome));
@@ -109,10 +117,7 @@ pub(crate) fn thought(screen: &mesimon_backend_tmux::InputScreen) -> Option<Stri
                 .split_once('/')
                 .is_some_and(|(n, total)| n.parse::<u32>().is_ok() && total.parse::<u32>().is_ok())
         });
-    if generic || step_count {
-        return None;
-    }
-    detail_text(text)
+    label.is_empty() || generic || step_count
 }
 
 /// The spinner's words and its clock (`4s`, `1m 12s`, `>= 4s`), out of its

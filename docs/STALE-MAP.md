@@ -56038,3 +56038,23 @@ markdown asterisks (agy's spinner strips them); left as it was.
 tool label and a different thought keep theirs), `spinner::tests::the_clock_is_parted_from_the_words`;
 `cargo ut --no-fail-fast` (4,417 passed) and `agy_e2e::an_agy_seat_s_transcript_cost_context_and_quota_reach_the_board`
 (the refactored `spinner::thought`). Goldens unchanged. TUI plus one daemon helper; no post-merge suite owed.
+
+### T-1638 review fold-in (cold cross-family read `HOLD`, 2026-12-01)
+
+- **Tool labels:** `Running command` and `Calling MCP tool` squash to 14 characters, past the
+  12-character clip floor, so a thought opening with one took the live label's words.
+  `spinner::is_chrome` (the daemon's `thought` filter, now shared) refuses them first.
+- **What the block draws:** a thought paragraph can hold single `\n`s; the block flattens it
+  and cuts it at the zone, while the spinner shows its last line. The spinner is compared with
+  the block's drawn words (`Arrive::drawn_block`), not the thought's last line: its words go
+  only when the block's row shows them, so they are never in neither place.
+- **Block not drawn:** `conversation()` clears `drawn_block` before either early return (a
+  narrow zone kept a wider frame's), and the layout (`Lay`) is laid twice when the spinner
+  qualifies: with its rows trimmed, kept only if the conversation still has its two rows.
+  Still open: a reader scrolled up with `{` has the block off screen while the spinner reads
+  `⣿ 4s`.
+- **Checks:** `agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock` (a two-line
+  paragraph, a block cut short of a wrapped spinner, a thought opening with `Running command`),
+  `agy_spinner_keeps_its_words_when_the_thinking_block_is_not_drawn` (a step tray taking the
+  zone at 120x20), `a_conversation_too_narrow_to_lay_out_leaves_no_block_drawn`; each fails with
+  its fix reverted (four mutations, one per fix and the clear).

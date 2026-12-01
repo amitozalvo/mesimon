@@ -1723,54 +1723,10 @@ fn draw_preview(
         // below it"); the rows over the box move up by the two the field
         // takes.
         let boxed = shot.page_box();
-        let (mut view, at) = shot.page_view(anchor, boxed);
-        // The thinking block over the seam says what agy's spinner under it
-        // says (T-1638): the spinner keeps its frame and its clock, its rows
-        // one, and the words are read once.
-        let thread = crate::text::hash64((8u8, rec.id));
-        let block = app.page_arrive.borrow().drawn_block.as_ref().is_some_and(|b| b.0 == thread);
-        let spinner = (block && rec.kind == SessionKind::Agy && trust_keys.is_none())
-            .then(|| app.page_transcripts.get(&rec.id)?.thinking())
-            .flatten()
-            .and_then(|(thought, _)| shot.agy_spinner_saying(thought))
-            .filter(|(rows, _)| view.get(at) == Some(&rows.start));
-        if let Some((rows, _)) = &spinner {
-            view.retain(|i| !(rows.start + 1..rows.end).contains(i));
-        }
+        let (view, at) = shot.page_view(anchor, boxed);
         // The rule at the rows' drawn width: a capture from before a
         // resize is wider or narrower than the zone until the next.
         let box_w = shot.cols.min(area.width) as usize;
-        // A queued ask (T-1189): the closed box is its rule, the ask's
-        // words and the row that says when they go, in the open field's
-        // rows, so one row of words opens without a row moving. Only while
-        // the box's top rule is among the rows drawn.
-        let fit = |box_rows: usize| {
-            let collapse = match boxed {
-                Some((top, _, bottom)) if closed => (bottom + 1 - top) as isize - box_rows as isize,
-                _ => 0,
-            };
-            let live_n = ((view.len() - at) as isize).min(zone_h as isize + collapse).max(0);
-            (collapse, live_n as usize)
-        };
-        let queued = boxed.zip(ask_boxed).filter(|_| closed && trust_keys.is_none()).and_then(
-            |((top, ..), ask)| {
-                // The pane's own prompt mark, which the open field keeps.
-                let mark = shot.prompt_row().and_then(|p| shot.rows[p].text.trim().chars().next());
-                let rows = queued_box(app, ask, 0, box_w, LIVE_WORDS, mark)?;
-                let (_, live_n) = fit(rows.len());
-                view[view.len() - live_n..].contains(&top).then_some(rows)
-            },
-        );
-        let (collapse, live_n) = fit(queued.as_ref().map_or(1, Vec::len));
-        let live_from = view.len() - live_n;
-        let drawn_n = (live_n as isize - collapse).max(0) as usize;
-        // The fade is the screen's last rows over the seam, past the blank
-        // between them: Claude Code keeps its composer at the foot of an
-        // empty screen, and four blank rows going out are a gap.
-        let mut above = live_from;
-        if above > 0 && shot.rows[view[above - 1]].blank() {
-            above -= 1;
-        }
         // The conversation's rows carry their gutter; a bare reply's get it
         // here. `tail` says which, as only the conversation follows its foot.
         // The fade is the pane's rows the conversation does not hold yet:
@@ -1789,18 +1745,81 @@ fn draw_preview(
                 .collect();
             live::Said::of(tail.iter().map(String::as_str))
         });
-        let room = live::FADE_ROWS.min(zone_h - drawn_n);
-        let mut from = above;
-        while from > 0 && above - from < room {
-            if said.as_ref().is_some_and(|s| s.holds(&shot.rows[view[from - 1]].text)) {
-                break;
+        // The zone's rows for the screen's rows `view`: the live window
+        // from the seam down, the fade over it, the conversation's room.
+        let lay = |view: &[usize]| {
+            // A queued ask (T-1189): the closed box is its rule, the ask's
+            // words and the row that says when they go, in the open field's
+            // rows, so one row of words opens without a row moving. Only
+            // while the box's top rule is among the rows drawn.
+            let fit = |box_rows: usize| {
+                let collapse = match boxed {
+                    Some((top, _, bottom)) if closed => {
+                        (bottom + 1 - top) as isize - box_rows as isize
+                    }
+                    _ => 0,
+                };
+                let live_n = ((view.len() - at) as isize).min(zone_h as isize + collapse).max(0);
+                (collapse, live_n as usize)
+            };
+            let queued = boxed.zip(ask_boxed).filter(|_| closed && trust_keys.is_none()).and_then(
+                |((top, ..), ask)| {
+                    // The pane's own prompt mark, which the open field keeps.
+                    let mark =
+                        shot.prompt_row().and_then(|p| shot.rows[p].text.trim().chars().next());
+                    let rows = queued_box(app, ask, 0, box_w, LIVE_WORDS, mark)?;
+                    let (_, live_n) = fit(rows.len());
+                    view[view.len() - live_n..].contains(&top).then_some(rows)
+                },
+            );
+            let (collapse, live_n) = fit(queued.as_ref().map_or(1, Vec::len));
+            let live_from = view.len() - live_n;
+            let drawn_n = (live_n as isize - collapse).max(0) as usize;
+            // The fade is the screen's last rows over the seam, past the
+            // blank between them: Claude Code keeps its composer at the foot
+            // of an empty screen, and four blank rows going out are a gap.
+            let mut above = live_from;
+            if above > 0 && shot.rows[view[above - 1]].blank() {
+                above -= 1;
             }
-            from -= 1;
-        }
-        // A blank row the walk took stays: it parts the conversation from
-        // the pane's fresh rows the way the pane parts its messages.
-        let fade_n = above - from;
-        let top_n = zone_h - drawn_n - fade_n;
+            let room = live::FADE_ROWS.min(zone_h - drawn_n);
+            let mut from = above;
+            while from > 0 && above - from < room {
+                if said.as_ref().is_some_and(|s| s.holds(&shot.rows[view[from - 1]].text)) {
+                    break;
+                }
+                from -= 1;
+            }
+            // A blank row the walk took stays: it parts the conversation
+            // from the pane's fresh rows the way the pane parts its messages.
+            let fade_n = above - from;
+            let top_n = zone_h - drawn_n - fade_n;
+            Lay { queued, live_from, drawn_n, above, fade_n, top_n }
+        };
+        // The thinking block over the seam says what agy's spinner under it
+        // says (T-1638): the spinner keeps its frame and its clock, its rows
+        // one, and the words are read once. Only while the block is drawn:
+        // the conversation has its two rows or more.
+        let thread = crate::text::hash64((8u8, rec.id));
+        let block = doc.is_some().then(|| app.page_arrive.borrow().drawn_block.clone()).flatten();
+        let spinner = block
+            .filter(|b| b.0 == thread && rec.kind == SessionKind::Agy && trust_keys.is_none())
+            .and_then(|b| shot.agy_spinner_saying(&b.2))
+            .filter(|(rows, _)| view.get(at) == Some(&rows.start));
+        let trimmed = spinner.as_ref().map(|(rows, _)| {
+            let mut view = view.clone();
+            view.retain(|i| !(rows.start + 1..rows.end).contains(i));
+            let laid = lay(&view);
+            (view, laid)
+        });
+        let (spinner, view, Lay { queued, live_from, drawn_n, above, fade_n, top_n }) =
+            match trimmed {
+                Some((trimmed, laid)) if laid.top_n >= 2 => (spinner, trimmed, laid),
+                _ => {
+                    let laid = lay(&view);
+                    (None, view, laid)
+                }
+            };
         // The conversation keeps the rows over the window, resting on the
         // fade — at its foot until `{` asks for earlier, so a short one
         // reads into the pane rather than hanging under the heading; two
@@ -3170,11 +3189,13 @@ fn rail_shin(
 /// when there is a conversation above it. The block is laid onto the laid-out
 /// conversation, outside its cache, so its words changing lays out nothing
 /// else; its motion is the draw's (`block_words`).
-fn conversation(
+pub(super) fn conversation(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
 ) -> Option<(u64, Rc<Vec<Line<'static>>>)> {
+    // No block drawn this frame unless one is laid out below.
+    app.page_arrive.borrow_mut().drawn_block = None;
     let t = app.page_transcripts.get(&rec.id)?;
     if width < 8 {
         return None;
@@ -3191,10 +3212,7 @@ fn conversation(
         body_len,
         now,
     );
-    let Some((text, live)) = block else {
-        app.page_arrive.borrow_mut().drawn_block = None;
-        return body;
-    };
+    let Some((text, live)) = block else { return body };
     if let Some(ms) = app.page_arrive.borrow().hold_left(now).filter(|_| !live) {
         crate::frame_clock::after_ms(ms);
     }
@@ -3231,6 +3249,19 @@ fn conversation(
     }
     app.page_arrive.borrow_mut().drawn_block = Some((key, rows.len(), words, live));
     Some((key, rows))
+}
+
+/// The live window's layout over the pane's rows (`draw_preview`): the
+/// queued ask's rows, where the live rows start in the view, how many of
+/// them are drawn, the fade's rows over them and the conversation's room
+/// over those.
+struct Lay {
+    queued: Option<Vec<Line<'static>>>,
+    live_from: usize,
+    drawn_n: usize,
+    above: usize,
+    fade_n: usize,
+    top_n: usize,
 }
 
 /// The conversation's messages, laid out: `conversation` without the

@@ -154,29 +154,30 @@ impl Shot {
         spinner::above(&self.rows, usize::from(self.cols), below)
     }
 
-    /// agy's spinner over its box, when its words are `thought`'s (T-1638):
-    /// the rows it takes, and the row the page draws in their place, its
-    /// frame and its clock, as the thinking block over the seam already
-    /// says the words. agy's spinner shows the thought's last line, its
-    /// asterisks out, clipped to fit with dots.
-    pub(crate) fn agy_spinner_saying(
-        &self,
-        thought: &str,
-    ) -> Option<(std::ops::Range<usize>, Row)> {
+    /// agy's spinner over its box, when its words are among `drawn`'s
+    /// (T-1638), the thinking block's row as the page draws it: the rows the
+    /// spinner takes, and the row the page draws in their place, its frame
+    /// and its clock. agy's spinner shows the thought's last line, its
+    /// asterisks out, clipped to fit with dots; the block flattens the whole
+    /// thought and cuts it with `…`. Never agy's own label (`spinner::is_chrome`),
+    /// which a thought may open with.
+    pub(crate) fn agy_spinner_saying(&self, drawn: &str) -> Option<(std::ops::Range<usize>, Row)> {
         let p = self.boxed_prompt().filter(|&p| self.rows[p].text.starts_with('>'))?;
         let slot = self.agy_checklist_top(p - 1).unwrap_or(p - 1);
         let rows = self.agy_spinner_above(slot)?;
         let text: Vec<&str> = self.rows[rows.clone()].iter().map(|r| r.text.as_str()).collect();
         let text = text.join(" ");
         let (words, clock) = spinner::prose_and_clock(&text);
+        if spinner::is_chrome(words) {
+            return None;
+        }
         let squash = |t: &str| -> String {
             let t: String = t.chars().filter(|c| !c.is_whitespace() && *c != '*').collect();
             t.trim_end_matches(['.', '…']).to_string()
         };
-        let line = thought.lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default();
-        let (live, said) = (squash(words), squash(line));
-        let clipped = live.chars().count() >= CLIP_MIN && said.starts_with(&live);
-        if live.is_empty() || (live != said && !clipped) {
+        let (live, shown) = (squash(words), squash(drawn));
+        let within = live.chars().count() >= CLIP_MIN && shown.contains(&live);
+        if live.is_empty() || (live != shown && !within) {
             return None;
         }
         let first = &self.rows[rows.start];

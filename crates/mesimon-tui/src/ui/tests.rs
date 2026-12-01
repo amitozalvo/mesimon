@@ -18645,11 +18645,9 @@ fn a_same_second_agy_reply_takes_the_resting_row_from_a_live_thought() {
     }
 }
 
-/// agy's spinner shows the thought the page's thinking block already says
-/// (T-1638): the words are read once, in the block, and the spinner under
-/// the seam keeps its frame and its clock.
-#[test]
-fn agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock() {
+/// An agy page over its pane, working on `thinking`, and the pane with a
+/// spinner reading `spinner` over its box.
+fn agy_thinking_page(name: &str, thinking: &str) -> (App, std::path::PathBuf) {
     let steps = [
         serde_json::json!({
             "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
@@ -18659,12 +18657,12 @@ fn agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock() {
         serde_json::json!({
             "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
             "created_at": "2024-11-27T11:06:00Z",
-            "thinking": "Earlier paragraph.\n\nComparing the **spinner** with the transcript's newest thought to read it once, as the page reads it.",
+            "thinking": thinking,
             "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}]
         }),
     ];
     let body = steps.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n") + "\n";
-    let path = write_transcript("tagy-spinner-said", &body);
+    let path = write_transcript(name, &body);
     let mut board = fixture(false);
     attach_transcript(&mut board, &path);
     let session = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
@@ -18673,50 +18671,143 @@ fn agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock() {
     app.rich_keys = true;
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     assert!(app.poll_page_transcript(), "opens agy conversation");
+    (app, path)
+}
+
+fn agy_spinner_pane(spinner: &str) -> crate::live::Live {
+    agy_spinner_pane_over(spinner, 0)
+}
+
+/// `agy_spinner_pane` with `steps` rows of agy's step tray under the
+/// spinner, live rows all.
+fn agy_spinner_pane_over(spinner: &str, steps: usize) -> crate::live::Live {
     let rule = "─".repeat(78);
-    let ask_row = |app: &App| {
-        let lines = lines_of(&cells(app, 120, 30));
-        let ask = lines
-            .iter()
-            .position(|l| l.trim_start().starts_with("-- shift+enter  ask agent --"))
-            .expect("closed ask field");
-        // The pane's columns, out of the shin's.
-        let row: String = lines[ask - 1].chars().take(80).collect();
-        (row.trim().to_string(), lines)
-    };
-    let pane = |spinner: &str| {
-        let pane = format!(
-            "Earlier output\n{spinner}\n└ Tip: Press ctrl+r to review pending artifacts.\n{rule}\n>\n{rule}\nauto · Gemini 4 Carbon"
-        );
-        let rows = crate::live::parse(&pane);
-        let cursor = Some((2, (rows.len() - 3) as u16));
-        crate::live::Live::fixed(uuid_n(31), crate::live::Shot { rows, cols: 78, cursor })
-    };
+    let tray: String = (0..steps)
+        .map(|i| {
+            if i == 0 {
+                "  ⎿  ● Step 0\n".to_string()
+            } else {
+                format!("     ○ Step {i}\n")
+            }
+        })
+        .collect();
+    let pane = format!(
+        "Earlier output\n{spinner}\n└ Tip: Press ctrl+r to review pending artifacts.\n{tray}{rule}\n>\n{rule}\nauto · Gemini 4 Carbon"
+    );
+    let rows = crate::live::parse(&pane);
+    let cursor = Some((2, (rows.len() - 3) as u16));
+    crate::live::Live::fixed(uuid_n(31), crate::live::Shot { rows, cols: 78, cursor })
+}
+
+/// The row over the closed ask field, in the pane's columns (out of the
+/// shin's), and the screen.
+fn agy_spinner_row(app: &App, w: u16, h: u16) -> (String, Vec<String>) {
+    agy_spinner_row_at(app, w, h).expect("closed ask field")
+}
+
+fn agy_spinner_row_at(app: &App, w: u16, h: u16) -> Option<(String, Vec<String>)> {
+    let lines = lines_of(&cells(app, w, h));
+    let ask =
+        lines.iter().position(|l| l.trim_start().starts_with("-- shift+enter  ask agent --"))?;
+    let row: String = lines[ask.checked_sub(1)?].chars().take(80).collect();
+    Some((row.trim().to_string(), lines))
+}
+
+/// agy's spinner shows the thought the page's thinking block already says
+/// (T-1638): the words are read once, in the block, and the spinner under
+/// the seam keeps its frame and its clock.
+#[test]
+fn agy_spinner_saying_the_thinking_block_s_thought_keeps_only_its_clock() {
+    // A paragraph of two lines (single `\n`): the block draws them as one
+    // row, agy's spinner the last line.
+    let (mut app, path) = agy_thinking_page(
+        "tagy-spinner-said",
+        "Earlier paragraph.\n\nThe first line of the thought.\nComparing the **spinner** with the newest thought to read it once.",
+    );
 
     // Clipped to fit, asterisks out, its seconds after it: the block's words.
-    app.live = Some(pane(
-        "\x1b[1m⣿ Comparing the spinner with the transcript's newest thought to... 4s\x1b[0m",
+    app.live = Some(agy_spinner_pane(
+        "\x1b[1m⣿ Comparing the spinner with the newest thought to... 4s\x1b[0m",
     ));
-    let (spinner, lines) = ask_row(&app);
+    let (spinner, lines) = agy_spinner_row(&app, 120, 30);
     assert_eq!(spinner, "⣿ 4s", "{lines:#?}");
     assert_eq!(lines.iter().filter(|l| l.contains("Comparing the")).count(), 1, "{lines:#?}");
     let th = lines.iter().position(|l| l.contains("agy · thinking")).expect("the block");
-    assert!(lines[th + 1].contains("Comparing the"), "{lines:#?}");
+    assert!(lines[th + 1].contains("The first line of the thought. Comparing the"), "{lines:#?}");
 
     // Wrapped over two rows at the pane's width: one row, still its clock.
-    let words = "Comparing the spinner with the transcript's newest thought to read it once, as the page reads it.";
+    let words =
+        "Comparing the spinner with the newest thought from the transcript to read it once.";
+    let thought = format!("The first line of the thought.\n{words} And then some more.");
+    let (mut app, path2) = agy_thinking_page("tagy-spinner-wrap", &thought);
     let (a, b) = words.split_at(76);
-    app.live = Some(pane(&format!("⣿ {a}\n{b} 1m 2s")));
-    let (spinner, lines) = ask_row(&app);
+    app.live = Some(agy_spinner_pane(&format!("⣿ {a}\n{b} 1m 2s")));
+    let (spinner, lines) = agy_spinner_row(&app, 160, 30);
     assert_eq!(spinner, "⣿ 1m 2s", "{lines:#?}");
     assert_eq!(lines.iter().filter(|l| l.contains("Comparing the")).count(), 1, "{lines:#?}");
+    // The block cut short of the spinner's words: they are read in neither,
+    // so the spinner keeps them.
+    let (spinner, lines) = agy_spinner_row(&app, 120, 30);
+    assert!(lines.iter().any(|l| l.contains("agy · thinking")), "{lines:#?}");
+    assert!(spinner.starts_with("once. 1m 2s"), "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with(" ⣿ Comparing the spinner")), "{lines:#?}");
 
-    // Words of their own, a tool's label or a newer thought, stay.
+    // Words of their own stay: a tool's label, even one the thought opens
+    // with, and a newer thought.
+    let (mut app, path3) =
+        agy_thinking_page("tagy-spinner-chrome", "Running command cargo test to see the seam.");
     for live in ["Running command... 4s", "Tracing the next step through page_view 4s"] {
-        app.live = Some(pane(&format!("⣿ {live}")));
-        let (spinner, lines) = ask_row(&app);
+        app.live = Some(agy_spinner_pane(&format!("⣿ {live}")));
+        let (spinner, lines) = agy_spinner_row(&app, 120, 30);
         assert_eq!(spinner, format!("⣿ {live}"), "{lines:#?}");
     }
+    for p in [path, path2, path3] {
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+}
+
+/// No block on the screen, no words taken from the spinner (T-1638): a
+/// zone too short for the conversation's two rows draws the pane alone.
+#[test]
+fn agy_spinner_keeps_its_words_when_the_thinking_block_is_not_drawn() {
+    let (mut app, path) = agy_thinking_page(
+        "tagy-spinner-short",
+        "Comparing the spinner with the newest thought to read it once.",
+    );
+    let mut short = 0;
+    // The step tray takes the zone's rows from the conversation, the
+    // spinner still drawn over it.
+    for steps in 0..=12 {
+        app.live = Some(agy_spinner_pane_over(
+            "⣿ Comparing the spinner with the newest thought to read it once. 4s",
+            steps,
+        ));
+        let lines = lines_of(&cells(&app, 120, 20));
+        let Some(spinner) = lines.iter().find(|l| l.trim_start().starts_with('⣿')) else {
+            continue;
+        };
+        let spinner: String = spinner.chars().take(80).collect();
+        if lines.iter().any(|l| l.contains("agy · thinking")) {
+            assert_eq!(spinner.trim(), "⣿ 4s", "{steps}: {lines:#?}");
+        } else {
+            short += 1;
+            assert!(spinner.trim().starts_with("⣿ Comparing the spinner"), "{steps}: {lines:#?}");
+        }
+    }
+    assert!(short > 0, "some height leaves the conversation no room");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// A conversation too narrow to lay out draws no block, so the page reads
+/// none from an earlier, wider frame (T-1638).
+#[test]
+fn a_conversation_too_narrow_to_lay_out_leaves_no_block_drawn() {
+    let (app, path) = agy_thinking_page("tagy-spinner-narrow", "Comparing the spinner once.");
+    let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(31)).unwrap().clone();
+    assert!(super::ticket::conversation(&app, &rec, 100).is_some());
+    assert!(app.page_arrive.borrow().drawn_block.is_some(), "the block is laid out");
+    assert!(super::ticket::conversation(&app, &rec, 4).is_none());
+    assert_eq!(app.page_arrive.borrow().drawn_block, None);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
