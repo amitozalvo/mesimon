@@ -10151,7 +10151,7 @@ fn directional(verb: Verb, key: Key) -> Verb {
         (Verb::TagColor, Key::BackTab) => Verb::TagColorBack,
         (Verb::ScrollDown, Key::Char('k') | Key::Up) => Verb::ScrollUp,
         (Verb::EditorDown, Key::Up) => Verb::EditorUp,
-        // The displayed paging pair uses half pages; physical page keys
+        // The displayed paging pair uses quarter pages; physical page keys
         // retain full pages, including inside the editor (T-318).
         (Verb::PageDown, Key::Char('}')) => Verb::HalfPageDown,
         (Verb::PageDown, Key::Char('{')) => Verb::HalfPageUp,
@@ -11970,7 +11970,7 @@ mod tests {
     }
 
     #[test]
-    fn braces_use_half_pages_and_physical_page_keys_use_full_pages() {
+    fn braces_use_quarter_pages_and_physical_page_keys_use_full_pages() {
         let ctx = Ctx { preview_scrolls: true, ..Default::default() };
         for scope in [Scope::Ticket, Scope::Diff, Scope::Releases] {
             for (key, verb) in [

@@ -70,7 +70,7 @@ fn both_braces_move_half_the_measured_page_from_the_selected_question() {
             let ask = cells(&app, w, h);
             transcript_head(&preview(&ask), REASONS[2]);
             let v = app.preview.view.get();
-            let step = (v.page / 2).max(1);
+            let step = (v.page / 4).max(1);
             let expected =
                 if down { (v.offset + step).min(v.max) } else { v.offset.saturating_sub(step) };
             assert_ne!(expected, v.offset);

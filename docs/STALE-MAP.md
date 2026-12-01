@@ -57222,3 +57222,9 @@ Checks:
   - **Polish.** A place whose old neighbour is gone is named under "not restored".
   - Checks: `proposal` 63 and `change_proposals` 43 (one new test each). Each fix, reverted,
     turned its test red.
+## T-1649 — brace scroll is a quarter page
+
+`{` / `}` now move `(page / 4).max(1)` rows (was half a page) on the preview, diff and release
+notes; `PgUp`/`PgDn` stay a full page and a zero page stays still. The commit list's brace step
+now goes through `page_rows` too, so the one rule covers it. Verb names (`HalfPage*`) kept: a
+rename would touch every key table for no behaviour. Tests for the step updated to `page / 4`.

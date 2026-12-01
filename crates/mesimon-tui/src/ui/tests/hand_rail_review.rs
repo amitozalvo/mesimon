@@ -160,7 +160,7 @@ fn scrolling_a_dismissed_askers_history_never_targets_the_neighbor() {
     page(&mut app, '}');
     let reading = wide_preview(&app, 30).join("\n");
     assert!(reading.contains("Width sample") && !reading.contains("Accent sample"), "{reading}");
-    assert_eq!(app.preview.view.get().offset, before.offset + before.page / 2);
+    assert_eq!(app.preview.view.get().offset, before.offset + before.page / 4);
     assert!(!matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id != uuid_n(52)));
     assert!(!render(&app, 120, 30).join("\n").contains("X lower"));
     key(&mut app, KeyCode::Char('X'));

@@ -2771,7 +2771,7 @@ fn golden_ticket_richtext_120() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// `{ }` on the ticket page turns the preview half a page at a time, the way the
+/// `{ }` on the ticket page turns the preview a quarter page at a time, the way the
 /// diff's hunk pane does. The keys are hinted only while there is a further
 /// page, the window clamps at the last full one, and a reply that changes
 /// under the reader starts over at its top.
@@ -2805,7 +2805,7 @@ fn test_preview_pages_a_long_reply() {
     // landed, the first row is gone.
     press(&mut app, '}');
     let first = app.preview.view.get().offset;
-    assert_eq!(first, v.page / 2, "the record is already half a page down");
+    assert_eq!(first, v.page / 4, "the record is already a quarter page down");
     let g = app.preview.glide.get().expect("the press arms a glide");
     assert_eq!((g.key, g.from), (v.key.expect("a document"), 0));
     assert!(app.animating(), "the frame after the press is in motion");
@@ -2826,7 +2826,7 @@ fn test_preview_pages_a_long_reply() {
     assert!(!shows(&app, "row 01"), "one page down and the first row is gone");
     assert!(app.preview.glide.get().is_none(), "the draw retires a landed glide");
     // Past the end: the last window is a FULL one, marked nowhere.
-    for _ in 0..20 {
+    for _ in 0..60 {
         page(&mut app, '}');
     }
     assert!(shows(&app, "row 60"));
@@ -2837,7 +2837,7 @@ fn test_preview_pages_a_long_reply() {
     );
     page(&mut app, '{');
     assert!(!shows(&app, "row 60"));
-    for _ in 0..20 {
+    for _ in 0..60 {
         page(&mut app, '{');
     }
     assert!(shows(&app, "row 01"));
@@ -2854,8 +2854,8 @@ fn test_preview_pages_a_long_reply() {
     press(&mut app, '}');
     let g2 = app.preview.glide.get().expect("glide");
     assert_eq!(g2.from, eye, "the second turn begins where the first had got to");
-    assert_eq!(app.preview.view.get().offset, 2 * (v.page / 2));
-    for _ in 0..20 {
+    assert_eq!(app.preview.view.get().offset, 2 * (v.page / 4));
+    for _ in 0..60 {
         page(&mut app, '{');
     }
 
@@ -2974,12 +2974,12 @@ fn diff_hints_live_beside_their_panes_and_pages_use_the_viewport() {
         let v = app.diff.as_ref().unwrap().pager.view.get();
         assert_eq!(v.page, height as usize - 9);
         press(&mut app, '}');
-        assert_eq!(app.diff.as_ref().unwrap().pager.view.get().offset, v.page / 2);
-        for _ in 0..20 {
+        assert_eq!(app.diff.as_ref().unwrap().pager.view.get().offset, v.page / 4);
+        for _ in 0..60 {
             press(&mut app, '}');
         }
         assert_eq!(app.diff.as_ref().unwrap().pager.view.get().offset, v.max);
-        for _ in 0..20 {
+        for _ in 0..60 {
             press(&mut app, '{');
         }
         assert_eq!(app.diff.as_ref().unwrap().pager.view.get().offset, 0);
@@ -3016,13 +3016,13 @@ fn test_diff_pane_lays_out_once() {
 }
 
 #[test]
-fn half_page_jumps_round_small_views_and_preserve_full_page_keys() {
+fn quarter_page_jumps_round_small_views_and_preserve_full_page_keys() {
     use crate::app::View;
 
     for screen in
         [Screen::Diff, Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 }, Screen::Releases]
     {
-        for (page, half) in [(1, 1), (2, 1), (11, 5), (20, 10)] {
+        for (page, half) in [(1, 1), (2, 1), (3, 1), (11, 2), (20, 5)] {
             let mut app = app_graphite(fixture(false));
             install_long_diff(&mut app);
             install_releases(&mut app);
@@ -3058,7 +3058,7 @@ fn diff_pages_glide_and_file_changes_cancel_the_motion() {
     let mut app = app_graphite(fixture(false));
     install_long_diff(&mut app);
     let before = render(&app, 120, 30);
-    let page = app.diff.as_ref().unwrap().pager.view.get().page / 2;
+    let page = app.diff.as_ref().unwrap().pager.view.get().page / 4;
     press(&mut app, '}');
     let g = app.diff.as_ref().unwrap().pager.glide.get().unwrap();
     assert_eq!(g.from, 0);
@@ -3740,7 +3740,7 @@ fn test_release_notes_from_the_menu() {
     assert!(app.animating(), "a page turn on the notes glides");
     let page = app.releases.as_ref().expect("state").pager.view.get().page;
     assert!(page > 1);
-    assert_eq!(app.releases.as_ref().expect("state").pager.view.get().offset, page / 2);
+    assert_eq!(app.releases.as_ref().expect("state").pager.view.get().offset, page / 4);
     press(&mut app, '{');
     assert_eq!(app.releases.as_ref().expect("state").pager.view.get().offset, 0);
     // `n` lands the second release's band on the first row; `N` comes back.

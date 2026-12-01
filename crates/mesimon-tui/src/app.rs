@@ -130,11 +130,11 @@ use crate::prefs::PeekLevel;
 use crate::text::{EditBuffer, TextArea};
 use crate::theme::{Flavor, Ground, Slot, Theme};
 
-/// Braces move half the measured page, rounded down but at least one row.
+/// Braces move a quarter of the measured page, rounded down but at least one row.
 /// A hidden pane has a zero page and must remain still.
 fn page_rows(page: usize, half: bool) -> usize {
     if half && page > 0 {
-        (page / 2).max(1)
+        (page / 4).max(1)
     } else {
         page
     }
@@ -1416,7 +1416,7 @@ impl Pager {
         self.land(key, v, next);
     }
 
-    /// `{ }`: a page (half of one for the braces) from the row RECORDED,
+    /// `{ }`: a page (a quarter of one for the braces) from the row RECORDED,
     /// so a held key advances a page per press, as a glide from where the
     /// eye is, so it reads as one continuous scroll rather than a stutter
     /// of restarts. Clamped here AND at draw, so a press past the end sits
@@ -14112,7 +14112,7 @@ impl App {
                 let was = self.preview.view.get();
                 if self.on_commit_list() {
                     let page = self.pager().map_or(1, |p| p.view.get().page);
-                    let rows = if half { page / 2 } else { page };
+                    let rows = page_rows(page, half);
                     self.commit_nav(dir * rows.max(1) as isize);
                 } else if let Some(p) = self.pager() {
                     p.page(dir, half);
