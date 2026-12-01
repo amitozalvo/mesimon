@@ -376,6 +376,28 @@ fn closed_asks_older_than_the_conversation_do_not_pile_above_it() {
     }
 }
 
+// T-1650: a conversation the page holds is drawn while no reply has been
+// read for it (a handover's first frames, or a trailing thought): the zone
+// does not fall back to the session's hands alone.
+#[test]
+fn a_held_conversation_is_drawn_before_its_reply_is_read() {
+    let mut app = app_graphite(proofs(3));
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "h1");
+    assert!(app.page_transcripts.get(&uuid_n(51)).is_some_and(|t| !t.is_empty()));
+    // The reply reader has nothing: the page's held conversation alone.
+    let board = std::sync::Arc::make_mut(&mut app.board);
+    board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path = None;
+    let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
+    assert!(app.peek_cache.peek_of(rec).is_none());
+    for (w, h) in SIZES {
+        let visible = preview(&cells(&app, w, h)).join("\n");
+        // The conversation's own prompt, which no hand row carries.
+        let said = visible.find("Read the accent proof.").expect(&visible);
+        assert!(visible[said..].contains(REASONS[0]), "{w}×{h}:\n{visible}");
+    }
+}
+
 #[test]
 fn resizing_recounts_only_asks_outside_the_new_viewport() {
     let mut app = app_graphite(proofs(3));

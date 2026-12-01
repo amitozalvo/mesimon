@@ -57228,3 +57228,32 @@ Checks:
 notes; `PgUp`/`PgDn` stay a full page and a zero page stays still. The commit list's brace step
 now goes through `page_rows` too, so the one rule covers it. Verb names (`HalfPage*`) kept: a
 rename would touch every key table for no behaviour. Tests for the step updated to `page / 4`.
+
+### T-1650 · The hands-only preview keeps to the round still standing (2026-12-02)
+
+**What changed.** T-1643 kept old closed hands off a *held conversation's* page, but the
+page has a second road: the zone draws a session's hands on their own (`hand_blocks_picked`,
+`unheld_blocks_picked`) when it has no conversation to place them in. That road fit as many
+closed hands as the zone had room for, and had no limit at all over a live pane (`usize::MAX`).
+On a long-lived ticket the days of closed asks filled PREVIEW. It was reached even with the
+conversation held, because the zone's conversation branch waited for a read reply (`reply`),
+and right after a `U` handover, or behind a trailing thought, there was none.
+- The conversation branch is now taken whenever the page holds a non-empty conversation for
+  the session, read reply or not, so T-1643's rule applies.
+- With no conversation, `this_round` drops a closed hand that was closed before the oldest
+  open hand went up. With none open, the cutoff is when the newest hand went up. Open hands stay. A
+  hand on this visit's list stays (one lowered here stays faded), and a renewed ask's earlier
+  words stay with their ask. The two existing "lowered and withdrawn" frames keep their closed rows: those were
+  closed after the open one went up.
+
+**Rejected (by reading, not measured).** A time window around the open hand, as T-1643's 5 s
+match window: there is no message clock on this road, and the closed rows the person lowered
+a minute after the open ask went up would have gone with the old ones.
+
+- **Checks:** `hand_invariant::an_earlier_rounds_closed_hands_do_not_fill_the_preview` (120×50
+  with no pane and 120×30 over a live pane; red at both sizes with `this_round` off) and
+  `viewport::a_held_conversation_is_drawn_before_its_reply_is_read` (red with the branch change
+  off); `cargo ut`; `cargo build --workspace`. TUI-only: no e2e names the changed functions, so no full suite is owed.
+  Rerun: `phase2_answers::a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_latest`
+  went red once in the first `-p mesimon-tui --lib` run, while a cold build ran beside it. It passed alone and in eight
+  full reruns.

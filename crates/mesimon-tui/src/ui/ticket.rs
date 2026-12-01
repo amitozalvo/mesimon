@@ -1475,6 +1475,12 @@ fn draw_preview(
                 .get(&r.id)
                 .is_some_and(|t| t.is_empty() && t.thinking().is_some())
     });
+    // A conversation the page already holds is drawn whether or not the
+    // latest reply has been read for it (T-1650): right after a handover
+    // the peek lands later, and a thought is never a reply, so without
+    // this the zone fell to the hands alone and lost the conversation.
+    let held =
+        record.is_some_and(|r| app.page_transcripts.get(&r.id).is_some_and(|t| !t.is_empty()));
     // A shell keeps no transcript, so the zone shows its pane instead. One
     // heading covers both, and PREVIEW is the honest word for either: neither
     // side is the record, both are the last of it, and the rail row beside it
@@ -2023,7 +2029,7 @@ fn draw_preview(
                 }
             }
         }
-    } else if reply.is_some() || thinking_only {
+    } else if reply.is_some() || thinking_only || held {
         word = Some("PREVIEW");
         lines.push(Line::default());
         lines.push(Line::default());
@@ -3910,7 +3916,44 @@ fn hand_blocks_picked(
     let hands = standalone_hands(app, rec);
     let named: Vec<_> =
         hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(own))).collect();
+    let named = this_round(app, rec.ticket, named);
     hand_rows(app, rec.ticket, &open_first(named, width, room), width)
+}
+
+/// With no conversation to place them in, the hands of the round still
+/// standing (T-1650): a closed hand that was closed before the oldest open
+/// one went up (with none open, before the newest went up) is an earlier
+/// round's, and a long-lived ticket's days of them would fill the zone over
+/// the ask it is waiting on. Open hands stay, and so does every row of this
+/// visit's list (a hand lowered here stays faded until the person leaves).
+fn this_round(
+    app: &App,
+    ticket: ulid::Ulid,
+    hands: Vec<(crate::transcript::PersonHand, Option<&'static str>)>,
+) -> Vec<(crate::transcript::PersonHand, Option<&'static str>)> {
+    let Some(t) = app.board.ticket(ticket) else { return hands };
+    let start = hands
+        .iter()
+        .filter(|(h, _)| h.up())
+        .map(|(h, _)| h.ms)
+        .min()
+        .or_else(|| hands.iter().map(|(h, _)| h.ms).max());
+    let Some(start) = start else { return hands };
+    let visit: Vec<String> = app.visit_hands(ticket).into_iter().map(|h| h.id).collect();
+    // A renewed ask's earlier words go with the ask they were renewed into.
+    let ask = |h: &crate::transcript::PersonHand| h.latest.clone().unwrap_or_else(|| h.id.clone());
+    let closed_ms =
+        |id: &str| t.closed_hands.iter().filter(|c| c.hand.id == id).map(|c| c.closed_ms).max();
+    hands
+        .into_iter()
+        .filter(|(h, _)| {
+            let id = ask(h);
+            h.up()
+                || visit.contains(&id)
+                || t.open_hands.iter().any(|o| o.id == id)
+                || closed_ms(&id).is_none_or(|ms| ms >= start)
+        })
+        .collect()
 }
 
 /// The ticket's hands no conversation on its rail holds (phase 1), drawn
@@ -3929,6 +3972,7 @@ fn unheld_blocks_picked(app: &App, ticket: ulid::Ulid, width: usize, room: usize
     let hands = crate::transcript::unheld_hands(&app.board, ticket);
     let named: Vec<_> =
         hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(""))).collect();
+    let named = this_round(app, ticket, named);
     hand_rows(app, ticket, &open_first(named, width, room), width)
 }
 

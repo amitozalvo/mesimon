@@ -218,3 +218,69 @@ fn semicolon_leaves_the_cursor_and_arrows_select_the_other_ask() {
     let frame = render(&app, 120, 30);
     assert!(frame.last().unwrap().contains("X lower hand"));
 }
+
+/// T-1650: a long-lived session's hands of days ago, each closed long before
+/// the open one went up, and no conversation held to place them in.
+fn long_lived() -> Board {
+    let mut b = board(1, false);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let open = t.open_hands[0].clone();
+    let day = 86_400_000;
+    for i in 0..14u64 {
+        let at_ms = open.at_ms - 2 * day + i * 3_600_000;
+        t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+            hand: mesimon_core::person_hand::OpenHand {
+                details: Default::default(),
+                id: format!("old-{i}"),
+                reason: format!("Old proof ask {i}?"),
+                by: open.by.clone(),
+                at_ms,
+            },
+            closed_by: "local".into(),
+            closed_ms: at_ms + 60_000,
+        });
+    }
+    b
+}
+
+// T-1650: with no conversation to place them in, the page's hands are an
+// earlier round's closed hands only where they still stand with the open one:
+// the days-old ones do not pile up to fill PREVIEW, neither over no pane
+// (120×50, where they all fit) nor over a live one (120×30, which kept them
+// all). A hand lowered on this visit stays, faded, beside the open one.
+#[test]
+fn an_earlier_rounds_closed_hands_do_not_fill_the_preview() {
+    let ticket = ulid_n(5);
+    let check = |app: &App, w: u16, h: u16, want: &[&str]| {
+        assert!(app.page_transcripts.get(&uuid_n(51)).is_none_or(|t| t.is_empty()));
+        let lines = render(app, w, h);
+        let at = lines.iter().position(|l| l.contains("PREVIEW")).expect("PREVIEW");
+        let shown = lines[at..].join("\n");
+        assert!(!shown.contains("Old proof ask"), "{w}×{h}:\n{}", lines.join("\n"));
+        for w in want {
+            assert!(shown.contains(w), "{w}:\n{}", lines.join("\n"));
+        }
+    };
+    let mut app = opened(long_lived());
+    let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
+    assert!(app.peek_cache.peek_of(rec).is_none(), "no reply read");
+    check(&app, 120, 50, &["Keep the accent?"]);
+    let mut live = opened(long_lived());
+    live.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+    check(&live, 120, 30, &["Keep the accent?"]);
+    // A second round: the first ask is lowered on this visit and another
+    // goes up; both stand on the page, the days-old ones still do not.
+    let mut b = long_lived();
+    let t = b.ticket_mut(ticket).unwrap();
+    let mut second = t.open_hands[0].clone();
+    second.id = "h2".into();
+    second.reason = "Which width?".into();
+    second.at_ms += 60_000;
+    t.open_hands.push(second);
+    app = opened(b);
+    select_hand_from_top(&mut app, 0);
+    assert_eq!(app.selected_hand(ticket), Some("h1"));
+    press(&mut app, 'X');
+    assert!(closed_ids(&app, ticket).contains(&"h1".to_string()));
+    check(&app, 120, 50, &["Keep the accent?", "Which width?"]);
+}
