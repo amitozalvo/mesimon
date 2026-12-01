@@ -275,36 +275,59 @@ fn the_block_s_words_change_in_place_and_the_document_never_shrinks() {
 #[test]
 fn the_block_shimmers_grey_on_grey_and_holds_still_without_motion() {
     let jsonl = agy_prompt(T0) + &agy_step(1, T1, Some("Checking the schema."), None);
-    let (mut app, path) = page_on("arrive-shimmer", &jsonl, SessionKind::Agy, true);
-    turn_began(&mut app, T0);
-    let (attn, dim2) = (app.theme.attn_text().fg, app.theme.rest.dim2);
+    // Each frame's words, and the frame the words alone booked: the running
+    // seat's spinner books its own steps on every frame of the page.
     let words_fg = |app: &mut App, ms: u64| {
         clock(app, ms);
         let buf = cells(app, 120, 30);
         let lines = lines_of(&buf);
         let y = row_of(&lines, "Checking the schema.").unwrap() as u16;
         let x = lines[y as usize].find("Checking").unwrap() as u16;
-        (x..x + 20).map(|x| buf[(x, y)].fg).collect::<Vec<_>>()
+        let (key, total) =
+            app.page_arrive.borrow().drawn_block.as_ref().map(|b| (b.0, b.1)).unwrap();
+        let mut line = ratatui::text::Line::default();
+        let ((), next) = crate::frame_clock::collect(|| {
+            crate::ui::ticket::block_words(app, uuid_n(31), key, total, &mut line)
+        });
+        ((x..x + 20).map(|x| buf[(x, y)].fg).collect::<Vec<_>>(), next)
     };
+    // Only agy writes thoughts today; the same thought read as Claude's
+    // stands for any provider whose block is its live thinking.
+    let as_claude = |app: &mut App| {
+        app.page_transcripts.get_mut(&uuid_n(31)).unwrap().kind = SessionKind::Claude;
+        seat_of(app).kind = SessionKind::Claude;
+    };
+    let (mut app, path) = page_on("arrive-shimmer", &jsonl, SessionKind::Agy, true);
+    as_claude(&mut app);
+    turn_began(&mut app, T0);
+    let (attn, dim2) = (app.theme.attn_text().fg, app.theme.rest.dim2);
     let mut lifted = false;
     for ms in (0..crate::theme::PR_SHIMMER_MS).step_by(200) {
-        let fg = words_fg(&mut app, ms);
+        let (fg, next) = words_fg(&mut app, ms);
         assert!(fg.iter().all(|c| Some(*c) != attn), "never the needs-you ink");
+        assert!(next.is_some(), "the crest books its next frame");
         lifted |= fg.iter().any(|c| *c != dim2);
     }
     assert!(lifted, "a crest crosses the words");
     assert!(!app.animating());
-    for still in ["unfocused", "motion off"] {
+    // agy's pane shows its live thinking and the file lags it (T-1658):
+    // its words hold still in dim ink and book no frame of their own.
+    for still in ["agy", "unfocused", "motion off"] {
         let (mut app, _) =
             page_on(&format!("arrive-still-{still}"), &jsonl, SessionKind::Agy, true);
+        if still != "agy" {
+            as_claude(&mut app);
+        }
         turn_began(&mut app, T0);
         if still == "unfocused" {
             app.focused = false;
-        } else {
+        } else if still == "motion off" {
             app.seed_pref(|p| p.card_moves = false);
         }
         for ms in (0..crate::theme::PR_SHIMMER_MS).step_by(300) {
-            assert!(words_fg(&mut app, ms).iter().all(|c| *c == dim2), "{still}");
+            let (fg, next) = words_fg(&mut app, ms);
+            assert!(fg.iter().all(|c| *c == dim2), "{still}");
+            assert_eq!(next, None, "{still}");
         }
     }
     let _ = std::fs::remove_dir_all(path.parent().unwrap());

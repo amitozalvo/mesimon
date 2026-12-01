@@ -5058,7 +5058,16 @@ fn arriving(app: &App, key: u64, total: usize, width: usize) -> usize {
 /// The thinking block's words, when the window ends on them (T-1601): new
 /// words cross over the old in place, then a slow crest crosses them, grey
 /// on grey. Held across the turn's end, or with motion off, they are still.
-fn block_words(app: &App, session: uuid::Uuid, key: u64, total: usize, line: &mut Line<'static>) {
+/// agy's words never take the crest (T-1658): its pane already shows its
+/// live thinking, and the file's copy lags it, so a crest there would mark
+/// old words as live ones.
+pub(super) fn block_words(
+    app: &App,
+    session: uuid::Uuid,
+    key: u64,
+    total: usize,
+    line: &mut Line<'static>,
+) {
     let Some((words, live)) = app
         .page_arrive
         .borrow()
@@ -5073,7 +5082,8 @@ fn block_words(app: &App, session: uuid::Uuid, key: u64, total: usize, line: &mu
     let motion = app.page_motion() && live;
     let slot = crate::text::hash64((session, "thinking"));
     let wipe = app.page_arrive.borrow_mut().wipe(slot, &words, now, motion);
-    if !motion {
+    let crest = !app.page_transcripts.get(&session).is_some_and(|t| t.kind == SessionKind::Agy);
+    if !motion || (wipe.is_none() && !crest) {
         return;
     }
     let theme = &app.theme;

@@ -57336,3 +57336,24 @@ person_hands` (58 passed); `cargo ut` (one red, `agents::codex::runtime::tests::
 passed alone: a rerun, untouched code); the e2e files naming `send_hand_answers` (tools
 `phase2_answers_e2e`, board `team_adversarial_e2e`, agents `provider_e2e`, mods `mod_turns_e2e`,
 git `forge_e2e`: 111 passed). Daemon person-hands only, outside `server.rs`: no post-merge suite owed.
+
+## agy's thinking block no longer shimmers (T-1658, 2026-12-02, the owner: keep the block, "just remove the shimmer animation on agy thinking")
+
+The ticket page's `agy · thinking` block (T-1601) ran its grey-on-grey crest (`pr_shimmer`) while
+the turn ran. agy's pane under the seam already shows its live thinking, and the block reads
+`transcript_full.jsonl`, which lags it, so the crest marked old words as live ones.
+
+- `block_words` (`ui/ticket.rs`) gives the crest only to a conversation that is not agy's
+  (`Transcript::kind`); agy's words stay in the block's dim ink and book no frame of their own.
+  New words still cross over the old in place (the wipe, `WIPE_MS`): that marks a change, then
+  stops. Claude and Codex keep the crest, though only agy writes `Thought` rows today, so in
+  practice no block shimmers until another provider's transcript yields one. Mesophon unchanged.
+
+**Checks.** `ui::tests::arrive::the_block_shimmers_grey_on_grey_and_holds_still_without_motion`
+now reads the same thought as Claude's (crest crosses, `block_words` books its frame) and as
+agy's (dim ink every frame, `block_words` books none; red with the gate reverted). The whole
+page's next frame cannot tell: the running seat's spinner books 100 ms on every frame.
+`cargo ut --no-fail-fast`: every crate green but one daemon test,
+`agents::codex::runtime::tests::working_relay_survives_descendant_eperm`, red in both full runs and
+green alone; this diff touches no daemon code (T-1655 saw its `_esrch` sibling do the same). TUI
+only; no e2e reaches it, no post-merge suite owed.
