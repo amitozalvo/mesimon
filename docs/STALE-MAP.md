@@ -56570,3 +56570,24 @@ Checks:
 - **Rerun:** `codex::runtime::tests::working_relay_survives_descendant_esrch` failed in the first
   `cargo ut` and passed alone three times. It is outside this diff.
 - **Owed:** the full workspace suite after merge (`mcp.rs`, `server.rs`).
+
+### T-1643 · Closed hands older than the held conversation stay off its page (2026-12-01)
+
+**What changed.** The ticket page places a board hand with no recorded call before the first
+message when every message is later (T-1470). On a long-lived ticket that put every closed and
+withdrawn hand of the past days back to back above the tail page, so the open hand at the bottom
+of that pile scrolled the preview into dimmed history with no conversation. A closed hand raised
+more than the match window (5 s) before the first held message is now left off the page: while
+earlier pages are still landing it joins at its own time when its page lands, and with the whole
+file held it was an earlier conversation's (a `/clear` keeps the session). An open hand older than
+the page still heads it, so it can be answered or lowered.
+
+**Rejected (by reading, not measured).** Dropping only while earlier pages are unread (`floor`, as the crown's acts do): after
+a `/clear` the file's start is held and the earlier conversation's closed hands piled up again.
+
+**Known limit, open.** The phone's `withHands` (`web/mesophon/transcript.js`) places an unpaired
+hand before the first row dated after it in the same way, and was not changed here.
+
+- **Checks:** `transcript::tests::closed_hands_older_than_the_held_page_wait_for_their_page` and
+  `viewport::closed_asks_older_than_the_conversation_do_not_pile_above_it` (both fail with the
+  rule off); `cargo ut`. TUI-only: no e2e names the changed functions, no full suite owed.

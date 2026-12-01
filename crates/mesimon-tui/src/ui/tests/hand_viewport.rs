@@ -325,6 +325,57 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
 }
 
+// T-1643: a long-lived ticket's closed asks from days before its held
+// conversation (an earlier page, or an earlier conversation after a
+// `/clear`) are not piled above it. The open ask older than the file still
+// heads the page, and the conversation follows it.
+#[test]
+fn closed_asks_older_than_the_conversation_do_not_pile_above_it() {
+    let mut b = proofs(3);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let start = t.open_hands[0].at_ms;
+    let by = format!("agent:{}", uuid_n(51));
+    t.open_hands.insert(
+        0,
+        mesimon_core::person_hand::OpenHand {
+            details: Default::default(),
+            id: "pre".into(),
+            reason: "Use the printer proof?".into(),
+            by: by.clone(),
+            at_ms: start - 60_000,
+        },
+    );
+    let day = 86_400_000;
+    for i in 0..14u64 {
+        let at_ms = start - 2 * day + i * 3_600_000;
+        t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+            hand: mesimon_core::person_hand::OpenHand {
+                details: Default::default(),
+                id: format!("old-{i}"),
+                reason: format!("Old proof ask {i}?"),
+                by: by.clone(),
+                at_ms,
+            },
+            closed_by: "local".into(),
+            closed_ms: at_ms + 60_000,
+        });
+    }
+    let mut app = app_graphite(b);
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "pre");
+    let held = app.page_transcripts.get(&uuid_n(51)).expect("held");
+    let words: Vec<&str> = held.messages().iter().map(|m| held.text(m)).collect();
+    assert!(!words.iter().any(|w| w.starts_with("Old proof ask")), "{words:?}");
+    assert_eq!(words[0], "Use the printer proof?", "{words:?}");
+    for (w, h) in SIZES {
+        let visible = preview(&cells(&app, w, h)).join("\n");
+        assert!(!visible.contains("Old proof ask"), "{visible}");
+        // The ask, then the conversation's first message right under it.
+        let ask = visible.find("Use the printer proof?").expect(&visible);
+        assert!(visible[ask..].contains(" you "), "{visible}");
+    }
+}
+
 #[test]
 fn resizing_recounts_only_asks_outside_the_new_viewport() {
     let mut app = app_graphite(proofs(3));

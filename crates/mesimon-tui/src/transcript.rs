@@ -480,8 +480,16 @@ fn place_person_hands(
         out[k].ms = Some(hands[j].ms);
     }
     let taken: std::collections::HashSet<usize> = out.iter().filter_map(|m| m.person).collect();
+    // A closed hand raised before the first held message is an earlier
+    // page's (it joins when that page lands) or an earlier conversation's
+    // (a `/clear` keeps the session): before every message, a day's closed
+    // hands would pile up as the page's head (T-1643). An open one stays,
+    // so it can still be answered or lowered.
+    let first_ms = out.iter().find_map(|m| m.ms);
+    let unheld =
+        |h: &PersonHand| !h.up() && first_ms.is_some_and(|f| h.ms + HAND_MATCH_BEFORE_MS < f);
     for (j, h) in hands.iter().enumerate() {
-        if taken.contains(&j) {
+        if taken.contains(&j) || unheld(h) {
             continue;
         }
         let raise = if h.up() { Raise::Board } else { Raise::Down };
@@ -536,7 +544,8 @@ fn place_hand(out: &mut Vec<Message>, hand: &Hand) {
 
 /// A board hand for the person at its own millisecond (phase 1): after the
 /// last message written by then and that message's record, before the
-/// first one when every message is later, last with no clock at all.
+/// first one when every message is later (an open hand only: a closed one
+/// there is left out), last with no clock at all.
 fn insert_person_hand(out: &mut Vec<Message>, ms: u64, raise: Raise, person: usize, nth: usize) {
     let after = out.iter().rposition(|m| m.ms.is_some_and(|at| at <= ms));
     if after.is_some() || out.iter().all(|m| m.ms.is_none()) {
@@ -1930,6 +1939,65 @@ pub(crate) mod tests {
         let ids: Vec<_> =
             held.messages().iter().filter_map(|m| held.person_hand(m)).map(|h| &h.id).collect();
         assert_eq!(ids, ["h1", "h2", "h3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-1643: a long conversation opens on its tail page. The closed
+    /// hands raised before it are not piled up as the page's head: each
+    /// joins where it was raised once its page lands. An open hand older
+    /// than the page still shows, so it can be answered or lowered.
+    #[test]
+    fn closed_hands_older_than_the_held_page_wait_for_their_page() {
+        let dir = scratch("older-hands");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[("user", "x")])).unwrap();
+        let mut t = Transcript::open(&rec(&path), None).expect("a conversation");
+        t.rows = vec![
+            timed(10, RowKind::Prompt, "day one", 1_000),
+            timed(20, RowKind::Reply, "asked twice", 2_000),
+            timed(30, RowKind::Prompt, "day two", 100_000),
+            timed(40, RowKind::Reply, "working", 101_000),
+        ];
+        t.rebuild();
+        let hand = |id: &str, ms: u64, closed: bool| PersonHand {
+            id: id.into(),
+            ms,
+            reason: format!("ask {id}"),
+            closed: closed.then(|| "lowered by you".into()),
+            typed: false,
+            latest: None,
+        };
+        t.set_person_hands(vec![
+            hand("c1", 2_100, true),
+            hand("c2", 2_200, true),
+            hand("open", 50_000, false),
+            hand("c3", 102_000, true),
+        ]);
+        let whole = [
+            "day one",
+            "asked twice",
+            "ask c1",
+            "ask c2",
+            "ask open",
+            "day two",
+            "working",
+            "ask c3",
+        ];
+        assert_eq!(texts(&t), whole);
+        let day_two = t.messages().iter().position(|m| t.text(m) == "day two").unwrap();
+        let earlier = t.hold_back(day_two);
+        assert_eq!(
+            texts(&t),
+            ["ask open", "day two", "working", "ask c3"],
+            "the older closed hands wait for their page; the open one and a closed one in the \
+             page stay"
+        );
+        assert_eq!(t.messages()[0].hand, Some(Raise::Board));
+        assert!(t.messages().windows(2).all(|w| w[0].key < w[1].key), "{:?}", t.messages());
+        t.land_earlier(earlier);
+        assert!(t.poll(None), "the earlier page lands");
+        assert_eq!(texts(&t), whole, "each closed hand joins where it was raised");
+        assert!(t.messages().windows(2).all(|w| w[0].key < w[1].key), "{:?}", t.messages());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
