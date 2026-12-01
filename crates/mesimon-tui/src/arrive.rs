@@ -117,8 +117,9 @@ struct Wipe {
 #[derive(Default)]
 pub(crate) struct Arrive {
     /// The block the last `conversation` laid on: its document, that
-    /// document's rows, its words and whether the turn runs.
-    pub(crate) drawn_block: Option<(u64, usize, String, bool)>,
+    /// document's rows, its words, whether the turn runs and the whole
+    /// thought on one line, uncut.
+    pub(crate) drawn_block: Option<(u64, usize, String, bool, String)>,
     tail: Option<Tail>,
     reveal: Option<(u64, Reveal)>,
     seen: Option<Seen>,

@@ -57257,3 +57257,32 @@ a minute after the open ask went up would have gone with the old ones.
   Rerun: `phase2_answers::a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_latest`
   went red once in the first `-p mesimon-tui --lib` run, while a cold build ran beside it. It passed alone and in eight
   full reruns.
+
+## agy's clipped thought row over its running tools no longer repeats the thinking block (T-1651, 2026-12-02)
+
+After T-1638, an agy pane that moved from thinking to tools still showed the thought twice on the
+ticket page: the `agy · thinking` block, then the pane's own row of the thought in the fade over
+`• Read(…)`, `• Bash(…)` and the running spinner. The fade stops at a row the conversation already
+says (`live::Said`, T-1143), but agy clips that row with `...` at its own width, so its words never
+matched: the dots were compared verbatim, and a pane row cut later than the block's row says words
+the block's row does not.
+
+- `Said::holds` trims trailing `.`/`…`/`~` from the pane row before the substring check (still at
+  least `REPEAT_MIN` characters), and `Said` drops asterisks on both sides (the pane draws a
+  thought's bold, the transcript spells it).
+- The fade's `Said` also holds the block's whole thought on one line: `Arrive::drawn_block` gains
+  it as a fifth field, read only for this session's block.
+- The fade stops under the thought's row; the blank agy leaves under it stays (the existing rule),
+  so the block's row, one blank and then `• Read(…)`.
+
+Not changed: `agy_spinner_saying` already trims dots and ellipses from both sides, and keeps a
+spinner's words past the block's cut on purpose (T-1638's test). The fade differs because the
+whole thought is the conversation's and its row is the turn's past, not the live line.
+
+**Checks.** `ui::tests::agy_thought_row_clipped_over_running_tools_is_read_once` (the screenshot's
+shape, clipped at 60 and 150 characters with `...` and `…`, plus a fresh row that still fades in;
+the 150 case is red without the whole-thought feed), `live::tests::a_pane_row_clipped_is_said_by_its_words_before_the_cut`.
+`cargo test -p mesimon-tui` (1,941 passed); `cargo ut --no-fail-fast` green after one rerun
+(`agents::codex::runtime::tests::working_relay_survives_descendant_esrch` failed once and passed
+alone and in the full rerun); `cargo build --workspace`. TUI only, no e2e reaches it; no
+post-merge suite owed.

@@ -945,19 +945,24 @@ pub(crate) fn words_of(t: &str) -> String {
 
 /// What the conversation's newest rows say, as one run of words: a pane row
 /// whose words are in it is a row the page already shows (T-1143, the
-/// author: "last sentence is duplicated").
+/// author: "last sentence is duplicated"). Asterisks out: the pane draws a
+/// thought's bold, the transcript spells it.
 pub(crate) struct Said(String);
 
 impl Said {
     pub(crate) fn of<'a>(rows: impl Iterator<Item = &'a str>) -> Said {
-        let words: Vec<String> = rows.map(words_of).filter(|w| !w.is_empty()).collect();
+        let words: Vec<String> =
+            rows.map(|r| words_of(r).replace('*', "")).filter(|w| !w.is_empty()).collect();
         Said(words.join(" "))
     }
 
-    /// Whether `row`'s words are already said. A short row never is.
+    /// Whether `row`'s words are already said. A short row never is. A row
+    /// the pane clipped (agy's `...`) is said by its words before the cut
+    /// (T-1651), wherever the page cut its own row of them.
     pub(crate) fn holds(&self, row: &str) -> bool {
-        let w = words_of(row);
-        w.chars().count() >= REPEAT_MIN && self.0.contains(&w)
+        let w = words_of(row).replace('*', "");
+        let w = w.trim_end_matches(['.', '…', '~']).trim_end();
+        w.chars().count() >= REPEAT_MIN && self.0.contains(w)
     }
 }
 
@@ -2075,6 +2080,26 @@ mod tests {
         assert!(!said.holds("⏺ Done."), "too short to count");
         assert!(!said.holds("✻ Churned for 28s · done 6:03 PM"), "the pane's own line");
         assert!(!said.holds("⏺ Bash(cargo test -p mesimon-tui)"), "newer than the transcript");
+    }
+
+    /// A row agy clipped is said by its words before the cut (T-1651), its
+    /// dots or ellipsis and the page's own `~` cut in either place; bold
+    /// spelled in the thought reads as the pane draws it.
+    #[test]
+    fn a_pane_row_clipped_is_said_by_its_words_before_the_cut() {
+        let said = Said::of(
+            [
+                "agy · thinking",
+                "User report contradicts this, indicating stale raised hands ~",
+                "User report contradicts this, indicating stale raised **hands** remain on cards.",
+            ]
+            .into_iter(),
+        );
+        assert!(said.holds("User report contradicts this, indicating stale raised hand..."));
+        assert!(said.holds("User report contradicts this, indicating stale raised hands rem…"));
+        assert!(said.holds("User report contradicts this, indicating stale raised hands remain..."));
+        assert!(!said.holds("User report contradicts this, indicating stale lowered..."));
+        assert!(!said.holds("• Bash..."), "too short to count, cut or not");
     }
 
     /// A capture at another size than the zone's is held back (the agent

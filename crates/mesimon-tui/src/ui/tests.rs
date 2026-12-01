@@ -21676,3 +21676,49 @@ fn the_offer_names_a_long_tier_inside_the_rail() {
     assert!(rows[offer].width() <= 118, "inside the rail and its pad: {:?}", rows[offer]);
     assert!(rows[offer + 1].trim() == "^r tier", "{:?}", rows[offer + 1]);
 }
+
+/// agy's pane after a thought, running tools (T-1651): the thought's row
+/// clipped at `cut` characters with `clip`, a blank, two tool rows and the
+/// running spinner over the box.
+fn agy_tools_pane(thought: &str, cut: usize, clip: &str) -> crate::live::Live {
+    let rule = "─".repeat(78);
+    let clipped: String = thought.chars().take(cut).collect();
+    let pane = format!(
+        "Earlier output\n{clipped}{clip}\n\n• Read(~/code/mesimon/crates/mesimon-tui/src/transcript.rs)\n• Bash(cargo test)\n⣿ Running command... 2s\n{rule}\n>\n{rule}\nauto · Gemini 4 Carbon"
+    );
+    let rows = crate::live::parse(&pane);
+    let cursor = Some((2, (rows.len() - 3) as u16));
+    crate::live::Live::fixed(uuid_n(31), crate::live::Shot { rows, cols: 78, cursor })
+}
+
+/// agy's row of the thought over its running tools is the thinking block's
+/// thought (T-1651): clipped with dots short of the block's own cut or past
+/// it, it is read once, in the block, and the fade keeps the tool rows under
+/// one blank.
+#[test]
+fn agy_thought_row_clipped_over_running_tools_is_read_once() {
+    let thought = "Initial assumption assumed hand-state synchronization was resolved in previous patches. User report contradicts this, indicating stale raised **hands** remain on the cards after the agent lowers them.";
+    let (mut app, path) = agy_thinking_page("tagy-fade-said", thought);
+    let plain = thought.replace('*', "");
+    // Shorter than the block's row, then past it (the pane's row is wider
+    // than the zone's); agy's three dots, and an ellipsis.
+    for (cut, clip) in [(60, "..."), (150, "..."), (60, "…"), (150, "…")] {
+        app.live = Some(agy_tools_pane(&plain, cut, clip));
+        let lines = lines_of(&cells(&app, 120, 30));
+        let said = lines.iter().filter(|l| l.contains("Initial assumption")).count();
+        assert_eq!(said, 1, "{cut}{clip}: {lines:#?}");
+        let th = lines.iter().position(|l| l.contains("agy · thinking")).expect("the block");
+        assert!(lines[th + 1].contains("Initial assumption"), "{lines:#?}");
+        // The pane's columns (the shin's are to their right).
+        let blank = lines[th + 2].chars().take(80).all(char::is_whitespace);
+        assert!(blank, "one blank parts them: {lines:#?}");
+        assert!(lines[th + 3].trim_start().starts_with("• Read("), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.trim_start().starts_with("• Bash(")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("⣿ Running command... 2s")), "{lines:#?}");
+    }
+    // A row the thought does not say still goes out into the page.
+    app.live = Some(agy_tools_pane("Tracing where the hand is lowered on the daemon", 200, "..."));
+    let lines = lines_of(&cells(&app, 120, 30));
+    assert!(lines.iter().any(|l| l.contains("Tracing where the hand")), "{lines:#?}");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

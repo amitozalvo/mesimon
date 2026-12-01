@@ -1771,7 +1771,10 @@ fn draw_preview(
         // the conversation's newest rows already say (`live::Said`), so an
         // idle agent's last sentence is read once, and what the file has
         // not caught up with — a sentence still streaming, a running tool,
-        // the turn's spinner line — still goes out into the page.
+        // the turn's spinner line — still goes out into the page. The
+        // thinking block's thought is said whole (T-1651): agy's row of it,
+        // clipped wider than the block's, is still the thought.
+        let thread = crate::text::hash64((8u8, rec.id));
         let said = doc.as_ref().map(|(_, rows, _)| {
             let tail: Vec<String> = rows
                 .iter()
@@ -1780,7 +1783,10 @@ fn draw_preview(
                 .rev()
                 .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
                 .collect();
-            live::Said::of(tail.iter().map(String::as_str))
+            let arrive = app.page_arrive.borrow();
+            let thought =
+                arrive.drawn_block.as_ref().filter(|b| b.0 == thread).map(|b| b.4.as_str());
+            live::Said::of(tail.iter().map(String::as_str).chain(thought))
         });
         // The zone's rows for the screen's rows `view`: the live window
         // from the seam down, the fade over it, the conversation's room.
@@ -1837,7 +1843,6 @@ fn draw_preview(
         // says (T-1638): the spinner keeps its frame and its clock, its rows
         // one, and the words are read once. Only while the block is drawn:
         // the conversation has its two rows or more.
-        let thread = crate::text::hash64((8u8, rec.id));
         let block = doc.is_some().then(|| app.page_arrive.borrow().drawn_block.clone()).flatten();
         let spinner = block
             .filter(|b| b.0 == thread && rec.kind == SessionKind::Agy && trust_keys.is_none())
@@ -3361,7 +3366,8 @@ pub(super) fn conversation(
             });
         }
     }
-    app.page_arrive.borrow_mut().drawn_block = Some((key, rows.len(), words, live));
+    let whole = crate::text::one_line(&text);
+    app.page_arrive.borrow_mut().drawn_block = Some((key, rows.len(), words, live, whole));
     Some((key, rows))
 }
 
@@ -5059,7 +5065,7 @@ fn block_words(app: &App, session: uuid::Uuid, key: u64, total: usize, line: &mu
         .drawn_block
         .as_ref()
         .filter(|(k, n, ..)| *k == key && *n == total)
-        .map(|(_, _, words, live)| (words.clone(), *live))
+        .map(|(_, _, words, live, _)| (words.clone(), *live))
     else {
         return;
     };
