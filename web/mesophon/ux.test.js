@@ -3068,7 +3068,7 @@ async function chatFlow(browser, engineName, size, viewport) {
     // Tall enough that one page overflows the panel at every size: a page
     // that does not is followed by the one before it by itself.
     const words = (i) => i === 37
-      ? `Reply ${i}: the table.\n\n| Check | Result |\n|:--|--:|\n| \`cargo ut\` | **green** |\n| clippy | ~~red~~ green |\n\n> [!NOTE]\n> quoted\n\n- [x] built\n  - nested\n\nLog at https://example.com/run.\n\n\`\`\`\ncargo ut --run\n\`\`\`\n\n${"Long enough to wrap across the panel. ".repeat(16)}`
+      ? `Reply ${i}: the table.\n\n| Check | Result |\n|:--|--:|\n| \`cargo ut\` | **green** |\n| clippy | ~~red~~ green |\n| integration | ${"a result long enough to run past the panel's edge ".repeat(3)}|\n\n> [!NOTE]\n> quoted\n\n- [x] built\n  - nested\n\nLog at https://example.com/run.\n\n\`\`\`\ncargo ut --run\n\`\`\`\n\n${"Long enough to wrap across the panel. ".repeat(16)}`
       : `Reply ${i}: **done** with part ${i}.\n\n${"Long enough to wrap across the panel. ".repeat(16)}`;
     window.fixture.transcript = Array.from({ length: 40 }, (_, i) => ({
       at: i * 10,
@@ -3121,6 +3121,24 @@ async function chatFlow(browser, engineName, size, viewport) {
     assert.deepEqual(await chat.locator(".md-table th").allTextContents(), ["Check", "Result"]);
     assert.equal(await chat.locator(".md-table td.md-right").first().textContent(), "green");
     assert.equal(await chat.locator(".md-table td code").textContent(), "cargo ut");
+    // A table wider than the panel scrolls in its box and never splits a
+    // word across lines to fit: the short first column keeps its words whole
+    // beside a long one (T-1637).
+    assert.deepEqual(await chat.evaluate((n) => {
+      const split = [];
+      for (const cell of n.querySelectorAll(".md-table th, .md-table td")) {
+        const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+          for (const m of t.data.matchAll(/\S+/g)) {
+            const r = document.createRange();
+            r.setStart(t, m.index);
+            r.setEnd(t, m.index + m[0].length);
+            if (new Set([...r.getClientRects()].map((q) => Math.round(q.top))).size > 1) split.push(m[0]);
+          }
+        }
+      }
+      return split;
+    }), [], "no word split inside a table cell");
     assert.equal(await chat.locator(".md-quote strong").textContent(), "Note");
     assert.equal(await chat.locator(".md-item.md-d1").textContent(), "•nested");
     // The newest row sits on the panel's floor, no gap under it.

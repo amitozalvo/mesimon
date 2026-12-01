@@ -56001,3 +56001,15 @@ shelved board or an older one, never over a newer remembered board. With no hold
 `holdingOf` asks `ownerOf` (the computer showing the session, else the one another's list names)
 before the kept owner. The reload test now goes through `openBoard` (board read back before the
 computers'), so the kept owner is the one restore sets. Each fix's test was checked by reverting it.
+
+## Remote Control: a table cell keeps its words whole (T-1637, 2026-12-01, "remote control transcript table first column no min width")
+
+A wide table in the conversation squeezed its short first column to a letter or two and split
+its words letter by letter. `.markdown` sets `overflow-wrap: anywhere`, which table cells
+inherited; `anywhere` (unlike `break-word`) lowers a cell's min-content width to one character,
+so the table's auto layout fitted the panel by shrinking the column with the least content.
+`.md-table th, td` now set `overflow-wrap: normal`: a cell's narrowest is its longest word, and a
+table wider than the panel scrolls in its own box (the T-708 sideways scroll), as it already did.
+Refuted: a fixed `min-width` on the first column, which guesses a width and leaves the other
+columns splitting. Pinned in the `chat` flow: the fixture's table gains a row with a long
+result beside `integration`, and no word in any cell spans two lines (failed before the fix).

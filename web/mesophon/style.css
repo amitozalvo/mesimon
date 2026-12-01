@@ -2835,6 +2835,10 @@ select {
   border-bottom: 1px solid var(--line);
   vertical-align: top;
   text-align: left;
+  /* Not the prose's `anywhere` (T-1637): it lets a cell shrink to one
+     letter, so a wide table squeezed its short column letter by letter.
+     A cell keeps its words whole and the box scrolls instead. */
+  overflow-wrap: normal;
 }
 .md-table th {
   color: var(--ink);
