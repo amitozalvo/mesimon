@@ -56280,3 +56280,40 @@ crown binary's `crown_reads_e2e` and every `codex` case. One test,
 out once in the first run (55 tests across five files). It then passed 4/4 alone and in a full
 `provider_e2e::` rerun (46/46): a rerun, not a repair. The diff touches `daemon/src/server.rs`
 outside its tests, so the full workspace suite is owed on the merged notice.
+
+## A wake keeps the conversation in sight, muted, under the launch list (T-1611, 2026-12-01, the author: "waking a sleeping ticket with previous transcript hides the transcript while loading … better option would be to show the loading above a muted transcript so users won't be alarmed")
+
+**Seen.** A wake sets the record `Spawning`, so `launch::booting` holds and `draw_preview`'s
+launch branch (T-1156) drew the list alone in place of the conversation for the whole boot;
+the conversation was still loaded (`page_transcripts` outlives a state change). A plain wake's
+list also read `title typed, unsent` (`Launch::sends` is `pending_submit`): a wake types no
+title. And between the list's end and the pane's first capture, `live_pending` held the zone
+empty: a second blank.
+
+**Now** (`ui/ticket.rs::muted_conversation`, frames approved in plan). Under the list, one blank
+row, then the conversation at its foot over the box (one blank row from it), laid out as the
+page lays it out and every cell through `Theme::muted` (T-1579's ink), the line's style too, so
+the person's prompt ground goes; every underline is stripped, so neither a link nor the
+renderers' sentinel marks (ticket keys, picks, questions) reach `pick::paint`. It is a picture:
+`page_doc` and `page_shown_keys` are cleared after the window (no `^n`, no Enter on a hidden
+link, no tip), `App::preview_muted` keeps `answers::latest_hits` from taking its rows; `{ }`
+still page it (the window is the conversation's own key, the width with `GUTTER` as the other
+branches pass it). Its room is what the real foot box leaves (`foot_rows`, shared with the foot
+code: 3 rows, or 3–5 with a queued ask), so the box and a queued ask are never dropped; under
+one row of room it is not drawn. The headline reads `waking the agent` and the words row shows
+only where words are owed, keyed on `transcript_path` (kept on an exact resume, cleared on a
+fresh start), not on the conversation being read, so frame 1 is right before the poll lands.
+After the list, `live_pending` draws the same muted conversation only while
+`App::just_woke` (the `Seen` entry's new `woke` mark, its `ended` within `2 × live::GRACE`):
+a page opened on an agent already up still holds (`the_zone_holds_for_the_panes_first_capture`).
+
+**Refused.** Keying the wake on `Seen::fresh`: it is false for some starts that are not wakes.
+Muting in `live_pending` unconditionally: it reintroduced T-1156's jump on every page open
+(cold plan review). Stripping only sentinel underlines: a link's underline in a muted picture
+still says "opens".
+
+- **Checks:** `ui/tests/wake.rs` (six: the list over the muted conversation with inks, no
+  underline, no `selected_bg`, no `^n` target, golden `ticket_waking_120x30`; owed words and the
+  fresh start unchanged; frame 1 before the poll; a long queued ask's box whole; every height
+  8–30 keeps the list's and the box's rows where a fresh start has them; muted until the capture,
+  own inks after). Existing launch goldens unchanged; `cargo ut` green.

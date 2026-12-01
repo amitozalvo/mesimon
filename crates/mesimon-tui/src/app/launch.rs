@@ -28,6 +28,9 @@ struct Seen {
     init: Option<(Instant, Option<Instant>)>,
     agent: Option<Instant>,
     fresh: bool,
+    /// The launch is a wake of a conversation (T-1611): its record had a
+    /// transcript when the list began.
+    woke: bool,
     /// When the list gave way to the agent's box: the ready hop's clock.
     ended: Option<Instant>,
 }
@@ -111,9 +114,10 @@ impl App {
         let fresh = from_seat
             || rec.is_none()
             || rec.is_some_and(|r| r.typed_title.is_some() && r.transcript_path.is_none());
-        let s = seen.entry(ticket).or_insert(Seen { fresh, ..Seen::default() });
+        let woke = rec.is_some_and(|r| r.transcript_path.is_some());
+        let s = seen.entry(ticket).or_insert(Seen { fresh, woke, ..Seen::default() });
         if s.ended.is_some() {
-            *s = Seen { fresh, ..Seen::default() };
+            *s = Seen { fresh, woke, ..Seen::default() };
         }
         let init_running = making && wt.and_then(|w| w.detail.as_deref()) == Some(INIT_RUNNING);
         if making {
@@ -191,6 +195,19 @@ impl App {
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let typed = rec.typed_title.as_deref().is_some_and(|t| norm(t).starts_with(&norm(&text)));
         !typed && self.unsent_of(ticket).is_none()
+    }
+
+    /// A wake of `ticket`'s conversation gave way to its agent's box a
+    /// moment ago (T-1611): the page keeps the conversation, muted, while
+    /// the pane's first capture is on its way, rather than an empty zone.
+    /// The window's own wait (`live::GRACE` from its start, which is the
+    /// list's end) is what ends it; this bounds a stale memory.
+    pub(crate) fn just_woke(&self, ticket: ulid::Ulid) -> bool {
+        let seen = self.launches.seen.borrow();
+        seen.get(&ticket)
+            .filter(|s| s.woke)
+            .and_then(|s| s.ended)
+            .is_some_and(|ended| ended.elapsed() < crate::live::GRACE * 2)
     }
 
     /// The ms since `ticket`'s launch gave way to its agent's box, while the

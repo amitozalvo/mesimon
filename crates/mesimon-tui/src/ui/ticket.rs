@@ -1445,6 +1445,7 @@ fn draw_preview(
     };
     // Until something below measures a document, there is nothing to page.
     app.preview.view.set(View::default());
+    app.preview_muted.set(false);
     app.preview_measured();
     // The selected session's latest assistant reply, wrapped into whatever
     // height the zone has left. Absent transcript (bash, fresh spawn) means
@@ -1643,6 +1644,22 @@ fn draw_preview(
         foot = record.map(|r| r.ticket).or(seat);
         if let Some(ticket) = foot {
             lines.extend(launch_rows(app, ticket, record, l, area));
+            // A wake (T-1611): the conversation stays in sight under the
+            // list, muted, at its foot over the box, so the page never reads
+            // as though it were gone. Only in the rows the box leaves.
+            if let Some(rec) = record.filter(|_| area.width >= 12) {
+                let foot_n = foot_rows(app, ticket, area, ask_boxed).len();
+                // A blank row parts it from the list, and one from the box.
+                let room = (area.height as usize).saturating_sub(foot_n + lines.len() + 2);
+                if room >= 1 {
+                    let shown = muted_conversation(app, rec, area, room);
+                    if !shown.is_empty() {
+                        lines.push(Line::default());
+                        lines.extend((shown.len()..room).map(|_| Line::default()));
+                        lines.extend(shown);
+                    }
+                }
+            }
         }
     } else if let Some((rec, shot)) = record.and_then(|r| app.live_shot(r.id).map(|s| (r, s))) {
         // The live window (T-1143): the pane as tmux holds it at the zone's
@@ -1977,6 +1994,21 @@ fn draw_preview(
         // pane will move it a frame later.
         word = Some("PREVIEW");
         lines.push(Line::default());
+        // Unless a wake has just given way to it (T-1611): the conversation
+        // the list stood over stays, muted, rather than an empty zone for
+        // the capture's moment. The foot keeps a blank row, as a parked
+        // conversation's does.
+        if let Some(rec) = record.filter(|r| app.just_woke(r.ticket)) {
+            let room = (area.height as usize).saturating_sub(lines.len() + 2);
+            if room >= 1 {
+                let shown = muted_conversation(app, rec, area, room);
+                if !shown.is_empty() {
+                    lines.push(Line::default());
+                    lines.extend((shown.len()..room).map(|_| Line::default()));
+                    lines.extend(shown);
+                }
+            }
+        }
     } else if reply.is_some() || thinking_only {
         word = Some("PREVIEW");
         lines.push(Line::default());
@@ -2144,16 +2176,7 @@ fn draw_preview(
     // else the field hangs under them, as it did.
     let h = area.height as usize;
     if let Some(ticket) = foot.and_then(|id| app.board.ticket(id)) {
-        let open = asking_here(app, ticket.id);
-        // A queued ask (T-1189) fills the closed box: its words, then the
-        // row that says when they go, as the live window's does.
-        let rows = ask_boxed
-            .filter(|_| !open && area.width >= 12)
-            .and_then(|ask| {
-                let rule_w = (area.width as usize).saturating_sub(4);
-                queued_box(app, ask, 2, rule_w, FOOT_WORDS as usize, None)
-            })
-            .unwrap_or_else(|| foot_box(app, area.width as usize, open));
+        let rows = foot_rows(app, ticket.id, area, ask_boxed);
         if lines.len() + rows.len() <= h && area.width >= 12 {
             lines.resize(h - rows.len(), Line::default());
             lines.extend(rows);
@@ -2765,6 +2788,60 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
     lines
 }
 
+/// The box at the zone's foot (T-1156), as drawn: closed or open, or a
+/// queued ask's (T-1189) — its words, then the row that says when they go,
+/// as the live window's does. Three rows, or up to five with an ask.
+fn foot_rows(
+    app: &App,
+    ticket: ulid::Ulid,
+    area: Rect,
+    ask_boxed: Option<&(&str, String)>,
+) -> Vec<Line<'static>> {
+    let open = asking_here(app, ticket);
+    ask_boxed
+        .filter(|_| !open && area.width >= 12)
+        .and_then(|ask| {
+            let rule_w = (area.width as usize).saturating_sub(4);
+            queued_box(app, ask, 2, rule_w, FOOT_WORDS as usize, None)
+        })
+        .unwrap_or_else(|| foot_box(app, area.width as usize, open))
+}
+
+/// The conversation while its agent wakes (T-1611): the last `budget` of
+/// its rows, as the page lays them out, in one muted ink — a picture until
+/// the agent is back, so nothing in it is a link, a tip's key or an ask the
+/// pointer takes. `{ }` still page it: the window is the conversation's own.
+/// Empty where the page holds no conversation for the record yet.
+fn muted_conversation(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    area: Rect,
+    budget: usize,
+) -> Vec<Line<'static>> {
+    let width = (area.width as usize).saturating_sub(3);
+    let Some((key, rows)) = conversation(app, rec, width) else { return Vec::new() };
+    let mut shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
+    // The layout's links and ticket keys are not on screen as such: no
+    // `^n` walks them, no Enter opens one, no tip hangs from one.
+    *app.page_doc.borrow_mut() = None;
+    *app.page_shown_keys.borrow_mut() = None;
+    app.preview_muted.set(true);
+    let theme = &app.theme;
+    for line in &mut shown {
+        // The person's own rows wear their ground on the line (`persons_row`).
+        line.style = theme.muted(line.style);
+        for span in &mut line.spans {
+            // No underline: a link's says it opens, and the renderers' marks
+            // to the frame's passes (a ticket key, a picked link, a
+            // question) ride on one, which those passes would act on.
+            span.style = span.style.remove_modifier(Modifier::UNDERLINED);
+            span.style.underline_color = None;
+            span.style = theme.muted(span.style);
+        }
+    }
+    shown
+}
+
 /// The launch's rows (T-1156): `starting the agent`, then one row a step —
 /// its mark, what it is doing or did, the branch where there is one, its
 /// seconds — in the order the board takes them.
@@ -2782,11 +2859,12 @@ fn launch_rows(
     // tier starts (T-1251: an agy seat read "starting claude").
     let agent =
         record.map_or_else(|| app.tiers().start_provider(ticket).session_kind(), |r| r.kind).word();
-    let mut lines = vec![
-        Line::default(),
-        Line::from(Span::styled("   starting the agent", theme.dim1())),
-        Line::default(),
-    ];
+    // A wake resumes a conversation (T-1611): the record keeps its
+    // transcript across an exact resume, and a fresh start clears it.
+    let waking = record.is_some_and(|r| r.transcript_path.is_some());
+    let head = if waking { "   waking the agent" } else { "   starting the agent" };
+    let mut lines =
+        vec![Line::default(), Line::from(Span::styled(head, theme.dim1())), Line::default()];
     let row = |step: &Step, doing: &str, done: &str, what: &str| -> Line<'static> {
         let (mark, label, ink, secs) = match step {
             Step::Doing(n) => (
@@ -2831,8 +2909,11 @@ fn launch_rows(
     let starting = format!("starting {agent}");
     let started = format!("{agent} starts");
     lines.push(row(&l.agent, &starting, &started, ""));
-    let words = if l.sends { "your words go when it is ready" } else { "title typed, unsent" };
-    lines.push(row(&Step::Todo, words, words, ""));
+    // A wake types no title: its row is there only for words it owes.
+    if l.sends || !waking {
+        let words = if l.sends { "your words go when it is ready" } else { "title typed, unsent" };
+        lines.push(row(&Step::Todo, words, words, ""));
+    }
     lines
 }
 

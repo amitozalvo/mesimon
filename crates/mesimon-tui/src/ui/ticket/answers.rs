@@ -222,7 +222,11 @@ fn recede(
 pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, two_zone: bool) {
     let screen = f.area();
     let Some(preview) = preview else { return };
-    latest_hits(f, app, preview);
+    // A muted conversation (T-1611) is a picture: none of its rows is the
+    // pointer's.
+    if !app.preview_muted.get() {
+        latest_hits(f, app, preview);
+    }
     let lit = lit_rows(f, app, preview);
     let keep_x = preview.x..preview.right();
     if app.sheet_hand().is_none() {

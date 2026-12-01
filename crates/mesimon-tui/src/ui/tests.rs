@@ -27,6 +27,8 @@ mod stacked;
 mod terminal_comparison;
 #[path = "tests/tip.rs"]
 mod tip;
+#[path = "tests/wake.rs"]
+mod wake;
 
 fn ulid_n(n: u128) -> ulid::Ulid {
     ulid::Ulid(n)

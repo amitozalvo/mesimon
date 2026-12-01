@@ -2819,6 +2819,10 @@ pub struct App {
     /// Where the last frame drew the live window's rows (the pane's own
     /// glyphs and attributes, a picture the L1 laws know by position).
     pub live_rect: std::cell::Cell<Option<ratatui::layout::Rect>>,
+    /// The last frame drew the zone's conversation muted, under a wake
+    /// (T-1611): a picture until the agent is back, with no ask rows the
+    /// pointer may take.
+    pub preview_muted: std::cell::Cell<bool>,
     /// Where the last frame drew the words a ticket key's tip may hang in
     /// (T-1576): the surface that walks links writes it as it draws, the
     /// one drawn last winning. Cleared at the top of every frame.
@@ -3486,6 +3490,7 @@ impl App {
             retiring_live: None,
             tmux_sock: None,
             live_rect: std::cell::Cell::new(None),
+            preview_muted: std::cell::Cell::new(false),
             tip_area: std::cell::RefCell::new(None),
             tip_rise: std::cell::Cell::new(None),
             tip_pointed: std::cell::RefCell::new(None),
