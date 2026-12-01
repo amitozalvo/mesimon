@@ -33,15 +33,27 @@ enum Sidecar {
 }
 
 fn sidecar_read(brain: &Path, lead: &str, name: &str) -> Sidecar {
-    let sidecar_name = format!("{name}.metadata.json");
     let Some(dir) = conversation(brain, lead) else { return Sidecar::Unreadable };
-    let fd = match openat(&dir, sidecar_name.as_str(), FLAGS, Mode::empty()) {
+    sidecar_at(&dir, name, 0)
+}
+
+/// [`sidecar_read`] in an opened conversation folder. A sidecar last
+/// modified before `since_ms` (epoch ms) reads as missing.
+fn sidecar_at(dir: &File, name: &str, since_ms: u64) -> Sidecar {
+    let sidecar_name = format!("{name}.metadata.json");
+    let fd = match openat(dir, sidecar_name.as_str(), FLAGS, Mode::empty()) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) => return Sidecar::Missing,
         Err(_) => return Sidecar::Unreadable,
     };
     let file = File::from(fd);
-    if file.metadata().ok().is_none_or(|m| !m.is_file() || m.len() > SIDECAR_MAX_BYTES) {
+    let Ok(meta) = file.metadata() else { return Sidecar::Unreadable };
+    let modified_ms = u64::try_from(meta.mtime()).unwrap_or(0).saturating_mul(1000)
+        + u64::try_from(meta.mtime_nsec()).unwrap_or(0) / 1_000_000;
+    if modified_ms < since_ms {
+        return Sidecar::Missing;
+    }
+    if !meta.is_file() || meta.len() > SIDECAR_MAX_BYTES {
         return Sidecar::Unreadable;
     }
     let mut bytes = Vec::new();
@@ -96,12 +108,15 @@ pub(super) struct Witness {
     pub class: Class,
 }
 
-/// A Markdown file written directly in the lead's artifact directory, with
-/// its write's classification: inline `ArtifactMetadata` when the call
-/// carries it, else the sidecar. A plan's inline content is never the plan
-/// note. Nothing else is witnessed: another conversation's folder, a
-/// subfolder, a name that is not one path component, a failed write.
-pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Witness> {
+/// A file written directly in the lead's artifact directory, any name but
+/// a sidecar, with its write's classification: inline `ArtifactMetadata`
+/// when the call carries it, else the sidecar. Nothing else is witnessed:
+/// another conversation's folder, a subfolder, a name that is not one path
+/// component, a failed write. Every one is in agy's review tray (1.5.21
+/// counts a `.txt` artifact as it does a Markdown one, T-1640); only a
+/// Markdown one is a note or a plan, and a plan's inline content is never
+/// the plan note.
+pub(super) fn written(frame: &HookFrame, record: &SessionRecord) -> Option<Witness> {
     if frame.payload.get("error").and_then(Value::as_str).is_some_and(|e| !e.is_empty()) {
         return None;
     }
@@ -125,7 +140,7 @@ pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Wit
     let brain = home().join("brain");
     let expected = brain.join(lead);
     if !mesimon_core::attachment::valid_basename(name)
-        || !name.ends_with(".md")
+        || name.ends_with(".metadata.json")
         || !super::same_folder(parent, dir)
         || !super::same_folder(dir, &expected)
     {
@@ -141,6 +156,74 @@ pub(super) fn witnessed(frame: &HookFrame, record: &SessionRecord) -> Option<Wit
         }
     };
     Some(Witness { name: name.into(), class })
+}
+
+/// Apply one witnessed write of `w` in conversation `lead` to agy's review
+/// tray (T-1640): any artifact write puts agy at `reviewing` until the next
+/// prompt from a person, and the entry keeps whether this write asked for
+/// feedback. A write with no metadata to read leaves the tray as it was.
+/// True when the record changed.
+pub(super) fn tray_witness(rec: &mut SessionRecord, lead: &str, w: &Witness) -> bool {
+    use mesimon_core::board::{AgyTray, AGY_TRAY_MAX};
+    let feedback = match w.class {
+        Class::Plan => true,
+        Class::Public | Class::Private => false,
+        Class::Unknown => return false,
+    };
+    rec.agy_tray.retain(|t| !(t.lead == lead && t.name == w.name));
+    rec.agy_tray.push(AgyTray { lead: lead.into(), name: w.name.clone(), feedback });
+    while rec.agy_tray.len() > AGY_TRAY_MAX {
+        // Room is made from what asks nothing: a feedback entry let go
+        // would read a plan's report as an empty tray.
+        let at = rec.agy_tray.iter().position(|t| !t.feedback).unwrap_or(0);
+        rec.agy_tray.remove(at);
+    }
+    true
+}
+
+/// Empty the tray (T-1640): a prompt from a person, a report with nothing
+/// to review, a new conversation. True when the record changed.
+pub(super) fn clear_tray(rec: &mut SessionRecord) -> bool {
+    let changed = !rec.agy_tray.is_empty();
+    rec.agy_tray.clear();
+    changed
+}
+
+/// Whether a `reviewing` report is the tray of artifacts that ask nothing
+/// (T-1640), not a plan: no plan is witnessed or bound, every artifact this
+/// seat saw written in the lead since its last prompt from a person asked
+/// for no feedback, at least one did get written, and no sidecar in the
+/// conversation's folder written since that prompt asks for feedback (a
+/// write this daemon did not see). agy's `artifact_count` cannot say it: it
+/// counts every artifact the conversation ever held (measured on 1.5.21).
+pub(super) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
+    let Some(lead) = rec.agy_conversation_id.as_deref() else { return false };
+    if rec.agy_artifact != AgyArtifact::Unseen
+        || rec.agy_review_count != 0
+        || rec.agy_plan_request.is_some()
+        || rec.agy_parked_review.is_some()
+    {
+        return false;
+    }
+    let held: Vec<_> = rec.agy_tray.iter().filter(|t| t.lead == lead).collect();
+    if held.is_empty() || held.iter().any(|t| t.feedback) {
+        return false;
+    }
+    !feedback_since(brain, lead, rec.agy_tray_since)
+}
+
+/// Whether a sidecar in the lead's folder modified at or after `since_ms`
+/// asks for feedback. Only one read whole says so: a sidecar caught half
+/// written must not hold the seat on a plan until the next prompt, and the
+/// tray already holds what this seat saw written.
+fn feedback_since(brain: &Path, lead: &str, since_ms: u64) -> bool {
+    let Some(dir) = conversation(brain, lead) else { return false };
+    let Ok(entries) = rustix::fs::Dir::read_from(&dir) else { return false };
+    entries.flatten().any(|entry| {
+        let Ok(file_name) = entry.file_name().to_str() else { return false };
+        let Some(name) = file_name.strip_suffix(".metadata.json") else { return false };
+        matches!(sidecar_at(&dir, name, since_ms), Sidecar::Meta(meta) if metadata_requests_feedback(&meta))
+    })
 }
 
 /// An artifact file, walked from agy's home by descriptor with no link

@@ -734,6 +734,7 @@ fn stop_signal(payload: &Value, record: &mut SessionRecord) -> Option<Signal> {
 /// running then: the flag, not the state, says the end was stated.
 fn title_signal(
     payload: &Value,
+    agent_state: Option<&str>,
     record: &mut SessionRecord,
     previous_background: usize,
     has_tasks: bool,
@@ -762,7 +763,6 @@ fn title_signal(
     let asked = asking_permission || asking_question || record.on_plan_dialog();
     let turning = *state == SessionState::Running || asked;
     let parked = state.on_tasks();
-    let agent_state = payload.get("agent_state").and_then(Value::as_str);
     if background_running {
         // The park survives a daemon restart. The idle title restores how
         // it ends: tasks send a final Stop and a subagent roster can drain
@@ -877,6 +877,9 @@ impl Agy {
                     // stand: each names its own lead (T-1410).
                     result.agy_artifacts = artifacts::owe_touched(record);
                     artifacts::end_review(record);
+                    // The new conversation's tray starts empty (T-1640).
+                    artifacts::clear_tray(record);
+                    record.agy_tray_since = 0;
                     record.transcript_path = None;
                     record.agy_stop = AgyStop::None;
                     record.agy_background_tasks = 0;
@@ -905,6 +908,14 @@ impl Agy {
                 if first || record.agy_review_count > 0 || record.agy_parked_review.is_some() {
                     result.metadata_changed |= artifacts::end_review(record);
                 }
+                // A prompt from a person empties agy's review tray (agy
+                // 1.5.21: a timer's or a task's wake keeps it, T-1640).
+                // The time is saved with the tray's next entry: an empty
+                // tray reads no sidecar, so a prompt alone saves nothing.
+                if first {
+                    result.metadata_changed |= artifacts::clear_tray(record);
+                    record.agy_tray_since = mesimon_core::clock::now_ms();
+                }
                 // A turn that ended with no `Stop` (an Esc, T-1233) still
                 // owes its artifacts' notes: the next turn's first call
                 // writes them (T-1410).
@@ -925,7 +936,15 @@ impl Agy {
                 }
             }
             POST_TOOL_USE => {
-                let witness = artifacts::witnessed(frame, record);
+                // Any artifact write, whatever its name or metadata, is in
+                // agy's review tray until the next prompt (T-1640).
+                let written = artifacts::written(frame, record);
+                if let (Some(w), Some(lead)) =
+                    (written.as_ref(), record.agy_conversation_id.clone())
+                {
+                    result.metadata_changed |= artifacts::tray_witness(record, &lead, w);
+                }
+                let witness = written.filter(|w| w.name.ends_with(".md"));
                 // An artifact meant for the person and asking nothing of
                 // them is a note owed at the turn's end (T-1410); one
                 // asking for feedback is the plan the board reviews, and a
@@ -988,13 +1007,28 @@ impl Agy {
                 record.agy_background_tasks =
                     usize::try_from(tasks).unwrap_or(usize::MAX).saturating_add(subagents);
                 result.metadata_changed |= record.agy_background_tasks != previous_background;
-                result.signal =
-                    title_signal(payload, record, previous_background, tasks > 0, switched);
                 let reviewing = payload["agent_state"] == "reviewing"
                     && payload["artifact_count"].as_u64().is_some_and(|n| n > 0)
                     && named.is_some()
                     && payload["tool_confirmation_pending"] != true;
-                if reviewing {
+                // agy 1.5.21 reports `reviewing` after any artifact write
+                // until the next prompt (T-1640). A tray that asks nothing
+                // is an idle lead, its composer open: not a plan.
+                let tray_only = reviewing && artifacts::tray_only(record, &home().join("brain"));
+                let agent_state = if tray_only {
+                    Some("idle")
+                } else {
+                    payload.get("agent_state").and_then(Value::as_str)
+                };
+                result.signal = title_signal(
+                    payload,
+                    agent_state,
+                    record,
+                    previous_background,
+                    tasks > 0,
+                    switched,
+                );
+                if reviewing && !tray_only {
                     if !reviewable_mode(payload, record) {
                         record.agy_artifact = AgyArtifact::PaneOnly;
                         record.agy_plan_request = None;
@@ -1014,6 +1048,14 @@ impl Agy {
                     } else {
                         result.signal = Some(Signal::Attention { reason: Reason::Plan });
                     }
+                }
+                // `idle` is agy with nothing left to review: its tray is
+                // empty, whatever `artifact_count` still says (T-1640).
+                if payload["agent_state"] == "idle"
+                    && named.is_some()
+                    && record.agy_review_count == 0
+                {
+                    result.metadata_changed |= artifacts::clear_tray(record);
                 }
             }
             _ => {}
@@ -1233,6 +1275,230 @@ mod tests {
             assert!(obs_pair.agy_candidate.is_none());
             assert!(obs_pair.plan.is_none());
         });
+    }
+
+    /// What agy 1.5.21 sent (T-1640, measured): any artifact write puts the
+    /// lead at `reviewing` after its `Stop`, whatever its metadata or name,
+    /// `artifact_count` counts every artifact the conversation holds, a
+    /// task's wake keeps the tray and a prompt from a person empties it.
+    mod tray {
+        use super::*;
+        use mesimon_core::board::{AgyTray, ExitReason, StopReason};
+
+        pub(super) struct Seat {
+            pub dir: PathBuf,
+            pub rec: SessionRecord,
+        }
+
+        impl Seat {
+            pub fn new(root: &Path) -> Self {
+                let dir = root.join("brain").join(ID);
+                std::fs::create_dir_all(&dir).unwrap();
+                let dir = dir.canonicalize().unwrap();
+                let mut rec = record(SessionState::Idle { stop_reason: StopReason::EndTurn });
+                rec.agy_conversation_id = Some(ID.into());
+                Seat { dir, rec }
+            }
+
+            fn hook(&mut self, event: &str, extra: Value, automatic: bool) -> HookObservation {
+                let mut p = json!({"conversationId": ID});
+                p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                Agy.parse_observed_hook(&frame(event, p), &mut self.rec, automatic)
+            }
+
+            /// A prompt from a person (`automatic: false`) or a task's wake.
+            pub fn prompt(&mut self, automatic: bool) {
+                let obs = self.hook(PRE_INVOCATION, json!({"invocationNum": 0}), automatic);
+                assert_eq!(
+                    obs.signal,
+                    Some(if automatic { Signal::TurnStarted } else { Signal::UserPromptSubmit })
+                );
+                self.rec.state = SessionState::Running;
+            }
+
+            /// A write of `name` with `meta` inline (`None`: no metadata,
+            /// so the sidecar, if any, says what it is).
+            pub fn write(&mut self, name: &str, meta: Option<(bool, bool)>) {
+                let path = self.dir.join(name);
+                std::fs::write(&path, "# Text").unwrap();
+                let mut args = json!({"Path": path});
+                if let Some((user_facing, feedback)) = meta {
+                    args["ArtifactMetadata"] =
+                        json!({"UserFacing": user_facing, "RequestFeedback": feedback});
+                }
+                self.hook(
+                    POST_TOOL_USE,
+                    json!({
+                        "artifactDirectoryPath": self.dir,
+                        "toolCall": {"id": "w", "name": "write_file", "args": args},
+                    }),
+                    false,
+                );
+            }
+
+            pub fn stop(&mut self) {
+                let obs = self.hook(STOP, json!({"terminationReason": "NO_TOOL_CALL"}), false);
+                assert_eq!(obs.signal, Some(Signal::TurnEnded { outcome: TurnOutcome::Completed }));
+                self.rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            }
+
+            pub fn title(&mut self, state: &str, count: u64) -> HookObservation {
+                let p = json!({
+                    "conversation_id": ID,
+                    "agent_state": state,
+                    "artifact_count": count,
+                    "cycle_mode": "auto",
+                });
+                Agy.parse_hook(&frame(TITLE, p), &mut self.rec)
+            }
+        }
+
+        fn plan(obs: &HookObservation) -> bool {
+            obs.signal == Some(Signal::Attention { reason: Reason::Plan })
+        }
+
+        #[test]
+        fn a_tray_that_asks_nothing_is_an_idle_lead_through_a_task_s_wake() {
+            let root = tempfile::tempdir().unwrap();
+            with_test_home(root.path(), || {
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("summary.md", Some((true, false)));
+                seat.stop();
+                // Three: the conversation held two before this turn.
+                let obs = seat.title("reviewing", 3);
+                assert!(!plan(&obs), "{:?}", obs.signal);
+                assert_eq!(obs.signal, None, "the turn's end is the Stop's");
+                assert_eq!(seat.rec.agy_review_count, 0);
+                assert!(obs.agy_candidate.is_none() && obs.plan.is_none());
+                assert!(seat.rec.agy_touched.is_empty(), "the summary's note is owed");
+                assert_eq!(seat.rec.agy_pending.len(), 1);
+
+                // A task's wake keeps agy's tray: its end is `reviewing` again.
+                seat.prompt(true);
+                seat.stop();
+                assert!(!plan(&seat.title("reviewing", 3)));
+                assert_eq!(seat.rec.agy_review_count, 0);
+
+                // Parked on a timer, the same report keeps the park.
+                seat.rec.state = SessionState::Idle { stop_reason: StopReason::Background };
+                let p = json!({
+                    "conversation_id": ID, "agent_state": "reviewing",
+                    "artifact_count": 3, "task_count": 1,
+                });
+                let obs = Agy.parse_hook(&frame(TITLE, p), &mut seat.rec);
+                assert_ne!(obs.signal, Some(Signal::TurnStarted), "no turn is running");
+                assert!(!plan(&obs));
+
+                // A text file and a private one fill the tray too, owing no note.
+                seat.rec.agy_background_tasks = 0;
+                seat.prompt(false);
+                assert!(seat.rec.agy_tray.is_empty(), "a prompt empties the tray");
+                seat.write("probe.txt", Some((true, false)));
+                seat.write("scratch.md", Some((false, false)));
+                seat.stop();
+                assert!(!plan(&seat.title("reviewing", 5)));
+                assert_eq!(seat.rec.agy_tray.len(), 2);
+            });
+        }
+
+        #[test]
+        fn a_feedback_request_in_the_tray_is_still_the_plan() {
+            let root = tempfile::tempdir().unwrap();
+            with_test_home(root.path(), || {
+                // Nothing witnessed since the prompt: the review is agy's own.
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.stop();
+                assert!(plan(&seat.title("reviewing", 1)), "an unseen write stays in the pane");
+
+                // A summary, then the same file rewritten asking for feedback.
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("proposal.md", Some((true, false)));
+                seat.write("proposal.md", Some((true, true)));
+                seat.stop();
+                let obs = seat.title("reviewing", 1);
+                assert!(plan(&obs));
+                assert!(obs.agy_candidate.is_some(), "the witnessed plan binds");
+
+                // A feedback text file beside a summary.
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("summary.md", Some((true, false)));
+                seat.write("decide.txt", Some((true, true)));
+                seat.stop();
+                assert!(plan(&seat.title("reviewing", 2)));
+
+                // A plan this daemon never saw written: its sidecar says so.
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("notes.md", Some((true, false)));
+                std::fs::write(seat.dir.join("unseen.md"), "# Plan").unwrap();
+                std::fs::write(
+                    seat.dir.join("unseen.md.metadata.json"),
+                    r#"{"userFacing": true, "requestFeedback": true}"#,
+                )
+                .unwrap();
+                seat.stop();
+                assert!(plan(&seat.title("reviewing", 3)));
+
+                // One approved before the last prompt asks nothing now.
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.rec.agy_tray_since = mesimon_core::clock::now_ms() + 60_000;
+                seat.write("later.md", Some((true, false)));
+                seat.stop();
+                assert!(!plan(&seat.title("reviewing", 4)), "an old sidecar is no plan");
+            });
+        }
+
+        #[test]
+        fn the_tray_empties_on_a_prompt_an_idle_report_a_switch_and_an_exit() {
+            let root = tempfile::tempdir().unwrap();
+            with_test_home(root.path(), || {
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("summary.md", Some((true, false)));
+                assert_eq!(seat.rec.agy_tray.len(), 1);
+                seat.prompt(false);
+                assert!(seat.rec.agy_tray.is_empty(), "a prompt from a person");
+
+                seat.write("summary.md", Some((true, false)));
+                seat.stop();
+                let obs = seat.title("idle", 3);
+                assert!(seat.rec.agy_tray.is_empty(), "idle is nothing left to review");
+                assert!(obs.metadata_changed);
+                // Then a review no write explains is agy's own again.
+                assert!(plan(&seat.title("reviewing", 3)));
+
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("summary.md", Some((true, false)));
+                let p = json!({"conversation_id": "fed456", "agent_state": "idle"});
+                let _ = Agy.parse_hook(&frame(TITLE, p), &mut seat.rec);
+                assert!(seat.rec.agy_tray.is_empty(), "a switch starts another tray");
+
+                // Another conversation's entry explains nothing here.
+                let mut seat = Seat::new(root.path());
+                seat.rec.agy_tray = vec![AgyTray {
+                    lead: "fed456".into(),
+                    name: "summary.md".into(),
+                    feedback: false,
+                }];
+                assert!(plan(&seat.title("reviewing", 1)));
+
+                // A park keeps the tray for the wake; an exit lets it go.
+                let mut seat = Seat::new(root.path());
+                seat.prompt(false);
+                seat.write("summary.md", Some((true, false)));
+                seat.rec.set_state(SessionState::Sleeping);
+                seat.rec.set_state(SessionState::Spawning);
+                assert_eq!(seat.rec.agy_tray.len(), 1);
+                seat.rec.set_state(SessionState::Exited { reason: ExitReason::Killed });
+                assert!(seat.rec.agy_tray.is_empty());
+            });
+        }
     }
 
     #[test]

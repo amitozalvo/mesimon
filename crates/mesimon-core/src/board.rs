@@ -522,6 +522,19 @@ pub struct SessionRecord {
     /// Each file's last successful classification, the newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agy_classified: Vec<AgyClassified>,
+    /// The artifacts written in the lead conversation since its last prompt
+    /// from a person (T-1640): agy 1.5.21 reports `reviewing` after any
+    /// artifact write, whatever its metadata, until the next such prompt.
+    /// Each entry says whether its write asked for feedback; only one that
+    /// did makes that report a plan to review. Persisted, kept across a park
+    /// (a resumed agy keeps its tray), let go with the conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agy_tray: Vec<AgyTray>,
+    /// When the last prompt from a person reached the lead (T-1640), in
+    /// epoch ms; 0 is unknown. A feedback sidecar written since then is a
+    /// plan waiting, witnessed or not.
+    #[serde(default, skip_serializing_if = "crate::board::zero_reviews")]
+    pub agy_tray_since: u64,
     /// Ephemeral observations of agy's lead turn and the work its title lists.
     #[serde(skip)]
     pub agy_stop: AgyStop,
@@ -938,6 +951,8 @@ impl SessionRecord {
             agy_pending: Vec::new(),
             agy_witness: 0,
             agy_classified: Vec::new(),
+            agy_tray: Vec::new(),
+            agy_tray_since: 0,
             agy_stop: AgyStop::None,
             agy_background_tasks: 0,
             codex_generation: None,
@@ -1037,6 +1052,10 @@ impl SessionRecord {
                 }
             } else if state != SessionState::Spawning {
                 self.agy_parked_review = None;
+                // An exit, a death or a loss ends the conversation's tray;
+                // a park keeps it for the wake (T-1640).
+                self.agy_tray.clear();
+                self.agy_tray_since = 0;
             }
             self.agy_review_count = 0;
             self.agy_artifact = AgyArtifact::Unseen;
@@ -2574,6 +2593,18 @@ pub struct AgyClassified {
     pub public: bool,
 }
 
+/// One artifact agy holds in its review tray since the lead's last prompt
+/// from a person (T-1640), and whether its write asked for feedback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgyTray {
+    pub lead: String,
+    pub name: String,
+    #[serde(default)]
+    pub feedback: bool,
+}
+
+/// The most artifacts one seat keeps in its tray.
+pub const AGY_TRAY_MAX: usize = 32;
 /// The most artifacts one seat holds for its next notes write.
 pub const AGY_TOUCHED_MAX: usize = 16;
 /// The most artifact notes one seat owes at once, waiting reads included.
@@ -4876,6 +4907,30 @@ mod tests {
     /// T-577: a record reports through the mod alone when its launch took
     /// the mod and passed no hook set; one an earlier build launched on the
     /// mod still has `--settings` and its hook set until its next wake.
+    /// An agy seat's review tray (T-1640) is absent from an older record
+    /// and from one with nothing in it, and survives a save.
+    #[test]
+    fn an_agy_tray_is_optional_and_round_trips() {
+        let mut rec = SessionRecord::new(
+            uuid::Uuid::new_v4(),
+            SessionKind::Agy,
+            ulid::Ulid::new(),
+            Vec::new(),
+            "/repo".into(),
+            SessionState::Idle { stop_reason: StopReason::EndTurn },
+        );
+        let bare = serde_json::to_value(&rec).unwrap();
+        assert!(bare.get("agy_tray").is_none() && bare.get("agy_tray_since").is_none());
+        let old: SessionRecord = serde_json::from_value(bare).unwrap();
+        assert!(old.agy_tray.is_empty() && old.agy_tray_since == 0);
+        rec.agy_tray =
+            vec![AgyTray { lead: "lead".into(), name: "summary.txt".into(), feedback: false }];
+        rec.agy_tray_since = 5;
+        let back: SessionRecord =
+            serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        assert_eq!((back.agy_tray, back.agy_tray_since), (rec.agy_tray, 5));
+    }
+
     #[test]
     fn frames_ride_the_mod_only_where_no_hook_set_was_passed() {
         let rec = |road, argv: &[&str]| {

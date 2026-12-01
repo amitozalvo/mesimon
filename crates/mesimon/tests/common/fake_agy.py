@@ -382,7 +382,9 @@ def main():
         if agent_state == "reviewing":
             if st.get("review_mode") is not None:
                 payload["cycle_mode"] = st["review_mode"]
-            payload["artifact_count"] = len(st["artifacts"])
+            # agy 1.5.21 counts every artifact the conversation holds,
+            # not the tray's (T-1640): `artifact_total` models that.
+            payload["artifact_count"] = st.get("artifact_total") or len(st["artifacts"])
         if pending:
             payload["tool_confirmation_pending"] = True
         run(title, payload)
@@ -608,6 +610,7 @@ def main():
             st["review"] = None
             st["artifacts"] = []
             st["review_cursor"] = 0
+            st["tray"] = False
             begin(words, "turn")
 
     def finish_response():
@@ -617,6 +620,11 @@ def main():
                                   "output_tokens": 30, "content": "done: " + st["words"]})
         st["steps"] += 1
 
+    def lead_idle():
+        # agy 1.5.21 reports `reviewing` while its tray holds an artifact
+        # written since the last prompt, whatever its metadata (T-1640).
+        return "reviewing" if st.get("tray") and st["artifacts"] else "idle"
+
     def stop():
         if not st["working"]:
             return
@@ -625,7 +633,7 @@ def main():
         st["footer"] = "? for shortcuts"
         finish_response()
         hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "error": ""})
-        report("idle")
+        report(lead_idle())
         if st["queued"]:
             begin(st["queued"].pop(0), "queued")
 
@@ -676,7 +684,7 @@ def main():
                 st["working"] = False
                 st["footer"] = "? for shortcuts"
                 paint()
-                report("idle")
+                report(lead_idle())
             return
 
         # ask_question dialog
@@ -1016,6 +1024,32 @@ def main():
                     else:
                         stop()
                         paint()
+                elif cue in ("report-tray", "write-tray"):
+                    # agy 1.5.21 (T-1640): an artifact meant for the person
+                    # and asking nothing, written into a conversation that
+                    # already holds two; `report-tray` then ends the turn,
+                    # whose report is `reviewing` counting all three. The
+                    # tray stays until a prompt from a person; a task's wake
+                    # keeps it. `write-tray` leaves the turn running.
+                    artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
+                    os.makedirs(artifact_dir, exist_ok=True)
+                    path = os.path.join(artifact_dir, "summary.md")
+                    with open(path, "w") as file:
+                        file.write(body)
+                    with open(path + ".metadata.json", "w") as meta:
+                        json.dump({"summary": "a summary", "userFacing": True}, meta)
+                    hook("PostToolUse", {"artifactDirectoryPath": artifact_dir, "toolCall": {
+                        "id": "write-" + str(st["steps"]), "name": "write_file", "args": {
+                            "Path": path, "ArtifactMetadata": {"UserFacing": True, "RequestFeedback": False}
+                        }}})
+                    st["artifacts"] = ["summary.md"]
+                    st["artifact_total"] = 3
+                    st["review"] = "closed"
+                    st["review_mode"] = "auto"
+                    st["tray"] = True
+                    if cue == "report-tray":
+                        stop()
+                    paint()
                 elif cue == "timer-stop":
                     st["timers"] = ["[15:22:54] 1h 37m timer running"]
                     st["working"] = False
@@ -1023,7 +1057,7 @@ def main():
                     finish_response()
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": False, "error": ""})
                     paint()
-                    report("idle")
+                    report(lead_idle())
                 elif cue == "background-wake":
                     st["timers"] = []
                     st["working"] = True
@@ -1043,7 +1077,7 @@ def main():
                     st["footer"] = "? for shortcuts"
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "error": ""})
                     paint()
-                    report("idle")
+                    report(lead_idle())
                 elif cue in ("auto-proposal", "auto-pair"):
                     artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
                     os.makedirs(artifact_dir, exist_ok=True)

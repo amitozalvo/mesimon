@@ -56443,3 +56443,71 @@ Checks:
     person.
 - **Owed:** the full workspace suite after merge (`mcp.rs`, the `crown.json` schema and
   `server.rs`).
+
+## An agy artifact that asks nothing never holds the seat on a plan (T-1640, 2026-12-01)
+
+An agy crown that wrote a `UserFacing: true, RequestFeedback: false` summary sat at
+`RequiresAction { Plan }` ("review in agy's pane"), and `drain_crown_wakes` held every worker
+wake: 01:15–11:10 and 12:07–19:01 on 2026-12-01. Neither turn wrote a feedback request. The
+title arm read any `reviewing` with `artifact_count > 0` as a plan.
+
+**Measured on agy 1.5.21** (a private tmux, logging title and hook commands, `gemini-4-neon-low`):
+- Any artifact write puts the lead at `reviewing` right after its `Stop`, whatever its metadata:
+  public, feedback, `UserFacing: false`, and a `.txt` as well as a `.md`. No `idle` title comes
+  between the `Stop` and the `reviewing`.
+- `artifact_count` counts every artifact the conversation holds (2 after a second write), while
+  the pane's tray line says `1 artifact · /artifact to review`. Idle titles carry the count once
+  one exists, and omit it before.
+- A prompt from a person (and `/compact`, a first invocation) ends `reviewing`: the turn ends
+  `idle` with the count unchanged. A timer's wake (agy's `SYSTEM_MESSAGE` invocation) keeps it,
+  which is why the seat fell back to Plan after each wake (12:13, 01:15:41 in the live log).
+- The composer accepts words under the tray: the person's phone prompt went in at 19:01 while the
+  seat sat on Plan.
+
+**What changed.** `SessionRecord::agy_tray` (`AgyTray { lead, name, feedback }`, persisted) holds
+every artifact written in the lead conversation since its last prompt from a person, with
+whether that write asked for feedback; `agy_tray_since` is that prompt's time. The tray is
+emptied by:
+- a prompt from a person;
+- an `idle` title;
+- a conversation switch;
+- a `FreshWhenHistoryMissing` wake;
+- an exit;
+- a dead seat at load.
+
+A park keeps it. `artifacts::tray_only` reads a `reviewing` title as an idle lead (passed to
+`title_signal` as `idle`, so parks, Esc inference and turn ends are unchanged) when all of these
+hold:
+- no plan is witnessed, bound or parked;
+- the tray holds at least one entry for this lead and none asks for feedback;
+- no sidecar in the lead's folder modified since the prompt asks for feedback (a write this
+  daemon did not see).
+
+`artifacts::written` now witnesses a file of any name for the tray; only a `.md` is a note or a
+plan, as before. `control_observe_agy` resets the phone's agy dialog on such a `reviewing` as on
+`idle`: an Esc out of a dialog behind a tray is reported that way.
+
+**Refuted.**
+- Comparing `artifact_count` with the tray: it counts the whole conversation.
+- Scanning the folder's sidecars alone: an approved plan's sidecar keeps
+  `requestFeedback: true` (`raise_hand_inline_proposal.md`, approved 00:07), so it would trap
+  again. Only sidecars modified since the last prompt count.
+- An unreadable sidecar as a plan: one caught half-written would hold the seat until the next
+  prompt.
+
+**Known limit, open.** The count being the conversation's total means a plan written in a
+conversation that already holds artifacts reads `artifact_count > 1`. `artifacts::observe` then
+leaves it in the pane (`PaneOnly`) rather than binding it for the board, phone and crown. The probe
+reproduced it at `artifact_count: 5`. It is a separate ticket.
+
+- **Checks:**
+  - unit: `agents::agy::tests::tray::*` (three; two fail with the rule off),
+    `store::load_keeps_a_parked_agy_review_only_for_its_wake` (the tray at load),
+    `board::an_agy_tray_is_optional_and_round_trips`;
+  - e2e: `agy_e2e::an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes` (fails with
+    the rule off: "stuck at RequiresAction { reason: Plan }") and
+    `agy_e2e::escaping_a_dialog_behind_a_tray_that_asks_nothing_clears_the_phone_card` (fails
+    with the `control_observe_agy` change reverted). `fake_agy.py` gained `report-tray` /
+    `write-tray`, a total count, and `reviewing` at every lead idle while its tray stands;
+  - `cargo ut`, `agy_e2e::`;
+  - the full workspace suite is owed after merge (`board.rs` schema, `server.rs`).

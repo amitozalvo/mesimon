@@ -2709,6 +2709,116 @@ fn agy_crown_keeps_an_unconfirmed_delivery_across_restart() {
     });
 }
 
+/// agy 1.5.21 reports `reviewing` after any artifact write, an artifact
+/// that asks nothing included, and again at the end of a task's wake, until
+/// a prompt from a person (T-1640). That is no plan: the agy crown's seat
+/// stays idle and a worker's delivery wakes it, where it once sat on
+/// "review in agy's pane" holding every wake for hours.
+#[test]
+fn an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes() {
+    let Some(bed) = Bed::boot("agy-crown-tray", true) else { return };
+    let h = &bed.h;
+    let mut c = h.client("agy-crown-tray");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id, .. } = start(&mut c, crown, true) else {
+        panic!("agy crown did not start");
+    };
+    bed.await_prompt(0, "turn", "Coordinate");
+    c.await_state(id, "crown running", |s| *s == SessionState::Running);
+    let idle = |s: &SessionState| matches!(s, SessionState::Idle { .. });
+    let unheld = |c: &mut TestClient, when: &str| {
+        let rec = c.record(id);
+        assert!(idle(&rec.state), "{when}: {:?}", rec.state);
+        assert_eq!(rec.agy_review_count, 0, "{when}: no review is open");
+        assert!(rec.agy_plan_request.is_none(), "{when}");
+        assert_eq!(rec.detail, None, "{when}: nothing to review in the pane");
+    };
+
+    bed.cue_with("report-tray", "# Summary\n\nNothing to decide.\n");
+    c.await_state(id, "crown idle behind its tray", idle);
+    unheld(&mut c, "the turn that wrote the summary");
+    wait_until(Duration::from_secs(10), "the summary's note", || {
+        c.board().ticket(crown).unwrap().notes.iter().any(|n| {
+            n.artifact
+                .as_ref()
+                .and_then(|a| a.opens.agy_file())
+                .is_some_and(|(_, f)| f == "summary.md")
+        })
+    });
+
+    // A task's wake keeps agy's tray: its end is `reviewing` again.
+    bed.cue("timer-stop");
+    c.await_state(id, "crown parked on its timer", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::Background }
+    });
+    bed.cue("background-wake");
+    c.await_state(id, "the timer's wake runs", |s| *s == SessionState::Running);
+    bed.cue("timer-done");
+    c.await_state(id, "crown idle after the wake", idle);
+    unheld(&mut c, "the timer's wake");
+
+    // A worker's delivery wakes the crown through its tray.
+    assert!(matches!(
+        c.request(Command::SetAgentProvider { provider: AgentProvider::ClaudeCode }),
+        Response::Ok
+    ));
+    let worker = ticket(&mut c, "Ship a change");
+    let key = c.key_of(worker);
+    assert!(matches!(c.crown_start(id, &key, "shared_checkout"), Response::AgentStarted { .. }));
+    let worker_session = c.board().live_agent(worker).unwrap().id;
+    h.prompt_turn(&mut c, worker_session);
+    commit(&h.repo, "delivery.txt");
+    h.end_turn(&mut c, worker_session);
+    wait_until(Duration::from_secs(45), "the delivery reaches the crown's pane", || {
+        bed.prompts().get(1).is_some_and(|(how, text)| {
+            how == "turn" && text.contains(&format!("{key} \"Ship a change\" delivered"))
+        })
+    });
+    wait_until(Duration::from_secs(15), "the wake is delivered", || {
+        feed_count(h, "crown_wake_delivered", crown) == 1
+    });
+}
+
+/// A dialog dismissed behind an artifact that asks nothing (T-1640): agy
+/// 1.5.21 reports the Esc as `reviewing`, the lead idle at its composer,
+/// and the phone's card goes with the dialog.
+#[test]
+fn escaping_a_dialog_behind_a_tray_that_asks_nothing_clears_the_phone_card() {
+    let Some((bed, http_port)) = Bed::boot_with_relay("agy-tray-esc") else { return };
+    let mut c = TestClient::connect(&bed.h.paths.orch_sock());
+    agy_board(&mut c);
+    let mut phone = TestPhone::pair(&mut c, http_port);
+    let t = ticket(&mut c, "Summarise then ask");
+    let Response::Spawned { id, .. } = start(&mut c, t, true) else { panic!("spawn agy") };
+    bed.await_prompt(0, "turn", "Summarise then ask");
+    c.await_state(id, "agy working", |s| *s == SessionState::Running);
+    bed.cue_with("write-tray", "# Summary\n\nNothing to decide.\n");
+    bed.cue_dialog(serde_json::json!({
+        "id": "call-cmd-esc",
+        "name": "run_command",
+        "args": { "CommandLine": "printf escaped" },
+    }));
+    let p = phone.await_permission(t, "run_command card");
+    assert_eq!(p.request, "call-cmd-esc");
+    let rec = c.board().session(id).unwrap().clone();
+    bed.keys(&rec, &["Escape"]);
+    c.await_state(id, "the Esc leaves the lead idle", |s| matches!(s, SessionState::Idle { .. }));
+    wait_until(Duration::from_secs(10), "the card goes with the dialog", || {
+        phone.agent(t).permission.is_none()
+    });
+    let rec = c.record(id);
+    assert_eq!(rec.agy_review_count, 0, "a tray that asks nothing is no review");
+    assert_eq!(rec.detail, None);
+}
+
 #[test]
 fn agy_reports_live_background_counts_to_the_crown() {
     let Some(bed) = Bed::boot("agy-background-count", true) else { return };

@@ -898,6 +898,12 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
         if !matches!(seat.state, SessionState::Sleeping | SessionState::Spawning) {
             seat.agy_parked_review = None;
         }
+        // A seat that died with the last daemon holds no tray; a live or
+        // parked one keeps its conversation's (T-1640).
+        if !seat.state.has_pane() && seat.state != SessionState::Sleeping {
+            seat.agy_tray.clear();
+            seat.agy_tray_since = 0;
+        }
         if seat.on_plan_dialog() && seat.agy_review_count == 0 {
             seat.agy_plan_request = None;
             seat.agy_review_count = 1;
@@ -2586,6 +2592,11 @@ pub(crate) mod tests {
                 state,
             );
             seat.agy_parked_review = Some("agy-plan/a/n:s/p.md".into());
+            seat.agy_tray = vec![mesimon_core::board::AgyTray {
+                lead: "a".into(),
+                name: "summary.md".into(),
+                feedback: false,
+            }];
             board.sessions.push(seat);
         }
         save_sessions(&paths, &board).unwrap();
@@ -2600,6 +2611,20 @@ pub(crate) mod tests {
         assert!(kept
             .iter()
             .all(|(s, k)| *k == matches!(s, SessionState::Sleeping | SessionState::Spawning)));
+        // A dead seat's tray goes with it; a parked or waking one keeps
+        // its conversation's (T-1640).
+        let trays: Vec<_> = load(&paths)
+            .unwrap()
+            .board
+            .sessions
+            .iter()
+            .map(|s| (s.state.clone(), s.agy_tray.len()))
+            .collect();
+        assert!(
+            trays.iter().all(|(s, n)| (*n == 1) == s.has_pane() || *s == SessionState::Sleeping),
+            "{trays:?}"
+        );
+        assert_eq!(trays.iter().filter(|(_, n)| *n == 1).count(), 2, "{trays:?}");
         cleanup(&dir, &paths);
     }
 

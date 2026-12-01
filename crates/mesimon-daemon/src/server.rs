@@ -25719,6 +25719,10 @@ impl Daemon {
                 }
                 rec.agy_conversation_id = None;
                 rec.transcript_path = None;
+                // The fresh conversation holds none of the old one's
+                // artifacts (T-1640).
+                rec.agy_tray.clear();
+                rec.agy_tray_since = 0;
             }
         }
         self.cleanup_resume_offers.remove(&id);

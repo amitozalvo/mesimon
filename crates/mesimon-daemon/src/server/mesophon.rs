@@ -4430,9 +4430,12 @@ impl Daemon {
                     }
                     if matches!(agent_state, Some("working" | "thinking")) {
                         self.close_agy_dialog(id, DialogEdge::Answered);
-                    } else if agent_state == Some("idle")
+                    } else if matches!(agent_state, Some("idle" | "reviewing"))
                         && !self.board.session(id).is_some_and(|s| s.agy_background_tasks > 0)
                     {
+                        // A `reviewing` that reaches here is a tray that asks
+                        // nothing (T-1640): a plan's review set its count and
+                        // returned above. The lead is idle all the same.
                         self.reset_agy_seat(id);
                     }
                 }
