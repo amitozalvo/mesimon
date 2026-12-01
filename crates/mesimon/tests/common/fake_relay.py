@@ -83,26 +83,36 @@ def unbound_control_verdict(h, board_id, board, boards):
     return "not_found"
 
 
-def host_publish_verdict(dev, wire_team_board, bound, boards):
-    """A host's `host` publish against its control board's binding (T-1636,
-    as mesimon-relay R5): `(code, None)` refuses it and changes nothing,
-    `(None, team_board)` takes it with the binding the control board keeps.
+def host_publish_verdict(dev, named, bound, boards):
+    """A host's `host` publish against its control board's binding, as
+    mesimon-relay T-1635 decides it (`control_publish`): `(code, None, purge)`
+    refuses it and changes nothing else, `(None, team_board, False)` takes it
+    with the binding the control board keeps.
 
-    Refused (`denied`): a host its team board removed, for the board it names
-    or the one it is bound to (T-1631); and a team board other than the live
-    board the control board is already bound to, which is never rebound.
-    Taken: a live binding stays whatever the publish names (none included);
-    one to no board, or to a deleted one, takes the publish's, else stays."""
-    for tb in {wire_team_board, bound} - {None}:
-        m = boards.get(tb, {}).get("members", {}).get(dev)
-        if m is not None and m.get("status") == "revoked":
-            return "denied", None
-    live = bound is not None and bound in boards
-    if live:
-        if wire_team_board is not None and wire_team_board != bound:
-            return "denied", None
-        return None, bound
-    return None, wire_team_board if wire_team_board is not None else bound
+    A board is live while the relay holds it (unshared is gone); the host
+    owns one in full as an active owner whose standing is not a pending
+    link. A host no longer an owner in full of the live board its control
+    board is bound to is refused, and the board loses its browsers, shelves
+    and mail (`purge`). Otherwise the binding answered is the live one, or
+    else the board the publish names where the host owns it in full; a
+    publish naming any other board is refused. What is stored stays a live
+    binding, else takes the owned board named, else keeps what was there."""
+    def live(b):
+        return b is not None and b in boards
+
+    def owner(b):
+        m = boards.get(b, {}).get("members", {}).get(dev) if live(b) else None
+        return (m is not None and m.get("role") == "owner"
+                and m.get("status", "active") == "active"
+                and m.get("standing", "active") == "active")
+
+    team = named if named is not None and owner(named) else None
+    if live(bound) and not owner(bound):
+        return "denied", None, True
+    binding = bound if live(bound) else team
+    if named is not None and binding != named:
+        return "denied", None, False
+    return None, (bound if live(bound) else (team if team is not None else bound)), False
 
 
 TEAM_KINDS = {
@@ -778,11 +788,20 @@ def main():
                         # board to another one (T-1636): refused, unanswered
                         # by `published`.
                         bound = state["hosts"].get(wire["board"], {}).get("team_board")
-                        refused, binding = host_publish_verdict(
+                        refused, binding, purge = host_publish_verdict(
                             dev, wire.get("team_board"), bound, teams["boards"])
                         if refused:
+                            # Said before the close, and the connection ends
+                            # (T-1635); a revoked host's board keeps nothing.
+                            h = state["hosts"].get(wire["board"])
+                            if purge and h is not None and h["device"] == dev:
+                                h["devices"] = set()
+                                h["invites"] = set()
+                                h["shelves"] = {}
+                                h["mail"] = {}
                             ws_send(conn, wlock, json.dumps({"kind": "error", "code": refused}))
-                            continue
+                            dump_control()
+                            break
                         if board is not None and board != wire["board"]:
                             old = state["hosts"].get(board)
                             if old and old["conn"] and old["conn"][0] is conn:

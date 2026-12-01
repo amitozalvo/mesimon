@@ -45,28 +45,55 @@ class UnboundControlVerdict(unittest.TestCase):
 
 
 class HostPublishVerdict(unittest.TestCase):
-    """A host publish against its control board's binding (T-1636, R5)."""
+    """A host publish against its control board's binding (T-1636, as
+    mesimon-relay T-1635's `control_publish`)."""
 
     def test_an_unbound_control_board_takes_the_team_board(self):
-        self.assertEqual(host_publish_verdict(HOST, BOARD, None, {BOARD: board()}), (None, BOARD))
+        self.assertEqual(host_publish_verdict(HOST, BOARD, None, {BOARD: board()}),
+                         (None, BOARD, False))
 
     def test_the_same_binding_is_taken_again(self):
-        self.assertEqual(host_publish_verdict(HOST, BOARD, BOARD, {BOARD: board()}), (None, BOARD))
+        self.assertEqual(host_publish_verdict(HOST, BOARD, BOARD, {BOARD: board()}),
+                         (None, BOARD, False))
 
     def test_another_team_board_over_a_live_binding_is_refused(self):
         boards = {BOARD: board(), OTHER: board()}
-        self.assertEqual(host_publish_verdict(HOST, OTHER, BOARD, boards), ("denied", None))
+        self.assertEqual(host_publish_verdict(HOST, OTHER, BOARD, boards),
+                         ("denied", None, False))
 
     def test_a_live_binding_outlives_a_publish_naming_none(self):
-        self.assertEqual(host_publish_verdict(HOST, None, BOARD, {BOARD: board()}), (None, BOARD))
+        self.assertEqual(host_publish_verdict(HOST, None, BOARD, {BOARD: board()}),
+                         (None, BOARD, False))
 
     def test_a_binding_to_a_deleted_board_takes_the_new_one(self):
-        self.assertEqual(host_publish_verdict(HOST, OTHER, BOARD, {OTHER: board()}), (None, OTHER))
+        self.assertEqual(host_publish_verdict(HOST, OTHER, BOARD, {OTHER: board()}),
+                         (None, OTHER, False))
 
-    def test_a_revoked_host_is_refused_for_either_board(self):
+    def test_naming_a_deleted_board_again_is_refused(self):
+        self.assertEqual(host_publish_verdict(HOST, BOARD, BOARD, {}), ("denied", None, False))
+
+    def test_naming_a_board_never_shared_is_refused(self):
+        self.assertEqual(host_publish_verdict(HOST, OTHER, None, {BOARD: board()}),
+                         ("denied", None, False))
+
+    def test_naming_a_board_the_host_does_not_own_in_full_is_refused(self):
+        pending = {"members": {HOST: {"role": "owner", "status": "active",
+                                      "standing": "pending_link"}}}
+        for b in (board(role="contributor"), pending, {"members": {}}):
+            self.assertEqual(host_publish_verdict(HOST, BOARD, None, {BOARD: b}),
+                             ("denied", None, False))
+
+    def test_a_host_revoked_from_its_bound_board_is_refused_and_purged(self):
         boards = {BOARD: board(status="revoked"), OTHER: board()}
-        self.assertEqual(host_publish_verdict(HOST, BOARD, None, boards), ("denied", None))
-        self.assertEqual(host_publish_verdict(HOST, OTHER, BOARD, boards), ("denied", None))
+        self.assertEqual(host_publish_verdict(HOST, OTHER, BOARD, boards),
+                         ("denied", None, True))
+        self.assertEqual(host_publish_verdict(HOST, None, BOARD, boards),
+                         ("denied", None, True))
+
+    def test_a_revoked_host_naming_its_board_unbound_is_refused(self):
+        boards = {BOARD: board(status="revoked")}
+        self.assertEqual(host_publish_verdict(HOST, BOARD, None, boards),
+                         ("denied", None, False))
 
 
 if __name__ == "__main__":

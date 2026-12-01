@@ -4396,6 +4396,12 @@ fn a_vault_signed_by_a_revoked_owner_is_read_again_for_its_coverage() {
     let key0 = b.state().key(0).unwrap();
     let newer = b.sealed(&mini, &key0, 0, object, 4, &body);
     assert_eq!(b.d.team_apply_record(&newer), ApplyOutcome::Rejected, "a newer one is not");
+    // Sealed at an epoch its signer's tenure does not cover (review of
+    // T-1636): not the record it signed as an owner.
+    let key1 = BoardKey::generate();
+    b.d.team.state.as_mut().unwrap().add_key(1, &key1);
+    let late = b.sealed(&mini, &key1, 1, object, 3, &body);
+    assert_eq!(b.d.team_apply_record(&late), ApplyOutcome::Rejected, "past its tenure");
     let record = b.sealed(&mini, &key0, 0, object, 3, &body);
     assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
     assert_eq!(b.state().seat_vault_epoch, Some(0), "its coverage is known");
@@ -4558,4 +4564,95 @@ fn an_order_past_the_wire_limit_is_rebalanced_before_it_is_projected() {
     assert!(a.order < z.order, "the order it showed");
     let saved = store::load_ticket_by_key(&b.d.paths, &z.short_key).unwrap();
     assert_eq!(saved.order, z.order, "saved");
+}
+
+/// Review of T-1636 (A-H1): a poison certificate a co-owner signed, dating
+/// another device near `u32::MAX`, is saved as that device's entry while it
+/// holds; once the founder cuts the co-owner and certifies the device at 1,
+/// the device's tenure is from 1, never held up at the poison's date.
+#[test]
+fn a_poisoned_entry_date_gives_way_to_the_founders_certificate() {
+    let mut b = Bed::new();
+    let me = b.local();
+    let a = DeviceKeys::from_seed(*b.author.seed());
+    let rogue = DeviceKeys::generate();
+    let c = DeviceKeys::generate();
+    let board = b.board();
+    let contributor = VerifiedMember {
+        public: me.public(),
+        display_name: "Dana".into(),
+        role: Role::Contributor,
+        active: true,
+    };
+    let mut certs = vec![
+        SeatCert::sign(&a, board, rogue.public(), 0, 1),
+        SeatCert::sign(&rogue, board, c.public(), u32::MAX - 1, 2),
+    ];
+    let first = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&rogue, "Amit", true),
+            owner_pin(&c, "Amit", true),
+            contributor.clone(),
+        ],
+        &certs,
+        &[],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 5, 0, first));
+    assert_eq!(b.state().seat_tenure[&c.id().to_hex()].from, u32::MAX - 1, "the poison saved");
+    certs.push(SeatCert::sign(&a, board, c.public(), 1, 3));
+    let cut = SeatRevocation::sign(&a, board, rogue.id(), 1, 4).unwrap();
+    let second = seat_directory(
+        &[
+            owner_pin(&a, "Amit", true),
+            owner_pin(&rogue, "Amit", false),
+            owner_pin(&c, "Amit", true),
+            contributor,
+        ],
+        &certs,
+        &[cut],
+    );
+    b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 6, 0, second));
+    assert_eq!(b.state().membership_revision, 6);
+    assert_eq!(b.state().seat_tenure[&c.id().to_hex()].from, 1, "the founder's certificate");
+    let k1 = BoardKey::generate();
+    assert!(b.d.team_historical_unwrap(&crypto::wrap(&k1, 1, board, &c, &me.public())));
+}
+
+/// Review of T-1636 (A-M6): a note edited so it no longer names a file lets
+/// that file's wait go, and a read again for missing chunks first settles
+/// what waits on a ticket no longer here, so it never reads the board again
+/// for it.
+#[test]
+fn an_edited_note_and_a_gone_ticket_leave_nothing_waiting() {
+    use mesimon_core::attachment::{Attachment, FileType, Kind};
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    let n = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("noted")));
+    let file = |bytes: &[u8]| {
+        let meta = Attachment {
+            id: ulid::Ulid::new(),
+            kind: Kind::File { name: "f.bin".into(), mime_type: FileType::Unknown },
+            bytes: bytes.len(),
+            width: 0,
+            height: 0,
+        };
+        attachment_sync::manifest(&meta, bytes)
+    };
+    let (kept, dropped) = (file(&[1; 8]), file(&[2; 8]));
+    let body = |manifests: Vec<_>| project::note_body_with(t, "files".into(), manifests);
+    b.apply(b.record(n, 1, 0, body(vec![kept.clone(), dropped.clone()])));
+    assert_eq!(b.state().awaiting_attachments.len(), 2);
+    b.apply(b.record(n, 2, 0, body(vec![kept.clone()])));
+    let waiting: Vec<_> =
+        b.state().awaiting_attachments.iter().map(|a| a.manifest.clone()).collect();
+    assert_eq!(waiting, vec![kept], "the dropped file no longer waits");
+    // Its ticket gone from here: the read again settles it, and reads nothing.
+    b.d.board.tickets.retain(|x| x.id != t);
+    b.d.team.state.as_mut().unwrap().cursor = 9;
+    b.d.team.head_seq = Some(9);
+    b.d.team_refetch_chunks();
+    assert!(b.state().awaiting_attachments.is_empty());
+    assert_eq!(b.state().cursor, 9, "the board is not read again for it");
 }

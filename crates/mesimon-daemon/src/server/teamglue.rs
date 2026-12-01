@@ -2715,7 +2715,11 @@ impl Daemon {
         let historical = state
             .seat_tenure
             .get(&author_hex)
-            .filter(|t| recovering_vault && t.public.id() == record.record.author)
+            .filter(|t| {
+                recovering_vault
+                    && t.public.id() == record.record.author
+                    && t.covers(record.record.epoch)
+            })
             .map(|t| t.public);
         let known = state.verified_members.get(&author_hex).cloned().or_else(|| {
             historical.map(|public| VerifiedMember {
@@ -3453,7 +3457,7 @@ impl Daemon {
             store::save_ticket(&self.paths, &updated)?;
             *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
             self.team.note_revs.remove(&note);
-            self.team_retire_note_attachments(note);
+            self.team_retire_note_attachments(note, |_| true);
             self.broadcast();
             return Ok(());
         }
@@ -4408,6 +4412,10 @@ impl Daemon {
     /// (T-1636): a read again counts against every one it was for, so one
     /// whose bytes never come stops asking while a later one still asks.
     pub(super) fn team_refetch_chunks(&mut self) {
+        // Whatever is complete, or whose ticket is gone, is settled first
+        // (review of T-1636): the board is read again only for what still
+        // waits on a ticket here.
+        self.team_assemble_attachments();
         let Some(state) = self.team.state.as_ref() else { return };
         let waiting: HashSet<(String, String)> = state
             .awaiting_attachments
@@ -4478,11 +4486,20 @@ impl Daemon {
         author: DeviceId,
         manifests: &[SharedAttachmentManifest],
     ) {
+        // What this note's earlier body named and this one no longer does
+        // is let go (review of T-1636, A-M6): an edit that drops a file
+        // never leaves it waiting.
+        let named: Vec<&SharedAttachmentManifest> = manifests
+            .iter()
+            .take(MAX_NOTE_ATTACHMENTS)
+            .filter(|m| attachment_sync::read_manifest(m).is_some())
+            .collect();
+        let author_hex = author.to_hex();
+        self.team_retire_note_attachments(note, |a| {
+            !(a.author == author_hex && named.iter().any(|m| **m == a.manifest))
+        });
         let Some(state) = self.team.state.as_mut() else { return };
-        for m in manifests.iter().take(MAX_NOTE_ATTACHMENTS) {
-            if attachment_sync::read_manifest(m).is_none() {
-                continue;
-            }
+        for m in named {
             let waiting = crate::team::state::AwaitingAttachment {
                 ticket,
                 note,
@@ -4497,17 +4514,22 @@ impl Daemon {
         self.team_assemble_attachments();
     }
 
-    /// A note deleted (T-1636, A-M6): what it still awaited is let go, its
-    /// staged chunks with it unless another awaited attachment shares them.
-    fn team_retire_note_attachments(&mut self, note: ulid::Ulid) {
+    /// A note deleted or edited (T-1636, A-M6): what it awaited that `stale`
+    /// picks is let go, its staged chunks with it unless another awaited
+    /// attachment shares them.
+    fn team_retire_note_attachments(
+        &mut self,
+        note: ulid::Ulid,
+        stale: impl Fn(&crate::team::state::AwaitingAttachment) -> bool,
+    ) {
         let Some(state) = self.team.state.as_mut() else { return };
-        if !state.awaiting_attachments.iter().any(|a| a.note == note) {
+        if !state.awaiting_attachments.iter().any(|a| a.note == note && stale(a)) {
             return;
         }
         let dir = attachment_sync::stage_dir(&self.paths.state_dir);
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.awaiting_attachments)
             .into_iter()
-            .partition(|a| a.note == note);
+            .partition(|a| a.note == note && stale(a));
         for a in &gone {
             let shared =
                 kept.iter().any(|b| b.author == a.author && b.manifest.sha256 == a.manifest.sha256);

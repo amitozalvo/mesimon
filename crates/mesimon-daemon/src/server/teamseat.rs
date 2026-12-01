@@ -206,15 +206,15 @@ pub(super) fn commit_directory(
     // device whose admission no valid certificate path carries any more (a
     // revocation of its issuer arrived that cuts before it) held no
     // authority, so its tenure goes and no key it wrapped is opened by it.
-    // Re-admitted later, it enters at the later certificate's epoch. An
-    // entry is never dated earlier than this device knew it, and a later
-    // directory may add a revocation, never lift one.
+    // Its entry is the chain's, from every certificate this device kept
+    // (so a directory leaving one out moves nothing), and a later directory
+    // may add a revocation, never lift one.
     let reached = checked.seat.tenure;
     state.seat_tenure.retain(|id, _| reached.contains_key(id));
     for (id, t) in reached {
         match state.seat_tenure.get_mut(&id) {
             Some(held) if held.public == t.public => {
-                held.from = held.from.max(t.from);
+                held.from = t.from;
                 held.until = held.until.min(t.until);
             }
             Some(_) => {}

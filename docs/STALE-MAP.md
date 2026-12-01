@@ -56126,12 +56126,10 @@ caught). The e2e fails with the Claude-only guard.
 Part of T-1612 (R5-rust): the eight findings of Astra round 3 (T-1624). The Teams gate is unchanged.
 Relay (R5-relay, T-1635) and Mesophon land apart; `fake_relay.py` follows the binding rule below.
 
-- **A-H1 tenure from valid paths.** `verify::reachable` treats a saved entry epoch as a floor,
-  not a fixed date: a certificate never dates it earlier, and once the certificate that admitted a
-  device falls (its issuer cut before it) the entry is the later one a valid certificate gives.
-  `commit_directory` rebuilds `seat_tenure` from the chain: a device it no longer reaches loses
-  its tenure (so `team_historical_unwrap` opens nothing it wrapped), and a readmitted one enters at
-  the later epoch (`from` only rises, `until` only falls).
+- **A-H1 tenure from valid paths.** `commit_directory` rebuilds `seat_tenure` from the chain: a
+  device it no longer reaches (its issuer cut before its certificate) loses its tenure, so
+  `team_historical_unwrap` opens nothing it wrapped, and a readmitted one enters at the later
+  epoch. Entry epochs: see the cold review below.
 - **A-H2 vault reread from a revoked signer.** While `seat_vault_epoch` is unknown, the seat vault
   at the revision already accepted is taken from its signer even when that owner has been revoked
   since, opened with the keys its `seat_tenure` certified, and its wraps open by the sender's
@@ -56187,3 +56185,36 @@ Verified: `cargo ut` (green); e2e `team_link`, `team_full_sync`, `team_adversari
 `mesophon_multihost`, `relay_sign_in`, `reorder` (11/11); `fake_relay_test.py` (12);
 `py_compile`; `git diff --check`. `team.json` and the seat-control object gained a defaulted
 field: the full workspace suite is owed after merge.
+
+Cold review (T-1543 Carbon, note `01M8RFKM6WJQN0ZMZHTQ9WDQFR`), one blocker, three fixes and a
+nit, each pinned:
+
+1. **A-H1 poison forward-dating.** The round's "saved entry is a floor" let a compromised
+   co-owner date a device at `u32::MAX - 1`, saved, and hold it there after the founder cut the
+   co-owner and certified the device at 1. Refuted, floor and fixed date both: `reachable` now
+   dates every non-root by the earliest certificate of a path that holds now (kept certificates
+   ride `Known::certs`, so a directory leaving one out moves nothing), roots keep
+   `entry_epochs`'s, `commit_directory` takes the chain's `from`, and `Known::fixed` answers 0 for
+   the genesis owner before any saved entry
+   (`a_device_enters_where_a_valid_path_says_never_at_a_saved_date`,
+   `a_poisoned_entry_date_gives_way_to_the_founders_certificate`).
+2. **A-H4.** A grant file that failed to save still publishes the shorter list, drives
+   keep-awake and broadcasts (the retry finds nothing left to withdraw), and the start's
+   reconcile marks a failed save `grants_unsaved`
+   (`a_withdrawal_the_start_could_not_save_is_saved_by_the_tick`).
+3. **A-H6.** mesimon-relay T-1635 says `denied` and closes the connection: `Offline` keeps the
+   refusal's words and paces the reconnection by `publish_retry`. A publish coalesced behind the
+   refused one is kept, sent at once when it carries another (control board, team board), else by
+   the tick once the pause ends
+   (`a_refusal_paces_the_reconnection_and_keeps_what_waited_behind_it`). `fake_relay.py`'s
+   `host_publish_verdict` is T-1635's `control_publish`: a board counts while held, an owner only
+   active and not a pending link, a host no longer owning its live bound board is refused and the
+   board purged, a publish naming a board other than the binding answered is refused, and every
+   refusal closes the connection (16 cases in `fake_relay_test.py`).
+4. **A-M6.** A note edit that no longer names a file retires that file's wait, and
+   `team_refetch_chunks` assembles first, so an absent ticket's entry never reads the board again
+   (`an_edited_note_and_a_gone_ticket_leave_nothing_waiting`).
+5. **Nit (A-H2).** The revoked signer's vault is taken only at a board epoch its tenure covers.
+
+Verified: `cargo ut` (green); the six e2e files (11/11); `fake_relay_test.py` (16); `py_compile`;
+`git diff --check`.

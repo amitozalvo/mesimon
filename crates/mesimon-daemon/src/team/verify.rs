@@ -212,7 +212,7 @@ fn settle(
 ) -> Option<(Reach, BTreeMap<DeviceId, u32>)> {
     let mut accepted: BTreeMap<DeviceId, u32> = known.cutoffs.clone();
     for _ in 0..=2 * MAX_SEAT_HISTORY {
-        let reach = reachable(roots, entry, known, board, certs, &accepted);
+        let reach = reachable(roots, entry, board, certs, &accepted);
         let mut next: BTreeMap<DeviceId, u32> = known.cutoffs.clone();
         for r in revocations {
             if !admits(r, board, &reach, &accepted) {
@@ -277,10 +277,12 @@ pub struct Known {
 
 impl Known {
     fn fixed(&self, device: DeviceId, genesis: Option<DevicePublic>) -> Option<u32> {
-        self.entered
-            .get(&device.to_hex())
-            .copied()
-            .or_else(|| genesis.filter(|g| g.id() == device).map(|_| 0))
+        // The genesis owner entered at 0 whatever was saved for it (T-1636):
+        // a saved entry is never the genesis owner's word against itself.
+        genesis
+            .filter(|g| g.id() == device)
+            .map(|_| 0)
+            .or_else(|| self.entered.get(&device.to_hex()).copied())
     }
 }
 
@@ -376,15 +378,17 @@ fn entry_epochs(
 
 /// Device → (keys, the epoch it entered the seat at): every anchor at its
 /// entry epoch, and every subject of a causal certificate from a reachable
-/// issuer, issued before that issuer was revoked. An entry this device
-/// already knows is a floor (T-1636, A-H1): no certificate dates it
-/// earlier, and once the certificate that admitted it no longer counts (its
-/// issuer cut before it), the entry is the later one a valid certificate
-/// gives, never the old one.
+/// issuer, issued before that issuer was revoked. A root's entry is
+/// `entry`'s; every other device enters at the earliest certificate of a
+/// path that holds now (T-1636, A-H1), whatever was saved before: a
+/// certificate this device kept is in `certs` (`Known::certs`), so a
+/// directory that leaves it out moves nothing, and one whose issuer was cut
+/// before it no longer dates the entry, early or late. So neither a
+/// certificate that fell nor a poison one dated near `u32::MAX` holds a
+/// device's entry once a valid path names it earlier.
 fn reachable(
     anchors: &BTreeMap<String, DevicePublic>,
     entry: &BTreeMap<DeviceId, u32>,
-    known: &Known,
     board: BoardId,
     certs: &[SeatCert],
     revoked_at: &BTreeMap<DeviceId, u32>,
@@ -394,6 +398,7 @@ fn reachable(
         .filter(|(id, public)| public.id().to_hex() == **id)
         .map(|(_, public)| (public.id(), (*public, entry.get(&public.id()).copied().unwrap_or(0))))
         .collect();
+    let roots: BTreeSet<DeviceId> = reach.keys().copied().collect();
     loop {
         let mut grew = false;
         for c in certs {
@@ -404,8 +409,10 @@ fn reachable(
             {
                 continue;
             }
-            let fixed = known.entered.get(&subject.to_hex()).copied();
-            let at = fixed.map_or(c.issued_epoch, |f| f.max(c.issued_epoch));
+            if roots.contains(&subject) {
+                continue;
+            }
+            let at = c.issued_epoch;
             match reach.get_mut(&subject) {
                 Some((public, epoch)) if *public == c.subject => {
                     if at < *epoch {
@@ -649,38 +656,54 @@ mod tests {
         assert_eq!(v.tenure[&s.b.id().to_hex()].from, 2);
     }
 
-    /// A-H1 (T-1636): an entry this device saved is a floor, not a fixed
+    /// A-H1 (T-1636): a device's entry is the chain's now, never a saved
     /// date. Once the certificate that admitted C falls (its issuer B cut
     /// before it), C is not reached; certified again later, C enters at the
-    /// later epoch, never the one it was first saved at; and no certificate
-    /// dates it below what was saved.
+    /// later epoch. And a poison certificate from B dating C near `u32::MAX`
+    /// holds nothing once A cuts B and certifies C at 1, though that date was
+    /// saved: C enters at 1.
     #[test]
-    fn a_saved_entry_is_a_floor_once_its_admission_falls() {
+    fn a_device_enters_where_a_valid_path_says_never_at_a_saved_date() {
         let s = seat();
         let none = BTreeSet::new();
         let ab = SeatCert::sign(&s.a, s.board, s.b.public(), 0, 1);
         let bc = SeatCert::sign(&s.b, s.board, s.c.public(), 3, 2);
-        let known = Known {
-            entered: [(s.b.id().to_hex(), 0), (s.c.id().to_hex(), 3)].into(),
+        let known = |c_at: u32| Known {
+            entered: [(s.b.id().to_hex(), 0), (s.c.id().to_hex(), c_at)].into(),
             genesis: Some(s.a.public()),
             ..Known::default()
         };
         let a_cuts_b = SeatRevocation::sign(&s.a, s.board, s.b.id(), 2, 3).unwrap();
         let dir = members(&[ab.clone(), bc.clone()], &[a_cuts_b.clone()]);
-        let v =
-            verify_owner_graph(&anchors(&[&s.a]), &known, &none, s.board, &dir, s.a.id()).unwrap();
+        let v = verify_owner_graph(&anchors(&[&s.a]), &known(3), &none, s.board, &dir, s.a.id())
+            .unwrap();
         assert!(!v.tenure.contains_key(&s.c.id().to_hex()), "C's admission fell with B's cut");
         let ac = SeatCert::sign(&s.a, s.board, s.c.public(), 5, 4);
-        let dir = members(&[ab.clone(), bc.clone(), ac.clone()], &[a_cuts_b.clone()]);
-        let v =
-            verify_owner_graph(&anchors(&[&s.a]), &known, &none, s.board, &dir, s.a.id()).unwrap();
+        let dir = members(&[ab.clone(), bc, ac], &[a_cuts_b]);
+        let v = verify_owner_graph(&anchors(&[&s.a]), &known(3), &none, s.board, &dir, s.a.id())
+            .unwrap();
         assert_eq!(v.tenure[&s.c.id().to_hex()].from, 5, "re-admitted at the later epoch");
-        let early = SeatCert::sign(&s.a, s.board, s.c.public(), 1, 5);
-        let dir = members(&[ab, bc, ac, early], &[a_cuts_b]);
-        let v =
-            verify_owner_graph(&anchors(&[&s.a]), &known, &none, s.board, &dir, s.a.id()).unwrap();
-        assert_eq!(v.tenure[&s.c.id().to_hex()].from, 3, "never below what was saved");
+        // The poison: B dates C at u32::MAX - 1, and that was saved.
+        let poison = SeatCert::sign(&s.b, s.board, s.c.public(), u32::MAX - 1, 5);
+        let a_cuts_b_at_1 = SeatRevocation::sign(&s.a, s.board, s.b.id(), 1, 6).unwrap();
+        let ac1 = SeatCert::sign(&s.a, s.board, s.c.public(), 1, 7);
+        let dir = members(&[ab, poison, ac1], &[a_cuts_b_at_1]);
+        let v = verify_owner_graph(
+            &anchors(&[&s.a]),
+            &known(u32::MAX - 1),
+            &none,
+            s.board,
+            &dir,
+            s.a.id(),
+        )
+        .unwrap();
+        assert_eq!(v.tenure[&s.c.id().to_hex()].from, 1, "the poison holds nothing");
         assert!(owners(&v).contains(&s.c.id().to_hex()));
+        // A saved entry for the genesis owner is never its own entry.
+        let lying = Known { entered: [(s.a.id().to_hex(), 9)].into(), ..known(1) };
+        let v =
+            verify_owner_graph(&anchors(&[&s.a]), &lying, &none, s.board, &dir, s.a.id()).unwrap();
+        assert_eq!(v.tenure[&s.a.id().to_hex()].from, 0);
     }
 
     /// Forward-dating: a co-owner cannot gag the genesis owner with a poison

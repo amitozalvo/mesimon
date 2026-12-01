@@ -103,6 +103,8 @@ pub(super) use crate::team::state::SeatControlCache as SeatCache;
 const WITHDRAWN_KEEP: usize = 64;
 /// The pause before a publish the relay refused is asked again (T-1636).
 const PUBLISH_RETRY: Duration = Duration::from_secs(30);
+/// What the person reads while a refused publish waits (T-1636).
+const PUBLISH_REFUSED: &str = "the relay refused this board's Remote Control binding";
 /// A board disabled before the relay heard it had no devices left (T-698):
 /// until the relay acknowledges an empty list for it, its browsers could
 /// still read their shelves there, so the host keeps connecting to say so.
@@ -1058,7 +1060,8 @@ impl Daemon {
             && Instant::now() >= self.control.publish_retry
         {
             let want = self.control.stored.as_ref().map(|s| s.board).zip(self.control_seat_board());
-            if want.is_some() && self.control.bound != want {
+            // A publish that waited behind a refusal goes once its pause ends.
+            if (want.is_some() && self.control.bound != want) || self.control.publish_pending {
                 self.control_publish();
             }
         }
@@ -1201,8 +1204,15 @@ impl Daemon {
                 self.control.jobs = None;
                 self.control.peers.clear();
                 self.control.forget_binding();
-                self.control.error = Some("relay unavailable or does not support Mesophon".into());
-                self.control.retry = Instant::now() + Duration::from_secs(5);
+                // A refusal closes the connection after it (mesimon-relay
+                // T-1635): its pause paces the reconnection too, whose
+                // `Online` publishes afresh, and its words stay the reason.
+                let now = Instant::now();
+                if self.control.publish_retry <= now {
+                    self.control.error =
+                        Some("relay unavailable or does not support Mesophon".into());
+                }
+                self.control.retry = (now + Duration::from_secs(5)).max(self.control.publish_retry);
             }
             NetEvent::Frame(Wire::Peer { peer, device, name, public, proof, challenge }) => {
                 self.control_peer(peer, device, name, public, proof, challenge)
@@ -1252,7 +1262,9 @@ impl Daemon {
             // board other than the one the control board is bound to, or a
             // host the team board removed. Nothing of it is bound; a binding
             // to another pair is no longer known to hold either. Asked again
-            // after a pause, never at once.
+            // after a pause, never at once. A publish that waited behind it
+            // is kept (review of T-1636): sent now when what it would carry
+            // is another binding than the refused one, else after the pause.
             NetEvent::Frame(Wire::Error { .. }) => {
                 if let Some((control_board, team_board)) = self.control.in_flight_publish.take() {
                     let refused = team_board.map(|t| (control_board, t));
@@ -1261,7 +1273,12 @@ impl Daemon {
                         self.control_changed();
                     }
                     self.control.publish_retry = Instant::now() + PUBLISH_RETRY;
-                    self.control.publish_pending = false;
+                    self.control.error = Some(PUBLISH_REFUSED.into());
+                    let now =
+                        self.control.stored.as_ref().map(|s| (s.board, self.control_seat_board()));
+                    if self.control.publish_pending && now != Some((control_board, team_board)) {
+                        self.control_publish();
+                    }
                 }
             }
             NetEvent::Frame(_) => {}
@@ -7328,6 +7345,12 @@ impl Daemon {
                         self.control.high.remove(id);
                         self.control.receipts.remove(id);
                     }
+                    // The relay hears the shorter list now (review of
+                    // T-1636): the record taken again finds nothing left to
+                    // withdraw, so this is the one publish of it.
+                    self.control_publish();
+                    self.control_drive_remote_awake();
+                    self.broadcast();
                 }
                 return false;
             }
@@ -7504,6 +7527,9 @@ impl Daemon {
         s.grants.retain(|g| !gone.contains(&g.id));
         if self.control_save(&s).is_err() {
             self.control.error = Some("could not save a withdrawn browser's removal".into());
+            // Saved again on the tick, and no seat-control record counts as
+            // taken until it is (review of T-1636, A-H4).
+            self.control.grants_unsaved = true;
         }
         // Stripped here whether or not the save took: never served.
         self.control.stored = Some(s);
@@ -18172,8 +18198,13 @@ mod seat_control_tests {
             revoked_buckets: Default::default(),
         };
         let old = b.d.team_state().cloned();
+        while b.wires.try_recv().is_ok() {}
         assert!(!b.d.control_apply_seat_control(&withdrawn), "the grant file did not save");
         assert!(grants(&b.d).is_empty(), "never served meanwhile");
+        // The relay hears the shorter list now (review of T-1636): the retry
+        // below finds nothing left to withdraw and publishes nothing.
+        let lists = hosts_published(&b.wires);
+        assert!(!lists.is_empty() && lists.iter().all(|l| !l.contains(&b.phone.id())));
         // The seat sync defers the record, its state as before it.
         b.d.seat_restore_state(old);
         assert!(b.d.team_save());
@@ -18185,6 +18216,33 @@ mod seat_control_tests {
         assert!(b.d.control_apply_seat_control(&withdrawn), "both stores agree now");
         assert!(mesophon_on_disk(&b.d).grants.is_empty(), "the retry saved the grant file");
         assert!(!b.d.control.grants_unsaved);
+    }
+
+    /// Review of T-1636 (A-H4): the start strips a grant the seat withdrew
+    /// whether or not `mesophon.json` takes the removal; one that did not is
+    /// marked unsaved, so the tick saves it and no seat record counts as
+    /// taken before.
+    #[test]
+    fn a_withdrawal_the_start_could_not_save_is_saved_by_the_tick() {
+        let mut b = bed(&[]);
+        let file = b.d.paths.state_dir.join("mesophon.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        b.d.control.seat.peers.push(SharedControlPeer {
+            device: b.phone.id().to_hex(),
+            grant: b.grant.to_hex(),
+            revoked: true,
+            revocation_gen: 1,
+            ..Default::default()
+        });
+        b.d.control.seat.revoke_gen(&b.phone.id().to_hex(), 1);
+        b.d.control_reconcile_withdrawals();
+        assert!(grants(&b.d).is_empty(), "never served");
+        assert!(b.d.control.grants_unsaved, "owed to the grant file");
+        std::fs::remove_dir_all(&file).unwrap();
+        b.d.control_tick();
+        assert!(!b.d.control.grants_unsaved);
+        assert!(mesophon_on_disk(&b.d).grants.is_empty(), "saved so");
     }
 
     /// A-H4 (T-1636): the tick saves a grant file that failed, on its own.
@@ -18399,5 +18457,53 @@ mod seat_control_tests {
             NetEvent::Frame(Wire::Error { code: mesimon_team::control::DENIED.into() }),
         );
         assert!(b.d.control.bound.is_none());
+    }
+
+    /// Review of T-1636 (A-H6): the relay closes the connection after it
+    /// refuses a publish (mesimon-relay T-1635). The refusal's pause paces
+    /// the reconnection and its words stay the reason; a publish that waited
+    /// behind the refused one is kept, sent at once when it carries another
+    /// binding, else once the pause ends.
+    #[test]
+    fn a_refusal_paces_the_reconnection_and_keeps_what_waited_behind_it() {
+        let mut b = bed(&[]);
+        b.d.control.bound = None;
+        while b.wires.try_recv().is_ok() {}
+        let generation = b.d.control.generation;
+        let denied = || NetEvent::Frame(Wire::Error { code: mesimon_team::control::DENIED.into() });
+        // The same binding waits behind the refused one: after the pause.
+        b.d.control_publish();
+        b.d.control_publish();
+        assert!(b.d.control.publish_pending);
+        assert_eq!(hosts_published(&b.wires).len(), 1, "one in flight");
+        b.d.on_control(generation, denied());
+        assert!(hosts_published(&b.wires).is_empty(), "not at once for the same binding");
+        assert!(b.d.control.publish_pending, "kept, never dropped");
+        b.d.control_tick();
+        assert!(hosts_published(&b.wires).is_empty(), "still within the pause");
+        b.d.control.publish_retry = Instant::now();
+        b.d.control_tick();
+        assert_eq!(hosts_published(&b.wires).len(), 1, "sent once the pause ends");
+        // Another binding waits behind the refused one: sent at once.
+        b.d.control_publish();
+        assert!(b.d.control.publish_pending);
+        let fresh = BoardId::random();
+        b.d.control.stored.as_mut().unwrap().board = fresh;
+        b.d.on_control(generation, denied());
+        let sent: Vec<BoardId> = b
+            .wires
+            .try_iter()
+            .filter_map(|w| match w {
+                Wire::Host { board, .. } => Some(board),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![fresh], "another binding goes at once");
+        // The relay closes the connection: the pause paces the reconnection.
+        b.d.on_control(generation, denied());
+        let paused = b.d.control.publish_retry;
+        b.d.on_control(generation, NetEvent::Offline);
+        assert!(b.d.control.retry >= paused, "no reconnection inside the pause");
+        assert_eq!(b.d.control.error.as_deref(), Some(PUBLISH_REFUSED), "the reason kept");
     }
 }
