@@ -5,7 +5,7 @@ wake_hold_ms = 5000
 pane_quiet_ms = 300000
 start_here = [
     "The crown starts the second ticket. Its worker finishes while the crown stays in its turn.",
-    "Five seconds after the worker finishes, read the wake reason on the crown card. The board counts one ticket that needs you.",
+    "Select the crown card. Five seconds after the worker finishes, read the wake reason. The board counts one ticket that needs you.",
     "Attach to the crown and type a draft to clear the notice. Submit the draft to finish the turn and deliver the wake.",
 ]
 

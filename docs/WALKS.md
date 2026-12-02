@@ -29,7 +29,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 6 | Open a running `agy` turn with `Read` and `Bash` in the live pane. | One thinking line, tools below it (no duplicate truncated thought in the fade band); no shimmer on `agy`'s persisted thinking block. |
 | 7 | `{` and `}` in ticket preview, diff and releases. | Each steps a quarter page, not a half. |
 | 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
-| 9 | Leave the board open while the worker finishes and the crown stays in its turn. | After five seconds the header shows `!1` and the crown card reads `Wake held · turn in progress`. |
+| 9 | Select the crown card while the worker finishes and the crown stays in its turn. | After five seconds the header shows `!1` and the crown card reads `Wake held · turn in progress`. |
 
 Row 8, at both widths:
 

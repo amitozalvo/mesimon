@@ -211,7 +211,9 @@ def mesophon(output):
 
 
 def held_wake(output):
-    Page(output, 80, 24).keep("9-held", "!1", "! ♛ Coordinate the release", "Wake held · turn in progress")
+    page = Page(output, 80, 24)
+    page.focus("T-1")
+    page.keep("9-held", "!1", "Coordinate the release", "Wake held · turn in progress")
 
 
 if __name__ == "__main__":
