@@ -951,6 +951,18 @@ fn an_undo_puts_the_files_back_and_tells_the_crown_once() {
     err(&b.undo(&id), "already undone");
 }
 
+/// T-1661: the sweep that closes an answered ask leaves an applied
+/// proposal open, so its undo stays the person's.
+#[test]
+fn a_delivered_apply_stays_open_for_its_undo() {
+    let mut b = bed();
+    let id = b.applied(lane_and_doc());
+    b.d.recover_answers();
+    assert_eq!(b.hand(&id).status, "delivered");
+    assert!(b.d.board.ticket(b.crown).unwrap().closed_hands.is_empty());
+    assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+}
+
 /// The Apply's answer mid-dispatch: an undo waits. Not yet handed over
 /// (queued, the crown busy): the undo goes, and its answer carries the
 /// Apply's words first, since delivery sends a hand's last response alone.

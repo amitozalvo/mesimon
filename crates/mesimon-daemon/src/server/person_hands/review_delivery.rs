@@ -498,7 +498,101 @@ fn every_member_carries_the_key_of_the_words_dispatched_and_a_resend_clears_then
     );
     // The composed words are the receipt the wire and the evidence share.
     d.answer_evidence(sid, Some(&resent.words), None, false);
-    assert!(member_stamps(&d, ticket, again).iter().all(|(_, _, s)| s == "delivered"));
+    // Received, both asks close with their stamps (T-1661).
+    assert!(member_stamps(&d, ticket, again).is_empty());
+    let closed: Vec<_> = d
+        .board
+        .ticket(ticket)
+        .unwrap()
+        .closed_hands
+        .iter()
+        .filter_map(|c| {
+            let r = c.hand.responses.last().filter(|r| r.operation == again)?;
+            Some((r.wire_key, c.hand.status.as_str(), c.closed_by.as_str()))
+        })
+        .collect();
+    let answered = mesimon_core::person_hand::ANSWERED;
+    assert_eq!(closed, [(Some(key), "delivered", answered), (Some(key), "delivered", answered)]);
+}
+
+/// T-1661: once its agent receives the answer, a decision, a question and a
+/// step close out of the open hands, their answers kept; a question back
+/// leaves its ask open, waiting on the agent; an ask an older build left
+/// open at `delivered` closes when the daemon starts.
+#[test]
+fn a_received_answer_closes_its_ask_but_a_question_back_keeps_it_waiting() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let stock = open_ask(
+        &mut d,
+        sid,
+        ticket,
+        "Which stock?",
+        json!({"kind":"decision","why":"The proof prints Friday.","options":["Matte","Gloss"]}),
+    );
+    let copies = open_ask(
+        &mut d,
+        sid,
+        ticket,
+        "How many copies?",
+        json!({"kind":"question","why":"Quote."}),
+    );
+    let proof =
+        open_ask(&mut d, sid, ticket, "Sign the proof?", json!({"kind":"step","why":"Press."}));
+    let paper =
+        open_ask(&mut d, sid, ticket, "Which paper?", json!({"kind":"question","why":"Cost."}));
+    let deliver = |d: &mut Daemon, answers: Vec<AnswerInput>| {
+        let op = Uuid::new_v4();
+        assert!(matches!(d.send_hand_answers(ticket, op, answers), Response::HandReceipt { .. }));
+        let batch = d.batch(ticket, op).unwrap();
+        d.answer_probed(batch.clone(), Some("%1".into()), Probe::Pane("%1".into()));
+        d.answer_evidence(sid, Some(&batch.words), None, false);
+        // The parked words went in: the seat takes the next batch.
+        d.cancel_codex_answer(&batch);
+    };
+    deliver(
+        &mut d,
+        vec![
+            answer(&stock, "answer", "Matte", None),
+            answer(&copies, "answer", "Two", None),
+            answer(&proof, "done", "I’ve done it", Some("Signed in blue.")),
+        ],
+    );
+    deliver(&mut d, vec![answer(&paper, "clarify", "What does each cost?", None)]);
+    let t = d.board.ticket(ticket).unwrap();
+    let open: Vec<_> = t.open_hands.iter().map(|h| (h.id.as_str(), h.status.as_str())).collect();
+    assert_eq!(open, [(paper.as_str(), "waiting")]);
+    let closed: Vec<_> = t
+        .closed_hands
+        .iter()
+        .map(|c| {
+            let r = c.hand.responses.last().unwrap();
+            (c.hand.id.as_str(), c.closed_by.as_str(), r.text.as_str())
+        })
+        .collect();
+    let answered = mesimon_core::person_hand::ANSWERED;
+    assert_eq!(
+        closed,
+        [
+            (stock.as_str(), answered, "Matte"),
+            (copies.as_str(), answered, "Two"),
+            (proof.as_str(), answered, "I’ve done it")
+        ]
+    );
+    // The closures are on disk, not only in memory.
+    let saved = store::load(&d.paths).unwrap().board;
+    assert_eq!(saved.ticket(ticket).unwrap().closed_hands.len(), 3);
+
+    // An older build's answered ask, left open at `delivered`.
+    let mut hands = d.board.ticket(ticket).unwrap().person_hands();
+    let mut stuck = hands.closed_hands.remove(0).hand;
+    stuck.details.status = "delivered".into();
+    hands.open_hands.push(stuck);
+    d.save_person_hands(ticket, hands).unwrap();
+    d.recover_answers();
+    let t = d.board.ticket(ticket).unwrap();
+    assert_eq!(t.open_hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), [paper.as_str()]);
+    assert!(t.closed_hands.last().is_some_and(|c| c.hand.id == stock && c.closed_by == answered));
 }
 
 #[test]

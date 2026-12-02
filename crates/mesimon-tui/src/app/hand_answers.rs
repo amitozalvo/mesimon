@@ -869,9 +869,12 @@ impl App {
                     .and_then(|t| t.closed_hands.iter().rev().find(|c| c.hand.id == s.id));
                 let why = gone.map_or(String::new(), |c| c.hand.withdrawal_reason.clone());
                 let by_asker = gone.is_some_and(|c| c.closed_by == s.seen.by);
+                let answered =
+                    gone.is_some_and(|c| c.closed_by == mesimon_core::person_hand::ANSWERED);
                 s.closed = Some(match (by_asker, why.trim().is_empty()) {
                     (true, false) => format!("withdrawn: {}", why.trim()),
                     (true, true) => "withdrawn".into(),
+                    _ if answered => "answered".into(),
                     _ => "lowered".into(),
                 });
                 s.note_edit = None;

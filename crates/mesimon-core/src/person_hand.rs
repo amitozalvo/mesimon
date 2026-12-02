@@ -385,6 +385,9 @@ pub enum Refusal {
 pub const MAX_OPEN: usize = 9;
 /// The closures a ticket keeps, newest last, across every asker.
 pub const MAX_CLOSED: usize = 16;
+/// `ClosedHand::closed_by` of an ask its agent received the answer to
+/// (T-1661): the person's answer closed it, on whichever computer.
+pub const ANSWERED: &str = "answered";
 
 /// A hand's place in raise order where only its clock and id are known (a
 /// closed row has left the open list): the clock, then a migrated v7 hand
@@ -488,6 +491,22 @@ impl PersonHands {
                 self.closed_hands.remove(i);
             }
         }
+    }
+
+    /// Closes every ask whose answer its agent has received (T-1661): a
+    /// `delivered` decision, question or step leaves the open list, the
+    /// answer kept on the closed hand, closed by [`ANSWERED`]. A setup
+    /// proposal stays open (its Apply is undone from it), and a question
+    /// back leaves its hand `waiting`, never `delivered`. Whether any closed.
+    pub fn close_answered(&mut self, now_ms: u64) -> bool {
+        let mut closed = false;
+        while let Some(i) =
+            self.open_hands.iter().position(|h| h.status == "delivered" && !is_change(h))
+        {
+            self.close(i, ANSWERED.into(), now_ms);
+            closed = true;
+        }
+        closed
     }
 
     /// The asker's hand of words alone waiting on it after the person's

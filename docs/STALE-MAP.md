@@ -57648,3 +57648,42 @@ Verified:
 - `git diff --check`.
 
 `team.json` gained `seat_control.done`, so the full workspace suite is owed after merge.
+## An answered ask closes once its agent has the answer (T-1661, 2026-12-02)
+
+When the person answered a typed `decision`, `question` or `step`, the agent's receipt moved the
+hand from `sending` to `delivered` inside `open_hands`, and nothing closed it. The agent could
+not lower it either (`lower_hand` refuses a revision with a response). It sat on the page as
+`waiting for <agent>` until the person pressed `X`.
+
+- **Closed at receipt.** `PersonHands::close_answered` (core) closes every open `delivered` hand
+  but a setup proposal, `closed_by: "answered"` (`person_hand::ANSWERED`), with the answer, its
+  wire key and its operation kept on the closed hand. `set_batch` calls it on every write, so the
+  rule has one home. A retried send still replays its receipt (`answers::replay` reads closed
+  hands), and `delivered_to` already reads closed hands, so the conversation keeps the answer.
+- **Unchanged.** A question back (`clarify`) leaves its hand `waiting` on its agent. A notice's
+  acknowledge already closed at once. A proposal's `applied` / `rejected` stays open at
+  `delivered`, so `u undo` (`undo_proposal`, which finds the hand among the open ones) still works.
+- **Hands stuck open by an older build** close at daemon start (`recover_answers`).
+- **TUI.** `closed_clause` reads `answered <time>` and an open sheet's hand closing under it
+  reads `answered` (both were `lowered`). A `delivered` ask still open, as a linked computer's
+  older build may leave one, reads `answered` and not `waiting for`. The rail's `sent` is left alone.
+- **Not done.** The phone maps every closure not the asker's to `person` (`phone_hands`), so an
+  answered ask reads `lowered` there. A new value would be a Remote Control contract change.
+- **Refuted.** `closed_by: "local"`, as the notice's acknowledge uses, reads `lowered by you`,
+  which the person never did here.
+
+**Checks.** `review_delivery::a_received_answer_closes_its_ask_but_a_question_back_keeps_it_waiting`
+(decision, question and a step with a note close, saved; a clarify stays `waiting`; a stuck
+`delivered` closes at `recover_answers`) and the tightened end of
+`every_member_carries_the_key_…` both go red with the close removed from `set_batch`.
+`proposals::tests::a_delivered_apply_stays_open_for_its_undo` goes red if the proposal exclusion
+is dropped. The TUI test
+`phase2_answers::an_answered_ask_reads_answered_and_never_waits_on_its_agent` goes red with the
+old clause.
+`cargo ut`: two runs, one different red in each, both passing alone. These are reruns in code this
+change does not touch: `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`
+and `ui::tests::arrive::an_arrival_costs_at_most_twelve_frames_and_nothing_once_it_lands`. The
+e2e files naming `send_hand_answers` or the proposal road all pass: tools `phase2_answers_e2e`
+and `proposal_e2e` (4), mods `mod_turns_e2e` (11), board `team_adversarial_e2e` (1), agents
+`provider_e2e` (47) and git `forge_e2e` (49). The diff is core person hands, daemon person-hands
+and proposal tests (outside `server.rs`) and the TUI: no post-merge suite owed.

@@ -486,6 +486,44 @@ fn answer_frames_after_a_send() {
     }
 }
 
+/// T-1661: once its agent has the answer, the daemon closes the ask, and
+/// the page says it was answered, never `waiting for` its agent; one an
+/// older build left open at `delivered` reads answered too.
+#[test]
+fn an_answered_ask_reads_answered_and_never_waits_on_its_agent() {
+    let sent = |status: &str| {
+        let mut h = paper();
+        h["status"] = json!(status);
+        h["revision"] = json!(2);
+        h["responses"] = json!([{"kind":"answer","text":MATTE,"revision":1,
+            "operation":uuid_n(9),"position":0,"queued_ms":1730973700000u64}]);
+        h
+    };
+    for size in SIZES {
+        let mut p = Page::new(snapshot(vec![paper(), run()]), size);
+        p.enter();
+        p.enter();
+        p.refresh(snapshot(vec![sent("queued"), run()]));
+        p.press(KeyCode::Char('k'));
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+        assert!(p.text().contains("sending to agy"), "{}", p.text());
+        p.refresh(snapshot(vec![sent("delivered"), run()]));
+        let text = p.text();
+        assert!(text.contains("answered") && !text.contains("waiting for"), "{text}");
+        let mut closed = sent("delivered");
+        closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+        closed["closed_ms"] = json!(1730973900000u64);
+        let mut b = snapshot(vec![run()]);
+        b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+            serde_json::from_value(json!([closed])).unwrap();
+        p.refresh(b);
+        let text = p.text();
+        assert!(text.contains("answered") && !text.contains("waiting for"), "{text}");
+        assert!(!text.contains("lowered"), "nobody lowered it: {text}");
+        assert_eq!(p.app.board.ticket(ulid_n(5)).unwrap().open_hands.len(), 1, "run alone");
+    }
+}
+
 #[test]
 fn answer_mono_frames() {
     let mut p = Page::themed(snapshot(vec![paper(), run()]), (120, 30), Profile::Mono);

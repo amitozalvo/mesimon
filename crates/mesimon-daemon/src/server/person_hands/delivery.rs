@@ -74,10 +74,27 @@ impl Daemon {
             .into();
             changed = true;
         }
+        // The agent has the answer: the ask is done (T-1661).
+        hands.close_answered(now_ms());
         changed && self.save_person_hands(b.ticket, hands).is_ok()
     }
 
     pub(in crate::server) fn recover_answers(&mut self) {
+        // An ask a build before T-1661 left open at `delivered` closes now.
+        let stuck: Vec<Ulid> = self
+            .board
+            .tickets
+            .iter()
+            .filter(|t| t.person_hands().close_answered(0))
+            .map(|t| t.id)
+            .collect();
+        for t in stuck {
+            let mut hands = self.board.ticket(t).unwrap().person_hands();
+            hands.close_answered(now_ms());
+            if let Err(e) = self.save_person_hands(t, hands) {
+                self.journal.line(&format!("answered asks not closed: {e}"));
+            }
+        }
         for (t, op, _) in self.answer_operations("sending") {
             if let Some(b) = self.batch(t, op) {
                 self.set_batch(&b, "sending", "delivery_unknown", None);

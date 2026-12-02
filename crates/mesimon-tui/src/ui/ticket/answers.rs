@@ -150,7 +150,10 @@ fn status_words(status: &str, who: &str) -> (String, &'static str) {
     match status {
         "unsafe_input" => ("held: edit your answer".into(), "enter answer"),
         "queued" | "sending" => (format!("sending to {who}"), ""),
-        "waiting" | "delivered" => (format!("waiting for {who}"), ""),
+        "waiting" => (format!("waiting for {who}"), ""),
+        // The daemon closes an answered ask (T-1661); one a linked computer's
+        // older build left open has still had its answer.
+        "delivered" => ("answered".into(), ""),
         "delivery_unknown" => ("delivery unknown".into(), "enter review"),
         "asker_unavailable" => ("undelivered".into(), "enter review"),
         "stale" => ("target changed".into(), "enter review"),
