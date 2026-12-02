@@ -59293,3 +59293,9 @@ older event cannot settle a newer one. Refusals carry their own error alone.
 
 The deterministic six-result replay keeps rows 2, 3 and 6. The existing NX2
 post-compaction guarantee stands. The proposal to retire that copy was declined.
+
+A successful wake that starts a fresh conversation also makes one delivery
+due. The wake updates the provider identity before startup hooks arrive, so
+those hooks alone cannot detect a missing-history replacement. The Claude and
+agy wake tests park a crown that has received its rules, resume with history
+present, then remove its history and verify one copy on the fresh wake.

@@ -175,6 +175,111 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert_eq!(listed(&mut c, sa), None);
 }
 
+/// Exercise both wakes on the same seat, with the same crown tenure.
+fn crown_wakes(
+    c: &mut TestClient,
+    id: uuid::Uuid,
+    history: &std::path::Path,
+    idle: impl Fn(&mut TestClient),
+) {
+    use mesimon_core::board::SessionState;
+
+    let ticket = c.record(id).ticket;
+    assert!(matches!(c.request(Command::CrownTicket { id: ticket }), Response::Ok));
+    assert_eq!(listed(c, id), Some(crown_view()));
+    assert_eq!(listed(c, id), None);
+    for missing in [false, true] {
+        idle(c);
+        c.await_state(id, "ready to park", |state| matches!(state, SessionState::Idle { .. }));
+        let park = c.request(Command::SleepSession { id });
+        assert!(matches!(park, Response::Ok), "{park:?}");
+        assert_eq!(c.record(id).state, SessionState::Sleeping);
+        if missing {
+            std::fs::remove_file(history).unwrap();
+        }
+        let wake = c.request(Command::WakeSession { id });
+        assert!(
+            matches!(wake, Response::Spawned { id: same, fresh } if same == id && fresh == missing),
+            "{wake:?}"
+        );
+        assert_eq!(
+            listed(c, id).as_deref(),
+            missing.then(crown_view).as_deref(),
+            "first allowed reply, missing history = {missing}"
+        );
+        assert_eq!(listed(c, id), None, "next reply");
+    }
+}
+
+#[test]
+fn claude_crown_wakes_with_rules_only_when_history_is_missing() {
+    let Some(h) = Harness::boot("crown-wake-claude", Some(STUB)) else { return };
+    let mut c = h.client("crown-wake-claude");
+    let ticket = c.create_ticket("Coordinate");
+    let id = c.spawn_claude(ticket);
+    let history = h.dir.join("claude-home/projects/test").join(format!("{id}.jsonl"));
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    std::fs::write(&history, "{\"type\":\"user\"}\n").unwrap();
+    crown_wakes(&mut c, id, &history, |_| {
+        hook_send(&h.paths.hook_sock(), &id.to_string(), "Stop", "{}");
+    });
+}
+
+#[test]
+fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
+    use mesimon_core::board::{AgentProvider, SessionKind, WorkspaceStrategy};
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(h) = Harness::boot_staged("crown-wake-agy", None, &[], |owner, repo| {
+        let fake = owner.dir.join("fake_agy.py");
+        std::fs::write(&fake, include_str!("../common/fake_agy.py")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = owner.dir.join("agy-home");
+        std::fs::create_dir_all(home.join("conversations")).unwrap();
+        std::fs::write(
+            home.join("settings.json"),
+            serde_json::json!({"trustedWorkspaces": [repo]}).to_string(),
+        )
+        .unwrap();
+        owner.set_env("MESIMON_AGY_HOME", home);
+        owner.set_env("MESIMON_AGY_BIN", fake);
+    }) else {
+        return;
+    };
+    let mut c = h.client("crown-wake-agy");
+    assert!(matches!(
+        c.request(Command::SetAgentProvider { provider: AgentProvider::Agy }),
+        Response::Ok
+    ));
+    let Response::Created { id: ticket, .. } = c.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: "Coordinate".into(),
+        workspace: Some(WorkspaceStrategy::SharedCheckout),
+        tier: None,
+    }) else {
+        panic!("create agy ticket")
+    };
+    let Response::Spawned { id, .. } = c.request(Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Agy,
+        submit_prompt: true,
+        plan: false,
+    }) else {
+        panic!("start agy")
+    };
+    wait_until(std::time::Duration::from_secs(15), "agy's first conversation", || {
+        c.record(id).agy_conversation_id.is_some()
+    });
+    let conversation = c.record(id).agy_conversation_id.unwrap();
+    let history = h.dir.join("agy-home/conversations").join(format!("{conversation}.pb"));
+    std::fs::write(&history, "saved conversation").unwrap();
+    let cues = h.dir.join("agy-cue");
+    std::fs::create_dir_all(&cues).unwrap();
+    crown_wakes(&mut c, id, &history, |_| {
+        std::fs::write(cues.join("stop"), "").unwrap();
+    });
+}
+
 /// The worker the crown started on `w`, idle on a worktree of its own, and
 /// the crown `sa` crowned on `a` (T-930's review: the deferred receipts).
 fn crown_and_worker(c: &mut TestClient, h: &Harness) -> (uuid::Uuid, uuid::Uuid, String) {

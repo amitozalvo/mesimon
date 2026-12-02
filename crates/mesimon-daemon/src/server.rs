@@ -26476,6 +26476,12 @@ impl Daemon {
                 rec.agy_tray_since = 0;
             }
         }
+        let fresh_conversation = fresh.is_some() || startup_retry;
+        if fresh_conversation {
+            // The wake has already replaced the old identity before any provider hook arrives.
+            self.crown_rules.clear_compact_edge(id);
+            self.crown_rules.forget(Some(id));
+        }
         self.cleanup_resume_offers.remove(&id);
         if let (Some(generation), Some(evidence)) = (cleanup_generation, cleanup_evidence) {
             self.feed.hook_event(
@@ -26513,7 +26519,7 @@ impl Daemon {
                 self.broadcast();
             }
         }
-        Response::Spawned { id, fresh: fresh.is_some() || startup_retry }
+        Response::Spawned { id, fresh: fresh_conversation }
     }
 
     /// Automatic sleep is deliberately narrower than a user's sleep gesture:
