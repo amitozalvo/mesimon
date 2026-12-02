@@ -9399,14 +9399,14 @@ impl Daemon {
             if !owed_again && !(wake && (submitted || parked)) {
                 self.feed.board(owed.ack.by, owed.ack.word, Some(ticket));
             }
+            if let Some(frame) = &owed.frame {
+                self.mod_unqueue(id, frame);
+            }
             // A phone's words that waited for this pane (a relaunch onto
             // its tier pick, T-643, or a composer still coming up) went in.
             // Only this entry's own (T-1679, Astra round 9 H4b): a letter
             // queued behind these words keeps its delivery for its turn.
             if self.control_rides(id, owed.receipt_id) {
-                if let Some(frame) = &owed.frame {
-                    self.mod_unqueue(id, frame);
-                }
                 self.control_submitted(id);
             }
             if let Some(ask) = owed.asked {
@@ -23693,11 +23693,18 @@ impl Daemon {
     fn replay_resumes(&mut self, resumes: Vec<PendingResume>) {
         for r in resumes {
             let ticket = r.ticket;
+            let phone = r.prompt.is_some() && self.control_owns_queued(r.session);
+            let before = self.owed.get(&r.session).map(|o| o.receipt_id);
             match self.resume_session_in(r.session, r.confirm, r.plan) {
                 Response::Spawned { .. } => {
                     if let Some(text) = r.prompt {
                         let words = Parked { text, brief: r.brief, title: r.brief };
                         self.park(r.session, r.ticket, words, r.ack);
+                        if phone {
+                            self.control_own_new(r.session, before);
+                            self.control_mark_handed(r.session);
+                            self.control_stamp_owed(r.session);
+                        }
                         self.crown_ask_retag(r.ticket, r.session, r.ask);
                     }
                 }
@@ -23712,6 +23719,9 @@ impl Daemon {
                     }
                 }
                 Response::Err { message } => {
+                    if phone {
+                        self.control_cancel(r.session);
+                    }
                     eprintln!("mesimon: parked wake replay failed: {message}");
                     self.feed.board("daemon", "resume_replay_failed", Some(ticket));
                     self.crown_ask_dropped(
@@ -23803,7 +23813,13 @@ impl Daemon {
                             && self.board.started_by_crown(ticket))
                 });
                 self.pending_spawns.retain(|s| s.ticket != ticket);
-                self.pending_resumes.retain(|r| r.ticket != ticket);
+                let failed: Vec<_> =
+                    self.pending_resumes.extract_if(.., |r| r.ticket == ticket).collect();
+                for r in failed {
+                    if r.prompt.is_some() && self.control_owns_queued(r.session) {
+                        self.control_cancel(r.session);
+                    }
+                }
                 let words = worktree::error_words(&stage, &message);
                 if let Some(b) = self.worktrees.get_mut(&ticket) {
                     b.status = BindingStatus::Error { stage, message };

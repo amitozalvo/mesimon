@@ -7611,7 +7611,16 @@ impl Daemon {
     /// fill its mod has not reported (T-1674, Carbon B4), whose key goes
     /// only while the phone may.
     pub(super) fn control_input_waits(&self, id: uuid::Uuid) -> bool {
-        self.parked(id) || self.steering(id) || self.mod_words_owed(id)
+        self.parked(id)
+            || self.steering(id)
+            || self.mod_words_owed(id)
+            || self.resume_prompt_waits(id)
+            || (self.owed.get(&id).is_some_and(|o| o.sent_at.is_none() && o.parked.is_none())
+                && self.board.session(id).is_some_and(|r| r.agy_startup.is_some()))
+    }
+
+    fn resume_prompt_waits(&self, id: uuid::Uuid) -> bool {
+        self.pending_resumes.iter().any(|r| r.session == id && r.prompt.is_some())
     }
 
     /// A phone's Steer: the words go into the pane now, mid-turn.
@@ -7637,10 +7646,7 @@ impl Daemon {
                 // parked words are their paste: the phone waits for either.
                 // So do words staged for agy's launch worker (T-1672, Carbon
                 // R4): its last look is the seat's to answer, held or not.
-                let staged =
-                    self.owed.get(&id).is_some_and(|o| o.sent_at.is_none() && o.parked.is_none())
-                        && self.board.session(id).is_some_and(|r| r.agy_startup.is_some());
-                let waiting = staged || self.control_input_waits(id);
+                let waiting = self.control_input_waits(id);
                 if waiting {
                     // This composer supplies exactly the user's words, without
                     // any outstanding initial ticket prefill.
@@ -7839,6 +7845,8 @@ impl Daemon {
         self.control_delivery_grant(p.grant, p.device)
             && p.send_now_receipt.is_none_or(|(g, d, _)| self.control_delivery_grant(g, d))
             && (switching
+                || (self.resume_prompt_waits(id)
+                    && self.board.live_agent(p.ticket).is_some_and(|s| s.id == id))
                 || self.control_target(&p.ticket.to_string(), &id.to_string()) == Some(id))
     }
     /// Whether keys for a phone's words in `id` may still follow (T-1674,
@@ -8024,6 +8032,9 @@ impl Daemon {
         // queue file keeps what it keeps.
         let queued = self.queued.len();
         if queued_owned {
+            for r in self.pending_resumes.iter_mut().filter(|r| r.session == id) {
+                r.prompt = None;
+            }
             self.queued.retain(|q| {
                 !matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id)
                     || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
@@ -23089,6 +23100,87 @@ mod seat_control_tests {
             assert!(b.d.steer_allowed(id, receipt).is_err());
             assert!(!b.d.control.pending.contains_key(&id));
             assert_eq!(heard(&b, b.grant, 32).as_deref(), Some("rejected"));
+        }
+    }
+
+    #[test]
+    fn send_now_to_published_agy_waits_for_the_workers_grant_check() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+        answer_until_live(&mut b);
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        let (id, ticket) = queued_phone_words(&mut b, 31);
+        let rec = &mut b.d.board.sessions[0];
+        rec.agy_startup = Some(uuid::Uuid::new_v4());
+        rec.pane_key = Some("123:%2".into());
+        assert!(b.d.queued[0].staged_at.is_none());
+        let reply = send_now(&mut b, ticket, id, 32);
+        assert!(matches!(reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"));
+        let owed = &b.d.owed[&id];
+        assert!(owed.staged_queue.is_none() && owed.parked.is_none());
+        let receipt = owed.receipt_id;
+        assert_eq!(b.d.control.pending[&id].owed, Some(receipt));
+        let effective = b.d.control.effective.take();
+        assert_eq!(b.d.steer_allowed(id, receipt), Err(super::super::REMOTE_CONTROL_HELD.into()));
+        b.d.control.effective = effective;
+        b.d.control.withheld.insert(b.phone.id());
+        assert!(b.d.steer_allowed(id, receipt).is_err());
+        for command in [31, 32] {
+            assert_eq!(heard(&b, b.grant, command).as_deref(), Some("rejected"));
+        }
+    }
+
+    #[test]
+    fn tier_switch_keeps_the_browser_prompt_owned_through_provisioning() {
+        for end in ["spawned", "withdrawn", "replay failed", "build failed"] {
+            let desk = DeviceKeys::generate();
+            let mut b = bed(&[&desk]);
+            assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+            answer_until_live(&mut b);
+            let (id, ticket) = queued_phone_words(&mut b, 31);
+            b.d.board.ticket_mut(ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+            b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            b.d.board.sessions[0].tier_owed = true;
+            b.d.tearing_down.insert(ticket);
+            b.d.drain_queue();
+            assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("phone words"));
+            b.d.control_tick();
+            assert_eq!(b.d.control.pending[&id].owed, None);
+            assert_eq!(heard(&b, b.grant, 31), None);
+
+            if end == "withdrawn" {
+                b.d.control.withheld.insert(b.phone.id());
+                b.d.control_tick();
+                assert!(b.d.pending_resumes[0].prompt.is_none());
+            }
+            if end == "build failed" {
+                b.d.on_provisioned(
+                    ticket,
+                    Err(("checkout".into(), "failed".into())),
+                    Duration::ZERO,
+                    vec![],
+                );
+            } else {
+                b.d.worktrees_barred = end == "replay failed";
+                if !b.d.worktrees_barred {
+                    b.d.tearing_down.remove(&ticket);
+                }
+                b.d.replay_worktree_waiters(ticket);
+            }
+            b.d.backend.kill_server().unwrap();
+            assert!(b.d.pending_resumes.is_empty());
+            if end == "spawned" {
+                let owed = &b.d.owed[&id];
+                assert_eq!(owed.parked.as_ref().unwrap().text, "phone words");
+                assert_eq!(b.d.control.pending[&id].owed, Some(owed.receipt_id));
+                assert_eq!(owed.phone_grants, [(b.grant, b.phone.id())]);
+                assert_eq!(heard(&b, b.grant, 31), None);
+            } else {
+                assert!(!b.d.control.pending.contains_key(&id));
+                assert!(!b.d.owed.contains_key(&id));
+                assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("rejected"));
+            }
         }
     }
 

@@ -59042,3 +59042,9 @@ All 15 isolated mutations failed their regression checks. The final four-way uni
 4,790 tests. Earlier concurrent runs hit the Codex runtime's descendant ESRCH and EPERM tests,
 each green alone. The default-road integration selection, the mod-road bridge, turns and Teams
 checks, the installed mod's refusal-shape test, and all 56 fake relay tests passed.
+
+T-1683 review follow-up. Send Now keeps the browser receipt open while a published agy pane
+waits for its launch worker. A tier switch can also leave the phone's words on a pending
+worktree resume across daemon ticks. Withdrawal clears those words, a successful replay binds
+the new owed entry to the browser, and rebuild or replay failure rejects the receipt. A prompt
+hook settling a mod submit removes its bridge frame for desk and browser prompts alike.
