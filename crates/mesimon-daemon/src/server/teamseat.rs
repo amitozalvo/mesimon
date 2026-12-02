@@ -1469,6 +1469,8 @@ impl Daemon {
             return false;
         }
         self.team_link_notice();
+        // The seat's computers may have moved (T-1665, Carbon R3).
+        self.control_seat_reevaluate();
         true
     }
 }

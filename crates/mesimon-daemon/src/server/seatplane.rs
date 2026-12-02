@@ -40,8 +40,23 @@ fn clean_strings(value: &serde_json::Value) -> bool {
 /// same pairings are the same bytes.
 fn normalise_control(mut c: SharedSeatControl) -> SharedSeatControl {
     c.hosts.sort_by(|a, b| a.host.cmp(&b.host));
+    for h in &mut c.hosts {
+        h.grants.sort();
+        h.grants.dedup();
+    }
     c.peers.sort_by(|a, b| (a.revoked, &a.grant).cmp(&(b.revoked, &b.grant)));
     c
+}
+
+/// The most a seat-control record may hold, serialized as a record's
+/// object is, its tag included: what `team_apply_seat` takes.
+const SEAT_CONTROL_LIMIT: usize = 4 * MAX_OBJECT_BYTES;
+
+/// Whether a seat-control object fits what a sibling takes (T-1665, Astra
+/// M3): one check for the copy sent and the copy read.
+pub(crate) fn seat_control_fits(c: &SharedSeatControl) -> bool {
+    serde_json::to_vec(&SharedObject::SeatControl(c.clone()))
+        .is_ok_and(|b| b.len() <= SEAT_CONTROL_LIMIT)
 }
 
 impl Daemon {
@@ -360,6 +375,7 @@ impl Daemon {
         if entry.dirty || !newest {
             self.team_seat_outgoing();
         }
+        self.control_note_advertised();
     }
 
     /// The board's `CROWN.md` as this computer has it, and when it last
@@ -490,7 +506,17 @@ impl Daemon {
         // The seat's Remote Control: sent when this computer's own part of
         // it moved, the rest being what it last read of its siblings'.
         let snapshot = normalise_control(self.control_seat_snapshot());
-        if !snapshot.hosts.is_empty() || !snapshot.peers.is_empty() {
+        if !seat_control_fits(&snapshot) {
+            // Never by construction (T-1665): one a sibling would refuse
+            // is not sent, and says so.
+            self.feed.board_detail(
+                "mesimon",
+                "team_seat_control_oversize",
+                "refused",
+                "the seat's Remote Control",
+            );
+            self.team.error = Some("the seat's Remote Control is larger than it may be".into());
+        } else if !snapshot.hosts.is_empty() || !snapshot.peers.is_empty() {
             let own = self.seat_control_own_part(&snapshot, me);
             let digest = digest_of(&own);
             self.seat_offer(
@@ -500,6 +526,7 @@ impl Daemon {
                 false,
             );
         }
+        self.control_note_advertised();
         // Siblings' presence only ages: the board's badges move as it does.
         let asleep_now = self.seat_asleep_count(now);
         if asleep_now != self.team.seat_asleep {
@@ -518,12 +545,13 @@ impl Daemon {
     /// says otherwise of it is answered with this computer's own.
     fn seat_control_own_part(&self, c: &SharedSeatControl, me: DeviceId) -> SharedSeatControl {
         let me = me.to_hex();
+        // The grants this computer holds (T-1665, Carbon R6).
         let mine: Vec<String> = self
             .control_seat_snapshot()
             .hosts
             .iter()
             .filter(|h| h.host == me)
-            .flat_map(|h| h.browsers.clone())
+            .flat_map(|h| h.grants.clone())
             .collect();
         SharedSeatControl {
             hosts: c
@@ -535,15 +563,33 @@ impl Daemon {
             peers: c
                 .peers
                 .iter()
-                .filter(|p| p.revoked || mine.contains(&p.device))
+                .filter(|p| p.revoked || mine.contains(&p.grant))
                 .cloned()
                 .collect(),
-            revoked_gens: c.revoked_gens.clone(),
-            revoked_buckets: c.revoked_buckets.clone(),
-            // Every withdrawal by its maker (T-1653); its own host entry
-            // above carries what it acknowledges.
+            // Every withdrawal by its maker (T-1653) and every sweep
+            // (T-1665); its own host entry above carries what it
+            // acknowledges.
             withdrawals: c.withdrawals.clone(),
+            sweeps: c.sweeps.clone(),
+            ..Default::default()
         }
+    }
+
+    /// Whether the seat holds this computer's own part of `snapshot` as it
+    /// stands (T-1665): what an accepted put or a sibling's copy left.
+    pub(crate) fn seat_control_told(&self, snapshot: &SharedSeatControl) -> bool {
+        let Some(own) = self.seat_control_own_digest(snapshot) else { return false };
+        self.team
+            .state
+            .as_ref()
+            .and_then(|s| s.seat_digests.get(&ObjectId(SEAT_CONTROL_OBJECT).to_hex()))
+            .is_some_and(|d| *d == own)
+    }
+
+    /// The digest the seat keeps of this computer's own part of `snapshot`.
+    pub(crate) fn seat_control_own_digest(&self, snapshot: &SharedSeatControl) -> Option<String> {
+        let me = self.seat_me()?;
+        Some(digest_of(&self.seat_control_own_part(&normalise_control(snapshot.clone()), me)))
     }
 
     fn seat_presence_changed(&mut self) {
@@ -566,7 +612,16 @@ impl Daemon {
         }
         let fits = match &body.object {
             SharedObject::SeatCrownDoc(_) => record.object == ObjectId(SEAT_CROWN_DOC_OBJECT),
-            SharedObject::SeatControl(_) => record.object == ObjectId(SEAT_CONTROL_OBJECT),
+            // Only from a computer that says, in its own entry, it enforces
+            // the seat's rules (T-1665, Astra H1): an older build's copy is
+            // not read, and while it is of the seat nothing is served.
+            SharedObject::SeatControl(c) => {
+                record.object == ObjectId(SEAT_CONTROL_OBJECT)
+                    && c.hosts.iter().any(|h| {
+                        h.host == author.to_hex()
+                            && h.reader >= mesimon_core::team::SEAT_CONTROL_READER
+                    })
+            }
             SharedObject::SeatPresence(p) => {
                 record.object == ObjectId::seat_presence(author) && p.host == author.to_hex()
             }
@@ -576,7 +631,8 @@ impl Daemon {
         let value = serde_json::to_value(&body.object).unwrap_or_default();
         let size = serde_json::to_vec(&body.object).map_or(usize::MAX, |b| b.len());
         let limit = match &body.object {
-            SharedObject::SeatControl(_) | SharedObject::SeatPresence(_) => 4 * MAX_OBJECT_BYTES,
+            SharedObject::SeatControl(_) => SEAT_CONTROL_LIMIT,
+            SharedObject::SeatPresence(_) => 4 * MAX_OBJECT_BYTES,
             _ => MAX_OBJECT_BYTES + 4096,
         };
         if !fits || size > limit || !clean_strings(&value) {
@@ -756,6 +812,7 @@ impl Daemon {
         let own = digest_of(&self.seat_control_own_part(&mine, me));
         if said == own {
             self.seat_mark(hex, own);
+            self.control_note_advertised();
         } else if let Some(state) = self.team.state.as_mut() {
             // What the seat holds of this computer is stale: send ours again.
             state.seat_digests.remove(hex);

@@ -88,7 +88,15 @@ pub enum Wire {
     Error {
         code: String,
     },
-    Published,
+    /// Relay → host: the board's list was taken. `devices` (T-1665) is the
+    /// list it serves, which leaves out a browser a seat computer withdrew
+    /// from this board until that browser pairs here again; absent from an
+    /// older relay, which serves the list it was sent. A host from before
+    /// read this frame as a unit and ignores the field.
+    Published {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        devices: Option<Vec<DeviceId>>,
+    },
     // ---- the mailbox (T-497): tickets for a host that may be away --------
     /// Browser → relay: keep this envelope for the board's host.
     Deposit {
@@ -530,6 +538,34 @@ mod tests {
         let text = serde_json::to_string(&Wire::Error { code: LAPSED.into() }).unwrap();
         assert_eq!(text, r#"{"kind":"error","code":"lapsed"}"#);
         assert!(matches!(serde_json::from_str(&text), Ok(Wire::Error { code }) if code == LAPSED));
+    }
+    /// The relay's answer names what it serves (T-1665, Astra M2): absent,
+    /// as an older relay sends it, it reads as none said and writes as the
+    /// bare frame; and a host from before, whose `published` was a unit,
+    /// takes the frame with the list in it all the same.
+    #[test]
+    fn published_carries_what_the_relay_serves_and_an_older_host_reads_it() {
+        let bare = r#"{"kind":"published"}"#;
+        assert!(matches!(serde_json::from_str(bare), Ok(Wire::Published { devices: None })));
+        assert_eq!(serde_json::to_string(&Wire::Published { devices: None }).unwrap(), bare);
+        let d = DeviceKeys::generate().id();
+        let text = serde_json::to_string(&Wire::Published { devices: Some(vec![d]) }).unwrap();
+        assert_eq!(text, format!(r#"{{"kind":"published","devices":["{}"]}}"#, d.to_hex()));
+        assert!(matches!(
+            serde_json::from_str(&text),
+            Ok(Wire::Published { devices: Some(v) }) if v == vec![d]
+        ));
+        // The frame as a host from before declared it.
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum Before {
+            #[allow(dead_code)]
+            Error {
+                code: String,
+            },
+            Published,
+        }
+        assert!(matches!(serde_json::from_str(&text), Ok(Before::Published)));
     }
     /// The page spells the refusal word itself (T-852): it must be this one.
     #[test]

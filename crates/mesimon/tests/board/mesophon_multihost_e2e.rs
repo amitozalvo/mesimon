@@ -283,6 +283,20 @@ fn enable(mac: &mut Mac) {
     }
 }
 
+/// Until every computer of the seat has said it reads the seat's rules and
+/// the seat names this one's control board, Remote Control holds, and says
+/// so (T-1665): it serves once the seat copy went round.
+fn served(mac: &mut Mac) {
+    wait_until(SEAT_WAIT, "the seat's Remote Control serves", || {
+        let Response::Mesophon { info } =
+            mac.client.request(Command::Mesophon { action: LocalAction::Status })
+        else {
+            panic!("status")
+        };
+        info.connected && info.error.is_none()
+    });
+}
+
 fn control(rig: &Rig) -> serde_json::Value {
     std::fs::read(rig.dir().join("relay-control.json"))
         .ok()
@@ -302,6 +316,8 @@ fn mesophon_multihost_and_sleeping_revoke_e2e() {
     let b_dev = device_id(&mut b);
     enable(&mut a);
     enable(&mut b);
+    served(&mut a);
+    served(&mut b);
 
     // One QR, on the studio.
     let mut phone = Phone::new();

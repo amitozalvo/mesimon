@@ -115,11 +115,30 @@ def host_publish_verdict(dev, named, bound, boards):
     return None, (bound if live(bound) else (team if team is not None else bound)), False
 
 
+def publish_effective(submitted, withheld_at, invites_seen, pair_hashes):
+    """The browsers a `host` publish is taken with (T-1665, as mesimon-relay
+    T-1664 decides it): a browser a seat sibling withdrew from this control
+    board stays out, however often the host lists it again, until a fresh
+    pairing re-admits it: an active, not yet welcomed `pair` child of that
+    browser whose invite this board first listed after the withdrawal.
+
+    `withheld_at` maps a browser to the tick of its withdrawal,
+    `invites_seen` an invite hash to the tick a publish first listed it, and
+    `pair_hashes` a browser to the invite hashes of its waiting pairings;
+    all read before this publish's own invites are recorded. Returns the
+    sorted effective list and the browsers re-admitted."""
+    readmit = {d for d in submitted if d in withheld_at
+               and any(invites_seen.get(i, 0) > withheld_at[d] for i in pair_hashes.get(d, ()))}
+    effective = sorted({d for d in submitted if d not in withheld_at or d in readmit})
+    return effective, readmit
+
+
 def welcome_verdict(board, h, target):
     """Whether a host's `welcome` reaches its peer (T-1653): only a peer
     that asked this host's control board, whose browser that board's last
-    taken publish lists. A welcome to a browser not listed yet is dropped,
-    so a host must welcome only after the relay took its list."""
+    taken publish lists, as the relay took it (T-1665: a browser withheld
+    is not). A welcome to a browser not listed yet is dropped, so a host
+    must welcome only after the relay took its list."""
     return (target is not None and h is not None and board is not None
             and target.get("board") == board and target.get("device") in h["devices"])
 
@@ -240,6 +259,7 @@ def main():
         "peers": {},           # peer_id -> {"conn": (sock, lock), "device": dev, "board": hex | None}
         "next_peer": 1,
         "registrations": {},
+        "clock": 0,
     }
 
     def control_board(board):
@@ -247,7 +267,14 @@ def main():
         return state["hosts"].setdefault(board, {
             "conn": None, "device": None, "devices": set(), "invites": set(),
             "collecting": False, "mail": {}, "shelves": {},
+            # T-1665: when each browser was withdrawn here, and when each
+            # invite was first listed, on one clock.
+            "withheld_at": {}, "invites_seen": {},
         })
+
+    def tick():
+        state["clock"] += 1
+        return state["clock"]
 
     def dump_control():
         """`relay-control.json`: what each control board holds now (under `mu`)."""
@@ -294,6 +321,7 @@ def main():
         if h is None:
             return False
         h["devices"].discard(browser)
+        h.setdefault("withheld_at", {})[browser] = tick()
         h["shelves"].pop(browser, None)
         for i in [i for i, m in h["mail"].items() if m["device"] == browser]:
             del h["mail"][i]
@@ -819,8 +847,22 @@ def main():
                         h = control_board(board)
                         h["conn"] = (conn, wlock)
                         h["device"] = dev
-                        h["invites"] = set(wire.get("invites", []))
-                        h["devices"] = set(wire.get("devices", []))
+                        invites = list(wire.get("invites", []))
+                        h["invites"] = set(invites)
+                        # A withdrawn browser stays out until a fresh
+                        # pairing re-admits it (T-1665, as T-1664).
+                        pairs = {}
+                        for p in state["peers"].values():
+                            if p["board"] == board and p.get("pair_hash") and not p.get("admitted"):
+                                pairs.setdefault(p["device"], []).append(p["pair_hash"])
+                        effective, readmit = publish_effective(
+                            wire.get("devices", []), h["withheld_at"], h["invites_seen"], pairs)
+                        for d in readmit:
+                            del h["withheld_at"][d]
+                        for i in invites:
+                            if i not in h["invites_seen"]:
+                                h["invites_seen"][i] = tick()
+                        h["devices"] = set(effective)
                         # The team board this control board serves (T-1627),
                         # kept while it is live (T-1636).
                         h["team_board"] = binding
@@ -828,7 +870,7 @@ def main():
                         # relay forgets a board's browsers (T-698).
                         for d in [d for d in h["shelves"] if d not in h["devices"]]:
                             del h["shelves"][d]
-                        ws_send(conn, wlock, json.dumps({"kind": "published"}))
+                        ws_send(conn, wlock, json.dumps({"kind": "published", "devices": effective}))
                     elif kind == "collect":
                         h = control_board(wire["board"])
                         h["collecting"] = True
@@ -867,6 +909,8 @@ def main():
                         if kind == "welcome" and not welcome_verdict(
                                 board, state["hosts"].get(board), target):
                             target = None
+                        if target and kind == "welcome":
+                            target["admitted"] = True
                         if target:
                             psock, plock = target["conn"]
                             if kind == "close":
@@ -944,6 +988,8 @@ def main():
                             reply({"kind": "error", "code": "offline"})
                             continue
                         me["board"] = boards[0]
+                        me["pair_hash"] = wire["hash"]
+                        me["admitted"] = False
                         to_host(boards[0], {
                             "kind": "peer", "peer": peer_id, "device": dev, "name": info["name"],
                             "public": wire["public"], "proof": wire["proof"], "challenge": wire["challenge"],

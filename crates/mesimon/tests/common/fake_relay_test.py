@@ -6,7 +6,8 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fake_relay import host_publish_verdict, unbound_control_verdict, welcome_verdict  # noqa: E402
+from fake_relay import (  # noqa: E402
+    host_publish_verdict, publish_effective, unbound_control_verdict, welcome_verdict)
 
 BOARD = "aa" * 16
 OTHER = "bb" * 16
@@ -116,6 +117,44 @@ class WelcomeVerdict(unittest.TestCase):
         h = {"devices": {self.PHONE}}
         self.assertFalse(welcome_verdict(BOARD, h, None))
         self.assertFalse(welcome_verdict(None, h, {"board": None, "device": self.PHONE}))
+
+
+class PublishEffective(unittest.TestCase):
+    """T-1665 (as mesimon-relay T-1664): what a `host` publish is taken with."""
+    PHONE, TABLET = "22" * 16, "33" * 16
+
+    def test_nothing_withheld_takes_the_list(self):
+        self.assertEqual(publish_effective([self.TABLET, self.PHONE], {}, {}, {}),
+                         ([self.PHONE, self.TABLET], set()))
+
+    def test_a_withdrawn_browser_listed_again_stays_out(self):
+        self.assertEqual(publish_effective([self.PHONE, self.TABLET], {self.TABLET: 5}, {}, {}),
+                         ([self.PHONE], set()))
+
+    def test_a_pairing_by_an_invite_listed_before_the_withdrawal_stays_out(self):
+        self.assertEqual(
+            publish_effective([self.TABLET], {self.TABLET: 5}, {"h": 4}, {self.TABLET: ["h"]}),
+            ([], set()))
+
+    def test_a_pairing_by_an_invite_listed_after_it_is_re_admitted(self):
+        self.assertEqual(
+            publish_effective([self.TABLET], {self.TABLET: 5}, {"h": 6}, {self.TABLET: ["h"]}),
+            ([self.TABLET], {self.TABLET}))
+
+    def test_another_browsers_pairing_re_admits_nothing(self):
+        self.assertEqual(
+            publish_effective([self.TABLET], {self.TABLET: 5}, {"h": 6}, {self.PHONE: ["h"]}),
+            ([], set()))
+
+    def test_an_invite_never_listed_re_admits_nothing(self):
+        self.assertEqual(
+            publish_effective([self.TABLET], {self.TABLET: 5}, {}, {self.TABLET: ["h"]}),
+            ([], set()))
+
+    def test_a_withheld_browser_is_not_welcomed(self):
+        effective, _ = publish_effective([self.TABLET], {self.TABLET: 5}, {}, {})
+        h = {"devices": set(effective)}
+        self.assertFalse(welcome_verdict(BOARD, h, {"board": BOARD, "device": self.TABLET}))
 
 
 if __name__ == "__main__":

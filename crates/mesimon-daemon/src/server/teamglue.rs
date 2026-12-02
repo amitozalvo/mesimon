@@ -956,6 +956,8 @@ impl Daemon {
         self.team.busy = Some("removing");
         self.team_note_seat_suspects(BTreeSet::new());
         self.team_drain_revokes();
+        // The seat's computers moved (T-1665, Carbon R3).
+        self.control_seat_reevaluate();
         Response::Ok
     }
 
@@ -2957,6 +2959,8 @@ impl Daemon {
                 return ApplyOutcome::Deferred;
             }
             self.team_link_notice();
+            // The seat's computers may have moved (T-1665, Carbon R3).
+            self.control_seat_reevaluate();
             return ApplyOutcome::Applied;
         }
         if let SharedObject::SeatVault(vault) = &body.object {
@@ -5699,7 +5703,7 @@ mod tests {
 pub(super) mod seat;
 
 #[path = "seatplane.rs"]
-mod seatplane;
+pub(super) mod seatplane;
 
 #[cfg(test)]
 #[path = "teamglue_tests.rs"]

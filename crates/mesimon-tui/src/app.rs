@@ -16624,16 +16624,26 @@ impl App {
         };
         let owner = board.role == "owner";
         // A co-owner too (T-1612): another computer of the seat, lost or
-        // released elsewhere, is removed from this board as a member is.
-        let removable = owner && !m.me && m.status == "active";
+        // released elsewhere, is removed from this board as a member is;
+        // one that left stays of the seat until removed (T-1665), and holds
+        // the seat's Remote Control meanwhile.
+        let left_owner = m.status == "left" && m.role == "owner";
+        let removable = owner && !m.me && (m.status == "active" || left_owner);
         let busy = self.team.busy.as_deref() == Some("removing");
         let mut label = format!("{} ∙ {}", m.display_name, m.role);
         let detail = if m.me {
             label.push_str(" ∙ you");
             "this machine".to_string()
+        } else if armed && removable {
+            label = format!("Remove {}?", m.display_name);
+            "they lose the board and the key rotates ∙ enter again confirms".to_string()
         } else if m.status == "revoked" {
             label.push_str(" ∙ removed");
             "no longer reads the board".to_string()
+        } else if removable && left_owner {
+            label.push_str(" ∙ left");
+            "another computer of this board's seat ∙ the key rotates ∙ enter again confirms"
+                .to_string()
         } else if m.status == "left" {
             label.push_str(" ∙ left");
             "left on their own".to_string()
@@ -16645,9 +16655,6 @@ impl App {
         } else if m.pending {
             label.push_str(" ∙ waiting for a key");
             "joined ∙ your daemon hands them the board key on its next pass".to_string()
-        } else if armed {
-            label = format!("Remove {}?", m.display_name);
-            "they lose the board and the key rotates ∙ enter again confirms".to_string()
         } else if m.role == "owner" {
             "another computer of this board's seat ∙ the key rotates ∙ enter again confirms"
                 .to_string()
@@ -29539,6 +29546,53 @@ mod tests {
         assert_eq!(app.sharing_words(&rows[me], false).2, "", "never this computer");
         app.mode = Mode::Sharing { idx: laptop, editing: None, armed: false };
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent
+            .borrow()
+            .iter()
+            .any(|s| s.contains("RevokeMember") && s.contains(&"cc".repeat(16))));
+    }
+
+    /// A co-owner that left is still of the seat, and holds its Remote
+    /// Control until removed (T-1665, Carbon R5): its row offers Remove and
+    /// asks on the first press. A member that left stays only read.
+    #[test]
+    fn a_left_co_owner_is_removable_and_a_left_member_is_not() {
+        use mesimon_core::team::TeamMember;
+        let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+        let seat = |app: &mut App| {
+            app.team = shared_team_fixture();
+            let left = |device: &str, name: &str, role: &str| TeamMember {
+                device: device.repeat(16),
+                display_name: name.into(),
+                role: role.into(),
+                status: "left".into(),
+                pending: false,
+                unverified: false,
+                me: false,
+            };
+            let members = &mut app.team.board.as_mut().unwrap().members;
+            members.push(left("cc", "Laptop", "owner"));
+            members.push(left("ef", "Noa", "contributor"));
+        };
+        seat(&mut app);
+        app.dispatch(Verb::Sharing, Key::Enter, Scope::Menu, &app.ctx()).unwrap();
+        seat(&mut app);
+        let rows = app.sharing_rows();
+        let at = |hex: &str| {
+            rows.iter()
+                .position(|r| matches!(r, SharingRow::Member(d) if d == &hex.repeat(16)))
+                .unwrap()
+        };
+        let (laptop, noa) = (at("cc"), at("ef"));
+        let (label, _, word) = app.sharing_words(&rows[laptop], false);
+        assert_eq!(word, "remove");
+        assert!(label.ends_with("∙ left"), "{label}");
+        assert_eq!(app.sharing_words(&rows[noa], false).2, "", "a member that left");
+        assert!(app.sharing_words(&rows[laptop], true).0.starts_with("Remove Laptop?"));
+        app.mode = Mode::Sharing { idx: laptop, editing: None, armed: false };
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Sharing { idx: laptop, editing: None, armed: true });
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent
             .borrow()

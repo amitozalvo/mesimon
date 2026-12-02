@@ -57798,3 +57798,110 @@ board it also wiped Mini's real `uuid-mini`.
   written, and in the sealed envelope. A BoardState test covers the same-claim tie in both orders.
   Each fix reverted alone turns its tests red. `node --test state.test.js assets.test.js` 183
   green. `ux.test.js` chromium phone and desktop `shelf`, `cluster`, `mail-prompt` 6/6. No reruns.
+## Teams: Astra round-5 remediation, mesimon crates (T-1665, 2026-12-02)
+
+Part of T-1612 (R7-rust): Astra round 5 (T-1624 note `01M8T564ZC3H8MYERDKA66TKGX`), High #1–#3 and
+Medium #2–#3. Planned lane, with Carbon's joint review alongside T-1664 (R7-relay, note
+`01M8T78Q0S21FR8DA2D4TXHM84`, revisions R1–R6) folded in. Teams has never been switched on, so
+R5/R6 compatibility was dropped wherever it cost fail-closed behaviour. The `MESIMON_TEAMS=1` gate
+is unchanged and `RECORD_SCHEMA` stays 3. New fields are `#[serde(default)]`: `SharedSeatControl.sweeps`,
+`SharedControlHost.reader` and `.grants`, `SeatControlCache.sweeps`, and `Wire::Published { devices }`.
+
+- **High #1: no number crosses the wire, and a mixed seat holds.**
+  - The snapshot sends `revoked_gens` and `revoked_buckets` empty, `mirror()` is gone, and a
+    copy's numbers are read as nothing. `revoked_gens` survives as a local-only barrier (a withheld
+    pairing's, below) and the legacy maker-less tombstone's (`revocation_gen == 0`).
+  - `SEAT_CONTROL_READER = 2` rides each host entry. `team_apply_seat` refuses a seat-control
+    record whose author's own entry lacks it. The check is there, not in
+    `control_apply_seat_control`, so Enable's self-apply still works.
+  - While any `seat_siblings()` id lacks such an entry, a computer serves nothing:
+    - the publish lists no browser;
+    - peers and waiting welcomes are closed;
+    - `control_accept` refuses and nothing is shelved;
+    - the status error says `SEAT_HELD` from the first moment (`control_info` computes it).
+
+    Grants stay. A computer with Remote Control off writes a reader-only entry, so it still
+    acknowledges.
+  - **Carbon R2, advertise before serving.** On a seat of several, `control.advertised` (memory
+    only) must equal the stored board. It is set once the seat holds this computer's own part
+    naming the board: `seat_accepted` or `seat_take_control` compares the own-part digest. Merge
+    and settle owe `RevokeControlPeer` to every sibling board whose `applied` misses a withdrawal,
+    or that lists a browser whose held grant is not admitted: the `:8053` race.
+    `revoke_seat_control_peer` was declined.
+- **High #2: a departure strengthens.** `keep_computers(computers, me, next)` re-issues a departed
+  maker's unacknowledged withdrawals as this computer's at `next`. A departed sweep becomes
+  `take_sweep(me, next)`. `done[D]` is kept, at most `DEPARTED_KEEP = 8` lowest-first, so an echo
+  is taken at most once. A departed maker's tombstone loses `by` and seeds no number. `team_revoke`
+  and both `commit_directory` sites call `control_seat_reevaluate`.
+- **High #3: the 161st browser folds into a sweep, never a bucket.** `enforce_caps` counts only
+  named browsers, and the oldest browser's entries become `take_sweep(by, g)` per maker. A sweep
+  bars every grant whose `seen[by]` is below it, which is the accepted fail-closed cost: such a
+  pairing pairs again. `compact` lets a sweep go as it lets a named entry go. **Carbon R4:**
+  `control_seat_settle` enforces grants and saves `mesophon.json` before `acked = applied`, and
+  stops while `grants_unsaved`.
+- **Medium #2: Welcome on the relay's list.** `Published { devices }` answers the publish in
+  flight. Waiting pairings are matched by grant id (`in_flight_grants`), so a pairing made after
+  that publish waits for its own.
+  - A carried pairing the relay withheld is closed, its grant dropped and saved, the error set,
+    and a local barrier put at its generation.
+  - A stored grant withheld is closed and kept: its reconnect is refused until a `Published`
+    lists it.
+  - `devices: None`, from an older relay, means the submitted list.
+  - `fake_relay.py` implements T-1664's re-admission rule (`publish_effective`), with seven cases
+    in `fake_relay_test.py`.
+- **Medium #3: only held grants travel.** Every host entry lists the grant ids it holds, unbound
+  or held alike. The snapshot carries a live peer only if some entry holds its grant, so at most
+  96 travel. `control_sibling_grant` is exact. One `seat_control_fits` (wrapper included) gates
+  the outgoing offer: an oversize copy is never offered, the feed says
+  `team_seat_control_oversize`, and the team error is set. The worst case measured
+  **112,993 bytes of 131,072**, with this build:
+  - 160 browsers named by three computers, thirty also by a departed one;
+  - 3×32 held grants plus 200 superseded ones;
+  - 64 tombstones;
+  - ten-digit generations and 256-byte names.
+- **Carbon R5.** `Esc › Sharing` offers Remove on a co-owner whose status is `left` (it stays of
+  the seat and holds the Remote Control until removed), and asks on the first press. A member that
+  left stays read-only. `team_revoke` needed no change.
+- **Refuted.**
+  - `Host.effective` on the wire (R1): the relay answers in `Published`.
+  - Dropping a withheld stored grant at once: the shorter publish would clear the relay's
+    withholding before a third computer sees the withdrawal.
+  - Folding into a seat-wide number: a concurrent pairing numbered past one passed it, which was
+    Astra's High #3.
+- **Tests changed by this decision.**
+  - `a_revocation_generation_…` became `no_number_is_read_from_a_copy_or_sent`.
+  - `revocation_history_stays_bounded_…` now uses sweeps.
+  - `the_largest_seat_copy_…` now uses held grants, a departed maker and a fits check.
+  - The mirror line of `an_older_or_unpublished_reader_holds_compaction`.
+  - The own-entry asserts went to `names_board`: an unbound computer has an entry with no board.
+  - The snapshot expectation gained `grants`.
+  - `mesophon_multihost_e2e` waits (`served`) until both computers serve before pairing.
+
+**Checks.** The 55 `seat_control_tests` pass, with 13 new for this ticket. There are 6 new cache
+tests in `team::state`, 2 in `teamglue_tests`, the `Wire::Published` serde case, the TUI
+`a_left_co_owner_is_removable_and_a_left_member_is_not`, and 27 `fake_relay_test.py` cases.
+**Mutations**, each reverted alone, all red. Three first survived because apply's own guards hid
+the code under test; their tests were strengthened and went red after:
+- `admits` without sweeps;
+- no named re-issue, no sweep re-issue;
+- `take_sweep` unguarded, departed `done` stripped;
+- caps counting local barriers, `compact` keeping sweeps;
+- serving ignoring readers or `advertised`;
+- no owed revokes, no reevaluate on `team_revoke`;
+- ack before the grant file (now `a_reissue_is_not_acknowledged_before_the_grant_file_holds_it`);
+- welcome on the submitted list, withheld pairing not dropped, a later pairing answered early,
+  withheld reconnect served;
+- superseded grants travelling and an inexact sibling grant (a stale live entry is now put back
+  in the cache);
+- a number in the snapshot, a nameless tombstone seeding a number;
+- the author's reader unchecked, oversize offered, the status silent while held;
+- a left co-owner unremovable.
+
+`cargo build --workspace` is green. `cargo ut` failed once, on
+`agents::codex::runtime::tests::working_relay_survives_descendant_eperm` (code this diff does not
+touch, and a rerun named in T-1661 too). It passed alone, then `cargo ut --no-fail-fast` was green
+throughout. E2e: board `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e` (3),
+`team_adversarial_e2e` and `team_link_e2e` (3) pass; the multihost one passed after the `served`
+wait. Agents `agy_e2e` passes (66), since it drives `fake_relay.py`. **The full workspace suite is
+owed after merge**: `team.json`'s seat control, the seat-control object and the control wire
+changed.

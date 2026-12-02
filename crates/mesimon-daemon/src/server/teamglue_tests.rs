@@ -4892,3 +4892,51 @@ fn a_proposal_s_hand_reaches_a_sibling_without_its_body_e34_e35() {
         }
     }
 }
+
+/// T-1665 (Astra H1, Carbon R6): a seat-control copy is read only from a
+/// computer whose own entry says it reads the seat's rules; an older
+/// build's copy is refused, and another entry's reader does not stand in.
+#[test]
+fn a_seat_control_copy_without_its_authors_reader_is_refused() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
+        host: keys.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    let copy =
+        |h| SharedObject::SeatControl(SharedSeatControl { hosts: vec![h], ..Default::default() });
+    let r = b.seat_record(&studio, &seat, object, 1, copy(entry(&studio, 0)));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "an older build's");
+    let other = DeviceKeys::generate();
+    let r = b.seat_record(&studio, &seat, object, 1, copy(entry(&other, SEAT_CONTROL_READER)));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "another's reader");
+    let r = b.seat_record(&studio, &seat, object, 1, copy(entry(&studio, SEAT_CONTROL_READER)));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+}
+
+/// T-1665 (Astra M3, I12): a seat-control copy past what a sibling takes,
+/// wrapper included, is never offered; the team error says so.
+#[test]
+fn an_oversize_seat_control_copy_is_never_offered() {
+    use mesimon_core::team::SharedControlPeer;
+    let (mut b, _studio, _seat) = Bed::seat_pair();
+    for _ in 0..2000 {
+        b.d.control.seat.peers.push(SharedControlPeer {
+            device: DeviceKeys::generate().id().to_hex(),
+            grant: BoardId::random().to_hex(),
+            revoked: true,
+            revocation_gen: 1,
+            at_ms: 1,
+            ..Default::default()
+        });
+    }
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(ObjectId(SEAT_CONTROL_OBJECT)).is_none());
+    assert!(b.d.team.error.is_some());
+}

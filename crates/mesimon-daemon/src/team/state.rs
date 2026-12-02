@@ -382,15 +382,16 @@ pub struct SeatControlCache {
     /// [`Self::revoked_gens`], which no clock moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawn: BTreeMap<String, u64>,
-    /// Browser device id hex → its revocation generation (T-1631, A-H5),
-    /// as the seat's copy carries it: a grant of that browser counts only
-    /// while its own generation is above it.
+    /// Browser device id hex → a number barrier (T-1631, A-H5): a grant of
+    /// that browser counts only while its own generation is above it. Since
+    /// T-1665 local alone, never sent: what an older build's copy left, a
+    /// tombstone from before the generations, or a pairing the relay
+    /// withheld here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_gens: BTreeMap<String, u64>,
-    /// Bucket (a browser id's first byte, mod [`REVOKED_BUCKETS`], in decimal) → the
-    /// highest generation folded into it (T-1636, A-H5): since T-1653 fed
-    /// only past [`WITHDRAWALS_KEEP`] browsers, the accepted limit, and from
-    /// an older build's copy.
+    /// Bucket (a browser id's first byte, mod [`REVOKED_BUCKETS`], in
+    /// decimal) → the highest generation an older build folded into it
+    /// (T-1636). Legacy, local alone: nothing feeds it since T-1665.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_buckets: BTreeMap<String, u64>,
     /// Browser device id hex → withdrawing computer id hex → generation
@@ -411,21 +412,34 @@ pub struct SeatControlCache {
     /// Withdrawing computer id hex → the generation up to which every
     /// computer of the seat enforces its withdrawals (T-1653, Carbon B2):
     /// those were let go here, and are never taken again, from a tombstone
-    /// or a sibling's copy. Never falls.
+    /// or a sibling's copy. Never falls. Kept for a departed computer too
+    /// (T-1665), at most [`DEPARTED_KEEP`] of them: up to where its
+    /// withdrawals were re-issued, so an echo of one is not re-issued again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub done: BTreeMap<String, u64>,
+    /// Withdrawing computer id hex → its sweep (T-1665, Astra round 5): a
+    /// grant whose pairing did not see that computer's withdrawals up to it
+    /// is withdrawn, whatever its browser. What the oldest named
+    /// withdrawals fold into past [`WITHDRAWALS_KEEP`], and let go, as a
+    /// named one is, once every computer acknowledges it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sweeps: BTreeMap<String, u64>,
 }
 
 /// The legacy clock watermark's cap (T-1636): older builds' copy only.
 pub const REVOKED_GENS_KEEP: usize = 128;
-/// The most browsers the seat names a withdrawal for, by maker or by
-/// number (T-1653, A-M2): within it nothing is folded, so no withdrawal
-/// reaches another browser's grant. Past it the lowest is folded into its
-/// bucket: the worst-case seat-control object stays well within
+/// The most browsers the seat names a withdrawal for (T-1653, A-M2). Past
+/// it the oldest withdrawal folds into its maker's sweep (T-1665), which
+/// withdraws every pairing that did not see it and drops no withdrawal:
+/// the worst-case seat-control object stays well within
 /// `4 * MAX_OBJECT_BYTES`, what a sibling takes.
 pub const WITHDRAWALS_KEEP: usize = 160;
-/// How many buckets an overflowing withdrawal folds into (T-1636).
+/// How many buckets an older build's overflowing withdrawal folded into
+/// (T-1636). Legacy: read, never written.
 pub const REVOKED_BUCKETS: u8 = 64;
+/// The most departed computers whose [`SeatControlCache::done`] is kept
+/// (T-1665): losing one only re-issues an echo of its withdrawals again.
+pub const DEPARTED_KEEP: usize = 8;
 
 impl SeatControlCache {
     pub fn is_empty(&self) -> bool {
@@ -438,14 +452,16 @@ impl SeatControlCache {
             && self.applied.is_empty()
             && self.acked.is_empty()
             && self.done.is_empty()
+            && self.sweeps.is_empty()
     }
     /// The bucket `device` (hex) folds into: its first byte, mod
     /// [`REVOKED_BUCKETS`]; a device id is a hash, so they spread evenly.
     pub fn bucket_of(device: &str) -> u8 {
         device.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0) % REVOKED_BUCKETS
     }
-    /// The number barrier a grant of `device` must pass: an older build's
-    /// exact withdrawal, or its bucket's, whichever is higher; 0 when none.
+    /// The local number barrier a grant of `device` must pass: an older
+    /// build's exact withdrawal or its bucket's, or a pairing the relay
+    /// withheld here (T-1665); 0 when none. Never sent.
     pub fn revoked_gen(&self, device: &str) -> u64 {
         let exact = self.revoked_gens.get(device).copied().unwrap_or(0);
         let bucket = self.bucket_gen(Self::bucket_of(device));
@@ -467,6 +483,7 @@ impl SeatControlCache {
             .chain(self.applied.values())
             .chain(self.acked.values())
             .chain(self.done.values())
+            .chain(self.sweeps.values())
             .copied()
             .chain(self.peers.iter().map(|p| p.revocation_gen))
             .max()
@@ -474,12 +491,12 @@ impl SeatControlCache {
     }
     /// Whether a grant of `device` at generation `gen`, whose pairing saw
     /// `seen`, still counts: every named withdrawal of it was seen (T-1653,
-    /// A-H4: a concurrent pairing loses, whatever its number), and it is
-    /// past any number barrier an older build or an overflow left (T-1631,
-    /// T-1636).
+    /// A-H4: a concurrent pairing loses, whatever its number), every sweep
+    /// was (T-1665), and it is past any local number barrier.
     pub fn admits(&self, device: &str, gen: u64, seen: &BTreeMap<String, u64>) -> bool {
         let saw = |by: &String, g: &u64| seen.get(by).is_some_and(|s| s >= g);
         let named = self.withdrawals.get(device).is_none_or(|v| v.iter().all(|(by, g)| saw(by, g)));
+        let swept = self.sweeps.iter().all(|(by, g)| saw(by, g));
         // A kept tombstone naming its maker is one too (Carbon B2): it
         // outlives the withdrawal's compaction, so a pairing that never saw
         // it stays out once every computer let the withdrawal go.
@@ -489,7 +506,7 @@ impl SeatControlCache {
             .filter(|p| p.revoked && p.device == device && !p.by.is_empty() && p.revocation_gen > 0)
             .all(|p| saw(&p.by, &p.revocation_gen));
         let barrier = self.revoked_gen(device);
-        named && tombs && (barrier == 0 || gen > barrier)
+        named && swept && tombs && (barrier == 0 || gen > barrier)
     }
     /// A withdrawal of `device` made by `by` at `gen` (T-1653): kept by its
     /// maker, never lowered, and counted as taken here.
@@ -509,12 +526,30 @@ impl SeatControlCache {
         let a = self.applied.entry(by.to_owned()).or_insert(gen);
         *a = (*a).max(gen);
     }
+    /// A sweep of `by`'s withdrawals up to `gen` (T-1665): taken here, so a
+    /// pairing here from now on saw it, and every named withdrawal of `by`
+    /// it covers goes, since a pairing that saw the sweep saw them. One at
+    /// or under what was let go moves nothing.
+    pub fn take_sweep(&mut self, by: &str, gen: u64) {
+        if gen == 0 || gen <= self.done_of(by) {
+            return;
+        }
+        let s = self.sweeps.entry(by.to_owned()).or_insert(gen);
+        *s = (*s).max(gen);
+        let a = self.applied.entry(by.to_owned()).or_insert(gen);
+        *a = (*a).max(gen);
+        let covered = self.sweeps[by];
+        for v in self.withdrawals.values_mut() {
+            v.retain(|b, g| b != by || *g > covered);
+        }
+        self.withdrawals.retain(|_, v| !v.is_empty());
+    }
     /// Up to where `by`'s withdrawals were let go; 0 when none.
     pub fn done_of(&self, by: &str) -> u64 {
         self.done.get(by).copied().unwrap_or(0)
     }
-    /// Raise an older build's number barrier for `device` to `gen`; it
-    /// never falls.
+    /// Raise the local number barrier for `device` to `gen`; it never
+    /// falls, and it is never sent (T-1665).
     pub fn revoke_gen(&mut self, device: &str, gen: u64) {
         if gen <= self.bucket_gen(Self::bucket_of(device))
             && !self.revoked_gens.contains_key(device)
@@ -526,28 +561,74 @@ impl SeatControlCache {
     }
     /// Only the seat's current computers are named as makers (T-1653,
     /// Carbon B3): a seat holds at most three, so no vector grows past them.
-    /// A withdrawal by any other computer (one revoked from the seat, or a
-    /// key no seat holds) becomes its own browser's number barrier, which
-    /// still withdraws every pairing that did not see it and none that did
-    /// (one that saw it is numbered past it). What each computer says it
-    /// saw or enforces keeps the current ones alone.
-    pub fn keep_computers(&mut self, computers: &BTreeSet<String>) {
-        let folded: Vec<(String, u64)> = self
-            .withdrawals
-            .iter()
-            .flat_map(|(d, v)| {
-                v.iter().filter(|(by, _)| !computers.contains(*by)).map(|(_, g)| (d.clone(), *g))
-            })
-            .collect();
+    ///
+    /// A withdrawal or a sweep by any other computer (one removed from the
+    /// seat, or a key no seat holds) is made stronger, never weaker
+    /// (T-1665, Astra round 5): `me` re-issues it as its own at `next`, one
+    /// past every generation known here, so a pairing of that browser counts
+    /// only once it saw the re-issue, and the browser pairs again. Its
+    /// [`Self::done`] keeps how far it was re-issued, so an echo of it is
+    /// not taken twice. Returns the browsers re-issued by name.
+    ///
+    /// Nothing moves without `me` among `computers`: what is not current
+    /// stays named, as it was.
+    pub fn keep_computers(
+        &mut self,
+        computers: &BTreeSet<String>,
+        me: &str,
+        next: u64,
+    ) -> Vec<String> {
+        if me.is_empty() || !computers.contains(me) {
+            return Vec::new();
+        }
+        let mut reissued: Vec<String> = Vec::new();
+        let mut gone: BTreeMap<String, u64> = BTreeMap::new();
+        for (device, v) in &self.withdrawals {
+            for (by, g) in v.iter().filter(|(by, _)| !computers.contains(*by)) {
+                let d = gone.entry(by.clone()).or_insert(0);
+                *d = (*d).max(*g);
+                if *g > self.done_of(by) && !reissued.contains(device) {
+                    reissued.push(device.clone());
+                }
+            }
+        }
         for v in self.withdrawals.values_mut() {
             v.retain(|by, _| computers.contains(by));
         }
         self.withdrawals.retain(|_, v| !v.is_empty());
-        for (device, g) in folded {
-            self.revoke_gen(&device, g);
+        let mut sweep = false;
+        for (by, g) in std::mem::take(&mut self.sweeps) {
+            if computers.contains(&by) {
+                self.sweeps.insert(by, g);
+            } else {
+                sweep |= g > self.done_of(&by);
+                let d = gone.entry(by).or_insert(0);
+                *d = (*d).max(g);
+            }
         }
-        for m in [&mut self.applied, &mut self.acked, &mut self.done] {
+        for (by, g) in gone {
+            let d = self.done.entry(by).or_insert(g);
+            *d = (*d).max(g);
+        }
+        for device in &reissued {
+            self.withdraw_by(device, me, next);
+        }
+        if sweep {
+            self.take_sweep(me, next);
+        }
+        for m in [&mut self.applied, &mut self.acked] {
             m.retain(|by, _| computers.contains(by));
+        }
+        // A departed computer's floor is kept, the lowest let go first.
+        while self.done.keys().filter(|by| !computers.contains(*by)).count() > DEPARTED_KEEP {
+            let lowest = self
+                .done
+                .iter()
+                .filter(|(by, _)| !computers.contains(*by))
+                .min_by_key(|(by, g)| (**g, (*by).clone()))
+                .map(|(by, _)| by.clone());
+            let Some(lowest) = lowest else { break };
+            self.done.remove(&lowest);
         }
         for h in &mut self.hosts {
             if let Some(a) = h.applied.as_mut() {
@@ -557,58 +638,56 @@ impl SeatControlCache {
         for p in &mut self.peers {
             p.seen.retain(|by, _| computers.contains(by));
             if !p.by.is_empty() && !computers.contains(&p.by) {
-                // Its number decides now, as the withdrawal it names does.
+                // Its grant stays named by the tombstone; its browser's
+                // withdrawal is the re-issue now.
                 p.by.clear();
             }
         }
+        reissued
     }
-    /// Past [`WITHDRAWALS_KEEP`] browsers named, by maker or by number, the
-    /// lowest is folded into its bucket (T-1653, A-M2: the accepted limit).
-    /// Applied once a copy is merged and what is let go has gone (Carbon
-    /// B2), never while merging: a withdrawal on its way out must not push
-    /// one still held into a bucket.
+    /// Past [`WITHDRAWALS_KEEP`] browsers named, the oldest browser's
+    /// withdrawals fold into their makers' sweeps (T-1665, Astra round 5),
+    /// each at its own generation: no withdrawal is lost, whether or not a
+    /// computer has acknowledged it, and a sweep withdraws only pairings
+    /// that did not see that maker's withdrawals so far. Applied once a copy
+    /// is merged and what is let go has gone (Carbon B2). Local number
+    /// barriers never count (Carbon R4).
     pub fn enforce_caps(&mut self) {
-        loop {
-            let mut named: BTreeSet<&String> = self.withdrawals.keys().collect();
-            named.extend(self.revoked_gens.keys());
-            if named.len() <= WITHDRAWALS_KEEP {
-                return;
-            }
-            let lowest = named
-                .into_iter()
-                .map(|d| (self.named_gen(d).max(self.revoked_gens.get(d).copied().unwrap_or(0)), d))
+        while self.withdrawals.len() > WITHDRAWALS_KEEP {
+            let oldest = self
+                .withdrawals
+                .iter()
+                .map(|(d, v)| (v.values().max().copied().unwrap_or(0), d.clone()))
                 .min()
-                .map(|(g, d)| (g, d.clone()));
-            let Some((at, device)) = lowest else { return };
-            self.withdrawals.remove(&device);
-            self.revoked_gens.remove(&device);
-            self.raise_bucket(Self::bucket_of(&device), at);
+                .and_then(|(_, d)| self.withdrawals.get(&d).cloned());
+            let Some(entries) = oldest else { return };
+            for (by, g) in entries {
+                self.take_sweep(&by, g);
+                // One at or under what was let go is acknowledged everywhere.
+                let upto = self.done_of(&by).max(self.sweeps.get(&by).copied().unwrap_or(0));
+                for v in self.withdrawals.values_mut() {
+                    v.retain(|b, x| *b != by || *x > upto);
+                }
+            }
+            self.withdrawals.retain(|_, v| !v.is_empty());
         }
     }
-    /// What an older reader takes as the exact barriers: its own numbers and
-    /// each named withdrawal's highest (T-1653). A grant the named rule
-    /// admits is past every number here, so the mirror never takes it.
-    pub fn mirror(&self) -> BTreeMap<String, u64> {
-        let mut out = self.revoked_gens.clone();
-        for device in self.withdrawals.keys() {
-            let g = self.named_gen(device);
-            let e = out.entry(device.clone()).or_insert(g);
-            *e = (*e).max(g);
-        }
-        out
-    }
-    /// Let go of every named withdrawal each reader has acknowledged
-    /// (T-1653, A-H5): `readers` is every computer of the seat, this one
-    /// included, by what it says it enforces; one that says nothing (an
-    /// older build, or one never heard from) holds all of them. Each
-    /// maker's are let go up to the least any reader enforces, and that
-    /// floor is kept in [`Self::done`] (Carbon B2).
+    /// Let go of every named withdrawal and sweep each reader has
+    /// acknowledged (T-1653, A-H5; T-1665): `readers` is every computer of
+    /// the seat, this one included, by what it says it enforces; one that
+    /// says nothing (an older build, or one never heard from) holds all of
+    /// them. Each maker's are let go up to the least any reader enforces,
+    /// and that floor is kept in [`Self::done`] (Carbon B2).
     pub fn compact(&mut self, readers: &[Option<&BTreeMap<String, u64>>]) {
         let Some(readers) = readers.iter().copied().collect::<Option<Vec<_>>>() else {
             return;
         };
-        let makers: BTreeSet<String> =
-            self.withdrawals.values().flat_map(|v| v.keys().cloned()).collect();
+        let makers: BTreeSet<String> = self
+            .withdrawals
+            .values()
+            .flat_map(|v| v.keys().cloned())
+            .chain(self.sweeps.keys().cloned())
+            .collect();
         for by in makers {
             let floor = readers.iter().map(|r| r.get(&by).copied().unwrap_or(0)).min().unwrap_or(0);
             if floor > self.done_of(&by) {
@@ -620,15 +699,11 @@ impl SeatControlCache {
             v.retain(|by, g| *g > done.get(by).copied().unwrap_or(0));
         }
         self.withdrawals.retain(|_, v| !v.is_empty());
+        self.sweeps.retain(|by, g| *g > done.get(by).copied().unwrap_or(0));
     }
     /// A bucket's barrier; 0 when nothing folded into it.
     pub fn bucket_gen(&self, bucket: u8) -> u64 {
         self.revoked_buckets.get(&bucket.to_string()).copied().unwrap_or(0)
-    }
-    /// Raise a bucket's barrier to `gen`; it never falls.
-    pub fn raise_bucket(&mut self, bucket: u8, gen: u64) {
-        let b = self.revoked_buckets.entry((bucket % REVOKED_BUCKETS).to_string()).or_insert(gen);
-        *b = (*b).max(gen);
     }
     /// The legacy clock watermark, kept for an older build (T-1627), at
     /// most [`REVOKED_GENS_KEEP`] browsers, the oldest let go: it decides
@@ -1408,5 +1483,160 @@ mod tests {
         assert_eq!(loaded.revocations, vec![real]);
         assert_eq!(loaded.revoked_devices(), [laptop.id()].into());
         assert_eq!(loaded.revocation_cutoffs[&laptop.id().to_hex()], 2);
+    }
+
+    // ---- T-1665: Astra round 5, the seat's withdrawals by their maker ----
+
+    fn c(n: u8) -> String {
+        format!("{n:02x}").repeat(16)
+    }
+
+    fn saw(pairs: &[(&String, u64)]) -> BTreeMap<String, u64> {
+        pairs.iter().map(|(k, g)| ((*k).clone(), *g)).collect()
+    }
+
+    /// Astra H3: past `WITHDRAWALS_KEEP` browsers, with no computer having
+    /// acknowledged any, the oldest browser's withdrawals fold into their
+    /// makers' sweeps and none is lost: its concurrent pairing, however high
+    /// its number, stays out. Another maker's pairing is untouched, and one
+    /// that saw the swept withdrawals counts.
+    #[test]
+    fn past_the_cap_the_oldest_folds_into_its_makers_sweep() {
+        let (me, desk, laptop) = (c(1), c(2), c(3));
+        let mut cache = SeatControlCache::default();
+        let first = c(0x10);
+        cache.withdraw_by(&first, &desk, 3);
+        for i in 0..WITHDRAWALS_KEEP as u64 {
+            cache.withdraw_by(&format!("{:032x}", 1000 + i), &desk, 10 + i);
+        }
+        cache.enforce_caps();
+        assert_eq!(cache.withdrawals.len(), WITHDRAWALS_KEEP);
+        assert!(!cache.withdrawals.contains_key(&first), "the oldest folded");
+        assert_eq!(cache.sweeps.get(&desk), Some(&3));
+        // Its concurrent pairing at 21 never saw the desk's 3.
+        assert!(!cache.admits(&first, 21, &saw(&[(&me, 50)])), "a higher number passed");
+        assert!(cache.admits(&first, 21, &saw(&[(&desk, 3)])), "a pairing that saw it");
+        // A browser only the laptop withdrew: the desk's sweep reaches only
+        // pairings that did not see the desk's 3.
+        let other = c(0x20);
+        cache.withdraw_by(&other, &laptop, 400);
+        cache.withdrawals.remove(&other);
+        assert!(cache.admits(&c(0x30), 9, &saw(&[(&desk, 3)])), "an unrelated pairing");
+        // No number, no bucket.
+        assert!(cache.revoked_gens.is_empty() && cache.revoked_buckets.is_empty());
+    }
+
+    /// Carbon R4: only named withdrawals count toward the cap; a local
+    /// number barrier never pushes one into a sweep.
+    #[test]
+    fn local_barriers_never_count_toward_the_cap() {
+        let desk = c(2);
+        let mut cache = SeatControlCache::default();
+        for i in 0..WITHDRAWALS_KEEP as u64 {
+            cache.withdraw_by(&format!("{:032x}", 1000 + i), &desk, 10 + i);
+            cache.revoke_gen(&format!("{:032x}", 5000 + i), 7);
+        }
+        cache.enforce_caps();
+        assert!(cache.sweeps.is_empty());
+        assert_eq!(cache.withdrawals.len(), WITHDRAWALS_KEEP);
+    }
+
+    /// A sweep leaves as a named withdrawal does (I2): once every reader
+    /// enforces its maker that far, and not before.
+    #[test]
+    fn a_sweep_leaves_only_when_every_reader_acknowledges_it() {
+        let (me, desk) = (c(1), c(2));
+        let mut cache = SeatControlCache::default();
+        cache.take_sweep(&desk, 9);
+        assert_eq!(cache.applied.get(&desk), Some(&9), "taken: a pairing here saw it");
+        let mine = saw(&[(&desk, 9)]);
+        let behind = saw(&[(&desk, 8)]);
+        cache.compact(&[Some(&mine), None]);
+        assert_eq!(cache.sweeps.get(&desk), Some(&9), "one reader said nothing");
+        cache.compact(&[Some(&mine), Some(&behind)]);
+        assert_eq!(cache.sweeps.get(&desk), Some(&9), "one is behind");
+        cache.compact(&[Some(&mine), Some(&mine)]);
+        assert!(cache.sweeps.is_empty(), "every reader enforces it");
+        assert_eq!(cache.done_of(&desk), 9);
+        cache.take_sweep(&desk, 9);
+        assert!(cache.sweeps.is_empty(), "never taken again");
+        let _ = me;
+    }
+
+    /// Astra H2: a computer removed from the seat with withdrawals no one
+    /// acknowledged yet has them re-issued by this one, never weakened to a
+    /// number: an unseen pairing at 21 against its 3 stays out, so does one
+    /// that saw its 3 but not the re-issue, and one after the re-issue
+    /// counts.
+    #[test]
+    fn a_departed_makers_withdrawal_is_reissued_never_weakened() {
+        let (me, desk, gone) = (c(1), c(2), c(3));
+        let phone = c(0x10);
+        let mut cache = SeatControlCache::default();
+        cache.withdraw_by(&phone, &gone, 3);
+        cache.peers.push(mesimon_core::team::SharedControlPeer {
+            device: phone.clone(),
+            grant: c(0x40),
+            revoked: true,
+            revocation_gen: 3,
+            by: gone.clone(),
+            ..Default::default()
+        });
+        let now: BTreeSet<String> = [me.clone(), desk.clone()].into();
+        let reissued = cache.keep_computers(&now, &me, 30);
+        assert_eq!(reissued, vec![phone.clone()]);
+        assert_eq!(cache.withdrawals[&phone], [(me.clone(), 30)].into());
+        assert_eq!(cache.done_of(&gone), 3, "how far it was re-issued");
+        assert!(cache.revoked_gens.is_empty(), "no number");
+        assert!(cache.peers[0].by.is_empty(), "the tombstone names its grant alone");
+        assert!(!cache.admits(&phone, 21, &saw(&[(&desk, 9)])), "unseen at 21");
+        assert!(!cache.admits(&phone, 21, &saw(&[(&gone, 3)])), "saw it, not the re-issue");
+        assert!(cache.admits(&phone, 31, &saw(&[(&me, 30)])), "paired again after it");
+        // Nothing moves without this computer among the seat's.
+        let mut other = SeatControlCache::default();
+        other.withdraw_by(&phone, &gone, 3);
+        assert!(other.keep_computers(&now, "", 30).is_empty());
+        assert_eq!(other.withdrawals[&phone], [(gone.clone(), 3)].into(), "kept as it was");
+    }
+
+    /// Carbon R3: a departed computer's sweep is re-issued as this one's.
+    #[test]
+    fn a_departed_makers_sweep_is_reissued_as_a_sweep() {
+        let (me, gone) = (c(1), c(3));
+        let mut cache = SeatControlCache::default();
+        cache.take_sweep(&gone, 7);
+        let now: BTreeSet<String> = [me.clone()].into();
+        cache.keep_computers(&now, &me, 40);
+        assert_eq!(cache.sweeps, [(me.clone(), 40)].into());
+        assert_eq!(cache.done_of(&gone), 7);
+        assert!(!cache.admits(&c(0x10), 9, &saw(&[(&gone, 7)])));
+        assert!(cache.admits(&c(0x10), 41, &saw(&[(&me, 40)])));
+        assert!(cache.max_gen() >= 40 && !cache.is_empty());
+    }
+
+    /// Carbon R3: a departed computer's echo is taken at most once; past
+    /// `DEPARTED_KEEP` the lowest floor goes, which only re-issues again.
+    #[test]
+    fn a_departed_makers_echo_is_taken_at_most_once() {
+        let (me, gone) = (c(1), c(3));
+        let phone = c(0x10);
+        let now: BTreeSet<String> = [me.clone()].into();
+        let mut cache = SeatControlCache::default();
+        cache.withdraw_by(&phone, &gone, 3);
+        cache.keep_computers(&now, &me, 30);
+        // A lagging sibling's copy echoes it.
+        cache.withdraw_by(&phone, &gone, 3);
+        assert!(cache.withdrawals[&phone].get(&gone).is_none(), "ignored");
+        assert!(cache.keep_computers(&now, &me, 31).is_empty(), "not re-issued twice");
+        // One it never had is re-issued.
+        cache.withdraw_by(&phone, &gone, 4);
+        assert_eq!(cache.keep_computers(&now, &me, 32), vec![phone.clone()]);
+        for n in 0..DEPARTED_KEEP as u8 + 2 {
+            cache.withdraw_by(&c(0x50 + n), &c(0x60 + n), 100 + u64::from(n));
+        }
+        cache.keep_computers(&now, &me, 200);
+        let departed = cache.done.keys().filter(|k| **k != me).count();
+        assert_eq!(departed, DEPARTED_KEEP);
+        assert!(!cache.done.contains_key(&gone), "the lowest let go");
     }
 }

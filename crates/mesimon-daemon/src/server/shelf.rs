@@ -189,11 +189,13 @@ fn plain_size(at: u64, body: &Shelved) -> usize {
 impl Daemon {
     /// Whether this board keeps a copy at the relay now: the setting, a
     /// relay that keeps one, and a connection to it.
-    fn shelf_on(&self) -> bool {
+    pub(super) fn shelf_on(&self) -> bool {
         self.control.online
             && self.control.shelf_relay
             && self.control.keys.is_some()
             && self.control.stored.as_ref().is_some_and(|s| !s.shelf_off)
+            // Held, nothing is shelved (T-1665).
+            && self.control_serving()
     }
 
     /// Every tick: hand a few frames on, and build when the board moved,

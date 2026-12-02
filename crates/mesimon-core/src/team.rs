@@ -15,6 +15,13 @@ use serde::{Deserialize, Serialize};
 /// attachments, column settings and the seat plane's objects.
 pub const RECORD_SCHEMA: u32 = 3;
 
+/// The seat-control rules a computer enforces (T-1665, Astra round 5):
+/// withdrawals named by their maker, per-maker sweeps, no number barrier on
+/// the wire. A seat computer whose own host entry says less cannot enforce
+/// them: while one does, or one has said nothing, the seat's Remote Control
+/// serves no browser, and its copy of the seat is not read.
+pub const SEAT_CONTROL_READER: u32 = 2;
+
 /// The cap on a seat's shared `CROWN.md`: a note's, so the crown doc reads
 /// and caps as a note does.
 pub const CROWN_DOC_MAX_BYTES: usize = 32_768;
@@ -468,18 +475,13 @@ pub struct SharedSeatControl {
     /// kept as `revoked` so a sibling that slept withdraws them too.
     #[serde(default)]
     pub peers: Vec<SharedControlPeer>,
-    /// Browser device id hex → its revocation generation (T-1631, A-H5):
-    /// the durable per-browser withdrawal. A grant counts only while its own
-    /// generation is above it, whatever any computer's clock reads. Since
-    /// T-1636 at most `REVOKED_GENS_KEEP` browsers, the lowest generations
-    /// folded into [`Self::revoked_buckets`].
+    /// Browser device id hex → its revocation generation (T-1631, A-H5).
+    /// Legacy: read from an older copy, never written since T-1665, whose
+    /// number barriers a concurrent pairing passed (Astra round 5).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revoked_gens: std::collections::BTreeMap<String, u64>,
-    /// Bucket (a browser id's first byte, mod 64, in decimal) → the highest generation
-    /// folded into it (T-1636, A-H5): the barrier for every browser of that
-    /// bucket the exact map no longer names. A grant counts only above its
-    /// bucket's barrier too, so a withdrawal outlives its entry, on a
-    /// sibling that was asleep when it rolled off as well.
+    /// Bucket → the highest generation folded into it (T-1636). Legacy, as
+    /// [`Self::revoked_gens`]: never written since T-1665.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revoked_buckets: std::collections::BTreeMap<String, u64>,
     /// Browser device id hex → withdrawing computer's device id hex → the
@@ -488,10 +490,18 @@ pub struct SharedSeatControl {
     /// pairing saw every one of them ([`SharedControlPeer::seen`]), and a
     /// concurrent pairing loses whatever its number. Entries leave only once
     /// every computer of the seat acknowledged them
-    /// ([`SharedControlHost::applied`]); `revoked_gens` mirrors each one's
-    /// highest for a reader from before.
+    /// ([`SharedControlHost::applied`]), or once a stronger withdrawal
+    /// replaces them: a sweep, or a departed maker's re-issue (T-1665).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub withdrawals: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
+    /// Withdrawing computer id hex → a generation (T-1665, Astra round 5):
+    /// every grant whose pairing did not see that computer's withdrawals up
+    /// to it is withdrawn, whatever browser it is. What the oldest named
+    /// withdrawals fold into once the seat names more browsers than its
+    /// copy holds, so no withdrawal is lost while a computer has not
+    /// acknowledged it; those browsers pair again.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sweeps: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,6 +526,16 @@ pub struct SharedControlHost {
     /// reads so, no withdrawal is let go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied: Option<std::collections::BTreeMap<String, u64>>,
+    /// The seat-control rules this host enforces ([`SEAT_CONTROL_READER`],
+    /// T-1665). Absent: an older build, which holds the seat's Remote
+    /// Control on every computer that reads it.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub reader: u32,
+    /// The grant ids this host holds, hex (T-1665): only a grant some
+    /// computer of the seat holds travels in the seat's copy, so a grant a
+    /// pairing again replaced leaves it once no computer holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
 }
 
 /// One browser of the seat's Remote Control (T-1620). Keys and ids hex.
@@ -560,6 +580,10 @@ fn is_false(b: &bool) -> bool {
 }
 
 fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
@@ -1122,6 +1146,8 @@ mod tests {
                     host_sign: Some("44".repeat(32)),
                     host_kex: Some("55".repeat(32)),
                     applied: Some([("11".repeat(16), 3)].into()),
+                    reader: SEAT_CONTROL_READER,
+                    grants: vec!["88".repeat(16)],
                 }],
                 peers: vec![SharedControlPeer {
                     device: "33".repeat(16),
@@ -1138,6 +1164,7 @@ mod tests {
                 revoked_gens: [("33".repeat(16), 3)].into(),
                 revoked_buckets: [("7".into(), 2)].into(),
                 withdrawals: [("33".repeat(16), [("11".repeat(16), 3)].into())].into(),
+                sweeps: [("11".repeat(16), 2)].into(),
             }),
         ];
         let kinds = [
