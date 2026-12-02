@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, land, landed, receiptTick, reasonText } from "./sessions.js";
+import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, receiptTick, reasonText } from "./sessions.js";
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
 import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { arrivalPlan, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
+import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -1654,16 +1654,17 @@ test("a sent prompt is a ghost until a row the person wrote lands past where the
   sessions.sent(entry, 7, "inc");
   assert.equal(ghostOf(entry)?.text, "fix it");
   assert.equal(entry.receipt.from, 50);
-  assert.equal(landed(entry), false, "an older prompt is not this one");
+  land(entry);
+  assert.ok(ghostOf(entry), "an older prompt is not this one");
   sessions.reply(entry, { result: "delivery", status: "queued" });
   assert.equal(ghostOf(entry), undefined, "queued words are the queued row's");
   sessions.reply(entry, { result: "delivery", status: "submitted" });
   assert.equal(ghostOf(entry)?.text, "fix it");
   entry.chat.rows.push({ at: 60, kind: "reply", text: "an answer to before" });
-  assert.equal(landed(entry), false);
+  land(entry);
+  assert.ok(ghostOf(entry));
   entry.chat.rows.push({ at: 70, kind: "prompt", text: "fix it" });
-  assert.equal(landed(entry), true);
-  entry.receipt.landed = true;
+  land(entry);
   assert.equal(ghostOf(entry), undefined);
   sessions.sent(entry, 8, "inc", "prompt", "again");
   sessions.reply(entry, { result: "rejected", message: "no" });
@@ -1923,6 +1924,114 @@ test("two quick prompts are two ghosts until each lands", () => {
   land(entry);
   assert.deepEqual(ghostsOf(entry), []);
   assert.deepEqual(entry.ghosts, [], "landed ghosts are let go");
+});
+
+// The phone can send while an older transcript read is still in flight.
+function sentBeforePage(...texts) {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  entry.chat = { conversation: "c", rows: [], end: 50 };
+  for (const [index, text] of texts.entries()) {
+    sessions.sent(entry, index + 1, "inc", "prompt", text);
+    sessions.reply(entry, { result: "delivery", status: "submitted" });
+  }
+  return entry;
+}
+
+test("a delayed wake or notice leaves the sent bubble until its prompt arrives", () => {
+  const entry = sentBeforePage("Yes same as tui");
+  entry.chat.rows.push({ at: 50, kind: "prompt", text: "Worker finished" }, { at: 60, kind: "notice", text: "interrupted" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map(r => r.text), ["Yes same as tui"]);
+  entry.chat.rows.push({ at: 70, kind: "prompt", text: "Yes same as tui" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+});
+
+test("two identical sends consume distinct rows even across repeat reads", () => {
+  const entry = sentBeforePage("Continue", "Continue");
+  entry.chat.rows.push({ at: 50, kind: "prompt", text: "Continue" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map(r => r.id), [2]);
+  entry.chat.rows = structuredClone(entry.chat.rows);
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map(r => r.id), [2]);
+  entry.chat.rows.push({ at: 60, kind: "prompt", text: "Continue" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+});
+
+test("a wake and the second send on one page consume only the second receipt", () => {
+  const entry = sentBeforePage("Hold this", "Read the plan");
+  entry.chat.rows.push({ at: 50, kind: "prompt", text: "Worker finished" }, { at: 60, kind: "prompt", text: "Read the plan" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map(r => r.text), ["Hold this"]);
+});
+
+test("a late identical wake belongs to the crown and an older matching row stays history", () => {
+  const entry = sentBeforePage("Continue");
+  entry.chat.rows.push({ at: 0, ms: 10, kind: "prompt", text: "Continue" },
+    { at: 50, ms: 10000, kind: "prompt", text: "Continue" });
+  entry.chat.acts = [{ ms: 10000, words: wordsKey("Continue"), text: "Worker woke the crown" }];
+  land(entry);
+  assert.equal(ghostsOf(entry).length, 1);
+  entry.chatPendingTail = { conversation: "c", floor: 100, rows: [{ at: 100, ms: 30000, kind: "prompt", text: "Continue" }] };
+  land(entry);
+  assert.equal(ghostsOf(entry).length, 0);
+});
+
+test("a recovered queued receipt waits for its own row across later polls and sends", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  entry.chat = { conversation: "c", end: 10, rows: [] };
+  sessions.sent(entry, 1, "inc", "prompt", "First");
+  sessions.lost();
+  sessions.sent(entry, 2, "inc", "prompt", "Second");
+  sessions.reply(entry, { result: "delivery", status: "queued" }, 1);
+  entry.chat.rows.push({ at: 10, kind: "prompt", text: "Second" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+  sessions.reply(entry, { result: "delivery", status: "submitted" }, 1);
+  assert.deepEqual(ghostsOf(entry).map(r => r.text), ["First"]);
+  entry.chat.rows.push({ at: 20, kind: "prompt", text: "First" });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+});
+
+test("match the sent attachment link, command notice and shell rendering", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  entry.chat = { conversation: "c", end: 10, rows: [] };
+  sessions.sent(entry, 1, "inc", "prompt", "See [Image #1]", "See [Image #1](mesimon-attachment:image-a)");
+  entry.chat.rows.push({ at: 10, kind: "prompt", text: "See [Image #1](mesimon-attachment:image-b)" });
+  land(entry);
+  assert.equal(ghostOf(entry).text, "See [Image #1]");
+  entry.chat.rows.push({ at: 20, kind: "prompt", text: "See [Image #1](mesimon-attachment:image-a)" });
+  land(entry);
+  assert.equal(ghostOf(entry), undefined);
+  for (const [id, text, kind, display] of [
+    [2, "!ls", "prompt", "! ls"], [3, "/effort high", "notice", "/effort high"], [4, "/clear", "notice", "conversation cleared"],
+  ]) {
+    sessions.sent(entry, id, "inc", "prompt", text);
+    if (text === "/clear") entry.chat = { conversation: "new", end: 5, rows: [] };
+    entry.chat.rows.push({ at: entry.chat.end, kind, text: display });
+    land(entry);
+    assert.equal(ghostOf(entry), undefined, text);
+  }
+});
+
+test("a host failure returns the earlier bubble's words even when the new host reuses its command id", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  sessions.sent(entry, 1, "first host", "prompt", "First");
+  sessions.lost();
+  sessions.sent(entry, 1, "new host", "prompt", "Second");
+  sessions.reply(entry, { result: "delivery", status: "unknown" }, 1, "first host");
+  assert.deepEqual(ghostsOf(entry).map(r => r.text), ["Second"]);
+  assert.equal(entry.draft, "First");
+  sessions.reply(entry, { result: "taken_back", text: "Second" }, 1, "new host");
+  assert.deepEqual(ghostsOf(entry), []);
+  assert.equal(entry.returned.text, "Second");
 });
 
 // T-1515: CROWN.md rows arrive in additive `reply.crown_docs`, lead read-only
@@ -2604,7 +2713,8 @@ test("a prompt sent and a line said while a tail is held are placed after that t
   entry.chatPendingTail = { conversation: "a", rows: [{ at: 900, kind: "prompt", text: "earlier" }], end: 910 };
   sessions.sent(entry, 7, "incarnation");
   assert.equal(entry.receipt.from, 910, "the earlier prompt in the tail is not this one landing");
-  assert.equal(landed(entry), false);
+  land(entry);
+  assert.ok(ghostOf(entry));
   const store = Object.assign(Object.create(Store.prototype), {
     sessions, lines: new Map(), lineId: 0, boards: new Map([["board", { tickets: [ticket("one", "session")] }]]),
     active: { pin: { board: "board" } }, chatOnScreen: () => true, emit() {},

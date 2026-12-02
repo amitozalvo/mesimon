@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { Sessions, answerBusy, answerWords, dropPictures, ghostly, land, receiptTick } from "./sessions.js";
+import { Sessions, answerBusy, answerWords, dropPictures, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox } from "./mailbox.js";
@@ -13,7 +13,7 @@ import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrown
 import { toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
-import { handSource, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
+import { handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, groupBoards, ledgerOf, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
@@ -830,10 +830,10 @@ export class Store {
       if ((c.nowhere || this.cluster.size > 1) && !c.online) continue;
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
-      for (const receipt of [session.receipt, session.answer]) {
+      for (const receipt of [session.receipt, session.answer, ...(session.ghosts || [])]) {
         if (!receipt?.unresolved) continue;
         if (receipt.incarnation !== c.incarnation) {
-          this.sessions.reply(session, { result: "delivery", status: "unknown" }, receipt.id);
+          this.sessions.reply(session, { result: "delivery", status: "unknown" }, receipt.id, receipt.incarnation);
           this.tell(session);
         } else if (
           ![...c.pending.entries()].some(
@@ -1870,6 +1870,7 @@ export class Store {
       if (entry.chat && (entry.chatAt || 0) >= item.at) return;
       entry.chat = mergePage(undefined, {}, item.page);
       entry.chatPendingTail = undefined;
+      land(entry);
       this.placeLines(entry);
       entry.chatAt = item.at;
       entry.chatError = "";
@@ -3755,9 +3756,7 @@ export class Store {
           : undefined;
       // A request id is one computer's: its receipt is the one sent there.
       const inc = (this.cluster.host(key)?.conn || this.base)?.incarnation;
-      if (command !== undefined && [session?.receipt, session?.answer].some((r) => r?.id === command &&
-          (this.cluster.size <= 1 || r.incarnation === inc))) {
-        this.sessions.reply(session, reply, command);
+      if (command !== undefined && inc !== undefined && this.sessions.reply(session, reply, command, inc)) {
         this.tell(session);
       } else if (reply.result === "rejected" && original?.body.op === "transcript" && session) {
         session.chatOlder = false;
@@ -4148,7 +4147,7 @@ export class Store {
       entry.key,
     );
     if (id !== undefined) {
-      this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft);
+      this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft, text);
       // The pick is the ticket's now; the next board says so.
       entry.tier = undefined;
     } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");

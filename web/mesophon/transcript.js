@@ -4,7 +4,7 @@
 // changes, and only what was written since the last ask is asked again.
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
-import { ghostsOf, receiptTick } from "./sessions.js";
+import { awaitingRows, ghostsOf } from "./sessions.js";
 import { Linked, Markdown, tapCopy } from "./markdown.js";
 import { keepAtEnd, resizeScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
@@ -467,6 +467,39 @@ export function withActs(chat, rows) {
   });
   for (; k < at.length; k++) out.push(at[k].item);
   return out;
+}
+
+// Prompt and command records each yield one input row at their byte offset.
+function matchesSend(receipt, row, conversation) {
+  const words = receipt.wireText;
+  const cleared = words === "/clear" && row.kind === "notice" && row.text === "conversation cleared";
+  if (receipt.conversation && receipt.conversation !== conversation) return cleared;
+  if (row.at < receipt.from) return false;
+  if (row.kind === "notice") return cleared || (words.startsWith("/") && row.text === words);
+  return row.text === words || (words.startsWith("!") && row.text === `! ${words.slice(1).trimStart()}`);
+}
+
+// Reconcile both held pages, including a tail parked beside a reader scrolled
+// up. A repeated poll or backfill may bring the same offsets in fresh objects.
+export function land(entry) {
+  // A queued send's row can beat its submission receipt.
+  const waiting = awaitingRows(entry);
+  if (!waiting.length) return;
+  for (const page of [entry.chat, entry.chatPendingTail]) {
+    if (!page) continue;
+    for (const row of withActs(page, page.rows)) {
+      if (row.crown || (row.kind !== "prompt" && row.kind !== "notice")) continue;
+      const key = `${page.conversation}:${row.at}`;
+      const matches = waiting.filter(r => !r.landed && !r.claimed?.has(key) && matchesSend(r, row, page.conversation));
+      if (!matches.length) continue;
+      const [first, ...duplicates] = matches;
+      first.landed = true;
+      delete first.claimed;
+      // Only competing receipts need to remember an already claimed row.
+      for (const other of duplicates) (other.claimed ??= new Set()).add(key);
+    }
+  }
+  entry.ghosts = waiting.filter(r => r !== entry.receipt && !r.landed);
 }
 
 // How far a delivered answer's prompt may sit from its dispatch and still
@@ -940,8 +973,8 @@ export function Chat({ store, entry, agent, tail }) {
           return html`<${Row} key=${k} rk=${k} row=${row} />`;
         })}</${Fragment}>`;
     })}
-    ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.id}`} aria-label="Sent, not yet in the conversation">
-      <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
+    ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.incarnation}:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.incarnation}:${ghost.id}`} aria-label="Waiting for transcript" title="Waiting for transcript">
+      <p dir="auto">${ghost.text}</p><${Tick} state="clock" /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
     ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} />`}

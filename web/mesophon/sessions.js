@@ -44,11 +44,10 @@ export const reasonText = (reason) =>
     .join("; ");
 
 // A prompt this page sent that the conversation does not hold yet (T-626):
-// drawn as a ghost under the last row until a row the person wrote lands
-// past where the conversation ended when it was sent. Queued words are the
-// queued row's; a refused or lost prompt is the delivery line's.
+// drawn as a ghost under the last row until its own transcript row lands.
+// Queued words are the queued row's; a refused or lost prompt is the delivery line's.
 const GHOSTLY = ["awaiting_delivery", "submitted", "input_sent"];
-export const ghostly = (r) => !!r && ["prompt", "send_now"].includes(r.op) && GHOSTLY.includes(r.status);
+export const ghostly = (r) => !!r && !r.taken && ["prompt", "send_now"].includes(r.op) && GHOSTLY.includes(r.status);
 export const sentPrompt = (entry) => {
   const r = entry?.receipt;
   return ghostly(r) ? r : undefined;
@@ -60,26 +59,11 @@ export const ghostOf = (entry) => {
 // Every prompt this page sent that the conversation does not hold yet,
 // oldest first (T-1476): one sent while an earlier one still waits keeps
 // that one's ghost, so two quick sends read as two.
-export const ghostsOf = (entry) => [...(entry?.ghosts || []), entry?.receipt].filter((r) => ghostly(r) && !r.landed);
-// The conversation's rows the page holds, with a tail held beside them
-// (T-1599): a prompt sent there has landed too.
-const heldRows = (entry) => [...entry.chat.rows, ...(entry.chatPendingTail?.rows || [])];
-// Lands the ghosts the conversation took in, oldest first: as many as it
-// holds rows the person wrote past where the oldest was sent.
-export function land(entry) {
-  const waiting = ghostsOf(entry);
-  if (!waiting.length || !entry.chat) return;
-  const from = waiting[0].from;
-  const taken = heldRows(entry).filter((row) => row.at >= from && ["prompt", "notice"].includes(row.kind)).length;
-  for (const r of waiting.slice(0, taken)) r.landed = true;
-  entry.ghosts = (entry.ghosts || []).filter((r) => ghostly(r) && !r.landed);
-}
-// Has the conversation taken the ghost in? A prompt or a notice (a slash
-// command) at or past `from`.
-export const landed = (entry) => {
-  const r = ghostOf(entry);
-  return !!r && !!entry.chat && heldRows(entry).some((row) => row.at >= r.from && ["prompt", "notice"].includes(row.kind));
-};
+export const awaitingRows = (entry) => [...(entry?.ghosts || []), entry?.receipt].filter(
+  r => r && !r.landed && (ghostly(r) || (r.status === "queued" && r.op === "prompt" && !r.taken)),
+);
+// Queued words have their own row until submitted.
+export const ghostsOf = (entry) => awaitingRows(entry).filter(r => r.status !== "queued");
 
 // The pictures an entry held go with the words that named them (T-853):
 // once those are taken, or dropped, the thumbnails are let go.
@@ -172,7 +156,8 @@ export class Sessions {
       if (session !== entry.session) entry.review = true;
     } else entry.returned = { text, session };
   }
-  sent(entry, id, incarnation, op = "prompt", text = entry.draft) {
+  sent(entry, id, incarnation, op = "prompt", text = entry.draft, wireText = text) {
+    const chat = entry.chatPendingTail || entry.chat;
     const receipt = {
       id,
       incarnation,
@@ -183,7 +168,9 @@ export class Sessions {
       unresolved: true,
       // Where the conversation ended when this was sent (T-626): a tail
       // held beside a reader scrolled up included (T-1599).
-      from: (entry.chatPendingTail || entry.chat)?.end ?? 0,
+      conversation: chat?.conversation,
+      from: chat?.end ?? 0,
+      wireText: wireText.replaceAll("\r\n", "\n").trim(),
     };
     // An earlier prompt still on its way keeps its ghost (T-1476).
     const before = entry[slotOf(op)];
@@ -194,9 +181,11 @@ export class Sessions {
   // The host's answer for the command `id`, the latest sent by default. A
   // receipt that is not the latest changes quietly: the line keeps saying
   // what was sent last.
-  reply(entry, reply, id = entry?.latest?.id) {
-    const receipt = [entry?.receipt, entry?.answer, ...(entry?.ghosts || [])].find((r) => r && r.id === id);
-    if (!receipt) return;
+  reply(entry, reply, id = entry?.latest?.id, incarnation) {
+    const receipt = [entry?.receipt, entry?.answer, ...(entry?.ghosts || [])].find(
+      r => r && r.id === id && (incarnation === undefined || r.incarnation === incarnation),
+    );
+    if (!receipt) return false;
     const said = receipt === entry.latest;
     if (reply.result === "taken_back") {
       receipt.waiting = receipt.unresolved = false;
@@ -205,7 +194,7 @@ export class Sessions {
       const target = JSON.stringify([entry.board, entry.ticket]);
       const current = this.entries.get(this.targets.get(target)) || entry;
       this.retain(current, reply.text, entry.session);
-      return;
+      return true;
     }
     const status = reply.result === "rejected" ? "rejected" : reply.status;
     receipt.status = status;
@@ -223,6 +212,7 @@ export class Sessions {
     }
     if (["unknown", "rejected"].includes(status))
       this.retain(entry, receipt.text);
+    return true;
   }
   purge(board) {
     for (const [key, entry] of this.entries)

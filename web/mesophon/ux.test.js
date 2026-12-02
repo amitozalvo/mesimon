@@ -3059,6 +3059,94 @@ async function crownFlow(browser, engineName, size, viewport) {
 // the ticket (T-571): radios and ticks, words in place of either, one Submit
 // carrying one answer per question, the T-567 receipts, the form kept through
 // a retry, and an older host leaving the dialog to the pane.
+// A submit receipt can arrive while the phone still awaits an older page.
+async function sentBubblesFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    fixture.features.push("transcript");
+    fixture.transcript = [{ at: 0, kind: "reply", text: "The plan is ready for review." }];
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  const open = () => page.locator('.ticket[data-id="ticket-0"]').first().click();
+  const chat = page.locator("#chat");
+  const words = "Yes same as tui";
+  const bubbles = chat.locator(".chat-ghost").filter({ hasText: words });
+  const rows = chat.locator(".chat-prompt:not(.chat-ghost)").filter({ hasText: words });
+  const send = async () => {
+    await page.locator("#prompt").fill(words);
+    await page.locator("#send").click();
+    await until(page, () => document.querySelector("#prompt").value === "");
+  };
+  const shot = name => page.screenshot({ path: path.join(output, `${engineName}-${size}-bubble-${name}.png`) });
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await open();
+    await chat.getByText("The plan is ready for review.").waitFor();
+    await page.evaluate(() => {
+      fixture.transcriptHold = true;
+      fixture.transcript.push({ at: 10, kind: "prompt", text: "A worker finished its turn." });
+      fixture.update();
+    });
+    await until(page, () => fixture.heldTranscript.length > 0);
+    await send();
+    await page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
+    await chat.getByText("A worker finished its turn.").waitFor();
+    assert.equal(await bubbles.count(), 1, "the delayed wake leaves the sent words");
+    assert.equal(await bubbles.locator(".tick circle").count(), 1, "waiting for the transcript");
+    await shot("wake");
+
+    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+    else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+    else await page.locator('.ticket[data-id="ticket-1"]').first().click();
+    await open();
+    await bubbles.waitFor();
+    await shot("reopened");
+
+    // Change the fake host incarnation as on a restart. The acknowledged
+    // send still waits on the same conversation on reconnection.
+    await page.evaluate(() => { fixture.incarnation = "restarted"; fixture.channel().close(); });
+    await until(page, () => fixture.channel()?.readyState === 1 && document.querySelector("#connection").textContent === "Connected");
+    await send();
+    assert.equal(await bubbles.count(), 2);
+    await page.evaluate(text => {
+      fixture.transcript.push({ at: 20, kind: "notice", text: "interrupted" }, { at: 30, kind: "prompt", text });
+      fixture.update();
+    }, words);
+    await rows.waitFor();
+    assert.equal(await bubbles.count(), 1, "one identical send remains pending");
+    // The next poll carries no rows. It cannot spend the first match again.
+    await until(page, () => fixture.transcriptAsks.some(a => a.after === 40));
+    assert.equal(await bubbles.count(), 1);
+    await shot("one-pending");
+
+    await page.evaluate(text => {
+      fixture.transcript.push({ at: 40, kind: "prompt", text: "Another worker finished." }, { at: 50, kind: "prompt", text });
+      fixture.update();
+    }, words);
+    await rows.nth(1).waitFor();
+    assert.equal(await bubbles.count(), 0);
+    assert.equal(await rows.count(), 2);
+    await shot("matched");
+
+    await page.evaluate(() => { fixture.disposition = "rejected"; });
+    await page.locator("#prompt").fill("Try the other branch");
+    await page.locator("#send").click();
+    await chat.getByText(/Rejected: Session is no longer promptable/).waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "Try the other branch");
+    assert.equal(await chat.locator(".chat-ghost").count(), 0);
+    await shot("rejected");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 // The conversation (T-626): a page at a time from the transcript, newest at
 // the bottom; scrolling up puts the page before on top without moving what
 // the reader looks at; the tail ask brings only what was written since; and
@@ -7490,7 +7578,7 @@ const viewports = {
 const flows = {
   navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
-  batch: batchFlow, notes: notesFlow, chat: chatFlow, terminal: terminalFlow,
+  batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow,
 };
 const phoneFlows = {
