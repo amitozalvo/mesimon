@@ -190,17 +190,24 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     let ink = bar_style(theme, lit);
     let time = super::super::transcript::when(Some(h.at_ms), now);
     let open = app.sheet_hand().filter(|(s, _)| s.id == h.id);
-    let (what, right) = match open {
-        Some((s, o)) => {
+    // An answered ask lit this visit keeps its closed head (T-1661).
+    let answered = app.lit_answered().filter(|c| open.is_none() && c.hand.id == h.id);
+    let (what, right) = match (open, answered) {
+        (Some((s, o)), _) => {
             let at = app.hand_place(o).map(|(i, n)| format!("{i} of {n}")).unwrap_or_default();
             (open_words(s, o), at)
         }
-        None => {
+        (None, Some(c)) => {
+            let who = app.asker_word(h);
+            let clause = crate::transcript::closed_clause(&h.by, &c.closed_by, c.closed_ms, who);
+            (clause, String::new())
+        }
+        (None, None) => {
             let (what, key) = head_words(app, h);
             (what, key.to_string())
         }
     };
-    let mark = if open.is_some_and(|(s, _)| s.closed.is_some()) {
+    let mark = if answered.is_some() || open.is_some_and(|(s, _)| s.closed.is_some()) {
         crate::glyphs::lowered_mark(theme.glyph_tier()).to_string()
     } else {
         "!".to_string()

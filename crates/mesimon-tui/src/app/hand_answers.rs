@@ -323,7 +323,28 @@ impl App {
             return (row.as_deref() == Some(s.id.as_str())).then_some(h);
         }
         let open = self.sheet_hand().map(|(s, _)| s.id.clone());
+        if open.is_none() {
+            if let Some(c) = self.lit_answered() {
+                return Some(&c.hand);
+            }
+        }
         self.lit_ask().filter(|h| h.ask.is_some() || open.as_deref() == Some(h.id.as_str()))
+    }
+
+    /// The answered ask whose NEEDS YOU row the cursor is on this visit
+    /// (T-1661): closed once its agent had the answer, it is lit as it was
+    /// while open, and takes no answer and no `X` (`selected_hand` is the
+    /// open hands').
+    pub(crate) fn lit_answered(&self) -> Option<&mesimon_core::person_hand::ClosedHand> {
+        let (row, false) = self.rail_hand()? else { return None };
+        if self.hand_left.borrow().as_deref() == Some(row.id.as_str()) {
+            return None;
+        }
+        let t = self.board.ticket(self.ticket_page()?)?;
+        t.closed_hands
+            .iter()
+            .rev()
+            .find(|c| c.hand.id == row.id && c.closed_by == mesimon_core::person_hand::ANSWERED)
     }
 
     /// The links the open hand shows: the ask's target and its page.

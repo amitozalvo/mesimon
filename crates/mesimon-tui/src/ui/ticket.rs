@@ -4177,7 +4177,9 @@ fn hand_rows(
     width: usize,
 ) -> HandLayout {
     let theme = &app.theme;
-    let picked = app.selected_hand(ticket);
+    // An answered ask under the cursor this visit is lit too (T-1661).
+    let picked =
+        app.selected_hand(ticket).or_else(|| app.lit_answered().map(|c| c.hand.id.as_str()));
     // The rows the page keeps in view: the hand it is reading, lowered or
     // not; the `›` stays the open hand `X` would lower.
     let reading = app.reading_hand(ticket).or_else(|| picked.map(str::to_string));

@@ -1570,3 +1570,66 @@ fn a_lit_answer_cut_by_the_window_keeps_nothing_under_it() {
     let (wx, wy) = spot_of(&lines, "working");
     assert_eq!(f[(wx, wy)].fg, theme.recede(theme.rest.dim2), "the working row recedes");
 }
+
+/// An ask answered and closed this visit (T-1661) is still lit under the
+/// cursor, as it was while open: its head keeps `¡ … ∙ answered <when>`
+/// in the bar, its answer keeps its ink, and the rest of the page recedes;
+/// it takes no answer. In the hands' page and the asker's conversation.
+#[test]
+fn an_ask_answered_this_visit_is_lit_under_the_cursor() {
+    let mut sending = paper();
+    sending["status"] = json!("sending");
+    sending["revision"] = json!(2);
+    sending["responses"] = json!([{"kind":"answer","text":SILK,"note":"The client wants it premium.",
+        "revision":1,"operation":uuid_n(9),"position":0,"queued_ms":T_ASKED}]);
+    let mut closed = sending.clone();
+    closed["status"] = json!("delivered");
+    closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+    closed["closed_ms"] = json!(T_ASKED + 5000);
+    let path = write_transcript("lit-answered", &format!("{}\n", agy_call(0, T1, PAPER)));
+    for conversation in [false, true] {
+        let board = |hands: Vec<Value>, closed: Option<&Value>| {
+            let mut b = snapshot(hands);
+            if let Some(c) = closed {
+                b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+                    serde_json::from_value(json!([c])).unwrap();
+            }
+            if conversation {
+                let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+                rec.transcript_path = Some(path.display().to_string());
+            }
+            b
+        };
+        let mut p = Page::new(board(vec![sending.clone(), run()], None), (120, 30));
+        p.refresh(board(vec![run()], Some(&closed)));
+        let place = format!("conversation {conversation}");
+        // The cursor stays on it as it closes; off it and back again.
+        assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("paper"), "{place}");
+        p.press(KeyCode::Char('j'));
+        assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("run"), "{place}");
+        p.press(KeyCode::Char('k'));
+        assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("paper"), "{place}");
+        assert_eq!(p.app.selected_hand(ulid_n(5)), None, "{place}: no X, no answer");
+        let theme = &p.app.theme;
+        let f = p.frame();
+        let lines = lines_of(&f);
+        let head = lines
+            .iter()
+            .find(|l| l.contains("agy raised a hand") && l.contains("answered"))
+            .unwrap_or_else(|| panic!("{place}: {lines:#?}"));
+        assert!(head.trim_start().starts_with("▎ ¡ agy raised a hand"), "{place}: {head}");
+        assert!(!lines.iter().any(|l| l.contains("waiting for")), "{place}: {lines:#?}");
+        let (px, py) = spot_of(&lines, PAPER);
+        assert_eq!(f[(px - 2, py)].symbol(), "▎", "{place}: its words in the bar: {lines:#?}");
+        let (lx, ly) = spot_of(&lines, "↳ Your answer");
+        assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{place}: {lines:#?}");
+        let (wx, wy) = spot_of(&lines, "Note: The client wants it premium.");
+        assert_eq!(f[(wx, wy)].fg, theme.rest.dim1, "{place}: the answer keeps its ink");
+        let (ox, oy) = spot_of(&lines, RUN);
+        assert_eq!(f[(ox, oy)].fg, theme.recede(theme.attn), "{place}: {lines:#?}");
+        // Answered: Enter opens nothing, and nothing is sent.
+        p.enter();
+        assert!(p.app.answers.sheet.is_none(), "{place}");
+        p.untouched();
+    }
+}

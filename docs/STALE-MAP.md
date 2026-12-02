@@ -57687,3 +57687,17 @@ e2e files naming `send_hand_answers` or the proposal road all pass: tools `phase
 and `proposal_e2e` (4), mods `mod_turns_e2e` (11), board `team_adversarial_e2e` (1), agents
 `provider_e2e` (47) and git `forge_e2e` (49). The diff is core person hands, daemon person-hands
 and proposal tests (outside `server.rs`) and the TUI: no post-merge suite owed.
+**Cold re-walk WALK FAIL, row 3 (T-1568's verifier at `9de07699`).** Closed, an answered ask
+left `selected_hand` and `lit_hand`, which read the open hands alone. So its row this visit
+(`visit_hands` keeps it until the page is left) was selected on the rail with no `▎` bar, its
+answer not kept, and nothing receding: T-1660's focus was lost.
+- `App::lit_answered` is the answered closure under the rail's cursor this visit, and
+  `lit_hand` falls back to it while no hand is open. The page's existing focus, bar, `lit_tail`
+  and `answers::overlay` then apply to it unchanged. `lit_head` keeps its closed head (`¡ …
+  ∙ answered <when>`), and `hand_rows` (no conversation) takes it as picked. `selected_hand`
+  stays the open hands', so Enter and `X` do nothing on it. A lowered or withdrawn row stays
+  unlit as before: only an answered closure was lit while open.
+- `phase2_answers::an_ask_answered_this_visit_is_lit_under_the_cursor` (in the hands' page and
+  the conversation: the bar, `↳ Your answer` and its words keep their ink, the other ask
+  recedes, Enter sends nothing) goes red with any one of the three edits reverted. `cargo ut
+  --no-fail-fast` green with no reruns. The six e2e files above pass again on `62d5b153`.
