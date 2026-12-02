@@ -412,6 +412,9 @@ export class Store {
       board.update(saved.snapshot, { cached: true, at: saved.savedAt });
       this.boards.set(id, board);
       if (this.active === chosen) this.board = board;
+    } else if (saved?.snapshot && held?.cached) {
+      // An older saved board can still name a ticket's newer holder (T-1663).
+      held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0);
     }
     if (held?.shelved) this.rememberBoard(id);
     if (this.active === chosen && this.board?.cached) this.sync();
@@ -1816,7 +1819,7 @@ export class Store {
       if (this.board.shelved || at > (this.board.receivedAt || 0)) {
         this.board.update(whole.reply, { cached: true, at, shelved: true });
         this.rememberBoard();
-      }
+      } else if (this.board.cached) this.board.keepNewerHolders(whole.reply.tickets, at);
     }
     for (const item of merged.filter((i) => i.kind !== "board")) this.takeShelved(item);
     this.sync();
@@ -1825,7 +1828,10 @@ export class Store {
   takeShelved(item) {
     const board = this.active.pin.board;
     if (item.kind === "board") {
-      if (this.board && item.at <= (this.board.receivedAt || 0)) return;
+      if (this.board && item.at <= (this.board.receivedAt || 0)) {
+        if (this.board.cached) this.board.keepNewerHolders(item.board.tickets, item.at);
+        return;
+      }
       if (!this.board) {
         this.board = new BoardState(this.active.selected);
         this.boards.set(board, this.board);

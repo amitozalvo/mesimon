@@ -3889,6 +3889,86 @@ for (const shelfFirst of [true, false]) {
   }
 }
 
+// T-1663: the shelf is the newer snapshot (90) but names the older holder
+// (Studio since 10); the saved board (50) names Mini since 50. Each ticket
+// keeps its newest holder whichever arrives first, the rest is the shelf's.
+for (const shelfFirst of [true, false]) {
+  test(`a newer shelf with an older holder keeps the saved board's newer holder, ${shelfFirst ? "shelf" : "cache"} first (T-1663)`, async (t) => {
+    const [savedAt, shelfAt] = [50, 90];
+    const kept = { peers: [studioKept, miniKept] };
+    const { store, entry, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
+    t.mock.method(store, "detail", () => {});
+    const saved = new BoardState();
+    saved.update(boardOf([card("u1", working("s1"), { ...takenOver(HEX("d"), savedAt), title: "saved" })]));
+    const read = Promise.withResolvers();
+    store.storage.readBoard = () => read.promise;
+    store.rememberBoard.mock.restore();
+    const saveBoard = store.storage.saveBoard = t.mock.fn(async () => {});
+    store.crypto.shelf = (_pin, item) => JSON.stringify(JSON.parse(item).body);
+    const receiveShelf = () => store.onMail({ kind: "shelf", board: HEX("c"), items: [
+      shelved([card("u1", working("s1"), { ...takenOver(HEX("b"), 10), title: "shelved" })], shelfAt, { host_device: HEX("b") }),
+    ] });
+
+    store.openBoard(entry);
+    await Promise.resolve();
+    if (shelfFirst) receiveShelf();
+    read.resolve({ snapshot: saved.snapshot(), savedAt });
+    await read.promise;
+    if (!shelfFirst) receiveShelf();
+
+    assert.equal(store.board.receivedAt, shelfAt, "the shelf is the newer board");
+    assert.equal(store.board.shelved, true);
+    const u1 = store.board.tickets.find((x) => x.id === "u1");
+    assert.deepEqual([u1.holder_device, u1.holder_since_ms], [HEX("d"), savedAt], "Mini, the newer holder");
+    assert.equal(u1.title, "shelved", "the shelf's own ticket fields stay");
+    // What a reload reads back names Mini too.
+    const kept1 = saveBoard.mock.calls.at(-1).arguments[1];
+    assert.equal(kept1.savedAt, shelfAt);
+    assert.equal(kept1.snapshot.tickets.find((x) => x.id === "u1").holder_device, HEX("d"));
+    assert.equal(store.routeOf("u1")?.key, HEX("9"), "routed to Mini");
+    sealsFor(store, mail, HEX("9"));
+  });
+}
+
+test("an older shelf is not laid over the board shown, but its newer holder is kept (T-1663)", (t) => {
+  const { store } = clusterStore(t, { open: false });
+  store.board = new BoardState();
+  store.boards.set(store.active.pin.board, store.board);
+  store.board.update(boardOf([card("u1", null, { ...takenOver(HEX("d"), 50), title: "shown" })]), { cached: true, at: 50 });
+  store.takeShelved({ kind: "board", at: 30, board: boardOf([card("u1", null, { ...takenOver(HEX("b"), 60), title: "older" })]) });
+  const u1 = store.board.tickets[0];
+  assert.equal(store.board.receivedAt, 50, "the board shown stays");
+  assert.deepEqual([u1.holder_device, u1.holder_since_ms, u1.title], [HEX("b"), 60, "shown"]);
+});
+
+test("one ticket's holder claims merge alike in either order, ties by the newer memory then the device (T-1663)", () => {
+  const lay = (first, second) => {
+    const b = new BoardState();
+    b.update(boardOf([first.card]), { cached: true, at: first.at });
+    b.update(boardOf([second.card]), { cached: true, at: second.at });
+    const u1 = b.tickets[0];
+    return [u1.holder_device, u1.holder_since_ms, u1.title];
+  };
+  const both = (x, y) => {
+    const one = lay(x, y);
+    const two = lay(y, x);
+    assert.deepEqual(one.slice(0, 2), two.slice(0, 2), "the same holder in either order");
+    return one.slice(0, 2);
+  };
+  const at = (at, holder, since, title = "t") => ({ at, card: card("u1", null, { ...(holder && takenOver(holder, since)), title }) });
+  assert.deepEqual(both(at(90, HEX("b"), 10), at(50, HEX("d"), 50)), [HEX("d"), 50], "the later holder_since_ms");
+  assert.deepEqual(both(at(90, HEX("b"), 20), at(50, HEX("d"), 20)), [HEX("b"), 20], "a tie: the newer memory");
+  assert.deepEqual(both(at(50, HEX("b"), 20), at(50, HEX("d"), 20)), [HEX("d"), 20], "then the greater device");
+  assert.deepEqual(both(at(90, null), at(50, HEX("d"), 50)), [HEX("d"), 50], "a memory naming none keeps the other's");
+  // Ticket fields other than the holder are the newer memory's.
+  assert.equal(lay(at(50, HEX("d"), 50, "old"), at(90, HEX("b"), 10, "new"))[2], "new");
+  // A live answer is the daemon's word: no memory speaks over it.
+  const live = new BoardState();
+  live.update(boardOf([card("u1", null, { ...takenOver(HEX("d"), 50) })]), { cached: true, at: 50 });
+  live.update(boardOf([card("u1", null, { ...takenOver(HEX("b"), 10) })]));
+  assert.equal(live.tickets[0].holder_device, HEX("b"));
+});
+
 test("a remembered Studio session never routes or seals past Mini's newer holder card (T-1634)", async (t) => {
   const { store, mail } = await rememberedStudioNewerMini(t);
   const hosts = store.cluster.list();

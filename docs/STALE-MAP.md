@@ -57728,3 +57728,20 @@ answer not kept, and nothing receding: T-1660's focus was lost.
   tinted selection, the keyboard ring and the `Doing` row (0 icons in `.chat-doing`, 1 in the last
   `.chat-tool`). `node --test state.test.js assets.test.js` 167 green; full `node ux.test.js` matrix 136/136
   green (the fifteen-theme sweep included), no reruns.
+## Mesophon: each ticket keeps its newest holder across saved and shelved boards (T-1663, 2026-12-02)
+
+Astra round 5 High #6 (T-1612 R7-web). The saved board and a shelf were picked whole by their own
+moment, so a shelf written at 90 naming Studio (since 10) hid the saved board's Mini (since 50)
+in either arrival order, before route and seal read it. T-1654's tests had the shelf's moment equal
+its `holder_since_ms` and never saw the divergence.
+- `BoardState.keepNewerHolders` (`board.js`): per ticket, the later `holder_since_ms`, then the
+  newer memory, then the greater device, so either order keeps the same holder. Only the holder
+  pair moves; every other ticket field stays the board laid's. `update` applies it when a memory
+  lands on a memory; a live answer is the daemon's word and is never merged.
+- `store.js`: a saved board older than the held shelf (`restoreBoard`), and a shelf older than
+  the board shown (`onShelf` whole board, `takeShelved`), are not laid but still lend a newer
+  holder. The shelf's board is then remembered with the merged holder, so a reload reads Mini.
+- Four tests in `state.test.js` (both arrival orders through route and seal, the merge order and
+  ties, an older shelf with a newer holder): the first three go red with the fix reverted.
+  `node --test state.test.js assets.test.js` 171 green. No `ux.test.js` run: the ticket named the
+  node checks, and no view, style or flow changed.

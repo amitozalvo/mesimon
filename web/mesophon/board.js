@@ -47,6 +47,18 @@ const nowGroup = (ticket, columns, now) => {
 // checkout on the host, which a board joined from another machine lacks.
 const CONTENT_ONLY_REFUSES = ["start", "resume", "keys", "workspace", "crown", "park"];
 
+const claims = (t) => typeof t?.holder_device === "string" && /^[0-9a-f]+$/i.test(t.holder_device);
+const claimSince = (t) => (Number.isFinite(t.holder_since_ms) && t.holder_since_ms > 0 ? t.holder_since_ms : 0);
+// Whether card `a`'s holder claim (from a memory as of `aAt`) is newer than
+// card `b`'s (as of `bAt`): the later `holder_since_ms`, then the newer
+// memory, then the greater device, so either arrival order keeps the same.
+function newerHolder(a, aAt, b, bAt) {
+  if (!claims(a)) return false;
+  if (!claims(b)) return true;
+  const [da, db] = [a.holder_device.toLowerCase(), b.holder_device.toLowerCase()];
+  return (claimSince(a) - claimSince(b) || aAt - bAt || (da > db) - (da < db)) > 0;
+}
+
 export class BoardState {
   constructor(selected) {
     this.selected = selected;
@@ -96,6 +108,10 @@ export class BoardState {
     return !(this.contentOnly && CONTENT_ONLY_REFUSES.includes(op));
   }
   update(reply, { cached = false, at = Date.now(), shelved = false } = {}) {
+    // A memory laid over a memory (the saved board, a shelf) is whole by its
+    // own moment, but each ticket keeps the newest holder either names
+    // (T-1663): a newer shelf can still carry an older holder.
+    const prior = cached && this.cached ? { tickets: this.tickets, at: this.receivedAt } : undefined;
     Object.assign(this, {
       title: reply.title,
       // A stopped agent rides `stopped` (T-1218), where no agent holds the
@@ -118,6 +134,7 @@ export class BoardState {
       shelved,
       receivedAt: at,
     });
+    if (prior) this.keepNewerHolders(prior.tickets, prior.at);
     if (!this.columns.includes(this.column)) {
       const hasCards = (col) => this.tickets.some((t) => t.column === col);
       this.column =
@@ -130,6 +147,17 @@ export class BoardState {
       this.selected = (
         this.tickets.find((t) => t.agent) || this.tickets[0]
       )?.id;
+  }
+  // Each ticket's newest holder claim between this board and `tickets`,
+  // another memory of it as of `at` (T-1663), whichever arrived first.
+  keepNewerHolders(tickets, at = 0) {
+    const other = new Map((tickets || []).map((t) => [t?.id, t]));
+    this.tickets = this.tickets.map((t) => {
+      const o = other.get(t.id);
+      if (!o || !newerHolder(o, at, t, this.receivedAt || 0)) return t;
+      const { holder_device, holder_since_ms, ...rest } = t;
+      return { ...rest, holder_device: o.holder_device, ...(claimSince(o) && { holder_since_ms: o.holder_since_ms }) };
+    });
   }
   // The board's own moment: a remembered board is measured at the moment
   // it describes, not now.
