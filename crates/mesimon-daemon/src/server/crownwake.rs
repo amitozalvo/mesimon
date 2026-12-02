@@ -8521,6 +8521,7 @@ pub(in crate::server) mod tests {
     /// keeps naming it after a failure's or an exit's word; it is never
     /// merge news a merge's receipt may consume; and it stamps `crown.json` 4.
     #[test]
+    #[expect(clippy::cloned_ref_to_slice_refs, reason = "keep the original regression assertion")]
     fn an_unconfirmed_ask_wakes_the_crown_and_rides_any_line() {
         let mut b = crate::server::crownask::ledger_tests::bed("ask-unconfirmed");
         let crown_key = b.d.board.ticket(b.crown).unwrap().short_key.clone();

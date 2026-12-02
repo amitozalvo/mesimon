@@ -76,11 +76,11 @@ impl std::fmt::Display for SeatError {
 /// The seat's certificates in their crypto form. Core carries them as hex
 /// mirrors whose JSON is the team crate's, both ways.
 pub fn seat_certs(shared: &[SharedSeatCert]) -> Result<Vec<SeatCert>, SeatError> {
-    shared.iter().map(|c| convert(c)).collect()
+    shared.iter().map(convert).collect()
 }
 
 pub fn seat_revocations(shared: &[SharedSeatRevocation]) -> Result<Vec<SeatRevocation>, SeatError> {
-    shared.iter().map(|r| convert(r)).collect()
+    shared.iter().map(convert).collect()
 }
 
 pub fn shared_cert(cert: &SeatCert) -> SharedSeatCert {
@@ -538,12 +538,12 @@ mod tests {
         let revoke_a = SeatRevocation::sign(&s.b, s.board, s.a.id(), 1, 2).unwrap();
         // A, stolen, certifies C at the epoch it was revoked at: refused.
         let ac_late = SeatCert::sign(&s.a, s.board, s.c.public(), 1, 3);
-        let dir = members(&[ab.clone(), ac_late], &[revoke_a.clone()]);
+        let dir = members(&[ab.clone(), ac_late], std::slice::from_ref(&revoke_a));
         let v = verify_owner_graph_t(&anchors(&[&s.a]), &none, s.board, &dir, s.b.id()).unwrap();
         assert_eq!(owners(&v), ids(&[&s.b]));
         // B certifies C after the rotation: admitted.
         let bc = SeatCert::sign(&s.b, s.board, s.c.public(), 1, 4);
-        let dir = members(&[ab.clone(), bc.clone()], &[revoke_a.clone()]);
+        let dir = members(&[ab.clone(), bc.clone()], std::slice::from_ref(&revoke_a));
         let v = verify_owner_graph_t(&anchors(&[&s.a]), &none, s.board, &dir, s.c.id()).unwrap();
         assert_eq!(owners(&v), ids(&[&s.b, &s.c]));
         // The directory's author must be an owner: A signs nothing now.
@@ -566,13 +566,13 @@ mod tests {
         let ab = SeatCert::sign(&s.a, s.board, s.b.public(), 2, 1);
         // B entered at epoch 2: a revocation naming epoch 2 or less is refused.
         let early = SeatRevocation::sign(&s.b, s.board, s.a.id(), 2, 2).unwrap();
-        let dir = members(&[ab.clone()], &[early]);
+        let dir = members(std::slice::from_ref(&ab), &[early]);
         let v = verify_owner_graph_t(&anchors(&[&s.a]), &none, s.board, &dir, s.a.id()).unwrap();
         assert_eq!(owners(&v), ids(&[&s.a, &s.b]));
         // By a stranger: refused.
         let x = DeviceKeys::generate();
         let stranger = SeatRevocation::sign(&x, s.board, s.a.id(), 3, 2).unwrap();
-        let dir = members(&[ab.clone()], &[stranger]);
+        let dir = members(std::slice::from_ref(&ab), &[stranger]);
         let v = verify_owner_graph_t(&anchors(&[&s.a]), &none, s.board, &dir, s.a.id()).unwrap();
         assert_eq!(owners(&v), ids(&[&s.a, &s.b]));
         // Mutual revocations: A revokes B at 3, B revokes A at 4. A's lands
@@ -592,7 +592,7 @@ mod tests {
         let none = BTreeSet::new();
         let ab = SeatCert::sign(&s.a, s.board, s.b.public(), 2, 1);
         let backdated = SeatRevocation::sign(&s.b, s.board, s.a.id(), 1, 2).unwrap();
-        let dir = genesis(members(&[ab.clone()], &[backdated]), &s.a);
+        let dir = genesis(members(std::slice::from_ref(&ab), &[backdated]), &s.a);
         let both = anchors(&[&s.a, &s.b]);
         let v = verify_owner_graph_t(&both, &none, s.board, &dir, s.a.id()).unwrap();
         assert_eq!(owners(&v), ids(&[&s.a, &s.b]), "B entered at 2; a revocation at 1 is moot");
@@ -627,7 +627,7 @@ mod tests {
             ],
         ];
         for certs in attempts {
-            let dir = genesis(members(&certs, &[backdated.clone()]), &s.a);
+            let dir = genesis(members(&certs, std::slice::from_ref(&backdated)), &s.a);
             for anchors in [anchors(&[&s.a, &s.b]), anchors(&[&s.a])] {
                 let v = verify_owner_graph_t(&anchors, &none, s.board, &dir, s.b.id()).unwrap();
                 assert_eq!(owners(&v), ids(&[&s.a, &s.b]), "the revocation at 1 is moot");
@@ -674,7 +674,7 @@ mod tests {
             ..Known::default()
         };
         let a_cuts_b = SeatRevocation::sign(&s.a, s.board, s.b.id(), 2, 3).unwrap();
-        let dir = members(&[ab.clone(), bc.clone()], &[a_cuts_b.clone()]);
+        let dir = members(&[ab.clone(), bc.clone()], std::slice::from_ref(&a_cuts_b));
         let v = verify_owner_graph(&anchors(&[&s.a]), &known(3), &none, s.board, &dir, s.a.id())
             .unwrap();
         assert!(!v.tenure.contains_key(&s.c.id().to_hex()), "C's admission fell with B's cut");
@@ -724,7 +724,7 @@ mod tests {
         let a_cuts_b = SeatRevocation::sign(&s.a, s.board, s.b.id(), 2, 4).unwrap();
         let mut certs = vec![ab];
         certs.extend(poison);
-        let dir = genesis(members(&certs, &[a_cuts_b.clone()]), &s.a);
+        let dir = genesis(members(&certs, std::slice::from_ref(&a_cuts_b)), &s.a);
         for anchors in [anchors(&[&s.a, &s.b]), anchors(&[&s.a])] {
             let v = verify_owner_graph_t(&anchors, &none, s.board, &dir, s.a.id()).unwrap();
             assert_eq!(owners(&v), ids(&[&s.a]), "the genesis owner revoked B");
@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(owners(&v), ids(&[&s.a, &s.b, &s.c]));
         assert_eq!(v.tenure[&s.a.id().to_hex()].from, 0);
         // B invites a teammate: the seat is A and B.
-        let dir = listing(genesis(members(&[ab.clone()], &[]), &s.a), &s.a);
+        let dir = listing(genesis(members(std::slice::from_ref(&ab), &[]), &s.a), &s.a);
         let v = verify_owner_graph_t(&b_only, &none, s.board, &dir, s.b.id()).unwrap();
         assert_eq!(owners(&v), ids(&[&s.a, &s.b]));
         // A's other branch, A -> D.

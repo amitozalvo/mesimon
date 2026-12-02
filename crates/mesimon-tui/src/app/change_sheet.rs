@@ -467,10 +467,8 @@ impl App {
     fn change_fold(&mut self, g: usize, want: Option<bool>) {
         let Some(s) = self.answers.sheet.as_mut() else { return };
         let Some(c) = s.change.as_mut() else { return };
-        if want.is_none_or(|w| w != c.is_open(g)) {
-            if !c.toggled.remove(&g) {
-                c.toggled.insert(g);
-            }
+        if want.is_none_or(|w| w != c.is_open(g)) && !c.toggled.remove(&g) {
+            c.toggled.insert(g);
         }
         c.diff_scroll = 0;
         if let Some(at) = c.items().iter().position(|it| *it == Item::Group(g)) {

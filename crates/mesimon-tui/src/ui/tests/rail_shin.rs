@@ -74,6 +74,7 @@ fn assert_clear(lines: &[String], shin: ratatui::layout::Rect) {
 /// with its `↓` cue, and `j`/`k` and the wheel walk the notes through it
 /// with the shin standing still.
 #[test]
+#[expect(clippy::manual_range_contains, reason = "keep the original regression assertion")]
 fn many_notes_scroll_over_the_shin() {
     for (w, h, rows) in [(120u16, 30u16, 6u16), (140, 36, 9)] {
         let mut app = app_notes(18, Profile::TrueColor);

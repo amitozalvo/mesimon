@@ -990,10 +990,10 @@ impl App {
                 rows.get(s.cursor.min(rows.len().saturating_sub(1))).map(|r| r.label.clone())
             }
         };
+        let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
         // The note's field: one line.
         if s.note_edit.is_some() && typing {
-            let sh = self.answers.sheet.as_mut().unwrap();
-            let buf = sh.note_edit.as_mut().unwrap();
+            let buf = sh.note_edit.as_mut().expect("note editor is active");
             match (code, mods) {
                 _ if esc => sh.note_edit = None,
                 (KeyCode::Enter, m) if m.is_empty() => {
@@ -1043,8 +1043,7 @@ impl App {
                 self.ctx_dirty();
                 return Ok(());
             }
-            let sh = self.answers.sheet.as_mut().unwrap();
-            let buf = sh.typing().unwrap();
+            let buf = sh.typing().expect("live sheet has a text field");
             match (code, mods) {
                 _ if newline => buf.newline(),
                 (KeyCode::Enter, m) if m.is_empty() => {
@@ -1098,9 +1097,9 @@ impl App {
         let links = Self::sheet_links(&h);
         let plain = mods.is_empty() || mods == KeyModifiers::SHIFT;
         let live = s.closed.is_none() && s.revision == h.revision;
+        let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
         match code {
             KeyCode::Char('n' | 'p') if mods == KeyModifiers::CONTROL && !links.is_empty() => {
-                let sh = self.answers.sheet.as_mut().unwrap();
                 let up = code == KeyCode::Char('p');
                 sh.link = walk_stop(sh.link, links.len(), up);
             }
@@ -1128,7 +1127,7 @@ impl App {
             }
             _ if esc => {
                 if s.link.is_some() {
-                    self.answers.sheet.as_mut().unwrap().link = None;
+                    sh.link = None;
                 } else {
                     self.sheet_back();
                 }
@@ -1139,12 +1138,10 @@ impl App {
                 }
             }
             KeyCode::Down | KeyCode::Char('j') if plain => {
-                let sh = self.answers.sheet.as_mut().unwrap();
                 sh.cursor = (sh.cursor + 1).min(n - 1);
                 sh.armed = false;
             }
             KeyCode::Up | KeyCode::Char('k') if plain => {
-                let sh = self.answers.sheet.as_mut().unwrap();
                 sh.cursor = sh.cursor.saturating_sub(1);
                 sh.armed = false;
             }

@@ -1887,6 +1887,9 @@ pub(crate) struct PageLink {
 /// links, and a page landing above keeps the name.
 pub(crate) type LinkAt = ((u64, usize), usize);
 
+/// The pager key and optional offset into a message to restore after reading a hand.
+type ConversationReturn = (u64, Option<((u64, usize), usize)>);
+
 /// The zone's conversation document as the last draw laid it out: the
 /// pager's key for it, and its links by row. What `tab` walks, against the
 /// window the same draw measured (`Pager::view`).
@@ -2976,7 +2979,7 @@ pub struct App {
     /// conversation's pager key, and the bottom (`None`) or the message the
     /// window's top stood in and the rows into it. No snapshot (the page
     /// opened on a hand) is the bottom.
-    pub(crate) return_to: std::cell::RefCell<Option<(u64, Option<((u64, usize), usize)>)>>,
+    pub(crate) return_to: std::cell::RefCell<Option<ConversationReturn>>,
     /// The reader moved the window themselves while on the hands: leaving
     /// them keeps it where they put it (T-1633).
     pub(crate) return_dropped: std::cell::Cell<bool>,

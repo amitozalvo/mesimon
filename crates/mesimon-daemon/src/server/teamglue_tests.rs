@@ -4347,7 +4347,7 @@ fn a_tenure_whose_admission_no_longer_holds_opens_no_key() {
             contributor.clone(),
         ],
         &certs,
-        &[revoke.clone()],
+        std::slice::from_ref(&revoke),
     );
     b.apply(b.record_by(&a, ObjectId(MEMBERS_OBJECT), 6, 0, second));
     assert_eq!(b.state().membership_revision, 6);

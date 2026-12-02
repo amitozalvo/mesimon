@@ -324,6 +324,7 @@ fn own_ask_route_follows_the_live_claim_and_write_tier() {
 }
 
 #[test]
+#[expect(clippy::unnecessary_get_then_check, reason = "keep the original regression assertion")]
 fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticket() {
     use mesimon_core::board::{MergeInto, TrainReach};
     use mesimon_core::person_hand::AnswerInput;

@@ -8382,9 +8382,7 @@ static ANSWER: &[Binding] = &[
         ],
         verb: Verb::AnswerChoose,
         show: "1-9",
-        hint: |c| match c.answer_choices {
-            _ => "send that",
-        },
+        hint: |_| "send that",
         avail: |c| c.answer_choices > 0,
         class: Class::Plain,
         group: Group::Navigate,

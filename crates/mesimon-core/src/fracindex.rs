@@ -104,7 +104,7 @@ pub fn spread(n: usize) -> Vec<String> {
     (1..=n as u128)
         .map(|i| {
             let mut v = i * span / count;
-            if v % base == 0 {
+            if v.is_multiple_of(base) {
                 v += 1;
             }
             let mut out = vec![DIGITS[0]; width as usize];

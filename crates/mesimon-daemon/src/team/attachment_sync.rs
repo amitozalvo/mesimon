@@ -263,11 +263,11 @@ pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     }
-    let text = text.as_bytes();
-    if text.len() % 2 != 0 {
+    let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
         return None;
     }
-    text.chunks_exact(2).map(|p| Some(nibble(p[0])? << 4 | nibble(p[1])?)).collect()
+    pairs.iter().map(|&[hi, lo]| Some(nibble(hi)? << 4 | nibble(lo)?)).collect()
 }
 
 #[cfg(test)]

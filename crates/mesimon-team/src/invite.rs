@@ -67,10 +67,9 @@ impl InviteCode {
         hash_secret(&self.claim_id)
     }
 
-    /// What a join sends: the claim id, never the secret, so the relay
-    /// learns nothing that keys the proof.
+    /// Legacy name for the derived claim ID sent by a join.
     pub fn secret(&self) -> &[u8; 12] {
-        &self.claim_id
+        self.claim_id()
     }
 
     /// The same claim id by its v2 name.

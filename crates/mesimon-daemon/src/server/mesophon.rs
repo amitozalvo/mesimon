@@ -6821,7 +6821,7 @@ impl Daemon {
             team_board: None,
             host_device: None,
             host_name: None,
-            revoked_hosts: Vec::new(),
+            revoked_hosts: Default::default(),
         };
         self.control_seat_project(&mut reply, seat);
         // A transcript no live agent reads any more leaves the cache.
@@ -13358,7 +13358,7 @@ mod tests {
                 team_board: None,
                 host_device: None,
                 host_name: None,
-                revoked_hosts: vec![],
+                revoked_hosts: Default::default(),
             };
             let answer = measure(&reply).unwrap();
             assert!(answer <= 48 * 1024, "the board answer: {answer} bytes");
@@ -19502,7 +19502,7 @@ mod seat_control_tests {
         let (Reply::Board { revoked_hosts, .. }, _) = b.d.control_board_for(&paired) else {
             panic!("board")
         };
-        assert_eq!(revoked_hosts, vec![desk.id().to_hex()]);
+        assert_eq!(revoked_hosts.into_vec(), vec![desk.id().to_hex()]);
     }
 
     /// Cold review of T-1627 (BLOCKER 1): a computer with Remote Control off
@@ -21447,7 +21447,9 @@ mod seat_control_tests {
             let other = DeviceKeys::generate().id().to_hex();
             copy.withdrawals.insert(other, [(desk.id().to_hex(), 100 + gen)].into());
         }
-        assert!(150 > crate::team::state::REVOKED_GENS_KEEP && 151 <= WITHDRAWALS_KEEP);
+        const {
+            assert!(150 > crate::team::state::REVOKED_GENS_KEEP && 151 <= WITHDRAWALS_KEEP);
+        }
         assert!(take(&mut b.d, &copy));
         assert_eq!(grants(&b.d).len(), 1, "another browser's withdrawal took the phone");
         assert!(b.d.control.seat.revoked_buckets.is_empty(), "nothing folded");
@@ -21897,7 +21899,6 @@ mod seat_control_tests {
             });
         }
         let s = b.d.control.stored.as_mut().unwrap();
-        let template = s.grants[0].clone();
         s.grants = (0..32)
             .map(|_| {
                 let k = DeviceKeys::generate();
@@ -21909,7 +21910,6 @@ mod seat_control_tests {
                     seen: at(saw),
                     revocation_gen: saw,
                     paired_ms: 1_800_000_000_000,
-                    ..template.clone()
                 }
             })
             .collect();
@@ -23655,6 +23655,7 @@ mod seat_control_tests {
     /// the browser out takes it back, never sent, the letter's receipt
     /// untouched; live with the browser listed, it goes.
     #[test]
+    #[expect(clippy::unnecessary_get_then_check, reason = "keep the original regression assertion")]
     fn a_mailed_prompt_keeps_its_browsers_grant_in_the_queue() {
         let desk = DeviceKeys::generate();
         let mut b = bed(&[&desk]);
@@ -23742,7 +23743,7 @@ mod seat_control_tests {
     /// again they wait for the agy road, never dropped.
     #[test]
     fn agys_reparked_words_outlive_the_paste_window_while_held() {
-        use super::super::agy_startup::HeldAt;
+        use super::super::agy_startup::{HeldAt, LaunchOutcome};
         let desk = DeviceKeys::generate();
         let (mut b, desk_board, id) = parked_phone_words(&desk);
         let token = uuid::Uuid::new_v4();
@@ -23761,9 +23762,7 @@ mod seat_control_tests {
             token,
             Some(receipt),
             None,
-            false,
-            Some(HeldAt::BeforePaste),
-            false,
+            LaunchOutcome { sent: false, held: Some(HeldAt::BeforePaste), after_paste: false },
         );
         assert_eq!(b.d.owed[&id].expires, None, "no give-up clock on parked words");
         let later = now + super::super::INFLIGHT_MS + 5_000;
@@ -25074,7 +25073,7 @@ mod seat_control_tests {
     /// its paste, no Enter goes and the phone hears `unknown`.
     #[test]
     fn a_late_hold_stops_agys_launch_input() {
-        use super::super::agy_startup::HeldAt;
+        use super::super::agy_startup::{HeldAt, LaunchOutcome};
         for held in [HeldAt::BeforePaste, HeldAt::BeforeEnter] {
             let desk = DeviceKeys::generate();
             let (mut b, _, id) = parked_phone_words(&desk);
@@ -25087,7 +25086,13 @@ mod seat_control_tests {
             owed.next_press = None;
             let receipt = owed.receipt_id;
             let pasted = held == HeldAt::BeforeEnter;
-            b.d.agy_launch_input_done(id, token, Some(receipt), None, false, Some(held), pasted);
+            b.d.agy_launch_input_done(
+                id,
+                token,
+                Some(receipt),
+                None,
+                LaunchOutcome { sent: false, held: Some(held), after_paste: pasted },
+            );
             if held == HeldAt::BeforePaste {
                 let owed = b.d.owed.get(&id).expect("parked again");
                 assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
@@ -25157,6 +25162,7 @@ mod seat_control_tests {
     /// paste, or whose grant went after it, tells it `unknown`.
     #[test]
     fn agys_launch_input_settles_the_phone_by_where_it_stopped() {
+        use super::super::agy_startup::LaunchOutcome;
         for after_paste in [false, true] {
             let desk = DeviceKeys::generate();
             let (mut b, desk_board, id) = parked_phone_words(&desk);
@@ -25168,7 +25174,13 @@ mod seat_control_tests {
             let owed = b.d.owed.get_mut(&id).unwrap();
             owed.sent = owed.parked.take();
             let receipt = owed.receipt_id;
-            b.d.agy_launch_input_done(id, token, Some(receipt), None, false, None, after_paste);
+            b.d.agy_launch_input_done(
+                id,
+                token,
+                Some(receipt),
+                None,
+                LaunchOutcome { sent: false, held: None, after_paste },
+            );
             assert!(!b.d.control.pending.contains_key(&id), "settled");
             assert!(!b.d.control_input_in_flight(id), "the phone's keys are free");
             let word = if after_paste { "unknown" } else { "rejected" };
@@ -25186,7 +25198,13 @@ mod seat_control_tests {
         let owed = b.d.owed.get_mut(&id).unwrap();
         owed.sent = owed.parked.take();
         let receipt = owed.receipt_id;
-        b.d.agy_launch_input_done(id, token, Some(receipt), None, true, None, true);
+        b.d.agy_launch_input_done(
+            id,
+            token,
+            Some(receipt),
+            None,
+            LaunchOutcome { sent: true, held: None, after_paste: true },
+        );
         assert!(!b.d.control_input_in_flight(id));
         assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
         // The grant went between the paste and the Enter: the worker's look

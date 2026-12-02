@@ -684,9 +684,7 @@ enum Msg {
         uuid::Uuid,
         Option<ulid::Ulid>,
         Option<String>,
-        bool,
-        Option<agy_startup::HeldAt>,
-        bool,
+        agy_startup::LaunchOutcome,
     ),
     AgyPublished(uuid::Uuid, uuid::Uuid, Result<(String, agy_startup::Publication), String>),
     /// The pane sampler's reads landed (T-857): `pane_facts`, `activity`,
@@ -2246,8 +2244,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 let _ = reply.send(d.staged_queue_sent(id, op, sent));
             }
             Msg::AgyQueueConfirmed(id, op) => d.confirm_staged_queue(id, op),
-            Msg::AgyLaunchInput(id, token, receipt, title, sent, held, after_paste) => {
-                d.agy_launch_input_done(id, token, receipt, title, sent, held, after_paste)
+            Msg::AgyLaunchInput(id, token, receipt, title, outcome) => {
+                d.agy_launch_input_done(id, token, receipt, title, outcome)
             }
             Msg::AgyPublished(id, token, result) => d.agy_published(id, token, result),
             Msg::PaneSampled(sample) => d.on_pane_sampled(*sample),
@@ -12276,8 +12274,8 @@ impl Daemon {
                 let by = Principal::Agent { session };
                 self.agent_raise_hand(&by, ticket, &reason)
             }
-            Command::AgentHand { reason, id, edit } if edit != Default::default() => {
-                self.typed_hand(session, ticket, id, reason, edit)
+            Command::AgentHand { reason, id, edit } if *edit != Default::default() => {
+                self.typed_hand(session, ticket, id, reason, *edit)
             }
             Command::AgentHand { reason, id, .. } => {
                 let by = Principal::Agent { session };

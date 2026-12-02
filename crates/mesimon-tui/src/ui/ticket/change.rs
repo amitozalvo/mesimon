@@ -359,7 +359,7 @@ fn group_tick(app: &App, c: &ChangeSheet, g: usize) -> Tick {
         Tick::Skipped
     } else if ticks.len() == 1 {
         ticks[0]
-    } else if ticks.iter().any(|t| *t == Tick::Kept) {
+    } else if ticks.contains(&Tick::Kept) {
         Tick::Partly
     } else if ticks.contains(&Tick::Held) {
         Tick::Held

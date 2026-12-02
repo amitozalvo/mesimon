@@ -59060,3 +59060,25 @@ Unstable builds now offer board sharing and multi-computer seat linking by defau
 Stable builds still require `MESIMON_TEAMS=1`. On either channel, `MESIMON_TEAMS=0`
 disables both features. Other values use the build's default. The offline-cache
 redesign (T-1682) is deferred until after the unstable rollout.
+
+## Workspace all-target Clippy gate (T-1686, 2026-12-02)
+
+The invite's legacy `secret()` getter delegates to `claim_id()`. Returning the
+similarly named secret field would send different bytes. Typed hand commands and
+MCP calls now box the edit, the record parser boxes its current-schema result,
+and the board reply holds its finished list of revoked hosts in a boxed slice.
+Exact-byte tests run on both representations pin the flat hand command and tagged
+board reply, including omitted fields. No enum-size lint exception was needed.
+
+The all-target pass also reached daemon and TUI paths and test helpers hidden by
+the earlier core failures. Proposal write errors carry their message to the
+response boundary. The agy launch worker reports its existing delivery outcomes
+together. Test-specific Clippy expectations preserve the original regression
+predicates where the lint suggested rewriting the assertion.
+
+All-target Clippy, formatting and whitespace checks passed. The serial unit run
+passed all 4,800 active tests after the parallel run failed
+`working_relay_survives_descendant_eperm`. Of 334 selected integration tests,
+two timed out in the batch and passed when rerun one at a time:
+`a_codex_expectation_outlives_a_restart_by_its_turn_id` and
+`a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewise`.

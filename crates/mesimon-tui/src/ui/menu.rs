@@ -112,7 +112,7 @@ pub(super) fn draw_column(f: &mut Frame, app: &App) {
         .as_ref()
         .map(|b| ("", b))
         .or_else(|| env_naming.as_ref().map(|b| ("deployed to ", b)));
-    draw_table(f, app, &ctx, *idx, &title, &items, field, &marked);
+    draw_table(f, app, *idx, &title, &items, field, &marked);
 }
 
 /// The column dialog's width: its widest row, the Offer choice, whole.
@@ -134,13 +134,13 @@ enum Slot {
 fn draw_table(
     f: &mut Frame,
     app: &App,
-    ctx: &mesimon_core::keymap::Ctx,
     idx: usize,
     name: &str,
     items: &[&'static MenuItem],
     field: Option<(&str, &crate::text::EditBuffer)>,
     marked: &[bool],
 ) {
+    let ctx = &*app.frame_ctx();
     let theme = &app.theme;
     if items.is_empty() {
         return;

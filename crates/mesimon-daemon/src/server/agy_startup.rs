@@ -19,6 +19,12 @@ pub(super) enum Publication {
     Unsent,
 }
 
+pub(super) struct LaunchOutcome {
+    pub(super) sent: bool,
+    pub(super) held: Option<HeldAt>,
+    pub(super) after_paste: bool,
+}
+
 const REGISTRY_WAIT: Duration = Duration::from_millis(2500);
 /// Cold `agy` startup runs `store.(*Manager).initAuth` (OAuth refresh and
 /// Eligibility Check) and background self-update before painting its composer;
@@ -634,9 +640,7 @@ impl Daemon {
                 token,
                 receipt,
                 title,
-                sent.is_ok(),
-                held,
-                after_paste,
+                LaunchOutcome { sent: sent.is_ok(), held, after_paste },
             ));
             let _ = result.send(sent);
         });
@@ -648,10 +652,9 @@ impl Daemon {
         token: Uuid,
         receipt: Option<ulid::Ulid>,
         title: Option<String>,
-        sent: bool,
-        held: Option<HeldAt>,
-        after_paste: bool,
+        outcome: LaunchOutcome,
     ) {
+        let LaunchOutcome { sent, held, after_paste } = outcome;
         if let Some(effects) = receipt.and_then(|op| self.steer_effects.remove(&op)) {
             for apply in effects {
                 apply(self, sent);

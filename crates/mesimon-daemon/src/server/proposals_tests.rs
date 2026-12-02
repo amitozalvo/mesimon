@@ -430,18 +430,20 @@ fn skips_survive_a_renewal_and_a_question_back_quotes_them_e47() {
 fn a_proposal_hand_takes_no_typed_ask_and_change_is_no_ask_kind() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
-    let ask = |kind: &str| mesimon_core::person_hand::HandEdit {
-        ask: Some(AskSpec {
-            kind: kind.into(),
-            why: "w".into(),
-            options: vec![],
-            url: None,
-            context_url: None,
-            recommend: None,
-            forge_target: None,
-        }),
-        revision: Some(1),
-        operation: Some(Uuid::new_v4()),
+    let ask = |kind: &str| {
+        Box::new(mesimon_core::person_hand::HandEdit {
+            ask: Some(AskSpec {
+                kind: kind.into(),
+                why: "w".into(),
+                options: vec![],
+                url: None,
+                context_url: None,
+                recommend: None,
+                forge_target: None,
+            }),
+            revision: Some(1),
+            operation: Some(Uuid::new_v4()),
+        })
     };
     let r = val(b.d.handle_agent(
         b.session,

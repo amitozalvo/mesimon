@@ -1399,8 +1399,8 @@ pub enum Reply {
         /// The seat computers revoked from this board's seat, device ids
         /// hex (T-1627): a paired browser marks its pairings to them
         /// revoked at once. Beside `team_board`; absent where none is.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        revoked_hosts: Vec<String>,
+        #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+        revoked_hosts: Box<[String]>,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -1600,6 +1600,17 @@ fn queue_by_default() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_round_trips_the_tagged_wire_bytes() {
+        for wire in [
+            r#"{"result":"board","title":"B","columns":[],"tickets":[]}"#,
+            r#"{"result":"board","title":"B","columns":["TODO"],"tickets":[],"revoked_hosts":["old"]}"#,
+        ] {
+            let reply: Reply = serde_json::from_str(wire).unwrap();
+            assert_eq!(serde_json::to_string(&reply).unwrap(), wire);
+        }
+    }
 
     #[test]
     fn older_hosts_have_no_m2_features() {
@@ -1898,7 +1909,7 @@ mod tests {
             team_board: None,
             host_device: None,
             host_name: None,
-            revoked_hosts: vec![],
+            revoked_hosts: Default::default(),
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(

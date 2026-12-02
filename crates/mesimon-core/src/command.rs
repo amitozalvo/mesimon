@@ -1763,7 +1763,7 @@ pub enum Command {
     /// `AgentRaiseHand` keeps the older receipt for older readers.
     AgentHand {
         #[serde(flatten, default)]
-        edit: crate::person_hand::HandEdit,
+        edit: Box<crate::person_hand::HandEdit>,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
@@ -4901,6 +4901,17 @@ pub enum Event {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn agent_hand_round_trips_the_flat_wire_bytes() {
+        for wire in [
+            r#"{"cmd":"agent_hand","reason":"Ready?"}"#,
+            r#"{"cmd":"agent_hand","ask":{"kind":"question","why":"Choose","options":["A","B"]},"revision":2,"operation":"00000000-0000-0000-0000-000000000001","reason":"Ready?","id":"hand"}"#,
+        ] {
+            let command: super::Command = serde_json::from_str(wire).unwrap();
+            assert_eq!(serde_json::to_string(&command).unwrap(), wire);
+        }
+    }
 
     /// T-941: the stamp comparison says only what a stamp establishes. A
     /// same-version rebuild moves the mtime alone and reads `differs`; an

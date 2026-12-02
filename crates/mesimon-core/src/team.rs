@@ -53,7 +53,7 @@ pub struct RawRecordEnvelope<'a> {
 /// What a record's plaintext is, read schema first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedRecord {
-    Current(RecordBody),
+    Current(Box<RecordBody>),
     /// Written by a newer build: kept as bytes until this one is upgraded.
     Newer {
         schema: u32,
@@ -69,7 +69,7 @@ pub fn parse_record(bytes: &[u8]) -> Result<ParsedRecord, serde_json::Error> {
         return Ok(ParsedRecord::Newer { schema: envelope.schema });
     }
     let object = serde_json::from_str(envelope.object.get())?;
-    Ok(ParsedRecord::Current(RecordBody { schema: envelope.schema, object }))
+    Ok(ParsedRecord::Current(Box::new(RecordBody { schema: envelope.schema, object })))
 }
 
 /// The hosted relay (T-514): what the sign-in's relay field holds before a
@@ -1042,7 +1042,7 @@ mod tests {
             let Ok(ParsedRecord::Current(parsed)) = parse_record(text.as_bytes()) else {
                 panic!("{text}")
             };
-            assert_eq!(parsed, body);
+            assert_eq!(*parsed, body);
             // Written back, the object is byte-for-byte what it was.
             let object: serde_json::Value = serde_json::from_str(text).unwrap();
             assert_eq!(serde_json::to_value(&body.object).unwrap(), object["object"], "{text}");
@@ -1222,7 +1222,10 @@ mod tests {
             let body = RecordBody::new(object);
             let text = serde_json::to_string(&body).unwrap();
             assert!(text.contains(&format!(r#""kind":"{kind}""#)), "{text}");
-            assert_eq!(parse_record(text.as_bytes()).unwrap(), ParsedRecord::Current(body.clone()));
+            assert_eq!(
+                parse_record(text.as_bytes()).unwrap(),
+                ParsedRecord::Current(Box::new(body.clone()))
+            );
             let new_kind = !matches!(kind, "ticket" | "note" | "columns" | "board" | "members");
             assert_eq!(body.object.is_schema_3_kind(), new_kind, "{kind}");
             assert_eq!(

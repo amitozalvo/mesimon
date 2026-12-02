@@ -19,20 +19,20 @@ fn typed(s: &mut Shim, reason: &str) -> String {
     },"operation":uuid::Uuid::new_v4()}),
     );
     assert_eq!((&r["revision"], &r["route"]), (&json!(1), &json!("person")), "{r}");
-    r["id"].as_str().unwrap().to_owned()
+    r["id"].as_str().expect("raise_hand returns its hand id").to_owned()
 }
 
 fn submit(t: ulid::Ulid, id: &str, op: uuid::Uuid, words: &str) -> Command {
     serde_json::from_value(json!({"cmd":"send_hand_answers","ticket":t,"operation":op,
         "answers":[{"id":id,"revision":1,"kind":"clarify","text":words}]}))
-    .unwrap()
+    .expect("valid send_hand_answers command")
 }
 
 fn status(shim: &mut Shim, id: &str) -> Value {
     let view = shim.call_ok("get_ticket", json!({}));
     view["open_hands"]
         .as_array()
-        .unwrap()
+        .expect("get_ticket lists open hands")
         .iter()
         .find(|h| h["id"] == id)
         .expect("the asker retains its outstanding clarification")
@@ -81,7 +81,7 @@ fn old_shim_receipt_and_typed_dedup_withdrawal_and_replacement_share_the_real_wr
         serde_json::to_value(c.board().ticket(t).unwrap()).unwrap()["closed_hands"].clone();
     assert!(closed
         .as_array()
-        .unwrap()
+        .expect("get_ticket lists open hands")
         .iter()
         .any(|h| h["id"] == old && h["withdrawal_reason"] == "The CSV export was cancelled."));
 }

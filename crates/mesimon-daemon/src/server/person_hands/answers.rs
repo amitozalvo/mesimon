@@ -506,7 +506,7 @@ impl Daemon {
             .open_hands
             .iter_mut()
             .find(|h| h.id == answers[0].id)
-            .unwrap()
+            .expect("first answer names a validated open hand")
             .details
             .operations
             .push(HandOperation { operation, request, receipt: receipt.clone() });

@@ -702,7 +702,7 @@ impl Daemon {
             .collect();
         let verdicts = match self.write_plan(&p, plan, Road::Apply) {
             Ok(v) => v,
-            Err(resp) => return resp,
+            Err(message) => return error(message),
         };
         let plan = Plan {
             verdicts,
@@ -811,7 +811,7 @@ impl Daemon {
         let total = undo.proposal.changes.len();
         let verdicts = match self.write_plan(&undo.proposal, plan, Road::Undo) {
             Ok(v) => v,
-            Err(resp) => return resp,
+            Err(message) => return error(message),
         };
         file.undone = Some(Outcome {
             kind: "undone".into(),
@@ -876,16 +876,8 @@ impl Daemon {
     /// then every ticket a rename carries or a removed tier sends back to
     /// the default (E11, E41). One `setup_change` feed line per change. The
     /// verdicts come back; a refusal or a failed write is the response.
-    fn write_plan(
-        &mut self,
-        p: &Proposal,
-        plan: Plan,
-        road: Road,
-    ) -> Result<Vec<Verdict>, Response> {
-        let (board_moves, machine_moves) = match self.preflight(p, &plan) {
-            Ok(x) => x,
-            Err(message) => return Err(error(message)),
-        };
+    fn write_plan(&mut self, p: &Proposal, plan: Plan, road: Road) -> Result<Vec<Verdict>, String> {
+        let (board_moves, machine_moves) = self.preflight(p, &plan)?;
         let world = self.proposal_world();
         let renames: Vec<(String, String)> = p
             .changes
@@ -1015,7 +1007,7 @@ impl Daemon {
     /// A write that failed partway (E20): what landed is said, the hand
     /// stays open, and the same press again finds the landed changes
     /// already so.
-    fn stopped(&mut self, road: Road, landed: &[&str], message: &str) -> Response {
+    fn stopped(&mut self, road: Road, landed: &[&str], message: &str) -> String {
         let (verb, again) = match road {
             Road::Apply => ("apply_proposal", "Apply again"),
             Road::Undo => ("undo_proposal", "u again"),
@@ -1026,7 +1018,7 @@ impl Daemon {
         } else {
             format!("{} written", landed.join(", "))
         };
-        error(format!("{message} ∙ {done}; {again} finishes what is left"))
+        format!("{message} ∙ {done}; {again} finishes what is left")
     }
 
     /// The crown came off its ticket (D10, E24): every proposal it holds

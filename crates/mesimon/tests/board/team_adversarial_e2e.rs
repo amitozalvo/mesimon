@@ -128,7 +128,7 @@ fn lid_close_duplicate_guard_and_confidentiality_e2e() {
     });
     let key = b.client.key_of(t);
     err_containing(b.client.crown_start(crown, &key, "worktree"), "held on Studio (running)");
-    let workspace = |mac: &mut Mac| mac.client.board().ticket(t).unwrap().workspace.clone();
+    let workspace = |mac: &mut Mac| mac.client.board().ticket(t).unwrap().workspace;
     assert_eq!(workspace(&mut b), workspace(&mut a), "a refused start changes nothing here");
 
     // A teammate reads the board and never one seat-plane record, while

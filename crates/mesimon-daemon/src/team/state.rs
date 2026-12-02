@@ -1635,6 +1635,7 @@ mod tests {
     /// Carbon R3: a departed computer's echo is taken at most once; past
     /// `DEPARTED_KEEP` the lowest floor goes, which only re-issues again.
     #[test]
+    #[expect(clippy::unnecessary_get_then_check, reason = "keep the original regression assertion")]
     fn a_departed_makers_echo_is_taken_at_most_once() {
         let (me, gone) = (c(1), c(3));
         let phone = c(0x10);

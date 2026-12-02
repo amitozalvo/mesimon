@@ -984,7 +984,7 @@ pub(super) fn splice(
     let theme = &app.theme;
     let glyph = format!("{} ", bar_char(theme));
     let is_bar = |l: &Line<'static>| l.spans.first().is_some_and(|sp| sp.content == glyph);
-    let head = rows.iter().position(|l| is_bar(l))?;
+    let head = rows.iter().position(&is_bar)?;
     let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
     let room = app.answers.room.get().max(4);
     let body = end - head - 1;

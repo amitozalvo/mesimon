@@ -7,6 +7,7 @@ use mesimon_core::train::{lane, Lane, Reading, Seat, WtFlags};
 use serde_json::json;
 
 #[test]
+#[expect(clippy::unnecessary_get_then_check, reason = "keep the original regression assertion")]
 fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expiry() {
     for change in ["thread", "pane", "deadline"] {
         let dir = tempfile::tempdir_in("/tmp").unwrap();

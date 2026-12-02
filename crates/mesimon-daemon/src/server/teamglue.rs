@@ -1803,7 +1803,7 @@ impl Daemon {
         // tenure that history gives it, not by an owner list from before.
         // A key that fails asks nothing by itself: the next pull's head asks
         // again (no spin).
-        wrapped.sort_by(|a, b| b.epoch.cmp(&a.epoch));
+        wrapped.sort_by_key(|w| std::cmp::Reverse(w.epoch));
         let mut added = false;
         for w in wrapped {
             let Some(state) = self.team.state.as_mut() else { return };
@@ -3875,8 +3875,10 @@ impl Daemon {
         let Some(state) = self.team.state.as_mut() else { return };
         for t in &self.board.tickets {
             for n in &t.notes {
-                if !state.note_tickets.contains_key(&n.id) {
-                    state.note_tickets.insert(n.id, t.id);
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    state.note_tickets.entry(n.id)
+                {
+                    entry.insert(t.id);
                     self.team.state_dirty = true;
                 }
             }

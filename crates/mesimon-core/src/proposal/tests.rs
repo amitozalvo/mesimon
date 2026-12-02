@@ -2112,6 +2112,7 @@ fn a_rule_naming_a_removed_column_points_at_it_again_once_it_is_back() {
 }
 
 #[test]
+#[expect(clippy::manual_contains, reason = "keep the original regression assertion")]
 fn a_new_column_undone_goes_with_what_was_set_on_it_and_holds_while_it_has_tickets() {
     let mut fx = Fx::new();
     let before = shape(&fx.board);

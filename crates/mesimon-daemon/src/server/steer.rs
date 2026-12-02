@@ -380,16 +380,15 @@ impl Daemon {
         receipt: ulid::Ulid,
         look: Look,
     ) -> Result<(), String> {
-        if look == Look::After && self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
-            if self.control_owns(id) {
-                self.control_pasted(id);
-            }
+        if look == Look::After
+            && self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt)
+            && self.control_owns(id)
+        {
+            self.control_pasted(id);
         }
         let allowed = self.steer_allowed(id, receipt);
-        if look == Look::Paste && allowed.is_ok() {
-            if self.control_owns(id) {
-                self.control_pasted(id);
-            }
+        if look == Look::Paste && allowed.is_ok() && self.control_owns(id) {
+            self.control_pasted(id);
         }
         allowed
     }

@@ -75,7 +75,7 @@ pub struct Rekey {
 /// first (two phases), so `T-3 → T-7` and `T-7 → T-9` both run.
 pub fn plan(mut moves: Vec<Rekey>, keys: &BTreeSet<String>) -> Vec<Rekey> {
     moves.retain(|m| m.from != m.to);
-    moves.sort_by(|a, b| a.ticket.cmp(&b.ticket));
+    moves.sort_by_key(|m| m.ticket);
     let mut by_target: BTreeMap<String, usize> = BTreeMap::new();
     moves.retain(|m| {
         let n = by_target.entry(m.to.clone()).or_default();

@@ -1613,7 +1613,7 @@ pub enum ToolCall {
     TypedHand {
         id: Option<String>,
         reason: String,
-        edit: crate::person_hand::HandEdit,
+        edit: Box<crate::person_hand::HandEdit>,
     },
     WithdrawAsk {
         id: String,

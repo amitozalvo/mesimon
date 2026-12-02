@@ -89,7 +89,8 @@ impl Daemon {
             .map(|t| t.id)
             .collect();
         for t in stuck {
-            let mut hands = self.board.ticket(t).unwrap().person_hands();
+            let mut hands =
+                self.board.ticket(t).expect("ticket collected from the board").person_hands();
             hands.close_answered(now_ms());
             if let Err(e) = self.save_person_hands(t, hands) {
                 self.journal.line(&format!("answered asks not closed: {e}"));
@@ -188,7 +189,7 @@ impl Daemon {
                 self.set_batch(&b, "queued", "unsafe_input", None);
                 continue;
             }
-            let rec = self.board.session(b.dest.session).unwrap();
+            let rec = self.board.session(b.dest.session).expect("ready answer has a session");
             let sid = rec.sid16();
             let key = rec.pane_key.clone();
             let kind = rec.kind;
@@ -205,17 +206,13 @@ impl Daemon {
                     Probe::Native
                 } else {
                     let pane = steer::target(&backend, &sid, key.as_deref()).ok();
-                    let clear = pane.as_ref().is_some_and(|pane| {
+                    let clear = pane.filter(|pane| {
                         backend.has_clients(&format!("={sid}")).ok() == Some(false)
                             && backend
                                 .capture_input_screen(pane)
                                 .is_ok_and(|s| answer_box_empty(kind, &s))
                     });
-                    if clear {
-                        Probe::Pane(pane.unwrap())
-                    } else {
-                        Probe::Busy
-                    }
+                    clear.map_or(Probe::Busy, Probe::Pane)
                 };
                 let _ = tx.send(Msg::AnswerProbed(b, key, result));
             });
@@ -236,7 +233,8 @@ impl Daemon {
             }
             _ => {}
         }
-        let mut hands = self.board.ticket(b.ticket).unwrap().person_hands();
+        let mut hands =
+            self.board.ticket(b.ticket).expect("ready answer has a ticket").person_hands();
         let mut count = 0;
         for h in &mut hands.open_hands {
             if h.status != "queued" {
@@ -257,7 +255,7 @@ impl Daemon {
             return;
         }
         self.answer_attempts.insert(b.operation, Instant::now());
-        let rec = self.board.session(id).unwrap();
+        let rec = self.board.session(id).expect("probed session matched its pane");
         if matches!(probe, Probe::Native) {
             let frame = self.mod_enqueue(id, ModCommand::Submit { text: b.words.clone() });
             self.set_batch(&b, "sending", "sending", Some(&frame));
@@ -359,11 +357,16 @@ impl Daemon {
             }
             let exact = words == Some(&b.words)
                 || frame.is_some_and(|fid| {
-                    self.board.ticket(t).unwrap().open_hands.iter().any(|h| {
-                        h.responses
-                            .last()
-                            .is_some_and(|r| r.operation == op && r.frame.as_deref() == Some(fid))
-                    })
+                    self.board
+                        .ticket(t)
+                        .expect("batch belongs to this ticket")
+                        .open_hands
+                        .iter()
+                        .any(|h| {
+                            h.responses.last().is_some_and(|r| {
+                                r.operation == op && r.frame.as_deref() == Some(fid)
+                            })
+                        })
                 });
             if exact
                 || (codex
