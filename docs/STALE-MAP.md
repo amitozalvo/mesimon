@@ -59424,3 +59424,15 @@ Cold review reproduced an invisible mark and reason when foreground and backgrou
 were both amber. A live 256-colour board used palette index 214 behind the badge
 and mark, then 214 on 236 for the reason. Row 9 preserves palette indices, resolves
 reverse video and checks foreground against background on each required cell.
+
+## Requeued crown asks on the card (T-1712, 2026-12-03)
+
+A Claude submit removed from the mod queue keeps its ask ID. Its next dispatch
+advances both the lifetime dispatch count and the card baseline. Two asks with
+one re-send still count as two, and a re-send after a landing leaves the
+interval closed. T-1700 already handled a Codex retry in its waiting state.
+The Claude path carries only `again`, so it skipped that guard.
+
+A legacy ticket with an active ask interval closes it on its first observed
+full landing, even when the first sample after restart is already merged.
+Previously that sample only stamped the landing ID and left the old clock running.

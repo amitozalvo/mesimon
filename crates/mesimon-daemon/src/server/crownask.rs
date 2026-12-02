@@ -506,6 +506,7 @@ impl Daemon {
         }
         ask.set(Stage::Sent, now_ms());
         let id = ask.id;
+        let again = ask.again;
         if let Some(o) = self.owed.get_mut(&session).filter(|o| o.ticket == target) {
             o.ask = Some(id);
         }
@@ -524,7 +525,11 @@ impl Daemon {
             return;
         }
         if let Some(ticket) = self.board.ticket_mut(target) {
-            ticket.record_crown_dispatch(now_ms());
+            if again {
+                ticket.record_crown_redispatch();
+            } else {
+                ticket.record_crown_dispatch(now_ms());
+            }
             if let Err(e) = store::save_ticket(&self.paths, ticket) {
                 self.journal.line(&format!("saving crown ask count: {e:#}"));
             }
@@ -2492,6 +2497,41 @@ pub(in crate::server) mod ledger_tests {
         assert!(!keeps_turn(Some(&rode), &entered, &[first.clone(), held]), "its own turn");
         first.released = true;
         assert!(!keeps_turn(Some(&rode), &steer, &[first]), "no longer out");
+    }
+
+    #[test]
+    fn the_card_counts_a_requeued_claude_ask_once() {
+        let mut b = bed("requeued-card-count");
+        b.d.board.ticket_mut(b.worker).unwrap().column = "IN PROGRESS".into();
+        b.d.crown_ask_queued(b.worker, b.crown);
+        b.d.crown_ask_sent(b.worker, b.seat, false, Some("first".into()));
+        let start = b.d.board.ticket(b.worker).unwrap().first_ask_ms.expect("first send");
+
+        b.d.crown_ask_queued(b.worker, b.crown);
+        b.d.crown_ask_sent(b.worker, b.seat, true, Some("second".into()));
+        let id = b.d.crown_ask_sent_id(b.worker).unwrap();
+        b.d.crown_ask_framed(b.seat, id, "F2".into());
+        let (_, removed, words) = b.d.crown_ask_removed(b.seat, "F2").unwrap();
+        assert_eq!(removed, id);
+        b.d.crown_ask_sent(b.worker, b.seat, false, Some(words));
+        let t = b.d.board.ticket(b.worker).unwrap();
+        assert_eq!(t.asks_sent, 3, "three dispatches");
+        assert_eq!(b.d.board.card_ask_interval(t), None, "only two distinct asks");
+
+        b.d.crown_ask_queued(b.worker, b.crown);
+        b.d.crown_ask_sent(b.worker, b.seat, true, Some("third".into()));
+        let t = b.d.board.ticket(b.worker).unwrap();
+        assert_eq!(b.d.board.card_ask_interval(t), Some((3, start)));
+
+        // If the work lands while the ask is back on the queue, its retry
+        // belongs to the closed interval.
+        let id = b.d.crown_ask_sent_id(b.worker).unwrap();
+        b.d.crown_ask_framed(b.seat, id, "F3".into());
+        let (_, _, words) = b.d.crown_ask_removed(b.seat, "F3").unwrap();
+        b.d.board.ticket_mut(b.worker).unwrap().observe_ask_landing(Some("tip".into()));
+        b.d.crown_ask_sent(b.worker, b.seat, false, Some(words));
+        let t = b.d.board.ticket(b.worker).unwrap();
+        assert_eq!((t.ask_baseline, t.first_ask_ms), (t.asks_sent, None));
     }
 
     /// T-1025: the engine's removal of a held submit puts its ask back on

@@ -2350,7 +2350,7 @@ pub struct Ticket {
     /// Crown asks dispatched to this ticket since this counter was added.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub asks_sent: u32,
-    /// Lifetime count immediately before the first dispatch in this interval.
+    /// Lifetime dispatches excluded from the card interval, including re-sends.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ask_baseline: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3009,9 +3009,17 @@ impl Ticket {
         self.asks_sent = self.asks_sent.saturating_add(1);
     }
 
+    /// A Claude re-send advances the lifetime total while preserving the card interval.
+    pub fn record_crown_redispatch(&mut self) {
+        if let Some(next) = self.asks_sent.checked_add(1) {
+            self.asks_sent = next;
+            self.ask_baseline = self.ask_baseline.saturating_add(1);
+        }
+    }
+
     /// An unmerged sample establishes a legacy baseline but never forgets a landing.
     pub fn observe_ask_landing(&mut self, landing: Option<String>) -> bool {
-        if self.ask_landing_id.is_none() {
+        if self.ask_landing_id.is_none() && (landing.is_none() || self.first_ask_ms.is_none()) {
             self.ask_landing_id = Some(landing.unwrap_or_default());
             return true;
         }

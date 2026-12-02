@@ -30925,8 +30925,8 @@ mod landing_tests {
     }
 
     #[test]
-    fn repeated_asks_legacy_first_landing_stamps_without_reset() {
-        restarted_ask_interval(None, "new", false);
+    fn repeated_asks_legacy_first_landing_closes_an_active_interval() {
+        restarted_ask_interval(None, "new", true);
     }
 
     #[test]
