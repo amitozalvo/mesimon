@@ -59490,3 +59490,13 @@ Lower, which the writer refuses on a typed ask. The paired decision now uses
 the original local conversation and a durable operation bound to its grant,
 device and host. The final provider handoff rechecks that authority. The board
 still handles forge decisions, other typed replies, recovery and setup changes.
+
+## Opening a decision directly in a short chat (T-1701)
+
+Answer selects the hand in the bar even when the person bypasses the bar’s
+arrows. The position is still among hands waiting in board order. Following
+the chat tail used to hide the first question when its confirmation appeared.
+The chat now keeps the question through Send visible if they fit and gives
+the note and Send priority when the keyboard leaves less room. The original
+picture fixture navigated by the arrows and scrolled the row before capture.
+The regression opens the first of four visible hands directly.

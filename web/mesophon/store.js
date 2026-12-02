@@ -1275,6 +1275,7 @@ export class Store {
     const draft = this.handDraft(ticket, hand, true);
     if (draft.loading) return;
     draft.open = true;
+    this.showHand(hand.id, "answer");
     if (draft.detail?.revision !== hand.revision) {
       draft.loading = true;
       const body = { op: "hand_detail", ticket: ticket.id, hand: hand.id };

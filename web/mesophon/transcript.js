@@ -683,7 +683,9 @@ function Decision({ store, ticket, hand }) {
     ${draft?.open && !open && draft.choice && html`<p class="hand-status">Your choice <strong>${draft.choice}</strong></p>
       ${draft.note && html`<p class="hand-status">${draft.note}</p>`}`}
     ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>Answer</button>`}
-    ${open && html`<section class="decision-open" onKeyDown=${e => {
+    ${open && html`<section class="decision-open" onFocusIn=${() => {
+        if (store.entry?.handAt !== hand.id) store.showHand(hand.id, "answer");
+      }} onKeyDown=${e => {
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fold(); }
       }}>
       ${current && html`<p class="hand-status">${detail.why}</p>
@@ -882,6 +884,29 @@ function Thinking({ text, held, scope }) {
   return html`<div key=${`${scope}|${n}`} class=${cls} dir="auto" data-was=${was || undefined}><p>${text}</p></div>`;
 }
 
+// While choosing or writing, keep the question through Send in the chat.
+// Include the heading and Close if there is room. In a smaller box the
+// confirmation controls take priority, including when the keyboard rises.
+function holdDecision(chat) {
+  const editor = document.activeElement?.closest(".decision-open");
+  const controls = editor?.querySelector(".decision-confirm-controls");
+  if (!controls || !chat.contains(editor)) return;
+  return () => {
+    const row = editor.closest("[data-hand]");
+    const box = chat.getBoundingClientRect();
+    const hand = row.getBoundingClientRect();
+    const question = row.querySelector(".chat-hand-body").getBoundingClientRect();
+    const fields = controls.getBoundingClientRect();
+    let top = hand.top, bottom = hand.bottom;
+    if (hand.height > box.height) {
+      bottom = fields.bottom;
+      top = bottom - question.top <= box.height ? question.top : fields.top;
+    }
+    if (top < box.top) chat.scrollTop += Math.floor(top - box.top);
+    else if (bottom > box.bottom) chat.scrollTop += Math.ceil(bottom - box.bottom);
+  };
+}
+
 // Newest at the bottom. Scrolling near the top asks for the page before.
 // One owner places the box after each render (T-1599), first that applies:
 // - opened, or shown again from `display: none` (which forgets the place):
@@ -944,9 +969,9 @@ export function Chat({ store, entry, agent, tail }) {
       arrived.current = { key: undefined, keys: new Set(), live: false };
       return;
     }
-    const confirmation = document.activeElement?.closest(".decision-confirm-controls");
-    if (confirmation && node.contains(confirmation)) {
-      confirmation.scrollIntoView({block:"nearest"});
+    const decision = holdDecision(node);
+    if (decision && !entry.handReveal) {
+      decision();
       return;
     }
     const from = node.scrollTop;
@@ -1012,8 +1037,8 @@ export function Chat({ store, entry, agent, tail }) {
   }, [ref.current]);
   // A resize while a hand is pinned shows the hand again; else the end holds.
   useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
-    const confirm = document.activeElement?.closest(".decision-confirm-controls");
-    if (confirm && ref.current.contains(confirm)) return () => confirm.scrollIntoView({ block: "nearest" });
+    const decision = holdDecision(ref.current);
+    if (decision) return decision;
     return entry?.handPin && (() => {
       const again = revealHand(ref.current, entry.handPin.id, true);
       if (again?.top != null) entry.handPin.top = again.top;

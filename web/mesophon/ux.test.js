@@ -7807,6 +7807,59 @@ const viewports = {
   phone: { width: 390, height: 844 },
 };
 // Exercise the served page with the negotiated host contract. Only transport is faked.
+// Directly answer an older hand in a conversation short enough to follow its tail.
+async function shortDecisionChat(context, size) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + "/?short-decisions");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const lane = page.locator('#chat [data-hand="lane"]');
+    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    const read = hand => hand.evaluate(async row => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const chat = row.closest("#chat").getBoundingClientRect();
+      const question = row.querySelector(".chat-hand-body").getBoundingClientRect();
+      const controls = row.querySelector(".decision-confirm-controls").getBoundingClientRect();
+      const bottom = Math.min(chat.bottom, visualViewport.height);
+      return {
+        question: question.top >= chat.top && question.bottom <= bottom,
+        controls: controls.top >= chat.top && controls.bottom <= bottom,
+        fits: controls.bottom - question.top <= bottom - chat.top,
+        count: document.querySelector(".hand-bar-count").textContent,
+        words: document.querySelector(".hand-bar-words").textContent,
+      };
+    });
+    const expected = { question: true, controls: true, fits: true, count: "1/4", words: "Which lane gets the review?" };
+    assert.deepEqual(await read(lane), expected, "direct pick keeps the short decision and its bar together");
+    if (size === "phone") {
+      await lane.getByRole("textbox", { name: "Optional note" }).fill("Run the smoke test first.");
+      const resize = height => page.evaluate(h => {
+        visualViewport.height = h;
+        visualViewport.dispatchEvent(new Event("resize"));
+      }, height);
+      await resize(500);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      assert.deepEqual(await read(lane), expected, "the short decision fits above the keyboard");
+
+      await resize(844);
+      await lane.getByRole("button", { name: "Close", exact: true }).click();
+      await page.evaluate(() => { fixture.decisionOptions = Array.from({ length: 9 }, (_, i) => `Review the proposal with working group ${i + 1}`); });
+      const reviewer = page.locator('#chat [data-hand="reviewer"]');
+      await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
+      await reviewer.getByRole("radio").first().check();
+      await reviewer.getByRole("textbox", { name: "Optional note" }).fill("Hold for review.");
+      await resize(500);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      const tall = await read(reviewer);
+      assert(!tall.fits && tall.controls, "a tall list keeps the note and Send above the keyboard");
+    }
+  } finally { await page.close(); }
+}
+
 async function decisionFlow(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, deviceScaleFactor:1, hasTouch:size==="phone",
     timezoneId:"UTC", locale:"en-GB", colorScheme:"dark", reducedMotion:"reduce", serviceWorkers:"block" });
@@ -7828,6 +7881,14 @@ async function decisionFlow(browser, engine, size, viewport) {
     f.decisionOptions=["QA","Review"];
     f.transcript=[{at:0,ms:ms-90000,kind:"prompt",text:"Choose a review lane before we move the ticket."},
       {at:10,ms:ms-60000,kind:"reply",text:"The change is ready for a second reader."}];
+    if (location.search === "?short-decisions") {
+      f.transcript = [];
+      t.hand.more = 3;
+      const last = t.person_hands.at(-1);
+      t.person_hands.splice(2, 0, { ...last, id: "pictures", reason: "Approve the pictures?" });
+      Object.assign(last, { kind: "question", action: "", ms: last.ms + 60000 });
+      t.agent.state = "working";
+    }
     const snapshot=f.snapshot.bind(f);
     f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
     if (innerWidth===390) {
@@ -7851,6 +7912,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.getByRole("button",{name:"Connect",exact:true}).click();
     const card=page.locator('.ticket[data-id="ticket-0"]:visible').first();
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await shortDecisionChat(context, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await col.count()) await col.click();
