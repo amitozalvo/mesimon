@@ -543,11 +543,12 @@ pub(super) struct Control {
     /// control board, bound to that team board, is told to the seat. Never
     /// carried to another control board or another relay identity.
     bound: Option<(BoardId, BoardId)>,
-    /// The control board the seat's copy is known to name as this
-    /// computer's (T-1665, Carbon R2): on a seat with other computers, no
-    /// browser is served before it, so a sibling's unpair always reaches
-    /// the board serving it.
-    advertised: Option<BoardId>,
+    /// The (control board, team board) the seat's copy is known to name as
+    /// this computer's (T-1665, Carbon R2): on a seat with other computers,
+    /// no browser is served before it, so a sibling's unpair always reaches
+    /// the board serving it. Another team board is another seat copy
+    /// (Carbon review B1): named there again before it serves.
+    advertised: Option<(BoardId, BoardId)>,
     /// Whether this computer served its browsers when last checked
     /// (T-1665): a seat computer that cannot enforce the seat's rules, or
     /// this control board not yet named to the seat, holds them all.
@@ -556,6 +557,14 @@ pub(super) struct Control {
     /// (T-1665): a withdrawal the relay took that this computer's copy of
     /// the seat may not hold yet. Not served until a `Published` lists them.
     withheld: HashSet<DeviceId>,
+    /// Browsers a grant of which the seat withdrew here (Carbon review B2):
+    /// a sibling's relay revoke may hold them out of this control board
+    /// until a publish leaves them out, so the next publish does, and the
+    /// one after lists any grant of them this computer holds again.
+    clearing_withheld: HashSet<DeviceId>,
+    /// Of those, the ones the publish in flight left out: the relay holds
+    /// none of them out once it takes that publish.
+    in_flight_cleared: Vec<DeviceId>,
     /// (control board, browser, generation) withdrawals owed to a sibling's
     /// relay board this daemon life (T-1665, Carbon R2): each is owed once
     /// per generation, not on every merge.
@@ -670,6 +679,8 @@ impl Control {
             grants_unsaved: false,
             bound: None,
             advertised: None,
+            clearing_withheld: HashSet::new(),
+            in_flight_cleared: Vec::new(),
             serving: true,
             withheld: HashSet::new(),
             revokes_owed: HashSet::new(),
@@ -708,6 +719,7 @@ impl Control {
         self.in_flight_publish = None;
         self.in_flight_devices.clear();
         self.in_flight_grants.clear();
+        self.in_flight_cleared.clear();
         self.publish_pending = false;
         self.bound = None;
     }
@@ -916,6 +928,9 @@ impl Daemon {
             LocalAction::Disable => {
                 // Named to the seat again before it serves again (T-1665).
                 self.control.advertised = None;
+                self.control.withheld.clear();
+                self.control.clearing_withheld.clear();
+                self.control.in_flight_cleared.clear();
                 // The relay forgets this board's browsers, their shelves
                 // included, only once it hears the board has none (T-698):
                 // until it says so, the board stays retired here.
@@ -1077,11 +1092,22 @@ impl Daemon {
             self.control.publish_pending = false;
             // Held (T-1665): the relay binds the board and lists no browser.
             let serving = self.control_serving();
-            let devices: Vec<DeviceId> =
-                if serving { s.grants.iter().map(|g| g.device).collect() } else { Vec::new() };
+            // A browser the seat withdrew a grant of here is left out once
+            // (Carbon review B2), and listed by the publish after.
+            let clearing = &self.control.clearing_withheld;
+            let listed: Vec<&Grant> = if serving {
+                s.grants.iter().filter(|g| !clearing.contains(&g.device)).collect()
+            } else {
+                Vec::new()
+            };
+            let omitted = serving && listed.len() < s.grants.len();
+            let devices: Vec<DeviceId> = listed.iter().map(|g| g.device).collect();
+            self.control.in_flight_grants = listed.iter().map(|g| g.id).collect();
             self.control.in_flight_devices = devices.clone();
-            self.control.in_flight_grants =
-                if serving { s.grants.iter().map(|g| g.id).collect() } else { Vec::new() };
+            self.control.in_flight_cleared = clearing.iter().copied().collect();
+            if omitted {
+                self.control.publish_pending = true;
+            }
             let wire = Wire::Host {
                 board: s.board,
                 team_board,
@@ -1395,6 +1421,10 @@ impl Daemon {
                     // relay says nothing, and serves what it was sent.
                     let submitted = std::mem::take(&mut self.control.in_flight_devices);
                     let grants = std::mem::take(&mut self.control.in_flight_grants);
+                    // Left out of a list the relay took: held out no more.
+                    for d in std::mem::take(&mut self.control.in_flight_cleared) {
+                        self.control.clearing_withheld.remove(&d);
+                    }
                     let effective: Vec<DeviceId> = match devices {
                         Some(d) => submitted.iter().filter(|x| d.contains(x)).copied().collect(),
                         None => submitted.clone(),
@@ -7526,10 +7556,38 @@ impl Daemon {
         if self.control_seat_board().is_none() || self.seat_siblings().is_empty() {
             return true;
         }
-        let board = self.control.stored.as_ref().map(|s| s.board);
+        let want = self.control_advertise_key();
         self.control_seat_compatible_with(&self.control.seat.hosts)
-            && board.is_some()
-            && self.control.advertised == board
+            && want.is_some()
+            && self.control.advertised == want
+    }
+
+    /// What the seat must name before this computer serves: its control
+    /// board on this team board.
+    fn control_advertise_key(&self) -> Option<(BoardId, BoardId)> {
+        self.control.stored.as_ref().map(|s| s.board).zip(self.control_seat_board())
+    }
+
+    /// The team board changed under the Remote Control (Carbon review B1):
+    /// an unshare, a leave or a new share. What the old seat said of its
+    /// computers and the grants they held is not this seat's: its hosts and
+    /// live grants go, and its naming of this control board. Every
+    /// withdrawal, sweep, tombstone and acknowledgment stays.
+    pub(super) fn control_seat_forget_board(&mut self) {
+        self.control.advertised = None;
+        let had = !self.control.seat.hosts.is_empty()
+            || self.control.seat.peers.iter().any(|p| !p.revoked);
+        self.control.seat.hosts.clear();
+        self.control.seat.peers.retain(|p| p.revoked);
+        if had {
+            if let Some(s) = self.control.stored.clone() {
+                if self.control_save(&s).is_err() {
+                    self.control.error = Some("could not save Remote Control".into());
+                }
+            }
+            self.control_seat_persist();
+        }
+        self.control_recheck_serving();
     }
 
     /// Serving moved (T-1665): held, every browser is closed and the relay
@@ -7564,16 +7622,17 @@ impl Daemon {
     /// stands, naming its control board (T-1665, Carbon R2): its browsers
     /// may be served. Kept while the control board is the same.
     pub(super) fn control_note_advertised(&mut self) {
-        let Some(board) = self.control.stored.as_ref().map(|s| s.board) else { return };
-        if self.control.advertised == Some(board) {
+        let Some(want) = self.control_advertise_key() else { return };
+        if self.control.advertised == Some(want) {
             return;
         }
+        let board = want.0;
         let Some(me) = self.control_host_public().map(|p| p.id().to_hex()) else { return };
         let snapshot = self.control_seat_snapshot();
         let names =
             snapshot.hosts.iter().any(|h| h.host == me && h.control_board == board.to_hex());
         if names && self.seat_control_told(&snapshot) {
-            self.control.advertised = Some(board);
+            self.control.advertised = Some(want);
             self.control_recheck_serving();
         }
     }
@@ -7995,6 +8054,14 @@ impl Daemon {
             });
         }
         let seat = SeatCache { hosts, peers, ..cache };
+        let withdrawn_devices: Vec<DeviceId> = self
+            .control
+            .stored
+            .iter()
+            .flat_map(|s| s.grants.iter())
+            .filter(|g| withdraw.contains(&g.id))
+            .map(|g| g.device)
+            .collect();
         let mut stored = self.control.stored.clone();
         let mut added = false;
         if let Some(s) = stored.as_mut() {
@@ -8039,6 +8106,7 @@ impl Daemon {
                     if let Some(live) = self.control.stored.as_mut() {
                         live.grants.retain(|g| !withdraw.contains(&g.id));
                     }
+                    self.control_note_seat_withdrawn(&withdrawn_devices);
                     for id in &withdraw {
                         self.control_revoke(*id);
                         self.control.high.remove(id);
@@ -8058,6 +8126,7 @@ impl Daemon {
         }
         // Both stores hold it: told to the seat as enforced, and what every
         // computer has let go (T-1653, A-H5), saved in the same round.
+        self.control_note_seat_withdrawn(&withdrawn_devices);
         self.control_seat_settle();
         for id in &withdraw {
             self.control_revoke(*id);
@@ -8280,6 +8349,12 @@ impl Daemon {
     fn control_seat_restore_after_start(&mut self) {
         if let Some(saved) = self.team_state().map(|s| s.seat_control.clone()) {
             if saved.is_empty() {
+                // A fresh seat copy (a board shared anew): what an old seat
+                // said of its computers is not carried into it (Carbon
+                // review B1); its withdrawals are.
+                self.control.advertised = None;
+                self.control.seat.hosts.clear();
+                self.control.seat.peers.retain(|p| p.revoked);
                 if !self.control.seat.is_empty() {
                     self.control_seat_persist();
                 }
@@ -8330,7 +8405,10 @@ impl Daemon {
         if gone.is_empty() {
             return true;
         }
+        let devices: Vec<DeviceId> =
+            s.grants.iter().filter(|g| gone.contains(&g.id)).map(|g| g.device).collect();
         s.grants.retain(|g| !gone.contains(&g.id));
+        self.control_note_seat_withdrawn(&devices);
         let saved = self.control_save(&s).is_ok();
         if !saved {
             self.control.error = Some("could not save a withdrawn browser's removal".into());
@@ -8354,6 +8432,18 @@ impl Daemon {
         self.control_publish();
         self.control_changed();
         saved
+    }
+
+    /// A grant of each browser the seat withdrew here (Carbon review B2): a
+    /// sibling's relay revoke may hold the browser out of this control
+    /// board, and only a publish leaving it out lets go of that. The next
+    /// publish leaves it out, the one after lists any grant of it this
+    /// computer then holds (a pairing again, adopted in the same pass).
+    fn control_note_seat_withdrawn(&mut self, devices: &[DeviceId]) {
+        for d in devices {
+            self.control.withheld.remove(d);
+            self.control.clearing_withheld.insert(*d);
+        }
     }
 
     /// Each sibling's relay board is owed every withdrawal it may serve past
@@ -18423,7 +18513,7 @@ mod seat_control_tests {
         // (T-1631): what the seat is told of it.
         d.control.bound = Some((board, team_board));
         // The seat's copy names this control board (T-1665).
-        d.control.advertised = Some(board);
+        d.control.advertised = Some((board, team_board));
         Bed { _dir: dir, d, rx, wires, host, team_board, phone, grant, peer }
     }
 
@@ -19458,7 +19548,7 @@ mod seat_control_tests {
         let object = ObjectId(mesimon_core::team::SEAT_CONTROL_OBJECT).to_hex();
         b.d.team_state_mut().unwrap().seat_digests.insert(object, digest);
         b.d.control_note_advertised();
-        assert_eq!(b.d.control.advertised, Some(board));
+        assert_eq!(b.d.control.advertised, Some((board, b.team_board)));
         assert!(b.d.control_serving());
         let mut solo = bed(&[]);
         solo.d.control.advertised = None;
@@ -19642,6 +19732,190 @@ mod seat_control_tests {
         let acked = b.d.control.seat.acked.get(&me).copied().unwrap_or(0);
         assert!(acked < issued, "acknowledged before the grant file held it");
         assert!(b.d.control.grants_unsaved);
+    }
+
+    /// Carbon review B1: unsharing and sharing the board anew carries no
+    /// word of the old seat's computers into the new one: their entries,
+    /// what they acknowledged and the grants they held go; every withdrawal
+    /// and tombstone stays. The new seat holds the Remote Control until it
+    /// names this computer's control board on the new team board, and an old
+    /// acknowledgment lets nothing go.
+    #[test]
+    fn a_board_shared_anew_is_held_until_its_seat_names_this_computer() {
+        use crate::team::sync::{Done, Tag};
+        use mesimon_team::wire::Response as TeamWire;
+        let (desk, laptop) = (DeviceKeys::generate(), DeviceKeys::generate());
+        let tablet = DeviceKeys::generate();
+        let (mut b, phone, me) = b_phone_withdrawn(&[&desk, &laptop], |b| {
+            let me = b.host.id().to_hex();
+            let copy = SharedSeatControl {
+                hosts: vec![
+                    // The desk enforced everything this computer withdraws.
+                    SharedControlHost {
+                        applied: Some([(me, 1_000)].into()),
+                        ..host_entry(&desk, BoardId::random(), &[tablet.id()])
+                    },
+                    SharedControlHost {
+                        applied: Some(Default::default()),
+                        ..host_entry(&laptop, BoardId::random(), &[])
+                    },
+                ],
+                peers: vec![peer_entry(&tablet, BoardId::random(), false)],
+                ..Default::default()
+            };
+            assert!(take(&mut b.d, &copy));
+        });
+        let gen = b.d.control.seat.named_gen(&phone);
+        assert!(gen > 0, "the laptop holds it");
+        let tombstones = b.d.control.seat.peers.iter().filter(|p| p.revoked).count();
+        b.d.on_team(Done { tag: Tag::Unshare, result: Ok(TeamWire::Ok) });
+        let seat = &b.d.control.seat;
+        assert!(seat.hosts.is_empty() && b.d.control.advertised.is_none());
+        assert!(seat.peers.iter().all(|p| p.revoked), "no live grant of the old seat");
+        assert_eq!(seat.peers.len(), tombstones, "tombstones kept");
+        assert_eq!(seat.named_gen(&phone), gen, "the withdrawal kept");
+        assert!(mesophon_on_disk(&b.d).seat.hosts.is_empty(), "saved");
+        // Shared anew; the seat's computers are known again.
+        let t2 = BoardId::random();
+        b.d.on_team(Done { tag: Tag::Share, result: Ok(TeamWire::BoardCreated { board: t2 }) });
+        let state = b.d.team_state_mut().unwrap();
+        state.verified_owners.insert(desk.id().to_hex(), desk.public());
+        b.d.control_seat_settle();
+        b.d.control_recheck_serving();
+        assert_eq!(b.d.control.seat.named_gen(&phone), gen, "an old acknowledgment let it go");
+        assert!(!b.d.control_serving(), "served on the old seat's word");
+        // The desk says it reads the rules on the new seat; this computer's
+        // board is bound there but not named yet.
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        b.d.control.bound = Some((board, t2));
+        let copy = SharedSeatControl {
+            hosts: vec![host_entry(&desk, BoardId::random(), &[])],
+            ..Default::default()
+        };
+        assert!(take(&mut b.d, &copy));
+        assert!(!b.d.control_serving(), "not named on the new team board yet");
+        // An advertisement of the old pair does not stand for the new one.
+        b.d.control.advertised = Some((board, b.team_board));
+        assert!(!b.d.control_serving(), "the old team board's naming");
+        let snap = b.d.control_seat_snapshot();
+        let digest = b.d.seat_control_own_digest(&snap).unwrap();
+        let object = ObjectId(mesimon_core::team::SEAT_CONTROL_OBJECT).to_hex();
+        b.d.team_state_mut().unwrap().seat_digests.insert(object, digest);
+        b.d.control_note_advertised();
+        assert_eq!(b.d.control.advertised, Some((board, t2)));
+        assert!(b.d.control_serving());
+        let _ = me;
+    }
+
+    /// Carbon review B1: a board shared here while an old seat's copy is
+    /// still in memory (no unshare heard) starts from none of its hosts.
+    #[test]
+    fn sharing_a_board_forgets_an_old_seats_hosts() {
+        use crate::team::sync::{Done, Tag};
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let copy = SharedSeatControl {
+            hosts: vec![host_entry(&desk, BoardId::random(), &[])],
+            ..Default::default()
+        };
+        assert!(take(&mut b.d, &copy));
+        *b.d.team_state_for_test() = None;
+        let t2 = BoardId::random();
+        b.d.on_team(Done {
+            tag: Tag::Share,
+            result: Ok(mesimon_team::wire::Response::BoardCreated { board: t2 }),
+        });
+        assert!(b.d.control.seat.hosts.is_empty() && b.d.control.advertised.is_none());
+    }
+
+    /// Carbon review B1, across a restart: a fresh seat copy in `team.json`
+    /// takes this computer's withdrawals and none of an old seat's hosts or
+    /// live grants that `mesophon.json` still held.
+    #[test]
+    fn a_fresh_seat_copy_at_start_takes_no_old_seats_hosts() {
+        let desk = DeviceKeys::generate();
+        let (mut b, phone, _me) = b_phone_withdrawn(&[&desk], |b| {
+            let tablet = DeviceKeys::generate();
+            let copy = SharedSeatControl {
+                hosts: vec![host_entry(&desk, BoardId::random(), &[tablet.id()])],
+                peers: vec![peer_entry(&tablet, BoardId::random(), false)],
+                ..Default::default()
+            };
+            assert!(take(&mut b.d, &copy));
+        });
+        let gen = b.d.control.seat.named_gen(&phone);
+        assert!(!b.d.control.seat.hosts.is_empty());
+        // `team.json` of a board shared anew: an empty seat copy.
+        b.d.team_state_mut().unwrap().seat_control = Default::default();
+        b.d.control_seat_restore_after_start();
+        let saved = b.d.team_state().unwrap().seat_control.clone();
+        assert!(saved.hosts.is_empty() && b.d.control.seat.hosts.is_empty(), "no old host");
+        assert!(saved.peers.iter().all(|p| p.revoked), "no old live grant");
+        assert_eq!(saved.named_gen(&phone), gen, "the withdrawal carried");
+        assert!(b.d.control.advertised.is_none());
+    }
+
+    /// Carbon review B2: a computer that slept through a browser's unpair and
+    /// its pairing again on a sibling takes both in one copy. A sibling's
+    /// relay revoke holds the browser out of this control board until a
+    /// publish leaves it out, so the next publish does, and the one after
+    /// lists the new grant; a refused or lost publish leaves it out again.
+    #[test]
+    fn a_withdrawn_and_re_adopted_browser_is_left_out_once_then_listed() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let (by, phone) = (desk.id().to_hex(), b.phone.id());
+        let generation = b.d.control.generation;
+        let again = BoardId::random();
+        let copy = SharedSeatControl {
+            hosts: vec![SharedControlHost {
+                grants: vec![again.to_hex()],
+                ..host_entry(&desk, BoardId::random(), &[phone])
+            }],
+            peers: vec![
+                SharedControlPeer { by: by.clone(), ..tombstone(phone, b.grant, 3) },
+                SharedControlPeer {
+                    revocation_gen: 4,
+                    seen: [(by.clone(), 3)].into(),
+                    ..peer_entry(&b.phone, again, false)
+                },
+            ],
+            withdrawals: [(phone.to_hex(), [(by.clone(), 3)].into())].into(),
+            ..Default::default()
+        };
+        while b.wires.try_recv().is_ok() {}
+        assert!(take(&mut b.d, &copy));
+        assert_eq!(grants(&b.d), vec![(again, phone)], "swapped in one pass");
+        let lists = hosts_published(&b.wires);
+        assert_eq!(lists.len(), 1);
+        assert!(!lists[0].contains(&phone), "left out first");
+        assert!(b.d.control.publish_pending, "the list after is owed");
+        // Refused: the next one leaves it out again.
+        b.d.on_control(
+            generation,
+            NetEvent::Frame(Wire::Error { code: mesimon_team::control::DENIED.into() }),
+        );
+        b.d.control.publish_retry = Instant::now();
+        b.d.control_tick();
+        let lists = hosts_published(&b.wires);
+        assert!(!lists.is_empty() && lists.iter().all(|l| !l.contains(&phone)), "again");
+        // A lost connection: the same.
+        b.d.control.forget_binding();
+        b.d.control_publish();
+        let lists = hosts_published(&b.wires);
+        assert!(lists.len() == 1 && !lists[0].contains(&phone), "after a lost connection");
+        // Taken: the list after it names the new grant's browser.
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
+        let lists = hosts_published(&b.wires);
+        assert_eq!(lists, vec![vec![phone]], "listed by the publish after");
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(vec![phone]) }));
+        assert!(b.d.control.clearing_withheld.is_empty() && b.d.control.withheld.is_empty());
+        assert!(!b.d.control.publish_pending);
+        // A disable forgets any of it.
+        b.d.control.clearing_withheld.insert(phone);
+        b.d.control.withheld.insert(phone);
+        let _ = b.d.control_local(LocalAction::Disable);
+        assert!(b.d.control.clearing_withheld.is_empty() && b.d.control.withheld.is_empty());
     }
 
     /// Carbon R1: a newer pairing of a withheld browser, made after the

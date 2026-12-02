@@ -1389,6 +1389,9 @@ impl Daemon {
             (Tag::Unshare, Ok(_)) | (Tag::Leave, Ok(_) | Err(ErrorCode::NotFound)) => {
                 let _ = std::fs::remove_file(self.paths.team_file());
                 self.team.state = None;
+                // The old seat's computers are not the next one's (T-1665,
+                // Carbon review B1).
+                self.control_seat_forget_board();
                 self.team.upload = None;
                 self.team.manifests.clear();
                 self.team.unsendable.clear();
@@ -1516,6 +1519,8 @@ impl Daemon {
         if !self.team_save() {
             return;
         }
+        // A new seat copy: nothing an old one said of its computers holds.
+        self.control_seat_forget_board();
         if let Some(keys) = self.team.device.as_ref().and_then(|d| d.keys()) {
             let wrapped = vec![crypto::wrap(&key, 0, board, &keys, &keys.public())];
             self.team.call(Tag::Keys, Request::PutKeys { board, epoch: 0, wrapped });

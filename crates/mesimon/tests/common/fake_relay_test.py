@@ -7,7 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_relay import (  # noqa: E402
-    host_publish_verdict, publish_effective, unbound_control_verdict, welcome_verdict)
+    host_publish_verdict, publish_effective, unbound_control_verdict, welcome_verdict,
+    withheld_after)
 
 BOARD = "aa" * 16
 OTHER = "bb" * 16
@@ -155,6 +156,25 @@ class PublishEffective(unittest.TestCase):
         effective, _ = publish_effective([self.TABLET], {self.TABLET: 5}, {}, {})
         h = {"devices": set(effective)}
         self.assertFalse(welcome_verdict(BOARD, h, {"board": BOARD, "device": self.TABLET}))
+
+
+class WithheldAfter(unittest.TestCase):
+    """Carbon review B2: a publish that leaves a withheld browser out lets
+    go of its withholding, so the list after re-admits it."""
+    PHONE, TABLET = "22" * 16, "33" * 16
+
+    def test_a_browser_left_out_is_held_out_no_more(self):
+        self.assertEqual(withheld_after({self.PHONE: 5}, [], set()), {})
+
+    def test_a_browser_listed_again_stays_held_out(self):
+        self.assertEqual(withheld_after({self.PHONE: 5}, [self.PHONE], set()), {self.PHONE: 5})
+
+    def test_a_re_admitted_browser_is_held_out_no_more(self):
+        self.assertEqual(withheld_after({self.PHONE: 5}, [self.PHONE], {self.PHONE}), {})
+
+    def test_left_out_then_listed_is_served(self):
+        held = withheld_after({self.PHONE: 5}, [self.TABLET], set())
+        self.assertEqual(publish_effective([self.PHONE], held, {}, {}), ([self.PHONE], set()))
 
 
 if __name__ == "__main__":

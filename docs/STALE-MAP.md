@@ -57905,3 +57905,64 @@ throughout. E2e: board `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full
 wait. Agents `agy_e2e` passes (66), since it drives `fake_relay.py`. **The full workspace suite is
 owed after merge**: `team.json`'s seat control, the seat-control object and the control wire
 changed.
+
+## Teams: Carbon's two blockers on the T-1665 round-5 fixes (T-1665, 2026-12-02)
+
+Carbon's cold review (note `01M8TAH0FHFCZ92Q5W4NCZMM6Y`) found R1–R6 and the round-5 invariants
+clean apart from two blockers.
+
+- **B1: an unshare or leave, then a new share, served on the old seat's word.**
+  - `Control.advertised` is now `(control board, team board)`. `control_serving` and
+    `control_note_advertised` compare it with `stored.board` paired with `control_seat_board()`, so
+    a naming on the old team board stands for nothing on the new one.
+  - `control_seat_forget_board` runs on the unshare or leave answer and in `team_on_shared`. It
+    clears `advertised`, the seat's hosts (their `reader`, `applied` and `grants`) and its live
+    peers, saves `mesophon.json` and `team.json`, and rechecks serving. Every withdrawal, sweep,
+    tombstone, `applied`, `acked` and `done` stays.
+  - At start, a fresh (empty) seat copy in `team.json` takes the memory's withdrawals but never its
+    hosts or live peers.
+- **B2: a withdrawn browser paired again on a sibling stayed locked out of a lagging computer.**
+  - A grant the seat withdrew here, in an apply or at enforcement, marks its browser in
+    `clearing_withheld` and lifts the local `withheld` for it.
+  - The next publish leaves every marked browser out and owes the publish after
+    (`publish_pending`). The relay lets go of a browser a taken publish left out (T-1664), and the
+    follow-up lists the grant adopted in the same pass, which the relay then serves.
+  - A `Published` lets go of what its publish left out (`in_flight_cleared`). A refused or lost
+    publish leaves the marks, so the next one leaves them out again. `Disable` clears `withheld` and
+    the marks.
+  - `fake_relay.py`'s `withheld_after` lets go of a browser a taken publish left out, or one it
+    re-admitted.
+- **Refuted.**
+  - Marking only a same-pass withdraw-and-adopt: a withdrawal and an adoption in two passes behind
+    one publish in flight lock it out the same way. Marking every seat withdrawal costs at most one
+    extra publish.
+  - Clearing `in_flight_cleared` on `Error` and `Online`: every publish overwrites it, so neither
+    clear could decide anything, and both were dropped. `forget_binding` keeps its clear as part of
+    the in-flight reset.
+
+**Checks.** There are four new seat-control tests, 59 in all:
+- `a_board_shared_anew_is_held_until_its_seat_names_this_computer`: a real unshare and share; the
+  old desk's acknowledgment lets nothing go; the old pair's naming does not serve; the new one does.
+- `sharing_a_board_forgets_an_old_seats_hosts`.
+- `a_fresh_seat_copy_at_start_takes_no_old_seats_hosts`.
+- `a_withdrawn_and_re_adopted_browser_is_left_out_once_then_listed`: left out, then a refusal, then
+  a lost connection, then listed; Disable clears.
+
+`fake_relay_test.py` has 4 new cases, 31 in all.
+
+**Mutations**, each reverted alone, all red:
+- advertised keyed by the control board alone;
+- no forget on unshare, no forget on share;
+- forget keeping live peers;
+- the start copying old hosts;
+- nothing left out, no follow-up owed;
+- never let go on `Published`;
+- the apply marking nothing;
+- `Disable` keeping the marks;
+- `withheld_after` ignoring omissions (2 Python cases).
+
+Rebased onto `695ddd52`, whose commits since the base change only `web/` and docs. `cargo build
+--workspace` and `cargo ut --no-fail-fast` are green with no reruns. E2e: board
+`mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e` (3), `team_adversarial_e2e` and
+`team_link_e2e` (3) pass, and agents `agy_e2e` passes (66). The full workspace suite is still owed
+after merge.

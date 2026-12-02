@@ -133,6 +133,14 @@ def publish_effective(submitted, withheld_at, invites_seen, pair_hashes):
     return effective, readmit
 
 
+def withheld_after(withheld_at, submitted, readmit):
+    """What the control board still holds out after a `host` publish it took
+    (T-1665, as T-1664, Carbon review B2): a browser the publish left out is
+    held out no more, nor is one it re-admitted; the rest stay."""
+    listed = set(submitted)
+    return {d: t for d, t in withheld_at.items() if d in listed and d not in readmit}
+
+
 def welcome_verdict(board, h, target):
     """Whether a host's `welcome` reaches its peer (T-1653): only a peer
     that asked this host's control board, whose browser that board's last
@@ -857,8 +865,8 @@ def main():
                                 pairs.setdefault(p["device"], []).append(p["pair_hash"])
                         effective, readmit = publish_effective(
                             wire.get("devices", []), h["withheld_at"], h["invites_seen"], pairs)
-                        for d in readmit:
-                            del h["withheld_at"][d]
+                        h["withheld_at"] = withheld_after(
+                            h["withheld_at"], wire.get("devices", []), readmit)
                         for i in invites:
                             if i not in h["invites_seen"]:
                                 h["invites_seen"][i] = tick()
