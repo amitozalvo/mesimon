@@ -29,6 +29,7 @@ A scenario is one TOML file:
     title = "…"                          the board's README heading
     empty = true                         optional: no tickets, seats or Start here
     offline_forge = true                 optional: demo/walk origin, canned gh, recorded opens
+    wake_hold_ms, pane_quiet_ms          optional: held-wake and silent-pane thresholds in ms
     start_here = ["…", …]                the person's steps, one to five, numbered on
                                          a "Start here" ticket atop the first column
     [[ticket]]  name, title, crown?, description?, column?, agent = false?, provider = "agy"?
@@ -181,6 +182,11 @@ def validate(sc):
         raise ScenarioError("a scenario needs at least one [[ticket]]")
     if sc.get("live") and sc.get("offline_forge"):
         raise ScenarioError("offline_forge requires a scripted board")
+    for key in ("wake_hold_ms", "pane_quiet_ms"):
+        if key in sc and (type(sc[key]) is not int or sc[key] <= 0):
+            raise ScenarioError(f"{key} needs a positive integer in milliseconds")
+    if sc.get("wake_hold_ms", 0) > 600_000:
+        raise ScenarioError("wake_hold_ms cannot exceed the ten-minute wake threshold")
     names = set()
     for t in tickets:
         if not t.get("name") or not t.get("title"):
@@ -482,6 +488,10 @@ class TestBoard:
         os.chmod(claude, 0o755)
         none = os.path.join(self.tmp, "bin", "not-installed")
         self.env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+        if "wake_hold_ms" in self.sc:
+            self.env["MESIMON_TEST_WAKE_HOLD_MS"] = str(self.sc["wake_hold_ms"])
+        if "pane_quiet_ms" in self.sc:
+            self.env["MESIMON_PANE_QUIET_MS"] = str(self.sc["pane_quiet_ms"])
         self.env.update({
             "HOME": self.home, "SHELL": "/bin/sh", "PATH": path,
             "MESIMON_CLAUDE_BIN": claude, "MESIMON_CLAUDE_ROAD": "hooks",

@@ -210,8 +210,12 @@ def mesophon(output):
                        check=True, env=env)
 
 
+def held_wake(output):
+    Page(output, 80, 24).keep("9-held", "!1", "! ♛ Coordinate the release", "Wake held · turn in progress")
+
+
 if __name__ == "__main__":
-    rows = {"4": forge, "5": background, "6": agy, "8": mesophon}
+    rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
     parser.add_argument("output", type=Path, help="directory outside the disposable board")

@@ -59318,3 +59318,11 @@ An offline reload initially moved a lit crown back to Working on both screen
 sizes. The browser now remembers the last published reason from the same
 eight phrases as the host. Its existing freshness label dates the snapshot.
 The browser stores neither a hold timer nor the contents of a wake or draft.
+
+### Cold held-wake walk
+
+In the verifier’s 660-second scripted wait, the crown lit at the five-second
+test threshold. After a minute of silence, `PaneQuiet` interrupted the
+simulated turn and the daemon delivered the wake. The named scenario now
+sets its own five-second threshold and allows five quiet minutes to read the
+card. Row 9 in `docs/WALKS.md` captures the count and notice together.

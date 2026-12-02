@@ -1,7 +1,12 @@
 title = "A running crown with a worker's wake held"
+wake_hold_ms = 5000
+# A scripted wait has no provider transcript. Leave time to inspect the card
+# before Claude's silent-pane recovery declares the turn interrupted.
+pane_quiet_ms = 300000
 start_here = [
     "The crown starts the second ticket. Its worker finishes while the crown stays in its turn.",
-    "After ten minutes, read the crown card from the board. Attach to the crown and type a draft to clear its wake notice. Submit the draft to let its scripted turn end.",
+    "Five seconds after the worker finishes, read the wake reason on the crown card. The board counts one ticket that needs you.",
+    "Attach to the crown and type a draft to clear the notice. Submit the draft to finish the turn and deliver the wake.",
 ]
 
 [[ticket]]
@@ -11,6 +16,7 @@ crown = true
 steps = [
     { call = "get_ticket", args = { key = "T-2" } },
     { call = "start_agent", args = { key = "T-2", workspace = "shared_checkout", seen = "$seen", plan = false }, mark = "worker-started" },
+    { wait = 15 },
 ]
 
 [[ticket]]
