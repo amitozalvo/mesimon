@@ -269,11 +269,16 @@ const reporterOf = (h) => [h?.reply?.host_device, h?.device].find((d) => hex(d))
 // The device the daemons name as holding a ticket's session or worktree
 // (T-1628): `holder_device` on any computer's card, weighed by `newerClaim`.
 // Undefined where no computer says (a host older than the field).
+// A claim a computer's memory keeps in its ledger for a ticket its board
+// left out (T-1673) weighs too, as `mergeBoards` weighs it, so the card, its
+// owner and its route name one holder.
 export function holderOf(id, hosts) {
   let best;
   for (const h of hosts) {
-    const claim = { ticket: h.reply?.tickets?.find((x) => x?.id === id), live: h.live, at: h.at };
-    if (newerClaim(claim, best)) best = claim;
+    const rec = ledgerOf(h.reply)[id];
+    for (const claim of [{ ticket: h.reply?.tickets?.find((x) => x?.id === id), live: h.live, at: h.at },
+      ...(rec && typeof rec === "object" ? [{ ticket: rec, live: false, at: 0 }] : [])])
+      if (newerClaim(claim, best)) best = claim;
   }
   return best?.ticket.holder_device.toLowerCase();
 }

@@ -156,18 +156,20 @@ export class BoardState {
   // `claims` is the other memory's ledger (T-1673): a claim it kept for a
   // ticket it left out weighs as its card would.
   keepNewerHolders(tickets, at = 0, claims = {}) {
-    const other = new Map((tickets || []).map((t) => [t?.id, t]));
+    // Each with its own moment: a card the other board's, a ledger claim
+    // only its own, never the board's it rode on.
+    const other = new Map((tickets || []).map((t) => [t?.id, { ticket: t, at }]));
     for (const [id, rec] of Object.entries(claims || {})) {
       const o = other.get(id);
-      if (rec && claimsHolder(rec) && (!o || claimOrder({ ticket: rec, at: 0 }, { ticket: o, at }) > 0)) other.set(id, { ...rec, id });
+      if (rec && claimsHolder(rec) && (!o || claimOrder({ ticket: rec, at: 0 }, o) > 0)) other.set(id, { ticket: { ...rec, id }, at: 0 });
     }
     let kept = false;
     this.tickets = this.tickets.map((t) => {
-      const o = other.get(t.id);
+      const { ticket: o, at: oAt } = other.get(t.id) || {};
       if (!o) return t;
       // Each claim weighs as observed (T-1670), and the moment kept is the
       // later of the two the same claim was seen at.
-      const [mine, theirs] = [claimAt(t, this.receivedAt || 0), claimAt(o, at)];
+      const [mine, theirs] = [claimAt(t, this.receivedAt || 0), claimAt(o, oAt)];
       // The same claim, the card held now from a computer without the seat:
       // the holder's seat the other card shows stays.
       if (sameClaim(o, t)) {
@@ -177,7 +179,7 @@ export class BoardState {
         kept = true;
         return seatFrom(seen, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace });
       }
-      if (!newerClaim({ ticket: o, at }, { ticket: t, at: this.receivedAt || 0 })) return t;
+      if (!newerClaim({ ticket: o, at: oAt }, { ticket: t, at: this.receivedAt || 0 })) return t;
       kept = true;
       const { holder_device, holder_since_ms, holder_at, ...rest } = t;
       return seatFrom({ ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }),
@@ -350,8 +352,9 @@ export class BoardState {
         holder_device: c.holder_device,
         ...(Number.isFinite(c.holder_since_ms) && c.holder_since_ms > 0 && { holder_since_ms: c.holder_since_ms }),
         ...(Number.isFinite(c.holder_at) && c.holder_at > 0 && { holder_at: c.holder_at }),
-        ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),
+        // In the seat's order (`SEAT`), as a claim is recorded.
         ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),
+        ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),
       }])) }),
     };
   }

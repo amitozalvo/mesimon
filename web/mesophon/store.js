@@ -671,6 +671,7 @@ export class Store {
       this.peersLoaded.delete(at);
       this.peersRead.delete(at);
       this.peersOwed?.delete(at);
+      this.peerReads?.delete(at);
       this.revokedPeers.delete(at);
       this.peerSigs?.delete(at);
       drops.push(this.forgetRemembered(at));
@@ -1766,6 +1767,7 @@ export class Store {
   // board first, since a conversation is laid on its agent.
   onShelf(items, key = this.active?.pin.board) {
     if (this.live || !this.active) return;
+    this.retryPeers();
     const pin = JSON.stringify(this.pinOf(key));
     const opened = [];
     for (const item of Array.isArray(items) ? items : []) {
@@ -2919,6 +2921,7 @@ export class Store {
     this.peersLoaded.clear();
     this.peersRead.clear();
     this.peersOwed?.clear();
+    this.peerReads?.clear();
     this.revokedPeers.clear();
     this.peerRetries?.clear();
     this.sessions.entries.clear();
@@ -3027,8 +3030,12 @@ export class Store {
     this.joinPeers(chosen);
     if (chosen.hostRevoked) this.cluster.revoke(chosen.pin.board, this.base);
     // A board opened again (T-1630): what was kept of its computers is read
-    // again, since the cluster let go of their boards and owners.
-    if (this.peersRead.has(chosen.pin.board)) this.peersLoaded.delete(chosen.pin.board);
+    // again, since the cluster let go of their boards and owners; until that
+    // read is back, they are unknown again (T-1673).
+    if (this.peersRead.has(chosen.pin.board)) {
+      this.peersLoaded.delete(chosen.pin.board);
+      this.peersRead.delete(chosen.pin.board);
+    }
     this.restorePeers(chosen);
   }
   // Reach each named computer not reached yet; stop those no longer named.
@@ -3042,23 +3049,34 @@ export class Store {
     const id = chosen.pin.board;
     if (!this.storage?.readPeers || this.peersLoaded.has(id)) return;
     this.peersLoaded.add(id);
+    // Only the latest read of a board speaks (T-1673): one left over from
+    // before a forget or a re-open never settles the newer one.
+    const read = Symbol();
+    (this.peerReads ||= new Map()).set(id, read);
     let saved;
     try {
       saved = await this.storage.readPeers(id);
     } catch {
       // A read that failed says nothing (T-1673): what was kept of the
       // board's computers stays unknown, so the board may still span
-      // computers and nothing is written over the unread record. The next
-      // open of the board, or its next answer, reads it again.
-      this.peersLoaded.delete(id);
+      // computers and nothing is written over the unread record. Any next
+      // word from the board, or its next open, reads it again.
+      if (this.peerReads.get(id) === read) {
+        this.peerReads.delete(id);
+        this.peersLoaded.delete(id);
+      }
       return;
     }
+    if (this.peerReads.get(id) !== read) return;
+    this.peerReads.delete(id);
     // A forget while the read was out wins over what it found.
     if (!this.peersLoaded.has(id)) return;
     this.peersRead.add(id);
     for (const key of Array.isArray(saved?.revoked) ? saved.revoked : [])
       if (typeof key === "string") this.revokedOf(id).add(key);
-    if (!this.peerLists.has(id) && Array.isArray(saved?.peers))
+    // A list learned while the read was out keeps none it names removed.
+    if (this.peerLists.has(id)) this.peerLists.set(id, this.peerLists.get(id).filter((p) => !this.peerRevoked(p, id)));
+    else if (Array.isArray(saved?.peers))
       this.peerLists.set(id, saved.peers.filter((p) => typeof p?.device === "string" && typeof p.name === "string" &&
         !this.peerRevoked(p, id)));
     if (this.active !== chosen) return;
@@ -3092,6 +3110,12 @@ export class Store {
     if (this.mailbox?.ready) this.mailReady();
     this.sync();
   }
+  // A kept record whose read failed (T-1673) is read again on any word from
+  // the board: an answer, on one computer or several, or a shelf.
+  retryPeers() {
+    const chosen = this.active;
+    if (chosen && !this.peersKnown(chosen.pin.board) && !this.peersLoaded.has(chosen.pin.board)) this.restorePeers(chosen);
+  }
   // Whether the board on screen may be on several computers (T-1670): several
   // reached, a team board (a seat's others can be asleep, removed or not yet
   // named), or the kept computers not read back (still being read, or a read
@@ -3124,8 +3148,11 @@ export class Store {
     // Which computer each session on the board was seen on (T-1670), so a
     // reload seals a remembered card's session only where it was seen.
     const shown = new Set();
+    // A ticket a board leaves out for now keeps its session's word in the
+    // claim its ledger keeps (T-1673).
     for (const reply of [this.board, ...[...this.cluster.hosts.values()].map((h) => h.reply)])
-      for (const t of reply?.tickets || []) for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
+      for (const t of [...(reply?.tickets || []), ...Object.values(reply === this.board ? reply?.claims || {} : ledgerOf(reply))])
+        for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
     const seats = Object.fromEntries([...this.cluster.seats].filter(([session]) => shown.has(session)));
     const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners), ...(Object.keys(seats).length && { seats }),
       ...(this.revokedOf(id).size ? { revoked: [...this.revokedOf(id)] } : {}) };
@@ -3160,8 +3187,6 @@ export class Store {
     this.cluster.took(key, reply);
     this.peerRetries?.delete(key);
     if (key === chosen.pin.board) this.learnHost(chosen, reply);
-    // A kept record whose read failed (T-1673) is read again on an answer.
-    if (!this.peersKnown(chosen.pin.board) && !this.peersLoaded.has(chosen.pin.board)) this.restorePeers(chosen);
     const merged = this.cluster.merged();
     if (!merged) return undefined;
     this.leadKey = merged.lead;
@@ -3642,6 +3667,7 @@ export class Store {
       // remains may name those removed.
       if (this.cluster.revoked(key)) return;
       if (Array.isArray(reply.revoked_hosts) && reply.revoked_hosts.length && this.revokeHosts(key, reply) && this.active?.revoked) return;
+      this.retryPeers();
       // A board on several computers is one board (T-1618); a board on one
       // is that computer's answer, as before.
       if (this.cluster.size > 1 || key !== this.active?.pin.board || reply.team_board || reply.peer_hosts?.length) {

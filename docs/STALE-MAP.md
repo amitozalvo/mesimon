@@ -58471,3 +58471,41 @@ Astra round 8 H7 and H8 (T-1612 R10-web, T-1624 note `01M8TVJA97R0E7H3W05KWSYGP7
 - **Checks.** `node --test` on state, assets, the three hands reads and person-hands: 255 green.
   `ux.test.js` chromium `shelf`, `cluster` and `mail-prompt` at all three sizes: 9/9. The full
   chromium matrix (three sizes): 68/68, no reruns. Webkit not run (the ticket names the `webkit phone scroll` flake on main).
+
+**Round 2: the cold cross-family review** (note `01M8TX61QV38F2397D6P3645D6`, HOLD).
+- **B1.** `holderOf` read only the cards, while `mergeBoards` also weighed each computer's ledger. With
+  both computers awake, the merged card named the ledger's holder, but `owners`, `route`,
+  `asleepCard` and the card-less reroute followed the awake computer's stale card. `holderOf` now
+  weighs `ledgerOf(h.reply)[id]` as a memory claim (`live: false`, its own moment), so the card, its
+  owner and its route name one holder.
+- **B2.** The retry of a failed read ran only in `clusterBoard`. A one-computer legacy answer, and
+  every shelf, never read again. `retryPeers` now runs on every board answer (both branches of
+  `onReply`) and at the top of `onShelf`.
+- **B3.** `openCluster` re-read a board's record but left it in `peersRead`. If that re-read
+  rejected, the emptied cluster counted as known, so `persistPeers` could write over the record and
+  `maySpan` turned false. Re-opening now clears `peersRead` with `peersLoaded`. Each read also
+  carries a token (`peerReads`, as `boardReads` does for the board), and forget drops it, so a read
+  left over from before a forget settles nothing, whether it rejects or resolves.
+- **Siblings.**
+  - `keepNewerHolders` weighs each other-side claim at its own moment: a ledger claim at 0, never
+    the other board's.
+  - `persistPeers` keeps a session's `seats` entry while its ticket rides in a ledger.
+  - The snapshot's ledger record follows `SEAT` order, so reading it back changes nothing.
+  - `restorePeers` filters a peer list learned during the read against the `revoked` it reads.
+- **Tests (9 new):**
+  - B1: holder, owner and route with both computers awake, for a stranded holder and for Studio.
+  - B1: the store's shown card is not promptable while asleep Studio's ledger holds it.
+  - B2: a re-read counted on a one-computer answer and on a shelf; it recovers, makes the held
+    write and seals.
+  - B3: open, switch away, re-open with a rejecting read; then recovery with Studio's board and owner
+    kept.
+  - B3: a stale read after a forget, both rejecting and resolving.
+  - Siblings: one test for the moment, key order, idempotence and seats; one for the late removal.
+  - The round-1 H8 test now counts its retry.
+- **Mutations**, each reverted alone: 11, all red. They were: `holderOf` without the ledger; no
+  retry on an answer; no retry on a shelf; re-open keeping `peersRead`; no token on a reject; no
+  token on success (it survived the first set and got the resolving stale-read test); the ledger
+  claim borrowing the board's moment; ledger sessions not counted as shown; the record's key order;
+  the late removal not filtered. The 13 round-1 mutations are all still red.
+- **Checks.** `node --test` on state, assets, the three hands reads and person-hands: 264 green. The
+  full chromium matrix (three sizes): 68/68. No reruns.
