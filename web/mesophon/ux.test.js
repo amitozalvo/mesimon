@@ -3098,7 +3098,8 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
     await chat.getByText("A worker finished its turn.").waitFor();
     assert.equal(await bubbles.count(), 1, "the delayed wake leaves the sent words");
-    assert.equal(await bubbles.locator(".tick circle").count(), 1, "waiting for the transcript");
+    assert.equal(await bubbles.getAttribute("aria-label"), "Sent, not yet in the conversation");
+    assert.equal(await bubbles.locator(".tick path").count(), 2, "the host acknowledged the send");
     await shot("wake");
 
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();

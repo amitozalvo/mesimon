@@ -4,7 +4,7 @@
 // changes, and only what was written since the last ask is asked again.
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
-import { awaitingRows, ghostsOf } from "./sessions.js";
+import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy } from "./markdown.js";
 import { keepAtEnd, resizeScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
@@ -973,8 +973,8 @@ export function Chat({ store, entry, agent, tail }) {
           return html`<${Row} key=${k} rk=${k} row=${row} />`;
         })}</${Fragment}>`;
     })}
-    ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.incarnation}:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.incarnation}:${ghost.id}`} aria-label="Waiting for transcript" title="Waiting for transcript">
-      <p dir="auto">${ghost.text}</p><${Tick} state="clock" /></div>`)}
+    ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.incarnation}:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.incarnation}:${ghost.id}`} aria-label="Sent, not yet in the conversation">
+      <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
     ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} />`}
