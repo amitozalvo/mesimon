@@ -59053,3 +59053,10 @@ T-1683 second review. A pending resume now gives each prompt its own receipt. Se
 alone could attach a browser grant to a desk replacement or let a queue cancellation erase the
 resume. Replacement, rollback, teardown and repeat provisioning now follow the prompt receipt.
 On replay, the browser's words also replace the initial Codex brief.
+
+## Teams defaults to on in unstable builds (T-1612, 2026-12-02)
+
+Unstable builds now offer board sharing and multi-computer seat linking by default.
+Stable builds still require `MESIMON_TEAMS=1`. On either channel, `MESIMON_TEAMS=0`
+disables both features. Other values use the build's default. The offline-cache
+redesign (T-1682) is deferred until after the unstable rollout.

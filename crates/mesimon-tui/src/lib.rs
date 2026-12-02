@@ -313,9 +313,8 @@ pub fn run(repo_root: &Path) -> Result<()> {
     if let Some(ms) = std::env::var("MESIMON_IDLE_SNAKE_MS").ok().and_then(|v| v.parse().ok()) {
         app.idle_after = std::time::Duration::from_millis(ms);
     }
-    // Remote Control is in every build (T-672). Board sharing (T-335) stays
-    // behind `MESIMON_TEAMS=1` (T-653), and Remote Control does not bring it
-    // along (`mesimon_core::team::enabled` says why).
+    // Remote Control is in every build. Board sharing follows the build
+    // channel and the MESIMON_TEAMS override (T-1612).
     app.mesophon_available = true;
     app.teams = mesimon_core::team::enabled();
     // The board's outward voice (T-282), on a thread of its own since T-291:

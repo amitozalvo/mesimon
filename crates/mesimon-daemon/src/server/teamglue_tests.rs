@@ -129,8 +129,6 @@ impl Bed {
     }
 
     fn apply(&mut self, record: StoredRecord) {
-        // Exercise the receiver under the unchanged environment gate without
-        // mutating the unit-test process's environment.
         self.d.team_receive_record(record);
     }
 
@@ -142,6 +140,20 @@ impl Bed {
     fn note(&self, ticket: ulid::Ulid, note: ulid::Ulid) -> String {
         let ticket = self.d.board.ticket(ticket).unwrap();
         store::read_note(&self.d.paths, &ticket.short_key, note).unwrap()
+    }
+}
+
+#[test]
+fn disabled_sharing_refuses_share_join_and_computer_linking() {
+    let mut b = Bed::new();
+    b.d.team.sharing_on = false;
+    for response in [
+        b.d.team_share(false),
+        b.d.team_join(String::new()),
+        b.d.team_mint_link(),
+        b.d.team_claim_link(String::new(), false),
+    ] {
+        assert!(matches!(response, Response::Err { message } if message == TEAMS_OFF));
     }
 }
 
@@ -2034,7 +2046,7 @@ fn a_co_owner_the_relay_lists_as_left_is_noticed_and_removed_only_by_the_person(
 // ---- the shared plane (T-1619) ----------------------------------------------
 
 impl Bed {
-    /// Sharing on and the relay answering, as `MESIMON_TEAMS=1` and a pull.
+    /// Sharing enabled and the relay answering.
     fn sharing(mut self) -> Self {
         self.d.team.sharing_on = true;
         self.d.team.sync_word = "synced";
@@ -5054,8 +5066,6 @@ fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
     assert_eq!(b.d.team_receive_record(downgrade.clone()), ApplyOutcome::Deferred, "unread");
     assert!(b.d.control.seat.downgraded.is_empty());
     b.d.team_seat_read();
-    // The environment gate is off in unit tests: its retry, as it runs.
-    b.d.team_retry_seat_control();
     assert_eq!(b.d.control.seat.downgraded.get(&studio2.id().to_hex()), Some(&6));
     let on_disk = TeamState::load(&path).unwrap().unwrap();
     assert_eq!(on_disk.seat_control.downgraded.get(&studio2.id().to_hex()), Some(&6));
@@ -5117,7 +5127,6 @@ fn a_downgrade_outlives_a_siblings_later_copy_and_a_restart() {
         assert_eq!(b.state().pending_records.len(), 2, "both wait for the seat's copy");
         assert_eq!(mark(&b), None);
         b.d.team_seat_read();
-        b.d.team_retry_seat_control();
         assert_eq!(mark(&b), Some(6), "held across the restart");
         let on_disk = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
         assert_eq!(on_disk.seat_control.downgraded.get(&studio.id().to_hex()), Some(&6));

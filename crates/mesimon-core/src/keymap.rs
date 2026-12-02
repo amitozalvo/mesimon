@@ -2230,8 +2230,8 @@ pub struct Ctx {
     pub team_owner_name: String,
     /// Boards this device belongs to, as the relay lists them.
     pub team_boards: usize,
-    /// Board sharing is offered at all: `MESIMON_TEAMS=1`
-    /// (`team::enabled`). Off, the menu's `Sharing` row is Remote Control's
+    /// Whether the build channel and environment enable board sharing
+    /// (`team::enabled`). When off, the menu's `Sharing` row is Remote Control's
     /// alone, or not a row. The daemon holds the same gate: it refuses a
     /// share or a join and syncs no board already shared or joined.
     pub teams: bool,
@@ -13345,9 +13345,7 @@ mod tests {
             .any(|b| (b.hint)(&acting) == "publish"));
     }
 
-    /// Sharing is behind a door that only `MESIMON_TEAMS=1` opens:
-    /// without `Ctx::teams` none of the three
-    /// rows is offered, and with it all three are.
+    /// The Sharing row is available for Teams or for Remote Control alone.
     #[test]
     fn the_team_doors_are_closed_unless_teams_is_on() {
         let doors = [Verb::Sharing];

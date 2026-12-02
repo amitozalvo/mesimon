@@ -7,7 +7,9 @@
 //! and reads. The relay never sees it; `mesimon-team` seals it.
 //!
 //! Every id crosses as lowercase hex so this crate needs no crypto types.
+use crate::channel::Channel;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 
 /// The plaintext schema version inside a sealed record. A record from a
 /// newer build is kept as bytes and applied when the daemon is upgraded.
@@ -87,16 +89,19 @@ pub const HOSTED_RELAY: &str = "relay.mesimon.dev:443";
 /// dialog's `Get a license key` opens it.
 pub const CHECKOUT_URL: &str = "https://mesimon.dev/relay/";
 
-/// Whether board sharing runs at all: only with `MESIMON_TEAMS=1`, in every
-/// build, until the Phase F security remediation (T-1612) is re-verified and
-/// signed off by both independent audits. Off, the TUI offers no `Publish this
-/// board` or `Join a board` row, `mesimon join` is not a command, and the
-/// daemon refuses a share or a join and syncs no board it already shares or
-/// joined. Remote Control is not behind it: it signs in to the same relay but
-/// never syncs a board. The TUI reads it in `lib.rs::run` and the daemon at
-/// the moment it decides, from the environment it was spawned with.
+/// Board sharing and computer linking default to on in unstable builds and off
+/// in stable builds. `MESIMON_TEAMS=1` enables them and `MESIMON_TEAMS=0`
+/// disables them on either channel. Remote Control is available independently.
 pub fn enabled() -> bool {
-    std::env::var_os("MESIMON_TEAMS").is_some_and(|v| v == "1")
+    enabled_for(Channel::running(), std::env::var_os("MESIMON_TEAMS").as_deref())
+}
+
+fn enabled_for(channel: Channel, env: Option<&OsStr>) -> bool {
+    match env.and_then(OsStr::to_str) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => channel == Channel::Unstable,
+    }
 }
 
 /// Whether `relay` (as typed: `host[:port]`, maybe a space and a pin) is the
@@ -946,6 +951,21 @@ pub struct TeamInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_follows_the_build_channel_unless_explicitly_overridden() {
+        for (env, stable, unstable) in [
+            (None, false, true),
+            (Some("1"), true, true),
+            (Some("0"), false, false),
+            (Some(""), false, true),
+            (Some("true"), false, true),
+        ] {
+            let env = env.map(OsStr::new);
+            assert_eq!(enabled_for(Channel::Stable, env), stable, "stable {env:?}");
+            assert_eq!(enabled_for(Channel::Unstable, env), unstable, "unstable {env:?}");
+        }
+    }
 
     #[test]
     fn the_hosted_relay_is_known_by_its_host() {

@@ -84,8 +84,6 @@ const RENEW_WINDOW: u64 = 86_400;
 /// its no.
 const RENEW_AGAIN: u64 = 6 * 3_600;
 const _: () = assert!(RENEW_AGAIN < RENEW_WINDOW);
-/// What a share or a join answers while board sharing is off
-/// (`mesimon_core::team::enabled`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ApplyOutcome {
     Applied,
@@ -93,6 +91,7 @@ enum ApplyOutcome {
     Rejected,
 }
 
+/// Refusal when the build channel or environment disables sharing and linking.
 const TEAMS_OFF: &str = "board sharing is off; start mesimon with MESIMON_TEAMS=1 to use it";
 
 pub(super) struct TeamCtx {
@@ -223,9 +222,9 @@ pub(super) struct TeamCtx {
     /// author, SHA-256) (T-1636, A-M6): one that never completes spends its
     /// own tries, never a later note's.
     pub(super) chunk_tries: HashMap<(String, String), u32>,
-    /// Sharing on for a unit test, which never sets `MESIMON_TEAMS`.
+    /// Unit tests choose the sharing setting independently of their build and environment.
     #[cfg(test)]
-    sharing_on: bool,
+    pub(super) sharing_on: bool,
 }
 
 /// A start that waits for its ticket's canonical key.
@@ -561,7 +560,7 @@ impl Daemon {
     /// whose save failed before a restart holds from the start (T-1674).
     pub(super) fn team_seat_read(&mut self) {
         self.team.seat_unread = false;
-        if mesimon_core::team::enabled() {
+        if self.team_sharing() {
             self.team_retry_seat_control();
         }
     }
@@ -891,7 +890,7 @@ impl Daemon {
     }
 
     pub(super) fn team_share(&mut self, notes: bool) -> Response {
-        if !mesimon_core::team::enabled() {
+        if !self.team_sharing() {
             return err(TEAMS_OFF);
         }
         if !self.team.signed_in() {
@@ -995,7 +994,7 @@ impl Daemon {
     }
 
     pub(super) fn team_join(&mut self, code: String) -> Response {
-        if !mesimon_core::team::enabled() {
+        if !self.team_sharing() {
             return err(TEAMS_OFF);
         }
         if !self.team.signed_in() {
@@ -1068,7 +1067,7 @@ impl Daemon {
         // Board sharing off (`team::enabled`): a board shared or joined
         // earlier is not synced, so nothing is asked of the relay about it
         // and nothing it answers is applied. Unshare and leave still work.
-        if !mesimon_core::team::enabled() {
+        if !self.team_sharing() {
             self.team.sync_word = "offline";
             return;
         }
@@ -1684,7 +1683,7 @@ impl Daemon {
     }
 
     fn team_on_members(&mut self, members: Vec<Member>) {
-        if !mesimon_core::team::enabled() {
+        if !self.team_sharing() {
             return;
         }
         self.team_accept_members(members);
@@ -2298,7 +2297,7 @@ impl Daemon {
     }
 
     fn team_retry_pending(&mut self) {
-        if mesimon_core::team::enabled() {
+        if self.team_sharing() {
             self.team_retry_pending_records();
         }
     }
@@ -2438,7 +2437,7 @@ impl Daemon {
     }
 
     fn team_apply(&mut self, record: StoredRecord) {
-        if mesimon_core::team::enabled() {
+        if self.team_sharing() {
             self.team_receive_record(record);
         }
     }
@@ -3615,13 +3614,16 @@ impl Daemon {
         ))
     }
 
-    /// Board sharing on (`MESIMON_TEAMS=1`).
+    /// Whether board sharing is enabled for this daemon.
     fn team_sharing(&self) -> bool {
         #[cfg(test)]
-        if self.team.sharing_on {
-            return true;
+        {
+            self.team.sharing_on
         }
-        mesimon_core::team::enabled()
+        #[cfg(not(test))]
+        {
+            mesimon_core::team::enabled()
+        }
     }
 
     /// Signed in, sharing on, and the relay answering.

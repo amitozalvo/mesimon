@@ -22266,8 +22266,9 @@ mod seat_control_tests {
         b.d.on_control(generation, NetEvent::Online(String::new(), false, false));
         assert!(wires.try_iter().any(|w| matches!(w,
             Wire::Host { hold: false, reader: r, devices, .. } if r == reader && devices.is_empty())));
-        if !mesimon_core::team::enabled() {
+        for sharing_on in [false, true] {
             let mut solo = bed(&[]);
+            solo.d.team.sharing_on = sharing_on;
             *solo.d.team_state_for_test() = None;
             while solo.wires.try_recv().is_ok() {}
             solo.d.control_publish();

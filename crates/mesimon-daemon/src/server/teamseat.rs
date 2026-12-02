@@ -307,7 +307,7 @@ impl Daemon {
 
     /// "Link my computer", on a computer already in the seat.
     pub(in crate::server) fn team_mint_link(&mut self) -> Response {
-        if !mesimon_core::team::enabled() {
+        if !self.team_sharing() {
             return err(TEAMS_OFF);
         }
         if !self.team.signed_in() {
@@ -342,7 +342,7 @@ impl Daemon {
         code: String,
         allow_empty_repo: bool,
     ) -> Response {
-        if !mesimon_core::team::enabled() {
+        if !self.team_sharing() {
             return err(TEAMS_OFF);
         }
         if !self.team.signed_in() {
