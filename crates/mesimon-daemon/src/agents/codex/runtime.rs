@@ -2817,7 +2817,15 @@ mod tests {
         let mut observer = selected();
         event(&mut observer, "main", "turn/started", json!({"turn":{"id":"working"}}));
         observer.publish(&config).unwrap();
-        let heartbeat = observer.snapshot.heartbeat_ms;
+        // Force the first write to cross a millisecond after the JSON stamp.
+        let initial_mtime =
+            std::time::UNIX_EPOCH + Duration::from_millis(observer.snapshot.heartbeat_ms + 1);
+        File::options()
+            .write(true)
+            .open(&config.snapshot_path)
+            .unwrap()
+            .set_modified(initial_mtime)
+            .unwrap();
         let (native, relay_in) = UnixStream::pair().unwrap();
         let (relay_out, _server_peer) = UnixStream::pair().unwrap();
         let socket = |stream, role| {
@@ -2826,15 +2834,24 @@ mod tests {
             WebSocket::from_raw_socket(stream, role, Some(socket_config()))
         };
         let path = config.snapshot_path.clone();
+        let read_snapshot = move || {
+            let file = File::open(&path).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            let mut snapshot: Snapshot = serde_json::from_reader(BufReader::new(file)).unwrap();
+            snapshot.apply_mtime(Some(modified), mesimon_core::clock::now_ms());
+            snapshot
+        };
+        let heartbeat = read_snapshot().heartbeat_ms;
+        let next_heartbeat = move || {
+            let snapshot = read_snapshot();
+            (snapshot.heartbeat_ms > heartbeat).then_some(snapshot)
+        };
+        assert!(next_heartbeat().is_none(), "the initial write counted as a second heartbeat");
         let quit = std::thread::spawn(move || {
             let mut native = WebSocket::from_raw_socket(native, Role::Client, None);
             let deadline = Instant::now() + MTIME_HEARTBEAT + Duration::from_secs(4);
             while Instant::now() < deadline {
-                let modified = std::fs::metadata(&path).unwrap().modified().ok();
-                let mut snapshot: Snapshot =
-                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                snapshot.apply_mtime(modified, mesimon_core::clock::now_ms());
-                if snapshot.heartbeat_ms > heartbeat {
+                if let Some(snapshot) = next_heartbeat() {
                     assert_eq!(snapshot.state, SessionState::Running);
                     assert_eq!(snapshot.turn_id.as_deref(), Some("working"));
                     native.close(None).unwrap();

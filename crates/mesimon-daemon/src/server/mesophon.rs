@@ -15218,8 +15218,12 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
     fn permission_connection_stays_duplex_until_process_cancellation() {
         let (host, hook) = UnixStream::pair().unwrap();
         assert!(!permission_peer_closed(&host));
+        // A concurrent fork can hold the hook fd until exec.
+        let inherited = hook.try_clone().unwrap();
         drop(hook);
-        assert!(permission_peer_closed(&host));
+        assert!(!permission_peer_closed(&host));
+        drop(inherited);
+        await_peer_closed(&host);
     }
 
     fn wait(stream: UnixStream, grants: Vec<BoardId>, renews: bool) -> PermissionWait {

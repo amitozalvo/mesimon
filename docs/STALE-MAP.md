@@ -59394,3 +59394,20 @@ screens on Graphite, Chalk and Void at 120×30 and 150×36. The flat 256-colour
 ground uses a theme-specific grey. On 16/8-colour and mono terminals the seam
 keeps its blank row and the terminal keeps its inks. A multiline ask above a
 dialog reserves space below the seam even when tmux has no preceding rows.
+
+## Codex descendant and Mesophon cancellation fixtures (T-1713)
+
+The descendant tests compared the JSON timestamp from the initial publish with
+a reader that also counts the snapshot file's mtime. When the write crossed a
+millisecond, the native peer could see a later heartbeat before the relay had
+sampled the child. The unmodified ESRCH case still tracked the child on paired
+run 30. Forcing that first read before socket setup gave both cases macOS
+`EINVAL` at the read-timeout option on the disconnected, unnamed socket pair.
+Each upstream listener had already bound in its own short directory under
+`/tmp`. The fixture now forces that timestamp difference and checks that only
+a subsequent on-disk heartbeat can close the peer.
+
+The permission fixture assumed dropping one hook descriptor immediately made
+EOF visible. A fork holding the same endpoint gave `EAGAIN` on the host's
+nonblocking peek until the child exited. The test models that extra descriptor
+and uses the existing bounded EOF check after the last fixture handle drops.
