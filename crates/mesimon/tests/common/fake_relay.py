@@ -115,6 +115,15 @@ def host_publish_verdict(dev, named, bound, boards):
     return None, (bound if live(bound) else (team if team is not None else bound)), False
 
 
+def welcome_verdict(board, h, target):
+    """Whether a host's `welcome` reaches its peer (T-1653): only a peer
+    that asked this host's control board, whose browser that board's last
+    taken publish lists. A welcome to a browser not listed yet is dropped,
+    so a host must welcome only after the relay took its list."""
+    return (target is not None and h is not None and board is not None
+            and target.get("board") == board and target.get("device") in h["devices"])
+
+
 TEAM_KINDS = {
     "whoami", "boards", "create_board", "unshare", "leave", "mint_invite", "join", "members",
     "put_keys", "my_keys", "revoke", "head", "put", "sync", "mint_link", "claim_link",
@@ -854,6 +863,10 @@ def main():
                                 shelf[item["id"]] = item
                     elif kind in ("welcome", "packet", "close"):
                         target = state["peers"].get(wire.get("peer"))
+                        # The unlisted-child check (T-1653).
+                        if kind == "welcome" and not welcome_verdict(
+                                board, state["hosts"].get(board), target):
+                            target = None
                         if target:
                             psock, plock = target["conn"]
                             if kind == "close":

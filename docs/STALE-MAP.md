@@ -57473,3 +57473,103 @@ webkit/phone `scroll`, which then passed alone three times (webkit phone and tab
   `init()` held 2.5 s: the shin alone, both sizes).
   `node --test state.test.js assets.test.js` 167 green; full `node ux.test.js` matrix 136/136 green,
   no reruns.
+## Teams: Astra round-4 remediation, mesimon crates (T-1653, 2026-12-02)
+
+Part of T-1612 (R6-rust): Astra round 4 (T-1624 note `01M8RHCH26H5PTTC6E7Y20YFTW`), blocking
+#4–#7 and medium #1–#3. The Teams gate is unchanged; `RECORD_SCHEMA` stays 3. Planned lane: the
+cold plan review (REVISE, four blockers) and Carbon's approval (four watchpoints) are folded in.
+
+- **#4 A-H4, withdrawals by their maker.** A seat-wide number cannot tell a concurrent pairing
+  from a later one, so an unseen grant at 21 crossed a withdrawal at 3.
+  - `SharedSeatControl.withdrawals` (browser → withdrawing computer → generation) and
+    `SharedControlPeer.by` name each withdrawal by its maker.
+  - A grant carries what its pairing saw: `Grant.seen` and `SharedControlPeer.seen`, which
+    equal the pairing computer's `SeatControlCache.applied`.
+  - `admits(device, gen, seen)` counts a grant only when every named withdrawal of its browser
+    was seen (`g ≤ seen[maker]`), and only past any number barrier left by an older build or by
+    an overflow.
+  - `revoked_gens` stays the older build's barriers. The snapshot writes `mirror()` (those
+    barriers plus each named withdrawal's highest) for an older reader. A grant the named rule
+    admits is past every mirrored number.
+  - Refuted: binding a grant to its browser's highest withdrawal, a scalar. A concurrent
+    withdrawal with a lower number than one already seen was swallowed by the max.
+- **#5 A-H5, history let go only when acknowledged.** `SharedControlHost.applied` is
+  `Option`, and `None` is a reader that cannot enforce the named map.
+  - `control_seat_settle` lets a named withdrawal go only when every computer acknowledges it:
+    this one (its `acked`) and every `seat_siblings()` id, by its host entry's `applied`.
+  - An older build, or a seat computer never heard from, holds every withdrawal. Merging only
+    adds.
+  - `acked` is what this computer advertises. It is raised to `applied` only once both stores
+    hold the withdrawal: after an apply, an unpair or a reconcile that saved the grant file, or
+    the tick's re-save, which now runs before the identity return. Compaction is skipped while
+    `grants_unsaved`, and its result is saved to `team.json` at once.
+  - An incoming `revoked_gens` entry becomes a number barrier only where the merged named map
+    does not already reach it (Carbon), so an older sibling echoing the mirror never creates one
+    that nothing lets go.
+- **#2 A-M2, no identity lost.** The 128-browser fold is gone. Only past
+  `WITHDRAWALS_KEEP = 160` browsers named, by maker or by number, is the lowest folded into its
+  bucket; that is the accepted limit. The worst case measured 102,264 bytes against the 131,072
+  `team_apply_seat` takes: 160 browsers named by three computers, the mirror, 96 live peers with
+  their `seen`, 64 tombstones and three hosts, at ten-digit generations. The plan's 192 measured
+  121 KB, too close to the limit.
+- **#6 A-H6, durable local unpair.** When the seat copy saved the tombstone (a seat board, a
+  withdrawn grant, the copy changed) and `mesophon.json` fails, the browser is cut at once:
+  Revoked, Close, the shorter list published, `grants_unsaved` set and `acked` held. The tick
+  saves the file. A seatless board, a claimant or a non-owner refuses as before.
+- **#7 A-H7, vault by digest.** The revoked-signer exception needs the digest kept in
+  `published` at that revision (`TeamState::retained_vault_digest`). `team_apply_vault` refuses
+  another body before any key or coverage moves. With the revision alone, only a current owner
+  (or this computer's own vault) recovers it. Either layer alone holds: the record gate in
+  `team_apply_record` and the check in `team_apply_vault`.
+- **#1 A-M1, Welcome after the list.** A fresh pairing's `Peer` and `Welcome` wait in
+  `welcomes_waiting` until a `Published` answers a publish whose `in_flight_devices` lists the
+  browser; then the peer is connected and the board broadcast.
+  - A waiting welcome counts toward the 32 connections. `Gone`, `Offline` and a send failure
+    drop it; a revoke drops it and sends `Close`.
+  - `fake_relay.py`'s `welcome_verdict` forwards a host's welcome only to a peer of its board
+    whose browser the board's last publish listed.
+- **#3 A-M3, rebalance.** `fracindex::spread(n)` gives evenly spaced, one-width keys: 4 bytes
+  for 33,000 tickets, never ending in `0`. `rebalance_overlong_orders` assigns them by index, so
+  the O(N²) find is gone.
+
+Tests changed by decision:
+- `a_vault_signed_by_a_revoked_owner_is_read_again_for_its_coverage` now retains the digest.
+- `a_revocation_generation_withdraws…` reads the named generation and the mirror.
+- `a_browser_withdrawn_here_does_not_come_back…`: a re-pairing must carry `seen`, and a higher
+  number alone is refused.
+- `the_seat_snapshot_is_this_host…`: the own entry carries `applied`.
+- `revocation_history_stays_bounded…` reads `WITHDRAWALS_KEEP`.
+- Every `SharedSeatControl`, `SharedControlHost`, `SharedControlPeer` and `Grant` literal gained
+  the new fields.
+
+New tests:
+- `a_concurrent_pairing_loses_to_an_unseen_withdrawal`
+- `compaction_never_withdraws_another_browser`
+- `an_older_or_unpublished_reader_holds_compaction`
+- `an_unsaved_withdrawal_is_never_acknowledged_or_compacted`
+- `a_durable_local_unpair_cuts_the_browser_when_the_grant_file_fails`
+- `a_seatless_unpair_whose_grant_file_fails_is_refused`
+- `the_largest_seat_copy_stays_within_what_a_sibling_takes`
+- `enable_keeps_withdrawals`
+- `an_old_seat_copy_and_grant_file_read_unchanged`
+- `a_pairing_is_welcomed_only_after_its_publish_is_taken`
+- `a_recovered_vault_must_match_the_digest_taken`
+- `fracindex::spread_keys_are_short_ordered_and_leave_room`
+- `a_column_of_33000_rebalances_to_short_keys_in_order`
+- `WelcomeVerdict` (4 cases)
+
+Mutations: each fix reverted alone turns its test red: the named rule, readers taken from host
+entries only, advertising the live `applied`, the old unpair path, an immediate Welcome, the
+digest compare, a 128 cap and the mirror echo. The vault's two digest layers go red only
+together.
+
+Verified:
+- `cargo build --workspace`;
+- `cargo ut` (green);
+- `fake_relay_test.py` (20);
+- e2e `mesophon_multihost`, `team_link`, `team_full_sync`, `team_adversarial`, `relay_sign_in`,
+  `reorder` (11/11, no reruns);
+- `git diff --check`.
+
+`team.json`, `mesophon.json` and the seat-control object gained defaulted fields: the full
+workspace suite is owed after merge.

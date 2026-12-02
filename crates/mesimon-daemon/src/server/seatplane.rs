@@ -50,7 +50,7 @@ impl Daemon {
     }
 
     /// The other computers of this computer's own seat, by device id hex.
-    pub(super) fn seat_siblings(&self) -> Vec<String> {
+    pub(crate) fn seat_siblings(&self) -> Vec<String> {
         let (Some(state), Some(me)) = (self.team.state.as_ref(), self.seat_me()) else {
             return Vec::new();
         };
@@ -540,6 +540,9 @@ impl Daemon {
                 .collect(),
             revoked_gens: c.revoked_gens.clone(),
             revoked_buckets: c.revoked_buckets.clone(),
+            // Every withdrawal by its maker (T-1653); its own host entry
+            // above carries what it acknowledges.
+            withdrawals: c.withdrawals.clone(),
         }
     }
 

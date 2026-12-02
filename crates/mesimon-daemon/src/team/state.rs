@@ -388,18 +388,37 @@ pub struct SeatControlCache {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_gens: BTreeMap<String, u64>,
     /// Bucket (a browser id's first byte, mod [`REVOKED_BUCKETS`], in decimal) → the
-    /// highest generation folded into it (T-1636, A-H5): what bounds
-    /// [`Self::revoked_gens`] at [`REVOKED_GENS_KEEP`] browsers without
-    /// letting an evicted withdrawal lapse, here or on a sibling.
+    /// highest generation folded into it (T-1636, A-H5): since T-1653 fed
+    /// only past [`WITHDRAWALS_KEEP`] browsers, the accepted limit, and from
+    /// an older build's copy.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_buckets: BTreeMap<String, u64>,
+    /// Browser device id hex → withdrawing computer id hex → generation
+    /// (T-1653, A-H4): each withdrawal by who made it. What decides for
+    /// every withdrawal this build made or took with its maker named.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub withdrawals: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Withdrawing computer id hex → the highest generation of its
+    /// withdrawals this computer took (T-1653): what a pairing here saw.
+    /// Never falls, compaction or not.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub applied: BTreeMap<String, u64>,
+    /// [`Self::applied`] as of the last moment both stores held what memory
+    /// does (T-1653, A-H5): what this computer tells the seat it enforces.
+    /// Behind `applied` while a grant file save is owed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acked: BTreeMap<String, u64>,
 }
 
-/// The most browsers the seat names a revocation generation for (T-1636,
-/// A-H5): past it the lowest generation is folded into its bucket, so the
-/// seat-control object stays well within what a sibling accepts.
+/// The legacy clock watermark's cap (T-1636): older builds' copy only.
 pub const REVOKED_GENS_KEEP: usize = 128;
-/// How many buckets an evicted withdrawal folds into (T-1636).
+/// The most browsers the seat names a withdrawal for, by maker or by
+/// number (T-1653, A-M2): within it nothing is folded, so no withdrawal
+/// reaches another browser's grant. Past it the lowest is folded into its
+/// bucket: the worst-case seat-control object stays well within
+/// `4 * MAX_OBJECT_BYTES`, what a sibling takes.
+pub const WITHDRAWALS_KEEP: usize = 160;
+/// How many buckets an overflowing withdrawal folds into (T-1636).
 pub const REVOKED_BUCKETS: u8 = 64;
 
 impl SeatControlCache {
@@ -409,41 +428,74 @@ impl SeatControlCache {
             && self.withdrawn.is_empty()
             && self.revoked_gens.is_empty()
             && self.revoked_buckets.is_empty()
+            && self.withdrawals.is_empty()
+            && self.applied.is_empty()
+            && self.acked.is_empty()
     }
     /// The bucket `device` (hex) folds into: its first byte, mod
     /// [`REVOKED_BUCKETS`]; a device id is a hash, so they spread evenly.
     pub fn bucket_of(device: &str) -> u8 {
         device.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0) % REVOKED_BUCKETS
     }
-    /// The barrier a grant of `device` must pass: its own withdrawal's
-    /// generation, or its bucket's, whichever is higher; 0 when none.
+    /// The number barrier a grant of `device` must pass: an older build's
+    /// exact withdrawal, or its bucket's, whichever is higher; 0 when none.
     pub fn revoked_gen(&self, device: &str) -> u64 {
         let exact = self.revoked_gens.get(device).copied().unwrap_or(0);
         let bucket = self.bucket_gen(Self::bucket_of(device));
         exact.max(bucket)
     }
-    /// The highest generation the seat's copy knows, any browser's: a new
-    /// pairing or withdrawal takes one past it (T-1636), so generations
-    /// rise seat-wide and a bucket's barrier covers only what came before.
+    /// The highest generation of any named withdrawal of `device`; 0 when
+    /// none.
+    pub fn named_gen(&self, device: &str) -> u64 {
+        self.withdrawals.get(device).and_then(|v| v.values().max().copied()).unwrap_or(0)
+    }
+    /// The highest generation the seat's copy knows, any browser's or any
+    /// computer's: a new pairing or withdrawal takes one past it (T-1636),
+    /// so a computer's own generations never repeat, compacted or not.
     pub fn max_gen(&self) -> u64 {
         self.revoked_gens
             .values()
             .chain(self.revoked_buckets.values())
+            .chain(self.withdrawals.values().flat_map(|v| v.values()))
+            .chain(self.applied.values())
+            .chain(self.acked.values())
             .copied()
             .chain(self.peers.iter().map(|p| p.revocation_gen))
             .max()
             .unwrap_or(0)
     }
-    /// Whether a grant of `device` at generation `gen` is past its latest
-    /// withdrawal (T-1631) and its bucket's barrier (T-1636): a browser
-    /// never withdrawn, in a bucket nothing folded into, admits any.
-    pub fn admits(&self, device: &str, gen: u64) -> bool {
+    /// Whether a grant of `device` at generation `gen`, whose pairing saw
+    /// `seen`, still counts: every named withdrawal of it was seen (T-1653,
+    /// A-H4: a concurrent pairing loses, whatever its number), and it is
+    /// past any number barrier an older build or an overflow left (T-1631,
+    /// T-1636).
+    pub fn admits(&self, device: &str, gen: u64, seen: &BTreeMap<String, u64>) -> bool {
+        let named = self
+            .withdrawals
+            .get(device)
+            .is_none_or(|v| v.iter().all(|(by, g)| seen.get(by).is_some_and(|s| s >= g)));
         let barrier = self.revoked_gen(device);
-        barrier == 0 || gen > barrier
+        named && (barrier == 0 || gen > barrier)
     }
-    /// Raise `device`'s revocation generation to `gen`; it never falls.
-    /// Past [`REVOKED_GENS_KEEP`] browsers, the lowest generation is folded
-    /// into its bucket's barrier (T-1636, A-H5).
+    /// A withdrawal of `device` made by `by` at `gen` (T-1653): kept by its
+    /// maker, never lowered, and counted as taken here.
+    pub fn withdraw_by(&mut self, device: &str, by: &str, gen: u64) {
+        if gen == 0 {
+            return;
+        }
+        let g = self
+            .withdrawals
+            .entry(device.to_owned())
+            .or_default()
+            .entry(by.to_owned())
+            .or_insert(gen);
+        *g = (*g).max(gen);
+        let a = self.applied.entry(by.to_owned()).or_insert(gen);
+        *a = (*a).max(gen);
+        self.enforce_cap();
+    }
+    /// Raise an older build's number barrier for `device` to `gen`; it
+    /// never falls.
     pub fn revoke_gen(&mut self, device: &str, gen: u64) {
         if gen <= self.bucket_gen(Self::bucket_of(device))
             && !self.revoked_gens.contains_key(device)
@@ -452,18 +504,58 @@ impl SeatControlCache {
         }
         let r = self.revoked_gens.entry(device.to_owned()).or_insert(gen);
         *r = (*r).max(gen);
-        while self.revoked_gens.len() > REVOKED_GENS_KEEP {
-            let Some((oldest, at)) = self
-                .revoked_gens
-                .iter()
-                .min_by_key(|(d, g)| (**g, (*d).clone()))
-                .map(|(d, g)| (d.clone(), *g))
-            else {
-                break;
-            };
-            self.revoked_gens.remove(&oldest);
-            self.raise_bucket(Self::bucket_of(&oldest), at);
+        self.enforce_cap();
+    }
+    /// Past [`WITHDRAWALS_KEEP`] browsers named, by maker or by number, the
+    /// lowest is folded into its bucket (T-1653, A-M2: the accepted limit).
+    fn enforce_cap(&mut self) {
+        loop {
+            let mut named: BTreeSet<&String> = self.withdrawals.keys().collect();
+            named.extend(self.revoked_gens.keys());
+            if named.len() <= WITHDRAWALS_KEEP {
+                return;
+            }
+            let lowest = named
+                .into_iter()
+                .map(|d| (self.named_gen(d).max(self.revoked_gens.get(d).copied().unwrap_or(0)), d))
+                .min()
+                .map(|(g, d)| (g, d.clone()));
+            let Some((at, device)) = lowest else { return };
+            self.withdrawals.remove(&device);
+            self.revoked_gens.remove(&device);
+            self.raise_bucket(Self::bucket_of(&device), at);
         }
+    }
+    /// What an older reader takes as the exact barriers: its own numbers and
+    /// each named withdrawal's highest (T-1653). A grant the named rule
+    /// admits is past every number here, so the mirror never takes it.
+    pub fn mirror(&self) -> BTreeMap<String, u64> {
+        let mut out = self.revoked_gens.clone();
+        for device in self.withdrawals.keys() {
+            let g = self.named_gen(device);
+            let e = out.entry(device.clone()).or_insert(g);
+            *e = (*e).max(g);
+        }
+        out
+    }
+    /// Let go of every named withdrawal each reader has acknowledged
+    /// (T-1653, A-H5): `readers` is every computer of the seat, this one
+    /// included, by what it says it enforces; one that says nothing (an
+    /// older build, or one never heard from) holds all of them. Whether
+    /// anything went.
+    pub fn compact(&mut self, readers: &[Option<&BTreeMap<String, u64>>]) -> bool {
+        let Some(readers) = readers.iter().copied().collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let before = self.withdrawals.len();
+        let mut changed = false;
+        for v in self.withdrawals.values_mut() {
+            let n = v.len();
+            v.retain(|by, g| !readers.iter().all(|r| r.get(by).is_some_and(|a| a >= g)));
+            changed |= v.len() != n;
+        }
+        self.withdrawals.retain(|_, v| !v.is_empty());
+        changed || self.withdrawals.len() != before
     }
     /// A bucket's barrier; 0 when nothing folded into it.
     pub fn bucket_gen(&self, bucket: u8) -> u64 {
@@ -498,8 +590,12 @@ impl SeatControlCache {
     /// would carry an unseen older pairing over the withdrawal, so it stays
     /// at 0, unadmitted, until the browser is paired again.
     pub fn seed_gens(&mut self) {
-        let unseeded: Vec<String> =
-            self.withdrawn.keys().filter(|device| self.revoked_gen(device) == 0).cloned().collect();
+        let unseeded: Vec<String> = self
+            .withdrawn
+            .keys()
+            .filter(|device| self.revoked_gen(device) == 0 && self.named_gen(device) == 0)
+            .cloned()
+            .collect();
         for device in unseeded {
             self.revoke_gen(&device, 1);
         }
@@ -854,6 +950,17 @@ impl TeamState {
             .get(object)
             .copied()
             .max(self.published.get(object).map(|p| p.revision))
+    }
+
+    /// The digest of the seat vault accepted at `revision`, when this
+    /// computer kept it (T-1653, A-H7): what a vault read again at that
+    /// revision must match.
+    pub fn retained_vault_digest(&self, revision: u64) -> Option<&str> {
+        let object = ObjectId(mesimon_core::team::SEAT_VAULT_OBJECT).to_hex();
+        self.published
+            .get(&object)
+            .filter(|p| p.revision == revision && !p.digest.is_empty())
+            .map(|p| p.digest.as_str())
     }
 
     pub fn remember_revision(&mut self, object: &str, revision: u64) {

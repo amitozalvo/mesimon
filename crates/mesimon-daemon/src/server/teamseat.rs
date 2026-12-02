@@ -1251,6 +1251,29 @@ impl Daemon {
         {
             return ApplyOutcome::Rejected;
         }
+        // The contents accepted at that revision, compared before any key or
+        // coverage moves (T-1653, A-H7): another body at the same revision is
+        // refused. With no digest kept, only current owners' keys open it.
+        let retained = state.retained_vault_digest(record.revision).map(str::to_owned);
+        if recovering && retained.as_ref().is_some_and(|d| *d != project::digest(body)) {
+            self.feed.board_detail(
+                "mesimon",
+                "team_seat_vault_refused",
+                "refused",
+                "the seat vault read again is not the one taken at its revision",
+            );
+            return ApplyOutcome::Rejected;
+        }
+        // Only the revision kept: a current owner alone recovers it.
+        let author = record.record.author;
+        if recovering
+            && retained.is_none()
+            && author != keys.id()
+            && !state.verified_owners.contains_key(&author.to_hex())
+        {
+            return ApplyOutcome::Rejected;
+        }
+        let historical_ok = recovering && retained.is_some();
         let me = keys.id().to_hex();
         // This computer's own vault, read back (T-1627): the put landed but
         // its answer was lost. Only its wraps from itself are taken.
@@ -1267,7 +1290,7 @@ impl Daemon {
             let historical = state
                 .seat_tenure
                 .get(&w.sender.to_hex())
-                .filter(|t| recovering && t.public.id() == w.sender && t.covers(w.epoch))
+                .filter(|t| historical_ok && t.public.id() == w.sender && t.covers(w.epoch))
                 .map(|t| t.public);
             let Some(sender) =
                 state.verified_owners.get(&w.sender.to_hex()).copied().or(historical)

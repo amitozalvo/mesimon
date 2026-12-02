@@ -4393,6 +4393,9 @@ fn a_vault_signed_by_a_revoked_owner_is_read_again_for_its_coverage() {
         wraps: vec![serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap()],
     };
     let body = RecordBody::new(SharedObject::SeatVault(vault));
+    // What was accepted at revision 3 is retained by its digest (T-1653,
+    // A-H7): the record read again is compared with it.
+    retain_vault(&mut b, 3, &body);
     let key0 = b.state().key(0).unwrap();
     let newer = b.sealed(&mini, &key0, 0, object, 4, &body);
     assert_eq!(b.d.team_apply_record(&newer), ApplyOutcome::Rejected, "a newer one is not");
@@ -4406,6 +4409,83 @@ fn a_vault_signed_by_a_revoked_owner_is_read_again_for_its_coverage() {
     assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied);
     assert_eq!(b.state().seat_vault_epoch, Some(0), "its coverage is known");
     assert_eq!(b.state().seat_key(0), Some(held), "and its key, by the signer's tenure");
+}
+
+fn retain_vault(b: &mut Bed, revision: u64, body: &RecordBody) {
+    let object = ObjectId(SEAT_VAULT_OBJECT).to_hex();
+    let state = b.d.team.state.as_mut().unwrap();
+    state.remember_revision(&object, revision);
+    state.published.insert(
+        object,
+        Published {
+            revision,
+            digest: crate::team::project::digest(body),
+            kind: "seat_vault".into(),
+            by: None,
+        },
+    );
+}
+
+/// A-H7 (T-1653): a vault read again at the revision already accepted is
+/// taken only as the very contents taken then. Another body at that
+/// revision, from the revoked signer, changes no key and no coverage. With
+/// the revision alone kept (no digest), the revoked signer is refused and a
+/// current owner's vault is what recovers it.
+#[test]
+fn a_recovered_vault_must_match_the_digest_taken() {
+    let setup = |b: &mut Bed, mini: &DeviceKeys| {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.seat_vault_epoch = None;
+        state.verified_members.insert(mini.id().to_hex(), owner_pin(mini, "Mini", false));
+        state.seat_tenure.insert(
+            mini.id().to_hex(),
+            crate::team::verify::Tenure { public: mini.public(), from: 0, until: 1 },
+        );
+        state.cut(&mini.id().to_hex(), 1);
+    };
+    let vault_of = |b: &Bed, sender: &DeviceKeys, key: &SeatKey| {
+        let me = b.local();
+        let w = crypto::wrap_seat_key(key, 0, b.board(), sender, &me.public());
+        RecordBody::new(SharedObject::SeatVault(SharedSeatVault {
+            epoch: 0,
+            wraps: vec![serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap()],
+        }))
+    };
+    let object = ObjectId(SEAT_VAULT_OBJECT);
+
+    // E10: the body taken at revision 3 is retained; another one at 3 is not it.
+    let mut b = Bed::owner();
+    let mini = DeviceKeys::generate();
+    setup(&mut b, &mini);
+    let taken = vault_of(&b, &mini, &SeatKey::generate());
+    retain_vault(&mut b, 3, &taken);
+    let forged = vault_of(&b, &mini, &SeatKey::generate());
+    let key0 = b.state().key(0).unwrap();
+    let record = b.sealed(&mini, &key0, 0, object, 3, &forged);
+    let before = b.state().clone();
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Rejected, "another body");
+    assert_eq!(b.state().seat_vault_epoch, None, "no coverage taken");
+    assert_eq!(b.state().seat_key(0), before.seat_key(0), "no key taken");
+    assert_eq!(b.state().published, before.published, "the digest kept");
+
+    // E12: only the revision is kept: the revoked signer recovers nothing.
+    let mut b = Bed::owner();
+    let mini = DeviceKeys::generate();
+    setup(&mut b, &mini);
+    b.d.team.state.as_mut().unwrap().remember_revision(&object.to_hex(), 3);
+    let body = vault_of(&b, &mini, &SeatKey::generate());
+    let key0 = b.state().key(0).unwrap();
+    let record = b.sealed(&mini, &key0, 0, object, 3, &body);
+    assert_ne!(b.d.team_apply_record(&record), ApplyOutcome::Applied, "revision alone");
+    assert_eq!(b.state().seat_vault_epoch, None);
+    // ... while a current owner's vault at that revision recovers it.
+    let me = b.local();
+    let held = SeatKey::generate();
+    let own = vault_of(&b, &me, &held);
+    let record = b.sealed(&me, &key0, 0, object, 3, &own);
+    assert_eq!(b.d.team_apply_record(&record), ApplyOutcome::Applied, "a current owner");
+    assert_eq!(b.state().seat_vault_epoch, Some(0));
+    assert_eq!(b.state().seat_key(0), Some(held));
 }
 
 /// A-M4 (T-1636): a ticket left aside by a failed rename and not on the

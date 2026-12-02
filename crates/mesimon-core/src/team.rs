@@ -482,6 +482,16 @@ pub struct SharedSeatControl {
     /// sibling that was asleep when it rolled off as well.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revoked_buckets: std::collections::BTreeMap<String, u64>,
+    /// Browser device id hex → withdrawing computer's device id hex → the
+    /// generation of its latest withdrawal of that browser (T-1653, A-H4):
+    /// each withdrawal by who made it, so a grant counts only where its
+    /// pairing saw every one of them ([`SharedControlPeer::seen`]), and a
+    /// concurrent pairing loses whatever its number. Entries leave only once
+    /// every computer of the seat acknowledged them
+    /// ([`SharedControlHost::applied`]); `revoked_gens` mirrors each one's
+    /// highest for a reader from before.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub withdrawals: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,6 +509,13 @@ pub struct SharedControlHost {
     /// The host's X25519 public key, hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_kex: Option<String>,
+    /// Withdrawing computer id hex → the highest generation of its
+    /// withdrawals this host has applied, durably, to what it serves
+    /// (T-1653, A-H5). Absent from a build that cannot enforce
+    /// [`SharedSeatControl::withdrawals`]: while any computer of the seat
+    /// reads so, no withdrawal is let go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<std::collections::BTreeMap<String, u64>>,
 }
 
 /// One browser of the seat's Remote Control (T-1620). Keys and ids hex.
@@ -527,6 +544,15 @@ pub struct SharedControlPeer {
     /// withdrawn one, the generation the withdrawal set.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub revocation_gen: u64,
+    /// On a live entry (T-1653, A-H4): the withdrawals its pairing saw, as
+    /// withdrawing computer id hex → highest generation. A withdrawal of the
+    /// browser it did not see takes the grant. Absent: none seen.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub seen: std::collections::BTreeMap<String, u64>,
+    /// On a withdrawn entry (T-1653): the computer that withdrew it, id hex.
+    /// Absent from an older build: its generation then decides by number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1095,6 +1121,7 @@ mod tests {
                     browsers: vec!["33".repeat(16)],
                     host_sign: Some("44".repeat(32)),
                     host_kex: Some("55".repeat(32)),
+                    applied: Some([("11".repeat(16), 3)].into()),
                 }],
                 peers: vec![SharedControlPeer {
                     device: "33".repeat(16),
@@ -1105,9 +1132,12 @@ mod tests {
                     revoked: true,
                     at_ms: 7,
                     revocation_gen: 3,
+                    seen: Default::default(),
+                    by: "11".repeat(16),
                 }],
                 revoked_gens: [("33".repeat(16), 3)].into(),
                 revoked_buckets: [("7".into(), 2)].into(),
+                withdrawals: [("33".repeat(16), [("11".repeat(16), 3)].into())].into(),
             }),
         ];
         let kinds = [

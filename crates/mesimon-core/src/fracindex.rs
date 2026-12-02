@@ -86,6 +86,37 @@ pub fn between(a: &str, b: &str) -> String {
     }
 }
 
+/// `n` keys for a column given fresh ranks (T-1653, A-M3): strictly
+/// increasing, all one width, evenly spaced over that width's range. The
+/// width is the smallest that leaves at least one digit's room (62 keys)
+/// between neighbours, so a column of 33,000 takes 4 bytes, and `between`
+/// files beside any of them for a long while before a key grows. No key
+/// ends in digit `0` (its gap allows the step past it), as `between`'s keys
+/// never do.
+pub fn spread(n: usize) -> Vec<String> {
+    let base = DIGITS.len() as u128;
+    let count = n as u128 + 1;
+    let mut width = 1u32;
+    while base.pow(width) < base * count {
+        width += 1;
+    }
+    let span = base.pow(width);
+    (1..=n as u128)
+        .map(|i| {
+            let mut v = i * span / count;
+            if v % base == 0 {
+                v += 1;
+            }
+            let mut out = vec![DIGITS[0]; width as usize];
+            for slot in out.iter_mut().rev() {
+                *slot = DIGITS[(v % base) as usize];
+                v /= base;
+            }
+            String::from_utf8(out).expect("ascii")
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +219,22 @@ mod tests {
         assert!(z < a);
         let y = between("", &z);
         assert!(y < z);
+    }
+    #[test]
+    fn spread_keys_are_short_ordered_and_leave_room() {
+        for n in [0, 1, 2, 61, 62, 3_843, 33_000, 250_000] {
+            let keys = spread(n);
+            assert_eq!(keys.len(), n);
+            assert!(keys.windows(2).all(|w| w[0] < w[1]), "{n}: strictly increasing");
+            assert!(keys.iter().all(|k| is_valid(k) && !k.ends_with('0')), "{n}");
+            if let Some(longest) = keys.iter().map(String::len).max() {
+                assert!(longest <= if n <= 33_000 { 4 } else { 5 }, "{n}: {longest} bytes");
+            }
+            // Room between neighbours: a key filed there stays short.
+            for w in keys.windows(2).take(200) {
+                let k = between(&w[0], &w[1]);
+                assert!(w[0] < k && k < w[1] && k.len() <= w[0].len() + 1, "{n}: {k}");
+            }
+        }
     }
 }

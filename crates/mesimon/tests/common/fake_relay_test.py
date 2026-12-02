@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fake_relay import host_publish_verdict, unbound_control_verdict  # noqa: E402
+from fake_relay import host_publish_verdict, unbound_control_verdict, welcome_verdict  # noqa: E402
 
 BOARD = "aa" * 16
 OTHER = "bb" * 16
@@ -94,6 +94,28 @@ class HostPublishVerdict(unittest.TestCase):
         boards = {BOARD: board(status="revoked")}
         self.assertEqual(host_publish_verdict(HOST, BOARD, None, boards),
                          ("denied", None, False))
+
+
+class WelcomeVerdict(unittest.TestCase):
+    """T-1653: a host's welcome reaches only a browser its list names."""
+    PHONE = "22" * 16
+
+    def test_a_listed_browser_is_welcomed(self):
+        h = {"devices": {self.PHONE}}
+        self.assertTrue(welcome_verdict(BOARD, h, {"board": BOARD, "device": self.PHONE}))
+
+    def test_a_browser_not_listed_yet_is_not(self):
+        h = {"devices": set()}
+        self.assertFalse(welcome_verdict(BOARD, h, {"board": BOARD, "device": self.PHONE}))
+
+    def test_a_peer_of_another_board_is_not(self):
+        h = {"devices": {self.PHONE}}
+        self.assertFalse(welcome_verdict(BOARD, h, {"board": OTHER, "device": self.PHONE}))
+
+    def test_no_peer_or_no_board_is_not(self):
+        h = {"devices": {self.PHONE}}
+        self.assertFalse(welcome_verdict(BOARD, h, None))
+        self.assertFalse(welcome_verdict(None, h, {"board": None, "device": self.PHONE}))
 
 
 if __name__ == "__main__":

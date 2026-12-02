@@ -4615,23 +4615,22 @@ impl Board {
         columns.dedup();
         let mut touched = Vec::new();
         for column in columns {
-            let mut ids: Vec<(String, ulid::Ulid)> = self
-                .tickets
-                .iter()
-                .filter(|t| t.column == column)
-                .map(|t| (t.order.clone(), t.id))
-                .collect();
-            ids.sort();
-            let mut prev = String::new();
-            for (_, id) in ids {
-                let order = crate::fracindex::between(&prev, "");
-                if let Some(t) = self.tickets.iter_mut().find(|t| t.id == id) {
-                    if t.order != order {
-                        t.order = order.clone();
-                        touched.push(id);
-                    }
+            // Ranks sized for the column's population, evenly spaced (T-1653,
+            // A-M3): appending one after another grows a byte per ~60 keys and
+            // passed the limit again past ~30,000 tickets.
+            let mut at: Vec<usize> =
+                (0..self.tickets.len()).filter(|&i| self.tickets[i].column == column).collect();
+            at.sort_by(|&x, &y| {
+                let (x, y) = (&self.tickets[x], &self.tickets[y]);
+                x.order.cmp(&y.order).then(x.id.cmp(&y.id))
+            });
+            let ranks = crate::fracindex::spread(at.len());
+            for (i, order) in at.into_iter().zip(ranks) {
+                let t = &mut self.tickets[i];
+                if t.order != order {
+                    t.order = order;
+                    touched.push(t.id);
                 }
-                prev = order;
             }
         }
         touched
@@ -5996,6 +5995,50 @@ mod tests {
         assert!(touched.contains(&ulid::Ulid(2)) && touched.contains(&ulid::Ulid(3)));
         assert!(!touched.contains(&ulid::Ulid(4)), "a valid long key keeps its place");
         assert!(b.rebalance_overlong_orders().is_empty(), "settled");
+    }
+
+    /// A-M3 (T-1653): a column past 32,000 tickets, archived ones included,
+    /// rebalances to short keys in the order it showed; appending one key
+    /// after another went past 512 bytes again.
+    #[test]
+    fn a_column_of_33000_rebalances_to_short_keys_in_order() {
+        use crate::fracindex::{between, is_valid, MAX_LEN};
+        let mut b = Board::with_default_columns();
+        let mut prev = String::new();
+        let mut tickets = Vec::new();
+        for n in 0..33_000u128 {
+            let order = between(&prev, "");
+            let mut t = ticket(n + 1, "TODO", &order);
+            if n % 7 == 0 {
+                t.archived = Some(Archived {
+                    at: "@0".into(),
+                    by: String::new(),
+                    until: None,
+                    needs_you: false,
+                });
+            }
+            tickets.push(t);
+            prev = order;
+        }
+        tickets.push(ticket(40_000, "TODO", &"z".repeat(MAX_LEN + 1)));
+        b.tickets = tickets;
+        let shown = |b: &Board| {
+            let mut v: Vec<&Ticket> = b.tickets.iter().filter(|t| t.column == "TODO").collect();
+            v.sort_by(|x, y| x.order.cmp(&y.order).then(x.id.cmp(&y.id)));
+            v.iter().map(|t| t.id.0).collect::<Vec<_>>()
+        };
+        let before = shown(&b);
+        b.rebalance_overlong_orders();
+        assert_eq!(shown(&b), before, "the order it showed");
+        let longest = b.tickets.iter().map(|t| t.order.len()).max().unwrap();
+        assert!(longest <= 8, "{longest} bytes");
+        assert!(b.tickets.iter().all(|t| is_valid(&t.order)));
+        // The old loop's keys: one appended after another.
+        let mut prev = String::new();
+        for _ in 0..33_001 {
+            prev = between(&prev, "");
+        }
+        assert!(prev.len() > MAX_LEN, "appending alone overflows ({} bytes)", prev.len());
     }
 
     /// T-804: the snapshot leaves out a parked or gone record of an

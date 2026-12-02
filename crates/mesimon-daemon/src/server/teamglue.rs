@@ -2706,12 +2706,17 @@ impl Daemon {
         // signer may have been revoked since (the sole owner left removed
         // the other), and it is still the authenticated record taken then,
         // opened with the keys the signer's tenure certified.
+        // Only where the contents then accepted are retained (T-1653, A-H7):
+        // the body is compared with that digest before anything of it is
+        // taken. A revision kept without its digest is recovered from a
+        // current owner alone.
         let author_hex = record.record.author.to_hex();
         let recovering_vault = record.object == ObjectId(SEAT_VAULT_OBJECT)
             && state.seat_vault_epoch.is_none()
             && state
                 .revision(&ObjectId(SEAT_VAULT_OBJECT).to_hex())
-                .is_some_and(|r| r > 0 && r == record.revision);
+                .is_some_and(|r| r > 0 && r == record.revision)
+            && state.retained_vault_digest(record.revision).is_some();
         let historical = state
             .seat_tenure
             .get(&author_hex)
