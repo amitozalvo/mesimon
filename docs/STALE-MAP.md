@@ -59203,3 +59203,14 @@ as its provider to recognize that informational tray. The first run omitted the 
 and surfaced Plan despite the public sidecar. The corrected run passed
 (`target/rig/agy/20261202T202452Z/verdicts.json`). The 103 agy and plan-accept e2es passed,
 including late and missing titles, both arrival orders, and receipt and timeout release.
+
+### T-1697 cold review, 2026-12-02
+
+A successful survey skip can outlive the survey in two ways. A direct prompt can start a turn
+before a board delivery sees the composer, and a composer sample can arrive before the skip
+worker reports its key. The writer now retires the reservation when it has heard both the worker
+and the survey's end, in either order. A lead prompt is evidence of that end.
+
+A feedback write can also end on a background stop. Its named idle title retires the review
+witness while the task keeps running. If the ten-second fallback already surfaced the review,
+that title returns the lead to its background park.

@@ -1060,12 +1060,23 @@ impl Agy {
                     && named.is_some()
                     && record.agy_review_count == 0
                 {
+                    let background_stop = record.agy_background_tasks > 0
+                        && matches!(record.agy_stop, AgyStop::Reported | AgyStop::WaitingForIdle);
                     if record.agy_artifact != AgyArtifact::Unseen
-                        && (record.on_plan_dialog() || record.agy_stop == AgyStop::Completed)
+                        && (record.on_plan_dialog()
+                            || record.agy_stop == AgyStop::Completed
+                            || background_stop)
                     {
                         artifacts::end_review(record);
                         result.metadata_changed = true;
-                        result.signal = Some(Signal::TurnEnded { outcome: TurnOutcome::Completed });
+                        // Keep the title's normal task signal. If the missing-title timer
+                        // already surfaced a Plan, return the lead to its background park.
+                        if record.on_plan_dialog() && record.agy_background_tasks > 0 {
+                            result.signal = Some(PARKED_STOP);
+                        } else if !background_stop {
+                            result.signal =
+                                Some(Signal::TurnEnded { outcome: TurnOutcome::Completed });
+                        }
                     }
                     result.metadata_changed |= artifacts::clear_tray(record);
                 }

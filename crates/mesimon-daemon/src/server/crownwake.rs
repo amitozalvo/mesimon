@@ -4399,6 +4399,141 @@ pub(in crate::server) mod tests {
         assert!(!agy_wake_composer_ready(&screen(Some((2, 1)), "…ss-verbose-transcript")));
     }
 
+    mod agy_review_prompts {
+        use super::*;
+        use crate::agents::agy;
+        use crate::server::crownask::ledger_tests::{bed, Bed};
+        use serde_json::json;
+
+        const LEAD: &str = "11111111-2222-4333-8444-555555555555";
+        const PANE: &str = "100:%1";
+
+        fn crown(name: &str) -> Bed {
+            let mut b = bed(name);
+            let seat = &mut b.d.board.sessions[0];
+            seat.ticket = b.crown;
+            seat.kind = SessionKind::Agy;
+            seat.agy_conversation_id = Some(LEAD.into());
+            seat.set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+            b.d.machines.insert(b.seat, Machine::new(seat.state.clone(), now_ms()));
+            b
+        }
+
+        fn hook(b: &mut Bed, event: &str, payload: serde_json::Value) {
+            b.d.on_hook(HookFrame {
+                session: b.seat.to_string(),
+                event: event.into(),
+                reason: None,
+                pane: Some(PANE.into()),
+                road: Road::Hooks,
+                payload,
+            });
+            if let Some(change) = b.d.machines.get_mut(&b.seat).unwrap().flush(now_ms()) {
+                b.d.apply_change(b.seat, &change, None, None);
+            }
+        }
+
+        fn expect_second_survey(b: &mut Bed) {
+            assert!(
+                !b.d.agy_survey_pressed.contains_key(&b.seat),
+                "the first survey still owns the skip in this pane"
+            );
+            b.d.skip_agy_survey(b.seat);
+            assert!(b.d.agy_survey_pressed.contains_key(&b.seat), "second skip reserved");
+        }
+
+        #[test]
+        fn a_native_turn_releases_the_previous_survey_in_the_same_pane() {
+            let mut b = crown("survey-turn");
+            b.d.skip_agy_survey(b.seat);
+            b.d.agy_survey_skipped(b.seat, PANE.into(), true);
+            assert!(b.d.agy_survey_pressed.contains_key(&b.seat));
+            // The person submits directly. No board delivery samples the restored composer.
+            hook(
+                &mut b,
+                agy::PRE_INVOCATION,
+                json!({"conversationId": LEAD, "invocationNum": 0, "lastUserInput": "continue"}),
+            );
+            hook(&mut b, agy::STOP, json!({"conversationId": LEAD, "fullyIdle": true}));
+            expect_second_survey(&mut b);
+        }
+
+        #[test]
+        fn a_skip_receipt_after_the_composer_sample_allows_the_next_survey() {
+            let mut b = crown("survey-receipt");
+            b.d.skip_agy_survey(b.seat);
+            b.d.crown_wakes.push(wake(b.worker, WakeCause::Delivered));
+            // The sample sees the composer's return before the worker reports its key.
+            let at = now_ms();
+            let sid = b.d.board.sessions[0].sid16();
+            b.d.attached_at = at;
+            let mut sample = crate::panes::take(
+                &b.d.backend,
+                &b.d.paths.repo_root,
+                Default::default(),
+                b.d.pane_gen,
+                at,
+            );
+            sample.screens.insert(sid, agy_box("", false));
+            b.d.on_pane_sampled(sample);
+            b.d.agy_survey_skipped(b.seat, PANE.into(), true);
+            expect_second_survey(&mut b);
+        }
+
+        #[test]
+        fn an_idle_title_retires_the_feedback_write_while_a_task_runs() {
+            let home = tempfile::tempdir().unwrap();
+            agy::with_test_home(home.path(), || {
+                for fully_idle in [false, true] {
+                    for title_late in [false, true] {
+                        let mut b = crown("review-idle");
+                        hook(
+                            &mut b,
+                            agy::TITLE,
+                            json!({"conversation_id": LEAD,
+                            "agent_state": "working", "task_count": 1}),
+                        );
+                        let dir = home.path().join("brain").join(LEAD);
+                        hook(
+                            &mut b,
+                            agy::POST_TOOL_USE,
+                            json!({"conversationId": LEAD,
+                            "artifactDirectoryPath": dir, "toolCall": {"name": "write_file",
+                            "args": {"Path": dir.join("proposal.md"), "ArtifactMetadata":
+                                {"UserFacing": true, "RequestFeedback": true}}}}),
+                        );
+                        hook(
+                            &mut b,
+                            agy::STOP,
+                            json!({"conversationId": LEAD, "fullyIdle": fully_idle}),
+                        );
+                        assert!(b.d.crown_review_pending(b.seat));
+                        let seat = &b.d.board.sessions[0];
+                        assert!(seat.state.on_tasks());
+                        let deadline = seat.state_changed_at.unwrap() + 10_000;
+                        if title_late {
+                            assert!(b.d.surface_pending_crown_review(deadline));
+                            assert!(b.d.board.sessions[0].on_plan_dialog());
+                        }
+                        hook(
+                            &mut b,
+                            agy::TITLE,
+                            json!({"conversation_id": LEAD,
+                            "agent_state": "idle", "task_count": 1}),
+                        );
+                        assert!(
+                            !b.d.surface_pending_crown_review(deadline + 10_000),
+                            "an idle title already retired the review"
+                        );
+                        assert!(b.d.board.sessions[0].state.on_tasks(), "lead stays parked");
+                        assert!(!b.d.crown_review_pending(b.seat));
+                        assert!(b.d.session_takes_words(b.seat));
+                    }
+                }
+            });
+        }
+    }
+
     #[test]
     fn agy_crown_wake_expiry_keeps_all_news_until_an_exact_pane_receipt() {
         let mut b = crate::server::crownask::ledger_tests::bed("agy-wake-receipt");

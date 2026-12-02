@@ -51,7 +51,14 @@ type Images = Vec<(mesimon_core::attachment::Attachment, Vec<u8>)>;
 
 struct SurveySkip {
     pane: String,
-    sent: bool,
+    state: SurveySkipState,
+}
+
+enum SurveySkipState {
+    Pressing,
+    Sent,
+    /// The composer returned before the worker reported its key.
+    GoneWhilePressing,
 }
 
 /// What a ticket is minted with — the argument to `Daemon::mint_full`, the
@@ -1317,7 +1324,7 @@ pub struct Daemon {
     agy_unready: HashMap<uuid::Uuid, AgyUnready>,
     /// The pane an agy seat's feedback survey had its `0` pressed in
     /// (T-1609): once per survey, so a survey that stays is never pressed
-    /// again; forgotten when a read shows no survey.
+    /// again. A composer read or a native prompt retires it once the worker reports.
     agy_survey_pressed: HashMap<uuid::Uuid, SurveySkip>,
     /// A Claude seat's failed turn, by when the board saw it fail (T-936):
     /// what a refined reason names, while the seat stays failed.
@@ -7768,6 +7775,11 @@ impl Daemon {
                     self.crown_notified(t, id);
                 }
             } else if matches!(sig, Signal::UserPromptSubmit) {
+                if invocation_zero {
+                    // A native prompt can leave the survey without any board delivery
+                    // sampling the open composer. Later calls in the turn prove nothing.
+                    self.agy_survey_gone(id);
+                }
                 if let Some(t) = self.board.session(id).map(|s| s.ticket) {
                     let words = frame.payload["prompt"]
                         .as_str()
@@ -18440,8 +18452,13 @@ impl Daemon {
     }
 
     fn agy_survey_gone(&mut self, id: uuid::Uuid) {
-        if self.agy_survey_pressed.get(&id).is_some_and(|skip| skip.sent) {
-            self.agy_survey_pressed.remove(&id);
+        if let Some(skip) = self.agy_survey_pressed.get_mut(&id) {
+            match skip.state {
+                SurveySkipState::Sent => {
+                    self.agy_survey_pressed.remove(&id);
+                }
+                _ => skip.state = SurveySkipState::GoneWhilePressing,
+            }
         }
     }
 
@@ -18459,7 +18476,8 @@ impl Daemon {
             return;
         }
         let crowned = self.board.crown_holder().is_some_and(|t| t.id == rec.ticket);
-        self.agy_survey_pressed.insert(id, SurveySkip { pane: pane.clone(), sent: false });
+        self.agy_survey_pressed
+            .insert(id, SurveySkip { pane: pane.clone(), state: SurveySkipState::Pressing });
         let rec = rec.clone();
         let backend = self.backend.clone();
         let tx = self.tx.clone();
@@ -18481,13 +18499,15 @@ impl Daemon {
             return;
         };
         if sent {
-            skip.sent = true;
             if let Some(rec) = self.board.session(id) {
                 self.feed.board("daemon", "agy_survey_skipped", Some(rec.ticket));
             }
-        } else {
-            self.agy_survey_pressed.remove(&id);
+            if !matches!(skip.state, SurveySkipState::GoneWhilePressing) {
+                skip.state = SurveySkipState::Sent;
+                return;
+            }
         }
+        self.agy_survey_pressed.remove(&id);
     }
 
     /// `refuse_before_keys` for an agy screen not ready (T-1609): the same
