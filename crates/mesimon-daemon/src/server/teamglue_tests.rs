@@ -2298,6 +2298,112 @@ fn a_ticket_move_waits_for_its_new_column_across_pages_and_restart() {
     assert!(b.outbound(ObjectId::from(id)).is_none());
 }
 
+#[test]
+fn missing_columns_wait_across_pages_and_fall_back_at_the_confirmed_head() {
+    let mut b = Bed::new().sharing();
+    let (walk, moved, created) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    let place = |column: &str| with("ticket", |s| s.column = column.into());
+    b.apply(b.record(walk, 1, 0, place("REVIEW")));
+    b.apply(b.record(moved, 1, 0, place("REVIEW")));
+    let head =
+        |seq| Ok(Wire::Head { head: mesimon_team::wire::Head { seq, ..Default::default() } });
+    b.answer(Tag::Head, head(0));
+    let page = |records, next, more| Ok(Wire::Records { records, next, more });
+    b.answer(
+        Tag::Sync,
+        page(
+            vec![
+                b.record(walk, 2, 0, place("Walkthrough")),
+                b.record(moved, 2, 0, place("DeletedCol")),
+                b.record(created, 1, 0, place("DeletedCol")),
+            ],
+            5,
+            true,
+        ),
+    );
+    assert_eq!(b.state().pending_records.len(), 3);
+
+    // Restart from the saved intermediate cursor, before the next page.
+    let restart = |b: &mut Bed| {
+        let (jobs, rx) = channel();
+        let mut fresh = TeamCtx::with_jobs(jobs);
+        fresh.device = b.d.team.device.take();
+        fresh.sharing_on = true;
+        b.d.team = fresh;
+        b.jobs = rx;
+        b.reload();
+    };
+    restart(&mut b);
+    b.d.team_retry_pending();
+    assert_eq!(b.state().pending_records.len(), 3);
+    let columns = RecordBody::new(SharedObject::Columns(SharedColumns {
+        names: vec!["TODO".into(), "Walkthrough".into()],
+        ..Default::default()
+    }));
+    b.answer(
+        Tag::Sync,
+        page(vec![b.record_by(&b.author, project::columns_id(), 1, 0, columns.clone())], 6, false),
+    );
+    assert!(b.state().pending_records.is_empty());
+    assert_eq!(b.d.board.ticket(walk).unwrap().column, "Walkthrough");
+    let landing = b.d.board.landing_column().unwrap();
+    for id in [moved, created] {
+        assert_eq!(b.d.board.ticket(id).unwrap().column, landing);
+    }
+
+    // An unavailable Columns record still blocks fallback at the head.
+    let later = ulid::Ulid::new();
+    b.apply(b.record(later, 1, 0, place("REVIEW")));
+    let epoch = BoardKey::generate();
+    let encrypted = b.sealed(&b.author, &epoch, 1, project::columns_id(), 2, &columns);
+    b.answer(
+        Tag::Sync,
+        page(vec![b.record(later, 2, 0, place("DeletedCol")), encrypted], 8, false),
+    );
+    b.answer(Tag::Head, head(8));
+    assert_eq!(b.d.board.ticket(later).unwrap().column, "REVIEW");
+    b.d.columns_barred = true;
+    b.d.team_on_keys(vec![crypto::wrap(&epoch, 1, b.board(), &b.author, &b.local().public())]);
+    assert_eq!(b.state().pending_records.len(), 1);
+    b.d.columns_barred = false;
+    restart(&mut b);
+    b.d.team_retry_pending();
+    assert_eq!(b.d.board.ticket(later).unwrap().column, "REVIEW");
+    b.answer(Tag::Head, head(8));
+    assert_eq!(b.d.board.ticket(later).unwrap().column, landing);
+    assert!(b.state().pending_records.is_empty());
+}
+
+#[test]
+fn unlocking_a_deferred_move_immediately_requeues_its_pending_number() {
+    let mut b = Bed::owner().sharing();
+    let peer = DeviceKeys::generate();
+    b.with_seat_mate(&peer);
+    let id = ulid::Ulid::new();
+    let object = ObjectId::from(id);
+    b.apply(b.record_by(&peer, object, 1, 0, ticket("before")));
+    b.d.team
+        .state
+        .as_mut()
+        .unwrap()
+        .key_reservations
+        .insert(id, KeyReservation { n: 7, confirmed: true });
+    b.d.broadcast();
+    let before = shared_ticket(&b.outbound(object).unwrap());
+    assert_eq!((before.canonical_key, before.column.as_str()), (Some(7), "TODO"));
+
+    let epoch = BoardKey::generate();
+    b.apply(b.sealed(&peer, &epoch, 1, object, 2, &with("before", |s| s.column = "REVIEW".into())));
+    assert_eq!(b.state().pending_records.len(), 1);
+    b.d.team_on_keys(vec![crypto::wrap(&epoch, 1, b.board(), &peer, &b.local().public())]);
+    assert!(b.state().pending_records.is_empty());
+    assert_eq!(b.d.board.ticket(id).unwrap().column, "REVIEW");
+    let retry = b.state().outbox.iter().find(|entry| entry.object == object.to_hex()).unwrap();
+    assert_eq!(retry.expected, Some(2));
+    let shared = shared_ticket(&retry.body);
+    assert_eq!((shared.canonical_key, shared.column.as_str()), (Some(7), "REVIEW"));
+}
+
 /// B5: a lone owner computer numbers a ticket at once; a teammate's
 /// computer gets a provisional key and its claim to a number is ignored,
 /// while it echoes a number an owner published.

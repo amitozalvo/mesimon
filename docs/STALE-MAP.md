@@ -59156,3 +59156,16 @@ valid destination column waits for the column across pages and restart.
 Signed-record tests cover promotion, late receipts, note order, title, tags and
 placement. The four-daemon test holds the creator’s promotion, moves both tickets,
 edits A’s note on B and checks all four boards and B’s reopened copy.
+
+### T-1691 review — missing columns and retries on an idle board
+
+A valid column name can outlive its column on an offline computer. Tickets
+wait while pages or the Columns record are outstanding. Once the final page
+or a Head response confirms the cursor and columns are available, both moves
+and creates use the landing column for a missing destination. A restart
+requires fresh confirmation.
+
+Applying a retained move can consume the draft that carried a local ticket
+number or note order. A retry outside a page now reprojects once when a record
+applies, so a key delivery alone queues the merged ticket. The projection also
+counts withheld notes as present when checking for deletions.

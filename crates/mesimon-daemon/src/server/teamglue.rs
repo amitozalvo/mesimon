@@ -149,6 +149,9 @@ pub(super) struct TeamCtx {
     /// The relay's head as last read: the vault heals only once the sync
     /// reached it, so a sibling's vault is never answered unseen.
     head_seq: Option<u64>,
+    /// The board and cursor where the columns scan reached the end. A
+    /// restart, a different board, or a rewound cursor needs fresh evidence.
+    columns_head: Option<(BoardId, u64)>,
     /// A sync page is being applied.
     in_page: bool,
     /// A claimed link was promoted while a sync page was out or being
@@ -297,6 +300,7 @@ impl TeamCtx {
             vault: None,
             vault_owed: false,
             head_seq: None,
+            columns_head: None,
             in_page: false,
             resync: false,
             rotate_after_members: false,
@@ -1466,6 +1470,7 @@ impl Daemon {
                 if state.current_epoch().is_none_or(|e| head.epoch > e) {
                     self.team.want_keys = true;
                 }
+                self.team.columns_head = None;
                 if head.seq > state.cursor {
                     if let Some(board) = board {
                         self.team.sync_word = "syncing";
@@ -1475,6 +1480,9 @@ impl Daemon {
                             Request::Sync { board, after, limit: MAX_SYNC_RECORDS },
                         );
                     }
+                } else if !self.team.inflight.contains(&Tag::Sync) {
+                    self.team.columns_head = board.map(|id| (id, state.cursor));
+                    self.team_retry_pending();
                 }
             }
             (Tag::Head, Err(ErrorCode::NotFound)) => self.team_gone(),
@@ -1485,8 +1493,14 @@ impl Daemon {
             (Tag::Sync, Ok(Wire::Records { records, next, more })) => {
                 self.team.retention_full = false;
                 self.team.in_page = true;
+                self.team.columns_head = None;
                 for record in records {
                     self.team_apply(record);
+                }
+                // Only the retry at the end of the last page may conclude
+                // that a missing destination has gone from the shared board.
+                if !more && !self.team.resync && !self.team.retention_full {
+                    self.team.columns_head = self.team.board().map(|board| (board, next));
                 }
                 self.team_retry_pending();
                 self.team.in_page = false;
@@ -1496,6 +1510,9 @@ impl Daemon {
                 // Retained encrypted records and the cursor are one write.
                 // Later pages can supply their keys, author directory or parent.
                 let saved = if resync { self.team_save() } else { self.team_save_cursor(next) };
+                if resync || !saved {
+                    self.team.columns_head = None;
+                }
                 if saved && (more || resync) {
                     if let (Some(board), Some(after)) =
                         (self.team.board(), self.team.state.as_ref().map(|s| s.cursor))
@@ -2163,10 +2180,11 @@ impl Daemon {
             .iter()
             .filter(|o| ObjectId::parse(&o.object).is_some_and(|id| id.is_attachment_plane()))
             .count();
-        for t in self.board.tickets.iter().filter(|_| notes) {
+        for t in &self.board.tickets {
             for n in &t.notes {
+                // Withheld notes still exist when looking for local deletions.
                 seen.insert(n.id);
-                if self.team.note_revs.get(&n.id).map(|(rev, _)| *rev) == Some(n.rev) {
+                if !notes || self.team.note_revs.get(&n.id).map(|(rev, _)| *rev) == Some(n.rev) {
                     continue;
                 }
                 let Ok(body) = store::read_note(&self.paths, &t.short_key, n.id) else { continue };
@@ -2349,11 +2367,12 @@ impl Daemon {
     fn team_retry_pending_records(&mut self) {
         self.team_expire_pending();
         let mut budget = MAX_RETRY_RECORDS;
+        let mut applied = false;
         while budget > 0 {
-            let Some(state) = self.team.state.as_ref() else { return };
+            let Some(state) = self.team.state.as_ref() else { break };
             let count = state.pending_records.len();
             if count == 0 {
-                return;
+                break;
             }
             // All of them within the budget: in the order they came, so a
             // later record never goes before an earlier one (T-1674, Carbon
@@ -2369,7 +2388,7 @@ impl Daemon {
                 .map(|p| p.record.clone())
                 .collect();
             for record in pending {
-                self.team_receive_record(record);
+                applied |= self.team_receive_record(record) == ApplyOutcome::Applied;
                 budget -= 1;
             }
             let remaining = self.team.state.as_ref().map_or(0, |s| s.pending_records.len());
@@ -2377,6 +2396,11 @@ impl Daemon {
             if remaining == 0 || remaining >= count {
                 break;
             }
+        }
+        // Applying a peer record may retire a local ticket draft. Pages
+        // project on completion; a key, roster or tick retry must do it here.
+        if applied && !self.team.in_page {
+            self.team_after_broadcast();
         }
     }
 
@@ -2716,6 +2740,15 @@ impl Daemon {
             }
             _ => (None, Vec::new()),
         }
+    }
+
+    fn team_columns_caught_up(&self, board: BoardId, state: &TeamState) -> bool {
+        self.team
+            .columns_head
+            .is_some_and(|(id, seq)| id == board && (self.team.in_page || state.cursor >= seq))
+            && !self.team.resync
+            && !self.columns_barred
+            && !state.pending_records.iter().any(|p| p.record.object == project::columns_id())
     }
 
     fn team_apply_record(&mut self, record: &StoredRecord) -> ApplyOutcome {
@@ -3146,6 +3179,7 @@ impl Daemon {
             && matches!(&body.object, SharedObject::Ticket(t)
             if !t.deleted && !t.archived && self.board.column(&t.column).is_none()
                 && mesimon_core::board::sanitize_column_name(&t.column).as_ref() == Some(&t.column))
+            && !self.team_columns_caught_up(board, state)
         {
             return ApplyOutcome::Deferred;
         }
