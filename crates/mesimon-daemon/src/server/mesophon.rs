@@ -7872,10 +7872,15 @@ impl Daemon {
     /// of the seat serves.
     /// A computer whose own record was refused for reading below the rules
     /// (T-1672, Astra round 7 H3) is incompatible whatever its older entry
-    /// says, until its own compatible record comes.
-    fn control_seat_compatible_with(&self, hosts: &[SharedControlHost]) -> bool {
+    /// says, until its own compatible record comes; `downgraded` is the copy
+    /// the caller reads, the staged one during an apply (Carbon N1).
+    fn control_seat_compatible_with(
+        &self,
+        downgraded: &BTreeMap<String, u64>,
+        hosts: &[SharedControlHost],
+    ) -> bool {
         self.seat_siblings().iter().all(|id| {
-            !self.control.seat.downgraded.contains_key(id)
+            !downgraded.contains_key(id)
                 && hosts
                     .iter()
                     .any(|h| h.host == *id && h.reader >= mesimon_core::team::SEAT_CONTROL_READER)
@@ -7924,7 +7929,7 @@ impl Daemon {
             return true;
         }
         let want = self.control_advertise_key();
-        self.control_seat_compatible_with(&self.control.seat.hosts)
+        self.control_seat_compatible_with(&self.control.seat.downgraded, &self.control.seat.hosts)
             && want.is_some()
             && self.control.advertised == want
     }
@@ -8467,7 +8472,7 @@ impl Daemon {
             self.control.stored.iter().flat_map(|s| s.grants.iter().map(|g| g.id.to_hex())),
         );
         // Nothing is adopted while the seat holds its Remote Control.
-        let serving = self.control_seat_compatible_with(&hosts);
+        let serving = self.control_seat_compatible_with(&cache.downgraded, &hosts);
         let mut adopt: Vec<Grant> = Vec::new();
         let kept = self.control.seat.peers.iter().filter(|p| !p.revoked);
         for p in incoming.peers.iter().filter(|p| !p.revoked).chain(kept) {
@@ -8755,8 +8760,15 @@ impl Daemon {
     fn control_seat_bound(&self, cache: &mut SeatCache, hosts: &[SharedControlHost]) {
         if !self.control.grants_unsaved && !self.control.barred {
             let mut readers: Vec<Option<&BTreeMap<String, u64>>> = vec![Some(&cache.acked)];
+            // A sibling below the rules, or downgraded, has enforced nothing
+            // (T-1672, Carbon N1): its acknowledgments let nothing go.
             for id in self.seat_siblings() {
-                readers.push(hosts.iter().find(|h| h.host == id).and_then(|h| h.applied.as_ref()));
+                let reads = |h: &&SharedControlHost| {
+                    h.host == id
+                        && h.reader >= mesimon_core::team::SEAT_CONTROL_READER
+                        && !cache.downgraded.contains_key(&id)
+                };
+                readers.push(hosts.iter().find(reads).and_then(|h| h.applied.as_ref()));
             }
             let readers: Vec<Option<BTreeMap<String, u64>>> =
                 readers.into_iter().map(|r| r.cloned()).collect();
@@ -21181,6 +21193,34 @@ mod seat_control_tests {
         assert_eq!(b.d.control.seat.named_gen(&phone), gen, "the laptop never said");
     }
 
+    /// Carbon N1: a sibling below the seat's rules, or downgraded, enforces
+    /// nothing, so its acknowledgment of a withdrawal lets it go nowhere.
+    #[test]
+    fn a_sibling_below_the_rules_lets_no_withdrawal_go() {
+        let desk = DeviceKeys::generate();
+        let desk_board = BoardId::random();
+        for how in ["below the rules", "downgraded"] {
+            let (mut b, phone, me) = b_phone_withdrawn(&[&desk], |_| {});
+            let gen = b.d.control.seat.named_gen(&phone);
+            let reader = if how == "downgraded" {
+                b.d.control_seat_downgraded(desk.id(), 5);
+                mesimon_core::team::SEAT_CONTROL_READER
+            } else {
+                mesimon_core::team::SEAT_CONTROL_READER - 1
+            };
+            let copy = SharedSeatControl {
+                hosts: vec![SharedControlHost {
+                    applied: Some([(me.clone(), gen)].into()),
+                    reader,
+                    ..host_entry(&desk, desk_board, &[])
+                }],
+                ..Default::default()
+            };
+            let _ = take(&mut b.d, &copy);
+            assert_eq!(b.d.control.seat.named_gen(&phone), gen, "{how}: still held");
+        }
+    }
+
     /// A bed whose phone this computer withdrew: (bed, phone hex, this
     /// computer's id hex).
     fn b_phone_withdrawn(
@@ -22748,6 +22788,21 @@ mod seat_control_tests {
             let word = if after_paste { "unknown" } else { "rejected" };
             assert_eq!(heard(&b, b.grant, 11).as_deref(), Some(word));
         }
+        // Pasted and entered (Carbon N2): `submitted`, whenever agy's prompt
+        // hook comes, and the phone's keys are free.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id) = parked_phone_words(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        let token = uuid::Uuid::new_v4();
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        b.d.board.sessions[0].agy_startup = Some(token);
+        let owed = b.d.owed.get_mut(&id).unwrap();
+        owed.sent = owed.parked.take();
+        let receipt = owed.receipt_id;
+        b.d.agy_launch_input_done(id, token, Some(receipt), None, true, None, true);
+        assert!(!b.d.control_input_in_flight(id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
         // The grant went between the paste and the Enter: the worker's look
         // after the paste says so first.
         for pasted in [false, true] {
@@ -22947,7 +23002,18 @@ mod seat_control_tests {
         assert!(take(&mut b.d, &current(&desk, desk_board)));
         b.d.control_seat_downgraded(desk.id(), 7);
         assert!(!b.d.control_serving());
-        let copy = current(&desk, desk_board);
+        // Its compatible copy carries a browser paired there (Carbon N1).
+        let tablet = DeviceKeys::generate();
+        let tablet_grant = BoardId::random();
+        let desk_entry = SharedControlHost {
+            grants: vec![tablet_grant.to_hex()],
+            ..host_entry(&desk, desk_board, &[tablet.id()])
+        };
+        let copy = SharedSeatControl {
+            hosts: vec![desk_entry],
+            peers: vec![peer_entry(&tablet, tablet_grant, false)],
+            ..Default::default()
+        };
         // `team.json` cannot be written: a folder stands in its place.
         let state = b.d.paths.team_file();
         let aside = state.with_extension("backup");
@@ -22959,10 +23025,12 @@ mod seat_control_tests {
         assert!(!saved, "the save failed");
         assert_eq!(b.d.control.seat.downgraded.get(&desk.id().to_hex()), Some(&7));
         assert!(!b.d.control_serving());
-        // Saved, it lets go.
+        assert!(!grants(&b.d).contains(&(tablet_grant, tablet.id())), "nothing adopted");
+        // Saved, it lets go, and the browser it carries is adopted then.
         assert!(b.d.control_apply_seat_control_by(&copy, Some((desk.id(), 8))));
         assert!(b.d.control.seat.downgraded.is_empty());
         assert!(b.d.control_serving());
+        assert!(grants(&b.d).contains(&(tablet_grant, tablet.id())), "adopted with the lift");
     }
 
     /// H4a: an agy artifact's follow-up words from a phone wait while held,

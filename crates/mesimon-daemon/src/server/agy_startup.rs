@@ -661,6 +661,10 @@ impl Daemon {
                     rec.ticket_read = true;
                 }
             }
+            // Pasted and entered: a phone's delivery is `submitted`, as on
+            // the paste road (T-1672, Carbon N2), whenever agy's prompt hook
+            // comes.
+            self.control_submitted(id);
         } else if held == Some(HeldAt::BeforePaste) {
             // Nothing went in (T-1672, Carbon R4): the words are parked
             // again, with their clocks, and the agy road sends them once the

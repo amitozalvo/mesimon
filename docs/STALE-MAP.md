@@ -58397,3 +58397,19 @@ a serving recheck I had added after the apply repeated one already there (`contr
   `agy_e2e::a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed` timed out on a crown wake that
   involves no phone delivery.
 - The full workspace suite is still owed after merge.
+
+**Round 3: Carbon's delta review** (note `01M8TSGMX0Q6C9AK6T5Z46YEN1`).
+- **N1.** The apply now reads the staged copy's `downgraded`. Before, a sibling's record that lifted
+  its own downgrade had its paired browsers skipped on that same revision. `control_seat_compatible_with`
+  takes the `downgraded` map it reads.
+- **N1, compaction.** `control_seat_bound` counts a sibling's acknowledgments only when it reads at
+  the rules and is not downgraded, so such a sibling lets no withdrawal go.
+- **N2.** agy's launch input, pasted and entered, tells the phone `submitted`. Before, a prompt hook
+  arriving after the owed entry's window left the delivery open.
+- **Tests:**
+  - `a_downgrade_lifted_by_a_record_that_failed_to_save_holds` now carries a paired browser: not
+    adopted on the failed save, adopted with the lift.
+  - `agys_launch_input_settles_the_phone_by_where_it_stopped` covers the entered case.
+  - New: `a_sibling_below_the_rules_lets_no_withdrawal_go`.
+- **Mutations:** 4, all red.
+- **Checks:** `cargo ut --no-fail-fast` green; `team_adversarial_e2e` 1 and `agy_e2e` 66 green under `ci/test-run.py`. The full workspace suite is still owed after merge.
