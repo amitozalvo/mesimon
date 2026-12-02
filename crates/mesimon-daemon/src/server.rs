@@ -6149,7 +6149,7 @@ impl Daemon {
                 }
                 self.codex_ready.remove(&id);
                 self.codex_modes.remove(&id);
-                dirty |= self.abandon_codex_dispatch(at, id);
+                dirty |= self.abandon_codex_dispatch(at, id, None);
                 // A new runtime gets a bounded startup grace, but holds the
                 // checkout throughout it. Lost evidence never means done.
                 let rec = &self.board.sessions[at];
@@ -6188,7 +6188,7 @@ impl Daemon {
                 dirty |= self.codex_new_switched(at, id);
             }
             if stopping || switched {
-                dirty |= self.abandon_codex_dispatch(at, id);
+                dirty |= self.abandon_codex_dispatch(at, id, snapshot.receipt.as_ref());
             }
             if !stopping {
                 self.observe_codex_target(id, &snapshot);

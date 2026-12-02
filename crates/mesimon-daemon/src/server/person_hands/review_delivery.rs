@@ -765,7 +765,7 @@ fn a_refused_or_abandoned_bound_answer_reads_unknown_and_never_becomes_unsent_wo
             assert!(d.codex_receipt(sid, &snapshot));
         } else {
             // The relay moved to another thread: its dispatch is abandoned.
-            assert!(d.abandon_codex_dispatch(0, sid));
+            assert!(d.abandon_codex_dispatch(0, sid, None));
         }
         let rec = &d.board.sessions[0];
         assert!(rec.unsent.is_none(), "{end}: typed words leaked as unsent: {:?}", rec.unsent);

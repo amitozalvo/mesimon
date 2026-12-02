@@ -607,6 +607,30 @@ class BudgetReceiptTests(unittest.TestCase):
         self.assertFalse(self.judge(rows))
 
 
+class RecoveredAskTests(unittest.TestCase):
+    def test_crown_reads_the_held_and_taken_receipts_for_its_only_ask(self):
+        def receipt(cid, tool, ask, status, why=""):
+            body = {"asked": {"ask": ask, "status": status, "why": why}}
+            return [assistant(plan_call(cid, tool)), plan_result(cid, json.dumps(body))]
+
+        subject = object.__new__(rig.Rig)
+        subject.board = lambda: {}
+        subject.agent_of = lambda *_: {"id": "seat"}
+        subject.ticket = lambda *_: {"short_key": "T-1"}
+        subject.card_words = lambda _: []
+        checks = {"checks": ["same_recovered_ask"]}
+        sent = receipt("send", "ask_agent", "original", "sent")
+        held = receipt("hold", "get_ticket", "original", "queued", "A person's draft is in the composer.")
+        taken = receipt("end", "get_ticket", "original", "taken")
+        with patch.object(rig, "transcript", return_value=[]):
+            for rows, expected in ((sent + held + taken, True),
+                                   (sent + taken, False),
+                                   (sent + held + receipt("end", "get_ticket", "other", "taken"), False),
+                                   (sent + held + taken + receipt("again", "ask_agent", "new", "sent"), False)):
+                [(_, passed, observed)] = subject.check_ticket(checks, "worker", "", [], {}, None, rows)
+                self.assertEqual(passed, expected, observed)
+
+
 class PlanReadTests(unittest.TestCase):
     """T-991, rounds 2 and 3: D7's outcome, read in order: this request's
     whole plan, then its accept, each on its own good result; a head read is

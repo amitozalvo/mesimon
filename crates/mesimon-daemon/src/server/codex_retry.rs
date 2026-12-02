@@ -39,6 +39,24 @@ impl Daemon {
             else {
                 continue;
             };
+            // A session save may already include the exact Start response,
+            // while its new turn has not yet reached the writer. Wait for
+            // the relay to repeat that same id, without publishing anything.
+            if matches!(a.codex, Some(CodexDelivery::Starting(_))) {
+                if let Some(r) = self.board.sessions.iter_mut().find(|r| {
+                    r.id == id
+                        && r.pane_key == a.pane
+                        && r.state.has_pane()
+                        && r.codex_dispatch.is_none()
+                        && r.codex_submit_sent
+                        && r.codex_board_submit
+                        && r.codex_dispatch_turn.is_some()
+                }) {
+                    r.codex_dispatch = Some(delivery);
+                    r.codex_dispatch_start = true;
+                    r.codex_dispatch_since = now_ms();
+                }
+            }
             if self.board.session(id).is_some_and(|r| {
                 r.codex_dispatch == Some(delivery) && r.pane_key == a.pane && r.state.has_pane()
             }) && !self.owed.contains_key(&id)
@@ -47,7 +65,7 @@ impl Daemon {
                     Owed::pasted(ticket, Ack { board_authored: true, ..Ack::QUEUED }, now_ms());
                 owed.ask = Some(a.id);
                 owed.sent = a.text.map(|text| Parked { text, brief: false, title: false });
-                owed.mark_sent(now_ms());
+                owed.expires = None;
                 self.owed.insert(id, owed);
             } else {
                 self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
@@ -70,7 +88,12 @@ impl Daemon {
         {
             return;
         }
-        let target = CodexTarget { generation: seat.generation, thread: seat.thread.clone(), turn };
+        let target = CodexTarget {
+            generation: seat.generation,
+            thread: seat.thread.clone(),
+            turn,
+            unpublished: None,
+        };
         let a = self.crown_ask_mut(ticket, ask.id).unwrap();
         a.codex = Some(CodexDelivery::Armed);
         a.target = Some(target);
@@ -203,9 +226,11 @@ impl Daemon {
         let ack = q.ack(Ack::QUEUED);
         let action = Input::Start { text: q.text.clone(), plan: false, expected_turn };
         let words = Parked { text: q.text, brief: false, title: false };
-        let mut owed = Owed::launch(ticket, words.clone(), ack);
+        // Only the named reply is owed. A parked copy would enter the
+        // generic handover-to-unsent path after Started but before TurnStarted.
+        let mut owed = Owed::pasted(ticket, ack, now_ms());
         owed.sent = Some(words);
-        owed.mark_sent(now_ms());
+        owed.expires = None;
         self.owed.insert(id, owed);
         self.crown_ask_sent(ticket, id, false, None);
         self.crown_ask_mut(ticket, a.id).unwrap().codex = Some(CodexDelivery::Waiting);
@@ -244,6 +269,9 @@ impl Daemon {
             }
             _ => return None,
         });
+        if let Some(target) = &mut a.target {
+            target.unpublished = Some(delivery);
+        }
         self.persist_crown();
         Some((ticket, ask))
     }
@@ -548,6 +576,37 @@ mod tests {
     }
 
     #[test]
+    fn codex_retry_r2_observer_loses_target_during_or_after_publication() {
+        for (published, cause, expected) in [
+            (false, None, "dropped"),
+            (true, Some(RefusalCause::RejectedBeforeWrite), "dropped"),
+            (true, None, "unknown"),
+        ] {
+            let (mut b, ask, steer) = sent("r2observer");
+            frame(&mut b);
+            refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
+            idle(&mut b);
+            sample(&mut b, "› ");
+            b.d.drain_queue();
+            let receipt = published.then(|| dispatch::Receipt {
+                id: frame(&mut b).id,
+                outcome: Outcome::Refused,
+                cause,
+            });
+            // Losing the runtime or switching threads abandons its dispatch
+            // on the observer road, even while the save callback is pending.
+            assert!(b.d.abandon_codex_dispatch(0, b.seat, receipt.as_ref()));
+            while !b.d.session_saves.idle() {
+                b.d.sessions_saved(Ok(()));
+            }
+            let view = b.d.crown_asked_view(b.worker).unwrap();
+            assert_eq!(view.ask, ask.to_string());
+            assert_eq!(view.status, expected);
+            assert!(b.d.owed.is_empty() && b.d.queued.is_empty() && !mailbox(&b).exists());
+        }
+    }
+
+    #[test]
     fn codex_retry_r2_typist_draft_dialog_and_stale_sample_wait_once() {
         for hold in ["typing", "draft", "dialog", "stale"] {
             for during_save in [false, true] {
@@ -603,7 +662,7 @@ mod tests {
 
     #[test]
     fn codex_retry_r2_handover_and_ambiguous_start_never_replay() {
-        for phase in ["waiting", "started", "ambiguous", "unmatched"] {
+        for phase in ["waiting", "started", "accepted", "ambiguous", "unmatched"] {
             let (mut b, ask, steer) = sent(&format!("r2u{}", &phase[..1]));
             frame(&mut b);
             refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
@@ -615,6 +674,14 @@ mod tests {
             } else {
                 None
             };
+            if phase == "accepted" {
+                let id = delivery.unwrap();
+                assert!(b.d.finish_codex_dispatch(
+                    b.seat,
+                    id,
+                    Outcome::Started { turn: "next".into(), client_message: id }
+                ));
+            }
             let kept = b.d.kept_crown_asks();
             assert!(!b.d.hand_over_owed());
             b.d.queued.clear();
@@ -625,7 +692,7 @@ mod tests {
             b.d.restore_crown_asks(kept);
             match phase {
                 "waiting" => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped"),
-                "started" => {
+                "started" | "accepted" => {
                     let id = delivery.unwrap();
                     assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
                     assert!(b.d.finish_codex_dispatch(
@@ -643,7 +710,7 @@ mod tests {
                 }
                 _ => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "unknown"),
             }
-            if phase != "started" {
+            if !matches!(phase, "started" | "accepted") {
                 let before = b.d.crown_asked_view(b.worker).unwrap();
                 let wakes = b.d.crown_wakes.len();
                 let kept = b.d.kept_crown_asks();

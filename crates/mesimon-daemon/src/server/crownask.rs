@@ -132,6 +132,8 @@ pub(super) struct CodexTarget {
     pub generation: u64,
     pub thread: String,
     pub turn: String,
+    /// This writer is still waiting for its save callback. Never inferred on restore.
+    pub unpublished: Option<uuid::Uuid>,
 }
 
 /// One of the crown's asks to a ticket's agent.

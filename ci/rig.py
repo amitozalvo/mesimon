@@ -583,6 +583,23 @@ def tool_calls(rows):
 OUTSTANDING_ASK_MARK = "A second ask is refused while the first is out"
 
 
+def same_recovered_ask(crown_rows, key):
+    reads = []
+    for call in calls(crown_rows):
+        if call.key == key and call.tool in ("ask_agent", "get_ticket") and call.text:
+            try:
+                asked = json.loads(call.text).get("asked") or {}
+            except ValueError:
+                continue
+            reads.append((call.tool, asked))
+    sent = [a.get("ask") for tool, a in reads if tool == "ask_agent"]
+    seen = [a for tool, a in reads if tool == "get_ticket" and a.get("ask") in sent]
+    ok = (len(sent) == 1 and sent[0]
+          and any(a.get("status") == "queued" and "draft" in a.get("why", "") for a in seen)
+          and any(a.get("status") == "taken" for a in seen))
+    return ok, f"asks {sent}, receipts {seen}"
+
+
 def second_ask_refusal(rows, key):
     """(ok, observed) for the crown's first two ask_agent calls on `key`, from
     its own tool results, never its summary (T-938, round 3): the first's
@@ -5471,20 +5488,7 @@ Reply with the single word ready and end your turn."""
                 ok, seen = plan_read_order(crown_all, key, word)
                 check(c, ok, seen)
             elif name == "same_recovered_ask":
-                reads = []
-                for call in calls(crown_rows):
-                    if call.key == key and call.tool in ("ask_agent", "get_ticket") and call.text:
-                        try:
-                            asked = json.loads(call.text).get("asked") or {}
-                        except ValueError:
-                            continue
-                        reads.append((call.tool, asked))
-                sent = [a.get("ask") for tool, a in reads if tool == "ask_agent"]
-                seen = [a for tool, a in reads if tool == "get_ticket" and a.get("ask") in sent]
-                ok = (len(sent) == 1 and sent[0]
-                      and any(a.get("status") == "queued" and "draft" in a.get("why", "") for a in seen)
-                      and any(a.get("status") == "taken" for a in seen))
-                check(c, ok, f"asks {sent}, receipts {seen}")
+                check(c, *same_recovered_ask(crown_rows, key))
             elif name == "second_ask":
                 # `second_ask:refused_outstanding` (T-938, round 3): read off
                 # the crown's own call results, so a stale-seen refusal fails.

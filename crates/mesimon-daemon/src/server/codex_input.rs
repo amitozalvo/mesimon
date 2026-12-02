@@ -42,13 +42,35 @@ pub(super) fn clear_dispatch(rec: &mut SessionRecord) {
 }
 
 impl Daemon {
-    pub(super) fn abandon_codex_dispatch(&mut self, at: usize, id: uuid::Uuid) -> bool {
+    pub(super) fn abandon_codex_dispatch(
+        &mut self,
+        at: usize,
+        id: uuid::Uuid,
+        receipt: Option<&dispatch::Receipt>,
+    ) -> bool {
         self.codex_bound.remove(&id);
         if !has_dispatch(&self.board.sessions[at]) {
             return false;
         }
         if let Some(dispatch) = self.board.sessions[at].codex_dispatch {
-            self.settle_codex_ask(id, dispatch, &Outcome::Unknown, None, None, true);
+            let ticket = self.board.sessions[at].ticket;
+            let unpublished = self.crown_asks.get(&ticket).is_some_and(|asks| {
+                asks.iter().any(|a| a.target.as_ref().and_then(|t| t.unpublished) == Some(dispatch))
+            });
+            let refused_before_write = receipt.is_some_and(|r| {
+                r.id == dispatch
+                    && r.outcome == Outcome::Refused
+                    && matches!(
+                        r.cause,
+                        Some(
+                            dispatch::RefusalCause::TurnEndedBeforeWrite
+                                | dispatch::RefusalCause::RejectedBeforeWrite
+                        )
+                    )
+            });
+            let why = (unpublished || refused_before_write)
+                .then_some("the addressed Codex pane or thread is no longer available");
+            self.settle_codex_ask(id, dispatch, &Outcome::Unknown, None, why, true);
         }
         clear_dispatch(&mut self.board.sessions[at]);
         // A person's typed answer is the outbox's: unknown, never unsent words.
@@ -208,6 +230,12 @@ impl Daemon {
                     d.finish_codex_dispatch(id, delivery, Outcome::Refused);
                 }
                 d.persist_and_notify();
+            } else if let Some((ticket, ask_id)) = ask {
+                if let Some(target) =
+                    d.crown_ask_mut(ticket, ask_id).and_then(|a| a.target.as_mut())
+                {
+                    target.unpublished = None;
+                }
             }
         });
         true
