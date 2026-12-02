@@ -157,6 +157,9 @@ const CROWN_TOUCH_KEPT_MS: u64 = 3_600_000;
 /// The card's word when the crown's queued words woke a parked agent
 /// (T-1486); `sent` when they went into a pane.
 const WOKE_IT: &str = "woke it";
+/// Why a phone's words wait (T-1669): this computer's seat holds its Remote
+/// Control until every computer of it enforces the seat's withdrawals.
+const REMOTE_CONTROL_HELD: &str = "Remote Control is held";
 
 /// The word the crown's queued words light their card with as they go in.
 fn delivered_word(seat: &QueuedSeat) -> &'static str {
@@ -6896,6 +6899,11 @@ impl Daemon {
         for id in ids {
             if !self.codex_answer_dispatch_allowed(id) {
                 dirty = true;
+                continue;
+            }
+            // A phone's words wait while the seat holds Remote Control
+            // (T-1669, Carbon R3), parked as they are.
+            if self.control_delivery_held(id) {
                 continue;
             }
             if !self.control_delivery_allowed(id) {
@@ -20518,8 +20526,13 @@ impl Daemon {
             // takes the checkout's turn from the ask behind it. The same
             // for one the daemon held on a question (T-420). Later asks on
             // the SAME ticket stay behind its held head in FIFO order.
+            // A phone's words wait while the seat holds Remote Control
+            // (T-1669), and so does what is queued behind them.
+            let phone_held = matches!(self.queued[i].seat,
+                QueuedSeat::Pane(id) if self.control_delivery_held(id));
             if self.board.pane_target(ticket).is_some_and(|s| s.agy_review_count > 0)
                 || self.queued[i].held_for_person()
+                || phone_held
             {
                 held_tickets.insert(ticket);
                 continue;
@@ -20906,6 +20919,12 @@ impl Daemon {
             _ => None,
         };
         if let Some(id) = id {
+            // Held (T-1669): no key, and the caller puts the entry back as
+            // it was, the phone's receipt waiting with it.
+            if self.control_delivery_held(id) {
+                self.refused_for_person = Some(id);
+                return Response::Err { message: REMOTE_CONTROL_HELD.into() };
+            }
             if let Err(message) = self.authorize_queued_delivery(id) {
                 return Response::Err { message: message.into() };
             }
@@ -21259,6 +21278,9 @@ impl Daemon {
         }
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
             if self.queued[i].staged_at.is_some() {
+                if self.control_delivery_held(id) {
+                    return Response::Err { message: REMOTE_CONTROL_HELD.into() };
+                }
                 if let Err(message) = self.authorize_queued_delivery(id) {
                     return Response::Err { message: message.into() };
                 }

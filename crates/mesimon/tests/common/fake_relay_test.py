@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_relay import (  # noqa: E402
-    host_publish_verdict, publish_effective, unbound_control_verdict, welcome_verdict,
-    withheld_after)
+    host_publish_verdict, mail_offered, publish_effective, publish_held, take_host_publish,
+    unbound_control_verdict, welcome_verdict, withheld_after)
 
 BOARD = "aa" * 16
 OTHER = "bb" * 16
@@ -175,6 +175,86 @@ class WithheldAfter(unittest.TestCase):
     def test_left_out_then_listed_is_served(self):
         held = withheld_after({self.PHONE: 5}, [self.TABLET], set())
         self.assertEqual(publish_effective([self.PHONE], held, {}, {}), ([self.PHONE], set()))
+
+
+class HeldPublish(unittest.TestCase):
+    """T-1669, as mesimon-relay T-1668: a held publish lets go of nothing;
+    a bound board's host reading below the seat's rules is held."""
+
+    def record(self):
+        return {"invites": {"old"}, "devices": {"phone", "tablet"},
+                "withheld_at": {"laptop": 3}, "invites_seen": {"old": 1},
+                "shelves": {"phone": {"x": 1}, "laptop": {"y": 2}},
+                "mail": {"m1": {"stage": "waiting"}}}
+
+    def clock(self):
+        n = [10]
+
+        def tick():
+            n[0] += 1
+            return n[0]
+        return tick
+
+    def test_a_host_saying_hold_is_held(self):
+        self.assertTrue(publish_held(True, 3, BOARD))
+        self.assertTrue(publish_held(True, 0, None))
+
+    def test_a_bound_host_below_the_rules_is_held(self):
+        self.assertTrue(publish_held(False, 0, BOARD))
+        self.assertTrue(publish_held(False, 2, BOARD))
+        self.assertFalse(publish_held(False, 3, BOARD))
+
+    def test_an_unbound_solo_board_without_a_reader_is_taken(self):
+        self.assertFalse(publish_held(False, 0, None))
+
+    def test_a_held_publish_lets_go_of_nothing(self):
+        h = self.record()
+        wire = {"hold": True, "reader": 3, "devices": [], "invites": []}
+        self.assertEqual(take_host_publish(h, wire, BOARD, {}, self.clock()), [])
+        self.assertEqual(h["devices"], set())
+        self.assertEqual(h["invites"], set())
+        self.assertEqual(h["withheld_at"], {"laptop": 3})
+        self.assertEqual(h["invites_seen"], {"old": 1})
+        self.assertEqual(set(h["shelves"]), {"phone", "laptop"})
+        self.assertEqual(h["mail"], {"m1": {"stage": "waiting"}})
+
+    def test_an_older_bound_host_listing_its_grants_is_held(self):
+        h = self.record()
+        wire = {"devices": ["phone", "laptop"], "invites": ["new"]}
+        self.assertEqual(take_host_publish(h, wire, BOARD, {}, self.clock()), [])
+        self.assertEqual(h["withheld_at"], {"laptop": 3})
+        self.assertNotIn("new", h["invites_seen"])
+
+    def test_an_active_omission_after_a_hold_lets_go(self):
+        h = self.record()
+        tick = self.clock()
+        take_host_publish(h, {"hold": True, "reader": 3}, BOARD, {}, tick)
+        wire = {"reader": 3, "devices": ["phone"], "invites": []}
+        self.assertEqual(take_host_publish(h, wire, BOARD, {}, tick), ["phone"])
+        self.assertEqual(h["withheld_at"], {})
+        self.assertEqual(set(h["shelves"]), {"phone"})
+
+    def test_a_retirement_at_the_rules_prunes(self):
+        h = self.record()
+        wire = {"reader": 3, "devices": [], "invites": []}
+        self.assertEqual(take_host_publish(h, wire, BOARD, {}, self.clock()), [])
+        self.assertEqual(h["withheld_at"], {})
+        self.assertEqual(h["shelves"], {})
+
+
+class MailOffered(unittest.TestCase):
+    def mail(self):
+        return {"w": {"stage": "waiting"}, "s": {"stage": "sent"},
+                "a": {"stage": "answered"}, "g": {"stage": "gone"}}
+
+    def test_a_collect_offers_unanswered_mail_again(self):
+        mail = self.mail()
+        self.assertEqual(sorted(mail_offered(mail, True)), ["s", "w"])
+        self.assertEqual(mail["w"]["stage"], "sent")
+        self.assertEqual(mail["a"]["stage"], "answered")
+
+    def test_a_live_push_sends_only_what_waits(self):
+        self.assertEqual(mail_offered(self.mail(), False), ["w"])
 
 
 if __name__ == "__main__":

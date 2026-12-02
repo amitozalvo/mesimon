@@ -98,6 +98,13 @@ pub(super) struct Stored {
     /// back at start; `Control::seat` is the live copy every save writes.
     #[serde(default, skip_serializing_if = "SeatCache::is_empty")]
     pub(super) seat: SeatCache,
+    /// The team board the relay last took this control board bound to
+    /// (T-1669, Astra round 6 High #1): the seat goes on reading this
+    /// control board as this computer's while the relay connection is
+    /// lost, so a sibling's withdrawal still reaches its shelf. Let go only
+    /// by an unshare, a leave, a new share or a Disable the relay took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) confirmed_team: Option<BoardId>,
 }
 /// The seat's Remote Control as this host last read it (T-1620). Kept in
 /// `team.json` since T-1627, so a computer with Remote Control off still
@@ -119,6 +126,10 @@ const PUBLISH_REFUSED: &str = "the relay refused this board's Remote Control bin
 pub(super) struct Retired {
     board: BoardId,
     host: DeviceId,
+    /// The team board the retired control board was bound to (T-1669): the
+    /// seat reads it as this computer's until the relay took the empty list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_board: Option<BoardId>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct NoteFiled {
@@ -529,6 +540,9 @@ pub(super) struct Control {
     /// left waits for the next one, whatever this one's answer says of its
     /// browser.
     in_flight_grants: Vec<BoardId>,
+    /// The publish in flight said `hold` (T-1669): its answer finishes no
+    /// retirement, as the relay pruned nothing for it.
+    in_flight_hold: bool,
     /// A publish wanted while one was in flight: sent, with what is current
     /// then, once that one is answered (coalesced, never dropped).
     pub(super) publish_pending: bool,
@@ -569,7 +583,15 @@ pub(super) struct Control {
     /// relay board this daemon life (T-1665, Carbon R2): each is owed once
     /// per generation, not on every merge.
     revokes_owed: HashSet<(String, String, u64)>,
+    /// Mail the relay sent while this computer was held (T-1669, Astra
+    /// round 6 High #4), from a `Collect` sent before: filed, against the
+    /// grants as they stand then, once it serves again. Dropped unanswered
+    /// with the connection, as the relay offers what it sent again.
+    mail_held: Vec<control::MailItem>,
 }
+/// Why a browser paired on a shared board was not welcomed (T-1669): the
+/// relay does not say which browsers it serves.
+const RELAY_TOO_OLD: &str = "update the relay to pair a browser on a shared board";
 /// Why the seat's Remote Control serves no browser (T-1665).
 const SEAT_HELD: &str =
     "waiting for every computer of this seat to update mesimon and to read this one";
@@ -674,6 +696,7 @@ impl Control {
             in_flight_publish: None,
             in_flight_devices: Vec::new(),
             in_flight_grants: Vec::new(),
+            in_flight_hold: false,
             publish_pending: false,
             publish_retry: Instant::now(),
             grants_unsaved: false,
@@ -684,6 +707,7 @@ impl Control {
             serving: true,
             withheld: HashSet::new(),
             revokes_owed: HashSet::new(),
+            mail_held: Vec::new(),
         }
     }
     pub(super) fn remote_awake_stop_async(&mut self) {
@@ -709,6 +733,7 @@ impl Control {
             self.online = false;
             self.peers.clear();
             self.welcomes_waiting.clear();
+            self.mail_held.clear();
             self.forget_binding();
             self.error = Some("connection interrupted".into());
         }
@@ -719,6 +744,7 @@ impl Control {
         self.in_flight_publish = None;
         self.in_flight_devices.clear();
         self.in_flight_grants.clear();
+        self.in_flight_hold = false;
         self.in_flight_cleared.clear();
         self.publish_pending = false;
         self.bound = None;
@@ -889,11 +915,8 @@ impl Daemon {
                 if self.control.stored.is_none() {
                     // A retirement the relay has not heard yet is finished by
                     // this board's first publish, which lists no device.
-                    let board = self
-                        .control
-                        .retired
-                        .filter(|r| r.host == keys.id())
-                        .map_or_else(BoardId::random, |r| r.board);
+                    let retired = self.control.retired.filter(|r| r.host == keys.id());
+                    let board = retired.map_or_else(BoardId::random, |r| r.board);
                     let s = Stored {
                         schema: 1,
                         board,
@@ -903,6 +926,10 @@ impl Daemon {
                         noted: Vec::new(),
                         shelf_off: false,
                         seat: SeatCache::default(),
+                        // The board taken back is still bound on the relay,
+                        // its shelves there too (T-1669, Carbon R2): the seat
+                        // goes on reading it as this computer's.
+                        confirmed_team: retired.and_then(|r| r.team_board),
                     };
                     if self.control_save(&s).is_err() {
                         return fail("could not save Mesophon state");
@@ -934,12 +961,16 @@ impl Daemon {
                 // The relay forgets this board's browsers, their shelves
                 // included, only once it hears the board has none (T-698):
                 // until it says so, the board stays retired here.
+                // Read by the seat as this computer's until then (T-1669), so
+                // a sibling's withdrawal still reaches the shelves there.
                 if let Some(s) = &self.control.stored {
-                    let retired = Retired { board: s.board, host: s.host };
+                    let retired =
+                        Retired { board: s.board, host: s.host, team_board: s.confirmed_team };
                     if self.control_retire(Some(retired)).is_err() {
                         return fail("could not disable Mesophon");
                     }
                 }
+                self.control.mail_held.clear();
                 match std::fs::remove_file(self.paths.state_dir.join("mesophon.json")) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -948,12 +979,19 @@ impl Daemon {
                 self.control_revoke_all();
                 // A board with no devices is one the relay keeps nothing
                 // for: its browsers' shelves go with the list (T-698).
-                if let Some(board) = self.control.stored.as_ref().map(|s| s.board) {
+                if let Some(s) = self.control.stored.as_ref() {
+                    let (board, bound) = (s.board, s.confirmed_team.is_some());
+                    // Read at the relay's rules (T-1669, Carbon R1): a
+                    // team-bound board retired below them would be held,
+                    // its shelves and withdrawals kept, not pruned.
+                    let reader = self.control_reader(bound);
                     self.control.send(Wire::Host {
                         board,
                         devices: Vec::new(),
                         invites: Vec::new(),
                         team_board: None,
+                        hold: false,
+                        reader,
                     });
                 }
                 self.control.shelf.forget();
@@ -1086,12 +1124,16 @@ impl Daemon {
             self.control.publish_pending = true;
             return;
         }
+        let team_board = self.control_seat_board();
+        let reader = self.control_reader(
+            team_board.is_some()
+                || self.control.stored.as_ref().is_some_and(|s| s.confirmed_team.is_some()),
+        );
+        // Held (T-1665): the relay binds the board and lists no browser.
+        let serving = self.control_serving();
         if let Some(s) = &self.control.stored {
-            let team_board = self.control_seat_board();
             self.control.in_flight_publish = Some((s.board, team_board));
             self.control.publish_pending = false;
-            // Held (T-1665): the relay binds the board and lists no browser.
-            let serving = self.control_serving();
             // A browser the seat withdrew a grant of here is left out once
             // (Carbon review B2), and listed by the publish after.
             let clearing = &self.control.clearing_withheld;
@@ -1104,22 +1146,37 @@ impl Daemon {
             let devices: Vec<DeviceId> = listed.iter().map(|g| g.device).collect();
             self.control.in_flight_grants = listed.iter().map(|g| g.id).collect();
             self.control.in_flight_devices = devices.clone();
-            self.control.in_flight_cleared = clearing.iter().copied().collect();
+            self.control.in_flight_hold = !serving;
+            // Only an active publish leaving a browser out lets the relay
+            // go of it (T-1669, Astra round 6 High #2): a held one keeps
+            // every withdrawal there, so it clears no mark here either.
+            self.control.in_flight_cleared =
+                if serving { clearing.iter().copied().collect() } else { Vec::new() };
             if omitted {
                 self.control.publish_pending = true;
             }
-            let wire = Wire::Host {
-                board: s.board,
-                team_board,
-                devices,
-                invites: self
-                    .control
-                    .invite
-                    .as_ref()
-                    .map(|i| vec![hex::encode(&i.code.secret_hash())])
-                    .unwrap_or_default(),
+            // No pairing while held: no browser could be welcomed.
+            let invites = match &self.control.invite {
+                Some(i) if serving => vec![hex::encode(&i.code.secret_hash())],
+                _ => Vec::new(),
             };
+            let wire =
+                Wire::Host { board: s.board, team_board, devices, invites, hold: !serving, reader };
             self.control.send(wire);
+        }
+    }
+
+    /// The seat-control rules a `Host` frame says this computer enforces
+    /// (T-1669, Carbon R1): `SEAT_CONTROL_READER` where Teams is on, or the
+    /// control board is or was bound to a team board, whose relay holds a
+    /// bound board read below its rules; else 0, which the frame leaves
+    /// out, so a solo board's publish is the one it was (Remote Control
+    /// signs in with the same device identity, Teams or not).
+    fn control_reader(&self, bound: bool) -> u32 {
+        if bound || mesimon_core::team::enabled() {
+            mesimon_core::team::SEAT_CONTROL_READER
+        } else {
+            0
         }
     }
     pub(super) fn control_changed(&mut self) {
@@ -1296,17 +1353,25 @@ impl Daemon {
             let Some(r) = self.control.retired else { return };
             match event {
                 NetEvent::Online(..) => {
+                    // Read at the relay's rules (T-1669, Carbon R1), so a
+                    // team-bound board's retirement prunes it there.
+                    let reader = self.control_reader(r.team_board.is_some());
                     self.control.send(Wire::Host {
                         board: r.board,
                         devices: Vec::new(),
                         invites: Vec::new(),
                         team_board: None,
+                        hold: false,
+                        reader,
                     });
                 }
                 NetEvent::Frame(Wire::Published { .. }) => {
                     if self.control_retire(None).is_ok() {
                         self.control.jobs = None;
                         self.control.generation += 1;
+                        // The seat reads this computer's entry with no board
+                        // now (T-1669, Carbon R2): the retirement is done.
+                        self.control_changed();
                     }
                 }
                 NetEvent::Offline => {
@@ -1355,14 +1420,23 @@ impl Daemon {
                         }
                     }
                 }
-                // After the publish, which is what makes this the host.
-                if let Some(board) = self.control.stored.as_ref().map(|s| s.board).filter(|_| mail)
-                {
-                    self.control.send(Wire::Collect { board });
+                // After the publish, which is what makes this the host. Not
+                // while held (T-1669, Astra round 6 High #4): the browsers'
+                // mail stays queued at the relay until this computer serves.
+                self.control.mail_held.clear();
+                self.control_collect();
+            }
+            NetEvent::Frame(Wire::Mail { items }) => {
+                if self.control_serving() {
+                    self.control_mail(items);
+                } else {
+                    // Sent for a `Collect` from before the hold: filed once
+                    // this computer serves again, against its grants then.
+                    self.control.mail_held.extend(items);
                 }
             }
-            NetEvent::Frame(Wire::Mail { items }) => self.control_mail(items),
             NetEvent::Offline => {
+                self.control.mail_held.clear();
                 self.control.online = false;
                 self.control.mail = false;
                 self.control.shelf_relay = false;
@@ -1404,7 +1478,10 @@ impl Daemon {
             // took back is finished (T-698).
             NetEvent::Frame(Wire::Published { devices }) => {
                 let board = self.control.stored.as_ref().map(|s| s.board);
-                if self.control.retired.is_some_and(|r| Some(r.board) == board) {
+                // A held list prunes nothing there (T-1669): the retirement
+                // is finished by the first list the relay takes as one.
+                let held = std::mem::take(&mut self.control.in_flight_hold);
+                if !held && self.control.retired.is_some_and(|r| Some(r.board) == board) {
                     let _ = self.control_retire(None);
                 }
                 // The relay took the binding this publish carried (T-1631):
@@ -1414,6 +1491,9 @@ impl Daemon {
                     if self.control.bound != bound {
                         self.control.bound = bound;
                         self.control_changed();
+                    }
+                    if let Some(t) = team_board {
+                        self.control_confirm_team(t);
                     }
                     // The relay lists these browsers now: their pairings
                     // are welcomed (T-1653, A-M1), on what it says it
@@ -1425,11 +1505,19 @@ impl Daemon {
                     for d in std::mem::take(&mut self.control.in_flight_cleared) {
                         self.control.clearing_withheld.remove(&d);
                     }
-                    let effective: Vec<DeviceId> = match devices {
-                        Some(d) => submitted.iter().filter(|x| d.contains(x)).copied().collect(),
-                        None => submitted.clone(),
-                    };
-                    self.control_take_effective(&submitted, &grants, &effective);
+                    let shared = team_board.is_some() || self.control_seat_board().is_some();
+                    match devices {
+                        Some(d) => {
+                            let effective: Vec<DeviceId> =
+                                submitted.iter().filter(|x| d.contains(x)).copied().collect();
+                            self.control_take_effective(&submitted, &grants, &effective);
+                        }
+                        // A relay from before T-1665 says nothing of what it
+                        // withholds (T-1669, Astra round 6 M1): on a shared
+                        // seat, no pairing this publish carried is welcomed.
+                        None if shared => self.control_refuse_unlisted(&grants),
+                        None => self.control_take_effective(&submitted, &grants, &submitted),
+                    }
                 }
                 if self.control.publish_pending {
                     self.control_publish();
@@ -1526,6 +1614,63 @@ impl Daemon {
         if welcomed || !withheld.is_empty() {
             self.broadcast();
         }
+    }
+
+    /// The relay took this control board bound to `team` (T-1669, Astra
+    /// round 6 High #1): kept in `mesophon.json`, so the seat reads it as
+    /// this computer's across a lost connection and a restart. A failed save
+    /// keeps it here and is saved again on the tick.
+    fn control_confirm_team(&mut self, team: BoardId) {
+        let Some(s) = self.control.stored.as_mut() else { return };
+        if s.confirmed_team == Some(team) {
+            return;
+        }
+        s.confirmed_team = Some(team);
+        let s = s.clone();
+        if self.control_save(&s).is_err() {
+            self.control.grants_unsaved = true;
+        }
+        self.control_changed();
+    }
+
+    /// The pairings a bare `Published` answered, on a shared seat (T-1669,
+    /// Astra round 6 M1, Carbon R5): the relay is older than the seat's
+    /// withdrawals, so none is welcomed. Each is closed and its grant, unless
+    /// a newer pairing replaced it, dropped and saved. No barrier: nothing
+    /// withdrew it. The stored grants, live browsers and withheld ones stay.
+    fn control_refuse_unlisted(&mut self, grants: &[BoardId]) {
+        let waiting = std::mem::take(&mut self.control.welcomes_waiting);
+        let (answered, waiting): (Vec<_>, Vec<_>) =
+            waiting.into_iter().partition(|w| grants.contains(&w.state.grant));
+        self.control.welcomes_waiting = waiting;
+        if answered.is_empty() {
+            return;
+        }
+        let mut dropped: Vec<BoardId> = Vec::new();
+        for w in answered {
+            self.control.send(Wire::Close { peer: w.peer });
+            let Some(s) = self.control.stored.as_mut() else { continue };
+            if s.grants.iter().any(|g| g.id == w.state.grant) {
+                s.grants.retain(|g| g.id != w.state.grant);
+                dropped.push(w.state.grant);
+            }
+        }
+        self.control.error = Some(RELAY_TOO_OLD.into());
+        if !dropped.is_empty() {
+            if let Some(s) = self.control.stored.clone() {
+                if self.control_save(&s).is_err() {
+                    self.control.grants_unsaved = true;
+                }
+            }
+            for id in &dropped {
+                self.control_revoke(*id);
+                self.control.high.remove(id);
+                self.control.receipts.remove(id);
+            }
+            self.control_publish();
+        }
+        self.control_changed();
+        self.broadcast();
     }
 
     /// Fresh pairings the relay withheld (T-1665, Carbon R1): each closed,
@@ -3156,6 +3301,18 @@ impl Daemon {
             .collect();
         for id in ready {
             let Some(mut pending) = self.control.dialog_deliveries.remove(&id) else { continue };
+            // A phone's answer waits while the seat holds Remote Control
+            // (T-1669, Carbon R3), up to its own deadline, then expires as
+            // any answer does: no key goes in for a browser the seat may
+            // have withdrawn.
+            if matches!(pending.by, Deliverer::Phone { .. })
+                && !self.control_serving()
+                && Instant::now() < pending.deadline
+            {
+                pending.next = Instant::now() + Duration::from_millis(200);
+                self.control.dialog_deliveries.insert(id, pending);
+                continue;
+            }
             if let Some(until) = pending.confirm {
                 self.control_confirm_delivery(id, pending, until);
                 continue;
@@ -3535,7 +3692,9 @@ impl Daemon {
                 let approval = matches!(pending.answer, DeliveryAnswer::Approval { .. });
                 let action =
                     if approval { Action::ApproveExisting } else { Action::PromptExisting };
-                self.control_granted(grant, device)
+                // Never while the seat holds Remote Control (T-1669).
+                self.control_serving()
+                    && self.control_granted(grant, device)
                     && !authorize(&pending.by.principal(), &action, &Resource::Session { id })
                         .denied()
                     && self.control_target(&pending.ticket.to_string(), &id.to_string()) == Some(id)
@@ -5767,6 +5926,18 @@ impl Daemon {
             self.control_note_interactive();
         }
         if more {
+            self.control_collect();
+        }
+    }
+
+    /// Ask the relay for the board's next mail (T-497): only on a relay that
+    /// keeps it, and only while this computer serves (T-1669, Astra round 6
+    /// High #4), so mail never reaches a held computer's grants.
+    fn control_collect(&mut self) {
+        if !self.control.online || !self.control.mail || !self.control_serving() {
+            return;
+        }
+        if let Some(board) = self.control.stored.as_ref().map(|s| s.board) {
             self.control.send(Wire::Collect { board });
         }
     }
@@ -6626,10 +6797,11 @@ impl Daemon {
             return (Reply::Revoked, None);
         }
         let mut row = self.control_ticket_row(t, &self.tier_book(), &self.queue_order());
-        row.detail_stamp = ticket_detail_stamp(&row);
         if matches!(by, Principal::Paired { .. }) {
             self.control_project_holder(&mut row);
         }
+        // Of what the browser receives (T-1669, Carbon R4), as the board's.
+        row.detail_stamp = ticket_detail_stamp(&row);
         for agent in card_agents(&mut row) {
             if agent
                 .permission
@@ -7368,6 +7540,13 @@ impl Daemon {
             .get(&id)
             .map(|p| Principal::Paired { device: p.device.to_hex(), grant: p.grant.to_hex() })
     }
+    /// A phone's words for `id` wait (T-1669, Astra round 6 High #4, Carbon
+    /// R3): this computer's seat holds its Remote Control, so nothing a
+    /// browser sent goes in until it serves again, after the seat's
+    /// withdrawals. Kept, not cancelled: each dispatch road leaves its entry.
+    pub(super) fn control_delivery_held(&self, id: uuid::Uuid) -> bool {
+        self.control.pending.contains_key(&id) && !self.control_serving()
+    }
     pub(super) fn control_delivery_allowed(&mut self, id: uuid::Uuid) -> bool {
         if let Some(p) = self.control.pending.get(&id).cloned() {
             // A Codex seat parked for its tier switch (T-643) has no pane
@@ -7575,11 +7754,24 @@ impl Daemon {
     /// withdrawal, sweep, tombstone and acknowledgment stays.
     pub(super) fn control_seat_forget_board(&mut self) {
         self.control.advertised = None;
+        self.control.mail_held.clear();
         let had = !self.control.seat.hosts.is_empty()
             || self.control.seat.peers.iter().any(|p| !p.revoked);
         self.control.seat.hosts.clear();
         self.control.seat.peers.retain(|p| p.revoked);
-        if had {
+        // The old seat's binding is not this one's (T-1669, Carbon R2): its
+        // board is named to no seat again until the relay binds it anew.
+        let confirmed = self.control.stored.as_ref().is_some_and(|s| s.confirmed_team.is_some());
+        if let Some(s) = self.control.stored.as_mut() {
+            s.confirmed_team = None;
+        }
+        if let Some(r) = self.control.retired.filter(|r| r.team_board.is_some()) {
+            let r = Retired { team_board: None, ..r };
+            if self.control_retire(Some(r)).is_err() {
+                self.control.error = Some("could not save Remote Control".into());
+            }
+        }
+        if had || confirmed {
             if let Some(s) = self.control.stored.clone() {
                 if self.control_save(&s).is_err() {
                     self.control.error = Some("could not save Remote Control".into());
@@ -7614,6 +7806,18 @@ impl Daemon {
             self.control.error = Some(SEAT_HELD.into());
         }
         self.control_publish();
+        if serving {
+            // Served again, after the seat's withdrawals were applied here
+            // (T-1669, Astra round 6 High #4): after the list, the mail that
+            // waited, each against the grants as they stand now, then the
+            // relay's queue (`control_mail` asks for it after mail).
+            let parked = std::mem::take(&mut self.control.mail_held);
+            if parked.is_empty() {
+                self.control_collect();
+            } else {
+                self.control_mail(parked);
+            }
+        }
         self.control_changed();
         self.broadcast();
     }
@@ -7688,6 +7892,11 @@ impl Daemon {
             // are, so the seat keeps them (Carbon R6).
             let bound =
                 self.control_seat_board().is_some_and(|t| self.control.bound == Some((s.board, t)));
+            // Named while the relay keeps it bound to this seat's board, a
+            // lost connection or a restart included (T-1669, Astra round 6
+            // High #1): a sibling's withdrawal must still reach its shelves.
+            let named =
+                bound || self.control_seat_board().is_some_and(|t| s.confirmed_team == Some(t));
             let mut browsers: Vec<String> = if bound && self.control_serving() {
                 s.grants.iter().map(|g| g.device.to_hex()).collect()
             } else {
@@ -7701,7 +7910,7 @@ impl Daemon {
             if self.control_seat_board().is_some() {
                 hosts.push(SharedControlHost {
                     host: s.host.to_hex(),
-                    control_board: if bound { s.board.to_hex() } else { String::new() },
+                    control_board: if named { s.board.to_hex() } else { String::new() },
                     browsers,
                     host_sign: Some(hex::encode(&public.sign)),
                     host_kex: Some(hex::encode(&public.kex)),
@@ -7738,13 +7947,19 @@ impl Daemon {
                     });
                 }
             }
-        } else if let (Some(public), Some(_)) = (public.as_ref(), self.control_seat_board()) {
+        } else if let (Some(public), Some(team)) = (public.as_ref(), self.control_seat_board()) {
             // Remote Control off here (T-1665): a computer holding no grant
             // still says what it enforces, so the seat lets go what it has
-            // and serves with it.
+            // and serves with it. A board disabled before the relay took its
+            // empty list is still named (T-1669): its shelves are there.
+            let retiring = self
+                .control
+                .retired
+                .filter(|r| r.host == public.id() && r.team_board == Some(team))
+                .map(|r| r.board.to_hex());
             hosts.push(SharedControlHost {
                 host: public.id().to_hex(),
-                control_board: String::new(),
+                control_board: retiring.unwrap_or_default(),
                 browsers: Vec::new(),
                 host_sign: Some(hex::encode(&public.sign)),
                 host_kex: Some(hex::encode(&public.kex)),
@@ -8489,6 +8704,12 @@ impl Daemon {
                 }
             }
         }
+        // Only what is owed now is remembered (T-1669, Astra round 6 Low #1):
+        // a withdrawal its sibling acknowledged, or one the seat's copy let
+        // go, leaves, so the memory is bounded by the seat's copy.
+        let current: HashSet<(String, String, u64)> =
+            owed.iter().map(|(b, d, g)| (b.to_hex(), d.to_hex(), *g)).collect();
+        self.control.revokes_owed.retain(|k| current.contains(k));
         let fresh: Vec<(BoardId, DeviceId, u64)> = owed
             .into_iter()
             .filter(|(b, d, g)| self.control.revokes_owed.insert((b.to_hex(), d.to_hex(), *g)))
@@ -8669,10 +8890,23 @@ impl Daemon {
             return;
         }
         let Some(id) = t.id.parse::<ulid::Ulid>().ok() else { return };
-        if let Some((device, since)) = self.seat_holder(id) {
-            t.holder_device = Some(device);
-            t.holder_since_ms = Some(since);
+        let Some((device, since)) = self.seat_holder(id) else { return };
+        // Held by another computer (T-1669, Astra round 6 High #8): what
+        // this one still has of the ticket, a session left from before a
+        // takeover, its pane, its words or its worktree, is not the
+        // holder's, and a browser routing by `holder_device` must not act
+        // on it as if it were.
+        let me = self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id().to_hex());
+        if me.as_ref() != Some(&device) {
+            t.agent = None;
+            t.stopped = None;
+            t.workspace = None;
+            t.shell = None;
+            t.queued = None;
+            t.queue = None;
         }
+        t.holder_device = Some(device);
+        t.holder_since_ms = Some(since);
     }
 
     /// One grant's copy of the shelf's board: its own pins to the seat's
@@ -16336,6 +16570,7 @@ mod keys_resume_tests {
             noted: Vec::new(),
             shelf_off: false,
             seat: SeatCache::default(),
+            confirmed_team: None,
         });
         d.control.online = true;
         d.control.keys = Some(host);
@@ -18162,6 +18397,7 @@ mod t1527_remote_awake_tests {
             noted: Vec::new(),
             shelf_off: false,
             seat: SeatCache::default(),
+            confirmed_team: None,
         });
         let peer_id = "peer-1".to_string();
         d.control.peers.insert(
@@ -18483,6 +18719,7 @@ mod seat_control_tests {
             noted: Vec::new(),
             shelf_off: false,
             seat: SeatCache::default(),
+            confirmed_team: None,
         });
         let peer = "peer-1".to_string();
         d.control.peers.insert(
@@ -18802,8 +19039,11 @@ mod seat_control_tests {
         let generation = b.d.control.generation;
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
         assert_eq!(b.d.control.bound, Some((board, b.team_board)));
-        // A fresh control board under the old binding is not bound.
-        b.d.control.stored.as_mut().unwrap().board = BoardId::random();
+        // A fresh control board under the old binding is not bound. Only an
+        // Enable makes one, and its relay confirmation is its own (T-1669).
+        let fresh = b.d.control.stored.as_mut().unwrap();
+        fresh.board = BoardId::random();
+        fresh.confirmed_team = None;
         assert!(!names_board(&b.d, &me), "a new board");
         // A failed send forgets it.
         b.d.control.bound = Some((board, b.team_board));
@@ -20406,6 +20646,11 @@ mod seat_control_tests {
                 })
                 .collect::<Vec<_>>()
         };
+        // The relay takes each publish as it was sent: on a shared seat it
+        // says so (T-1669, Astra round 6 M1).
+        let taken = |d: &Daemon| {
+            NetEvent::Frame(Wire::Published { devices: Some(d.control.in_flight_devices.clone()) })
+        };
         // An older publish is in flight, listing the phone alone.
         b.d.control_publish();
         assert!(b.d.control.in_flight_publish.is_some());
@@ -20417,7 +20662,7 @@ mod seat_control_tests {
         assert!(welcomed(&b.wires).is_empty(), "no welcome before the list");
         assert!(!b.d.control.peers.contains_key("peer-2"), "no commands either");
         // The older publish is answered: the tablet's goes now, unwelcomed.
-        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
+        b.d.on_control(generation, taken(&b.d));
         let sent: Vec<Wire> = b.wires.try_iter().collect();
         assert!(!sent.iter().any(|w| matches!(w, Wire::Welcome { .. })), "not by the older one");
         assert!(
@@ -20427,7 +20672,7 @@ mod seat_control_tests {
         );
         // Its publish is taken: welcomed, connected, and the board told.
         let version = b.d.board_version;
-        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
+        b.d.on_control(generation, taken(&b.d));
         assert_eq!(welcomed(&b.wires), vec!["peer-2".to_string()]);
         assert!(b.d.control.peers.contains_key("peer-2"));
         assert_ne!(b.d.board_version, version, "the board told");
@@ -20436,7 +20681,7 @@ mod seat_control_tests {
         let laptop = DeviceKeys::generate();
         pair(&mut b, "peer-3", &laptop);
         b.d.on_control(generation, NetEvent::Frame(Wire::Gone { peer: "peer-3".into() }));
-        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
+        b.d.on_control(generation, taken(&b.d));
         assert!(welcomed(&b.wires).is_empty());
         assert!(!b.d.control.peers.contains_key("peer-3"));
 
@@ -20451,8 +20696,8 @@ mod seat_control_tests {
             .wires
             .try_iter()
             .any(|w| matches!(w, Wire::Close { ref peer } if peer == "peer-4")));
-        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
-        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
+        b.d.on_control(generation, taken(&b.d));
+        b.d.on_control(generation, taken(&b.d));
         assert!(welcomed(&b.wires).is_empty());
     }
 
@@ -21078,5 +21323,516 @@ mod seat_control_tests {
         let host: SharedControlHost =
             serde_json::from_str(r#"{"host":"11","control_board":"22"}"#).unwrap();
         assert!(host.applied.is_none(), "an older build's entry says nothing");
+    }
+
+    // ---- T-1669: Astra round 6 ----
+
+    /// The relay takes the publish in flight as it was sent.
+    fn answer_taken(b: &mut Bed) {
+        let generation = b.d.control.generation;
+        let devices = Some(b.d.control.in_flight_devices.clone());
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices }));
+    }
+
+    /// A sibling's copy from an older build (reader 0): the seat is held.
+    fn older(desk: &DeviceKeys, board: BoardId) -> SharedSeatControl {
+        SharedSeatControl {
+            hosts: vec![SharedControlHost { reader: 0, ..host_entry(desk, board, &[]) }],
+            ..Default::default()
+        }
+    }
+
+    /// A sibling's copy as this build writes it: the seat serves.
+    fn current(desk: &DeviceKeys, board: BoardId) -> SharedSeatControl {
+        SharedSeatControl { hosts: vec![host_entry(desk, board, &[])], ..Default::default() }
+    }
+
+    fn own_entry(d: &Daemon, me: &str) -> SharedControlHost {
+        d.control_seat_snapshot().hosts.into_iter().find(|h| h.host == me).expect("own entry")
+    }
+
+    /// High #1: a control board the relay took bound stays this computer's
+    /// in the seat's copy across a lost relay connection and a restart, so
+    /// a sibling's withdrawal still reaches its shelves; forgetting the
+    /// seat's board (an unshare, a leave, a new share) lets it go.
+    #[test]
+    fn a_lost_relay_connection_keeps_this_board_named_to_the_seat() {
+        let mut b = bed(&[]);
+        let me = b.host.id().to_hex();
+        b.d.control.bound = None;
+        b.d.control_publish();
+        answer_taken(&mut b);
+        assert_eq!(b.d.control.stored.as_ref().unwrap().confirmed_team, Some(b.team_board));
+        assert_eq!(mesophon_on_disk(&b.d).confirmed_team, Some(b.team_board), "saved");
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Offline);
+        assert_eq!(b.d.control.bound, None);
+        assert!(names_board(&b.d, &me), "named while the relay connection is lost");
+        assert!(own_entry(&b.d, &me).browsers.is_empty(), "but no browser is listed");
+        // A restart: the grant file read back, nothing bound in memory.
+        b.d.control.stored = Some(mesophon_on_disk(&b.d));
+        assert!(names_board(&b.d, &me), "named after a restart");
+        b.d.control_seat_forget_board();
+        assert!(!names_board(&b.d, &me), "the seat's board forgotten lets it go");
+        assert_eq!(mesophon_on_disk(&b.d).confirmed_team, None);
+    }
+
+    /// High #1 and Carbon R2: a board disabled before the relay took its
+    /// empty list is still named, and taken back by an Enable meanwhile
+    /// with its binding; once the relay takes the empty list, the entry
+    /// names none, which a reader of this build reads as its retirement.
+    #[test]
+    fn a_disabled_board_is_named_until_the_relay_takes_its_empty_list() {
+        let mut b = bed(&[]);
+        let me = b.host.id().to_hex();
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        b.d.control_publish();
+        answer_taken(&mut b);
+        let _ = b.d.control_local(LocalAction::Disable);
+        assert!(b.d.control.stored.is_none());
+        assert_eq!(own_entry(&b.d, &me).control_board, board.to_hex(), "its shelves are there");
+        // Taken back while the relay has not heard the retirement.
+        let Response::Mesophon { .. } = b.d.control_local(LocalAction::Enable) else {
+            panic!("enable")
+        };
+        let s = b.d.control.stored.as_ref().unwrap();
+        assert_eq!((s.board, s.confirmed_team), (board, Some(b.team_board)));
+        assert!(names_board(&b.d, &me), "never named empty meanwhile");
+        // Disabled again; the retirement's own connection is answered.
+        let _ = b.d.control_local(LocalAction::Disable);
+        assert_eq!(own_entry(&b.d, &me).control_board, board.to_hex());
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
+        assert!(b.d.control.retired.is_none());
+        assert_eq!(own_entry(&b.d, &me).control_board, "", "retired");
+    }
+
+    /// Carbon R2: forgetting the seat's board lets a pending retirement's
+    /// binding go too, on disk.
+    #[test]
+    fn forgetting_the_seats_board_lets_a_retired_binding_go() {
+        let mut b = bed(&[]);
+        let me = b.host.id().to_hex();
+        b.d.control_publish();
+        answer_taken(&mut b);
+        let _ = b.d.control_local(LocalAction::Disable);
+        assert!(b.d.control.retired.is_some_and(|r| r.team_board == Some(b.team_board)));
+        b.d.control_seat_forget_board();
+        assert!(b.d.control.retired.is_some_and(|r| r.team_board.is_none()));
+        let path = b.d.paths.state_dir.join(RETIRED_FILE);
+        let disk: Retired = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(disk.team_board.is_none(), "saved");
+        assert_eq!(own_entry(&b.d, &me).control_board, "");
+    }
+
+    /// Two computers of one seat: `studio` paired a phone, `desk` serves its
+    /// own board. Each knows the other as its seat's.
+    fn seat_pair() -> (Bed, Bed) {
+        let mut desk = bed(&[]);
+        let studio = bed(&[&desk.host]);
+        let (id, public) = (studio.host.id().to_hex(), studio.host.public());
+        desk.d.team_state_for_test().as_mut().unwrap().verified_owners.insert(id, public);
+        (desk, studio)
+    }
+
+    /// High #1, the relay connection lost while the seat sync goes on: the
+    /// desk's copy still names its board, so the studio's unpair is owed
+    /// there, where the desk's shelves can still serve the phone.
+    #[test]
+    fn an_unpair_reaches_a_sibling_cut_from_its_relay() {
+        let (mut desk, mut studio) = seat_pair();
+        desk.d.control_publish();
+        answer_taken(&mut desk);
+        let desk_board = desk.d.control.stored.as_ref().unwrap().board;
+        let generation = desk.d.control.generation;
+        desk.d.on_control(generation, NetEvent::Offline);
+        assert!(take(&mut studio.d, &desk.d.control_seat_snapshot()));
+        let grant = studio.grant.to_hex();
+        let Response::Mesophon { .. } = studio.d.control_local(LocalAction::Revoke { grant })
+        else {
+            panic!("revoke")
+        };
+        let owed = &studio.d.team_state().unwrap().owed_control_revokes;
+        assert!(owed.contains(&(desk_board.to_hex(), studio.phone.id().to_hex())), "{owed:?}");
+    }
+
+    /// High #1, the seat sync lapsed while the relay connection held: the
+    /// studio unpairs knowing no desk entry, the desk's relay connection
+    /// then drops, and when the sync resumes the catch-up owes the
+    /// withdrawal to the desk's board.
+    #[test]
+    fn a_catch_up_withdrawal_reaches_a_sibling_cut_from_its_relay() {
+        let (mut desk, mut studio) = seat_pair();
+        let grant = studio.grant.to_hex();
+        let Response::Mesophon { .. } = studio.d.control_local(LocalAction::Revoke { grant })
+        else {
+            panic!("revoke")
+        };
+        desk.d.control_publish();
+        answer_taken(&mut desk);
+        let desk_board = desk.d.control.stored.as_ref().unwrap().board;
+        let generation = desk.d.control.generation;
+        desk.d.on_control(generation, NetEvent::Offline);
+        assert!(take(&mut studio.d, &desk.d.control_seat_snapshot()));
+        let owed = &studio.d.team_state().unwrap().owed_control_revokes;
+        assert!(owed.contains(&(desk_board.to_hex(), studio.phone.id().to_hex())), "{owed:?}");
+    }
+
+    /// High #1 and D4: an entry with no board retires a sibling's board only
+    /// from a reader of this build, which writes none until it retires it;
+    /// from an older one, whose lost connection wrote none, the last board
+    /// read stays a withdrawal target.
+    #[test]
+    fn an_empty_board_lets_a_siblings_board_go_only_as_a_retirement() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_board = BoardId::random();
+        let named = |d: &Daemon| {
+            d.control
+                .seat
+                .hosts
+                .iter()
+                .any(|h| h.host == desk.id().to_hex() && h.control_board == desk_board.to_hex())
+        };
+        let _ = take(&mut b.d, &current(&desk, desk_board));
+        assert!(named(&b.d));
+        let lapse = SharedControlHost {
+            control_board: String::new(),
+            reader: 2,
+            ..host_entry(&desk, desk_board, &[])
+        };
+        let _ = take(&mut b.d, &SharedSeatControl { hosts: vec![lapse], ..Default::default() });
+        assert!(named(&b.d), "an older build's lapse keeps the board");
+        let retired = SharedControlHost {
+            control_board: String::new(),
+            ..host_entry(&desk, desk_board, &[])
+        };
+        let _ = take(&mut b.d, &SharedSeatControl { hosts: vec![retired], ..Default::default() });
+        assert!(!named(&b.d), "this build's retirement lets it go");
+    }
+
+    /// High #2 and High #3: a held publish says `hold` at the seat's
+    /// reader, lists and invites nothing, and lets go of no withdrawal the
+    /// relay holds out; served again, the active publish leaves the marked
+    /// browser out once and only its answer lets the mark go.
+    #[test]
+    fn a_held_publish_says_so_and_lets_no_withdrawal_go() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_board = BoardId::random();
+        let phone = b.phone.id();
+        b.d.control.clearing_withheld.insert(phone);
+        b.d.control.invite = Some(Invite {
+            code: InviteCode::mint(&b.host.public()),
+            expires: Instant::now() + Duration::from_secs(600),
+        });
+        while b.wires.try_recv().is_ok() {}
+        let _ = take(&mut b.d, &older(&desk, desk_board));
+        assert!(!b.d.control_serving());
+        let reader = mesimon_core::team::SEAT_CONTROL_READER;
+        let sent: Vec<Wire> = b.wires.try_iter().collect();
+        assert!(sent.iter().any(|w| matches!(w,
+            Wire::Host { hold: true, devices, invites, reader: r, team_board: Some(_), .. }
+                if devices.is_empty() && invites.is_empty() && *r == reader)));
+        assert!(!sent.iter().any(|w| matches!(w, Wire::Host { hold: false, .. })));
+        answer_taken(&mut b);
+        assert!(b.d.control.clearing_withheld.contains(&phone), "a held list lets nothing go");
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        assert!(b.d.control_serving());
+        let sent: Vec<Wire> = b.wires.try_iter().collect();
+        assert!(sent.iter().any(|w| matches!(w,
+            Wire::Host { hold: false, devices, reader: r, .. }
+                if !devices.contains(&phone) && *r == reader)));
+        answer_taken(&mut b);
+        assert!(b.d.control.clearing_withheld.is_empty(), "an active omission lets it go");
+        assert!(hosts_published(&b.wires).iter().any(|l| l.contains(&phone)), "listed after");
+    }
+
+    /// High #3 and Carbon R1: every `Host` frame of a board bound to a team
+    /// board carries the seat's reader: the publish and both retirement
+    /// frames, which are never held. A solo board's frame carries none.
+    #[test]
+    fn every_host_frame_of_a_bound_board_carries_its_reader() {
+        let reader = mesimon_core::team::SEAT_CONTROL_READER;
+        let mut b = bed(&[]);
+        b.d.control_publish();
+        answer_taken(&mut b);
+        while b.wires.try_recv().is_ok() {}
+        let _ = b.d.control_local(LocalAction::Disable);
+        assert!(b.wires.try_iter().any(|w| matches!(w,
+            Wire::Host { hold: false, reader: r, devices, .. } if r == reader && devices.is_empty())));
+        let (tx, wires) = std::sync::mpsc::sync_channel(64);
+        b.d.control.jobs = Some(tx);
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Online(String::new(), false, false));
+        assert!(wires.try_iter().any(|w| matches!(w,
+            Wire::Host { hold: false, reader: r, devices, .. } if r == reader && devices.is_empty())));
+        if !mesimon_core::team::enabled() {
+            let mut solo = bed(&[]);
+            *solo.d.team_state_for_test() = None;
+            while solo.wires.try_recv().is_ok() {}
+            solo.d.control_publish();
+            assert!(solo
+                .wires
+                .try_iter()
+                .any(|w| matches!(w, Wire::Host { hold: false, reader: 0, team_board: None, .. })));
+        }
+    }
+
+    /// High #4: a held computer collects no mail; mail a `Collect` from
+    /// before brought waits unanswered; served again, after the seat's
+    /// withdrawals took the phone's grant, the list goes first, then that
+    /// mail is answered against the grants as they are (dropped, the grant
+    /// gone), then the relay's queue is asked for.
+    #[test]
+    fn mail_waits_while_held_and_is_filed_against_the_grants_after() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_board = BoardId::random();
+        let _ = take(&mut b.d, &older(&desk, desk_board));
+        assert!(!b.d.control_serving());
+        let generation = b.d.control.generation;
+        while b.wires.try_recv().is_ok() {}
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false));
+        let sent: Vec<Wire> = b.wires.try_iter().collect();
+        assert!(!sent.iter().any(|w| matches!(w, Wire::Collect { .. })), "no Collect while held");
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        let envelope =
+            control::seal_mail(board, b.grant, &b.phone, &b.host.public(), serde_json::json!({}))
+                .unwrap();
+        let id = envelope.id;
+        b.d.on_control(
+            generation,
+            NetEvent::Frame(Wire::Mail {
+                items: vec![control::MailItem { device: b.phone.id(), envelope }],
+            }),
+        );
+        assert_eq!(b.d.control.mail_held.len(), 1);
+        assert!(b.wires.try_recv().is_err(), "nothing answered while held");
+        answer_taken(&mut b);
+        while b.wires.try_recv().is_ok() {}
+        // The seat's copy withdraws the phone, and the desk now reads it.
+        let copy = named_withdrawal(vec![host_entry(&desk, desk_board, &[])], &b.phone, &desk, 1);
+        let _ = take(&mut b.d, &copy);
+        assert!(b.d.control_serving());
+        assert!(grants(&b.d).is_empty(), "the phone's grant withdrawn");
+        let sent: Vec<Wire> = b.wires.try_iter().collect();
+        let at = |f: &dyn Fn(&Wire) -> bool| sent.iter().position(f);
+        let host = at(&|w| matches!(w, Wire::Host { hold: false, .. })).expect("the list");
+        let dropped =
+            at(&|w| matches!(w, Wire::Discard { id: i, .. } if *i == id)).expect("dropped");
+        let collect = at(&|w| matches!(w, Wire::Collect { .. })).expect("the queue asked for");
+        assert!(host < dropped && dropped < collect, "{host} {dropped} {collect}");
+        assert!(!sent.iter().any(|w| matches!(w, Wire::Collected { .. })));
+        assert!(b.d.control.mail_held.is_empty());
+    }
+
+    /// High #4 and Carbon R3: a phone's words queued for a pane wait while
+    /// the seat holds Remote Control: the drain leaves the entry, and a send
+    /// refuses with no key, the phone's pending delivery kept, not cancelled.
+    #[test]
+    fn a_phone_ask_waits_while_held_and_is_kept() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_board = BoardId::random();
+        let _ = take(&mut b.d, &older(&desk, desk_board));
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.queued[0].ticket;
+        let pending = Pending {
+            grant: b.grant,
+            device: b.phone.id(),
+            command: 7,
+            ticket,
+            pasted: false,
+            send_now_receipt: None,
+        };
+        b.d.control.pending.insert(id, pending);
+        assert!(b.d.control_delivery_held(id));
+        b.d.drain_queue();
+        assert_eq!(b.d.queued.len(), 1, "the drain leaves it");
+        let response = b.d.deliver_queued_ask(
+            ticket,
+            QueuedSeat::Pane(id),
+            "words".into(),
+            super::super::Ack::QUEUED,
+            false,
+            false,
+        );
+        let Response::Err { message } = response else { panic!("held") };
+        assert_eq!(message, super::super::REMOTE_CONTROL_HELD);
+        assert!(b.d.took_person_refusal(Some(id)), "the road keeps its entry");
+        assert!(b.d.control.pending.contains_key(&id), "not cancelled");
+        // A steer into a working Codex turn waits the same way.
+        let steered = b.d.codex_steer(id, ticket, "words", super::super::Ack::QUEUED, 0);
+        assert_eq!(steered, Err(super::super::REMOTE_CONTROL_HELD.to_string()));
+        assert!(b.d.took_person_refusal(Some(id)));
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        assert!(!b.d.control_delivery_held(id), "served again");
+    }
+
+    /// High #4 and Carbon R3: a phone's dialog answer takes no key while the
+    /// seat holds Remote Control, and waits; past its deadline it expires as
+    /// any answer does.
+    #[test]
+    fn a_phone_answer_waits_while_held_until_its_deadline() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let _ = take(&mut b.d, &older(&desk, BoardId::random()));
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        let by = Deliverer::Phone { grant: b.grant, device: b.phone.id(), command: 9 };
+        let answer = DeliveryAnswer::Dialog(api::DialogAnswer::Accept);
+        let delivery =
+            DialogDelivery::new(by, ticket, "req".into(), answer, (3, Duration::from_secs(60)));
+        b.d.control.dialog_deliveries.insert(id, delivery);
+        b.d.control_deliver_dialogs();
+        let waiting = b.d.control.dialog_deliveries.get(&id).expect("waits while held");
+        assert_eq!(waiting.steps, 0, "no key");
+        let p = b.d.control.dialog_deliveries.get_mut(&id).unwrap();
+        p.deadline = Instant::now() - Duration::from_millis(1);
+        p.next = Instant::now() - Duration::from_millis(1);
+        b.d.control_deliver_dialogs();
+        assert!(!b.d.control.dialog_deliveries.contains_key(&id), "expired at its deadline");
+    }
+
+    /// High #8 and Carbon R4: a ticket another computer of the seat holds
+    /// carries none of this computer's own state for it, on the board and
+    /// in its detail, whose stamp is of what the browser receives; held
+    /// here, it carries them.
+    #[test]
+    fn a_ticket_another_computer_holds_carries_none_of_this_ones_state() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let ticket = b.d.board.sessions[0].ticket;
+        let worker = super::super::queued_person_push_tests::worker_ticket;
+        b.d.board.tickets.push(worker(ticket, "TODO", "a"));
+        let paired = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+        let row = |d: &Daemon| {
+            let (Reply::Board { tickets, .. }, _) = d.control_board_for(&paired) else {
+                panic!("board")
+            };
+            tickets.into_iter().find(|t| t.id == ticket.to_string()).expect("the ticket")
+        };
+        let mine = row(&b.d);
+        assert_eq!(mine.holder_device, Some(b.host.id().to_hex()));
+        assert!(mine.agent.is_some() && mine.queued.is_some(), "held here: its own");
+        let presence = mesimon_core::team::SharedSeatPresence {
+            host: desk.id().to_hex(),
+            display_name: "Desk".into(),
+            at_ms: crate::team::seat_plane::now_ms(),
+            tickets: vec![mesimon_core::team::SharedSeatRun {
+                ticket,
+                state: "working".into(),
+                since_ms: u64::MAX / 2,
+                ..Default::default()
+            }],
+            overflow: false,
+        };
+        let state = b.d.team_state_for_test().as_mut().unwrap();
+        state.seat_presence.insert(desk.id().to_hex(), presence);
+        let theirs = row(&b.d);
+        assert_eq!(theirs.holder_device, Some(desk.id().to_hex()));
+        assert!(theirs.agent.is_none() && theirs.stopped.is_none());
+        assert!(theirs.workspace.is_none() && theirs.shell.is_none());
+        assert!(theirs.queued.is_none() && theirs.queue.is_none());
+        let (Reply::TicketDetail { ticket: detail }, _) =
+            b.d.control_ticket_detail(&paired, &ticket.to_string())
+        else {
+            panic!("detail")
+        };
+        assert!(detail.agent.is_none() && detail.queued.is_none() && detail.workspace.is_none());
+        assert_eq!(detail.detail_stamp, ticket_detail_stamp(&detail), "of what it carries");
+    }
+
+    /// The Medium #1 bed: an older publish in flight, a tablet paired behind
+    /// it, and that publish answered, so the one listing the tablet is in
+    /// flight. Returns the tablet.
+    fn tablet_waiting(b: &mut Bed) -> DeviceKeys {
+        b.d.control_publish();
+        let tablet = DeviceKeys::generate();
+        let invite = Invite {
+            code: InviteCode::mint(&b.host.public()),
+            expires: Instant::now() + Duration::from_secs(600),
+        };
+        let proof = hex::encode(&invite.code.proof(&tablet.public()));
+        b.d.control.invite = Some(invite);
+        let generation = b.d.control.generation;
+        b.d.on_control(
+            generation,
+            NetEvent::Frame(Wire::Peer {
+                peer: "peer-2".into(),
+                device: tablet.id(),
+                name: "Tablet".into(),
+                public: tablet.public(),
+                proof: Some(proof),
+                challenge: ObjectId::random(),
+            }),
+        );
+        answer_taken(b);
+        assert!(b.d.control.in_flight_devices.contains(&tablet.id()));
+        while b.wires.try_recv().is_ok() {}
+        tablet
+    }
+
+    /// Medium #1 and Carbon R5: a bare `Published` (a relay from before it
+    /// said what it serves) welcomes no pairing on a shared seat: the
+    /// waiting tablet is closed, its grant dropped and saved with no
+    /// barrier, and the person told to update the relay. The phone already
+    /// served, the browsers held out and the other grants stay.
+    #[test]
+    fn a_bare_published_on_a_shared_seat_welcomes_no_one() {
+        let mut b = bed(&[]);
+        let tablet = tablet_waiting(&mut b);
+        let stranger = DeviceKeys::generate().id();
+        b.d.control.withheld.insert(stranger);
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
+        let sent: Vec<Wire> = b.wires.try_iter().collect();
+        assert!(!welcomes(&sent, "peer-2"));
+        assert!(closes(&sent, "peer-2"));
+        assert!(!b.d.control.peers.contains_key("peer-2"));
+        assert!(!grants(&b.d).iter().any(|(_, d)| *d == tablet.id()), "dropped");
+        assert!(!mesophon_on_disk(&b.d).grants.iter().any(|g| g.device == tablet.id()), "saved");
+        assert_eq!(b.d.control.seat.named_gen(&tablet.id().to_hex()), 0, "no barrier");
+        assert!(!b.d.control.seat.revoked_gens.contains_key(&tablet.id().to_hex()));
+        assert_eq!(b.d.control.error.as_deref(), Some(RELAY_TOO_OLD));
+        assert!(b.d.control.peers.contains_key(&b.peer), "the phone stays served");
+        assert!(grants(&b.d).iter().any(|(_, d)| *d == b.phone.id()));
+        assert!(b.d.control.withheld.contains(&stranger), "held out as before");
+    }
+
+    /// Medium #1: on a solo board a bare `Published` still means the list
+    /// it was sent.
+    #[test]
+    fn a_bare_published_on_a_solo_board_still_welcomes() {
+        let mut b = bed(&[]);
+        *b.d.team_state_for_test() = None;
+        let _ = tablet_waiting(&mut b);
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: None }));
+        let sent: Vec<Wire> = b.wires.try_iter().collect();
+        assert!(welcomes(&sent, "peer-2"));
+        assert!(b.d.control.peers.contains_key("peer-2"));
+    }
+
+    /// Low #1: the owed-revoke memory holds only what is owed now: a
+    /// withdrawal its sibling acknowledged leaves it, so it stays bounded
+    /// across any number of pairings withdrawn.
+    #[test]
+    fn owed_revoke_memory_stays_bounded_across_pairing_cycles() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let me = b.host.id().to_hex();
+        b.d.control.seat.hosts = vec![host_entry(&desk, BoardId::random(), &[])];
+        for round in 1..=200u64 {
+            let browser = DeviceKeys::generate().id().to_hex();
+            b.d.control.seat.withdrawals.insert(browser, [(me.clone(), round)].into());
+            b.d.control_seat_owe_revokes();
+            assert_eq!(b.d.control.revokes_owed.len(), 1, "round {round}");
+            // The desk acknowledges it.
+            b.d.control.seat.hosts[0].applied = Some([(me.clone(), round)].into());
+        }
+        b.d.control_seat_owe_revokes();
+        assert!(b.d.control.revokes_owed.is_empty());
     }
 }

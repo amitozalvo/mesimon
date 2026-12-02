@@ -20,7 +20,12 @@ pub const RECORD_SCHEMA: u32 = 3;
 /// the wire. A seat computer whose own host entry says less cannot enforce
 /// them: while one does, or one has said nothing, the seat's Remote Control
 /// serves no browser, and its copy of the seat is not read.
-pub const SEAT_CONTROL_READER: u32 = 2;
+///
+/// 3 (T-1669, Astra round 6): a held host tells the relay it is held, so
+/// no withdrawal is let go; it collects no mail while held; and its entry
+/// keeps naming its control board until it retires it, so an entry with no
+/// board from a reader of 3 is a retirement, and from one below a lapse.
+pub const SEAT_CONTROL_READER: u32 = 3;
 
 /// The cap on a seat's shared `CROWN.md`: a note's, so the crown doc reads
 /// and caps as a note does.

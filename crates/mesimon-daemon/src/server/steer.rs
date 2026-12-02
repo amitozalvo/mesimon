@@ -213,6 +213,12 @@ impl Daemon {
         ack: Ack,
         from: u64,
     ) -> Result<(), String> {
+        // A phone's words wait while the seat holds Remote Control (T-1669,
+        // Carbon R3): no steer is spawned, and the road keeps its entry.
+        if self.control_delivery_held(id) {
+            self.refused_for_person = Some(id);
+            return Err(super::REMOTE_CONTROL_HELD.into());
+        }
         let rec = self
             .board
             .session(id)

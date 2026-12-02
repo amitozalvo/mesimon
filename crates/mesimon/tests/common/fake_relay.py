@@ -133,6 +133,60 @@ def publish_effective(submitted, withheld_at, invites_seen, pair_hashes):
     return effective, readmit
 
 
+MIN_SEAT_READER = 3
+
+
+def publish_held(hold, reader, binding):
+    """Whether a `host` publish is taken held (T-1669, as mesimon-relay
+    T-1668): the host says so (`hold`), or its control board is bound to a
+    team board and it reads below the seat's rules (an older host). A held
+    publish serves no browser and records no invite, and lets go of nothing
+    the board holds out: its withdrawals, invites seen, shelves and mail
+    stay as they were."""
+    return bool(hold) or (reader < MIN_SEAT_READER and binding is not None)
+
+
+def take_host_publish(h, wire, binding, pairs, tick):
+    """A `host` publish taken onto its control board's record `h` (T-1665,
+    T-1669): held, it serves no browser and invites none, and leaves what
+    the board holds out, the invites it saw, its shelves and its mail as
+    they were; otherwise the browsers `publish_effective` admits are served,
+    a browser left out is held out no more, and one no longer served loses
+    its shelf. `pairs` maps a browser to its waiting pairings' invite
+    hashes; `tick()` is the relay's clock. Returns the list `published`
+    answers with."""
+    if publish_held(wire.get("hold", False), wire.get("reader", 0), binding):
+        h["invites"] = set()
+        h["devices"] = set()
+        return []
+    invites = list(wire.get("invites", []))
+    h["invites"] = set(invites)
+    submitted = wire.get("devices", [])
+    effective, readmit = publish_effective(submitted, h["withheld_at"], h["invites_seen"], pairs)
+    h["withheld_at"] = withheld_after(h["withheld_at"], submitted, readmit)
+    for i in invites:
+        if i not in h["invites_seen"]:
+            h["invites_seen"][i] = tick()
+    h["devices"] = set(effective)
+    # A browser no longer listed loses its shelf, as the relay forgets a
+    # board's browsers (T-698).
+    for d in [d for d in h["shelves"] if d not in h["devices"]]:
+        del h["shelves"][d]
+    return effective
+
+
+def mail_offered(mail, resend):
+    """The envelope ids a host is sent now, each marked `sent` (T-497): what
+    waits, and on a `collect` also what was sent and never answered
+    (`resend`, T-1669, as the relay's `mail_pending`), since a held host
+    keeps it unanswered. A deposit's live push sends only what waits."""
+    stages = ("waiting", "sent") if resend else ("waiting",)
+    ids = [i for i, m in mail.items() if m["stage"] in stages]
+    for i in ids:
+        mail[i]["stage"] = "sent"
+    return ids
+
+
 def withheld_after(withheld_at, submitted, readmit):
     """What the control board still holds out after a `host` publish it took
     (T-1665, as T-1664, Carbon review B2): a browser the publish left out is
@@ -306,18 +360,19 @@ def main():
         h = state["hosts"].get(board)
         return h["conn"] if h else None
 
-    def send_mail(board):
-        """Waiting envelopes to a collecting, connected host (under `mu`)."""
+    def send_mail(board, resend=False):
+        """Waiting envelopes to a collecting, connected host (under `mu`).
+        A `collect` offers again what was sent and never answered (`resend`,
+        T-1669, as the relay's `mail_pending`): a host held when it arrived
+        kept it unanswered; a deposit's live push sends only what waits."""
         h = state["hosts"].get(board)
         if not h or not h["conn"] or not h["collecting"]:
             return
-        items = [{"device": m["device"], "envelope": m["envelope"]}
-                 for m in h["mail"].values() if m["stage"] == "waiting"]
-        if not items:
+        ids = mail_offered(h["mail"], resend)
+        if not ids:
             return
-        for m in h["mail"].values():
-            if m["stage"] == "waiting":
-                m["stage"] = "sent"
+        items = [{"device": h["mail"][i]["device"], "envelope": h["mail"][i]["envelope"]}
+                 for i in ids]
         h["collecting"] = False
         ws_send(h["conn"][0], h["conn"][1], json.dumps({"kind": "mail", "items": items}))
 
@@ -855,35 +910,23 @@ def main():
                         h = control_board(board)
                         h["conn"] = (conn, wlock)
                         h["device"] = dev
-                        invites = list(wire.get("invites", []))
-                        h["invites"] = set(invites)
+                        # The team board this control board serves (T-1627),
+                        # kept while it is live (T-1636).
+                        h["team_board"] = binding
                         # A withdrawn browser stays out until a fresh
-                        # pairing re-admits it (T-1665, as T-1664).
+                        # pairing re-admits it (T-1665, as T-1664); a held
+                        # publish lets go of nothing (T-1669, as T-1668).
                         pairs = {}
                         for p in state["peers"].values():
                             if p["board"] == board and p.get("pair_hash") and not p.get("admitted"):
                                 pairs.setdefault(p["device"], []).append(p["pair_hash"])
-                        effective, readmit = publish_effective(
-                            wire.get("devices", []), h["withheld_at"], h["invites_seen"], pairs)
-                        h["withheld_at"] = withheld_after(
-                            h["withheld_at"], wire.get("devices", []), readmit)
-                        for i in invites:
-                            if i not in h["invites_seen"]:
-                                h["invites_seen"][i] = tick()
-                        h["devices"] = set(effective)
-                        # The team board this control board serves (T-1627),
-                        # kept while it is live (T-1636).
-                        h["team_board"] = binding
-                        # A browser no longer listed loses its shelf, as the
-                        # relay forgets a board's browsers (T-698).
-                        for d in [d for d in h["shelves"] if d not in h["devices"]]:
-                            del h["shelves"][d]
+                        effective = take_host_publish(h, wire, binding, pairs, tick)
                         ws_send(conn, wlock, json.dumps({"kind": "published", "devices": effective}))
                     elif kind == "collect":
                         h = control_board(wire["board"])
                         h["collecting"] = True
-                        if any(m["stage"] == "waiting" for m in h["mail"].values()):
-                            send_mail(wire["board"])
+                        if any(m["stage"] in ("waiting", "sent") for m in h["mail"].values()):
+                            send_mail(wire["board"], resend=True)
                     elif kind == "collected" and board is not None:
                         h = control_board(board)
                         r = wire["receipt"]

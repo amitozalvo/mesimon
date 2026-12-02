@@ -58011,3 +58011,119 @@ The cold review (note `01M8TD5ACCCBNTMEXTZXGV2KSR`) held the first cut on three 
 - Four tests (B1, B2, B3, the owners). Each fix reverted alone turns its own red (B2 also T-1630 FIX 2;
   the forget's drop turns B3 red). `node --test state.test.js assets.test.js` 194 green. `ux.test.js`
   chromium phone and desktop `shelf`, `cluster`, `mail-prompt` 6/6. No reruns.
+## Teams: Astra round-6 Rust invariants (T-1669, 2026-12-02)
+
+This is the mesimon-crates half of Astra round 6 (T-1624 note `01M8TC3RK3ST6J4PXKDGSZSZB0`),
+revised by Carbon's joint review with T-1668 (note `01M8TDQPECNRJ6JFBSRMVW3RSG`, R1–R5).
+
+**Wire.**
+- `Wire::Host` gains `hold: bool` and `reader: u32`. Both are `#[serde(default)]` and left out
+  when false or 0, so a solo frame is byte-identical to the old one.
+- The relay (T-1668, modelled in `fake_relay.py`) takes a publish as held when it says `hold`, or
+  when its control board is bound and its `reader` is below 3. A held publish empties `devices` and
+  `invites`, answers `published {devices: []}`, and touches nothing it holds out:
+  `withheld_at`, `invites_seen`, shelves and mail stay as they were.
+- `SEAT_CONTROL_READER` goes from 2 to 3, so a round-5 build holds the seat.
+
+**What changed, by finding.**
+- **High #1, the address for withdrawing from an offline shelf.**
+  - `Stored.confirmed_team` records the team board the relay last took bound.
+  - `Retired.team_board` carries that binding through a Disable. An Enable that reuses the retired
+    board takes it back (R2).
+  - The seat copy keeps naming the control board through a lost relay connection and a restart,
+    until `control_seat_forget_board` clears both. That happens on an unshare, a leave or a new
+    share.
+  - A retirement the relay took re-offers the entry once it is empty.
+  - From a sibling, an empty board at reader 3 is a retirement. Below 3 it is a lapse, and the last
+    board read is kept.
+- **High #2, a held publish clears `withheld`.** A held publish lists and invites nothing, sets no
+  `in_flight_cleared`, and, answering a retired board's reuse, completes no retirement.
+- **High #3, the minimum reader at admission.** Every `Host` frame carries `control_reader()`:
+  the publish and both retirement frames, which are sent `hold: false`.
+- **High #4, a held Remote Control still files browser mail and deferred mutations.**
+  - Mail:
+    - While held, no `Collect` is sent.
+    - Mail already delivered is parked in `mail_held`, unanswered. Offline, Disable and a
+      forgotten board drop it, and the relay offers `sent` mail again on its next `Collect`
+      (`fake_relay.py` now does too).
+    - Served again, the order is: publish, then file the parked mail against the grants as they
+      are now, then `Collect`.
+  - Phone deliveries are held at the dispatch sites; `control_delivery_allowed` is unchanged:
+    - `drain_queue` skips the entry;
+    - `deliver_queued_ask`, the staged send and `codex_steer` refuse with `REMOTE_CONTROL_HELD` and
+      keep the entry;
+    - `drive_codex_inputs` skips the session;
+    - Codex dispatch defers;
+    - a phone's dialog answer waits until its deadline.
+- **High #8, a remote holder inherits the local session in the ticket projection.**
+  - `control_project_holder` clears `agent`, `stopped`, `workspace`, `shell`, `queued` and `queue`
+    when another computer of the seat holds the ticket.
+  - The detail's `detail_stamp` is computed after that projection, as the board's already was (R4).
+- **Medium #1, a bare `Published` on a shared seat.** A `Published` with no `devices` welcomes no
+  one when the board is shared (R5):
+  - each answered waiting welcome is closed, and its grant is dropped and saved, with no barrier;
+  - the person sees "update the relay to pair a browser on a shared board".
+
+  A solo board still reads `None` as the list it sent.
+- **Low #1, the `revokes_owed` cache.** `control_seat_owe_revokes` keeps only what is owed this
+  pass.
+
+**Deviation from R1.** `reader` is set to 3 when the board is bound or `team::enabled()`, not when
+`team.device.is_some()`. Every Remote Control user has a `team.device`, so R1's rule would change
+every solo frame and make a bound-looking frame for the hosted relay. A gate-off computer sends
+`reader` only while its board is bound.
+
+**Refuted.**
+- Holding through `control_delivery_allowed`: a `false` there cancels the phone's words.
+- An `OUTDATED` error code and the clause (c) rule: the held rule covers an older host without a
+  new code.
+- Refusing a held publish that lists devices with `invalid_request`: an older host sends its stored
+  lists, and the relay empties them instead.
+
+**Note for the relay.** `fake_relay.py` holds on `binding is not None`, exactly as T-1668 states,
+so a stale binding to a deleted board would also hold a gate-off host at reader 0.
+
+**Checks.**
+- 15 new seat-control tests, 74 in all; mesophon 201.
+- Two existing tests changed by decision. The binding test clears `confirmed_team`. The welcome
+  test answers with `Some(list)`, since a bare `Published` on a shared seat now fails closed.
+- `mesimon-team` gained the host frame's byte-identity test.
+- `fake_relay_test.py` has 9 new cases, 40 in all.
+
+**Mutations**, each reverted alone, all red except where noted:
+- the snapshot naming only while bound;
+- `confirmed_team` not saved;
+- Enable dropping `r.team_board`;
+- forget keeping `retired.team_board`;
+- reader 2;
+- `hold` never sent;
+- `in_flight_cleared` while held;
+- `Collect` ungated;
+- mail filed while held;
+- no `retain`;
+- reader 0 at the Disable and at the retired `Online`;
+- the holder projection off;
+- the detail stamp before the projection;
+- the retired board unnamed in the reader-only branch;
+- the queued-ask hold off;
+- the steer hold off;
+- the dialog hold off;
+- `None` taken as the list on a shared seat;
+- Python: the `resend` stages, and each half of `publish_held`.
+
+Not separately red:
+- the `drain_queue` skip, because `deliver_queued_ask`'s hold behind it keeps the entry anyway;
+- the staged send's hold, which no test reaches;
+- the `drive_codex_inputs` skip and the Codex dispatch deferral, which no unit test reaches without
+  a live Codex pane.
+
+`cargo build --workspace` and `cargo ut --no-fail-fast` are green.
+
+E2e: 75 tests from board `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e`,
+`team_adversarial_e2e` and `team_link_e2e`, and agents `agy_e2e`. 73 passed. Two reds each passed
+alone on a rerun:
+- `team_link_e2e::link_ceremony_and_pending_standing_e2e` ("daemon never accepted");
+- `agy_e2e::a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed` (a crown-wake timeout).
+
+The full workspace suite is owed after merge, because the control wire and the seat-control schema
+changed.

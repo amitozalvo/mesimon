@@ -140,6 +140,13 @@ impl Daemon {
             if !current {
                 return;
             }
+            // A phone's words the seat holds now (T-1669, Carbon R3) wait in
+            // the parked entry, nothing having crossed: deferred, not refused.
+            if !matches!(action, Input::Answer { .. }) && d.control_delivery_held(id) {
+                d.finish_codex_dispatch(id, delivery, Outcome::Deferred);
+                d.persist_and_notify();
+                return;
+            }
             let allowed = if let Input::Answer { request, .. } = action {
                 d.control_codex_answer_allowed(id, request)
             } else {

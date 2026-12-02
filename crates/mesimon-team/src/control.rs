@@ -50,6 +50,18 @@ pub enum Wire {
         /// in that team board's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         team_board: Option<BoardId>,
+        /// This host serves no browser for now (T-1669): its seat holds it.
+        /// The relay empties the board's live access and keeps every
+        /// withdrawal it holds out, which an ordinary shorter list lets go.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hold: bool,
+        /// The seat-control rules this host enforces
+        /// (`mesimon_core::team::SEAT_CONTROL_READER`, T-1669), sent by a
+        /// computer with a Teams identity: the relay holds a control board
+        /// bound to a team board whose host reads less. Absent at 0, so a
+        /// solo board's frame is the one it was.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        reader: u32,
     },
     Pair {
         hash: String,
@@ -181,6 +193,10 @@ pub enum Wire {
         items: Vec<Envelope>,
         last: bool,
     },
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The longest envelope the relay keeps, serialized. A ticket's title and a
@@ -566,6 +582,43 @@ mod tests {
             Published,
         }
         assert!(matches!(serde_json::from_str(&text), Ok(Before::Published)));
+    }
+    /// A solo board's publish is the frame it was (T-1669): `hold` and
+    /// `reader` are written only when they say something, and a held,
+    /// team-read publish reads back whole.
+    #[test]
+    fn a_host_frame_writes_hold_and_reader_only_when_set() {
+        let board = BoardId::random();
+        let bare =
+            format!(r#"{{"kind":"host","board":"{}","invites":[],"devices":[]}}"#, board.to_hex());
+        let solo = Wire::Host {
+            board,
+            invites: Vec::new(),
+            devices: Vec::new(),
+            team_board: None,
+            hold: false,
+            reader: 0,
+        };
+        assert_eq!(serde_json::to_string(&solo).unwrap(), bare);
+        assert!(matches!(
+            serde_json::from_str(&bare),
+            Ok(Wire::Host { hold: false, reader: 0, .. })
+        ));
+        let team = BoardId::random();
+        let held = Wire::Host {
+            board,
+            invites: Vec::new(),
+            devices: Vec::new(),
+            team_board: Some(team),
+            hold: true,
+            reader: 3,
+        };
+        let text = serde_json::to_string(&held).unwrap();
+        assert!(text.ends_with(r#""hold":true,"reader":3}"#), "{text}");
+        assert!(matches!(
+            serde_json::from_str(&text),
+            Ok(Wire::Host { hold: true, reader: 3, team_board: Some(t), .. }) if t == team
+        ));
     }
     /// The page spells the refusal word itself (T-852): it must be this one.
     #[test]
