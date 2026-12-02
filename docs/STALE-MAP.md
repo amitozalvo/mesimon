@@ -59104,6 +59104,7 @@ treated modified arrows and Backspace as single-character keys and swallowed
 the Alt+B/F spelling of Option+Arrow. The regression tests drive all three
 fields through the ticket page and check punctuation, whitespace, UTF-8 text,
 both buffer edges, and the deletion shortcuts.
+
 ## A raised hand joins its reply in the gutter (T-1681, 2026-12-02)
 
 The standalone preview and the asker's conversation put `╰─▸` on the row directly
@@ -59117,3 +59118,8 @@ The approved frames supersede T-1633's blank separator. The label and indentatio
 identify the person's reply, and the recovered row can show another line of text.
 T-1660's clipping check now keeps even a lone visible answer header. In mono the
 open sheet distinguishes the selected bar from the quiet pipe by its bold style.
+
+Review caught a selected words-only hand losing its `›` after a question back.
+The quiet stem now fills only the blank gutter. The regression checks the selected
+heading, the stem beside the ask, and the reply immediately below it, both while
+the question is queued and while the hand waits for its agent.

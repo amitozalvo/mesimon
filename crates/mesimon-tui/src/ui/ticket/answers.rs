@@ -258,7 +258,7 @@ pub(super) fn connector(
     } else {
         let stem = Span::styled(if ascii { "| " } else { "│ " }, quiet);
         for row in ask {
-            if let Some(gutter) = row.spans.first_mut() {
+            if let Some(gutter) = row.spans.first_mut().filter(|g| g.content == GUTTER) {
                 *gutter = stem.clone();
             }
         }

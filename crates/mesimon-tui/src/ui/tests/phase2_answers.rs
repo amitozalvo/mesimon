@@ -972,11 +972,17 @@ fn a_hand_asked_about_is_its_agents_faded_and_holds_x_while_on_its_way() {
         let mut h = legacy();
         h["status"] = json!(status);
         h["revision"] = json!(1);
+        h["responses"] = json!([{"kind":"clarify","text":ASKED,"revision":0,
+            "operation":uuid_n(9),"queued_ms":T_ASKED}]);
         let mut p = Page::new(snapshot(vec![h]), (120, 30));
         let buf = p.frame();
         let theme = &p.app.theme;
         let lines = lines_of(&buf);
         let (x, y) = spot_of(&lines, "! agy raised a hand");
+        let head = usize::from(y);
+        assert!(lines[head].contains("› ! agy raised a hand"), "{status}: {lines:#?}");
+        assert!(lines[head + 1].contains(&format!("│ {PAPER}")), "{status}: {lines:#?}");
+        assert!(lines[head + 2].contains("╰─▸ Your question for agy"), "{status}: {lines:#?}");
         assert_ne!(buf[(x, y)].fg, theme.attn, "{status}: the mark is faded");
         let (rx, ry) = spot_of(&lines, "! Which paper");
         assert_ne!(buf[(rx, ry)].fg, theme.attn, "{status}: the rail row is faded");

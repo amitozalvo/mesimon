@@ -1284,8 +1284,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let before = answered.map(|_| (f.buffer_mut().clone(), app.hits.borrow().mark()));
         let mut rail_used = draw_rail(f, rail(reserve), &[], app, ticket_id, rail_idx, now) as u16;
         if let (Some(hand), Some((buf, mark))) = (answered, before) {
-            // Its head, words and `↳` rows not all under the `PREVIEW`
-            // heading there: SESSIONS steps aside for it as for an open hand.
+            // SESSIONS gives the hand more room when its head, words and reply
+            // would overflow PREVIEW, as it does for an open hand.
             let room = rail_h.saturating_sub(rail_used + 1) as usize;
             let budget = room.saturating_sub(if room >= 6 { 2 } else { 1 });
             let asker = app.hand_asker(ticket_id, hand);
@@ -4488,9 +4488,9 @@ fn reveal_hand(
     if let (Some((k, pinned, rel)), Some(head)) = (pin, head) {
         if k == key && pinned == id {
             let mut start = head.saturating_sub(rel.min(lead));
-            // An open hand's rows stay whole in the window (T-1633), and an
-            // answered one's `↳` rows under it (T-1666): it rises until
-            // their foot fits, its head never above the top.
+            // Keep the open hand's rows (T-1633) or the answered hand and its
+            // reply (T-1666) together. Move the hand up to fit its last row
+            // while keeping its head in view.
             let spliced = app.answers.spliced.get().filter(|sp| sp.key == key);
             let end =
                 spliced.map(|sp| sp.head + sp.run).into_iter().chain(run.map(|r| r.end)).max();
