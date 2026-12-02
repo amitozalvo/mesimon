@@ -83,7 +83,7 @@ uptime
 # --- the gate, then the warm-up beside it ------------------------------------
 
 step "the gate: both roads, side by side (ci/test-run.py ${gate_args[*]})"
-MESIMON_REQUIRE_TMUX=1 python3 -B ci/test-run.py "${gate_args[@]}" \
+MESIMON_RELEASE_PREPARE=1 MESIMON_REQUIRE_TMUX=1 python3 -B ci/test-run.py "${gate_args[@]}" \
   > "$logs/gate.log" 2>&1 &
 gate=$!
 trap 'kill -TERM $gate 2>/dev/null || true' EXIT

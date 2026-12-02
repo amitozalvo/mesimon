@@ -10,10 +10,12 @@ the release agent runs it through production.
 
 **Release order.** Run `ci/release-prepare.sh --lint` on the warm tree before the
 version bump. Fix any lint there. Bump the version, update CHANGELOG and the lock
-(`cargo update --workspace --offline`), then commit. Run `ci/release-prepare.sh` on
-the candidate. It checks clippy and compiles the relay tests against this exact core
-before starting the exclusive two-road gate. For paired relay changes, set
-`MESIMON_RELAY_DIR` to the clean relay worktree that will merge.
+(`cargo update --workspace --offline`), then commit. A two-road stamp from before
+the version bump won't match the release commit. Run `ci/release-prepare.sh` after
+the version bump to get the stamp that counts. It checks clippy and compiles the
+relay tests against this exact core before starting the exclusive two-road gate.
+For paired relay changes, set `MESIMON_RELAY_DIR` to the clean relay worktree that
+will merge.
 
 Once the gate's tests start, prep runs the dependency drift check, site build and
 the macOS and two Linux release builds beside them. In a worktree it saves the

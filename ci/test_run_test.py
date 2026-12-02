@@ -25,6 +25,31 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+class ReleaseCandidateTests(unittest.TestCase):
+    def test_release_tag_distinguishes_a_candidate_from_later_development(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = subprocess.run
+
+            def git(*args):
+                run(["git", "-c", "user.name=fixture", "-c", "user.email=t@example.invalid", *args],
+                    cwd=root, check=True, capture_output=True)
+
+            git("init", "-q")
+            version = "0.1.0-unstable.2"
+            (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+            (root / "CHANGELOG.md").write_text(f"## v{version} — 2026-12-02\n")
+            git("add", ".")
+            git("commit", "-qm", "bump")
+
+            with patch.object(runner.subprocess, "run", side_effect=lambda argv, **kw: run(argv, cwd=root, **kw)):
+                self.assertTrue(runner.is_release_candidate())
+                git("tag", "-am", "release", f"unstable-{version}")
+                self.assertTrue(runner.is_release_candidate())
+                git("commit", "-qm", "development", "--allow-empty")
+                self.assertFalse(runner.is_release_candidate())
+
+
 class RoadPassTests(unittest.TestCase):
     def test_a_full_workspace_suite_is_followed_by_the_mod_road(self):
         mod = runner.road_pass(["cargo", "nextest", "run", "--workspace"], None)
@@ -242,7 +267,7 @@ class FakeGuard:
 
 
 class PassTests(unittest.TestCase):
-    def passes_run(self, command, codes, flags=(), logs=()):
+    def passes_run(self, command, codes, flags=(), logs=(), *, candidate=False):
         """The argv of every pass a fake supervisor was asked to spawn, and
         the run's result, when each pass exits with its code in turn. `logs`
         is what each pass's child-N.log already holds."""
@@ -254,8 +279,10 @@ class PassTests(unittest.TestCase):
             self.spawned_env = guard.spawned_env
             real_mkdtemp = tempfile.mkdtemp
             self.stdout = io.StringIO()
+            self.stderr = io.StringIO()
             with patch.object(runner.sys, "argv", ["test-run.py", "--min-free-gib", "0", *flags, "--", *command]), \
                  patch.object(runner, "build_output", return_value=[]), \
+                 patch.object(runner, "is_release_candidate", return_value=candidate), \
                  patch.object(runner, "lock_dir", return_value=root), \
                  patch.object(runner.Claims, "take"), \
                  patch.object(runner.tempfile, "mkdtemp", side_effect=lambda **kw: real_mkdtemp(dir=root, prefix=kw["prefix"])), \
@@ -263,7 +290,7 @@ class PassTests(unittest.TestCase):
                  patch.object(runner.subprocess, "run"), \
                  patch.object(runner, "stamp_pass"), \
                  contextlib.redirect_stdout(self.stdout), \
-                 contextlib.redirect_stderr(io.StringIO()):
+                 contextlib.redirect_stderr(self.stderr):
                 result = runner.main()
             self.guard_argv = popen.call_args.args[0]
             return result, guard.spawned
@@ -323,6 +350,21 @@ class PassTests(unittest.TestCase):
         command = ["cargo", "nextest", "run", "--workspace"]
         result, spawned = self.passes_run(command, [0])
         self.assertEqual((result, spawned), (0, [command]))
+
+    def test_two_road_warning_is_advisory_and_skips_release_candidates(self):
+        for prepare, candidate in [("0", False), ("0", True), ("1", False)]:
+            with self.subTest(prepare=prepare, candidate=candidate), \
+                 patch.dict(os.environ, MESIMON_RELEASE_PREPARE=prepare):
+                result, spawned = self.passes_run([], [0, 0], flags=["--both-roads"], candidate=candidate)
+                self.assertEqual(result, 0)
+                self.assertEqual(len(spawned), 2)
+                if prepare == "0" and not candidate:
+                    self.assertEqual(self.stderr.getvalue().splitlines(), [
+                        "A two-road stamp from before the version bump won't match the release commit.",
+                        "Run ci/release-prepare.sh after the version bump to get the stamp that counts.",
+                    ])
+                else:
+                    self.assertEqual(self.stderr.getvalue(), "")
 
     def test_both_roads_rejects_a_partial_check_before_starting_anything(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
@@ -459,6 +501,7 @@ class ReleaseGateRerunTests(unittest.TestCase):
             with patch.object(runner.sys, "argv", ["test-run.py", "--min-free-gib", "0",
                                                    "--both-roads", "--exclusive"]), \
                  patch.dict(os.environ, {"MESIMON_TMUX_BIN": str(tmux), "NEXTEST_PROFILE": "default",
+                                         "MESIMON_RELEASE_PREPARE": "1",
                                          "MESIMON_TEST_ROAD": "hooks"}, clear=False), \
                  patch.object(runner, "clean_head", return_value="1ca0a185"), \
                  patch.object(runner.shutil, "which", return_value=str(tmux)), \

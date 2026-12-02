@@ -618,6 +618,33 @@ def clean_head():
     return None if dirty else sha
 
 
+def is_release_candidate():
+    """Use committed release notes and the local tag to recognize a candidate."""
+    def read(*argv):
+        return subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+
+    try:
+        head = read("git", "rev-parse", "HEAD").strip()
+        manifest = read("git", "show", f"{head}:Cargo.toml")
+        version = re.search(r'^version = "([^"]+)"$', manifest, re.MULTILINE)
+        if not version:
+            return False
+        version = version[1]
+        changelog = read("git", "show", f"{head}:CHANGELOG.md")
+        heading = next((line for line in changelog.splitlines() if line.startswith("## ")), "")
+        if not re.fullmatch(rf"## v{re.escape(version)} (?:—|-) [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}", heading):
+            return False
+        channel_script = Path(__file__).resolve().with_name("release-channel.sh")
+        _, tag = read(str(channel_script), version).split()
+        ref = f"refs/tags/{tag}"
+        if not read("git", "tag", "--list", tag).strip():
+            return True  # The committed version is ready for its tag.
+        return read("git", "rev-parse", f"{ref}^{{commit}}").strip() == head
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # An unavailable candidate check must never stop the suite.
+        return False
+
+
 def failure_report(root, road):
     """Give simultaneous nextest runs separate JUnit reports, preserving their console output."""
     report = root / f"{road}.xml"
@@ -841,6 +868,10 @@ def main():
         result = 1
         try:
             print(f"Completion record: {record.path}", flush=True)
+            if args.both_roads and os.environ.get("MESIMON_RELEASE_PREPARE") != "1" and not is_release_candidate():
+                print("A two-road stamp from before the version bump won't match the release commit.\n"
+                      "Run ci/release-prepare.sh after the version bump to get the stamp that counts.",
+                      file=sys.stderr, flush=True)
             result = run(args, command, passes, release_gate, record)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(str(exc), file=sys.stderr)
