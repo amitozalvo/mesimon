@@ -7265,7 +7265,10 @@ impl Daemon {
     /// and a dialog's answer is what ends it.
     fn control_input_in_flight(&self, id: uuid::Uuid) -> bool {
         self.control.pending.contains_key(&id)
-            && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id))
+            && !self
+                .queued
+                .iter()
+                .any(|q| matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id))
     }
 
     /// Why a phone's key may not go into `id`'s pane yet (T-1218): input
@@ -7693,8 +7696,13 @@ impl Daemon {
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
         }
-        let Some(q) = self.queued.iter().find(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id))
-        else {
+        // A send-now answers a pane's queued ask alone: a Codex tier switch's
+        // wake waits for its runtime's stop. A take-back takes either.
+        let Some(q) = self.queued.iter().find(|q| match q.seat {
+            QueuedSeat::Pane(s) => s == id,
+            QueuedSeat::Wake(s) => s == id && send_now.is_none(),
+            _ => false,
+        }) else {
             return Reply::Rejected { message: "nothing queued on this session".into() };
         };
         let ticket = q.ticket;
@@ -7995,15 +8003,21 @@ impl Daemon {
         // Only the entry carrying this delivery's words goes with it
         // (T-1679, Carbon B1): one it waits behind is another's.
         let owned = self.control_owns(id);
+        // The queue slot is read before the delivery goes (T-1679, Carbon
+        // B1-R3): a delivery in flight spares an unrelated queued ask, and
+        // one riding a Codex tier switch takes its queued wake words.
+        let queued_owned = self.control_owns_queued(id);
         let p = self.control.pending.remove(&id)?;
         // An ask staged for agy's original pane whose dispatch was written
         // stays (T-1672, Carbon B2): its words may be in that box, and the
         // queue file keeps what it keeps.
         let queued = self.queued.len();
-        self.queued.retain(|q| {
-            !matches!(q.seat, QueuedSeat::Pane(s) if s == id)
-                || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
-        });
+        if queued_owned {
+            self.queued.retain(|q| {
+                !matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id)
+                    || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
+            });
+        }
         if self.queued.len() != queued {
             self.persist_queue();
         }
@@ -23375,7 +23389,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
-            owed: None,
+            owed: Some(op),
         };
         b.d.control.pending.insert(id, p);
         assert!(b.d.prepare_staged_queue(id, op, Some("elsewhere"), None).is_err());
@@ -24005,6 +24019,7 @@ mod seat_control_tests {
             (true, "ack"),
             (true, "held"),
             (true, "withdrawn"),
+            (true, "take back"),
         ] {
             let case = format!("codex {codex}, {end}");
             let desk = DeviceKeys::generate();
@@ -24028,6 +24043,15 @@ mod seat_control_tests {
             }
             b.d.drain_queue();
             assert_eq!(heard(&b, b.grant, 31), None, "{case}: nothing settled at the relaunch");
+            if codex && end == "take back" {
+                b.d.drain_queue();
+                assert!(matches!(b.d.queued[0].seat, QueuedSeat::Wake(w) if w == id));
+                let taken = b.d.drop_queued_ask(ticket);
+                assert!(matches!(taken, Response::Ok), "{case}: {taken:?}");
+                assert!(b.d.queued.is_empty(), "{case}");
+                assert!(!b.d.control.pending.contains_key(&id), "{case}: delivery gone");
+                continue;
+            }
             if codex {
                 // Parked for its runtime's stop: the words wait as its wake,
                 // and the delivery with them, carried by no entry yet.
@@ -24041,6 +24065,10 @@ mod seat_control_tests {
                     b.d.control.withheld.insert(b.phone.id());
                     b.d.control_tick();
                     assert!(!b.d.control.pending.contains_key(&id), "{case}: withdrawn");
+                    assert!(b.d.queued.is_empty(), "{case}: wake words taken back");
+                    b.d.board.sessions[0].codex_stopping = false;
+                    b.d.drain_queue();
+                    assert!(b.d.owed.is_empty(), "{case}: never delivered after");
                     continue;
                 }
                 // Its runtime confirmed the stop.
@@ -24215,6 +24243,13 @@ mod seat_control_tests {
             assert_eq!(b.d.control.pending.get(&id).and_then(|p| p.owed), Some(r1), "{drop}");
             assert_eq!(b.d.owed.get(&id).map(|o| o.receipt_id), Some(r1), "{drop}");
             assert_eq!(heard(&b, b.grant, 37), None, "{drop}: nothing settled");
+            if drop == "replace" {
+                // Cancelling the delivery in flight drops its entry and
+                // spares the desk's queued ask.
+                b.d.control_cancel(id);
+                assert!(!b.d.owed.contains_key(&id), "{drop}: its entry");
+                assert_eq!(b.d.queued.len(), 1, "{drop}: the desk's ask stays");
+            }
         }
     }
 

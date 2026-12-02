@@ -58999,3 +58999,18 @@ been handed the crown's frame, which a real bridge cannot do. They now poll firs
       then a hold and a withdrawal at the turn's end.
     - `dropping_a_desk_ask_spares_a_phones_delivery_in_flight`: a forget, a take-back and a
       replacement.
+
+### Round 4: Carbon's third hold (B1-R3, m1-R3)
+
+- **B1-R3.** `control_cancel_kept` reads the queue slot before the delivery goes, and removes
+  queued entries only then, for a pane or its Codex tier-switch wake. A delivery already in
+  flight no longer deletes an unrelated desk or crown ask. A browser withdrawn while riding a
+  tier switch takes its queued wake words, so the wake never delivers them as the board's.
+  `park_ask`, `take_queued`, `take_queued_non_peer` and `control_input_in_flight` match the
+  wake as well as the pane. A take-back reaches a wake. A send-now still answers a pane only,
+  so a wake waiting for its runtime's stop is never popped mid-stop.
+- **m1-R3.** `prepare_staged_queue` and `confirm_staged_queue` settle the phone's delivery
+  only when the staged entry carries it (`control_rides`).
+- **Tests.** The tier-switch test asserts the wake words are taken back on withdrawal and are
+  not delivered after the stop, and covers a take-back of a Codex wake. The in-flight test
+  cancels the delivery and asserts the desk's ask stays.

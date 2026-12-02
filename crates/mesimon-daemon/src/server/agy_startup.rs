@@ -347,7 +347,9 @@ impl Daemon {
         }
         // The paste follows at once (T-1674, Astra round 8 H4a): from here a
         // phone's delivery ended reads `unknown`.
-        self.control_pasted(id);
+        if self.control_rides(id, op) {
+            self.control_pasted(id);
+        }
         Ok(())
     }
 
@@ -472,7 +474,9 @@ impl Daemon {
                 self.persist_queue();
                 // The transcript holds the words: a phone's delivery is
                 // `submitted`, its owed entry gone or not (T-1672, Carbon B2).
-                self.control_submitted(id);
+                if self.control_rides(id, op) {
+                    self.control_submitted(id);
+                }
                 self.broadcast();
             }
         }

@@ -20250,7 +20250,7 @@ impl Daemon {
         if peer.is_none() {
             if let Some(id) =
                 self.queued.iter().find(|q| q.ticket == ticket).and_then(|q| match q.seat {
-                    QueuedSeat::Pane(id) => Some(id),
+                    QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => Some(id),
                     _ => None,
                 })
             {
@@ -21109,7 +21109,7 @@ impl Daemon {
         // Read before the entries leave: a staged entry is the queue's slot
         // (T-1679, Carbon B1-R2), and a delivery in flight is none of it.
         let first_seat = match self.queued[i].seat {
-            QueuedSeat::Pane(id) if self.control_owns_queued(id) => Some(id),
+            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) if self.control_owns_queued(id) => Some(id),
             _ => None,
         };
         let mut entries = Vec::new();
@@ -21143,7 +21143,7 @@ impl Daemon {
         // Read before the entries leave: a staged entry is the queue's slot
         // (T-1679, Carbon B1-R2), and a delivery in flight is none of it.
         let first_seat = match self.queued[i].seat {
-            QueuedSeat::Pane(id) if self.control_owns_queued(id) => Some(id),
+            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) if self.control_owns_queued(id) => Some(id),
             _ => None,
         };
         let mut entries = Vec::new();
