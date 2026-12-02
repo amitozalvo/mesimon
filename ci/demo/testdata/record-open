@@ -1,0 +1,3 @@
+#!/bin/sh
+# Record what the real opener dispatches without launching a browser.
+printf '%s\n' "$@" >> "${0%/*}/opened"

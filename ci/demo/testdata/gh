@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Offline readings for demo/walk. #41 is listed, #42 is only read on hover."""
+import json
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+with Path(__file__).with_name("gh.jsonl").open("a") as calls:
+    calls.write(json.dumps(args) + "\n")
+if args[:4] == ["auth", "status", "--hostname", "github.com"] and args[4:] in ([], ["--active"]):
+    sys.exit(0)
+
+if "--repo" not in args or args[args.index("--repo") + 1] != "github.com/demo/walk":
+    sys.exit("testboard gh: unknown repository")
+listed = args[:2] == ["pr", "list"]
+if not listed and args[:3] not in (["pr", "view", "41"], ["pr", "view", "42"]):
+    sys.exit("testboard gh: unknown read")
+number = 41 if listed else int(args[2])
+pr = {"number": number, "title": "Check the page proof" if number == 41 else "Fix proof spacing",
+      "url": f"https://github.com/demo/walk/pull/{number}", "state": "OPEN",
+      "headRefOid": "ab" * 20, "headRefName": "proof", "baseRefName": "main", "reviewDecision": "APPROVED",
+      "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
+print(json.dumps([pr] if listed else pr))

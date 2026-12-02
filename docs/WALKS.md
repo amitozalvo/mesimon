@@ -26,7 +26,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 3 | Select an answered / applied hand. | Its `↳ Your answer` / `↳ You applied it` rows stay unmuted and readable while unrelated transcript rows recede. |
 | 4 | With the ask field open (`Mode::Input`), hover a ticket key (`T-123`) and an uncached PR link in the transcript; Ctrl+click each. | Both tooltips draw, the PR tooltip loads details, Ctrl+click opens safely, typed draft words survive. |
 | 5 | Answer a hand whose asking session is idle with background tasks running (`StopReason::Background`). | Delivered at once, not stalled in `queued`. |
-| 6 | Live `agy` turn running tools (`Read` / `Bash`). | One thinking line, tools below it (no duplicate truncated thought in the fade band); no shimmer on `agy`'s persisted thinking block. |
+| 6 | Open a running `agy` turn with `Read` and `Bash` in the live pane. | One thinking line, tools below it (no duplicate truncated thought in the fade band); no shimmer on `agy`'s persisted thinking block. |
 | 7 | `{` and `}` in ticket preview, diff and releases. | Each steps a quarter page, not a half. |
 | 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
 
@@ -43,8 +43,8 @@ Row 8, at both widths:
 ## Running a walk
 
 **TUI.** Lay a board and drive its client in a separate tmux server, reading frames with
-`capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80x24 unless
-the row says otherwise.
+`capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80×24 unless a row specifies a size.
+Rows 4 and 6 use 120×30 so the ticket page has room for the session rail and its live preview.
 
 ```sh
 ci/demo/testboard <scenario> --bin <mesimon> --exec <driver command>
@@ -56,7 +56,54 @@ tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SO
 -d -x 80 -y 24 "$MESIMON_BIN"`, send keys with `send-keys`, read with `capture-pane -ep`. Use
 `--hold` instead when the driver is external (stdin kept open; EOF disposes). Scenarios:
 `ci/demo/testboard --list`; the `hands-that-stay*` and `answerable-asks` ones cover hands.
-Scripted agents stand in for Claude; row 6 needs a real `agy` (a `[live]` scenario, paid).
+The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
+starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
+
+**Offline rows 4, 5, 6 and 8.** From the checkout root, use a fresh output directory for each
+handover. The driver saves colour-bearing tmux frames (`.ansi`), readable copies (`.txt`), and
+browser screenshots outside the disposable board.
+
+```sh
+out=$(mktemp -d)
+driver="$PWD/ci/demo/walk.py"
+walk() {
+    python3 -B ci/test-run.py -- ci/demo/testboard "$1" --bin target/debug/mesimon --exec \
+        python3 -B "$driver" "$2" "$out"
+}
+walk walk-forge 4
+walk walk-background 5
+walk walk-agy 6
+```
+
+- **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first
+  `gh pr view` and Ctrl+click it to record the exact URL. Hover and Ctrl+click T-2, choose the
+  fixture’s **Check now at …** decision to trigger a fresh read of #41’s head, then reopen
+  T-1’s draft. The fixture’s `gh` and URL opener run only on this board.
+- **5.** Read `idle ∙ 1 task` on the card and the page. Answer the hand, then check its
+  delivered receipt, the answer in the recipient pane and the closed hand on the page.
+- **6.** Compare `6-pane.ansi` with `6-final.ansi`. The raw pane has a clipped thought above
+  Read and Bash. The page shows the persisted thought once above both tools. The driver
+  samples its ink through a full shimmer cycle.
+
+Row 8 uses the installed Playwright package from `web/mesophon` and a cached Chromium.
+Pass the browser cache explicitly because testboard gives the driver a temporary home.
+
+```sh
+case "$(uname -s)" in
+    Darwin) pw_cache="$HOME/Library/Caches/ms-playwright" ;;
+    *) pw_cache="${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright" ;;
+esac
+python3 -B ci/test-run.py -- ci/demo/testboard walk-empty --bin target/debug/mesimon --exec \
+    env PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$pw_cache}" \
+    python3 -B "$driver" 8 "$out"
+```
+
+The browser fixture takes the empty daemon snapshot’s columns and tickets. It pairs, reloads,
+and holds crypto initialization while the boot screen is visible. An observer checks pairing
+visibility through to the live board. Inspect `paired-boot`, `zero-running` and
+`relay-unreachable` under `$out/chromium/{phone,desktop}/`, alongside `hands-jump` and
+`doing` from the populated fixtures. The Doing capture uses Nord for its blue running dot.
+[Reference PNGs of boot, the empty board and relay loss](../ci/demo/captures/walk-8/)
 
 **Mesophon.** From `web/mesophon`, one flow, both sizes, then read the PNGs:
 

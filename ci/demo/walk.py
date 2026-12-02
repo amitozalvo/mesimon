@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Drive one docs/WALKS.md row inside testboard --exec. Keep frames in OUTPUT."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import time
+
+from testboard import Wire
+
+ROOT = Path(__file__).resolve().parents[2]
+SGR = re.compile(r"\x1b\[[0-9;:]*m")
+
+
+def wait(read, matches, description, seconds=20):
+    deadline = time.monotonic() + seconds
+    while True:
+        value = read()
+        if matches(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Did not see {description}. Last read:\n{value}")
+        time.sleep(0.1)
+
+
+def board():
+    with Wire(os.environ["TESTBOARD_ORCH_SOCK"]) as wire:
+        return wire.board()
+
+
+def tmux(socket, *args):
+    return subprocess.check_output([os.environ["TESTBOARD_TMUX_BIN"], "-S", os.environ[socket],
+                                    *args], text=True, timeout=10)
+
+
+class Page:
+    def __init__(self, output, width, height):
+        self.output = output
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-e", "COLORTERM=truecolor", "-x", str(width), "-y", str(height),
+                  shlex.quote(os.environ["MESIMON_BIN"]))
+        self.see(" BOARD ")
+
+    def tmux(self, *args):
+        return tmux("TESTBOARD_DRIVER_TMUX_SOCK", *args)
+
+    def keys(self, *keys):
+        self.tmux("send-keys", *keys)
+
+    def frame(self):
+        return self.tmux("capture-pane", "-ep")
+
+    def see(self, *words):
+        return wait(self.frame, lambda frame: all(w in SGR.sub("", frame) for w in words),
+                    " and ".join(words))
+
+    def keep(self, name, *words):
+        frame = self.see(*words)
+        (self.output / f"{name}.ansi").write_text(frame)
+        plain = SGR.sub("", frame)
+        (self.output / f"{name}.txt").write_text(plain)
+
+    def focus(self, key):
+        self.keys("/")
+        self.keys("-l", key)
+        self.keys("Enter")
+        self.see(" BOARD ")
+
+    def select(self, key):
+        self.focus(key)
+        self.keys("Space")
+        self.see(f"TICKET ({key})")
+
+    def hover(self, word, tip):
+        # The preview moves as the live pane arrives. Follow the transcript row
+        # until the tooltip is visible at the current coordinates.
+        point = None
+
+        def follow():
+            nonlocal point
+            frame = SGR.sub("", self.frame())
+            for y, line in enumerate(frame.splitlines(), 1):
+                if "Compare T-2 and" not in line or word not in line:
+                    continue
+                pos = f"{line.index(word) + 2};{y}"  # 1-based, ASCII prefix
+                if pos != point:
+                    self.keys("-l", f"\x1b[<35;{pos}M")
+                    point = pos
+                break
+            return frame
+
+        wait(follow, lambda frame: tip in frame, tip)
+        return point
+
+    def ctrl_click(self, point):
+        self.keys("-l", f"\x1b[<16;{point}M\x1b[<16;{point}m")
+
+
+def delivered(key):
+    ticket = next(t for t in board()["tickets"] if t["short_key"] == key)
+    return [h for h in ticket.get("closed_hands", []) if h["status"] == "delivered"]
+
+
+def forge(output):
+    tmp = Path(os.environ["TESTBOARD_TMP"])
+    page = Page(output, 120, 30)
+    page.select("T-1")
+    page.keep("4-badge", "PR #41 open", "pipeline passed", "approved")
+    page.keys("M-Enter")
+    page.keys("-l", "Retain proof draft")
+    page.see("ASK ", "Retain proof draft", "Compare T-2")
+
+    def views(number):
+        calls = (tmp / "bin/gh.jsonl").read_text().splitlines()
+        return sum(json.loads(line)[:3] == ["pr", "view", str(number)] for line in calls)
+
+    assert views(42) == 0, "the second PR must be uncached before the pointer arrives"
+    point = page.hover("pull/42", "Fix proof spacing")
+    page.keep("4-pr-tooltip", "Fix proof spacing", "CI passed", "Retain proof draft")
+    assert views(42) > 0
+    page.ctrl_click(point)
+    opened = tmp / "bin/opened"
+    wait(lambda: opened.read_text().splitlines() if opened.exists() else [],
+         lambda urls: urls == ["https://github.com/demo/walk/pull/42"], "recorded PR URL")
+
+    point = page.hover("T-2 and", "│ Printer proof")
+    page.keep("4-ticket-tooltip", "│ Printer proof", "Retain proof draft")
+    page.ctrl_click(point)
+    page.see("TICKET (T-2)", "Check the reviewed head")
+    page.keys("Up", "Enter")
+    page.keep("4-check-now", "Check now at", "Hold")
+    before = views(41)
+    page.keys("1")
+    wait(lambda: delivered("T-2"), bool, "the head-bound decision delivered")
+    assert views(41) > before, "the daemon must freshly read the head on the grant"
+    page.keys("C-]")
+    page.see(" BOARD ")
+    page.select("T-1")
+    page.keys("M-Enter")
+    page.keep("4-final", "ASK ", "Retain proof draft", "PR #41 open")
+
+
+def background(output):
+    def parked(b):
+        return any(s["state"] == {"state": "idle", "stop_reason": "background"}
+                   and s.get("tasks_running") == 1 for s in b["sessions"])
+    wait(board, parked, "a stop with one running background task")
+    page = Page(output, 80, 24)
+    page.focus("T-1")
+    page.keep("5-card", "Which paper stock?", "idle ∙ 1 task")
+    page.keys("Space")
+    page.keep("5-page", "NEEDS YOU", "idle ∙ 1 task")
+    page.keys("Up", "Enter")
+    page.see("Your answer ❯")
+    page.keys("-l", "Recycled matte")
+    assert parked(board()), "the asker must still be parked when answered"
+    page.keys("Enter")
+    hand = wait(lambda: delivered("T-1"), bool, "delivery to the parked asker", seconds=10)[0]
+    answer = hand["responses"][0]
+    assert answer["text"] == "Recycled matte"
+    print(f"Delivered after {answer['sent_ms'] - answer['queued_ms']} ms.")
+    page.keep("5-final", "Your answer", "Recycled matte", "answered")
+    pane = tmux("TESTBOARD_TMUX_SOCK", "capture-pane", "-ep", "-t",
+                answer["recipient"]["session"].replace("-", "")[:16])
+    assert "Recycled matte" in SGR.sub("", pane)
+    (output / "5-recipient.ansi").write_text(pane)
+
+
+def agy(output):
+    page = Page(output, 120, 30)
+    page.select("T-1")
+    thought = "Checking the proof before running the layout tests."
+    rows = ["agy · thinking", thought, "• Read(proof.md)", "• Bash(cargo test)", "Running command"]
+    page.see(*rows)
+    seat = board()["sessions"][0]
+    assert seat["kind"] == "agy" and seat["state"]["state"] == "running"
+    raw = tmux("TESTBOARD_TMUX_SOCK", "capture-pane", "-ep", "-t", seat["id"].replace("-", "")[:16])
+    (output / "6-pane.ansi").write_text(raw)
+    assert "Checking the proof before running..." in SGR.sub("", raw)
+    assert "esc to cancel" in SGR.sub("", raw)
+    # Read the colour-bearing cells through several spinner frames. A crest
+    # would split or recolour the persisted thought even if its words stayed.
+    styles = set()
+    # Two 2.4 s sweeps and the 1.6 s rest (theme::shimmer_crest).
+    until = time.monotonic() + 6.5
+    while time.monotonic() < until:
+        frame = page.frame()
+        plain = SGR.sub("", frame)
+        assert plain.count("Checking the proof before") == 1 and plain.count("agy · thinking") == 1
+        positions = [plain.index(word) for word in rows]
+        assert positions == sorted(positions), "tools moved above the persisted thought"
+        line = next(line for line in frame.splitlines() if thought in SGR.sub("", line))
+        styles.add(line.split(thought)[0])
+        assert thought in line, "ink changed inside the persisted thought"
+        time.sleep(0.12)
+    assert len(styles) == 1, "ink changed across frames"
+    page.keep("6-final", *rows)
+
+
+def mesophon(output):
+    b = board()
+    assert not b["tickets"] and not b["sessions"], "walk-empty must have no tickets or sessions"
+    snapshot = {"columns": [c["name"] for c in b["columns"]], "tickets": b["tickets"]}
+    env = dict(os.environ, MESOPHON_WALK_BOARD=json.dumps(snapshot))
+    for size in ("phone", "desktop"):
+        subprocess.run(["node", str(ROOT / "web/mesophon/ux.test.js"), "--cell", str(output),
+                        "chromium", size, "chalk", "hands", "chat", "empty-boot"],
+                       check=True, env=env)
+
+
+if __name__ == "__main__":
+    rows = {"4": forge, "5": background, "6": agy, "8": mesophon}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("row", choices=rows)
+    parser.add_argument("output", type=Path, help="directory outside the disposable board")
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    rows[args.row](output)
+    print(f"Row {args.row} captured in {output}.")

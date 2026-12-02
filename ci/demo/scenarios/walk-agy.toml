@@ -1,0 +1,7 @@
+title = "Offline agy tool turn"
+start_here = ["Open Inspect the proof. Read the thinking block, the live tools below it and the composer in the agent pane."]
+
+[[ticket]]
+name = "proof"
+title = "Inspect the proof"
+provider = "agy"

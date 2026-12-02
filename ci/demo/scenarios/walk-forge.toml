@@ -1,0 +1,40 @@
+title = "Offline PR walk"
+offline_forge = true
+start_here = ["Open Proof review, type a draft, then hover and Ctrl+click the PR and T-2 in the conversation."]
+
+[[ticket]]
+name = "review"
+title = "Proof review"
+description = """
+## Summary
+
+https://github.com/demo/walk/pull/41
+"""
+steps = [
+    { reply = "Compare T-2 and https://github.com/demo/walk/pull/42 before sending." },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "proof"
+title = "Printer proof"
+
+[[ticket.steps]]
+call = "raise_hand"
+[ticket.steps.args]
+reason = "Check the reviewed head of PR #41?"
+[ticket.steps.args.ask]
+kind = "decision"
+why = "Check that the printer is reviewing the current proof."
+url = "https://github.com/demo/walk/pull/41"
+options = ["Check now at abababababababababababababababababababab", "Hold"]
+[ticket.steps.args.ask.forge_target]
+forge = "github"
+project = "demo/walk"
+number = 41
+action = "review"
+head_oid = "abababababababababababababababababababab"
+grant = "Check now at abababababababababababababababababababab"
+
+[[ticket.steps]]
+turn = "end"

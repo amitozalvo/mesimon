@@ -33,6 +33,8 @@ import termios
 import threading
 import time
 import tty
+import uuid
+from datetime import datetime, timezone
 
 # Claude Code's own answers to the probes a daemon may run on its binary.
 PROBES = {
@@ -174,6 +176,9 @@ class Agent:
         key = os.environ.get("MESIMON_TICKET", "")
         self.part = board.get("agents", {}).get(key) or {"name": key or "agent", "steps": []}
         self.name = self.part.get("name") or key
+        self.transcript = None
+        if any("reply" in step for step in self.part.get("steps", [])):
+            self.transcript = os.path.join(self.dir, f"{uuid.uuid4()}.jsonl")
         self.settings = load_json_arg(flag(argv, "--settings"))
         mcp = load_json_arg(flag(argv, "--mcp-config")) or {}
         self.server = (mcp.get("mcpServers") or {}).get("mesimon")
@@ -215,8 +220,12 @@ class Agent:
         self.turn_open = True
         self.typed_in_turn = 0
 
-    def turn_end(self):
-        self.hook("Stop", {"stop_hook_active": False})
+    def turn_end(self, background=False):
+        tasks = []
+        if background:
+            tasks.append({"id": "proof", "type": "subagent", "status": "running",
+                          "description": "Checking the proof"})
+        self.hook("Stop", {"stop_hook_active": False, "background_tasks": tasks})
         self.turn_open = False
         self.mark("turn-ended")
 
@@ -313,12 +322,21 @@ class Agent:
                 self.call(step["call"], step.get("args") or {}, bool(step.get("show")))
             elif "wait" in step:
                 time.sleep(float(step["wait"]))
+            elif "reply" in step:
+                with open(self.transcript, "a") as f:
+                    row = {
+                        "uuid": str(uuid.uuid4()), "type": "assistant",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": step["reply"]}]},
+                    }
+                    f.write(json.dumps(row) + "\n")
+                self.pane.say(step["reply"])
             elif "say" in step:
                 self.pane.say(step["say"])
-            elif step.get("turn") == "end":
+            elif "turn" in step:
                 with self.state:
                     if self.turn_open:
-                        self.turn_end()
+                        self.turn_end(background=step["turn"] == "background")
             if "mark" in step:
                 self.mark(step["mark"])
 
@@ -391,7 +409,10 @@ class Agent:
         try:
             self.pane.start()
             self.pane.say(f"scripted agent · {self.name} · no model, no quota")
-            self.hook("SessionStart", {"source": "startup"})
+            start = {"source": "startup"}
+            if self.transcript:
+                start["transcript_path"] = self.transcript
+            self.hook("SessionStart", start)
             self.mark("started")
             self.keys()
         finally:

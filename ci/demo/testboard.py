@@ -27,14 +27,17 @@ checkout's.
 A scenario is one TOML file:
 
     title = "…"                          the board's README heading
+    empty = true                         optional: no tickets, seats or Start here
+    offline_forge = true                 optional: demo/walk origin, canned gh, recorded opens
     start_here = ["…", …]                the person's steps, one to five, numbered on
                                          a "Start here" ticket atop the first column
-    [[ticket]]  name, title, crown?, description?, column?, agent = false?
+    [[ticket]]  name, title, crown?, description?, column?, agent = false?, provider = "agy"?
       move_to = "<column>"               move after filing, including into work-only columns
       steps = [ … ]                      its scripted agent's part, played in the turn
                                          its launch words start, one kind per step:
         { call = "<tool>", args = {…}, show? }   a board tool; show prints the receipt
-        { wait = <seconds> }  { say = "…" }      { turn = "end" }
+        { wait = <seconds> }  { say = "…" }      { turn = "end" | "background" }
+        { reply = "…" }                          an assistant reply in the transcript and pane
         mark = "<name>" on any step       recorded for --check's `until`
       [ticket.ask_history]               persisted history on the disposable ticket at startup:
                                          sent, first_send_seconds_ago, model, input_tokens
@@ -54,8 +57,7 @@ repository (so the board, its daemon and its tmux are its own), and a
 machine files and every agent configuration read or written are that
 directory's, never the person's. The agents are `scripted_agent.py`
 launched in Claude Code's place (`MESIMON_CLAUDE_BIN`, the e2e harness's
-seam, on the hook set's road: `MESIMON_CLAUDE_ROAD=hooks`); Codex and agy
-are pointed at nothing.
+seam, on the hook set's road: `MESIMON_CLAUDE_ROAD=hooks`); Codex is disabled. The offline agy scenario uses the e2e pane fixture.
 
 Leaving the board, or a headless run ending, shuts this board's daemon down over
 its own `orch.sock`, kills its tmux server by its own socket, and removes
@@ -99,7 +101,7 @@ UNTIL_SECONDS = 120
 KEEP_ENV = ("USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
             "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMPDIR", "__CF_USER_TEXT_ENCODING",
             "MESIMON_TMUX_BIN")
-STEP_KEYS = ("call", "wait", "say", "turn")
+STEP_KEYS = ("call", "wait", "say", "reply", "turn")
 # Mesimon's banner and sound ladders' own off (`mesimon-tui/src/notify.rs`).
 QUIET = {"MESIMON_NOTIFY": "off", "MESIMON_SOUND": "off"}
 CHECK_KEYS = ("until", "expect", "type", "settle")
@@ -169,11 +171,16 @@ def validate(sc):
     """The scenario as the launcher reads it, or a ScenarioError naming the
     first thing wrong."""
     steps = sc.get("start_here") or []
-    if not steps or len(steps) > MAX_START_STEPS:
-        raise ScenarioError(f"start_here takes one to {MAX_START_STEPS} steps, not {len(steps)}")
     tickets = sc.get("ticket") or []
-    if not tickets:
+    if sc.get("empty"):
+        if steps or tickets or sc.get("live") or sc.get("check"):
+            raise ScenarioError("an empty board takes no tickets, start steps, live seats or checks")
+    elif not steps or len(steps) > MAX_START_STEPS:
+        raise ScenarioError(f"start_here takes one to {MAX_START_STEPS} steps, not {len(steps)}")
+    elif not tickets:
         raise ScenarioError("a scenario needs at least one [[ticket]]")
+    if sc.get("live") and sc.get("offline_forge"):
+        raise ScenarioError("offline_forge requires a scripted board")
     names = set()
     for t in tickets:
         if not t.get("name") or not t.get("title"):
@@ -189,12 +196,16 @@ def validate(sc):
                     or not isinstance(history.get("model"), str) or not history["model"]):
                 raise ScenarioError(f"{t['name']}: ask_history needs positive sent, "
                                     "first_send_seconds_ago, input_tokens and a model")
+        if t.get("provider") not in (None, "agy"):
+            raise ScenarioError("the scripted providers are Claude (default) and agy")
+        if t.get("provider") and (sc.get("live") or t.get("steps") or t.get("agent") is False):
+            raise ScenarioError("a scripted agy ticket plays the tool turn on its first prompt")
         for s in t.get("steps") or []:
             if sum(k in s for k in STEP_KEYS) != 1 and set(s) - {"mark"}:
                 raise ScenarioError(f"{t['name']}: a step is one of {', '.join(STEP_KEYS)}: {s}")
-            if "turn" in s and s["turn"] != "end":
+            if "turn" in s and s["turn"] not in ("end", "background"):
                 raise ScenarioError(f"{t['name']}: a part's turn starts on its launch words; "
-                                    f"the one turn step is end: {s}")
+                                    f"a turn ends with end or background: {s}")
     try:
         live.validate(sc)
     except live.LiveError as e:
@@ -446,6 +457,10 @@ class TestBoard:
         os.makedirs(self.repo)
         os.makedirs(os.path.join(self.tmp, "bin"))
         path = os.environ.get("PATH", "/usr/bin:/bin")
+        if self.sc.get("offline_forge"):
+            path = os.path.join(self.tmp, "bin") + os.pathsep + path
+            for fixture in ("gh", "record-open"):
+                shutil.copy2(Path(HERE, "testdata", fixture), Path(self.tmp, "bin", fixture))
         with open(os.path.join(self.home, ".profile"), "w") as f:
             f.write(f"PATH={quote(path)}\nexport PATH\n")
         with open(os.path.join(self.home, ".gitconfig"), "w") as f:
@@ -468,7 +483,7 @@ class TestBoard:
         none = os.path.join(self.tmp, "bin", "not-installed")
         self.env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
         self.env.update({
-            "HOME": self.home, "SHELL": "/bin/sh",
+            "HOME": self.home, "SHELL": "/bin/sh", "PATH": path,
             "MESIMON_CLAUDE_BIN": claude, "MESIMON_CLAUDE_ROAD": "hooks",
             "MESIMON_CODEX_BIN": none, "MESIMON_AGY_BIN": none,
             "MESIMON_AGY_HOME": os.path.join(self.home, "agy"),
@@ -477,6 +492,20 @@ class TestBoard:
             "MESIMON_NO_UPDATE_CHECK": "1", "MESIMON_NO_DAEMON_RESTART": "1",
             "MESIMON_DETACHED": "1",
         })
+        if self.sc.get("offline_forge"):
+            self.env.update(MESIMON_OPEN=str(Path(self.tmp, "bin", "record-open")),
+                            MESIMON_GIT_FETCH="0", GIT_ALLOW_PROTOCOL="file")
+        if any(t.get("provider") == "agy" for t in self.sc.get("ticket", [])):
+            fake = Path(self.tmp, "fake_agy.py")
+            shutil.copyfile(Path(HERE, "../../crates/mesimon/tests/common/fake_agy.py"), fake)
+            fake.chmod(0o700)
+            home = Path(self.tmp, "agy-home")
+            home.mkdir()
+            (home / "settings.json").write_text(json.dumps({"trustedWorkspaces": [self.repo]}))
+            (Path(self.tmp) / "lazy-registry").touch()
+            (Path(self.tmp) / "walk-tool-turn").touch()
+            (Path(self.tmp) / "unique-conversations").touch()
+            self.env.update(MESIMON_AGY_BIN=str(fake), MESIMON_AGY_HOME=str(home))
         if self.live:
             # No scripted agent on a live board: its seats are agy's alone.
             self.env["MESIMON_CLAUDE_BIN"] = none
@@ -499,6 +528,8 @@ class TestBoard:
                 f.write(text)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "a test board")
+        if self.sc.get("offline_forge"):
+            self.git("remote", "add", "origin", "https://github.com/demo/walk.git")
         self.paths = BoardPaths(self.repo)
         self.paths.state_dir = os.path.join(state_root, self.paths.proj16)
         self.paths.daemon_log = os.path.join(self.paths.state_dir, "daemon.log")
@@ -510,7 +541,10 @@ class TestBoard:
         self.start_daemon()
         with self.wire(connect_for=30) as w:
             self.pid = w.hello.get("daemon_pid")
-            start, first = self.fill(w)
+            layout = self.fill(w)
+            if layout is None:  # The empty scenario is ready as soon as setup lands.
+                return
+            start, first = layout
         histories = [(t["name"], t["ask_history"]) for t in self.sc["ticket"] if "ask_history" in t]
         if histories:
             # Seed only fresh tickets, with the writer stopped and before any agent starts.
@@ -555,14 +589,17 @@ class TestBoard:
         return Wire(self.paths.orch_sock, client="testboard", connect_for=connect_for)
 
     def fill(self, w):
-        w.request({"cmd": "apply_setup", "template": "kanban", "noun": "PR", "merge_into": "main",
+        merge_into = "pull_requests" if self.sc.get("offline_forge") else "main"
+        w.request({"cmd": "apply_setup", "template": "kanban", "noun": "PR", "merge_into": merge_into,
                    "workspace": "shared_checkout", "agent_tools": "full"})
+        if self.sc.get("empty"):
+            return
         columns = [c["name"] for c in w.board()["columns"]]
         first = columns[0]
         work = "TODO" if "TODO" in columns else columns[min(1, len(columns) - 1)]
         tickets = self.sc["ticket"]
         for t in tickets:
-            tid = w.create_ticket(t.get("column", work), t["title"])
+            tid = w.create_ticket(t.get("column", work), t["title"], tier=t.get("provider"))
             self.ids[t["name"]] = tid
             if t.get("description"):
                 w.write_note(tid, t["description"])
@@ -596,7 +633,7 @@ class TestBoard:
                 continue
             # Launched as Shift+Enter launches: its words submitted, which
             # start the turn its part plays in.
-            r = w.spawn(self.ids[t["name"]], "claude", submit_prompt=True)
+            r = w.spawn(self.ids[t["name"]], t.get("provider", "claude"), submit_prompt=True)
             self.sessions[t["name"]] = r.get("id")
         # The steps once the board's tmux runs, naming the keys it binds.
         leave = leave_keys(tmux_bin(self.bin, self.env.get("PATH")), self.paths.tmux_sock)
@@ -972,7 +1009,7 @@ def main(argv=None):
 
 
 def play(board, args, headless, report):
-    names = [t["name"] for t in board.sc["ticket"] if t.get("agent") is not False]
+    names = [t["name"] for t in board.sc.get("ticket", []) if t.get("agent") is not False]
     if args.check:
         if board.live:
             # The paid check's gate: every ticket's first hand of its own,

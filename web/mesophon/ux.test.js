@@ -44,7 +44,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 let origin, output; // Set once in each cell process.
-const fakeCrypto = `export default async function init() {};
+const fakeCrypto = `export default async function init() { if (window.walkBootGate) await window.walkBootGate; };
 export class Browser {
   seed() { return 'test-seed'; } free() {}
   auth(credential) { return JSON.stringify({kind:'auth', credential: credential ?? null}); }
@@ -3154,6 +3154,10 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
 // the pane's screen is one toggle away.
 async function chatFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  // The walk specifies a blue running dot. Nord supplies it through the
+  // normal theme preference (Graphite's running dot is teal).
+  if (process.env.MESOPHON_WALK_BOARD)
+    await context.addInitScript(() => localStorage.setItem("mesophon-theme", "nord"));
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
     window.fixture.features.push("transcript");
@@ -3199,6 +3203,9 @@ async function chatFlow(browser, engineName, size, viewport) {
     // reply's markdown drawn, and the page before waiting above.
     assert.equal(await rowCount(), 8);
     assert((await chat.locator(".chat-doing").textContent()).includes("Run the whole suite"));
+    assert(await chat.locator(".chat-doing .dot").isVisible());
+    assert.equal(await chat.locator(".chat-doing svg").count(), 0);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-doing.png`) });
     // T-1476: a turn with no step yet reads as thinking, and the words the
     // agent is writing show under the rows before the transcript has them.
     const state = await page.evaluate(() => fixture.tickets[0].agent.state);
@@ -5556,6 +5563,87 @@ async function keptFlow(browser, engineName) {
   }
 }
 
+// Observe every change of screen through reload, including before the test can query it.
+function watchPairing() {
+  window.pairingShown = false;
+  new MutationObserver(() => {
+    const pair = document.querySelector("#onboarding");
+    if (pair && !pair.hidden) window.pairingShown = true;
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+}
+
+// Hold the paired reload at the real app's asynchronous crypto initialization.
+// This makes the first rendered screen observable for a whole screenshot.
+async function emptyBootFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
+  try {
+    await context.addInitScript(fixture);
+    const page = await context.newPage();
+    const shot = (name) => page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
+    // The testboard driver supplies the empty daemon snapshot's columns and tickets.
+    // The same flow can run directly in the UX matrix with its usual wire fixture.
+    const empty = JSON.parse(process.env.MESOPHON_WALK_BOARD || '{"tickets":[]}');
+    assert.deepEqual(empty.tickets, []);
+    const setEmpty = (board) => {
+      const snapshot = fixture.snapshot.bind(fixture);
+      fixture.tickets = board.tickets;
+      fixture.snapshot = () => ({ ...snapshot(), ...board });
+    };
+    const liveAndEmpty = () => document.querySelector("#shell")?.dataset.link === "live" &&
+      document.querySelector("#tickets")?.textContent.includes("no tickets yet");
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.evaluate(setEmpty, empty);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await until(page, liveAndEmpty);
+    await page.addInitScript(() => {
+      window.walkBootGate = new Promise(resolve => { window.resumeBoot = resolve; });
+    });
+    await page.addInitScript(watchPairing);
+    await page.reload({ waitUntil: "commit" });
+    await page.locator("#booting").waitFor();
+    assert(await page.locator("#shell").isHidden());
+    assert(await page.locator("#onboarding").isHidden());
+    await until(page, () => Number(getComputedStyle(document.querySelector("#booting")).opacity) === 1);
+    await shot("paired-boot");
+    await page.evaluate(setEmpty, empty);
+    await page.evaluate(() => window.resumeBoot());
+    await until(page, liveAndEmpty);
+    assert.equal(await page.evaluate(() => window.pairingShown), false, "no pairing flash across reload");
+    const pill = page.locator("#link-pill:visible .pill");
+    assert.equal(await pill.innerText(), "Live");
+    assert.equal(await pill.locator(".pips").count(), 0);
+    assert.equal(await pill.locator(".pill-word").evaluate(n => getComputedStyle(n).borderLeftWidth), "0px");
+    await shot("zero-running");
+    // Return after the absence that used to surface the digest.
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      const now = Date.now;
+      Date.now = () => now() + 6 * 60000;
+      try {
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+        fixture.update();
+      } finally {
+        Date.now = now;
+      }
+    });
+    assert.equal(await page.locator("#digest").count(), 0);
+    await page.evaluate(() => {
+      fixture.relayDown = true;
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "relay");
+    assert.equal(await pill.innerText(), "Relay unreachable");
+    assert.equal(await page.locator("#away-note:visible, .hero:visible").count(), 0);
+    await shot("relay-unreachable");
+  } finally {
+    await context.close();
+  }
+}
+
 async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   const context = await browser.newContext({
     viewport,
@@ -5565,15 +5653,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     serviceWorkers: "block",
   });
   await context.addInitScript(fixture);
-  // T-1656: every change the page makes is read for the pairing page
-  // shown, so a paired browser's reload can say it never drew it.
-  await context.addInitScript(() => {
-    window.pairingShown = false;
-    new MutationObserver(() => {
-      const pairing = document.getElementById("onboarding");
-      if (pairing && !pairing.hidden) window.pairingShown = true;
-    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
-  });
+  await context.addInitScript(watchPairing);
   await context.route("**/pkg/mesimon_web.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
   );
@@ -7600,7 +7680,7 @@ const viewports = {
   phone: { width: 390, height: 844 },
 };
 const flows = {
-  navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
+  "empty-boot": emptyBootFlow, navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow,

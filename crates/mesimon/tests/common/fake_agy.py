@@ -264,6 +264,7 @@ def main():
         return
     if sys.argv[1:] == ["models"]:
         return models()
+    walk_tools = os.path.isfile(os.path.join(HERE, "walk-tool-turn"))
     os.makedirs(CUES, exist_ok=True)
     log("agy-argv.jsonl", sys.argv[1:])
     folder, settings_path = value("--add-dir"), value("--settings")
@@ -577,6 +578,16 @@ def main():
         user_input = words + "\n" if words.startswith(("[Approved] ", "[Rejected] ")) else words
         hook("PreInvocation", {"invocationNum": 0, "initialNumSteps": st["steps"],
                                "lastUserInput": user_input})
+        if walk_tools and fresh:
+            thought = "Checking the proof before running the layout tests."
+            step(st["conversation"], {"step_index": st["steps"], "source": "MODEL",
+                 "type": "PLANNER_RESPONSE", "thinking": thought,
+                 "tool_calls": [{"name": "read_file", "args": {"Path": "proof.md"}},
+                                {"name": "run_command", "args": {"CommandLine": "cargo test"}}]})
+            st["steps"] += 1
+            st["history"].extend(["Checking the proof before running...", "",
+                                  "• Read(proof.md)", "• Bash(cargo test)"])
+            st["spinner"] = "⣿ Running command... 2s"
         report("working")
 
     def submit():
@@ -904,7 +915,7 @@ def main():
         paint()
         pending = b""
         deadline = time.time() + 120
-        while time.time() < deadline:
+        while walk_tools or time.time() < deadline:
             ready, _, _ = select.select([fd], [], [], 0.05)
             if ready:
                 pending += os.read(fd, 65536)

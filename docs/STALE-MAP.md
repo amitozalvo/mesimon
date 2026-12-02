@@ -59250,3 +59250,19 @@ queue drained on the combined client and composer sample. A later facts-only
 sample invalidates that reading. The automatic path rechecks both the
 recipient and the person's input before publishing a bound Start. A board
 handover settles the volatile queue or follows the exact outstanding dispatch.
+
+## Offline handover walks for forge reads, background delivery, agy and Mesophon (T-1675)
+
+Rows 4, 5, 6 and 8 now replay on disposable testboards. The forge fixture lists #41,
+reads #42 on first hover, records the opened URL, and answers the fresh head check
+when the person selects the #41 decision. A scripted Stop with one running subagent
+puts the real session in `Idle { Background }`. The walk delivered its answer
+in under a second and showed it in the recipient pane. The agy e2e fixture puts a clipped
+thought above Read and Bash while its transcript holds the full thought. A 120×30
+client shows the preview and rail together. At 80 columns the rail fills the page.
+
+A live forge and a paid provider were unnecessary to exercise these rendering and
+delivery paths. A screenshot taken after load could miss a pairing flash, so the
+Chromium fixture holds initialization on a paired reload, watches pairing visibility
+through the transition, and captures the empty live board and relay loss at both widths.
+Commands and capture names are in `docs/WALKS.md`.

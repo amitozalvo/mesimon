@@ -1,0 +1,10 @@
+title = "Background hand delivery"
+start_here = ["Open Paper order. Answer its question while the proof check runs, then read the answer in the agent pane."]
+
+[[ticket]]
+name = "paper"
+title = "Paper order"
+steps = [
+    { call = "raise_hand", args = { reason = "Which paper stock?", ask = { kind = "question", why = "The order needs a stock." } } },
+    { turn = "background" },
+]
