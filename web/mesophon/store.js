@@ -1801,6 +1801,8 @@ export class Store {
         if (own && item.kind === "board") this.cluster.remembered(key, item.board, item.at);
         this.takeShelved(item);
       }
+      // A team board on one computer keeps where its sessions were seen (T-1670).
+      if (own && this.active.team && this.peersKnown(key)) this.persistPeers(key);
       this.sync();
       return;
     }
@@ -3082,6 +3084,18 @@ export class Store {
     if (this.mailbox?.ready) this.mailReady();
     this.sync();
   }
+  // Whether the board on screen may be on several computers (T-1670): several
+  // reached, a team board (a seat's others can be asleep, removed or not yet
+  // named), or the kept computers still being read. Only a board known to be
+  // on one computer alone seals a session no computer was seen running.
+  maySpan(board = this.active?.pin.board) {
+    return this.cluster.size > 1 || !!this.active?.team || (this.peersLoaded.has(board) && !this.peersRead.has(board));
+  }
+  // Whether what was kept of a board's computers is read back, so a write
+  // keeps it rather than an empty list.
+  peersKnown(board = this.active?.pin.board) {
+    return !this.storage?.readPeers || this.peersRead.has(board);
+  }
   persistPeers(id = this.active?.pin.board) {
     if (!id || !this.storage?.savePeers) return;
     const peers = (this.peerLists.get(id) || []).map(({ device, name, pin }) => ({ device, name, ...(pin ? { pin } : {}) }));
@@ -3134,7 +3148,9 @@ export class Store {
     const merged = this.cluster.merged();
     if (!merged) return undefined;
     this.leadKey = merged.lead;
-    if (this.cluster.size > 1) this.persistPeers(chosen.pin.board);
+    // A team board on one computer keeps where its sessions were seen too
+    // (T-1670), once what was kept is read.
+    if (this.cluster.size > 1 || (chosen.team && this.peersKnown(chosen.pin.board))) this.persistPeers(chosen.pin.board);
     return { ...merged.reply, tickets: merged.reply.tickets.map((t) => this.asleepCard(t)) };
   }
   // A card whose session's computer is asleep takes no words live.
@@ -4165,13 +4181,13 @@ export class Store {
       this.refuse(entry, `Not sent: ${route.name} holds this ticket now, and this page has not seen its agent there yet.`);
       return;
     }
-    // A board on several computers seals a session only to the one this page
-    // saw it on (T-1670), never on a remembered card's word alone: a card
-    // kept whole by an older page can name one computer beside another's
-    // session.
+    // A board that may be on several computers seals a session only to the
+    // one this page saw it on (T-1670), never on a remembered card's word
+    // alone: a card kept whole by an older page can name one computer beside
+    // another's session.
     const board = this.active.pin.board;
     const to = owner || board;
-    if (this.cluster.size > 1 && !this.cluster.sessionOn(ticket.id, to, session)) {
+    if (this.maySpan(board) && !this.cluster.sessionOn(ticket.id, to, session)) {
       const name = route?.name || this.cluster.host(to)?.name || "your computer";
       this.refuse(entry, `Not sent: this page has not seen this ticket's agent on ${name} yet. Send it again once ${name} answers.`);
       return;

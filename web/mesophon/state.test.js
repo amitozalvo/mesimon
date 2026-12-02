@@ -4940,3 +4940,107 @@ test("H8: a prompt moved off an asleep computer goes live only to the computer s
   moved("u2", "s2");
   assert.deepEqual([b.sent.at(-1).op, b.sent.at(-1).session, b.sent.at(-1).queued], ["prompt", "s2", true]);
 });
+
+// ---- T-1670 cold review B1: a board that may span computers while one is known ----------
+// MacBook (`ctl-a`) paired on a team board; Studio is kept in its peers. A
+// page from before the upgrade kept the board whole: its card names MacBook,
+// or no holder, beside Studio's session.
+async function teamReload(t, { kept = { peers: [studioKept] }, holder = HEX("a"), session = "uuid-studio", team = HEX("7"), peersLate = false } = {}) {
+  const made = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
+  const { store, entry } = made;
+  Object.assign(entry, { device: HEX("a"), ...(team && { team }) });
+  t.mock.method(store, "detail", () => {});
+  const shown = new BoardState();
+  shown.update(boardOf([card("u1", working(session), holder ? takenOver(holder, 50) : {})], { ...(team && { team_board: team }), host_device: HEX("a") }));
+  store.storage.readBoard = async () => ({ snapshot: shown.snapshot(), savedAt: Date.now() - 60000 });
+  const peers = Promise.withResolvers();
+  if (peersLate) store.storage.readPeers = () => peers.promise;
+  const sealed = [];
+  const mail = store.crypto.mail;
+  store.crypto.mail = (pin, body) => (sealed.push([JSON.parse(pin).board, JSON.parse(body).session]), mail(pin, body));
+  store.openBoard(entry);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(store.cluster.size, 1, "one computer known");
+  assert.equal(store.board?.tickets.find((x) => x.id === "u1")?.agent?.session, session, "the saved board is read");
+  store.board.selected = "u1";
+  store.sync();
+  store.entry.draft = "carry on";
+  return { ...made, sealed, peers };
+}
+const sendIt = (store) => {
+  store.entry.draft ||= "carry on";
+  store.submitPrompt();
+};
+
+for (const holder of [HEX("a"), null]) for (const team of [HEX("7"), null]) {
+  test(`B1 repro 1: the saved board read before the kept computers, ${holder ? "MacBook named" : "no holder"}, ${team ? "team" : "no team"} board, seals nothing (T-1670)`, async (t) => {
+    const { store, sealed, peers, saved } = await teamReload(t, { holder, team, peersLate: true,
+      kept: { peers: [studioKept], seats: { "uuid-studio": HEX("c") } } });
+    assert.equal(store.peersRead.has("ctl-a"), false, "the kept computers are still being read");
+    assert.equal(store.routeOf("u1")?.unreachable, undefined, "nothing says MacBook is out of reach");
+    sendIt(store);
+    assert.deepEqual(sealed, [], "never Studio's session under MacBook's pin");
+    assert.match(store.entry.delivery, /not seen this ticket's agent/);
+    assert.deepEqual(saved, []);
+    peers.resolve({ peers: [studioKept], seats: { "uuid-studio": HEX("c") } });
+    await peers.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(store.cluster.size, 2);
+    sendIt(store);
+    assert.ok(!sealed.some(([pin, s]) => pin === "ctl-a" && s === "uuid-studio"), "kept as Studio's: never MacBook's");
+  });
+}
+
+for (const degraded of ["no peers kept", "Studio removed"]) for (const holder of [HEX("a"), null]) {
+  test(`B1 repro 2: a team board down to one computer (${degraded}), ${holder ? "MacBook named" : "no holder"}, seals nothing on the card's word (T-1670)`, async (t) => {
+    const kept = degraded === "no peers kept" ? {} : { peers: [studioKept], revoked: [HEX("c")], seats: { "uuid-studio": HEX("c") } };
+    const { store, sealed } = await teamReload(t, { holder, kept });
+    assert.equal(store.peersRead.has("ctl-a"), true);
+    sendIt(store);
+    assert.deepEqual(sealed, []);
+    assert.match(store.entry.delivery, /not seen this ticket's agent/);
+  });
+}
+
+test("B1: a team board's answer while its kept computers are read writes nothing over them (T-1670)", async (t) => {
+  const { store, saved, peers, base } = await teamReload(t, { peersLate: true, session: "uuid-mac" });
+  base.online = true;
+  store.onReply(boardOf([card("u1", working("uuid-mac"), takenOver(HEX("a"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
+  assert.deepEqual(saved, [], "nothing written before the read");
+  peers.resolve({ seats: { "uuid-old": "ctl-a" } });
+  await peers.promise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  store.onReply(boardOf([card("u1", working("uuid-mac"), takenOver(HEX("a"), 50)), card("u2", working("uuid-new"))], { team_board: HEX("7"), host_device: HEX("a") }));
+  assert.deepEqual(saved.at(-1)?.[1]?.seats, { "uuid-mac": "ctl-a", "uuid-new": "ctl-a" }, "written once read");
+});
+
+test("B1: an upgraded team board on one computer keeps where its session was seen and seals after a reload (T-1670)", async (t) => {
+  for (const word of ["shelf", "answer"]) {
+    const { store, sealed, saved, base } = await teamReload(t, { kept: {}, session: "uuid-mac" });
+    store.crypto.shelf = (_pin, item) => item;
+    const own = boardOf([card("u1", working("uuid-mac"), takenOver(HEX("a"), 50))], { team_board: HEX("7"), host_device: HEX("a") });
+    if (word === "shelf") store.onShelf([{ kind: "board", at: Date.now(), board: own }]);
+    else {
+      base.online = true;
+      store.onReply(own);
+      base.online = false;
+      store.onBaseLost();
+    }
+    assert.equal(store.cluster.size, 1, word);
+    sendIt(store);
+    assert.deepEqual(sealed, [["ctl-a", "uuid-mac"]], word);
+    const keptNow = saved.at(-1)?.[1];
+    assert.deepEqual(keptNow?.seats, { "uuid-mac": "ctl-a" }, `${word}: kept for a reload`);
+    // The reload: no computer answers, the kept word seals.
+    const again = await teamReload(t, { kept: keptNow, session: "uuid-mac" });
+    sendIt(again.store);
+    assert.deepEqual(again.sealed, [["ctl-a", "uuid-mac"]], `${word}: after the reload`);
+  }
+});
+
+test("B1: a board known to be on one computer alone seals its saved session as before (T-1670)", async (t) => {
+  const { store, sealed } = await teamReload(t, { kept: {}, team: null, holder: null, session: "s1" });
+  assert.equal(store.maySpan(), false);
+  sendIt(store);
+  assert.deepEqual(sealed, [["ctl-a", "s1"]]);
+});

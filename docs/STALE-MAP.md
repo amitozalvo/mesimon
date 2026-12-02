@@ -58203,9 +58203,16 @@ Astra round 7 H7 and H8 (T-1612 R9-web, T-1624 note `01M8THR4MFWXRT64A6VWP1MZBJ`
   seals a session. Tickets and notes are sealed for the board's lead and name no session. Live prompt,
   queue, keys, park and resume go to an awake computer whose daemon refuses a session that is not its
   own (`mesophon.rs` `Some(rec) if session … != Some(rec.id)`). A board on one computer is unchanged.
-- **Refuted:** waiting until the kept peers are read before any seal. In that window the page knows
-  one computer, and a card naming another holder is already refused as out of reach. The wait only made
-  synchronous seals return silently.
+- **Refuted (round 1):** sealing freely while only one computer is known. The cold review (note
+  `01M8TKEWVRYT2CA1JB10HJVDH3`, B1) showed two holes. First, the saved board read before the kept
+  computers: a card naming MacBook, or no holder, beside Studio's session sealed it to MacBook's pin.
+  Second, a team board left with one computer did the same for good. A card naming another holder is
+  refused as out of reach, but these name none or the paired computer. Silently waiting for the read
+  was refuted too: it never seals a solo board's synchronous prompt. The gate is now `maySpan`: several
+  computers reached, a team board, or the kept computers still being read. Only a board known to be on
+  one computer alone seals as before. A team board on one computer keeps `seats` too: from a live
+  answer (`clusterBoard`) and from its own shelf, but only once the kept computers are read
+  (`peersKnown`), so nothing is written over them before.
 - **Changed by this decision:** five T-1634/T-1663 tests sealed `uuid-mini` to Mini on a saved or
   merged card alone, with no reply from Mini. They now model an upgraded page whose kept peers carry
   `seats: { uuid-mini: Mini }`. The legacy case, with no such word, is the new H8 test and is refused.
@@ -58220,3 +58227,14 @@ Astra round 7 H7 and H8 (T-1612 R9-web, T-1624 note `01M8THR4MFWXRT64A6VWP1MZBJ`
   restored; `seats` not persisted; any kept word accepted.
 - `node --test state.test.js assets.test.js` and the three hands reads: 220 green. `ux.test.js`
   chromium phone `shelf`, `mail-prompt`, `chat` and `cluster`: 4/4; the full matrix 136/136. No reruns.
+- Round 1 (B1): 14 tests. Repro 1 runs all four mixes of MacBook named or no holder, team board or
+  not. Repro 2 has a team board with no peers kept, or with Studio removed. Also: an upgraded team
+  board on one computer, by its shelf and by an answer now asleep, keeping `seats` and sealing after a
+  reload; nothing written while the read is out; a solo board sealing as before. **Mutations**, each
+  reverted alone, all red: the gate back to several reached; without its team term; without its
+  read-window term; on every board; the live team answer not kept; the team shelf not kept; the write
+  before the read. `node --test` (state, assets, three hands reads): 231 green. `ux.test.js`: 135/136.
+  `webkit phone scroll` timed out waiting for `#latest` in two full runs (a third also failed, its log not kept) and in the
+  `webkit phone` cell alone, and failed the same way with the branch point's `store.js`, `board.js`
+  and `cluster.js`. It passes when run on its own; it passed 136/136 on this branch earlier today.
+  Unrelated to this change and named here, not fixed.
