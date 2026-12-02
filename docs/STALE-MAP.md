@@ -59460,3 +59460,20 @@ manifests, or every link from HEAD on files and the packed-ref fallback.
 Scratch builds advanced the stamp in both cases and stayed fresh on the next
 unchanged build. A reftable transaction on another ref can also update the
 shared manifest and trigger a stamp.
+
+## Keep ref watches when Git cannot answer (T-1704, fix round 2)
+
+Main registered the checkout's HEAD and loose heads even with Git missing.
+The reviewed script lost those watches: after Git returned on the same PATH
+and an empty commit advanced HEAD, the stamp still read `unknown`.
+The build now registers the existing metadata at either checkout location
+directly, following a linked worktree's gitfile and commondir for its HEAD,
+loose heads and reftable manifests. Git's more specific watches still apply.
+An unrelated loose branch update can therefore trigger a stamp in a linked
+worktree, as it already could in an ordinary checkout.
+
+The same-target scratch comparison also caught a cached detached stamp when
+switching back to the ordinary checkout, and a missed source commit after
+partial Git discovery. The gitfile watch and independent ref watches covered
+both sequences. Restoring the executable alone, without another watched input
+changing, can still leave the previous stamp on both scripts.

@@ -25,12 +25,27 @@ fn main() {
 }
 
 fn watch_head() {
+    // Keep the checkout watches even if Git cannot answer. A linked checkout
+    // points to its private directory, whose commondir locates the shared refs.
+    for local in [".git", "../../.git"].map(Path::new) {
+        let mut dir = local.to_owned();
+        let pointer = std::fs::read_to_string(local).unwrap_or_default();
+        if let Some(path) = pointer.trim_end().strip_prefix("gitdir: ") {
+            watch(local);
+            dir = local.with_file_name(path);
+        }
+        let common = std::fs::read_to_string(dir.join("commondir")).unwrap_or_default();
+        let shared = dir.join(common.trim_end());
+        watch(&dir.join("HEAD"));
+        watch(&shared.join("refs/heads"));
+        watch(&dir.join("reftable/tables.list"));
+        watch(&shared.join("reftable/tables.list"));
+    }
     // A reftable update replaces the manifest in the private or shared store.
     if git(&["rev-parse", "--show-ref-format"]).as_deref() == Some("reftable") {
         if let Some(dirs) = git(&["rev-parse", "--git-dir", "--git-common-dir"]) {
             for dir in dirs.lines() {
-                let manifest = Path::new(dir).join("reftable/tables.list");
-                println!("cargo:rerun-if-changed={}", manifest.display());
+                watch(&Path::new(dir).join("reftable/tables.list"));
             }
         }
         return;
@@ -50,9 +65,15 @@ fn watch_head() {
     // A packed branch gets a loose ref on the next commit. Watching a
     // missing file would make Cargo run the script on every build.
     if let Some(paths) = git(&["rev-parse", "--git-path", "packed-refs", "--git-path", "refs"]) {
-        for path in paths.lines().filter(|p| Path::new(p).exists()) {
-            println!("cargo:rerun-if-changed={path}");
+        for path in paths.lines() {
+            watch(Path::new(path));
         }
+    }
+}
+
+fn watch(path: &Path) {
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
 }
 
