@@ -3237,6 +3237,10 @@ struct AgyUnready {
 /// until the ack; a PASTED entry went in with its own Enter and only waits,
 /// `INFLIGHT_MS`, before the checkout stops counting it as busy.
 struct Owed {
+    /// The browsers whose delivery these words are (T-1674, Carbon N2), each
+    /// grant and device: kept past the phone's receipt, so keys that follow
+    /// a refusal still cross no hold and no withdrawal.
+    phone_grants: Vec<(mesimon_team::crypto::BoardId, mesimon_team::crypto::DeviceId)>,
     /// A separate manual reply has one dispatch and no automatic replay.
     reply_to: Option<(mesimon_core::person_hand::Recipient, String)>,
     /// The original queue entry stays durable through native receipt.
@@ -3473,6 +3477,7 @@ impl Owed {
     /// A paste that already went in with its Enter: only the ack is owed.
     fn pasted(ticket: ulid::Ulid, ack: Ack, now: u64) -> Self {
         Owed {
+            phone_grants: Vec::new(),
             receipt_id: ulid::Ulid::new(),
             staged_queue: None,
             hand_answer: None,
@@ -8391,6 +8396,7 @@ impl Daemon {
         let frame = owed.frame.clone();
         self.owed.insert(id, owed);
         self.control_mark_handed(id);
+        self.control_stamp_owed(id);
         if let Some(key) = key {
             self.remember_board_prompt(id, delivery, Some(key), frame);
         }
@@ -8653,6 +8659,11 @@ impl Daemon {
             o.asked = from.asked;
             o.ask = from.ask;
             o.receipt_id = from.receipt_id;
+            for g in &from.phone_grants {
+                if !o.phone_grants.contains(g) {
+                    o.phone_grants.push(*g);
+                }
+            }
         }
         if let (Some(ask), Some(frame)) =
             (from.ask, self.owed.get(&id).and_then(|o| o.frame.clone()))
@@ -8912,11 +8923,26 @@ impl Daemon {
             "mod submit {fid} for session {id}: {outcome}: {}",
             said.map(|s| mesimon_core::text::cap_bytes(s, 300)).unwrap_or("no reason given")
         ));
-        let Some(owed) = self.drop_owed(id) else { return };
+        let Some(mut owed) = self.drop_owed(id) else { return };
+        // A report can come before the bridge's ack (T-1674, Carbon N2): the
+        // frame is never handed out again.
+        self.mod_unqueue(id, fid);
         let ticket = owed.ticket;
         // Only a known refusal is a confirmed one (round 3): for the crown's
         // ask an absent or unread outcome is unknown, with no fallback keys.
         let refused = matches!(outcome, "dropped" | "rejected");
+        // A phone's words (T-1674, Carbon N2), its receipt settled at the
+        // take or still owed: no key follows for a browser withdrawn since,
+        // and the words are not kept for a resend; the phone hears
+        // `rejected` for a refusal, else `unknown`.
+        let phone = !owed.phone_grants.is_empty() || self.control_delivery_principal(id).is_some();
+        if phone && !self.control_phone_words_stand(id, &owed.phone_grants) {
+            self.journal.line(&format!("mod submit {fid} for session {id}: its browser is gone"));
+            self.control_settle_refused(id, refused);
+            self.feed.board_outcome("daemon", "prompt_submit_refused", Some(ticket), outcome);
+            self.persist_and_notify();
+            return;
+        }
         // Claude Code holds a plugin's input after a person's Esc until the
         // person types (2.1.308, T-894: "the session was stopped and nobody
         // has sent input since"), and a submit is a plugin's. The paste road
@@ -8930,7 +8956,37 @@ impl Daemon {
         // a crown's wake was let past that hold only because a submit types
         // nothing (T-931). Such words stay unsent below, as a box holding
         // text keeps them; a client the server cannot list counts as there.
-        if said.is_some_and(input_held_after_stop) && (refused || owed.ask.is_none()) {
+        let after_stop = said.is_some_and(input_held_after_stop) && (refused || owed.ask.is_none());
+        // While the seat holds Remote Control (T-1674, Carbon N2) a phone's
+        // words take no keys: refused before the take, they wait parked for
+        // the paste road, which goes once served; else they stay unsent.
+        if after_stop && phone && !self.control_live() {
+            if refused && self.control_delivery_principal(id).is_some() {
+                if let Some(words) = owed.sent.take() {
+                    let now = now_ms();
+                    owed.parked = Some(words);
+                    owed.mod_road = false;
+                    owed.next_press = Some(now + SUBMIT_RETRY_MS);
+                    owed.ready_by = Some(now + composer_wait_ms());
+                    owed.expires = None;
+                    owed.sent_at = None;
+                    owed.frame = None;
+                    owed.taken = false;
+                    owed.fill = None;
+                    owed.filled = false;
+                    self.owed.insert(id, owed);
+                    if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                        rec.pending_submit = true;
+                    }
+                    self.journal.line(&format!("session {id}: a phone's words wait, held"));
+                    self.persist_and_notify();
+                    return;
+                }
+            }
+            if !refused {
+                self.control_unconfirmed(id);
+            }
+        } else if after_stop {
             use crate::agents::claude::composer::{self, Composer};
             let pane = self
                 .board
@@ -8947,9 +9003,19 @@ impl Daemon {
             });
             if let (Some(sid), Some(words), true) = (pane, owed.sent.clone(), free) {
                 let text = self.launch_words(ticket, &words);
-                match self.backend.paste_text(&sid, &text) {
+                let pasted = self.backend.paste_text(&sid, &text);
+                if phone {
+                    match pasted {
+                        Ok(()) => self.control_submitted(id),
+                        Err(_) => self.control_unconfirmed(id),
+                    }
+                }
+                match pasted {
                     Ok(()) => {
                         self.paste_entered(id, ticket, &text, owed.ack, Some(words), true);
+                        if let Some(o) = self.owed.get_mut(&id) {
+                            o.phone_grants = owed.phone_grants.clone();
+                        }
                         if let Some(o) = self.owed.get_mut(&id) {
                             o.asked = owed.asked;
                             o.ask = owed.ask;
@@ -8992,7 +9058,11 @@ impl Daemon {
         // once the person has typed in the pane or cleared its box — and
         // the crown reads its ask dropped by
         // the agent's own side (`get_ticket`'s `asked: dropped, by: agent`),
-        // never silently.
+        // never silently. A phone's receipt still owed settles here (T-1674,
+        // Carbon N2): never left in flight.
+        if phone {
+            self.control_settle_refused(id, refused);
+        }
         self.mark_unsent(id, owed.sent);
         if refused {
             self.crown_ask_refused(id, fid, &submit_refused(outcome, said));

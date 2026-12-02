@@ -7528,7 +7528,9 @@ impl Daemon {
         self.broadcast();
         if self.queued.iter().any(|q| q.ticket == ticket) {
             Reply::delivery("queued")
-        } else if self.parked(id) {
+        } else if self.control_input_waits(id) {
+            // Drained at once down the mod, its bridge yet to take it
+            // (T-1674, Carbon N1), as parked words are.
             Reply::delivery("awaiting_delivery")
         } else {
             self.control
@@ -7587,6 +7589,7 @@ impl Daemon {
                     );
                     // A bridge that was waiting holds the mod frame already.
                     self.control_mark_handed(id);
+                    self.control_stamp_owed(id);
                 }
                 if !waiting {
                     self.control_submitted(id);
@@ -7744,21 +7747,57 @@ impl Daemon {
             && !self.control.withheld.contains(&device)
             && self.control_effective_lets(&device, true)
     }
-    pub(super) fn control_delivery_allowed(&mut self, id: uuid::Uuid) -> bool {
-        if let Some(p) = self.control.pending.get(&id).cloned() {
-            // A Codex seat parked for its tier switch (T-643) has no pane
-            // until its runtime stops and the wake follows: the words wait
-            // as its `Wake` entry, and so does the phone's receipt.
-            let switching = self.board.sessions.iter().any(|s| s.id == id && s.tier_wake);
-            if !self.control_delivery_grant(p.grant, p.device)
-                || p.send_now_receipt
-                    .is_some_and(|(grant, device, _)| !self.control_delivery_grant(grant, device))
-                || (!switching
-                    && self.control_target(&p.ticket.to_string(), &id.to_string()) != Some(id))
-            {
-                self.control_cancel(id);
-                return false;
+    /// Whether a pending delivery's grants still stand, read without
+    /// cancelling anything (T-1674, Carbon N2): `true` with none pending.
+    fn control_delivery_stands(&self, id: uuid::Uuid) -> bool {
+        let Some(p) = self.control.pending.get(&id) else { return true };
+        // A Codex seat parked for its tier switch (T-643) has no pane until
+        // its runtime stops and the wake follows: the words wait as its
+        // `Wake` entry, and so does the phone's receipt.
+        let switching = self.board.sessions.iter().any(|s| s.id == id && s.tier_wake);
+        self.control_delivery_grant(p.grant, p.device)
+            && p.send_now_receipt.is_none_or(|(g, d, _)| self.control_delivery_grant(g, d))
+            && (switching
+                || self.control_target(&p.ticket.to_string(), &id.to_string()) == Some(id))
+    }
+    /// Whether keys for a phone's words in `id` may still follow (T-1674,
+    /// Carbon N2): every browser they were sent by, receipt settled or
+    /// not, still granted, and the delivery still pending stands.
+    pub(super) fn control_phone_words_stand(
+        &self,
+        id: uuid::Uuid,
+        grants: &[(BoardId, DeviceId)],
+    ) -> bool {
+        grants.iter().all(|(g, d)| self.control_delivery_grant(*g, *d))
+            && self.control_delivery_stands(id)
+    }
+    /// The browsers of the delivery pending on `id`, written on its owed
+    /// entry (T-1674, Carbon N2), so they outlive its receipt.
+    pub(super) fn control_stamp_owed(&mut self, id: uuid::Uuid) {
+        let Some(p) = self.control.pending.get(&id) else { return };
+        let mut grants = vec![(p.grant, p.device)];
+        grants.extend(p.send_now_receipt.map(|(g, d, _)| (g, d)));
+        if let Some(o) = self.owed.get_mut(&id) {
+            for g in grants {
+                if !o.phone_grants.contains(&g) {
+                    o.phone_grants.push(g);
+                }
             }
+        }
+    }
+    /// A phone's words refused down the mod or left unread (T-1674, Carbon
+    /// N2): a refusal reads `rejected`, anything else `unknown`.
+    pub(super) fn control_settle_refused(&mut self, id: uuid::Uuid, refused: bool) {
+        if refused {
+            self.control_unsent(id);
+        } else {
+            self.control_unconfirmed(id);
+        }
+    }
+    pub(super) fn control_delivery_allowed(&mut self, id: uuid::Uuid) -> bool {
+        if !self.control_delivery_stands(id) {
+            self.control_cancel(id);
+            return false;
         }
         true
     }
@@ -23423,6 +23462,7 @@ mod seat_control_tests {
         );
         assert!(rx.try_recv().is_ok(), "handed at once");
         assert!(b.d.control.pending[&id].pasted, "the mod may hold it");
+        assert_eq!(b.d.owed[&id].phone_grants, vec![(b.grant, b.phone.id())], "Carbon N2");
         let frame = b.d.owed[&id].frame.clone().unwrap();
         assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
         assert_eq!(heard(&b, b.grant, 41).as_deref(), Some("submitted"));
@@ -23447,6 +23487,36 @@ mod seat_control_tests {
         assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
         assert!(!b.d.control.pending.contains_key(&id), "taken: settled");
 
+        // Carbon N1: a phone's Queue onto an idle session drains at once
+        // down the mod, and waits for the bridge's take.
+        let mut b = bed(&[]);
+        b.d.queued.clear();
+        b.d.owed.clear();
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
+        let _rx = parked_bridge(&mut b, id);
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+        let reply = b.d.control_prompt(
+            &by,
+            (b.grant, b.phone.id(), 51),
+            (&ticket.to_string(), &id.to_string()),
+            "queued words".into(),
+            true,
+            None,
+        );
+        assert!(b.d.queued.is_empty(), "drained at once");
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
+            "{reply:?}"
+        );
+        let frame = b.d.owed.get(&id).and_then(|o| o.frame.clone()).expect("down the mod");
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert_eq!(heard(&b, b.grant, 51).as_deref(), Some("submitted"));
+
         // Held with nothing owed: a frame queued meanwhile reaches the
         // waiting bridge once served.
         let desk = DeviceKeys::generate();
@@ -23459,6 +23529,104 @@ mod seat_control_tests {
         answer_until_live(&mut b);
         b.d.settle_owed(now_ms());
         assert!(rx.try_recv().is_ok(), "handed once served");
+    }
+
+    /// The mod's report on the `submit` frame `frame`: its outcome, and the
+    /// reason Claude Code gave.
+    fn submit_report(b: &mut Bed, id: uuid::Uuid, frame: &str, outcome: &str, reason: &str) {
+        b.d.on_mod_submit(
+            id,
+            &super::super::HookFrame {
+                session: id.to_string(),
+                event: "ModSubmit".into(),
+                reason: Some(frame.into()),
+                pane: None,
+                road: mesimon_core::road::Road::Mod,
+                payload: serde_json::json!({ "outcome": outcome, "reason": reason }),
+            },
+        );
+    }
+
+    /// Claude Code's words for input it holds after a person's Esc.
+    const AFTER_STOP: &str = "the session was stopped and nobody has sent input since";
+
+    /// Carbon N2: a refusal of a phone's `submit` that comes before the
+    /// bridge's ack settles the phone (`rejected`), its frame never handed
+    /// again, nothing left in flight; and the late ack finds nothing.
+    #[test]
+    fn a_submit_refused_before_its_ack_settles_the_phone() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        submit_report(&mut b, id, &frame, "dropped", "a hook blocked it");
+        assert!(!b.d.control.pending.contains_key(&id));
+        assert!(!b.d.control_input_in_flight(id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
+        assert!(polled(&mut b, id).is_empty(), "never handed again");
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert!(!b.d.control.pending.contains_key(&id), "the late ack strands nothing");
+        assert!(b.d.board.sessions[0].unsent.is_some(), "kept for the person's resend");
+    }
+
+    /// Carbon N2: a phone's `submit` refused for input held after a stop
+    /// takes no keys across a hold or a withdrawal, before the bridge's ack
+    /// (its receipt still owed) and after it (settled at the take, its
+    /// browsers kept on the entry). Held before the ack, the words wait for
+    /// the paste road once served; withdrawn, they are not kept for a
+    /// resend; held after the ack, they stay unsent, no paste.
+    #[test]
+    fn a_submit_held_after_a_stop_takes_no_keys_across_a_hold_or_withdrawal() {
+        // Held, before the ack: parked for the paste road.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        b.d.control.effective = None; // a new epoch, unanswered: held
+        submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+        let owed = b.d.owed.get(&id).expect("waiting");
+        assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
+        assert!(!owed.mod_road && owed.frame.is_none() && owed.expires.is_none());
+        assert!(owed.next_press.is_some());
+        assert!(b.d.board.sessions[0].pending_submit);
+        assert!(b.d.board.sessions[0].unsent.is_none());
+        assert!(b.d.control.pending.contains_key(&id), "the phone's delivery waits");
+        assert!(polled(&mut b, id).is_empty(), "the frame is not handed again");
+
+        // Held, after the ack: settled at the take, the words stay unsent.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
+        assert_eq!(b.d.owed[&id].phone_grants, vec![(b.grant, b.phone.id())]);
+        b.d.control.effective = None;
+        submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+        assert!(!b.d.owed.contains_key(&id), "no paste owed");
+        assert!(b.d.board.sessions[0].unsent.is_some());
+
+        // Withdrawn, before and after the ack: no keys, nothing kept.
+        for acked in [false, true] {
+            let desk = DeviceKeys::generate();
+            let (mut b, desk_board, id, frame) = phone_submit(&desk);
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+            if acked {
+                assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+            }
+            b.d.control.withheld.insert(b.phone.id());
+            submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+            assert!(!b.d.owed.contains_key(&id), "acked {acked}: no paste owed");
+            assert!(b.d.board.sessions[0].unsent.is_none(), "acked {acked}: not kept");
+            assert!(!b.d.control.pending.contains_key(&id));
+            let word = if acked { "submitted" } else { "rejected" };
+            assert_eq!(heard(&b, b.grant, 11).as_deref(), Some(word));
+        }
     }
 
     /// M5: a solo board's frames carry no reader with Teams on, so they are

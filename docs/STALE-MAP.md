@@ -58725,3 +58725,36 @@ not withhold it. That is the same class as B4, on the submit road.
 - On the mod road, `crown_e2e`'s `the_crown_sends_now_into_a_working_turn` and
   `the_crown_lets_one_agent_edit_the_others`, which drive the real bridge's take.
 - All green, no reruns. The full workspace suite is still owed after merge.
+
+**Round 4: Carbon's N1 and N2 on the plain `submit` road.**
+- **N1.** A phone's Queue onto an idle mod session drains at once down the mod.
+  `control_queue_prompt` now answers `awaiting_delivery` while the words are on their way
+  (`control_input_waits`), not `unknown`. The bridge's take then reads `submitted`.
+- **N2.** A `ModSubmit` refusal can come before the bridge's ack, and its keys could cross a hold.
+  - The owed entry now keeps the browsers whose words it carries (`Owed.phone_grants`, memory
+    only). They are written by `mod_submit` and `control_steer` and carried by `resubmit`, so
+    they outlive the phone's receipt.
+  - `on_mod_submit`'s refusal branch:
+    - unqueues the frame, so a late ack or poll never hands it again;
+    - if a browser is withdrawn, presses no key, keeps nothing for a resend, and settles
+      `rejected` for a refusal, else `unknown`;
+    - for input held after a stop while the seat holds, presses no key. Before the take, the
+      words wait parked for the paste road, which goes once served; otherwise they stay unsent;
+    - otherwise settles the phone by the paste's result (`submitted`, or `unknown` on a failed
+      paste), and at the end settles any receipt still owed, so nothing is left in flight.
+  - `control_delivery_allowed` is now `control_delivery_stands` plus the cancel. The read is
+    shared with the new check.
+- **Mutations (round 4).** 9 were run, all red.
+- Not unit-tested:
+  - the paste's own `submitted`/`unknown`, since the unit bed has no tmux, so the box never reads
+    empty and no paste runs;
+  - `resubmit` carrying the browsers, because `mod_submit` writes them again from the delivery
+    whenever one is pending, so no unit-bed case tells the two apart.
+- **Checks (round 4).**
+  - Rebased onto main `75bf57ad`, clean.
+  - `cargo fmt --check`, `git diff --check`.
+  - `cargo ut --no-fail-fast`: 4,764 passed, 0 failed.
+  - `mod_turns_e2e` on both roads, 11 + 11.
+  - On the mod road, 7 `crown_e2e` tests that drive a refusal, a re-send after Esc, a taken
+    wake or a fill through the real bridge.
+  - All green, no reruns. The full workspace suite is still owed after merge.
