@@ -7576,11 +7576,14 @@ impl Daemon {
                     message: api::answer_first(self.control_answers_here(id)).into(),
                 };
             }
-            if let Some(p) = self.control.pending.get_mut(&id) {
-                p.send_now_receipt = Some((grant, device, command));
+            let receipt = Some((grant, device, command));
+            let before = if let Some(p) = self.control.pending.get_mut(&id) {
+                Some(std::mem::replace(&mut p.send_now_receipt, receipt))
             } else {
                 // A phone can send a locally queued prompt. Its deferred
                 // native delivery must retain the phone's authorization too.
+                // Its send-now receipt is its own (T-1672, Carbon B2): the
+                // delivery is the send-now's alone.
                 self.control.pending.insert(
                     id,
                     Pending {
@@ -7589,14 +7592,41 @@ impl Daemon {
                         command,
                         ticket,
                         pasted: false,
-                        send_now_receipt: None,
+                        send_now_receipt: receipt,
                     },
                 );
-            }
+                None
+            };
             match self.send_queued_ask(ticket) {
-                Response::Err { message } => Reply::Rejected { message },
+                Response::Err { message } => {
+                    // Refused before any key (T-1672, Carbon B2): the reply
+                    // is its answer, and the delivery is as it was.
+                    match before {
+                        Some(before) => {
+                            if let Some(p) = self
+                                .control
+                                .pending
+                                .get_mut(&id)
+                                .filter(|p| p.send_now_receipt == receipt)
+                            {
+                                p.send_now_receipt = before;
+                            }
+                        }
+                        None => {
+                            if self.control.pending.get(&id).is_some_and(|p| {
+                                (p.grant, p.device, p.command) == (grant, device, command)
+                            }) {
+                                self.control.pending.remove(&id);
+                            }
+                        }
+                    }
+                    Reply::Rejected { message }
+                }
                 _ => {
-                    let waiting = self.parked(id) || self.steering(id);
+                    // Words staged for agy's original pane are pasted by a
+                    // worker that has yet to look (T-1672, Carbon B2).
+                    let staged = self.owed.get(&id).is_some_and(|o| o.staged_queue.is_some());
+                    let waiting = self.parked(id) || self.steering(id) || staged;
                     Reply::delivery(if waiting { "awaiting_delivery" } else { "submitted" })
                 }
             }
@@ -7688,13 +7718,38 @@ impl Daemon {
         self.control_cancel_kept(id);
     }
 
+    /// A phone's Send now went in nowhere, refused before any key (T-1672,
+    /// Carbon B2): its receipt reads `rejected`. A delivery that was the
+    /// send-now's alone (its receipt its own) goes with it; a phone's own
+    /// queued ask under it stays.
+    pub(super) fn control_send_now_refused(&mut self, id: uuid::Uuid) {
+        let Some(p) = self.control.pending.get_mut(&id) else { return };
+        let Some((grant, device, command)) = p.send_now_receipt else { return };
+        if (p.grant, p.device, p.command) == (grant, device, command) {
+            self.control_unsent(id);
+            return;
+        }
+        p.send_now_receipt = None;
+        self.control.remember(grant, command, Reply::delivery("rejected"));
+    }
+
     /// `control_cancel`, keeping what it took (T-958): the phone's pending
     /// delivery, the receipts it overwrote as they were, and the pane's owed
     /// entry and due paste, so `control_restore` can put them back when the
     /// send that replaced a queued ask was refused before any key.
     pub(super) fn control_cancel_kept(&mut self, id: uuid::Uuid) -> Option<Cancelled> {
         let p = self.control.pending.remove(&id)?;
-        self.queued.retain(|q| !matches!(q.seat, QueuedSeat::Pane(s) if s == id));
+        // An ask staged for agy's original pane whose dispatch was written
+        // stays (T-1672, Carbon B2): its words may be in that box, and the
+        // queue file keeps what it keeps.
+        let queued = self.queued.len();
+        self.queued.retain(|q| {
+            !matches!(q.seat, QueuedSeat::Pane(s) if s == id)
+                || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
+        });
+        if self.queued.len() != queued {
+            self.persist_queue();
+        }
         let codex_due = self.codex_input_due.remove(&id);
         let pending_submit =
             self.board.sessions.iter().find(|s| s.id == id).is_some_and(|s| s.pending_submit);
@@ -7844,12 +7899,20 @@ impl Daemon {
     }
 
     /// The author's own compatible seat-control record at `revision` (T-1672,
-    /// Carbon R2): its downgrade, if older, is let go. Saved with the record.
-    pub(super) fn control_seat_upgraded(&mut self, author: DeviceId, revision: u64) {
-        let hex = author.to_hex();
-        if self.control.seat.downgraded.get(&hex).is_some_and(|r| revision > *r) {
-            self.control.seat.downgraded.remove(&hex);
+    /// Carbon R2): its downgrade, if older, is let go, in `team.json` first
+    /// (Carbon B3): a failed save keeps it, and this computer holds.
+    pub(super) fn control_seat_upgraded(&mut self, author: DeviceId, revision: u64) -> bool {
+        let mut seat = self.control.seat.clone();
+        if !lift_downgrade(&mut seat, author, revision) {
+            return true;
         }
+        let previous = std::mem::replace(&mut self.control.seat, seat);
+        if !self.control_seat_persist() {
+            self.control.seat = previous;
+            return false;
+        }
+        self.control_recheck_serving();
+        true
     }
 
     /// Whether this host serves its browsers now (T-1665): always off a
@@ -8161,8 +8224,20 @@ impl Daemon {
     /// of it is kept, and the record is the seat sync's to take again.
     #[must_use]
     pub(crate) fn control_apply_seat_control(&mut self, incoming: &SharedSeatControl) -> bool {
+        self.control_apply_seat_control_by(incoming, None)
+    }
+
+    /// `control_apply_seat_control` for a record its author signed at a
+    /// revision (T-1672, Carbon B3): the author's downgrade, if older, is
+    /// let go in the copy staged here, so a failed save keeps it with the
+    /// rest of the copy.
+    pub(crate) fn control_apply_seat_control_by(
+        &mut self,
+        incoming: &SharedSeatControl,
+        upgraded: Option<(DeviceId, u64)>,
+    ) -> bool {
         if self.control_seat_board().is_none() {
-            return true;
+            return upgraded.is_none_or(|(by, revision)| self.control_seat_upgraded(by, revision));
         }
         let me = self.control_host_public().map(|p| p.id());
         // Only the seat's current computers are named (Carbon B3).
@@ -8246,6 +8321,9 @@ impl Daemon {
         // field left out here is lost on every pull (`done`, Carbon B2).
         let mut cache =
             SeatCache { hosts: Vec::new(), peers: Vec::new(), ..self.control.seat.clone() };
+        if let Some((by, revision)) = upgraded {
+            lift_downgrade(&mut cache, by, revision);
+        }
         // Every withdrawal by its maker first (T-1653, A-H4): the incoming
         // copy's, then each tombstone naming who withdrew it. Merging only
         // adds: an entry leaves this copy by this computer's own compaction.
@@ -11906,6 +11984,17 @@ fn dialog_own_call(frame: &HookFrame, dialog: &api::Dialog) -> bool {
     };
     frame.payload["tool_name"].as_str() == Some(tool)
         && frame.payload["tool_use_id"].as_str().is_none_or(|c| c == dialog.request)
+}
+
+/// Lets `author`'s downgrade go from `seat` when `revision` is newer than it
+/// (T-1672, Carbon R2): whether one went.
+fn lift_downgrade(seat: &mut SeatCache, author: DeviceId, revision: u64) -> bool {
+    let hex = author.to_hex();
+    if seat.downgraded.get(&hex).is_some_and(|r| revision > *r) {
+        seat.downgraded.remove(&hex);
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -22571,7 +22660,8 @@ mod seat_control_tests {
             owed.sent = owed.parked.take();
             owed.next_press = None;
             let receipt = owed.receipt_id;
-            b.d.agy_launch_input_done(id, token, Some(receipt), None, false, Some(held));
+            let pasted = held == HeldAt::BeforeEnter;
+            b.d.agy_launch_input_done(id, token, Some(receipt), None, false, Some(held), pasted);
             if held == HeldAt::BeforePaste {
                 let owed = b.d.owed.get(&id).expect("parked again");
                 assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
@@ -22624,6 +22714,255 @@ mod seat_control_tests {
         let receipt = b.d.owed[&id].receipt_id;
         let refused = b.d.prepare_staged_queue(id, receipt, None, None);
         assert_eq!(refused, Err(super::super::REMOTE_CONTROL_HELD.into()));
+    }
+
+    // ------------------------------------------- T-1672, Carbon cold review
+
+    /// What a phone hears of its command `command`, if anything yet.
+    fn heard(b: &Bed, grant: BoardId, command: u64) -> Option<String> {
+        match b.d.control.receipts.get(&grant).and_then(|r| r.get(&command)) {
+            Some(Reply::Delivery { status, .. }) => Some(status.clone()),
+            _ => None,
+        }
+    }
+
+    /// B1: agy's launch input that failed before its paste (no hold) frees
+    /// the phone's keys and tells it `rejected`; one that failed after its
+    /// paste, or whose grant went after it, tells it `unknown`.
+    #[test]
+    fn agys_launch_input_settles_the_phone_by_where_it_stopped() {
+        for after_paste in [false, true] {
+            let desk = DeviceKeys::generate();
+            let (mut b, desk_board, id) = parked_phone_words(&desk);
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            let token = uuid::Uuid::new_v4();
+            b.d.board.sessions[0].kind = SessionKind::Agy;
+            b.d.board.sessions[0].agy_startup = Some(token);
+            let owed = b.d.owed.get_mut(&id).unwrap();
+            owed.sent = owed.parked.take();
+            let receipt = owed.receipt_id;
+            b.d.agy_launch_input_done(id, token, Some(receipt), None, false, None, after_paste);
+            assert!(!b.d.control.pending.contains_key(&id), "settled");
+            assert!(!b.d.control_input_in_flight(id), "the phone's keys are free");
+            let word = if after_paste { "unknown" } else { "rejected" };
+            assert_eq!(heard(&b, b.grant, 11).as_deref(), Some(word));
+        }
+        // The grant went between the paste and the Enter: the worker's look
+        // after the paste says so first.
+        for pasted in [false, true] {
+            let desk = DeviceKeys::generate();
+            let (mut b, desk_board, id) = parked_phone_words(&desk);
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            let receipt = b.d.owed[&id].receipt_id;
+            b.d.control.stored.as_mut().unwrap().grants.clear();
+            assert!(b.d.steer_check(id, receipt, pasted).is_err());
+            let word = if pasted { "unknown" } else { "rejected" };
+            assert_eq!(heard(&b, b.grant, 11).as_deref(), Some(word), "pasted: {pasted}");
+        }
+    }
+
+    /// B1: agy's launch words that never found their empty box by the
+    /// composer's deadline went in nowhere: the phone hears `rejected`.
+    #[test]
+    fn agys_launch_words_timed_out_unsent_free_the_phone() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id) = parked_phone_words(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        b.d.board.sessions[0].agy_startup = Some(uuid::Uuid::new_v4());
+        b.d.settle_owed(now_ms());
+        assert!(!b.d.owed.contains_key(&id));
+        assert!(!b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
+    }
+
+    /// A seat whose ask is staged for agy's original pane (`queued[0]`).
+    fn staged_seat(b: &mut Bed) -> (uuid::Uuid, ulid::Ulid) {
+        b.d.owed.clear();
+        let rec = &mut b.d.board.sessions[0];
+        rec.kind = SessionKind::Agy;
+        rec.launched_at = Some(7);
+        rec.pane_key = Some("123:%2".into());
+        rec.pending_submit = false;
+        let (id, ticket) = (rec.id, rec.ticket);
+        b.d.queued[0].staged_at = Some(7);
+        (id, ticket)
+    }
+
+    fn send_now(b: &mut Bed, ticket: ulid::Ulid, id: uuid::Uuid, command: u64) -> Reply {
+        let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+        let send = Some((b.grant, b.phone.id(), command));
+        b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), send)
+    }
+
+    /// B2: a phone's Send now on an ask staged for agy's original pane
+    /// waits for the worker's look, never `submitted` before it; refused
+    /// at once (the seat held), the delivery it began goes.
+    #[test]
+    fn a_send_now_on_a_staged_ask_waits_for_the_worker() {
+        let mut b = bed(&[]);
+        let (id, ticket) = staged_seat(&mut b);
+        let reply = send_now(&mut b, ticket, id, 41);
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
+            "{reply:?}"
+        );
+        assert!(b.d.owed.get(&id).is_some_and(|o| o.staged_queue.is_some()));
+        assert!(b.d.control.pending.contains_key(&id));
+        // Held: refused before any key, and nothing of it is left behind.
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let (id, ticket) = staged_seat(&mut b);
+        let reply = send_now(&mut b, ticket, id, 42);
+        assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
+        assert!(!b.d.control.pending.contains_key(&id), "rolled back");
+        // A phone's own queued ask under it keeps its delivery, as it was.
+        let p = Pending {
+            grant: b.grant,
+            device: b.phone.id(),
+            command: 40,
+            ticket,
+            pasted: false,
+            send_now_receipt: None,
+        };
+        b.d.control.pending.insert(id, p);
+        let reply = send_now(&mut b, ticket, id, 43);
+        assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
+        let p = &b.d.control.pending[&id];
+        assert_eq!((p.command, p.send_now_receipt), (40, None));
+    }
+
+    /// B2: the staged queue's worker refused before its paste: held for
+    /// the seat, the ask is the queue's to send again (not a person's) and
+    /// the phone's delivery waits; refused otherwise, a Send now's receipt
+    /// reads `rejected`.
+    #[test]
+    fn a_staged_ask_refused_before_its_paste_is_retried_or_rejected() {
+        for held in [true, false] {
+            let mut b = bed(&[]);
+            let (id, ticket) = staged_seat(&mut b);
+            let _ = send_now(&mut b, ticket, id, 51);
+            let op = b.d.owed[&id].receipt_id;
+            let why = if held { super::super::REMOTE_CONTROL_HELD } else { "boom" };
+            let _ = b.d.staged_queue_sent(id, op, Err(why.into()));
+            let q = &b.d.queued[0];
+            assert!(q.recipient.is_none());
+            if held {
+                assert!(q.held.is_none() && !q.held_for_person(), "the queue retries it");
+                assert!(b.d.control.pending.contains_key(&id), "the phone waits");
+                assert_eq!(heard(&b, b.grant, 51), None);
+            } else {
+                assert!(q.held_for_person());
+                assert!(!b.d.control.pending.contains_key(&id));
+                assert_eq!(heard(&b, b.grant, 51).as_deref(), Some("rejected"));
+            }
+        }
+    }
+
+    /// B2: once the staged dispatch was written its paste may have gone in:
+    /// a hold, an error or the grant's withdrawal after it tells the phone
+    /// `unknown`, and the ask with its dispatch stays, in memory and in the
+    /// queue's file. A confirmed dispatch tells it `submitted`.
+    #[test]
+    fn a_staged_ask_stopped_after_its_paste_is_unknown_and_kept() {
+        for how in ["held", "error", "withdrawn"] {
+            let mut b = bed(&[]);
+            let (id, ticket) = staged_seat(&mut b);
+            let _ = send_now(&mut b, ticket, id, 61);
+            let op = b.d.owed[&id].receipt_id;
+            b.d.queued[0].recipient.as_mut().unwrap().dispatch = Some(crate::askqueue::Dispatch {
+                id: op,
+                from_idle: true,
+                transcript: None,
+                entered: false,
+            });
+            b.d.save_queue().unwrap();
+            match how {
+                "held" => {
+                    let held = Err(super::super::REMOTE_CONTROL_HELD.into());
+                    let _ = b.d.staged_queue_sent(id, op, held);
+                }
+                "error" => {
+                    let _ = b.d.staged_queue_sent(id, op, Err("tmux".into()));
+                }
+                _ => {
+                    b.d.control.stored.as_mut().unwrap().grants.clear();
+                    assert!(b.d.steer_check(id, op, true).is_err());
+                }
+            }
+            assert_eq!(heard(&b, b.grant, 61).as_deref(), Some("unknown"), "{how}");
+            assert!(!b.d.control.pending.contains_key(&id));
+            assert_eq!(b.d.queued.len(), 1, "{how}: kept");
+            let (on_disk, ..) = crate::askqueue::load_or_recover(&b.d.paths);
+            let kept = on_disk.first().is_some_and(|q| {
+                matches!(&q.seat, crate::askqueue::PersistedSeat::Staged {
+                    recipient: Some(r), ..
+                } if r.dispatch.as_ref().is_some_and(|d| d.id == op))
+            });
+            assert!(kept, "{how}: the file keeps its dispatch");
+        }
+        // An undispatched ask a cancel takes goes from the file too.
+        let mut b = bed(&[]);
+        let (id, ticket) = staged_seat(&mut b);
+        b.d.save_queue().unwrap();
+        let p = Pending {
+            grant: b.grant,
+            device: b.phone.id(),
+            command: 62,
+            ticket,
+            pasted: false,
+            send_now_receipt: None,
+        };
+        b.d.control.pending.insert(id, p);
+        b.d.control_cancel(id);
+        assert!(b.d.queued.is_empty());
+        assert!(crate::askqueue::load_or_recover(&b.d.paths).0.is_empty());
+        // Confirmed in the transcript, the owed entry long gone: `submitted`.
+        let mut b = bed(&[]);
+        let (id, ticket) = staged_seat(&mut b);
+        let _ = send_now(&mut b, ticket, id, 63);
+        let op = b.d.owed[&id].receipt_id;
+        b.d.queued[0].recipient.as_mut().unwrap().dispatch = Some(crate::askqueue::Dispatch {
+            id: op,
+            from_idle: true,
+            transcript: None,
+            entered: true,
+        });
+        b.d.owed.remove(&id);
+        b.d.confirm_staged_queue(id, op);
+        assert!(b.d.queued.is_empty());
+        assert_eq!(heard(&b, b.grant, 63).as_deref(), Some("submitted"));
+    }
+
+    /// B3: a sibling's newer compatible record whose save fails keeps its
+    /// downgrade, in memory as on disk, and this computer holds.
+    #[test]
+    fn a_downgrade_lifted_by_a_record_that_failed_to_save_holds() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_board = BoardId::random();
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        b.d.control_seat_downgraded(desk.id(), 7);
+        assert!(!b.d.control_serving());
+        let copy = current(&desk, desk_board);
+        // `team.json` cannot be written: a folder stands in its place.
+        let state = b.d.paths.team_file();
+        let aside = state.with_extension("backup");
+        let _ = std::fs::rename(&state, &aside);
+        std::fs::create_dir_all(&state).unwrap();
+        let saved = b.d.control_apply_seat_control_by(&copy, Some((desk.id(), 8)));
+        std::fs::remove_dir_all(&state).unwrap();
+        let _ = std::fs::rename(&aside, &state);
+        assert!(!saved, "the save failed");
+        assert_eq!(b.d.control.seat.downgraded.get(&desk.id().to_hex()), Some(&7));
+        assert!(!b.d.control_serving());
+        // Saved, it lets go.
+        assert!(b.d.control_apply_seat_control_by(&copy, Some((desk.id(), 8))));
+        assert!(b.d.control.seat.downgraded.is_empty());
+        assert!(b.d.control_serving());
     }
 
     /// H4a: an agy artifact's follow-up words from a phone wait while held,

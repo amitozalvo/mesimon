@@ -40,9 +40,16 @@ pub(super) type AfterPaste = Box<dyn FnOnce(&mut Daemon, bool) + Send>;
 
 /// Ask again after a slow read. A revoked phone grant or a new receipt
 /// ends this dispatch even if its worker still has the old pane's screen.
-pub(super) fn check(tx: &Sender<Msg>, id: uuid::Uuid, receipt: ulid::Ulid) -> Result<(), String> {
+/// `pasted`: the words are in the box already (T-1672, Carbon B1), so a
+/// phone's delivery ended here is `unknown`, never `rejected`.
+pub(super) fn check(
+    tx: &Sender<Msg>,
+    id: uuid::Uuid,
+    receipt: ulid::Ulid,
+    pasted: bool,
+) -> Result<(), String> {
     let (ask, permit) = channel();
-    tx.send(Msg::SteerCheck(id, receipt, ask)).map_err(|_| "daemon gone".to_string())?;
+    tx.send(Msg::SteerCheck(id, receipt, pasted, ask)).map_err(|_| "daemon gone".to_string())?;
     permit.recv().map_err(|_| "daemon gone".to_string())?
 }
 
@@ -179,7 +186,7 @@ impl Daemon {
                         }
                     };
                     anyhow::ensure!(ready, "check the original agent’s composer before sending");
-                    check(&tx, id, receipt).map_err(anyhow::Error::msg)
+                    check(&tx, id, receipt, pasted).map_err(anyhow::Error::msg)
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::AskerReplied(
@@ -289,13 +296,13 @@ impl Daemon {
                     }
                     // The relay checks the current turn and open requests.
                     // Plain prose never needs to take the visible composer.
-                    return check(&tx, id, receipt);
+                    return check(&tx, id, receipt, false);
                 }
                 let sight = codex::steer_sight(|i| {
                     if i > 0 {
                         std::thread::sleep(Duration::from_millis(codex::STEER_READ_GAP_MS));
                     }
-                    check(&tx, id, receipt)?;
+                    check(&tx, id, receipt, false)?;
                     let screen = backend
                         .capture_input_screen(&pane)
                         .map_err(|e| format!("could not deliver: {e}"))?;
@@ -315,7 +322,7 @@ impl Daemon {
                 })?;
                 match sight {
                     SteerSight::Composer => {
-                        check(&tx, id, receipt)?;
+                        check(&tx, id, receipt, false)?;
                         if target(&backend, &sid, key.as_deref())? != pane {
                             return Err("the pane changed before delivery".into());
                         }
@@ -345,6 +352,21 @@ impl Daemon {
             let _ = tx.send(Msg::SteerPasted(job, outcome));
         });
         Ok(())
+    }
+
+    /// A worker's look (`Msg::SteerCheck`): a look after the paste marks
+    /// the phone's delivery pasted first (T-1672, Carbon B1), so whatever
+    /// ends it now settles `unknown`.
+    pub(super) fn steer_check(
+        &mut self,
+        id: uuid::Uuid,
+        receipt: ulid::Ulid,
+        pasted: bool,
+    ) -> Result<(), String> {
+        if pasted && self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
+            self.control_pasted(id);
+        }
+        self.steer_allowed(id, receipt)
     }
 
     pub(super) fn steer_allowed(

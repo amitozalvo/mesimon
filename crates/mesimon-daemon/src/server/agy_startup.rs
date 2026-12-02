@@ -293,7 +293,7 @@ impl Daemon {
                         before_paste = false;
                         Ok(())
                     } else {
-                        steer::check(&tx, id, receipt).map_err(anyhow::Error::msg)
+                        steer::check(&tx, id, receipt, true).map_err(anyhow::Error::msg)
                     }
                 })
             };
@@ -354,6 +354,8 @@ impl Daemon {
         if sent.is_err() && current {
             self.drop_owed(id);
         }
+        let held = sent.as_ref().is_err_and(|e| e == super::REMOTE_CONTROL_HELD);
+        let (mut after_paste, mut refused) = (false, false);
         if let Some(q) =
             self.queued.iter_mut().find(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id))
         {
@@ -364,14 +366,29 @@ impl Daemon {
                     attempt.entered = true;
                     self.save_queue().map_err(|e| e.to_string())?;
                     self.read_staged_receipt(id);
+                } else {
+                    // The dispatch was written and its paste let go: the
+                    // words may be in the box (T-1672, D4, Carbon B2).
+                    after_paste = current;
                 }
             } else if current && sent.is_err() {
                 // The checkpoint worker refused before releasing a key.
-                // On restart this is still an original, unattempted launch ask.
-                q.held = Some(RETRY_READY);
+                // On restart this is still an original, unattempted launch
+                // ask. Held for the seat, it is the queue's to send again
+                // once a phone's words may go in (T-1672, Carbon B2); else a
+                // person's to retry.
+                q.held = if held { None } else { Some(RETRY_READY) };
                 q.recipient = None;
+                refused = !held;
                 self.save_queue().map_err(|e| e.to_string())?;
             }
+        }
+        if after_paste {
+            self.control_pasted(id);
+            self.control_cancel(id);
+        }
+        if refused {
+            self.control_send_now_refused(id);
         }
         self.broadcast();
         sent
@@ -442,6 +459,9 @@ impl Daemon {
             if attempt.id == op {
                 self.queued.remove(i);
                 self.persist_queue();
+                // The transcript holds the words: a phone's delivery is
+                // `submitted`, its owed entry gone or not (T-1672, Carbon B2).
+                self.control_submitted(id);
                 self.broadcast();
             }
         }
@@ -571,11 +591,13 @@ impl Daemon {
         }
         std::thread::spawn(move || {
             let seat = stage(id, token);
-            let (mut looks, mut held) = (0u8, None);
+            // `after_paste`: the first look let the paste go (T-1672, Carbon
+            // B1), so whatever fails from here may have left words in the box.
+            let (mut looks, mut held, mut after_paste) = (0u8, None, false);
             let sent = deliver_from_composer(&tm, &seat, &words, title.is_none(), |_| {
                 looks += 1;
                 if let Some(receipt) = receipt {
-                    if let Err(e) = steer::check(&tx, id, receipt) {
+                    if let Err(e) = steer::check(&tx, id, receipt, looks > 1) {
                         if e == super::REMOTE_CONTROL_HELD {
                             held = Some(if looks == 1 {
                                 HeldAt::BeforePaste
@@ -586,10 +608,19 @@ impl Daemon {
                         return Err(anyhow::Error::msg(e));
                     }
                 }
+                after_paste = true;
                 Ok(())
             })
             .map_err(|e| e.to_string());
-            let _ = tx.send(Msg::AgyLaunchInput(id, token, receipt, title, sent.is_ok(), held));
+            let _ = tx.send(Msg::AgyLaunchInput(
+                id,
+                token,
+                receipt,
+                title,
+                sent.is_ok(),
+                held,
+                after_paste,
+            ));
             let _ = result.send(sent);
         });
     }
@@ -602,6 +633,7 @@ impl Daemon {
         title: Option<String>,
         sent: bool,
         held: Option<HeldAt>,
+        after_paste: bool,
     ) {
         if let Some(effects) = receipt.and_then(|op| self.steer_effects.remove(&op)) {
             for apply in effects {
@@ -647,11 +679,15 @@ impl Daemon {
         } else {
             rec.detail =
                 Some("launch interrupted ∙ check the original pane before resending".into());
-            // Pasted and held before its Enter (T-1672, D4): no Enter goes,
-            // the words stay in the box, and the phone hears `unknown`.
-            if held == Some(HeldAt::BeforeEnter) {
+            // Pasted and stopped before its Enter (T-1672, D4, Carbon B1): no
+            // Enter goes, the words may be in the box, and the phone hears
+            // `unknown`. Stopped before the paste, nothing went in: it hears
+            // `rejected`, and its keys are free again.
+            if after_paste || held == Some(HeldAt::BeforeEnter) {
                 self.control_pasted(id);
                 self.control_cancel(id);
+            } else {
+                self.control_unsent(id);
             }
             self.drop_owed(id);
         }

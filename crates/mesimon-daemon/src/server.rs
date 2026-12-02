@@ -579,7 +579,8 @@ enum Msg {
         Arc<Mutex<UnixStream>>,
         bool,
     ),
-    SteerCheck(uuid::Uuid, ulid::Ulid, Sender<Result<(), String>>),
+    /// A worker's look before a key; `true` once its words are in the box.
+    SteerCheck(uuid::Uuid, ulid::Ulid, bool, Sender<Result<(), String>>),
     SteerPasted(steer::Attempt, Result<(), String>),
     AskerReplied(
         steer::Attempt,
@@ -683,6 +684,7 @@ enum Msg {
         Option<String>,
         bool,
         Option<agy_startup::HeldAt>,
+        bool,
     ),
     AgyPublished(uuid::Uuid, uuid::Uuid, Result<(String, agy_startup::Publication), String>),
     /// The pane sampler's reads landed (T-857): `pane_facts`, `activity`,
@@ -2207,8 +2209,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 };
                 d.session_reply(reply, resp, None, false);
             }
-            Msg::SteerCheck(id, receipt, answer) => {
-                let _ = answer.send(d.steer_allowed(id, receipt));
+            Msg::SteerCheck(id, receipt, pasted, answer) => {
+                let _ = answer.send(d.steer_check(id, receipt, pasted));
             }
             Msg::AskerReplied(job, ticket, dest, result) => {
                 d.asker_replied(job, ticket, dest, result)
@@ -2293,8 +2295,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 let _ = reply.send(d.staged_queue_sent(id, op, sent));
             }
             Msg::AgyQueueConfirmed(id, op) => d.confirm_staged_queue(id, op),
-            Msg::AgyLaunchInput(id, token, receipt, title, sent, held) => {
-                d.agy_launch_input_done(id, token, receipt, title, sent, held)
+            Msg::AgyLaunchInput(id, token, receipt, title, sent, held, after_paste) => {
+                d.agy_launch_input_done(id, token, receipt, title, sent, held, after_paste)
             }
             Msg::AgyPublished(id, token, result) => d.agy_published(id, token, result),
             Msg::PaneSampled(sample) => d.on_pane_sampled(*sample),
@@ -9671,6 +9673,9 @@ impl Daemon {
                     let words = self.launch_words(ticket, &parked);
                     self.agy_launch_input(id, token, words, None);
                 } else if entry.ready_by.is_some_and(|by| now >= by) {
+                    // Nothing went in: a phone's delivery hears so (T-1672,
+                    // Carbon B1), and its keys are free again.
+                    self.control_unsent(id);
                     self.drop_owed(id);
                     changed = true;
                 }
@@ -18570,7 +18575,7 @@ impl Daemon {
                         }
                         crate::agents::codex::selected_view(&screen, has_side_chats)
                             .map(std::borrow::Cow::into_owned)
-                    }) && steer::check(&tx, id, receipt).is_ok()
+                    }) && steer::check(&tx, id, receipt, true).is_ok()
                     {
                         let _ = backend.send_enter(&target);
                     }

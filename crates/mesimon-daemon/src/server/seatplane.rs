@@ -662,12 +662,6 @@ impl Daemon {
         {
             return ApplyOutcome::Deferred;
         }
-        // The author's own compatible record, newer than its downgrade, lets
-        // that downgrade go (T-1672, Carbon R2): never another host's entry
-        // in it, which may echo what that host said before.
-        if let SharedObject::SeatControl(_) = &body.object {
-            self.control_seat_upgraded(author, record.revision);
-        }
         let old = self.team.state.clone();
         // Nothing goes out while the sibling's record is taken: this
         // computer's edits are projected again against it afterwards.
@@ -676,7 +670,13 @@ impl Daemon {
             SharedObject::SeatCrownDoc(doc) => self.seat_take_crown_doc(&hex, doc),
             SharedObject::SeatHands(h) => self.seat_take_hands(&hex, h),
             SharedObject::SeatPresence(p) => self.seat_take_presence(p),
-            SharedObject::SeatControl(c) => self.seat_take_control(&hex, c),
+            // The author's own compatible record, newer than its downgrade,
+            // lets that downgrade go (T-1672, Carbon R2, B3): never another
+            // host's entry in it, which may echo what that host said before,
+            // and only with the copy it saves.
+            SharedObject::SeatControl(c) => {
+                self.seat_take_control(&hex, c, (author, record.revision))
+            }
             _ => Ok(()),
         };
         self.team.applying = false;
@@ -814,10 +814,15 @@ impl Daemon {
 
     /// The sibling's Remote Control: taken, and answered with this
     /// computer's own part where the sibling's copy says otherwise of it.
-    fn seat_take_control(&mut self, hex: &str, theirs: &SharedSeatControl) -> Result<(), String> {
+    fn seat_take_control(
+        &mut self,
+        hex: &str,
+        theirs: &SharedSeatControl,
+        by: (DeviceId, u64),
+    ) -> Result<(), String> {
         // A failed save defers the record (T-1631, A-H4): its revision is
         // not taken, so the next pull applies it again.
-        if !self.control_apply_seat_control(theirs) {
+        if !self.control_apply_seat_control_by(theirs, Some(by)) {
             return Err("could not save the seat's Remote Control".into());
         }
         let Some(me) = self.seat_me() else { return Ok(()) };

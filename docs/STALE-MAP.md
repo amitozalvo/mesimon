@@ -58349,3 +58349,51 @@ The `MESIMON_TEAMS=1` gate is unchanged. New fields are `#[serde(default)]`:
     `team_adversarial_e2e` 1, `team_link_e2e` 3;
   - agents: `agy_e2e` 66.
 - The full workspace suite is owed after merge (`server.rs` outside its tests).
+
+**Round 2: Carbon's cold review** (note `01M8TQDYBVNXVSFPPYJFPWMFM6`). Carbon verified R1, R3, M6 and
+confidentiality. It held on three blockers:
+- **B1, agy's launch input.**
+  - `steer::check` now carries `pasted`, so a worker's look after its paste marks the phone's
+    delivery pasted before `steer_allowed` judges it. A grant withdrawn between the paste and the
+    Enter now reads `unknown`, not `rejected`. The asker reply passes its own look; the Codex
+    steer's looks are all before a key.
+  - The launch worker reports `after_paste`, set once its first look lets the paste go. A failure
+    from there reads `unknown`. One before it reads `rejected` (`control_unsent`), which frees the
+    phone's keys (`control_input_in_flight`).
+  - The composer timeout in `settle_owed` now settles too.
+- **B2, the staged queue.**
+  - A phone's Send now on an ask staged for agy's original pane answers `awaiting_delivery`.
+  - Refused at once, it is rolled back: a delivery it began goes, and a receipt it overwrote comes
+    back.
+  - A delivery begun by a Send now alone carries its own receipt as `send_now_receipt`.
+    `control_send_now_refused` tells it `rejected` and leaves a phone's own queued ask under it.
+  - The worker's look after the paste passes `pasted`.
+  - In `staged_queue_sent`:
+    - an error once the dispatch was written reads `unknown`;
+    - a hold before the paste leaves the ask the queue's to send again (`held: None`; `drain_queue`
+      skips a phone-held pane meanwhile);
+    - any other refusal stays a person's to retry, and its Send now is `rejected`.
+  - `control_cancel_kept` keeps a staged ask whose dispatch was written, and saves the queue
+    whenever it drops one.
+  - A confirmed dispatch reads `submitted`, owed entry or not.
+- **B3, the downgrade's lift.** The author's newer compatible record lifts the downgrade in the copy
+  staged by `control_apply_seat_control_by`, so a failed save rolls it back with the copy. The
+  apply rechecks serving once saved.
+
+The worker-thread halves have no unit test of their own. These are the launch worker's
+`after_paste` and its `looks > 1`, and the staged worker's post-paste `pasted`. `agy_e2e` drives
+them, and the writer sides are tested.
+
+**Round 2 mutations.** 20 Rust mutations, 19 red, covering B1, B2 and B3. The survivor showed that
+a serving recheck I had added after the apply repeated one already there (`control_seat_settle` →
+`control_seat_follow`), so it was taken out.
+
+**Round 2 checks.** The branch was rebased onto `854d9e5d`, with T-1670's block first.
+- `cargo build --workspace`.
+- `cargo ut --no-fail-fast`: green.
+- `fake_relay_test.py`: 49 tests.
+- E2E under `ci/test-run.py`, all green: the same five board files and `agy_e2e`. One `agy_e2e`
+  test failed and passed alone (37 s), a named rerun:
+  `agy_e2e::a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed` timed out on a crown wake that
+  involves no phone delivery.
+- The full workspace suite is still owed after merge.
