@@ -111,20 +111,33 @@ const seated = (t) => !!(t?.agent || t?.stopped);
 // Awake first, then the newest board.
 const fresher = (a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at || 0);
 
+// A card's holder claim (T-1628): its `holder_device`, since
+// `holder_since_ms` (a missing or non-positive one is 0).
+export const claimsHolder = (t) => hex(t?.holder_device);
+export const holderSince = (t) => (Number.isFinite(t?.holder_since_ms) && t.holder_since_ms > 0 ? t.holder_since_ms : 0);
+
+// Whether claim `a` ({ ticket, live, at }) outweighs claim `b` (T-1663): a
+// claim over none, then the latest `holder_since_ms`, then an awake
+// computer's word, then the newer memory, then the greater device, so the
+// order cards arrive in never changes the holder.
+export function newerClaim(a, b) {
+  if (!claimsHolder(a.ticket)) return false;
+  if (!claimsHolder(b?.ticket)) return true;
+  const [da, db] = [a.ticket.holder_device.toLowerCase(), b.ticket.holder_device.toLowerCase()];
+  return (holderSince(a.ticket) - holderSince(b.ticket) || Number(!!a.live) - Number(!!b.live) ||
+    (a.at || 0) - (b.at || 0) || (da > db) - (da < db)) > 0;
+}
+
 // The device the daemons name as holding a ticket's session or worktree
-// (T-1628): `holder_device` on any computer's card, the latest
-// `holder_since_ms` first, then an awake computer's word, then the newest.
+// (T-1628): `holder_device` on any computer's card, weighed by `newerClaim`.
 // Undefined where no computer says (a host older than the field).
 export function holderOf(id, hosts) {
   let best;
   for (const h of hosts) {
-    const t = h.reply?.tickets?.find((x) => x?.id === id);
-    if (!hex(t?.holder_device)) continue;
-    const since = Number.isFinite(t.holder_since_ms) ? t.holder_since_ms : 0;
-    if (!best || since > best.since || (since === best.since && fresher(best.host, h) > 0))
-      best = { device: t.holder_device.toLowerCase(), since, host: h };
+    const claim = { ticket: h.reply?.tickets?.find((x) => x?.id === id), live: h.live, at: h.at };
+    if (newerClaim(claim, best)) best = claim;
   }
-  return best?.device;
+  return best?.ticket.holder_device.toLowerCase();
 }
 
 // Whether a computer is `device`: by the id it was named by, or the one its
@@ -137,13 +150,14 @@ const peerHosts = (h) => (Array.isArray(h?.reply?.peer_hosts) ? h.reply.peer_hos
 // The holder a ticket is held by (T-1630): the daemons' word on any
 // computer's answer (`holderOf`). While a computer's answer is not held (a
 // board remembered or shelved whole, before each computer's is read), or a
-// computer's answer is only an older memory than the board's (T-1634), the
+// computer's answer is no newer a memory than the board's (T-1634; one as
+// new too since T-1663, the card can carry a newer holder merged in), the
 // board's card (`card`, as of `cardAt`) is one more word, weighed as theirs
 // are: the latest `holder_since_ms` first, so an older computer's board
 // never masks a newer holder on the card.
 export function heldBy(id, hosts, card, cardAt = 0) {
   const extra = card?.id === id && hex(card.holder_device) &&
-    hosts.some((h) => !h.reply || (!h.live && cardAt > (h.at || 0)))
+    hosts.some((h) => !h.reply || (!h.live && (cardAt > (h.at || 0) || (cardAt > 0 && cardAt === h.at))))
     ? [{ live: false, at: cardAt, reply: { tickets: [card] } }]
     : [];
   return holderOf(id, extra.length ? [...hosts, ...extra] : hosts);
@@ -263,14 +277,23 @@ export function mergeBoards(hosts, primary) {
     const owner = ownerOf(id, hosts);
     if (owner) owners.set(id, owner);
     const mine = owner && versions.find((v) => v.host.key === owner);
-    if (mine) return mine.ticket;
-    const best = [...versions].sort((a, b) =>
-      (Number(b.ticket.rev) || 0) - (Number(a.ticket.rev) || 0) ||
-      Number(b.host.live) - Number(a.host.live) ||
-      (b.host.at || 0) - (a.host.at || 0))[0];
     // A session elsewhere: the card a computer without it shows carries no
     // agent, so the newest one that does wins the seat's fields.
-    return best.ticket;
+    const card = (mine || [...versions].sort((a, b) =>
+      (Number(b.ticket.rev) || 0) - (Number(a.ticket.rev) || 0) ||
+      Number(b.host.live) - Number(a.host.live) ||
+      (b.host.at || 0) - (a.host.at || 0))[0]).ticket;
+    // The newest holder any computer names stays on the card (T-1663).
+    let claim;
+    for (const v of versions) {
+      const c = { ticket: v.ticket, live: v.host.live, at: v.host.at };
+      if (newerClaim(c, claim)) claim = c;
+    }
+    if (!claim || (claim.ticket.holder_device === card.holder_device && holderSince(claim.ticket) === holderSince(card)))
+      return card;
+    const { holder_device, holder_since_ms, ...rest } = card;
+    return { ...rest, holder_device: claim.ticket.holder_device,
+      ...(holderSince(claim.ticket) && { holder_since_ms: claim.ticket.holder_since_ms }) };
   });
   return { reply: { ...lead.reply, tickets }, owners, lead: lead.key };
 }

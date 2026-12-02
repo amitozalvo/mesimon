@@ -57745,3 +57745,36 @@ its `holder_since_ms` and never saw the divergence.
   ties, an older shelf with a newer holder): the first three go red with the fix reverted.
   `node --test state.test.js assets.test.js` 171 green. No `ux.test.js` run: the ticket named the
   node checks, and no view, style or flow changed.
+
+## Mesophon: T-1663 round 1, the cold review's four blockers and two siblings (T-1663, 2026-12-02)
+
+The cold review held the first cut on four ways a newer holder was still lost or mismatched.
+- **One rule for a holder claim.** `newerClaim` in `cluster.js` weighs a claim over none, then
+  the later `holder_since_ms` (a non-positive one reads as 0), then an awake computer's word, the
+  newer memory, and the greater device. `holderOf`, `mergeBoards` and `BoardState.keepNewerHolders`
+  all use it, so arrival order never decides. `holderOf` used to keep the first host seen on a full
+  tie, and read a negative since as below a claim with none.
+- **B1.** `heldBy` now also counts the card when it is exactly as new as a computer's memory
+  (`cardAt === h.at`), since the card can carry a newer holder merged in at that moment. A card
+  with no moment of its own (`cardAt` 0) still never ties: the T-1630 FIX 1 rule stands.
+- **B2.** When a ticket takes another memory's holder, that card's seat comes with it: its agent
+  (or stopped agent), `stopped` and `workspace`. Otherwise a prompt is sealed with Studio's session
+  to Mini (`mail_prompt_seat` refuses that), or with no session at all.
+- **B3.** A memory laid over a *live* board, after the connection dropped, also keeps the live
+  board's newer holder (`prior` no longer needs the held board to be cached). A live answer laid
+  over anything still merges nothing.
+- **B4.** A remembered board that took a newer holder is written again (`rememberBoard(id, {
+  holders })`). This covers a saved board then an older shelf (single computer `takeShelved`,
+  several computers' whole board), an older shelf then the saved board read, and a second, older
+  shelf. Nothing is written while the saved board's read is out.
+- **Siblings.** When a ticket's own computer has no answer, `mergeBoards` keeps the newest holder
+  any computer names on the card it picks (the holder pair only: that card is not the holder's,
+  so its seat is not the holder's to move). `remergeCached` with a board already read back now
+  takes newer holders from the computers' kept boards and writes them. It calls `mergeBoards`
+  directly, so the routing owners it never touched stay untouched.
+- One existing assertion changed by this decision: `rememberedStudioNewerMini`'s "board as last
+  shown" now expects Studio's own newer holder (since 10 over the card's 5) to reach the card.
+- Ten tests (the T-1663 loop widened to distinct sessions, B1, B3, B4a/b/c, `mergeBoards`,
+  `holderOf`, `remergeCached`). Each goes red with its own fix reverted, one at a time.
+  `node --test state.test.js assets.test.js` 181 green. `ux.test.js` chromium phone and desktop:
+  `shelf` 2/2, `cluster` and `mail-prompt` 4/4. No reruns.

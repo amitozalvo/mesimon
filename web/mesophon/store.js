@@ -16,7 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handSource, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
-import { Cluster, groupBoards, membersOf, mergeShelves, pairingsOf, peersOf, reroutes } from "./cluster.js";
+import { Cluster, groupBoards, membersOf, mergeBoards, mergeShelves, pairingsOf, peersOf, reroutes } from "./cluster.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -378,11 +378,13 @@ export class Store {
   }
 
   // ---- remembered board ------------------------------------------------
-  rememberBoard(id = this.active?.pin.board) {
+  rememberBoard(id = this.active?.pin.board, { holders = false } = {}) {
     const board = this.boards.get(id);
     // A board from the shelf (T-698) is the terminal's, as of when it wrote
     // it. Wait for the saved board's timestamp before writing the shelf.
-    if (!board || (board.cached && (!board.shelved || this.boardReads.has(id)))) return;
+    // A remembered board is written again only when another memory gave it
+    // a newer holder (`holders`, T-1663).
+    if (!board || (board.cached && (!(board.shelved || holders) || this.boardReads.has(id)))) return;
     const snapshot = board.snapshot();
     const signature = JSON.stringify(snapshot);
     if (this.remembered.get(id) === signature) return;
@@ -407,16 +409,17 @@ export class Store {
     // A live answer wins. An offline board, including one from the shelf,
     // gives way to a newer saved board (T-1654).
     const held = this.boards.get(id);
+    let holders = false;
     if (saved?.snapshot && (!held || (held.cached && (saved.savedAt || 0) > (held.receivedAt || 0)))) {
       const board = held || new BoardState(chosen.selected);
-      board.update(saved.snapshot, { cached: true, at: saved.savedAt });
+      holders = board.update(saved.snapshot, { cached: true, at: saved.savedAt });
       this.boards.set(id, board);
       if (this.active === chosen) this.board = board;
     } else if (saved?.snapshot && held?.cached) {
       // An older saved board can still name a ticket's newer holder (T-1663).
-      held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0);
+      holders = held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0);
     }
-    if (held?.shelved) this.rememberBoard(id);
+    if (held?.shelved || holders) this.rememberBoard(id, { holders });
     if (this.active === chosen && this.board?.cached) this.sync();
   }
   forgetRemembered(board) {
@@ -1819,7 +1822,7 @@ export class Store {
       if (this.board.shelved || at > (this.board.receivedAt || 0)) {
         this.board.update(whole.reply, { cached: true, at, shelved: true });
         this.rememberBoard();
-      } else if (this.board.cached) this.board.keepNewerHolders(whole.reply.tickets, at);
+      } else if (this.board.cached && this.board.keepNewerHolders(whole.reply.tickets, at)) this.rememberBoard(undefined, { holders: true });
     }
     for (const item of merged.filter((i) => i.kind !== "board")) this.takeShelved(item);
     this.sync();
@@ -1829,7 +1832,7 @@ export class Store {
     const board = this.active.pin.board;
     if (item.kind === "board") {
       if (this.board && item.at <= (this.board.receivedAt || 0)) {
-        if (this.board.cached) this.board.keepNewerHolders(item.board.tickets, item.at);
+        if (this.board.cached && this.board.keepNewerHolders(item.board.tickets, item.at)) this.rememberBoard(undefined, { holders: true });
         return;
       }
       if (!this.board) {
@@ -3113,10 +3116,19 @@ export class Store {
   // The board again from what each computer last said, none of it live.
   remergeCached() {
     // The paired computer's remembered board is already the whole board.
-    if (this.cluster.size <= 1 || this.live || !this.active || this.board) return;
+    if (this.cluster.size <= 1 || this.live || !this.active) return;
+    if (this.board && !this.board.cached) return;
+    const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
+    // A board read back before what was kept of its computers keeps itself
+    // and the owners it routes by, but takes a newer holder any of them
+    // names (T-1663).
+    if (this.board) {
+      const kept = mergeBoards(this.cluster.list(), this.cluster.primary);
+      if (kept && this.board.keepNewerHolders(kept.reply.tickets, at)) this.rememberBoard(undefined, { holders: true });
+      return;
+    }
     const merged = this.cluster.merged();
     if (!merged) return;
-    const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
     this.board = new BoardState(this.active.selected);
     this.boards.set(this.active.pin.board, this.board);
     this.board.update(merged.reply, { cached: true, at });
