@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive one docs/WALKS.md row inside testboard --exec. Keep frames in OUTPUT."""
 import argparse
+from collections import namedtuple
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ from testboard import Wire
 
 ROOT = Path(__file__).resolve().parents[2]
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
+HELD_REASON = "Wake held · turn in progress"
+Ink = namedtuple("Ink", "fg bg bold reverse")
 
 
 def wait(read, matches, description, seconds=20):
@@ -61,6 +64,7 @@ class Page:
         (self.output / f"{name}.ansi").write_text(frame)
         plain = SGR.sub("", frame)
         (self.output / f"{name}.txt").write_text(plain)
+        return frame
 
     def focus(self, key):
         self.keys("/")
@@ -210,8 +214,81 @@ def mesophon(output):
                        check=True, env=env)
 
 
+def styled_rows(frame):
+    """Read RGB and emphasis from tmux capture-pane -e, which carries SGR across rows."""
+    fg = bg = None
+    bold = reverse = False
+    for line in frame.splitlines():
+        ink = []
+        end = 0
+        for sgr in SGR.finditer(line):
+            ink.extend([Ink(fg, bg, bold, reverse)] * (sgr.start() - end))
+            end = sgr.end()
+            # tmux writes semicolon-separated SGR, including compound resets like 0;7.
+            params = iter(int(n or 0) for n in sgr[0][2:-1].split(";"))
+            for code in params:
+                if code == 0:
+                    fg = bg = None
+                    bold = reverse = False
+                elif code in (1, 22):
+                    bold = code == 1
+                elif code in (7, 27):
+                    reverse = code == 7
+                elif code in (38, 48):
+                    mode = next(params)
+                    if mode == 2:
+                        rgb = (next(params), next(params), next(params))
+                    elif mode == 5:
+                        next(params)  # palette index
+                        rgb = None
+                    else:
+                        raise ValueError(f"unexpected tmux colour mode {mode}")
+                    if code == 38:
+                        fg = rgb
+                    else:
+                        bg = rgb
+                elif 30 <= code <= 39 or 90 <= code <= 97:
+                    fg = None
+                elif 40 <= code <= 49 or 100 <= code <= 107:
+                    bg = None
+        ink.extend([Ink(fg, bg, bold, reverse)] * (len(line) - end))
+        yield SGR.sub("", line), ink
+
+
+def check_held_wake(frame):
+    rows = styled_rows(frame)
+    header, ink = next(rows, ("", []))
+    badge = re.search(r"(?<!\S)!1(?!\S)", header)
+    assert badge, "expected !1 in the board header"
+    badge_ink = ink[badge.start():badge.end()]
+    accent = badge_ink[0].bg
+    assert all(i.bg == accent if accent else i.reverse for i in badge_ink), (
+        "expected a needs-you badge in RGB or reverse video")
+
+    for title, ink in rows:
+        mark = re.search(r"! (?P<crown>[♛K]) Coordinate the release\b", title)
+        if mark:
+            mark_ink = ink[mark.start()]
+            assert (mark_ink.bg == accent if accent else mark_ink.reverse), (
+                "expected the attention treatment on the crown's !")
+            notice, ink = next(rows, ("", []))
+            col = mark.start("crown")
+            assert notice.startswith(HELD_REASON, col), "expected the reason directly below the crown"
+            reason_ink = ink[col:col + len(HELD_REASON)]
+            assert all(i.fg == accent if accent else i.bold for i in reason_ink), (
+                "expected the full reason in needs-you ink")
+            return
+    raise AssertionError("expected ! beside the crown title")
+
+
+def held_wake(output):
+    page = Page(output, 80, 24)
+    page.focus("T-1")
+    check_held_wake(page.keep("9-held", "!1", "Coordinate the release", HELD_REASON))
+
+
 if __name__ == "__main__":
-    rows = {"4": forge, "5": background, "6": agy, "8": mesophon}
+    rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
     parser.add_argument("output", type=Path, help="directory outside the disposable board")

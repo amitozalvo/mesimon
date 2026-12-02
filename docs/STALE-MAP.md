@@ -59411,3 +59411,11 @@ The permission fixture assumed dropping one hook descriptor immediately made
 EOF visible. A fork holding the same endpoint gave `EAGAIN` on the host's
 nonblocking peek until the child exited. The test models that extra descriptor
 and uses the existing bounded EOF check after the last fixture handle drops.
+## Held-wake offline walk (T-1720)
+
+Row 9 reads one 80×24 frame after the worker finishes. A header count can coexist
+with a spinner on the crown card, so the walk checks the crown’s own `!` and the
+full reason immediately beneath its crown glyph. In the live captures, the
+reason used the badge colour in RGB and bold text in monochrome.
+Requiring RGB had rejected the monochrome board. Frame mutations cover both
+profiles, including a correctly styled reason moved to another column or row.

@@ -29,6 +29,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 6 | Open a running `agy` turn with `Read` and `Bash` in the live pane. | One thinking line, tools below it (no duplicate truncated thought in the fade band); no shimmer on `agy`'s persisted thinking block. |
 | 7 | `{` and `}` in ticket preview, diff and releases. | Each steps a quarter page, not a half. |
 | 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
+| 9 | Focus the crown on the `crown-wake-held` board while its worker finishes. | One frame shows the header’s `!1`, an attention mark beside the crown title, and “Wake held · turn in progress” directly below the crown glyph. The RGB reason matches the badge colour. In monochrome the badge is reversed and the reason is bold. |
 
 Row 8, at both widths:
 
@@ -59,7 +60,7 @@ tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SO
 The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
 starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
 
-**Offline rows 4, 5, 6 and 8.** From the checkout root, use a fresh output directory for each
+**Offline rows 4, 5, 6, 8 and 9.** From the checkout root, use a fresh output directory for each
 handover. The driver saves colour-bearing tmux frames (`.ansi`), readable copies (`.txt`), and
 browser screenshots outside the disposable board.
 
@@ -73,6 +74,7 @@ walk() {
 walk walk-forge 4
 walk walk-background 5
 walk walk-agy 6
+walk crown-wake-held 9
 ```
 
 - **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first
