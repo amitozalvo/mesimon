@@ -719,6 +719,80 @@ fn a_question_is_written_and_sent_at_once() {
     p.sent(json!([answer("back", "answer", "Opening hours\nand the phone\nnumber")]));
 }
 
+fn reply_editors() -> [(&'static str, Page); 3] {
+    use crate::app::hand_answers::{Back, Step};
+
+    let mut clarify = Page::new(snapshot(vec![paper()]), (120, 30));
+    clarify.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(clarify.app.answers.sheet.as_ref().unwrap().step, Step::Clarify(Back::Page));
+
+    let mut note = Page::new(snapshot(vec![paper()]), (120, 30));
+    note.enter();
+    note.press(KeyCode::Char('n'));
+    assert!(note.app.answers.sheet.as_ref().unwrap().note_edit.is_some());
+
+    let mut write = Page::new(snapshot(vec![question()]), (120, 30));
+    write.enter();
+    assert_eq!(write.app.answers.sheet.as_ref().unwrap().step, Step::Write);
+
+    [("Clarify", clarify), ("Note", note), ("Write", write)]
+}
+
+#[test]
+fn reply_inputs_jump_words_with_alt_or_control() {
+    const WORDS: &str = "  cafe\u{301},  日-本! ";
+    for (left, right, mods) in [
+        (KeyCode::Left, KeyCode::Right, KeyModifiers::ALT),
+        (KeyCode::Char('b'), KeyCode::Char('f'), KeyModifiers::ALT),
+        (KeyCode::Left, KeyCode::Right, KeyModifiers::CONTROL),
+    ] {
+        for (field, mut p) in reply_editors() {
+            p.typed(WORDS);
+            for (key, prefix) in [
+                (left, "  cafe\u{301},  "),
+                (left, "  "),
+                (left, ""),
+                (left, ""),
+                (right, "  cafe\u{301},"),
+                (right, "  cafe\u{301},  日-本!"),
+                (right, WORDS),
+                (right, WORDS),
+            ] {
+                p.key(key, mods);
+                let mut buf = p.app.answers.sheet.as_mut().unwrap().typing().unwrap().clone();
+                buf.insert('|');
+                assert_eq!(
+                    buf.as_str(),
+                    format!("{prefix}|{}", &WORDS[prefix.len()..]),
+                    "{field}: {key:?} {mods:?}"
+                );
+            }
+            p.untouched();
+        }
+    }
+}
+
+#[test]
+fn reply_inputs_share_word_deletion_and_line_shortcuts() {
+    for (delete, mods) in [
+        (KeyCode::Backspace, KeyModifiers::ALT),
+        (KeyCode::Backspace, KeyModifiers::CONTROL),
+        (KeyCode::Char('h'), KeyModifiers::CONTROL),
+        (KeyCode::Char('w'), KeyModifiers::CONTROL),
+    ] {
+        for (field, mut p) in reply_editors() {
+            p.typed("café,  日-本!");
+            p.key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+            p.press(KeyCode::Char('>'));
+            p.key(KeyCode::Char('e'), KeyModifiers::CONTROL);
+            p.key(delete, mods);
+            let buf = p.app.answers.sheet.as_mut().unwrap().typing().unwrap();
+            assert_eq!(buf.as_str(), ">café,  ", "{field}: {delete:?} {mods:?}");
+            p.untouched();
+        }
+    }
+}
+
 #[test]
 fn esc_returns_exactly_where_the_person_came_from() {
     use crate::app::hand_answers::{Back, Step};

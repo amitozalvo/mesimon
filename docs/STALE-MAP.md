@@ -59095,3 +59095,12 @@ The stub emitted no prompt hook, so the shared checkout held the idle ask past t
 test's ten-second wait for agy's keys. The fixture now completes that first crown turn
 on mod. Once agy ignores the ask, a busy crown keeps the exact lost-ask sentence on
 its card for inspection on both roads. Ending that turn on mod also verifies delivery.
+
+## Word shortcuts in hand replies (T-1690, 2026-12-02)
+
+Clarify, Note, and Write now use the dialog editor's word motion and deletion
+keys, with the composer's Ctrl+H and Ctrl+A/E aliases. The old reply handlers
+treated modified arrows and Backspace as single-character keys and swallowed
+the Alt+B/F spelling of Option+Arrow. The regression tests drive all three
+fields through the ticket page and check punctuation, whitespace, UTF-8 text,
+both buffer edges, and the deletion shortcuts.

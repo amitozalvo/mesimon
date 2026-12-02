@@ -251,6 +251,18 @@ fn answer_kind(spec_kind: &str) -> (&'static str, bool) {
     }
 }
 
+/// Use the dialog field's editing keys and the composer's Ctrl shortcuts.
+fn reply_edit_key(buf: &mut EditBuffer, code: KeyCode, mods: KeyModifiers) {
+    match crate::keys::to_key_text(code, mods) {
+        Some(Key::Ctrl('a')) => buf.home(),
+        Some(Key::Ctrl('e')) => buf.end(),
+        Some(Key::Ctrl('h' | 'w')) => buf.delete_word_back(),
+        Some(Key::Ctrl('u')) => buf.kill_to_start(),
+        Some(Key::Ctrl(_)) => {}
+        _ => edit_buffer_key(buf, code, mods),
+    }
+}
+
 impl App {
     /// An open hand on the page, typed or not, by id.
     pub(crate) fn open_hand(&self, id: &str) -> Option<&OpenHand> {
@@ -1012,20 +1024,7 @@ impl App {
                     }
                     sh.note_edit = None;
                 }
-                (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
-                (KeyCode::Char('w'), KeyModifiers::CONTROL) => buf.delete_word_back(),
-                (KeyCode::Char(c), m)
-                    if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    buf.insert(c)
-                }
-                (KeyCode::Backspace, _) => buf.backspace(),
-                (KeyCode::Delete, _) => buf.delete(),
-                (KeyCode::Left, _) => buf.left(),
-                (KeyCode::Right, _) => buf.right(),
-                (KeyCode::Home, _) => buf.home(),
-                (KeyCode::End, _) => buf.end(),
-                _ => {}
+                _ => reply_edit_key(buf, code, mods),
             }
             self.ctx_dirty();
             return Ok(());
@@ -1063,26 +1062,13 @@ impl App {
                         note: None,
                     });
                 }
-                (KeyCode::Char('u'), KeyModifiers::CONTROL) => buf.kill_to_start(),
-                (KeyCode::Char('w'), KeyModifiers::CONTROL) => buf.delete_word_back(),
-                (KeyCode::Char(c), m)
-                    if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    buf.insert(c)
-                }
-                (KeyCode::Backspace, _) => buf.backspace(),
-                (KeyCode::Delete, _) => buf.delete(),
-                (KeyCode::Left, _) => buf.left(),
-                (KeyCode::Right, _) => buf.right(),
                 (KeyCode::Up, _) => {
                     buf.up();
                 }
                 (KeyCode::Down, _) => {
                     buf.down();
                 }
-                (KeyCode::Home, _) => buf.home(),
-                (KeyCode::End, _) => buf.end(),
-                _ => {}
+                _ => reply_edit_key(buf, code, mods),
             }
             self.ctx_dirty();
             return Ok(());
