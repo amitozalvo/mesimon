@@ -59449,3 +59449,14 @@ The crown kept the checkout's existing stamp semantics. `+dirty` records
 `git status` when the stamp runs. Edits between stamps can go unmarked.
 Mesimon seeds a separate `target/` for each ticket. In a scratch check, pointing
 two checkouts at one live `CARGO_TARGET_DIR` reused the first checkout's stamp.
+
+## Reftable and symbolic refs in the build stamp (T-1704, fix round 1)
+
+Cold review reproduced two stale SHAs with a private Cargo target per worktree.
+An empty commit in a reftable repository advanced HEAD without changing a
+loose ref. Repointing an intermediate symbolic ref on the files backend moved
+HEAD without changing the old destination. Cargo now watches both reftable
+manifests, or every link from HEAD on files and the packed-ref fallback.
+Scratch builds advanced the stamp in both cases and stayed fresh on the next
+unchanged build. A reftable transaction on another ref can also update the
+shared manifest and trigger a stamp.

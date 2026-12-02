@@ -2,7 +2,7 @@
 //! and the doctor header print (16 §8.1 shows `v0.4.1 (a1b2c3d, 2026-08-20)`).
 //! A bug report that names an exact commit is worth the 20 ms this costs.
 
-use std::{path::Path, process::Command};
+use std::{collections::HashSet, path::Path, process::Command};
 
 fn main() {
     watch_head();
@@ -25,20 +25,31 @@ fn main() {
 }
 
 fn watch_head() {
-    // In a linked worktree HEAD is private, while the branch ref is shared.
-    let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) else { return };
-    println!("cargo:rerun-if-changed={head}");
-    let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) else { return };
-    let Some(loose_ref) = git(&["rev-parse", "--git-path", &branch]) else { return };
-    if Path::new(&loose_ref).is_file() {
-        println!("cargo:rerun-if-changed={loose_ref}");
+    // A reftable update replaces the manifest in the private or shared store.
+    if git(&["rev-parse", "--show-ref-format"]).as_deref() == Some("reftable") {
+        if let Some(dirs) = git(&["rev-parse", "--git-dir", "--git-common-dir"]) {
+            for dir in dirs.lines() {
+                let manifest = Path::new(dir).join("reftable/tables.list");
+                println!("cargo:rerun-if-changed={}", manifest.display());
+            }
+        }
         return;
+    }
+    // Any link in HEAD's chain can move independently of its destination.
+    let mut name = String::from("HEAD");
+    let mut seen = HashSet::new();
+    while seen.insert(name.clone()) {
+        let Some(path) = git(&["rev-parse", "--git-path", &name]) else { return };
+        if !Path::new(&path).is_file() {
+            break;
+        }
+        println!("cargo:rerun-if-changed={path}");
+        let Some(next) = git(&["symbolic-ref", "--no-recurse", "-q", &name]) else { return };
+        name = next;
     }
     // A packed branch gets a loose ref on the next commit. Watching a
     // missing file would make Cargo run the script on every build.
-    if let Some(paths) =
-        git(&["rev-parse", "--git-path", "packed-refs", "--git-path", "refs/heads"])
-    {
+    if let Some(paths) = git(&["rev-parse", "--git-path", "packed-refs", "--git-path", "refs"]) {
         for path in paths.lines().filter(|p| Path::new(p).exists()) {
             println!("cargo:rerun-if-changed={path}");
         }
