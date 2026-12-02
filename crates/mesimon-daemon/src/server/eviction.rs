@@ -545,6 +545,7 @@ mod tests {
                     session,
                     confirm: false,
                     prompt: None,
+                    prompt_receipt: None,
                     brief: false,
                     plan: false,
                     ack: Ack::PROMPT,

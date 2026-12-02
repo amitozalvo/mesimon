@@ -436,6 +436,8 @@ struct PendingResume {
     session: uuid::Uuid,
     confirm: bool,
     prompt: Option<String>,
+    /// Identifies these words across rebuilds, until another prompt replaces them.
+    prompt_receipt: Option<ulid::Ulid>,
     /// The ticket's brief leads `prompt` (T-603): the wake of a seat that
     /// never took a prompt, asked with a blank field.
     brief: bool,
@@ -21319,10 +21321,16 @@ impl Daemon {
             }
         }
         let before = id.and_then(|id| self.owed.get(&id).map(|o| o.receipt_id));
+        let before_resume = id.and_then(|id| self.resume_prompt_receipt(id));
         let response = self.deliver(ticket, seat, text, ack, plan, immediately);
         if let Some(id) = id.filter(|_| phone) {
             // The queued words' own entry carries the phone's delivery from
             // here (T-1679, Carbon B1), and only that one.
+            if let Some(receipt) =
+                self.resume_prompt_receipt(id).filter(|r| Some(*r) != before_resume)
+            {
+                self.control_bind_queued(id, receipt);
+            }
             self.control_own_new(id, before);
             self.control_mark_handed(id);
             self.control_stamp_owed(id);
@@ -21878,8 +21886,12 @@ impl Daemon {
             // The worktree is being rebuilt under the wake (T-278): the
             // words ride the parked resume and land when it replays.
             Response::Provisioning => {
+                if self.control_owns_resume(id) {
+                    self.control_unsent(id);
+                }
                 if let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) {
                     r.prompt = Some(words.text);
+                    r.prompt_receipt = Some(ulid::Ulid::new());
                     r.brief = words.brief;
                     r.plan = plan;
                     r.ack = ack;
@@ -23690,15 +23702,33 @@ impl Daemon {
         self.note_stage("spawn_replay", replay.elapsed());
     }
 
+    fn resume_prompt_receipt(&self, id: uuid::Uuid) -> Option<ulid::Ulid> {
+        self.pending_resumes.iter().find(|r| r.session == id)?.prompt_receipt
+    }
+
+    fn discard_resume(&mut self, id: uuid::Uuid) {
+        if self.control_owns_resume(id) {
+            self.control_unsent(id);
+        }
+        self.pending_resumes.retain(|r| r.session != id);
+    }
+
     fn replay_resumes(&mut self, resumes: Vec<PendingResume>) {
         for r in resumes {
             let ticket = r.ticket;
-            let phone = r.prompt.is_some() && self.control_owns_queued(r.session);
+            let phone = r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid));
             let before = self.owed.get(&r.session).map(|o| o.receipt_id);
             match self.resume_session_in(r.session, r.confirm, r.plan) {
                 Response::Spawned { .. } => {
                     if let Some(text) = r.prompt {
                         let words = Parked { text, brief: r.brief, title: r.brief };
+                        if phone {
+                            if let Some(rec) =
+                                self.board.sessions.iter_mut().find(|s| s.id == r.session)
+                            {
+                                rec.pending_prefill = false;
+                            }
+                        }
                         self.park(r.session, r.ticket, words, r.ack);
                         if phone {
                             self.control_own_new(r.session, before);
@@ -23713,6 +23743,7 @@ impl Daemon {
                         self.pending_resumes.iter_mut().find(|next| next.session == r.session)
                     {
                         next.prompt = r.prompt;
+                        next.prompt_receipt = r.prompt_receipt;
                         next.brief = r.brief;
                         next.ack = r.ack;
                         next.ask = r.ask;
@@ -23816,7 +23847,7 @@ impl Daemon {
                 let failed: Vec<_> =
                     self.pending_resumes.extract_if(.., |r| r.ticket == ticket).collect();
                 for r in failed {
-                    if r.prompt.is_some() && self.control_owns_queued(r.session) {
+                    if r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid)) {
                         self.control_cancel(r.session);
                     }
                 }
@@ -25523,9 +25554,8 @@ impl Daemon {
     }
 
     fn kill_session(&mut self, id: uuid::Uuid) -> Response {
-        if self.responsive.resumes.remove(&id) {
-            self.pending_resumes.retain(|r| r.session != id);
-        }
+        self.responsive.resumes.remove(&id);
+        self.discard_resume(id);
         self.responsive.shell_wakes.remove(&id);
         // Whether this is the ticket's agent seat, read before the kill
         // changes it (T-936): a shell, or an old corpse dismissed beside its
@@ -25986,6 +26016,7 @@ impl Daemon {
                 session: id,
                 confirm,
                 prompt: None,
+                prompt_receipt: None,
                 brief: false,
                 plan,
                 ack: Ack::PROMPT,
@@ -26041,6 +26072,7 @@ impl Daemon {
                             session: id,
                             confirm,
                             prompt: None,
+                            prompt_receipt: None,
                             brief: false,
                             plan,
                             ack: Ack::PROMPT,
@@ -27940,17 +27972,13 @@ mod queued_person_push_tests {
         (d, sid, rx)
     }
 
-    #[test]
-    fn crown_wake_reports_the_brief_during_provisioning_and_launch() {
+    pub(super) fn park_codex_before_first_turn(d: &mut Daemon) {
         use crate::agents::codex::{snapshot_path, write_json};
 
-        let dir = tempfile::tempdir().unwrap();
-        let (mut d, sid, _) = daemon(dir.path());
-        let queued = std::mem::take(&mut d.queued);
         let seat = &mut d.board.sessions[0];
         let (id, ticket) = (seat.id, seat.ticket);
         let cwd = std::path::PathBuf::from(&seat.cwd);
-        let rollout = dir.path().join("unwritten.jsonl");
+        let rollout = cwd.join("unwritten.jsonl");
         seat.kind = SessionKind::Codex;
         seat.set_state(SessionState::Sleeping);
         seat.codex_thread_id = Some("empty-thread".into());
@@ -27972,12 +28000,22 @@ mod queued_person_push_tests {
             }),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn crown_wake_reports_the_brief_during_provisioning_and_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _) = daemon(dir.path());
+        let queued = std::mem::take(&mut d.queued);
+        park_codex_before_first_turn(&mut d);
+        let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
 
         assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::None);
         d.responsive.reaping.insert(sid, Instant::now());
         assert!(matches!(d.resume_session_in(id, false, false), Response::Provisioning));
         assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Brief);
         d.pending_resumes[0].prompt = Some("An ask that will replay with the wake.".into());
+        d.pending_resumes[0].prompt_receipt = Some(ulid::Ulid::new());
         assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Queued);
 
         d.pending_resumes.clear();

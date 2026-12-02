@@ -59048,3 +59048,8 @@ waits for its launch worker. A tier switch can also leave the phone's words on a
 worktree resume across daemon ticks. Withdrawal clears those words, a successful replay binds
 the new owed entry to the browser, and rebuild or replay failure rejects the receipt. A prompt
 hook settling a mod submit removes its bridge frame for desk and browser prompts alike.
+
+T-1683 second review. A pending resume now gives each prompt its own receipt. Session identity
+alone could attach a browser grant to a desk replacement or let a queue cancellation erase the
+resume. Replacement, rollback, teardown and repeat provisioning now follow the prompt receipt.
+On replay, the browser's words also replace the initial Codex brief.

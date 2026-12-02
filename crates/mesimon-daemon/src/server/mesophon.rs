@@ -437,6 +437,7 @@ pub(super) struct Cancelled {
     /// Each receipt it overwrote, with what was there before.
     receipts: Vec<(BoardId, u64, Option<Reply>)>,
     owed: Option<Owed>,
+    resume_prompt: Option<String>,
     codex_due: Option<u64>,
     pending_submit: bool,
 }
@@ -453,11 +454,8 @@ struct Pending {
     /// whose words they are holds and withdraws them as a live Queue's
     /// would, and their receipt was the letter's, so `command` names none.
     mail: bool,
-    /// The owed entry carrying these words (its `receipt_id`, T-1679,
-    /// Astra round 9 H4b, Carbon B1), written only by this delivery's own
-    /// road; `None` while they wait in the queue. Only that entry's ack,
-    /// refusal, take or expiry settles this delivery, and only its
-    /// cancellation tears that entry down.
+    /// The receipt of the Owed entry or pending resume carrying these words.
+    /// While the words wait in the queue this is `None`.
     owed: Option<ulid::Ulid>,
 }
 
@@ -7614,13 +7612,13 @@ impl Daemon {
         self.parked(id)
             || self.steering(id)
             || self.mod_words_owed(id)
-            || self.resume_prompt_waits(id)
+            || self.control_owns_resume(id)
             || (self.owed.get(&id).is_some_and(|o| o.sent_at.is_none() && o.parked.is_none())
                 && self.board.session(id).is_some_and(|r| r.agy_startup.is_some()))
     }
 
-    fn resume_prompt_waits(&self, id: uuid::Uuid) -> bool {
-        self.pending_resumes.iter().any(|r| r.session == id && r.prompt.is_some())
+    pub(super) fn control_owns_resume(&self, id: uuid::Uuid) -> bool {
+        self.resume_prompt_receipt(id).is_some_and(|rid| self.control_rides(id, rid))
     }
 
     /// A phone's Steer: the words go into the pane now, mid-turn.
@@ -7843,9 +7841,10 @@ impl Daemon {
         // `Wake` entry, and so does the phone's receipt.
         let switching = self.board.sessions.iter().any(|s| s.id == id && s.tier_wake);
         self.control_delivery_grant(p.grant, p.device)
+            && !self.board.ticket(p.ticket).is_some_and(|t| t.is_archived())
             && p.send_now_receipt.is_none_or(|(g, d, _)| self.control_delivery_grant(g, d))
             && (switching
-                || (self.resume_prompt_waits(id)
+                || (self.control_owns_resume(id)
                     && self.board.live_agent(p.ticket).is_some_and(|s| s.id == id))
                 || self.control_target(&p.ticket.to_string(), &id.to_string()) == Some(id))
     }
@@ -7912,11 +7911,16 @@ impl Daemon {
     /// holds it staged with its queued entry. Only then may what drops or
     /// replaces that queued entry settle it.
     pub(super) fn control_owns_queued(&self, id: uuid::Uuid) -> bool {
-        self.control.pending.get(&id).is_some_and(|p| {
-            p.owed.is_none()
-                || self.queued.iter().any(|q| {
-                    matches!(q.seat, QueuedSeat::Pane(s) if s == id) && q.staged_at.is_some()
-                })
+        let Some(p) = self.control.pending.get(&id) else { return false };
+        let Some(receipt) = p.owed else { return true };
+        let staged =
+            self.owed.get(&id).filter(|o| o.receipt_id == receipt).and_then(|o| o.staged_queue);
+        staged.is_some_and(|stamp| {
+            self.queued.iter().any(|q| {
+                matches!(q.seat, QueuedSeat::Pane(s) if s == id)
+                    && q.staged_at.is_some()
+                    && q.queued_at == stamp
+            })
         })
     }
     /// The seat's hold, read at the owed entry's own keys (T-1679, Carbon
@@ -8031,10 +8035,15 @@ impl Daemon {
         // stays (T-1672, Carbon B2): its words may be in that box, and the
         // queue file keeps what it keeps.
         let queued = self.queued.len();
+        let resume_prompt = self
+            .pending_resumes
+            .iter_mut()
+            .find(|r| r.session == id && p.owed.is_some() && r.prompt_receipt == p.owed)
+            .and_then(|r| {
+                r.prompt_receipt = None;
+                r.prompt.take()
+            });
         if queued_owned {
-            for r in self.pending_resumes.iter_mut().filter(|r| r.session == id) {
-                r.prompt = None;
-            }
             self.queued.retain(|q| {
                 !matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id)
                     || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
@@ -8054,11 +8063,20 @@ impl Daemon {
             receipts.push((grant, command, before));
             self.control.remember(grant, command, Reply::delivery(word));
         }
-        Some(Cancelled { id, pending: p, receipts, owed, codex_due, pending_submit })
+        Some(Cancelled { id, pending: p, receipts, owed, resume_prompt, codex_due, pending_submit })
     }
 
     /// Put back what `control_cancel_kept` took (T-958), as it was.
     pub(super) fn control_restore(&mut self, c: Cancelled) {
+        if let Some(text) = c.resume_prompt {
+            let Some(r) =
+                self.pending_resumes.iter_mut().find(|r| r.session == c.id && r.prompt.is_none())
+            else {
+                return;
+            };
+            r.prompt = Some(text);
+            r.prompt_receipt = c.pending.owed;
+        }
         for (grant, command, before) in c.receipts.into_iter().rev() {
             let receipts = self.control.receipts.entry(grant).or_default();
             match before {
@@ -23131,24 +23149,41 @@ mod seat_control_tests {
         }
     }
 
+    fn provisioning_browser_prompt(codex: bool) -> (Bed, uuid::Uuid, ulid::Ulid) {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+        answer_until_live(&mut b);
+        if codex {
+            codex_phone_seat(&mut b);
+        }
+        let (id, ticket) = queued_phone_words(&mut b, 31);
+        b.d.board.ticket_mut(ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.board.sessions[0].tier_owed = true;
+        b.d.tearing_down.insert(ticket);
+        b.d.drain_queue();
+        if codex {
+            b.d.board.sessions[0].codex_stopping = false;
+            super::super::queued_person_push_tests::park_codex_before_first_turn(&mut b.d);
+            b.d.drain_queue();
+        }
+        assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("phone words"));
+        let receipt = b.d.pending_resumes[0].prompt_receipt.unwrap();
+        b.d.control_tick();
+        assert!(b.d.control_rides(id, receipt));
+        assert!(!b.d.control_owns_queued(id));
+        assert_eq!(heard(&b, b.grant, 31), None);
+        (b, id, ticket)
+    }
+
     #[test]
     fn tier_switch_keeps_the_browser_prompt_owned_through_provisioning() {
         for end in ["spawned", "withdrawn", "replay failed", "build failed"] {
-            let desk = DeviceKeys::generate();
-            let mut b = bed(&[&desk]);
-            assert!(take(&mut b.d, &current(&desk, BoardId::random())));
-            answer_until_live(&mut b);
-            let (id, ticket) = queued_phone_words(&mut b, 31);
-            b.d.board.ticket_mut(ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
-            b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
-            b.d.board.sessions[0].tier_owed = true;
-            b.d.tearing_down.insert(ticket);
-            b.d.drain_queue();
-            assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("phone words"));
-            b.d.control_tick();
-            assert_eq!(b.d.control.pending[&id].owed, None);
-            assert_eq!(heard(&b, b.grant, 31), None);
-
+            let (mut b, id, ticket) = provisioning_browser_prompt(false);
+            let receipt = b.d.resume_prompt_receipt(id);
+            b.d.replay_worktree_waiters(ticket);
+            assert_eq!(b.d.resume_prompt_receipt(id), receipt);
             if end == "withdrawn" {
                 b.d.control.withheld.insert(b.phone.id());
                 b.d.control_tick();
@@ -23182,6 +23217,104 @@ mod seat_control_tests {
                 assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("rejected"));
             }
         }
+    }
+
+    #[test]
+    fn desk_words_replacing_a_browser_resume_keep_their_own_receipt() {
+        for queued in [false, true] {
+            let (mut b, id, ticket) = provisioning_browser_prompt(false);
+            let before = b.d.resume_prompt_receipt(id);
+            b.d.control.effective = None;
+            if queued {
+                b.d.park_ask(
+                    ticket,
+                    QueuedSeat::Wake(id),
+                    "desk words".into(),
+                    Asker::Person,
+                    false,
+                    false,
+                )
+                .unwrap();
+                assert!(b.d.drain_queue());
+            } else {
+                let reply = b.d.prompt_session(
+                    ticket,
+                    "desk words".into(),
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                );
+                assert!(matches!(reply, Response::Provisioning), "{reply:?}");
+            }
+            assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("rejected"));
+            let receipt = b.d.pending_resumes[0].prompt_receipt.unwrap();
+            assert_ne!(Some(receipt), before);
+            b.d.control.withheld.insert(b.phone.id());
+            b.d.control_tick();
+            assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("desk words"));
+            b.d.tearing_down.remove(&ticket);
+            b.d.replay_worktree_waiters(ticket);
+            b.d.backend.kill_server().unwrap();
+            let owed = &b.d.owed[&id];
+            assert_eq!(owed.parked.as_ref().unwrap().text, "desk words");
+            assert!(owed.phone_grants.is_empty());
+            assert!(!b.d.owed_held(id));
+        }
+    }
+
+    #[test]
+    fn dropping_a_queued_ask_and_rolling_back_a_resume_cancel_preserve_their_owners() {
+        let (mut b, id, ticket) = provisioning_browser_prompt(false);
+        let receipt = b.d.pending_resumes[0].prompt_receipt.unwrap();
+        b.d.park_ask(ticket, QueuedSeat::Wake(id), "other ask".into(), Asker::Person, false, false)
+            .unwrap();
+        let cancelled = b.d.control_cancel_kept(id).unwrap();
+        assert!(b.d.pending_resumes[0].prompt.is_none());
+        assert!(b.d.resume_prompt_receipt(id).is_none());
+        assert_eq!(b.d.queued[0].text, "other ask");
+        b.d.control_restore(cancelled);
+        assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok));
+        assert!(b.d.queued.is_empty());
+        assert!(b.d.control_rides(id, receipt));
+        assert_eq!(b.d.resume_prompt_receipt(id), Some(receipt));
+        assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("phone words"));
+        assert_eq!(heard(&b, b.grant, 31), None);
+    }
+
+    #[test]
+    fn killing_or_archiving_a_session_rejects_its_browser_resume() {
+        for kill in [false, true] {
+            let (mut b, id, ticket) = provisioning_browser_prompt(false);
+            if kill {
+                assert!(matches!(b.d.kill_session(id), Response::Ok));
+                assert!(b.d.pending_resumes.is_empty());
+            } else {
+                b.d.board.ticket_mut(ticket).unwrap().archived =
+                    Some(serde_json::from_value(serde_json::json!({"at":"@1"})).unwrap());
+                b.d.control_tick();
+                assert!(b.d.pending_resumes[0].prompt.is_none());
+            }
+            assert!(b.d.resume_prompt_receipt(id).is_none());
+            assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("rejected"));
+        }
+    }
+
+    #[test]
+    fn browser_resume_supplies_the_first_codex_prompt() {
+        let (mut b, id, ticket) = provisioning_browser_prompt(true);
+        assert!(crate::agents::codex::parked_before_first_turn(
+            &b.d.paths,
+            b.d.board.session(id).unwrap()
+        ));
+        b.d.tearing_down.remove(&ticket);
+        b.d.replay_worktree_waiters(ticket);
+        b.d.backend.kill_server().unwrap();
+        let owed = &b.d.owed[&id];
+        assert_eq!(owed.parked.as_ref().unwrap().text, "phone words");
+        assert!(b.d.control_rides(id, owed.receipt_id));
+        assert!(!b.d.board.session(id).unwrap().pending_prefill);
     }
 
     #[test]

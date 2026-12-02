@@ -610,7 +610,7 @@ impl Daemon {
                     Response::Err { message } => message,
                     _ => "its directory is being provisioned".into(),
                 };
-                self.pending_resumes.retain(|p| p.session != id);
+                self.discard_resume(id);
                 if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                     rec.set_state(prior);
                 }
