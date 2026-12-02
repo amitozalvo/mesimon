@@ -53,6 +53,9 @@ pub(super) struct Queued {
     frame: ModFrame,
     /// The pane the frame was queued for (`SessionRecord::pane_key`).
     pane: Option<String>,
+    /// Handed to a bridge at least once (T-1674, Carbon B4): the mod may
+    /// hold it, acked or not.
+    sent: bool,
 }
 
 /// A bridge's poll, parked until a frame is queued for its session.
@@ -677,7 +680,7 @@ impl Daemon {
         let pane = self.board.session(session).and_then(|s| s.pane_key.clone());
         let frame = ModFrame { id: id.clone(), command };
         let queue = self.modroad.outbox.entry(session).or_default();
-        queue.push_back(Queued { frame, pane });
+        queue.push_back(Queued { frame, pane, sent: false });
         if queue.len() > OUTBOX_CAP {
             queue.pop_front();
             self.journal.line(&format!("mod outbox full for {session}: the oldest frame dropped"));
@@ -689,12 +692,69 @@ impl Daemon {
         id
     }
 
-    fn mod_frames(&self, session: uuid::Uuid) -> Vec<serde_json::Value> {
+    /// What waits for the session's bridge, each frame marked handed out.
+    /// A phone's words wait while the seat holds Remote Control (T-1674,
+    /// Carbon B4): their frame stays queued, unhanded. Handed out, the
+    /// phone's delivery is pasted: the mod may fill or submit them.
+    fn mod_frames(&mut self, session: uuid::Uuid) -> Vec<serde_json::Value> {
+        let phone = self
+            .control_delivery_principal(session)
+            .and(self.owed.get(&session))
+            .filter(|o| !o.taken)
+            .and_then(|o| o.frame.clone());
+        let held = phone.is_some() && self.control_delivery_held(session);
+        let mut handed_phone = false;
+        let frames = self
+            .modroad
+            .outbox
+            .get_mut(&session)
+            .map(|q| {
+                q.iter_mut()
+                    .filter(|f| !(held && phone.as_deref() == Some(f.frame.id.as_str())))
+                    .filter_map(|f| {
+                        f.sent = true;
+                        handed_phone |= phone.as_deref() == Some(f.frame.id.as_str());
+                        serde_json::to_value(&f.frame).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if handed_phone {
+            self.control_pasted(session);
+        }
+        frames
+    }
+
+    /// A bridge parked while a phone's frame was withheld (T-1674, Carbon
+    /// B4) gets what waits once it may go: the seat serves again, the grant
+    /// still standing.
+    pub(super) fn mod_hand_withheld(&mut self) {
+        let parked: Vec<uuid::Uuid> = self.modroad.waiters.keys().copied().collect();
+        for session in parked {
+            if self.modroad.outbox.get(&session).is_none_or(|q| q.is_empty()) {
+                continue;
+            }
+            if self.control_delivery_principal(session).is_some() {
+                self.control_delivery_allowed(session);
+            }
+            let frames = self.mod_frames(session);
+            if frames.is_empty() {
+                continue;
+            }
+            if let Some(waiter) = self.modroad.waiters.remove(&session) {
+                reply_now(waiter.reply, Response::ModFrames { frames });
+            }
+        }
+    }
+
+    /// Whether the frame `id` queued for `session` was handed to a bridge,
+    /// or is gone from the queue because the bridge acked it.
+    pub(super) fn mod_frame_handed(&self, session: uuid::Uuid, id: &str) -> bool {
         self.modroad
             .outbox
             .get(&session)
-            .map(|q| q.iter().filter_map(|f| serde_json::to_value(&f.frame).ok()).collect())
-            .unwrap_or_default()
+            .and_then(|q| q.iter().find(|f| f.frame.id == id))
+            .is_none_or(|f| f.sent)
     }
 
     /// `ModNext` from a session's bridge: drop what it acked, answer with
@@ -743,6 +803,11 @@ impl Daemon {
         }
         if first {
             self.mod_bridge_up(session);
+        }
+        // A phone's delivery whose grant went is taken back before its frame
+        // could be handed out (T-1674, Carbon B4).
+        if self.control_delivery_principal(session).is_some() {
+            self.control_delivery_allowed(session);
         }
         let frames = self.mod_frames(session);
         if frames.is_empty() {

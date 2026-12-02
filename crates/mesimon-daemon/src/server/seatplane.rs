@@ -641,15 +641,21 @@ impl Daemon {
             // The author's own record says it reads below the seat's rules
             // (T-1672, Astra round 7 H3): refused, and recorded first, so
             // its older entry no longer stands for it and this computer
-            // holds. Only a record newer than any taken or refused here.
+            // holds. Only a record newer than its author's own last taken
+            // here (T-1674, Carbon B2), never measured against a sibling's
+            // later copy of the object, which may have been taken first.
             // Refused only once `team.json` holds the downgrade (T-1674,
             // Astra round 8 H3): until then the record waits, so its head is
             // not recorded as refused, and the next pass takes it again.
-            let hex = record.object.to_hex();
             if let SharedObject::SeatControl(c) = &body.object {
                 if record.object == ObjectId(SEAT_CONTROL_OBJECT)
                     && !reads_seat_rules(c, &author)
-                    && state.cas_revision(&hex).is_none_or(|r| record.revision > r)
+                    && self
+                        .control
+                        .seat
+                        .author_revs
+                        .get(&author.to_hex())
+                        .is_none_or(|r| record.revision > *r)
                     && !self.control_seat_downgraded(author, record.revision)
                 {
                     return ApplyOutcome::Deferred;

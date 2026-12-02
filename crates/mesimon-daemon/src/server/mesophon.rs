@@ -1287,7 +1287,11 @@ impl Daemon {
                 self.control_changed();
             }
         }
-        if self.control.stored.is_none() && self.control.retired.is_none() {
+        // Barred (`mesophon.json` unreadable or newer, T-1674, Carbon B3):
+        // nothing goes to the relay, not even a retirement this build read,
+        // which a newer build's board may have outlived.
+        if self.control.barred || (self.control.stored.is_none() && self.control.retired.is_none())
+        {
             return;
         }
         let pending: Vec<_> = self.control.pending.keys().copied().collect();
@@ -1382,7 +1386,8 @@ impl Daemon {
         self.shelf_tick();
     }
     pub(super) fn on_control(&mut self, generation: u64, event: NetEvent) {
-        if generation != self.control.generation {
+        // Barred, no frame is answered (T-1674, Carbon B3).
+        if generation != self.control.generation || self.control.barred {
             return;
         }
         // Disabled with a retirement owed (T-698): the connection exists to
@@ -6247,10 +6252,21 @@ impl Daemon {
 
     /// Words already going into the pane `id`: a launch's parked words, a
     /// steer, or a submit owed. A phone's prompt is not put beside them.
+    /// Nor beside a phone's delivery in flight, a mod fill not yet reported,
+    /// words handed to a worker and not yet pasted, or an ask staged for
+    /// agy's original pane on its way (T-1674, Carbon B1): replaced, their
+    /// browser's delivery or dispatch would be another's.
     fn prompt_going_in(&self, id: uuid::Uuid) -> bool {
         self.parked(id)
             || self.steering(id)
             || self.board.sessions.iter().any(|s| s.id == id && s.pending_submit)
+            || self.control_input_in_flight(id)
+            || self.fill_pending(id)
+            || self.owed.get(&id).is_some_and(|o| o.sent_at.is_none() || o.staged_queue.is_some())
+            || self
+                .queued
+                .iter()
+                .any(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id) && q.recipient.is_some())
     }
 
     /// Whose queued ask a new prompt for `ticket` replaces, for its receipt
@@ -7524,6 +7540,14 @@ impl Daemon {
         }
     }
 
+    /// Whether the words a phone just sent into `id` are still on their way
+    /// to the agent, its delivery owed: parked for their paste, a steer
+    /// owed its count or Enter, or a fill its mod has not reported (T-1674,
+    /// Carbon B4), whose key goes only while the phone may.
+    fn control_input_waits(&self, id: uuid::Uuid) -> bool {
+        self.parked(id) || self.steering(id) || self.fill_pending(id)
+    }
+
     /// A phone's Steer: the words go into the pane now, mid-turn.
     fn control_steer(
         &mut self,
@@ -7541,7 +7565,7 @@ impl Daemon {
                 let staged =
                     self.owed.get(&id).is_some_and(|o| o.sent_at.is_none() && o.parked.is_none())
                         && self.board.session(id).is_some_and(|r| r.agy_startup.is_some());
-                let waiting = self.parked(id) || self.steering(id) || staged;
+                let waiting = staged || self.control_input_waits(id);
                 if waiting {
                     // This composer supplies exactly the user's words, without
                     // any outstanding initial ticket prefill.
@@ -7670,7 +7694,7 @@ impl Daemon {
                     // Words staged for agy's original pane are pasted by a
                     // worker that has yet to look (T-1672, Carbon B2).
                     let staged = self.owed.get(&id).is_some_and(|o| o.staged_queue.is_some());
-                    let waiting = self.parked(id) || self.steering(id) || staged;
+                    let waiting = staged || self.control_input_waits(id);
                     Reply::delivery(if waiting { "awaiting_delivery" } else { "submitted" })
                 }
             }
@@ -7756,8 +7780,23 @@ impl Daemon {
             }
         }
     }
+    /// A phone's words went into the box and no key followed them, or one
+    /// failed (T-1674, Carbon B4): what became of them is unknown. The
+    /// entry the board owes stays.
+    pub(super) fn control_unconfirmed(&mut self, id: uuid::Uuid) {
+        if let Some(p) = self.control.pending.remove(&id) {
+            for (grant, command) in p.slots() {
+                self.control.remember(grant, command, Reply::delivery("unknown"));
+            }
+        }
+    }
     pub(super) fn control_cancel(&mut self, id: uuid::Uuid) {
-        self.control_cancel_kept(id);
+        // A mod frame the mod has not taken goes back (T-1674, Carbon B4):
+        // unhanded, its receipt reads `rejected`, and nothing fills it later.
+        let frame = self.control_cancel_kept(id).and_then(|c| c.owed).filter(|o| !o.taken);
+        if let Some(frame) = frame.and_then(|o| o.frame) {
+            self.mod_unqueue(id, &frame);
+        }
     }
 
     /// A phone's Send now went in nowhere, refused before any key (T-1672,
@@ -7956,7 +7995,8 @@ impl Daemon {
     /// (Carbon B3): a failed save keeps it, and this computer holds.
     pub(super) fn control_seat_upgraded(&mut self, author: DeviceId, revision: u64) -> bool {
         let mut seat = self.control.seat.clone();
-        if !lift_downgrade(&mut seat, author, revision) {
+        let lifted = lift_downgrade(&mut seat, author, revision);
+        if !note_author_rev(&mut seat, author, revision) && !lifted {
             return true;
         }
         let previous = std::mem::replace(&mut self.control.seat, seat);
@@ -8025,9 +8065,11 @@ impl Daemon {
         self.control.new_epoch();
         let had = !self.control.seat.hosts.is_empty()
             || !self.control.seat.downgraded.is_empty()
+            || !self.control.seat.author_revs.is_empty()
             || self.control.seat.peers.iter().any(|p| !p.revoked);
         self.control.seat.hosts.clear();
         self.control.seat.downgraded.clear();
+        self.control.seat.author_revs.clear();
         self.control.seat.peers.retain(|p| p.revoked);
         // The old seat's binding is not this one's (T-1669, Carbon R2): its
         // board is named to no seat again until the relay binds it anew.
@@ -8381,6 +8423,7 @@ impl Daemon {
             SeatCache { hosts: Vec::new(), peers: Vec::new(), ..self.control.seat.clone() };
         if let Some((by, revision)) = upgraded {
             lift_downgrade(&mut cache, by, revision);
+            note_author_rev(&mut cache, by, revision);
         }
         // Every withdrawal by its maker first (T-1653, A-H4): the incoming
         // copy's, then each tombstone naming who withdrew it. Merging only
@@ -8883,6 +8926,7 @@ impl Daemon {
                 self.control.advertised = None;
                 self.control.seat.hosts.clear();
                 self.control.seat.downgraded.clear();
+                self.control.seat.author_revs.clear();
                 self.control.seat.peers.retain(|p| p.revoked);
                 if !self.control.seat.is_empty() {
                     self.control_seat_persist();
@@ -12053,6 +12097,17 @@ fn dialog_own_call(frame: &HookFrame, dialog: &api::Dialog) -> bool {
 
 /// Lets `author`'s downgrade go from `seat` when `revision` is newer than it
 /// (T-1672, Carbon R2): whether one went.
+/// The author's own seat-control record at `revision` was taken (T-1674,
+/// Carbon B2): whether that moved what is kept of it.
+fn note_author_rev(seat: &mut SeatCache, author: DeviceId, revision: u64) -> bool {
+    let rev = seat.author_revs.entry(author.to_hex()).or_insert(0);
+    if revision <= *rev {
+        return false;
+    }
+    *rev = revision;
+    true
+}
+
 fn lift_downgrade(seat: &mut SeatCache, author: DeviceId, revision: u64) -> bool {
     let hex = author.to_hex();
     if seat.downgraded.get(&hex).is_some_and(|r| revision > *r) {
@@ -22621,6 +22676,159 @@ mod seat_control_tests {
         assert!(own_entry(&b.d, &me).retired);
     }
 
+    /// Carbon B3: barred, with a retirement this build read on disk (a newer
+    /// build may have enabled the board again since), nothing reaches the
+    /// relay: the tick opens no connection, a connection's frames are not
+    /// answered, and the retirement stays.
+    #[test]
+    fn a_barred_board_sends_no_retirement_and_keeps_it() {
+        let mut b = bed(&[]);
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        b.d.control.stored = None;
+        b.d.control.barred = true;
+        let r = Retired { host: b.host.id(), board, team_board: None };
+        b.d.control.retired = Some(r);
+        while b.wires.try_recv().is_ok() {}
+        let generation = b.d.control.generation;
+        b.d.control.jobs = None;
+        b.d.control_tick();
+        assert!(b.d.control.jobs.is_none(), "no connection opened");
+        let (tx, wires) = std::sync::mpsc::sync_channel(64);
+        b.d.control.jobs = Some(tx);
+        b.d.on_control(generation, NetEvent::Online(String::new(), true, false));
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
+        assert!(!wires.try_iter().any(|w| matches!(w, Wire::Host { .. })), "no retirement sent");
+        assert!(b.d.control.retired.is_some(), "kept");
+        assert_eq!(b.d.control.generation, generation);
+    }
+
+    /// A phone's letter of words for the session `id` on `ticket`, filed:
+    /// its answer.
+    fn file_letter(b: &mut Bed, id: uuid::Uuid, ticket: ulid::Ulid) -> Reply {
+        let grant =
+            b.d.control
+                .stored
+                .as_ref()
+                .unwrap()
+                .grants
+                .iter()
+                .find(|g| g.device == b.phone.id())
+                .cloned()
+                .unwrap();
+        let prompt = api::MailPrompt {
+            ticket: ticket.to_string(),
+            session: Some(id.to_string()),
+            text: "mailed words".into(),
+            written_at: 0,
+        };
+        b.d.control_filed_prompt(&grant, ObjectId::from(ulid::Ulid::new()), prompt).0
+    }
+
+    /// Carbon B1: a letter never takes the place of a phone's delivery in
+    /// flight: not words staged for agy's launch worker, not an ask staged
+    /// for agy's original pane on its way. The first browser's delivery
+    /// and the dispatch stay as they were.
+    #[test]
+    fn a_letter_never_replaces_a_delivery_in_flight() {
+        let going_in = "a prompt is already going in to this agent";
+        // Words handed to agy's launch worker by a phone's steer.
+        let mut b = bed(&[]);
+        b.d.queued.clear();
+        b.d.owed.clear();
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
+        b.d.board.sessions[0].pending_submit = false;
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        b.d.board.sessions[0].agy_startup = Some(uuid::Uuid::new_v4());
+        b.d.board.sessions[0].pane_key = Some("%1".into());
+        let _ = b.d.control_steer((b.grant, b.phone.id(), 21), (ticket, id), "words");
+        assert!(b.d.control.pending.contains_key(&id));
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        let p = &b.d.control.pending[&id];
+        assert!(!p.mail && p.command == 21, "the steer's delivery stands");
+        assert!(b.d.queued.is_empty(), "nothing queued beside it");
+        // Each alone. The phone's delivery in flight, nothing owed:
+        let owed = b.d.owed.remove(&id).unwrap();
+        b.d.board.sessions[0].pending_submit = false;
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        // Words handed to the worker, no phone's delivery beside them:
+        b.d.owed.insert(id, owed);
+        let p = b.d.control.pending.remove(&id).unwrap();
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        assert!(!b.d.control.pending.contains_key(&id));
+        b.d.control.pending.insert(id, p);
+        // An ask staged for agy's original pane, its dispatch on its way.
+        let mut b = bed(&[]);
+        let (id, ticket) = staged_seat(&mut b);
+        b.d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
+        let q = &mut b.d.queued[0];
+        let dispatch = crate::askqueue::Dispatch {
+            id: ulid::Ulid::new(),
+            from_idle: true,
+            transcript: None,
+            entered: false,
+        };
+        q.recipient = Some(crate::askqueue::Recipient {
+            pane: "123:%2".into(),
+            conversation: None,
+            dispatch: Some(dispatch.clone()),
+        });
+        let mut owed = super::super::Owed::pasted(ticket, super::super::Ack::QUEUED, now_ms());
+        owed.staged_queue = Some(b.d.queued[0].queued_at);
+        b.d.owed.insert(id, owed);
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        assert_eq!(b.d.queued.len(), 1);
+        let kept = b.d.queued[0].recipient.as_ref().and_then(|r| r.dispatch.clone());
+        assert_eq!(kept, Some(dispatch), "the dispatch stays");
+        assert!(!b.d.control.pending.contains_key(&id), "no letter's delivery beside it");
+        // The dispatch alone, its owed entry gone:
+        let owed = b.d.owed.remove(&id).unwrap();
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        // The staged entry alone, the ask not yet dispatched to a pane:
+        b.d.queued[0].recipient = None;
+        b.d.owed.insert(id, owed);
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        // Nothing going in: the letter is taken.
+        b.d.owed.clear();
+        b.d.queued.clear();
+        b.d.board.sessions[0].pending_submit = false;
+        let reply = file_letter(&mut b, id, ticket);
+        assert!(!matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+    }
+
+    /// Carbon B4: words a phone sent that went as a fill wait for the mod's
+    /// report, never `submitted` before any key; reported, they wait no more.
+    #[test]
+    fn a_phones_fill_is_on_its_way_until_its_report() {
+        let desk = DeviceKeys::generate();
+        let (mut b, _, id, _) = phone_fill(&desk);
+        assert!(b.d.control_input_waits(id), "a fill not yet reported");
+        // Carbon B1: nor does a letter go beside it, the phone's delivery
+        // settled or not.
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
+        let p = b.d.control.pending.remove(&id).unwrap();
+        let reply = file_letter(&mut b, id, ticket);
+        let going_in = "a prompt is already going in to this agent";
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        b.d.control.pending.insert(id, p);
+        b.d.owed.get_mut(&id).unwrap().filled = true;
+        assert!(!b.d.control_input_waits(id), "reported");
+    }
+
     /// A phone's letter of words for the ticket's agent, filed while the
     /// agent works: queued at its pane, its browser's delivery pending.
     fn mailed_words(b: &mut Bed) -> (uuid::Uuid, ulid::Ulid) {
@@ -22918,6 +23126,146 @@ mod seat_control_tests {
         assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
     }
 
+    /// A phone's mid-turn words for a Claude mod session, owed as a fill
+    /// whose Enter follows the mod's `filled`, the seat holding Remote
+    /// Control: its bed, the desk's board, the session, and the frame.
+    fn phone_fill(desk: &DeviceKeys) -> (Bed, BoardId, uuid::Uuid, String) {
+        let (mut b, desk_board, id) = parked_phone_words(desk);
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.board.sessions[0].kind = SessionKind::Claude;
+        b.d.board.sessions[0].road = mesimon_core::road::Road::Mod;
+        b.d.board.sessions[0].pending_submit = false;
+        b.d.modroad.seat_bridge(id, &["submit", "fill"]);
+        b.d.owed.clear();
+        let words = super::super::Parked { text: "words".into(), brief: false, title: false };
+        let key = super::super::FillKey::Enter;
+        assert!(b.d.mod_fill(id, ticket, words, super::super::Ack::PROMPT, key));
+        let frame = b.d.owed[&id].frame.clone().unwrap();
+        (b, desk_board, id, frame)
+    }
+
+    /// The mod's report on the fill `frame`.
+    fn fill_report(b: &mut Bed, id: uuid::Uuid, frame: &str, outcome: &str) {
+        b.d.on_mod_fill(
+            id,
+            &super::super::HookFrame {
+                session: id.to_string(),
+                event: "ModFill".into(),
+                reason: Some(frame.into()),
+                pane: None,
+                road: mesimon_core::road::Road::Mod,
+                payload: serde_json::json!({ "outcome": outcome }),
+            },
+        );
+    }
+
+    /// The frames the session's bridge is handed at its poll.
+    fn polled(b: &mut Bed, id: uuid::Uuid) -> Vec<String> {
+        polled_after(b, id, None)
+    }
+
+    /// The same, the bridge acking `ack`, the last frame it printed.
+    fn polled_after(b: &mut Bed, id: uuid::Uuid, ack: Option<&str>) -> Vec<String> {
+        let speaks = vec!["submit".to_string(), "fill".to_string()];
+        match b.d.mod_next(id, ack.map(String::from), None, speaks) {
+            Response::ModFrames { frames } => {
+                frames.iter().filter_map(|f| f["id"].as_str().map(String::from)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Carbon B4: a phone's fill on the mod road crosses no hold and no
+    /// withdrawal. Withheld from the bridge while held, its clock unspent,
+    /// and taken back `rejected` when its grant goes before the mod has
+    /// it; handed out once served. Filled, no Enter follows a late hold or
+    /// a grant gone (`unknown`); refused while held, the words wait parked,
+    /// never resubmitted; filled and allowed, the Enter goes.
+    #[test]
+    fn a_phones_mod_fill_crosses_no_hold_or_withdrawal() {
+        // Held: the frame waits in the outbox, unhanded, its clock unspent.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(polled(&mut b, id).is_empty(), "withheld from the bridge");
+        assert!(!b.d.mod_frame_handed(id, &frame));
+        assert!(!b.d.control.pending[&id].pasted);
+        b.d.owed.get_mut(&id).unwrap().expires = Some(0);
+        let now = now_ms();
+        b.d.settle_owed(now);
+        assert!(b.d.owed.get(&id).is_some_and(|o| o.expires.is_some_and(|t| t > now)), "kept");
+        // Served, its grant gone before the mod had it: taken back, rejected.
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.control.withheld.insert(b.phone.id());
+        assert!(polled(&mut b, id).is_empty(), "never handed out");
+        assert!(!b.d.owed.contains_key(&id));
+        assert!(b.d.mod_frame_handed(id, &frame), "gone from the outbox");
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
+
+        // A bridge parked while held is handed the words once served, and
+        // the phone's words count as pasted.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(polled(&mut b, id).is_empty());
+        let park = b.d.mod_park.take().expect("the poll parks");
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(b.d.mod_park_reply(park, tx).is_none());
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert!(rx.try_recv().is_err(), "nothing before the tick");
+        b.d.settle_owed(now_ms());
+        assert!(rx.try_recv().is_ok(), "handed out once served");
+        assert!(b.d.control.pending[&id].pasted);
+        assert!(b.d.mod_frame_handed(id, &frame));
+        assert_eq!(polled(&mut b, id), vec![frame.clone()], "still owed its ack");
+        // Its grant gone before the `filled`: no Enter, unknown.
+        b.d.control.withheld.insert(b.phone.id());
+        fill_report(&mut b, id, &frame, "filled");
+        assert!(!b.d.owed.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+
+        // Handed out, then the seat held: `filled` presses no Enter.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        b.d.control.effective = None; // a new epoch, unanswered: held
+        assert!(b.d.control_delivery_held(id));
+        fill_report(&mut b, id, &frame, "filled");
+        assert!(!b.d.owed.contains_key(&id), "no Enter owed");
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+
+        // Handed out, then held: a refusal parks the words, no resubmit.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        b.d.control.effective = None; // a new epoch, unanswered: held
+        fill_report(&mut b, id, &frame, "refused");
+        let owed = b.d.owed.get(&id).expect("kept");
+        assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
+        assert!(owed.frame.is_none() && owed.fill.is_none() && owed.mod_road);
+        assert_eq!(owed.expires, None);
+        assert!(b.d.board.sessions[0].pending_submit);
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty(), "nothing resubmitted");
+        assert!(b.d.control.pending.contains_key(&id), "the phone's delivery kept");
+
+        // Served and allowed: `filled` goes for its Enter. The bed has no
+        // pane, so the key fails: unknown, the entry kept for its ack, as
+        // no hold path leaves it.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        fill_report(&mut b, id, &frame, "filled");
+        assert!(!b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+        assert!(b.d.owed.get(&id).is_some_and(|o| o.filled), "the key was tried");
+    }
+
     /// M5: a solo board's frames carry no reader with Teams on, so they are
     /// the frames they were.
     #[test]
@@ -22958,11 +23306,15 @@ mod seat_control_tests {
         assert!(!b.d.control_serving(), "not newer than the downgrade");
         b.d.control_seat_upgraded(desk.id(), 8);
         assert!(b.d.control.seat.downgraded.is_empty());
+        let saved = &b.d.team_state().unwrap().seat_control.author_revs;
+        assert_eq!(saved.get(&desk.id().to_hex()), Some(&8), "its own last record, kept");
         b.d.control_recheck_serving();
         assert!(b.d.control_serving(), "its own newer record");
         b.d.control_seat_downgraded(desk.id(), 9);
         b.d.control_seat_forget_board();
         assert!(b.d.control.seat.downgraded.is_empty(), "a forget lets it go");
+        assert!(b.d.control.seat.author_revs.is_empty(), "and what its records said");
+        assert!(b.d.team_state().unwrap().seat_control.author_revs.is_empty(), "saved");
     }
 
     /// H4b (Carbon R3): served again, nothing a phone sent goes in until the

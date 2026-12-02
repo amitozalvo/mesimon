@@ -431,6 +431,12 @@ pub struct SeatControlCache {
     /// compatible record at a later revision, or its departure. Local only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub downgraded: BTreeMap<String, u64>,
+    /// Seat computer id hex → the revision of its own seat-control record
+    /// last taken here (T-1674, Carbon B2): a record of its own below the
+    /// rules counts as a downgrade only past it, whatever revision a
+    /// sibling's copy of the object reached meanwhile. Local only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub author_revs: BTreeMap<String, u64>,
 }
 
 /// The legacy clock watermark's cap (T-1636): older builds' copy only.
@@ -461,6 +467,7 @@ impl SeatControlCache {
             && self.done.is_empty()
             && self.sweeps.is_empty()
             && self.downgraded.is_empty()
+            && self.author_revs.is_empty()
     }
     /// The bucket `device` (hex) folds into: its first byte, mod
     /// [`REVOKED_BUCKETS`]; a device id is a hash, so they spread evenly.
@@ -606,6 +613,7 @@ impl SeatControlCache {
         self.withdrawals.retain(|_, v| !v.is_empty());
         // A departed computer's downgrade holds the seat no more (T-1672).
         self.downgraded.retain(|by, _| computers.contains(by));
+        self.author_revs.retain(|by, _| computers.contains(by));
         let mut sweep = false;
         for (by, g) in std::mem::take(&mut self.sweeps) {
             if computers.contains(&by) {
@@ -1663,10 +1671,14 @@ mod tests {
         let (me, here, gone) = ("11".repeat(16), "22".repeat(16), "33".repeat(16));
         let mut cache = SeatControlCache {
             downgraded: [(here.clone(), 4), (gone.clone(), 5)].into(),
+            author_revs: [(here.clone(), 3), (gone.clone(), 4)].into(),
             ..Default::default()
         };
         let now: BTreeSet<String> = [me.clone(), here.clone()].into();
         cache.keep_computers(&now, &me, 30);
-        assert_eq!(cache.downgraded, [(here, 4)].into());
+        assert_eq!(cache.downgraded, [(here.clone(), 4)].into());
+        assert_eq!(cache.author_revs, [(here, 3)].into(), "T-1674: and its own last record");
+        let revs = SeatControlCache { author_revs: [(me, 2)].into(), ..Default::default() };
+        assert!(!revs.is_empty(), "a save keeps its last records");
     }
 }

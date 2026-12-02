@@ -58622,3 +58622,73 @@ the `MESIMON_TEAMS=1` gate is unchanged. No field is persisted: `Pending.mail` a
   - agents: `agy_e2e`, `ask_queue_e2e` and `prompt_e2e`, 81 in all;
   - mods: `mod_turns_e2e` 11 (the rescue's re-park).
 - The full workspace suite is owed after merge (`server.rs` outside its tests).
+
+**Round 2: Carbon's cold review (HOLD, B1–B4, m1, m2).**
+- **B1, a letter beside a delivery in flight.** `prompt_going_in` also refuses a letter beside:
+  - a phone's delivery in flight;
+  - a mod fill not yet reported;
+  - words handed to a worker and not yet pasted (`sent_at` unset);
+  - an ask staged for agy's original pane (`staged_queue`), or one already dispatched to it.
+  The first browser's delivery and the dispatch stay as they were.
+- **B2, a downgrade measured against its author's own record.** `SeatControlCache.author_revs`
+  (`#[serde(default)]`, local) keeps each computer's last own seat-control revision taken here.
+  - It is noted by `control_apply_seat_control_by` and `control_seat_upgraded`, pruned with
+    `keep_computers`, and cleared by a forget and a fresh seat copy.
+  - A record below the rules is a downgrade past it. It is no longer measured against the
+    object's CAS head, which a sibling's later copy may have moved first.
+  - Retained records within the retry budget are retried in arrival order. Seat-control records
+    after the seat's copy is read go oldest revision first.
+- **B3, barred.** With `mesophon.json` unreadable, `control_tick` opens no connection and
+  `on_control` answers no frame, so a retirement read on disk is never sent and stays.
+- **B4, a phone's fill on the mod road.**
+  - A queued frame knows whether a bridge was handed it. While the seat holds, a phone's fill
+    frame is withheld from the bridge, and its give-up clock is unspent. Once served, a parked
+    bridge is handed it on the tick. Handing it out marks the delivery pasted.
+  - A grant gone before the hand-out takes the frame back (`control_cancel` unqueues an untaken
+    frame), and the phone hears `rejected`.
+  - On `filled`, a late hold or a gone grant presses no key, and the phone hears `unknown`.
+    Otherwise a pressed key reads `submitted`, and a failed or refused one `unknown`.
+  - On a refusal while held, the words are parked again (mod road, no give-up clock) rather than
+    resubmitted. A throw after the take reads `unknown`. With the grant gone, nothing is resubmitted.
+  - `control_steer` and the queue's send-now count an unreported fill as on its way
+    (`control_input_waits`).
+- **m1.** `fake_relay.py` answers a `collect` only for the control board its connection
+  publishes (`collects_here`).
+- **m2.** The Composer road looks `Before` while bound, and looks `Paste` only right before its
+  own paste.
+
+**Refuted (round 2).**
+- Unqueueing in `control_cancel_kept`. The queue action's rollback restores what that took, and a
+  frame unqueued there would not come back. The unqueue is in `control_cancel` alone.
+- Pressing nothing on a held `filled` while keeping the owed entry. Such an entry waits for an ack
+  that the person may never give. The delivery is settled `unknown`, and the entry goes.
+
+**Found, not fixed.** A phone's steer that goes by the mod's plain `submit` still reads
+`submitted` as soon as its frame is queued. A hold landing before the bridge polls does not
+withhold that frame. This is the same class as B4, on the submit road, and is owed a ticket.
+
+**Mutations (round 2).** 27 were run: 25 red, 2 survived by design.
+- First run: 6 more survived.
+  - The B1 clauses overlapped in one case each, so the test now holds each clause alone and ends
+    on a letter that is taken.
+  - The unqueue check read a handed frame as gone, and now checks that the poll is empty.
+  - The steer's fill wait had no case. The unit bed has no tmux, so it reads a person at every
+    pane, and its steer takes the submit road. The rule is `control_input_waits`, tested directly.
+- Survived by design: both retry-order mutations, arrival order and ascending revision. With
+  `author_revs`, every order tried ends the same, so the order is kept as Carbon asked and cannot
+  be observed.
+- m1: 2, both red.
+- m2 is the worker thread's look, which `agy_e2e`/`prompt_e2e` drive.
+
+**Checks (round 2).**
+- `cargo fmt --check`, `git diff --check` and `cargo build --workspace`.
+- `cargo ut --no-fail-fast`: 4,758 passed, 0 failed.
+- `fake_relay_test.py`: 54 tests.
+- E2E under `ci/test-run.py`, all green, no reruns:
+  - board: the five Teams and Mesophon files, 9 in all;
+  - agents: `agy_e2e`, `ask_queue_e2e` and `prompt_e2e`, 81 in all;
+  - mods: `mod_turns_e2e`, 11;
+  - crown on the mod road: `the_crown_sends_now_into_a_working_turn` and
+    `the_crown_lets_one_agent_edit_the_others`, which drive the fill and its Enter through
+    the real bridge.
+- The full workspace suite is still owed after merge (`server.rs` outside its tests).

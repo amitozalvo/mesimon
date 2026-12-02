@@ -221,6 +221,13 @@ def collect_answer(h, conn):
     return mail_frame(h["mail"], mail_offered(h["mail"], True))
 
 
+def collects_here(board, wire):
+    """Whether a host's `collect` names the control board its connection
+    publishes (T-1674, as the relay and as `collected`, `discard` and
+    `shelve`): another board's, or one before any publish, goes unanswered."""
+    return board is not None and wire.get("board") == board
+
+
 def live_push(h):
     """What a deposit pushes to a subscribed host, or None (T-1672): only
     what waits, at most a batch, never to a held host, and only to the
@@ -1011,8 +1018,8 @@ def main():
                         effective = take_host_publish(
                             h, wire, live_binding(binding, teams["boards"]), pairs, tick)
                         ws_send(conn, wlock, json.dumps({"kind": "published", "devices": effective}))
-                    elif kind == "collect":
-                        h = control_board(wire["board"])
+                    elif kind == "collect" and collects_here(board, wire):
+                        h = control_board(board)
                         ws_send(conn, wlock, json.dumps(collect_answer(h, conn)))
                     elif kind == "collected" and board is not None:
                         h = control_board(board)

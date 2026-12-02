@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_relay import (  # noqa: E402
-    MAIL_BATCH, collect_answer, host_attached, host_left, host_publish_verdict, live_binding,
+    MAIL_BATCH, collect_answer, collects_here, host_attached, host_left, host_publish_verdict, live_binding,
     live_push, mail_offered, publish_effective, publish_held, shelf_items, take_collected,
     take_discard, take_host_publish, unbound_control_verdict, welcome_verdict, withheld_after)
 
@@ -366,6 +366,13 @@ class Collect(unittest.TestCase):
         collect_answer(h, CONN)
         host_attached(h, CONN, None)
         self.assertIs(h["collecting"], CONN)
+
+    def test_a_collect_is_answered_only_on_the_connections_own_board(self):
+        self.assertTrue(collects_here(BOARD, {"kind": "collect", "board": BOARD}))
+        self.assertFalse(collects_here(BOARD, {"kind": "collect", "board": OTHER}))
+        self.assertFalse(collects_here(None, {"kind": "collect", "board": BOARD}),
+                         "before any publish")
+        self.assertFalse(collects_here(BOARD, {"kind": "collect"}))
 
     def test_a_held_hosts_collected_and_discard_change_nothing(self):
         h = self.record(2, held=True)

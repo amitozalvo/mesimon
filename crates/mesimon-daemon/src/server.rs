@@ -8454,11 +8454,30 @@ impl Daemon {
         };
         let Some(rec) = self.board.session(id) else { return };
         let sid = rec.sid16();
+        let phone = self.control_delivery_principal(id).is_some();
         if outcome == "filled" {
             self.mod_taken(id, fid);
             let ticket = self.owed.get(&id).map(|o| o.ticket);
             if let Some(o) = self.owed.get_mut(&id) {
                 o.filled = true;
+            }
+            // A phone's words stand in the box (T-1674, Carbon B4): its key
+            // goes only while the seat serves and the grant stands, read at
+            // this edge. Otherwise no key, and what became of them is
+            // unknown to the phone.
+            if phone {
+                self.control_pasted(id);
+                if self.control_delivery_held(id) {
+                    self.control_cancel(id);
+                }
+                if !self.control_delivery_allowed(id)
+                    || self.control_delivery_principal(id).is_none()
+                {
+                    self.journal.line(&format!("fill key for session {id}: Remote Control held"));
+                    self.feed.board_outcome("daemon", key.words().1, ticket, "held");
+                    self.persist_and_notify();
+                    return;
+                }
             }
             // Never under a person's hands (T-958): one typing since the
             // fill would have their keys sent with the words. `None` is that
@@ -8484,6 +8503,12 @@ impl Daemon {
                 self.backend.send_now(&sid).map_err(Some)
             };
             let (sent_word, failed_word, key_name) = key.words();
+            if phone {
+                match sent {
+                    Ok(()) => self.control_submitted(id),
+                    Err(_) => self.control_unconfirmed(id),
+                }
+            }
             match sent {
                 Ok(()) => {
                     if let Some(o) = self.owed.get(&id).filter(|o| o.ack.board_authored) {
@@ -8560,7 +8585,41 @@ impl Daemon {
         // turn's end. The ask is that submit's from here.
         let Some(words) = owed.sent.take() else { return };
         self.feed.board_outcome("daemon", key.refused_word(), Some(ticket), why);
+        // A phone's words go nowhere the seat has not allowed (T-1674,
+        // Carbon B4). Held, refused words wait as parked words do, for
+        // `settle_owed` to send once it serves; words a throw may have left
+        // in the box are unknown. A grant gone takes them back.
+        if phone {
+            if self.control_delivery_held(id) {
+                if outcome == "refused" || !owed.taken {
+                    owed.parked = Some(words);
+                    owed.mod_road = true;
+                    owed.next_press = Some(now_ms() + SUBMIT_RETRY_MS);
+                    owed.expires = None;
+                    owed.frame = None;
+                    owed.fill = None;
+                    owed.filled = false;
+                    owed.taken = false;
+                    self.owed.insert(id, owed);
+                    if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                        rec.pending_submit = true;
+                    }
+                } else {
+                    self.control_pasted(id);
+                    self.control_cancel(id);
+                }
+                self.persist_and_notify();
+                return;
+            }
+            if !self.control_delivery_allowed(id) {
+                self.persist_and_notify();
+                return;
+            }
+        }
         if !self.resubmit(id, words, &owed) {
+            if phone {
+                self.control_cancel(id);
+            }
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.pending_submit = false;
             }
@@ -9471,6 +9530,7 @@ impl Daemon {
         if self.owed.is_empty() {
             return changed;
         }
+        self.mod_hand_withheld();
         let expired: Vec<uuid::Uuid> = self
             .owed
             .iter()
@@ -9478,6 +9538,17 @@ impl Daemon {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
+            // A phone's frame withheld while the seat holds Remote Control
+            // (T-1674, Carbon B4): the hold spends none of its clock.
+            let frame = self.owed.get(&id).and_then(|o| o.frame.clone());
+            if self.control_delivery_held(id)
+                && frame.is_some_and(|f| !self.mod_frame_handed(id, &f))
+            {
+                if let Some(o) = self.owed.get_mut(&id) {
+                    o.expires = Some(now + INFLIGHT_MS);
+                }
+                continue;
+            }
             if let Some(frame) =
                 self.owed.get(&id).filter(|o| !o.taken).and_then(|o| o.frame.clone())
             {

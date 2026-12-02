@@ -566,17 +566,20 @@ impl Daemon {
         }
     }
 
-    /// The retained records taken again, when one is the seat's Remote
-    /// Control (T-1674).
+    /// The retained records of the seat's Remote Control taken again
+    /// (T-1674), oldest revision first (Carbon B2), as the relay served them.
     fn team_retry_seat_control(&mut self) {
         let control = ObjectId(mesimon_core::team::SEAT_CONTROL_OBJECT);
-        if self
-            .team
-            .state
-            .as_ref()
-            .is_some_and(|s| s.pending_records.iter().any(|p| p.record.object == control))
-        {
-            self.team_retry_pending_records();
+        let Some(state) = self.team.state.as_ref() else { return };
+        let mut records: Vec<StoredRecord> = state
+            .pending_records
+            .iter()
+            .filter(|p| p.record.object == control)
+            .map(|p| p.record.clone())
+            .collect();
+        records.sort_by_key(|r| r.revision);
+        for record in records {
+            self.team_receive_record(record);
         }
     }
 
@@ -2355,7 +2358,10 @@ impl Daemon {
             if count == 0 {
                 return;
             }
-            let start = self.team.retry_at % count;
+            // All of them within the budget: in the order they came, so a
+            // later record never goes before an earlier one (T-1674, Carbon
+            // B2); past it, the rotation shares the budget.
+            let start = if count <= budget { 0 } else { self.team.retry_at % count };
             let take = budget.min(count);
             let pending: Vec<_> = state
                 .pending_records

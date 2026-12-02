@@ -5062,6 +5062,102 @@ fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
     assert!(!b.state().pending_records.iter().any(|p| p.matches(&downgrade)), "refused now");
 }
 
+/// T-1674 (Carbon B2): on a seat of three, the studio's own record below
+/// the rules counts as its downgrade past its own last record taken here,
+/// even after the laptop's later copy of the object (echoing the studio's
+/// old entry) was taken first; and both retained across a restart are
+/// taken again oldest first once the seat's copy is read, the studio
+/// held.
+#[test]
+fn a_downgrade_outlives_a_siblings_later_copy_and_a_restart() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
+        host: keys.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
+    for restart in [false, true] {
+        let (mut b, studio, seat) = Bed::seat_pair();
+        let laptop = DeviceKeys::generate();
+        b.with_seat_mate(&laptop);
+        let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
+        b.apply(b.seat_record(
+            &studio,
+            &seat,
+            object,
+            5,
+            copy(vec![entry(&studio, SEAT_CONTROL_READER)]),
+        ));
+        assert_eq!(b.d.control.seat.author_revs.get(&studio.id().to_hex()), Some(&5));
+        let rolled_back = b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)]));
+        let echo = vec![entry(&laptop, SEAT_CONTROL_READER), entry(&studio, SEAT_CONTROL_READER)];
+        let later = b.seat_record(&laptop, &seat, object, 7, copy(echo));
+        if !restart {
+            // The laptop's later copy first, the studio's own record after.
+            assert_eq!(b.d.team_receive_record(later), ApplyOutcome::Applied);
+            assert_eq!(b.d.team_receive_record(rolled_back), ApplyOutcome::Rejected);
+            assert_eq!(mark(&b), Some(6), "its own downgrade, past its own last record");
+            continue;
+        }
+        // Both retained before a restart, in the order they came, the
+        // rotation pointed past the first.
+        let state = b.d.team.state.as_mut().unwrap();
+        state.pending_records.push(PendingRecord::deferred(rolled_back.clone()));
+        state.pending_records.push(PendingRecord::deferred(later.clone()));
+        b.restart_state();
+        b.d.team.retry_at = 1;
+        b.d.control.seat = b.state().seat_control.clone();
+        // `team_start`'s pass, before the seat's copy is read: both wait.
+        b.d.team.seat_unread = true;
+        b.d.team_retry_pending_records();
+        assert_eq!(b.state().pending_records.len(), 2, "both wait for the seat's copy");
+        assert_eq!(mark(&b), None);
+        b.d.team_seat_read();
+        b.d.team_retry_seat_control();
+        assert_eq!(mark(&b), Some(6), "held across the restart");
+        let on_disk = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        assert_eq!(on_disk.seat_control.downgraded.get(&studio.id().to_hex()), Some(&6));
+        assert!(b.state().pending_records.is_empty());
+    }
+}
+
+/// T-1674 (Carbon B2): a rollback and the return from it, both retained,
+/// end unheld, the author's own newest record kept as its last. Retried in
+/// the order they came within the budget; with each author's own revision
+/// kept, either order ends here.
+#[test]
+fn a_retained_rollback_and_its_return_end_unheld() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let entry = |reader| SharedControlHost {
+        host: studio.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&studio.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&studio.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    let copy =
+        |h| SharedObject::SeatControl(SharedSeatControl { hosts: vec![h], ..Default::default() });
+    b.apply(b.seat_record(&studio, &seat, object, 5, copy(entry(SEAT_CONTROL_READER))));
+    // The studio rolled back at 6 and came forward at 7: in order, its
+    // newest record says it reads at the rules, and nothing holds.
+    let back = b.seat_record(&studio, &seat, object, 6, copy(entry(3)));
+    let forward = b.seat_record(&studio, &seat, object, 7, copy(entry(SEAT_CONTROL_READER)));
+    let state = b.d.team.state.as_mut().unwrap();
+    state.pending_records.push(PendingRecord::deferred(back));
+    state.pending_records.push(PendingRecord::deferred(forward));
+    b.d.team.retry_at = 1;
+    b.d.team_retry_pending_records();
+    assert!(b.state().pending_records.is_empty());
+    assert_eq!(b.d.control.seat.downgraded.get(&studio.id().to_hex()), None, "lifted by 7");
+    assert_eq!(b.d.control.seat.author_revs.get(&studio.id().to_hex()), Some(&7));
+}
+
 /// T-1665 (Astra M3, I12): a seat-control copy past what a sibling takes,
 /// wrapper included, is never offered; the team error says so.
 #[test]

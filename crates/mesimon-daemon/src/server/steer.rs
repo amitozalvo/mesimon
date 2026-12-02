@@ -339,15 +339,13 @@ impl Daemon {
                 })?;
                 match sight {
                     SteerSight::Composer => {
-                        // A bound steer is dispatched by the writer; any
-                        // other is pasted right after this look.
-                        let look = if job.bound.is_some() { Look::Before } else { Look::Paste };
-                        check(&tx, id, receipt, look)?;
                         if target(&backend, &sid, key.as_deref())? != pane {
                             return Err("the pane changed before delivery".into());
                         }
+                        // A bound steer is dispatched by the writer, after
+                        // this look.
                         if job.bound.is_some() {
-                            return Ok(());
+                            return check(&tx, id, receipt, Look::Before);
                         }
                         if has_side_chats {
                             let activities = backend
@@ -359,6 +357,9 @@ impl Daemon {
                                 return Err(codex_input::RETURN_TO_CODEX.into());
                             }
                         }
+                        // The last step before the paste (T-1674, Carbon m2):
+                        // let go here, the paste follows at once.
+                        check(&tx, id, receipt, Look::Paste)?;
                         let pasted = match words.strip_prefix('!') {
                             Some(body) => backend.paste_after_literal(&pane, "!", body),
                             None => backend.paste_input(&pane, &words),
