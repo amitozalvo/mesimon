@@ -3065,6 +3065,10 @@ export class Store {
         const held = !!this.cluster.host(key)?.reply;
         merged = (this.cluster.remembered(key, kept.snapshot, kept.at) && held) || merged;
       }
+    // Where each session was seen (T-1670): what this page saw since stands.
+    if (saved?.seats && typeof saved.seats === "object")
+      for (const [session, key] of Object.entries(saved.seats))
+        if (typeof key === "string" && this.cluster.host(key) && !this.cluster.seats.has(session)) this.cluster.seats.set(session, key);
     this.remergeCached();
     // Whose session each ticket was, so words written away go to it: where
     // no live board or remembered card says so already.
@@ -3088,7 +3092,13 @@ export class Store {
         kept.update(h.reply);
         boards[h.key] = { snapshot: kept.snapshot(), at: h.at };
       }
-    const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners),
+    // Which computer each session on the board was seen on (T-1670), so a
+    // reload seals a remembered card's session only where it was seen.
+    const shown = new Set();
+    for (const reply of [this.board, ...[...this.cluster.hosts.values()].map((h) => h.reply)])
+      for (const t of reply?.tickets || []) for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
+    const seats = Object.fromEntries([...this.cluster.seats].filter(([session]) => shown.has(session)));
+    const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners), ...(Object.keys(seats).length && { seats }),
       ...(this.revokedOf(id).size ? { revoked: [...this.revokedOf(id)] } : {}) };
     const signature = JSON.stringify(value);
     if (this.peerSigs?.get(id) === signature) return;
@@ -3424,7 +3434,8 @@ export class Store {
       this.promptMail.remove(item.id);
       const ticket = this.board?.tickets.find((t) => t.id === item.ticket);
       const entry = ticket && this.sessions.get(item.board, ticket);
-      const id = entry && ticket.agent?.session === item.session
+      // Only to the computer this page saw the session on (T-1670).
+      const id = entry && ticket.agent?.session === item.session && this.cluster.sessionOn(item.ticket, to, item.session)
         ? c?.request({ op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
         : undefined;
       if (id === undefined) {
@@ -4154,6 +4165,17 @@ export class Store {
       this.refuse(entry, `Not sent: ${route.name} holds this ticket now, and this page has not seen its agent there yet.`);
       return;
     }
+    // A board on several computers seals a session only to the one this page
+    // saw it on (T-1670), never on a remembered card's word alone: a card
+    // kept whole by an older page can name one computer beside another's
+    // session.
+    const board = this.active.pin.board;
+    const to = owner || board;
+    if (this.cluster.size > 1 && !this.cluster.sessionOn(ticket.id, to, session)) {
+      const name = route?.name || this.cluster.host(to)?.name || "your computer";
+      this.refuse(entry, `Not sent: this page has not seen this ticket's agent on ${name} yet. Send it again once ${name} answers.`);
+      return;
+    }
     let envelope;
     try {
       const body = { kind: "prompt", ticket: ticket.id, session, text, written_at: Date.now() };
@@ -4170,7 +4192,6 @@ export class Store {
       this.refuse(entry, tooLongToWait(Math.ceil(((sealed - MAIL_BYTES) * bytes) / sealed)));
       return;
     }
-    const board = this.active.pin.board;
     const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
     if (owner && owner !== board) item.host = owner;
     entry.draft = "";

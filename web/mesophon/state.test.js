@@ -3831,7 +3831,7 @@ async function rememberedStudioNewerMini(t, { since = 50 } = {}) {
   older.update(boardOf([card("u1", working("uuid-studio"), takenOver(HEX("b"), 10))], { host_device: HEX("b") }));
   const shown = new BoardState();
   shown.update(boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), since))], { team_board: HEX("7"), host_device: HEX("a") }));
-  const kept = { peers: [studioKept, miniKept], owners: { u1: HEX("c") },
+  const kept = { peers: [studioKept, miniKept], owners: { u1: HEX("c") }, seats: { "uuid-mini": HEX("9") },
     boards: { [HEX("c")]: { snapshot: older.snapshot(), at: Date.now() - 120000 } } };
   const made = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
   const { store, entry } = made;
@@ -3867,7 +3867,8 @@ for (const shelfFirst of [true, false]) {
     const savedAt = 50;
     const shelfWins = shelfAt > savedAt;
     test(`cold reload seals to the newer ${shelfWins ? "shelved" : "saved"} holder with the ${shelfFirst ? "shelf" : "cache"} first`, async (t) => {
-      const kept = { peers: [studioKept, miniKept] };
+      // An upgraded page saw uuid-mini on Mini before the reload (T-1670).
+      const kept = { peers: [studioKept, miniKept], seats: { "uuid-mini": HEX("9") } };
       const { store, entry, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
       t.mock.method(store, "detail", () => {});
       const saved = new BoardState();
@@ -3914,7 +3915,8 @@ for (const shelfFirst of [true, false]) {
 for (const shelfFirst of [true, false]) for (const studioSession of ["uuid-studio", null]) {
   test(`a newer shelf with an older holder keeps the saved board's newer holder and its session, ${shelfFirst ? "shelf" : "cache"} first, Studio ${studioSession ? "seated" : "seatless"} (T-1663)`, async (t) => {
     const [savedAt, shelfAt] = [50, 90];
-    const kept = { peers: [studioKept, miniKept] };
+    // An upgraded page saw uuid-mini on Mini before the reload (T-1670).
+    const kept = { peers: [studioKept, miniKept], seats: { "uuid-mini": HEX("9") } };
     const { store, entry, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
     t.mock.method(store, "detail", () => {});
     const saved = new BoardState();
@@ -4093,7 +4095,7 @@ test("mergeBoards keeps the newest holder any computer names when its own comput
 });
 
 test("the merged board laid over the saved one keeps the holder's session on the same claim (T-1663)", async (t) => {
-  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept: { peers: [studioKept, miniKept] } });
+  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept: { peers: [studioKept, miniKept], seats: { "uuid-mini": HEX("9") } } });
   await new Promise((resolve) => setTimeout(resolve, 0));
   t.mock.method(store, "detail", () => {});
   const saveBoard = writes(t, store);
@@ -4213,7 +4215,7 @@ test("a newer holder card outweighs every computer's older memory, and an older 
   const shown = new BoardState();
   shown.update(boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
   const now = Date.now();
-  const kept = { peers: [studioKept, miniKept], boards: {
+  const kept = { peers: [studioKept, miniKept], seats: { "uuid-mini": HEX("9") }, boards: {
     [HEX("c")]: { snapshot: studioOld.snapshot(), at: now - 120000 },
     [HEX("9")]: { snapshot: miniOld.snapshot(), at: now - 120000 } } };
   const { store, mail, saved } = clusterStore(t, { mailPrompts: true, awake: false, kept });
@@ -4713,4 +4715,228 @@ test("back to the board from pairing on the kept copy: the line is the pill's ag
   store.returnToBoard();
   assert.equal(store.screen, "shell");
   assert.equal(store.status, store.linkStatus, "no pairing words left drawn under the board");
+});
+
+// ---- T-1670 (T-1612 R9-web): Astra round 7 H7 and H8 ---------------------------------
+import { claimAt } from "./cluster.js";
+
+const permutations = (list) => list.length <= 1 ? [list] :
+  list.flatMap((x, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest]));
+
+// H7: one reporter (Studio), three frames: at 90 holder A since 10, at 70
+// holder B since 50, at 80 holder C since 50. B and C claim the same moment;
+// C was observed later (80), so C holds it, whatever order the frames come in.
+const [DA, DB, DC] = [HEX("1"), HEX("2"), HEX("3")];
+const h7Frames = () => [
+  { kind: "board", at: 90, board: boardOf([card("u1", working("s-a"), { ...takenOver(DA, 10), title: "ninety" })], { host_device: HEX("b") }) },
+  { kind: "board", at: 70, board: boardOf([card("u1", working("s-b"), { ...takenOver(DB, 50), title: "seventy" })], { host_device: HEX("b") }) },
+  { kind: "board", at: 80, board: boardOf([card("u1", working("s-c"), { ...takenOver(DC, 50), title: "eighty" })], { host_device: HEX("b") }) },
+];
+const holderView = (reply, at) => {
+  const u1 = reply.tickets.find((x) => x.id === "u1");
+  return [u1.holder_device, u1.holder_since_ms, claimAt(u1, at), u1.agent?.session, u1.title];
+};
+const H7_WON = [DC, 50, 80, "s-c", "ninety"];
+
+test("H7: every arrival order of one computer's shelf frames gives C, observed at 80, on the newest board (T-1670)", () => {
+  for (const order of permutations(h7Frames())) {
+    const label = order.map((f) => f.at).join("/");
+    const [board] = mergeShelves([{ host: "B", items: order }]);
+    assert.equal(board.at, 90, label);
+    assert.deepEqual(holderView(board.board, board.at), H7_WON, label);
+    // Frame by frame as a shelf comes in: each arrival merges all so far.
+    const seen = [];
+    let last;
+    for (const f of order) last = mergeShelves([{ host: "B", items: (seen.push(f), seen) }])[0];
+    assert.deepEqual(holderView(last.board, last.at), H7_WON, `${label}, one frame at a time`);
+  }
+});
+
+const h7Cluster = () => {
+  const c = new Cluster(() => ({ stop() {} }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+  return c;
+};
+// What `persistPeers` keeps of a computer's board and `restorePeers` lays back.
+const keptAndRead = (c, key) => {
+  const h = c.host(key);
+  const kept = new BoardState();
+  kept.update(h.reply);
+  const back = h7Cluster();
+  back.remembered(key, JSON.parse(JSON.stringify(kept.snapshot())), h.at);
+  return back;
+};
+
+test("H7: a computer's memories laid in any order, kept and read back between each, give C at 80 (T-1670)", () => {
+  for (const order of permutations(h7Frames())) {
+    const label = order.map((f) => f.at).join("/");
+    const c = h7Cluster();
+    for (const f of order) c.remembered("B", f.board, f.at);
+    assert.deepEqual(holderView(c.host("B").reply, c.host("B").at), H7_WON, `${label} in memory`);
+    let r = h7Cluster();
+    for (const f of order) {
+      r.remembered("B", f.board, f.at);
+      r = keptAndRead(r, "B");
+    }
+    const [device, since, at, , title] = holderView(r.host("B").reply, r.host("B").at);
+    assert.deepEqual([device, since, at, title], [DC, 50, 80, "ninety"], `${label} across reloads`);
+    assert.equal(r.host("B").reply.tickets[0].agent?.session, "s-c", `${label}: the seat rides with its claim`);
+  }
+});
+
+test("H7: the claim's moment is the frame's that observed it, never the newer board's (T-1670)", () => {
+  const [a, b] = h7Frames();
+  const merged = withNewerHolders(a.board, 90, b.board, 70);
+  assert.equal(merged.tickets[0].holder_device, DB);
+  assert.equal(merged.tickets[0].holder_at, 70, "B was seen at 70, on the board at 90");
+  // A board kept and read back weighs it at 70 still.
+  const kept = new BoardState();
+  kept.update(merged, { cached: true, at: 90 });
+  assert.equal(kept.snapshot().tickets[0].holder_at, 70);
+  // A card with no moment of its own is as of its board.
+  assert.equal(claimAt(card("u1", null, takenOver(DA, 10)), 42), 42);
+});
+
+test("H7: several computers' shelves, interleaved in every order, merge alike (T-1670)", () => {
+  const studio = h7Frames().map((f) => ({ host: "B", f }));
+  const mini = [
+    { host: "D", f: { kind: "board", at: 85, board: boardOf([card("u1", null, takenOver(DB, 50))], { host_device: HEX("d") }) } },
+    { host: "D", f: { kind: "board", at: 60, board: boardOf([card("u1", null, takenOver(DA, 60))], { host_device: HEX("d") }) } },
+  ];
+  let want;
+  for (const order of permutations([...studio, ...mini])) {
+    const shelves = new Map();
+    for (const { host, f } of order) shelves.set(host, [...(shelves.get(host) || []), f]);
+    const merged = mergeShelves([...shelves].map(([host, items]) => ({ host, items })));
+    const view = merged.map((i) => [i.host, i.at, ...holderView(i.board, i.at)]);
+    want ||= view;
+    assert.deepEqual(view, want);
+    // Laid into the cluster as the store lays them: one holder for the ticket.
+    const c = new Cluster(() => ({ stop() {} }));
+    c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }, { key: "D", device: HEX("d") }], { stop() {} });
+    for (const i of merged) c.remembered(i.host, i.board, i.at);
+    assert.equal(holderOf("u1", c.list()), DA, "Mini's A since 60 is the latest claim");
+  }
+  assert.deepEqual(want.map((v) => v.slice(0, 3)), [["B", 90, DC], ["D", 85, DA]]);
+});
+
+const DE = HEX("e");
+test("H7: at the same moment, the greater device, then one seat, then one board, in every order (T-1670)", () => {
+  const frames = [
+    // The board of the moment (its content orders last) names the lesser device.
+    { kind: "board", at: 50, board: boardOf([card("u1", working("s-x"), { ...takenOver(DA, 20), title: "zz" })]) },
+    { kind: "board", at: 50, board: boardOf([card("u1", working("s-y"), { ...takenOver(DE, 20), title: "y" })]) },
+    { kind: "board", at: 50, board: boardOf([card("u1", working("s-z"), { ...takenOver(DE, 20), title: "z" })]) },
+    { kind: "board", at: 50, board: boardOf([card("u1", working("s-w"), { ...takenOver(DE.toUpperCase(), 20), title: "w" })]) },
+  ];
+  let want;
+  for (const order of permutations(frames)) {
+    const [board] = mergeShelves([{ host: "B", items: order }]);
+    const c = h7Cluster();
+    for (const f of order) c.remembered("B", f.board, f.at);
+    const view = [JSON.stringify(board.board), JSON.stringify(c.host("B").reply)];
+    want ||= view;
+    assert.deepEqual(view, want, order.map((f) => f.board.tickets[0].title).join(""));
+    assert.equal(board.board.tickets[0].holder_device.toLowerCase(), DE);
+    assert.equal(board.board.tickets[0].title, "zz", "the board of the moment");
+    assert.deepEqual(holderView(c.host("B").reply, 50), holderView(board.board, 50), "the shelf and the memory agree");
+  }
+});
+
+// H8: a page from before the upgrade kept the board whole: its card names
+// Mini as the holder beside Studio's session. Both computers are pinned and
+// neither has answered. Nothing is sealed to Mini's pin with Studio's session.
+async function legacyReload(t, { kept = { peers: [studioKept, miniKept] }, session = "uuid-studio" } = {}) {
+  const made = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
+  const { store, entry } = made;
+  t.mock.method(store, "detail", () => {});
+  const shown = new BoardState();
+  shown.update(boardOf([card("u1", working(session), takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
+  store.storage.readBoard = async () => ({ snapshot: shown.snapshot(), savedAt: Date.now() - 60000 });
+  const sealed = [];
+  const mail = store.crypto.mail;
+  store.crypto.mail = (pin, body) => (sealed.push([JSON.parse(pin).board, JSON.parse(body).session]), mail(pin, body));
+  store.openBoard(entry);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(store.cluster.size, 3, "MacBook, Studio and Mini");
+  assert.ok(store.cluster.list().every((h) => !h.reply), "no computer has answered");
+  assert.equal(store.routeOf("u1")?.key, HEX("9"), "the card names Mini");
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  store.board.selected = "u1";
+  store.sync();
+  store.entry.draft = "carry on";
+  return { ...made, sealed, u1 };
+}
+
+test("H8: a pre-upgrade whole board naming Mini beside Studio's session seals nothing (T-1670)", async (t) => {
+  const { store, mail, sealed, u1 } = await legacyReload(t);
+  assert.equal(store.mailsPrompt(u1), true, "the box offers to wait, as before");
+  store.submitPrompt();
+  assert.deepEqual(sealed, [], "never sealed: not Mini's pin with Studio's session, nor any");
+  assert.equal(store.promptMail.of("ctl-a", "u1"), undefined);
+  assert.ok(!mail.some((f) => f.kind === "deposit"));
+  assert.match(store.entry.delivery, /not seen this ticket's agent on Mini/);
+  assert.equal(store.entry.draft, "carry on", "the words stay in the box");
+  // Through the away sheet too.
+  store.awayAsk = { ticket: "u1" };
+  store.confirmAway();
+  assert.deepEqual(sealed, []);
+});
+
+test("H8: Mini's own word, a shelf or an answer now asleep, seals Mini's session; Studio's never (T-1670)", async (t) => {
+  for (const word of ["shelf", "answer"]) {
+    const { store, sealed, saved } = await legacyReload(t, { session: "uuid-mini" });
+    store.crypto.shelf = (_pin, item) => item;
+    if (word === "shelf") store.onShelf(shelfOf(Date.now(), [card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }), HEX("9"));
+    else {
+      store.cluster.took(HEX("9"), boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }));
+      store.cluster.lost(HEX("9"));
+    }
+    store.submitPrompt();
+    assert.deepEqual(sealed, [[HEX("9"), "uuid-mini"]], word);
+    // Kept for a reload.
+    store.persistPeers();
+    assert.deepEqual(saved.at(-1)[1].seats, { "uuid-mini": HEX("9") }, word);
+  }
+});
+
+test("H8: an upgraded page's kept word seals after a reload, and only to where it saw the session (T-1670)", async (t) => {
+  {
+    const { store, sealed } = await legacyReload(t, { kept: { peers: [studioKept, miniKept], seats: { "uuid-mini": HEX("9") } }, session: "uuid-mini" });
+    store.submitPrompt();
+    assert.deepEqual(sealed, [[HEX("9"), "uuid-mini"]]);
+  }
+  {
+    // Studio's session kept as Studio's: the card's Mini is no word for it.
+    const { store, sealed } = await legacyReload(t, { kept: { peers: [studioKept, miniKept], seats: { "uuid-studio": HEX("c") } } });
+    store.submitPrompt();
+    assert.deepEqual(sealed, []);
+    assert.match(store.entry.delivery, /Not sent/);
+  }
+  {
+    // A kept word for a computer no longer pinned is none.
+    const { store, sealed } = await legacyReload(t, { kept: { peers: [studioKept, miniKept], seats: { "uuid-studio": HEX("9"), x: "gone" } } });
+    assert.equal(store.cluster.seats.has("x"), false);
+    // Studio's own board now shows it: never Mini's, whatever was kept.
+    store.cluster.remembered(HEX("c"), boardOf([card("u1", working("uuid-studio"))], { host_device: HEX("b") }), 1);
+    store.submitPrompt();
+    assert.deepEqual(sealed, []);
+  }
+});
+
+test("H8: a prompt moved off an asleep computer goes live only to the computer seen running its session (T-1670)", (t) => {
+  const { store, b, said } = seat(t, { mailPrompts: true });
+  const moved = (ticket, session) => {
+    const item = store.promptMail.add("ctl-a", { ticket, key: `T-${ticket}`, session, provider: "claude", text: "hi" }, { id: `env-${ticket}` });
+    store.rerouting = new Map([[item.id, { kind: "prompt", item, to: HEX("c") }]]);
+    store.onRerouted({ id: item.id, removed: true });
+  };
+  // MacBook's s1 shows on the card but runs on MacBook: Studio never takes it.
+  const before = b.sent.length;
+  moved("u1", "s1");
+  assert.equal(b.sent.length, before, "nothing sent live to Studio");
+  assert.match(said.at(-1), /could not move/);
+  // Studio's own s2 goes to Studio.
+  moved("u2", "s2");
+  assert.deepEqual([b.sent.at(-1).op, b.sent.at(-1).session, b.sent.at(-1).queued], ["prompt", "s2", true]);
 });

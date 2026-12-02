@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { holderSince, newerClaim, sameClaim, seatFrom } from "./cluster.js";
+import { claimAt, holderSince, newerClaim, sameClaim, seatFrom } from "./cluster.js";
 // An agent whose process ended unasked and is still news (T-1208, T-1219):
 // a crash or a logout in the last day, on a ticket outside the board's last
 // column. A person's own kill, a quit or a clear is only idle, and so is an
@@ -150,18 +150,23 @@ export class BoardState {
     this.tickets = this.tickets.map((t) => {
       const o = other.get(t.id);
       if (!o) return t;
+      // Each claim weighs as observed (T-1670), and the moment kept is the
+      // later of the two the same claim was seen at.
+      const [mine, theirs] = [claimAt(t, this.receivedAt || 0), claimAt(o, at)];
       // The same claim, the card held now from a computer without the seat:
       // the holder's seat the other card shows stays.
       if (sameClaim(o, t)) {
-        if (t.agent || !(o.agent || o.stopped)) return t;
+        const seen = theirs > mine ? { ...t, holder_at: theirs } : t;
+        if (seen !== t) kept = true;
+        if (t.agent || !(o.agent || o.stopped)) return seen;
         kept = true;
-        return seatFrom(t, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace });
+        return seatFrom(seen, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace });
       }
       if (!newerClaim({ ticket: o, at }, { ticket: t, at: this.receivedAt || 0 })) return t;
       kept = true;
-      const { holder_device, holder_since_ms, ...rest } = t;
-      return seatFrom({ ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }) },
-        { ...o, agent: o.agent || o.stopped });
+      const { holder_device, holder_since_ms, holder_at, ...rest } = t;
+      return seatFrom({ ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }),
+        ...(theirs > 0 && { holder_at: theirs }) }, { ...o, agent: o.agent || o.stopped });
     });
     return kept;
   }
@@ -290,7 +295,7 @@ export class BoardState {
       ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
       tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created,
-        holder_device, holder_since_ms }) => ({
+        holder_device, holder_since_ms, holder_at }) => ({
         id,
         key,
         title,
@@ -299,6 +304,8 @@ export class BoardState {
         // routes as the daemons said.
         ...(typeof holder_device === "string" && /^[0-9a-f]+$/i.test(holder_device) && { holder_device }),
         ...(Number.isFinite(holder_since_ms) && holder_since_ms > 0 && { holder_since_ms }),
+        // When that claim was observed (T-1670), where another memory lent it.
+        ...(Number.isFinite(holder_at) && holder_at > 0 && { holder_at }),
         // Who wears the crown is a fact of the board (T-623); what it last
         // did is news, shown live and never kept.
         ...(crown === true && { crown }),

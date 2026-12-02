@@ -116,17 +116,32 @@ const fresher = (a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at
 export const claimsHolder = (t) => hex(t?.holder_device);
 export const holderSince = (t) => (Number.isFinite(t?.holder_since_ms) && t.holder_since_ms > 0 ? t.holder_since_ms : 0);
 
-// Whether claim `a` ({ ticket, live, at }) outweighs claim `b` (T-1663): a
-// claim over none, then the latest `holder_since_ms`, then an awake
-// computer's word, then the newer memory, then the greater device, so the
-// order cards arrive in never changes the holder.
-export function newerClaim(a, b) {
-  if (!claimsHolder(a.ticket)) return false;
-  if (!claimsHolder(b?.ticket)) return true;
-  const [da, db] = [a.ticket.holder_device.toLowerCase(), b.ticket.holder_device.toLowerCase()];
-  return (holderSince(a.ticket) - holderSince(b.ticket) || Number(!!a.live) - Number(!!b.live) ||
-    (a.at || 0) - (b.at || 0) || (da > db) - (da < db)) > 0;
+// When a card's holder claim was observed (T-1670): its own `holder_at`,
+// stamped where the claim came from another memory than the board it is on,
+// else `at`, the moment of that board. A claim keeps its moment wherever it
+// is merged, so a newer board never lends an older claim its own.
+export const claimAt = (t, at = 0) => (Number.isFinite(t?.holder_at) && t.holder_at > 0 ? t.holder_at : at || 0);
+
+const cmp = (a, b) => (a > b) - (a < b);
+const seatKey = (t) => JSON.stringify(SEAT.map((k) => t?.[k] ?? null));
+
+// How claim `a` ({ ticket, live, at }) weighs against claim `b` (T-1663,
+// T-1670), as a total order: a claim over none, then the latest
+// `holder_since_ms`, then an awake computer's word, then the claim observed
+// later (`claimAt`), then the greater device, then its spelling and the seat
+// it carries. Two claims tie only when they are the same claim with the same
+// seat, so the order cards and frames arrive in never changes the winner.
+export function claimOrder(a, b) {
+  const [ca, cb] = [claimsHolder(a?.ticket), claimsHolder(b?.ticket)];
+  if (!ca || !cb) return Number(ca) - Number(cb);
+  const [ta, tb] = [a.ticket, b.ticket];
+  return holderSince(ta) - holderSince(tb) || Number(!!a.live) - Number(!!b.live) ||
+    claimAt(ta, a.at) - claimAt(tb, b.at) ||
+    cmp(ta.holder_device.toLowerCase(), tb.holder_device.toLowerCase()) || cmp(ta.holder_device, tb.holder_device) ||
+    cmp(seatKey(ta), seatKey(tb));
 }
+// Whether claim `a` outweighs claim `b`.
+export const newerClaim = (a, b) => claimOrder(a, b) > 0;
 
 // Whether two cards name the same holder device, in any case; and the same
 // claim, since the same moment too.
@@ -144,22 +159,30 @@ export function seatFrom(card, from) {
   return bare;
 }
 
+// `card` holding the claim `from` (a card) makes, observed at `when`
+// (T-1670): the holder pair, its moment, and the claiming card's seat.
+export function heldFrom(card, from, when) {
+  const { holder_device, holder_since_ms, holder_at, ...rest } = card;
+  return seatFrom({ ...rest, holder_device: from.holder_device,
+    ...(holderSince(from) && { holder_since_ms: from.holder_since_ms }), ...(when > 0 && { holder_at: when }) }, from);
+}
+
 // A computer's board `reply` (as of `at`) with each ticket's newer holder
 // claim from `other`, another memory of the same computer's board as of
 // `otherAt` (`otherLive`: its awake answer) (T-1667): a board is whole by its
-// own moment, but a holder is the latest claim either names. The holder pair
-// moves, and the seat with it when the holder changes. `reply` itself where
-// no ticket took one.
+// own moment, but a holder is the latest claim either names (`claimOrder`).
+// The winning claim moves with its own moment and its card's seat (T-1670),
+// so folding the same memories in any order lands on the same holder, moment
+// and seat. `reply` itself where no ticket took one.
 export function withNewerHolders(reply, at, other, otherAt, otherLive = false) {
   const theirs = new Map((other?.tickets || []).map((t) => [t?.id, t]));
   let took = false;
   const tickets = (reply?.tickets || []).map((t) => {
     const o = t && theirs.get(t.id);
-    if (!o || sameClaim(o, t) || !newerClaim({ ticket: o, at: otherAt, live: otherLive }, { ticket: t, at })) return t;
+    const claim = o && { ticket: o, at: otherAt, live: otherLive };
+    if (!claim || !newerClaim(claim, { ticket: t, at })) return t;
     took = true;
-    const { holder_device, holder_since_ms, ...rest } = t;
-    const held = { ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }) };
-    return sameHolder(o, t) ? held : seatFrom(held, o);
+    return heldFrom(t, o, claimAt(o, otherAt));
   });
   return took ? { ...reply, tickets } : reply;
 }
@@ -344,13 +367,15 @@ export function mergeBoards(hosts, primary) {
       const c = { ticket: v.ticket, live: v.host.live, at: v.host.at };
       if (newerClaim(c, claim)) claim = c;
     }
-    if (!claim || sameClaim(claim.ticket, card)) return card;
-    const { holder_device, holder_since_ms, ...rest } = card;
-    const held = { ...rest, holder_device: claim.ticket.holder_device,
-      ...(holderSince(claim.ticket) && { holder_since_ms: claim.ticket.holder_since_ms }) };
+    if (!claim) return card;
+    // The claim's own moment rides on the card (T-1670), so a board kept
+    // from this one weighs it as observed, not as of the board.
+    const when = claimAt(claim.ticket, claim.at);
+    if (sameClaim(claim.ticket, card)) return card.holder_at === when || !(when > 0) ? card : { ...card, holder_at: when };
+    const held = heldFrom(card, claim.ticket, when);
     // Another holder than the card's: the card's seat was the superseded
     // one's, so only the claiming card's seat rides, where it has one.
-    return sameHolder(claim.ticket, card) ? held : seatFrom(held, claim.ticket);
+    return sameHolder(claim.ticket, card) ? seatFrom(held, card) : held;
   });
   return { reply: { ...lead.reply, tickets }, owners, lead: lead.key };
 }
@@ -387,27 +412,46 @@ export function hostChips(hosts) {
 // and per ticket (and session) the newest notes and conversation, whichever
 // computer wrote them. Each item keeps its `host`.
 export function mergeShelves(shelves) {
-  const boards = new Map();
+  const frames = new Map();
   const notes = new Map();
   const pages = new Map();
   for (const { host, items } of shelves)
     for (const item of items || []) {
       const it = { ...item, host };
-      if (it.kind === "board") {
-        // The newest frame is that computer's board, each ticket with the
-        // newest holder any of its frames names (T-1667).
-        const was = boards.get(host);
-        if (!was) boards.set(host, it);
-        else if (it.at > was.at) boards.set(host, { ...it, board: withNewerHolders(it.board, it.at, was.board, was.at) });
-        else boards.set(host, { ...was, board: withNewerHolders(was.board, was.at, it.board, it.at) });
-      } else if (it.kind === "notes") {
-        if (!notes.has(it.ticket) || it.at > notes.get(it.ticket).at) notes.set(it.ticket, it);
+      if (it.kind === "board") frames.set(host, [...(frames.get(host) || []), it]);
+      else if (it.kind === "notes") {
+        if (!notes.has(it.ticket) || laterItem(it, notes.get(it.ticket))) notes.set(it.ticket, it);
       } else if (it.kind === "transcript") {
         const k = `${it.ticket}\n${it.session}`;
-        if (!pages.has(k) || it.at > pages.get(k).at) pages.set(k, it);
+        if (!pages.has(k) || laterItem(it, pages.get(k))) pages.set(k, it);
       }
     }
-  return [...[...boards.values()].sort((a, b) => b.at - a.at), ...notes.values(), ...pages.values()];
+  // A computer's newest frame is its board, each ticket with the winning
+  // holder claim any of its frames names (T-1667), folded in one order
+  // whatever order the frames came in (T-1670).
+  const boards = [...frames.values()].map((list) => {
+    const [base, ...rest] = [...list].sort((a, b) => -laterItem(a, b) || Number(laterItem(b, a)));
+    return { ...base, board: rest.reduce((board, o) => withNewerHolders(board, base.at, o.board, o.at), base.board) };
+  });
+  return [...boards.sort((a, b) => b.at - a.at || cmp(String(a.host), String(b.host))), ...notes.values(), ...pages.values()];
+}
+// Whether shelf item `a` is later than `b` (T-1670): by its moment, then, at
+// the same moment, by computer and by content, so a tie has one answer.
+function laterItem(a, b) {
+  return (a.at - b.at || cmp(String(a.host), String(b.host)) ||
+    cmp(...[a, b].map((i) => (i.kind === "board" ? frameKey(i.board) : JSON.stringify(i))))) > 0;
+}
+// A board's content apart from its holder claims and the seats they carry
+// (T-1670): what a merge of holders leaves as it was, so a board and the same
+// board with merged holders tie, and two boards of one moment order alike.
+function frameKey(reply) {
+  const bare = (t) => {
+    if (!t || typeof t !== "object") return t;
+    const { holder_device, holder_since_ms, holder_at, ...rest } = t;
+    for (const k of SEAT) delete rest[k];
+    return rest;
+  };
+  return JSON.stringify({ ...reply, tickets: Array.isArray(reply?.tickets) ? reply.tickets.map(bare) : reply?.tickets });
 }
 
 // Away-mail that waits on a computer while another is awake to take it live
@@ -440,6 +484,11 @@ export class Cluster {
     this.primary = undefined;
     this.owners = new Map();
     this.preferred = undefined;
+    // Which computer each session was seen on (T-1670): a session is the
+    // computer's whose own board shows it, awake or remembered. Kept across
+    // reloads by the store, so a remembered card's session is sealed only to
+    // a computer this page saw it on.
+    this.seats = new Map();
   }
   get size() {
     return this.hosts.size;
@@ -475,6 +524,7 @@ export class Cluster {
     for (const h of this.hosts.values()) if (h.conn !== base) h.conn?.stop();
     this.hosts.clear();
     this.owners.clear();
+    this.seats.clear();
     this.primary = undefined;
   }
   drop(key, base) {
@@ -487,6 +537,13 @@ export class Cluster {
   }
   unown(key) {
     for (const [id, k] of this.owners) if (k === key) this.owners.delete(id);
+    for (const [session, k] of this.seats) if (k === key) this.seats.delete(session);
+  }
+  // The sessions computer `key`'s own board `reply` shows are its own.
+  seen(key, reply) {
+    for (const t of Array.isArray(reply?.tickets) ? reply.tickets : [])
+      for (const a of [t?.agent, t?.stopped])
+        if (typeof a?.session === "string" && a.session) this.seats.set(a.session, key);
   }
   // A computer the seat removed (T-1628): its socket closes, what it said is
   // dropped, and nothing is merged from or routed to it again. Any other
@@ -511,6 +568,7 @@ export class Cluster {
     const h = this.hosts.get(key);
     if (!h || h.revoked) return;
     Object.assign(h, { reply, at, fresh: true });
+    this.seen(key, reply);
     if (hex(reply.host_device)) h.device = reply.host_device;
     if (typeof reply.host_name === "string" && reply.host_name.trim()) h.name = reply.host_name.trim();
   }
@@ -522,8 +580,12 @@ export class Cluster {
   // new its moment (a terminal's clock can run ahead of this page's).
   remembered(key, reply, at) {
     const h = this.hosts.get(key);
-    if (!h || h.revoked || h.fresh) return false;
-    if (h.reply && h.at >= at) {
+    if (!h || h.revoked) return false;
+    // An older memory of the computer's own board still says its sessions.
+    this.seen(key, reply);
+    if (h.fresh) return false;
+    // At the same moment, one of two boards is the base whichever came first.
+    if (h.reply && (h.at > at || (h.at === at && frameKey(h.reply) >= frameKey(reply)))) {
       const kept = withNewerHolders(h.reply, h.at, reply, at);
       if (kept === h.reply) return false;
       h.reply = kept;
@@ -570,17 +632,26 @@ export class Cluster {
     const h = several && held && hosts.find((x) => x.key === held.key);
     return h ? { key: h.key, conn: h.conn, name: h.name || "Computer", asleep: !h.live } : undefined;
   }
+  // Whether computer `key`'s own board, awake or remembered, shows
+  // `session` on ticket `id`.
+  shows(key, id, session) {
+    const t = this.list().find((h) => h.key === key)?.reply?.tickets?.find((x) => x?.id === id);
+    return !!session && [t?.agent?.session, t?.stopped?.session].includes(session);
+  }
   // Whether `session` on ticket `id` is another computer's than `key`'s
   // (T-1667): `key`'s own board does not show it and another computer's
   // does, so it is never sealed to `key`.
   seatedElsewhere(id, key, session) {
-    const shows = (h) => {
-      const t = h.reply?.tickets?.find((x) => x?.id === id);
-      return !!session && [t?.agent?.session, t?.stopped?.session].includes(session);
-    };
-    const hosts = this.list();
-    const mine = hosts.find((h) => h.key === key);
-    return !(mine && shows(mine)) && hosts.some((h) => h.key !== key && shows(h));
+    return !this.shows(key, id, session) && this.list().some((h) => h.key !== key && this.shows(h.key, id, session));
+  }
+  // Whether this page has positive word that `session` on ticket `id` runs on
+  // computer `key` (T-1670): `key`'s own board shows it, or this page saw it
+  // there before (`seats`), and no other computer's board shows it now. A
+  // card remembered whole, naming a holder beside a session no computer was
+  // seen with, is no such word: nothing is sealed on it.
+  sessionOn(id, key, session) {
+    if (!session || this.seatedElsewhere(id, key, session)) return false;
+    return this.shows(key, id, session) || (this.seats.get(session) === key && !this.revoked(key) && !!this.hosts.get(key));
   }
   // The awake computers a start may choose, when there is a choice.
   startChoices() {

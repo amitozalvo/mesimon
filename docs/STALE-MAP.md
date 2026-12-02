@@ -58176,3 +58176,47 @@ Rebased onto `9dd34f2a`, whose changes since the base are `web/` and docs: no co
 has 41 cases. E2e: board `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e`,
 `team_adversarial_e2e` and `team_link_e2e`, and agents `agy_e2e`: 75 passed, no reruns. The full
 workspace suite is still owed after merge.
+
+## Mesophon: a holder claim keeps its own moment, and a session seals only where it was seen (T-1670, 2026-12-02)
+
+Astra round 7 H7 and H8 (T-1612 R9-web, T-1624 note `01M8THR4MFWXRT64A6VWP1MZBJ`), `web/mesophon/` only.
+- **H7.** `withNewerHolders` gave a claim it took the moment of the board it landed on, so one
+  computer's frames at 90 (A since 10), 70 (B since 50) and 80 (C since 50) chose B in the order
+  90/70/80 and C in the others. Each claim now keeps the moment it was observed: `holder_at` on the card
+  where another memory lent it (`claimAt`; absent, the board's own moment). It is kept by `mergeBoards`,
+  `BoardState.keepNewerHolders` and `BoardState.snapshot`, so the saved board and every peer board
+  `persistPeers` writes keep it across a reload. `claimOrder` is the total order `newerClaim` reads:
+  since, awake, the claim's moment, the device in any case, then its spelling and the seat it carries.
+  The winning claim brings its own card's seat. `mergeShelves` folds one computer's frames in one
+  sorted order. At the same moment, both it and `Cluster.remembered` pick the base board by content
+  without holder and seat fields (`frameKey`). Notes and conversation pages break a same-moment tie
+  the same way.
+- **H8.** A board kept whole by a page before T-1667 can name Mini as holder beside Studio's session.
+  With both pins kept and no computer's board yet, `seatedElsewhere` saw no other computer showing the
+  session and the prompt was sealed to Mini's pin. `Cluster.seats` now records the computer each
+  session was seen on, from its own board, awake (`took`) or remembered (`remembered`, older memories
+  included). `persistPeers` saves the entries for sessions still on the board, and `restorePeers` reads
+  them back for computers still pinned. A board on several computers seals only when the target
+  computer's own board shows the session or `seats` names it there, and no other computer shows it
+  (`sessionOn`). Otherwise the words stay in the box with "has not seen this ticket's agent on Mini yet".
+  A rerouted prompt goes live only under the same check. Sibling sites audited: only `sealPrompt`
+  seals a session. Tickets and notes are sealed for the board's lead and name no session. Live prompt,
+  queue, keys, park and resume go to an awake computer whose daemon refuses a session that is not its
+  own (`mesophon.rs` `Some(rec) if session … != Some(rec.id)`). A board on one computer is unchanged.
+- **Refuted:** waiting until the kept peers are read before any seal. In that window the page knows
+  one computer, and a card naming another holder is already refused as out of reach. The wait only made
+  synchronous seals return silently.
+- **Changed by this decision:** five T-1634/T-1663 tests sealed `uuid-mini` to Mini on a saved or
+  merged card alone, with no reply from Mini. They now model an upgraded page whose kept peers carry
+  `seats: { uuid-mini: Mini }`. The legacy case, with no such word, is the new H8 test and is refused.
+- Nine tests: all six orders of 90/70/80 in memory, one frame at a time, and kept and read back between
+  each laying; several computers interleaved in all 120 orders; same-moment ties (device, spelling,
+  seat, base board); the legacy reload refused; Mini's shelf or an answer now asleep sealing
+  `uuid-mini` and saving `seats`; a kept `seats` sealing after a reload, and only where it names; the
+  reroute.
+- **Mutations**, each reverted alone, all red: snapshot time instead of the claim's moment; `claimAt`
+  ignoring `holder_at`; the snapshot dropping `holder_at`; no seat tie-break; the remembered base by
+  arrival at a tie; shelf frames folded in arrival order; the seal gate; the reroute gate; `seats` not
+  restored; `seats` not persisted; any kept word accepted.
+- `node --test state.test.js assets.test.js` and the three hands reads: 220 green. `ux.test.js`
+  chromium phone `shelf`, `mail-prompt`, `chat` and `cluster`: 4/4; the full matrix 136/136. No reruns.
