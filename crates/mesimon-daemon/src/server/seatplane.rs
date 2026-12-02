@@ -610,6 +610,12 @@ impl Daemon {
         if !state.is_attested_same_seat(&author) {
             return ApplyOutcome::Rejected;
         }
+        // Before Remote Control read the seat's copy at start, a seat-control
+        // record waits (T-1674): it is taken against that copy, never an
+        // empty one, and its downgrade is saved into it.
+        if matches!(&body.object, SharedObject::SeatControl(_)) && self.team.seat_unread {
+            return ApplyOutcome::Deferred;
+        }
         let fits = match &body.object {
             SharedObject::SeatCrownDoc(_) => record.object == ObjectId(SEAT_CROWN_DOC_OBJECT),
             // Only from a computer that says, in its own entry, it enforces
@@ -636,13 +642,17 @@ impl Daemon {
             // (T-1672, Astra round 7 H3): refused, and recorded first, so
             // its older entry no longer stands for it and this computer
             // holds. Only a record newer than any taken or refused here.
+            // Refused only once `team.json` holds the downgrade (T-1674,
+            // Astra round 8 H3): until then the record waits, so its head is
+            // not recorded as refused, and the next pass takes it again.
             let hex = record.object.to_hex();
             if let SharedObject::SeatControl(c) = &body.object {
                 if record.object == ObjectId(SEAT_CONTROL_OBJECT)
                     && !reads_seat_rules(c, &author)
                     && state.cas_revision(&hex).is_none_or(|r| record.revision > r)
+                    && !self.control_seat_downgraded(author, record.revision)
                 {
-                    self.control_seat_downgraded(author, record.revision);
+                    return ApplyOutcome::Deferred;
                 }
             }
             self.feed.board_detail(

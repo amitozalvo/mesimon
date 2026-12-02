@@ -580,7 +580,7 @@ enum Msg {
         bool,
     ),
     /// A worker's look before a key; `true` once its words are in the box.
-    SteerCheck(uuid::Uuid, ulid::Ulid, bool, Sender<Result<(), String>>),
+    SteerCheck(uuid::Uuid, ulid::Ulid, steer::Look, Sender<Result<(), String>>),
     SteerPasted(steer::Attempt, Result<(), String>),
     AskerReplied(
         steer::Attempt,
@@ -2209,8 +2209,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 };
                 d.session_reply(reply, resp, None, false);
             }
-            Msg::SteerCheck(id, receipt, pasted, answer) => {
-                let _ = answer.send(d.steer_check(id, receipt, pasted));
+            Msg::SteerCheck(id, receipt, look, answer) => {
+                let _ = answer.send(d.steer_check(id, receipt, look));
             }
             Msg::AskerReplied(job, ticket, dest, result) => {
                 d.asker_replied(job, ticket, dest, result)
@@ -9579,23 +9579,27 @@ impl Daemon {
             }
             // A phone's parked words wait while the seat holds Remote
             // Control (T-1669, Carbon B2), on every road: the hold spends none
-            // of their clocks. Served again, a grant the seat withdrew
-            // meanwhile takes them back.
-            if self.owed.get(&id).is_some_and(|o| o.parked.is_some()) {
-                if self.control_delivery_held(id) {
-                    if let Some(owed) = self.owed.get_mut(&id) {
-                        owed.next_press = Some(now + SUBMIT_RETRY_MS);
+            // of their clocks. So does an Enter still owed after their paste
+            // (T-1674, Astra round 8 H4a): no key crosses a hold. Served
+            // again, a grant the seat withdrew meanwhile takes them back, as
+            // `unknown` once pasted.
+            if self.control_delivery_held(id) {
+                if let Some(owed) = self.owed.get_mut(&id) {
+                    owed.next_press = Some(now + SUBMIT_RETRY_MS);
+                    if owed.parked.is_some() {
                         owed.ready_by = Some(now + composer_wait_ms());
                         if owed.mod_road {
                             owed.bridge_by = Some(now + mod_bridge_wait_ms());
                         }
+                    } else if let Some(at) = owed.expires.as_mut() {
+                        *at = (*at).max(now + INFLIGHT_MS);
                     }
-                    continue;
                 }
-                if !self.control_delivery_allowed(id) {
-                    changed = true;
-                    continue;
-                }
+                continue;
+            }
+            if !self.control_delivery_allowed(id) {
+                changed = true;
+                continue;
             }
             let Some(rec) = self.board.session(id) else {
                 self.owed.remove(&id);
@@ -9836,6 +9840,9 @@ impl Daemon {
                     let brief = parked.brief;
                     let board_delivery = owed.ack.board_authored.then_some(owed.receipt_id);
                     let text = self.launch_words(ticket, &parked);
+                    // A phone's words are in from this key on (T-1674): a
+                    // grant withdrawn before their Enter reads `unknown`.
+                    self.control_pasted(id);
                     let pasted = if text.is_empty() {
                         self.backend.send_enter(&sid16).is_ok()
                     } else {
@@ -18575,7 +18582,7 @@ impl Daemon {
                         }
                         crate::agents::codex::selected_view(&screen, has_side_chats)
                             .map(std::borrow::Cow::into_owned)
-                    }) && steer::check(&tx, id, receipt, true).is_ok()
+                    }) && steer::check(&tx, id, receipt, steer::Look::After).is_ok()
                     {
                         let _ = backend.send_enter(&target);
                     }

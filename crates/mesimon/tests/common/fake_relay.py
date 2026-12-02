@@ -168,7 +168,7 @@ def take_host_publish(h, wire, binding, pairs, tick):
         # A held host collects nothing: a subscription from before ends
         # (T-1672, as T-1671).
         h["held"] = True
-        h["collecting"] = False
+        h["collecting"] = None
         return []
     h["held"] = False
     invites = list(wire.get("invites", []))
@@ -208,26 +208,38 @@ def mail_frame(mail, ids):
         {"device": mail[i]["device"], "envelope": mail[i]["envelope"]} for i in ids]}
 
 
-def collect_answer(h):
-    """A host's `collect` on its control board's record `h` (T-1672, as
-    T-1671): always answered, an empty batch included. Held, it gets no
-    mail and is not subscribed; otherwise it gets up to a batch and stays
-    subscribed, so a later deposit is pushed to it."""
+def collect_answer(h, conn):
+    """A host's `collect` on its control board's record `h` from the host
+    connection `conn` (T-1672, as T-1671): always answered, an empty batch
+    included. Held, it gets no mail and is not subscribed; otherwise it gets
+    up to a batch and that connection stays subscribed, so a later deposit
+    is pushed to it. The subscription is the connection's own (T-1674)."""
     if h.get("held"):
-        h["collecting"] = False
+        h["collecting"] = None
         return {"kind": "mail", "items": []}
-    h["collecting"] = True
+    h["collecting"] = conn
     return mail_frame(h["mail"], mail_offered(h["mail"], True))
 
 
 def live_push(h):
     """What a deposit pushes to a subscribed host, or None (T-1672): only
-    what waits, at most a batch, never to a held host. The subscription
-    stays."""
-    if not h.get("conn") or not h.get("collecting") or h.get("held"):
+    what waits, at most a batch, never to a held host, and only to the
+    connection that collected (T-1674). The subscription stays."""
+    conn = h.get("conn")
+    if not conn or h.get("held") or h.get("collecting") is None or h["collecting"] is not conn[0]:
         return None
     ids = mail_offered(h["mail"], False)
     return mail_frame(h["mail"], ids) if ids else None
+
+
+def host_attached(h, conn, wlock):
+    """The host connection `conn` publishes the board `h`. A connection
+    that replaces another starts unsubscribed: it never inherits the
+    earlier one's collect (T-1674, as the relay's per-connection
+    subscription)."""
+    if not h.get("conn") or h["conn"][0] is not conn:
+        h["collecting"] = None
+    h["conn"] = (conn, wlock)
 
 
 def host_left(h, conn):
@@ -236,7 +248,32 @@ def host_left(h, conn):
     ends with it (T-1672, as T-1671)."""
     if h and h.get("conn") and h["conn"][0] is conn:
         h["conn"] = None
-        h["collecting"] = False
+        h["collecting"] = None
+
+
+def take_collected(h, receipt):
+    """A host's `collected` receipt on its board's record `h`: the mail it
+    answers, now answered, or None. A held host's receipt changes nothing
+    (T-1674, as the relay)."""
+    if h.get("held"):
+        return None
+    m = h["mail"].get(receipt["id"])
+    if m is not None:
+        m["stage"] = "answered"
+        m["receipt"] = receipt
+    return m
+
+
+def take_discard(h, mail_id, device):
+    """A host's `discard` of one browser's envelope: gone, unless the host
+    is held (T-1674, as the relay). Returns whether it went."""
+    if h.get("held"):
+        return False
+    m = h["mail"].get(mail_id)
+    if m is None or m["device"] != device:
+        return False
+    m["stage"] = "gone"
+    return True
 
 
 def shelf_items(h, dev):
@@ -389,7 +426,7 @@ def main():
         """The relay's record of one control board (under `mu`)."""
         return state["hosts"].setdefault(board, {
             "conn": None, "device": None, "devices": set(), "invites": set(),
-            "collecting": False, "held": False, "mail": {}, "shelves": {},
+            "collecting": None, "held": False, "mail": {}, "shelves": {},
             # T-1665: when each browser was withdrawn here, and when each
             # invite was first listed, on one clock.
             "withheld_at": {}, "invites_seen": {},
@@ -959,7 +996,7 @@ def main():
                             host_left(state["hosts"].get(board), conn)
                         board = wire["board"]
                         h = control_board(board)
-                        h["conn"] = (conn, wlock)
+                        host_attached(h, conn, wlock)
                         h["device"] = dev
                         # The team board this control board serves (T-1627),
                         # kept while it is live (T-1636).
@@ -976,23 +1013,18 @@ def main():
                         ws_send(conn, wlock, json.dumps({"kind": "published", "devices": effective}))
                     elif kind == "collect":
                         h = control_board(wire["board"])
-                        ws_send(conn, wlock, json.dumps(collect_answer(h)))
+                        ws_send(conn, wlock, json.dumps(collect_answer(h, conn)))
                     elif kind == "collected" and board is not None:
                         h = control_board(board)
                         r = wire["receipt"]
-                        m = h["mail"].get(r["id"])
+                        m = take_collected(h, r)
                         if m is not None:
-                            m["stage"] = "answered"
-                            m["receipt"] = r
                             for p in state["peers"].values():
                                 if p["board"] == board and p["device"] == m["device"] and p.get("subscribed"):
                                     ws_send(p["conn"][0], p["conn"][1],
                                             json.dumps({"kind": "receipt", "board": board, "receipt": r}))
                     elif kind == "discard" and board is not None:
-                        h = control_board(board)
-                        m = h["mail"].get(wire["id"])
-                        if m is not None and m["device"] == wire["device"]:
-                            m["stage"] = "gone"
+                        take_discard(control_board(board), wire["id"], wire["device"])
                     elif kind == "shelve" and board is not None:
                         h = control_board(board)
                         device = wire["device"]

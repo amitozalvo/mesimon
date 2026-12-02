@@ -58541,3 +58541,84 @@ it` and the words under it were cut to `~`, in the asker's conversation and alon
 question, `↳` label and every row under it on screen) goes red with the step-aside taken out
 (80×24 alone, `back`) and with the run rule taken out (80×24 conversation, `proof`). `cargo ut`
 green, no reruns. No e2e names a changed function; the diff is TUI-only.
+## Teams: Astra round-8 Rust invariants and `fake_relay.py` parity (T-1674, 2026-12-02)
+
+This is the mesimon-crates half of Astra round 8 (T-1612 R10-rust, T-1624 note
+`01M8TVJA97R0E7H3W05KWSYGP7`). It changes nothing on the wire: `SEAT_CONTROL_READER` stays 4, and
+the `MESIMON_TEAMS=1` gate is unchanged. No field is persisted: `Pending.mail` and
+`team.seat_unread` live in memory only.
+
+**What changed, by finding.**
+- **H1, a barred state read announced a retirement.**
+  - `mesophon.json` unreadable or newer bars Remote Control, and the seat entry then names no
+    board, never `retired`. A retiring record is not named either, since the board in force is
+    unknown.
+  - A sibling therefore keeps the board it last read, and its unpair still owes that board's shelf.
+- **H3, a downgrade whose save failed was outlived by its refusal.**
+  - `control_seat_downgraded` returns whether `team.json` holds the downgrade. It saves again
+    whenever the record comes back, even if memory already holds the downgrade.
+  - Until that save succeeds, `team_apply_seat` answers `Deferred`, not `Rejected`. The record is
+    retained, no refused head is kept, and the hold stays in memory.
+  - The cursor moves only with a save that also holds the retained record, so a restart takes the
+    record again.
+  - **Start order.** `team_start` retries retained records before `control_start` reads the seat's
+    copy. A seat-control record now waits until that read (`seat_unread`). Retained seat-control
+    records are taken again at the end of `control_start` (`team_seat_read`).
+- **H4b, a mailed prompt lost its browser in the local queue.**
+  - A prompt filed from mail now gets a `Pending` for the session, as a live Queue ask does, with
+    `mail: true`. Every existing gate applies to it:
+    - the drain and `deliver_queued_ask` hold it while the seat holds;
+    - the tick takes it back once an answer leaves the browser out;
+    - it is delivered under the browser's grant, never the automation's.
+  - A mailed delivery writes no phone receipt. The letter's receipt was its answer.
+    `Pending::slots` and `is_own` keep `command` out of the receipt ring.
+- **H4a, keys across a hold.**
+  - Parked words carry no `expires`, as a launch entry does not. The paste window had been left
+    armed at four re-park sites: agy's pre-paste hold, the native steer's hold, Codex's deferred
+    input and the mod-road rescue.
+  - `steer::check` takes a `Look`: `Before`, `Paste` or `After`.
+    - `Paste`, the last look before a paste, marks the phone's delivery pasted only when it lets
+      the paste go. So does `prepare_staged_queue`'s checkpoint once the dispatch is saved.
+    - A grant withdrawn between that look and the next now settles `unknown`. A look refused or
+      held there leaves the delivery unpasted, so it settles `rejected`.
+    - Callers: agy's first launch look is `Paste` and later ones `After`. The Codex steer's last
+      look is `Paste` unless bound (bound, the writer dispatches it). The asker reply's pre-paste
+      look is `Paste`.
+  - `settle_owed` holds every due entry with a phone delivery, not only parked ones. An Enter
+    retry after a Claude paste is neither pressed nor spent while held, and its clocks move on.
+    Served again with the browser left out, the entry is taken back as `unknown`, with no Enter.
+    The launch paste marks the delivery pasted at its key.
+- **M6, `fake_relay.py`.**
+  - `collected` and `discard` change nothing while the host is held (`take_collected`,
+    `take_discard`).
+  - The collect subscription is the connection's own. `collecting` holds the subscribing socket,
+    and `host_attached` starts a replacement connection unsubscribed.
+
+**Refuted.**
+- A browser field on `QueuedAsk` persisted in `queue.json`.
+  - A pane ask is memory-only. A staged one comes back after a restart held for the person's
+    review ("review after restart"), so only the person's own send delivers it.
+  - The `Pending` already carries the browser through every gate while the process lives.
+- `Deferred` advancing no cursor at all. The ingress already retains a deferred record in the same
+  save that advances the cursor, and refuses the save when retention is full. That keeps the record
+  across a restart without a second road.
+
+**Mutations.** Each fix was reverted alone against its tests.
+- Rust: 17, all red. The first run had one survivor: marking pasted on a refused permit. The only
+  refusal tested then was a grant withdrawal, which removes the delivery first. A held look was
+  added, and it is red.
+- `fake_relay.py`: 6, all red.
+- Not unit-tested:
+  - which `Look` each worker thread passes, which `agy_e2e` drives;
+  - the launch paste's own `control_pasted`, since this unit bed has no tmux pane to paste into.
+
+**Checks.**
+- `cargo fmt --check` and `cargo build --workspace`.
+- `cargo ut --no-fail-fast`: 4,752 passed, 0 failed.
+- `fake_relay_test.py`: 53 tests.
+- E2E under `ci/test-run.py`, all green, no reruns:
+  - board: `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e`,
+    `team_adversarial_e2e` and `team_link_e2e`, 9 in all;
+  - agents: `agy_e2e`, `ask_queue_e2e` and `prompt_e2e`, 81 in all;
+  - mods: `mod_turns_e2e` 11 (the rescue's re-park).
+- The full workspace suite is owed after merge (`server.rs` outside its tests).

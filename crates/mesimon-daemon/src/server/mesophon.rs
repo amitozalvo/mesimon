@@ -442,6 +442,24 @@ struct Pending {
     ticket: ulid::Ulid,
     pasted: bool,
     send_now_receipt: Option<(BoardId, DeviceId, u64)>,
+    /// A mailed prompt queued here (T-1674, Astra round 8 H4b): the browser
+    /// whose words they are holds and withdraws them as a live Queue's
+    /// would, and their receipt was the letter's, so `command` names none.
+    mail: bool,
+}
+
+impl Pending {
+    /// The phone receipts this delivery answers: its send-now's, then its
+    /// own unless mailed.
+    fn slots(&self) -> impl Iterator<Item = (BoardId, u64)> {
+        let own = (!self.mail).then_some((self.grant, self.command));
+        self.send_now_receipt.map(|(grant, _, command)| (grant, command)).into_iter().chain(own)
+    }
+
+    /// Whether the send-now `by` is this delivery's own receipt.
+    fn is_own(&self, by: (BoardId, DeviceId, u64)) -> bool {
+        !self.mail && (self.grant, self.device, self.command) == by
+    }
 }
 
 pub(super) struct Control {
@@ -800,11 +818,7 @@ impl Control {
         // well under a minute; a dropped one answers the phone's next
         // status ask `unknown`, which puts sent words back in its field.
         let starts = self.starts.values().map(|w| (w.grant, w.command));
-        let prompts = self.pending.values().flat_map(|p| {
-            [Some((p.grant, p.command)), p.send_now_receipt.map(|(g, _, c)| (g, c))]
-                .into_iter()
-                .flatten()
-        });
+        let prompts = self.pending.values().flat_map(Pending::slots);
         let answers = self.dialog_deliveries.values().filter_map(|d| match d.by {
             Deliverer::Phone { grant, command, .. } => Some((grant, command)),
             _ => None,
@@ -863,6 +877,7 @@ impl Daemon {
             }
         }
         self.control_seat_restore_after_start();
+        self.team_seat_read();
     }
     /// Record, or with `None` clear, the board the relay must hear is empty.
     fn control_retire(&mut self, retired: Option<Retired>) -> anyhow::Result<()> {
@@ -6220,7 +6235,7 @@ impl Daemon {
         }
         let by = Principal::Paired { device: grant.device.to_hex(), grant: grant.id.to_hex() };
         let target = (prompt.ticket.as_str(), prompt.session.as_deref());
-        let answer = self.control_mail_prompt(&by, target, prompt.text);
+        let answer = self.control_mail_prompt(&by, (grant.id, grant.device), target, prompt.text);
         self.control_keep_answer(id, &answer);
         let applied = !matches!(answer, Reply::Revoked | Reply::Rejected { .. });
         if let Reply::Delivery { .. } = answer {
@@ -6255,6 +6270,7 @@ impl Daemon {
     fn control_mail_prompt(
         &mut self,
         by: &Principal,
+        (grant, device): (BoardId, DeviceId),
         (ticket, session): (&str, Option<&str>),
         text: String,
     ) -> Reply {
@@ -6289,6 +6305,22 @@ impl Daemon {
         {
             return reject(&message);
         }
+        // The browser's words, as the live Queue's (T-1674, Astra round 8
+        // H4b): held while the seat holds, taken back once the relay's
+        // answer leaves it out, delivered under its grant, never the
+        // automation's. The letter's receipt is its answer, so it owes none.
+        self.control.pending.insert(
+            id,
+            Pending {
+                grant,
+                device,
+                command: 0,
+                ticket,
+                pasted: false,
+                send_now_receipt: None,
+                mail: true,
+            },
+        );
         self.feed.board(by.actor(), "mesophon_prompt_mail", Some(ticket));
         Reply::Delivery { status: "queued".into(), reason: None, replaced }
     }
@@ -7433,8 +7465,15 @@ impl Daemon {
         // whose it was is said on the receipt (T-568), never dropped
         // silently. The crown's own `get_ticket` says so too.
         let replaced = self.queued_replaced(ticket);
-        let pending =
-            Pending { grant, device, command, ticket, pasted: false, send_now_receipt: None };
+        let pending = Pending {
+            grant,
+            device,
+            command,
+            ticket,
+            pasted: false,
+            send_now_receipt: None,
+            mail: false,
+        };
         let reply = if queued {
             self.forget_queued(ticket, "queued_ask_replaced", "mesophon", "person");
             self.control.pending.insert(id, pending);
@@ -7518,6 +7557,7 @@ impl Daemon {
                             ticket,
                             pasted: false,
                             send_now_receipt: None,
+                            mail: false,
                         },
                     );
                 }
@@ -7593,6 +7633,7 @@ impl Daemon {
                         ticket,
                         pasted: false,
                         send_now_receipt: receipt,
+                        mail: false,
                     },
                 );
                 None
@@ -7613,9 +7654,12 @@ impl Daemon {
                             }
                         }
                         None => {
-                            if self.control.pending.get(&id).is_some_and(|p| {
-                                (p.grant, p.device, p.command) == (grant, device, command)
-                            }) {
+                            if self
+                                .control
+                                .pending
+                                .get(&id)
+                                .is_some_and(|p| p.is_own((grant, device, command)))
+                            {
                                 self.control.pending.remove(&id);
                             }
                         }
@@ -7698,20 +7742,18 @@ impl Daemon {
     }
     pub(super) fn control_submitted(&mut self, id: uuid::Uuid) {
         if let Some(p) = self.control.pending.remove(&id) {
-            if let Some((grant, _, command)) = p.send_now_receipt {
+            for (grant, command) in p.slots() {
                 self.control.remember(grant, command, Reply::delivery("submitted"));
             }
-            self.control.remember(p.grant, p.command, Reply::delivery("submitted"));
         }
     }
     /// The words a phone's delivery waited on never went in (T-987): a
     /// person's own prompt went first from the box they waited on.
     pub(super) fn control_unsent(&mut self, id: uuid::Uuid) {
         if let Some(p) = self.control.pending.remove(&id) {
-            if let Some((grant, _, command)) = p.send_now_receipt {
+            for (grant, command) in p.slots() {
                 self.control.remember(grant, command, Reply::delivery("rejected"));
             }
-            self.control.remember(p.grant, p.command, Reply::delivery("rejected"));
         }
     }
     pub(super) fn control_cancel(&mut self, id: uuid::Uuid) {
@@ -7725,7 +7767,7 @@ impl Daemon {
     pub(super) fn control_send_now_refused(&mut self, id: uuid::Uuid) {
         let Some(p) = self.control.pending.get_mut(&id) else { return };
         let Some((grant, device, command)) = p.send_now_receipt else { return };
-        if (p.grant, p.device, p.command) == (grant, device, command) {
+        if p.is_own((grant, device, command)) {
             self.control_unsent(id);
             return;
         }
@@ -7756,8 +7798,7 @@ impl Daemon {
         let owed = self.drop_owed(id);
         let word = if p.pasted { "unknown" } else { "rejected" };
         let mut receipts = Vec::new();
-        let slots = p.send_now_receipt.map(|(grant, _, command)| (grant, command));
-        for (grant, command) in slots.into_iter().chain([(p.grant, p.command)]) {
+        for (grant, command) in p.slots().collect::<Vec<_>>() {
             let before = self.control.receipts.get(&grant).and_then(|r| r.get(&command)).cloned();
             receipts.push((grant, command, before));
             self.control.remember(grant, command, Reply::delivery(word));
@@ -7890,17 +7931,24 @@ impl Daemon {
     /// A seat computer's own seat-control record at `revision` says it reads
     /// below the seat's rules (T-1672, Astra round 7 H3): a rollback after
     /// it served. Kept in `team.json`, and this computer holds at once.
-    pub(super) fn control_seat_downgraded(&mut self, author: DeviceId, revision: u64) {
+    /// Returns whether `team.json` holds it (T-1674, Astra round 8 H3): a
+    /// failed save keeps the hold in memory, and the record is taken again
+    /// until the downgrade is saved, so a restart never forgets it.
+    pub(super) fn control_seat_downgraded(&mut self, author: DeviceId, revision: u64) -> bool {
         let hex = author.to_hex();
-        if self.control.seat.downgraded.get(&hex).is_some_and(|r| *r >= revision) {
-            return;
+        let newer = self.control.seat.downgraded.get(&hex).is_none_or(|r| *r < revision);
+        if newer {
+            self.control.seat.downgraded.insert(hex, revision);
+            self.feed.board_detail("mesimon", "team_seat_downgraded", "held", &author.to_hex());
         }
-        self.control.seat.downgraded.insert(hex, revision);
-        if !self.control_seat_persist() {
+        let saved = self.control_seat_persist();
+        if !saved {
             self.control.error = Some("could not save Remote Control".into());
         }
-        self.feed.board_detail("mesimon", "team_seat_downgraded", "held", &author.to_hex());
-        self.control_recheck_serving();
+        if newer {
+            self.control_recheck_serving();
+        }
+        saved
     }
 
     /// The author's own compatible seat-control record at `revision` (T-1672,
@@ -8176,9 +8224,14 @@ impl Daemon {
             // Retired only once the relay pruned it (T-1672, Carbon R1): a
             // board disabled offline from before the binding was kept names
             // no team board, and is unknown, never retired, until then.
+            // Barred (`mesophon.json` unreadable or newer, T-1674, Astra
+            // round 8 H1), what this computer serves is unknown: neither
+            // named nor retired, so a sibling keeps the board it last read.
+            let barred = self.control.barred;
             let unpruned = self.control.retired.filter(|r| r.host == public.id());
-            let retiring =
-                unpruned.filter(|r| r.team_board == Some(team)).map(|r| r.board.to_hex());
+            let retiring = unpruned
+                .filter(|r| r.team_board == Some(team) && !barred)
+                .map(|r| r.board.to_hex());
             hosts.push(SharedControlHost {
                 host: public.id().to_hex(),
                 control_board: retiring.unwrap_or_default(),
@@ -8188,7 +8241,7 @@ impl Daemon {
                 applied: Some(self.control.seat.acked.clone()),
                 reader,
                 grants: Vec::new(),
-                retired: unpruned.is_none(),
+                retired: unpruned.is_none() && !barred,
             });
         }
         let me = public.map(|p| p.id().to_hex());
@@ -14565,6 +14618,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                 ticket: ulid::Ulid(1),
                 pasted: false,
                 send_now_receipt: Some((grant, device, 6)),
+                mail: false,
             },
         );
         control.remember(grant, 5, Reply::delivery("queued"));
@@ -21988,6 +22042,7 @@ mod seat_control_tests {
             ticket,
             pasted: false,
             send_now_receipt: None,
+            mail: false,
         };
         b.d.control.pending.insert(id, pending);
         assert!(b.d.control_delivery_held(id));
@@ -22039,6 +22094,7 @@ mod seat_control_tests {
             ticket,
             pasted: false,
             send_now_receipt: None,
+            mail: false,
         };
         b.d.control.pending.insert(id, pending);
         let mut behind = b.d.queued[0].clone();
@@ -22126,6 +22182,7 @@ mod seat_control_tests {
             ticket,
             pasted: false,
             send_now_receipt: None,
+            mail: false,
         };
         b.d.control.pending.insert(id, pending);
         let words = super::super::Parked { text: "words".into(), brief: false, title: false };
@@ -22297,6 +22354,8 @@ mod seat_control_tests {
         let owed = b.d.owed.get(&id).expect("parked, not refused");
         assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
         assert!(owed.sent.is_none() && owed.steer.is_none() && owed.next_press.is_none());
+        // Parked, no give-up clock (T-1674): the paste's would drop them.
+        assert_eq!(owed.expires, None);
         assert!(b.d.control.pending.contains_key(&id), "no rejected receipt");
     }
 
@@ -22519,6 +22578,346 @@ mod seat_control_tests {
             .any(|w| matches!(w, Wire::Host { reader: 0, hold: false, .. })));
     }
 
+    // ---------------------------------------------------- T-1674, Astra round 8
+
+    /// H1: restarted with `mesophon.json` unreadable or newer than this
+    /// build (barred, nothing stored, nothing retiring), this computer's own
+    /// entry names its board unknown, never retired, so a sibling that read
+    /// the board keeps it and its unpair still reaches the board's shelf.
+    #[test]
+    fn a_barred_state_read_is_unknown_never_retired() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let me = b.host.id().to_hex();
+        let board = b.d.control.stored.as_ref().unwrap().board;
+        b.d.control.stored = None;
+        b.d.control.barred = true;
+        b.d.control.retired = None;
+        let own = own_entry(&b.d, &me);
+        assert!(own.control_board.is_empty(), "unknown");
+        assert!(!own.retired, "never retired while barred");
+        // A retiring record of a board no longer known is not named either.
+        let team = b.d.control_seat_board();
+        b.d.control.retired = Some(Retired { host: b.host.id(), board, team_board: team });
+        let own = own_entry(&b.d, &me);
+        assert!(own.control_board.is_empty() && !own.retired, "barred: unknown");
+        let mut a = bed(&[&b.host]);
+        let _ = take(&mut a.d, &current(&b.host, board));
+        let _ = take(&mut a.d, &SharedSeatControl { hosts: vec![own], ..Default::default() });
+        assert!(a
+            .d
+            .control
+            .seat
+            .hosts
+            .iter()
+            .any(|h| h.host == me && h.control_board == board.to_hex()));
+        let phone = DeviceKeys::generate().id();
+        assert!(a.d.control_seat_withdraw(phone));
+        let owed = &a.d.team_state().unwrap().owed_control_revokes;
+        assert!(owed.contains(&(board.to_hex(), phone.to_hex())), "the unpair still owes it");
+        // Readable again and with nothing stored or retiring, it retires.
+        b.d.control.barred = false;
+        b.d.control.retired = None;
+        assert!(own_entry(&b.d, &me).retired);
+    }
+
+    /// A phone's letter of words for the ticket's agent, filed while the
+    /// agent works: queued at its pane, its browser's delivery pending.
+    fn mailed_words(b: &mut Bed) -> (uuid::Uuid, ulid::Ulid) {
+        b.d.queued.clear();
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        if b.d.board.ticket(ticket).is_none() {
+            let worker = super::super::queued_person_push_tests::worker_ticket;
+            b.d.board.tickets.push(worker(ticket, "TODO", "a"));
+        }
+        b.d.board.sessions[0].state = SessionState::Running;
+        let grant =
+            b.d.control
+                .stored
+                .as_ref()
+                .unwrap()
+                .grants
+                .iter()
+                .find(|g| g.device == b.phone.id())
+                .cloned()
+                .unwrap();
+        let prompt = api::MailPrompt {
+            ticket: ticket.to_string(),
+            session: Some(id.to_string()),
+            text: "mailed words".into(),
+            written_at: 0,
+        };
+        let envelope = ObjectId::from(ulid::Ulid::new());
+        let (reply, applied) = b.d.control_filed_prompt(&grant, envelope, prompt);
+        assert!(applied, "{reply:?}");
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "queued"),
+            "{reply:?}"
+        );
+        assert_eq!(b.d.queued.len(), 1, "queued behind the turn");
+        assert!(matches!(b.d.queued[0].seat, QueuedSeat::Pane(s) if s == id));
+        let p = b.d.control.pending.get(&id).expect("the browser's delivery");
+        assert!(p.mail && p.grant == grant.id && p.device == b.phone.id());
+        assert_eq!(
+            b.d.control_delivery_principal(id),
+            Some(Principal::Paired { device: b.phone.id().to_hex(), grant: grant.id.to_hex() }),
+            "delivered under its grant, never the automation's"
+        );
+        (id, ticket)
+    }
+
+    /// H4b: a phone's letter of words filed while its agent works keeps the
+    /// browser's grant in the local queue. The seat held before the agent is
+    /// idle, the drain and a send leave it; the relay's answer that leaves
+    /// the browser out takes it back, never sent, the letter's receipt
+    /// untouched; live with the browser listed, it goes.
+    #[test]
+    fn a_mailed_prompt_keeps_its_browsers_grant_in_the_queue() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_board = BoardId::random();
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        let (id, ticket) = mailed_words(&mut b);
+        let receipts = b.d.control.receipts.clone().into_iter().collect::<Vec<_>>().len();
+        // The seat holds before the agent is idle.
+        let _ = take(&mut b.d, &older(&desk, desk_board));
+        assert!(b.d.control_delivery_held(id));
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.drain_queue();
+        assert_eq!(b.d.queued.len(), 1, "the drain leaves it");
+        assert!(b.d.owed.get(&id).is_none(), "nothing went to the pane");
+        let response = b.d.deliver_queued_ask(
+            ticket,
+            QueuedSeat::Pane(id),
+            "mailed words".into(),
+            super::super::Ack::QUEUED,
+            false,
+            false,
+        );
+        assert!(
+            matches!(&response, Response::Err { message } if message == super::super::REMOTE_CONTROL_HELD)
+        );
+        assert!(b.d.owed.get(&id).is_none());
+        assert!(b.d.control.pending.contains_key(&id), "kept while held");
+        b.d.control_tick();
+        assert!(b.d.control.pending.contains_key(&id), "the tick cancels nothing while held");
+        // Served again; the relay's answer leaves the browser out.
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        let generation = b.d.control.generation;
+        for _ in 0..3 {
+            if b.d.control_live() {
+                break;
+            }
+            assert!(b.d.control.pending.contains_key(&id), "held until the answer");
+            let none = Some(Vec::new());
+            b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: none }));
+        }
+        assert!(b.d.control_live());
+        b.d.control_tick();
+        assert!(!b.d.control.pending.contains_key(&id), "taken back");
+        assert!(b.d.queued.is_empty(), "removed from the queue, never sent");
+        assert!(b.d.owed.get(&id).is_none());
+        b.d.drain_queue();
+        assert!(b.d.owed.get(&id).is_none());
+        let after = b.d.control.receipts.clone().into_iter().collect::<Vec<_>>().len();
+        assert_eq!(after, receipts, "a letter owes no phone receipt");
+        assert!(
+            b.d.control.receipts.get(&b.grant).is_none_or(|r| !r.contains_key(&0)),
+            "no receipt at command 0"
+        );
+
+        // Live with the browser listed: it goes, under the browser's grant.
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+        answer_until_live(&mut b);
+        let (id, _) = mailed_words(&mut b);
+        assert!(!b.d.control_delivery_held(id));
+        assert!(b.d.authorize_queued_delivery(id).is_ok());
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let response = b.d.deliver_queued_ask(
+            b.d.queued[0].ticket,
+            QueuedSeat::Pane(id),
+            "mailed words".into(),
+            super::super::Ack::QUEUED,
+            false,
+            false,
+        );
+        // Past the hold and the grant, it reaches the pane's own read: this
+        // bed's tmux has no pane, so the read refuses as for a person there,
+        // and the road keeps the entry and the browser's delivery for it.
+        let Response::Err { message } = response else { panic!("no pane in this bed") };
+        assert!(message.contains("a person has its pane open"), "{message}");
+        assert!(b.d.took_person_refusal(Some(id)));
+        assert!(b.d.control.pending.get(&id).is_some_and(|p| p.mail));
+    }
+
+    /// H4a: agy's launch words parked again by a hold before their paste
+    /// carry no give-up clock: past `INFLIGHT_MS` still held, the words, the
+    /// seat's idle input and the phone's delivery all stand, and served
+    /// again they wait for the agy road, never dropped.
+    #[test]
+    fn agys_reparked_words_outlive_the_paste_window_while_held() {
+        use super::super::agy_startup::HeldAt;
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id) = parked_phone_words(&desk);
+        let token = uuid::Uuid::new_v4();
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        b.d.board.sessions[0].agy_startup = Some(token);
+        b.d.board.sessions[0].pending_submit = false;
+        // As `settle_owed` hands the words to agy's launch worker.
+        let now = now_ms();
+        let owed = b.d.owed.get_mut(&id).unwrap();
+        owed.sent = owed.parked.take();
+        owed.next_press = None;
+        owed.expires = Some(now + super::super::INFLIGHT_MS);
+        let receipt = owed.receipt_id;
+        b.d.agy_launch_input_done(
+            id,
+            token,
+            Some(receipt),
+            None,
+            false,
+            Some(HeldAt::BeforePaste),
+            false,
+        );
+        assert_eq!(b.d.owed[&id].expires, None, "no give-up clock on parked words");
+        let later = now + super::super::INFLIGHT_MS + 5_000;
+        b.d.settle_owed(later);
+        let owed = b.d.owed.get(&id).expect("kept past the paste window");
+        assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
+        assert!(b.d.board.sessions[0].pending_submit, "the idle input still owes them");
+        assert!(b.d.control.pending.contains_key(&id), "the phone's delivery stands");
+        assert!(b.d.control_input_in_flight(id));
+        // Served again: still the agy road's to send.
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.control_tick();
+        b.d.settle_owed(later + 1_000);
+        assert!(b.d.owed.get(&id).is_some_and(|o| o.parked.is_some()));
+        assert!(b.d.control.pending.contains_key(&id));
+    }
+
+    /// H4a: the last look before a paste marks the phone's delivery pasted
+    /// once it lets the paste go, so a grant withdrawn before the next look
+    /// settles `unknown`; refused at that look, it stays unpasted and settles
+    /// `rejected`.
+    #[test]
+    fn a_paste_let_go_settles_unknown_and_one_refused_rejected() {
+        use super::super::steer::Look;
+        // Held at that look: refused, the delivery kept and unpasted.
+        let desk = DeviceKeys::generate();
+        let (mut b, _, id) = parked_phone_words(&desk);
+        let receipt = b.d.owed[&id].receipt_id;
+        assert_eq!(
+            b.d.steer_check(id, receipt, Look::Paste),
+            Err(super::super::REMOTE_CONTROL_HELD.into())
+        );
+        assert!(!b.d.control.pending[&id].pasted, "a held look lets no paste go");
+        for refused in [false, true] {
+            let desk = DeviceKeys::generate();
+            let (mut b, desk_board, id) = parked_phone_words(&desk);
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            let receipt = b.d.owed[&id].receipt_id;
+            if refused {
+                b.d.control.stored.as_mut().unwrap().grants.clear();
+                assert!(b.d.steer_check(id, receipt, Look::Paste).is_err());
+                assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
+                continue;
+            }
+            assert_eq!(b.d.steer_check(id, receipt, Look::Paste), Ok(()));
+            assert!(b.d.control.pending[&id].pasted, "pasted from the permit");
+            // A plain read lets nothing go and marks nothing.
+            let (mut c, c_board, c_id) = parked_phone_words(&desk);
+            assert!(take(&mut c.d, &current(&desk, c_board)));
+            answer_until_live(&mut c);
+            let c_receipt = c.d.owed[&c_id].receipt_id;
+            assert_eq!(c.d.steer_check(c_id, c_receipt, Look::Before), Ok(()));
+            assert!(!c.d.control.pending[&c_id].pasted);
+            // The grant goes before the worker's next look.
+            b.d.control.stored.as_mut().unwrap().grants.clear();
+            b.d.control_tick();
+            assert!(!b.d.control.pending.contains_key(&id));
+            assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+        }
+    }
+
+    /// H4a: the staged queue's checkpoint marks the phone's delivery pasted
+    /// as it lets the paste go, never on a refusal.
+    #[test]
+    fn the_staged_checkpoint_marks_the_paste_it_lets_go() {
+        let mut b = bed(&[]);
+        let (id, ticket) = staged_seat(&mut b);
+        let q = &mut b.d.queued[0];
+        q.held = Some("check delivery");
+        q.recipient = Some(crate::askqueue::Recipient {
+            pane: "123:%2".into(),
+            conversation: None,
+            dispatch: None,
+        });
+        let stamp = q.queued_at;
+        let mut owed = super::super::Owed::pasted(ticket, super::super::Ack::QUEUED, now_ms());
+        owed.staged_queue = Some(stamp);
+        let op = owed.receipt_id;
+        b.d.owed.insert(id, owed);
+        let p = Pending {
+            grant: b.grant,
+            device: b.phone.id(),
+            command: 61,
+            ticket,
+            pasted: false,
+            send_now_receipt: None,
+            mail: false,
+        };
+        b.d.control.pending.insert(id, p);
+        assert!(b.d.prepare_staged_queue(id, op, Some("elsewhere"), None).is_err());
+        assert!(!b.d.control.pending[&id].pasted, "refused: unpasted");
+        b.d.prepare_staged_queue(id, op, None, None).unwrap();
+        assert!(b.d.control.pending[&id].pasted, "let go: pasted");
+    }
+
+    /// H4a: a Claude paste that took its parked words and owes its Enter
+    /// retry presses none while the seat holds, and spends no press; served
+    /// again with the browser left out, it is taken back as `unknown` with
+    /// no Enter.
+    #[test]
+    fn a_claude_enter_retry_never_crosses_a_hold() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id) = parked_phone_words(&desk);
+        b.d.board.sessions[0].kind = SessionKind::Claude;
+        let owed = b.d.owed.get_mut(&id).unwrap();
+        owed.sent = owed.parked.take();
+        owed.presses = 2;
+        owed.next_press = Some(0);
+        b.d.control_pasted(id);
+        assert!(b.d.control_delivery_held(id));
+        let now = now_ms();
+        b.d.settle_owed(now);
+        let owed = b.d.owed.get(&id).expect("kept while held");
+        assert_eq!(owed.presses, 2, "no press spent");
+        assert!(owed.next_press.is_some_and(|t| t > now), "its retry waits");
+        assert!(b.d.control.pending.contains_key(&id));
+        // Served again; the relay's answer leaves the browser out.
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        let generation = b.d.control.generation;
+        for _ in 0..3 {
+            if b.d.control_live() {
+                break;
+            }
+            let none = Some(Vec::new());
+            b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: none }));
+        }
+        assert!(b.d.control_live());
+        b.d.owed.get_mut(&id).unwrap().next_press = Some(0);
+        b.d.settle_owed(now_ms());
+        assert!(!b.d.owed.contains_key(&id), "taken back, no Enter");
+        assert!(!b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+    }
+
     /// M5: a solo board's frames carry no reader with Teams on, so they are
     /// the frames they were.
     #[test]
@@ -22661,6 +23060,8 @@ mod seat_control_tests {
         let owed = b.d.owed.get(&id).expect("kept");
         assert_eq!(owed.parked.as_ref().map(|p| p.text.as_str()), Some("words"));
         assert!(owed.sent.is_none() && owed.sent_at.is_none() && owed.steer.is_none());
+        // Parked, no give-up clock (T-1674): the paste's would drop them.
+        assert_eq!(owed.expires, None);
         assert!(b.d.board.sessions[0].pending_submit, "the idle input owes them");
         assert!(b.d.control.pending.contains_key(&id), "the phone's delivery kept");
         // Pasted, its Enter due: none while held, and none spent.
@@ -22812,7 +23213,13 @@ mod seat_control_tests {
             answer_until_live(&mut b);
             let receipt = b.d.owed[&id].receipt_id;
             b.d.control.stored.as_mut().unwrap().grants.clear();
-            assert!(b.d.steer_check(id, receipt, pasted).is_err());
+            // Refused at the last look before the paste, it is unpasted.
+            let look = if pasted {
+                super::super::steer::Look::After
+            } else {
+                super::super::steer::Look::Paste
+            };
+            assert!(b.d.steer_check(id, receipt, look).is_err());
             let word = if pasted { "unknown" } else { "rejected" };
             assert_eq!(heard(&b, b.grant, 11).as_deref(), Some(word), "pasted: {pasted}");
         }
@@ -22882,6 +23289,7 @@ mod seat_control_tests {
             ticket,
             pasted: false,
             send_now_receipt: None,
+            mail: false,
         };
         b.d.control.pending.insert(id, p);
         let reply = send_now(&mut b, ticket, id, 43);
@@ -22945,7 +23353,7 @@ mod seat_control_tests {
                 }
                 _ => {
                     b.d.control.stored.as_mut().unwrap().grants.clear();
-                    assert!(b.d.steer_check(id, op, true).is_err());
+                    assert!(b.d.steer_check(id, op, super::super::steer::Look::After).is_err());
                 }
             }
             assert_eq!(heard(&b, b.grant, 61).as_deref(), Some("unknown"), "{how}");
@@ -22970,6 +23378,7 @@ mod seat_control_tests {
             ticket,
             pasted: false,
             send_now_receipt: None,
+            mail: false,
         };
         b.d.control.pending.insert(id, p);
         b.d.control_cancel(id);

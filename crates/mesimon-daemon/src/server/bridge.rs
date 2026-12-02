@@ -568,6 +568,9 @@ impl Daemon {
                         owed.next_press = None;
                         owed.ready_by = None;
                         owed.bridge_by = None;
+                        // Parked again, as a launch entry: no give-up clock
+                        // (T-1674), the new pane's `SessionStart` arms them.
+                        owed.expires = None;
                         owed.frame = None;
                         owed.taken = false;
                         owed.sent = None;

@@ -7,11 +7,12 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_relay import (  # noqa: E402
-    MAIL_BATCH, collect_answer, host_left, host_publish_verdict, live_binding, live_push, mail_offered,
-    publish_effective, publish_held, shelf_items, take_host_publish, unbound_control_verdict,
-    welcome_verdict, withheld_after)
+    MAIL_BATCH, collect_answer, host_attached, host_left, host_publish_verdict, live_binding,
+    live_push, mail_offered, publish_effective, publish_held, shelf_items, take_collected,
+    take_discard, take_host_publish, unbound_control_verdict, welcome_verdict, withheld_after)
 
 BOARD = "aa" * 16
+CONN = object()
 OTHER = "bb" * 16
 HOST = "11" * 16
 
@@ -283,7 +284,7 @@ class Collect(unittest.TestCase):
     def record(self, n=0, held=False):
         mail = {f"m{i:02}": {"stage": "waiting", "device": "phone", "envelope": i}
                 for i in range(n)}
-        return {"conn": object(), "collecting": False, "held": held, "mail": mail,
+        return {"conn": (CONN, None), "collecting": None, "held": held, "mail": mail,
                 "devices": {"phone"}, "shelves": {"phone": {"s1": {"id": "s1"}}}}
 
     def ids(self, frame):
@@ -292,58 +293,100 @@ class Collect(unittest.TestCase):
     def test_seventeen_waiting_go_as_sixteen_then_one(self):
         self.assertEqual(MAIL_BATCH, 16)
         h = self.record(17)
-        first = collect_answer(h)
+        first = collect_answer(h, CONN)
         self.assertEqual(self.ids(first), list(range(16)), "oldest first")
         for i in range(16):
             h["mail"][f"m{i:02}"]["stage"] = "answered"
-        self.assertEqual(self.ids(collect_answer(h)), [16])
+        self.assertEqual(self.ids(collect_answer(h, CONN)), [16])
 
     def test_an_empty_collect_is_answered(self):
         h = self.record()
-        self.assertEqual(collect_answer(h), {"kind": "mail", "items": []})
-        self.assertTrue(h["collecting"])
+        self.assertEqual(collect_answer(h, CONN), {"kind": "mail", "items": []})
+        self.assertIs(h["collecting"], CONN)
 
     def test_the_subscription_outlives_a_delivery(self):
         h = self.record(1)
-        collect_answer(h)
-        self.assertTrue(h["collecting"], "still subscribed after a batch")
+        collect_answer(h, CONN)
+        self.assertIs(h["collecting"], CONN, "still subscribed after a batch")
         h["mail"]["late"] = {"stage": "waiting", "device": "phone", "envelope": 99}
         self.assertEqual(self.ids(live_push(h)), [99])
-        self.assertTrue(h["collecting"])
+        self.assertIs(h["collecting"], CONN)
         self.assertIsNone(live_push(h), "nothing waits")
 
     def test_a_held_host_collects_nothing_and_is_not_subscribed(self):
         h = self.record(3, held=True)
-        self.assertEqual(collect_answer(h), {"kind": "mail", "items": []})
-        self.assertFalse(h["collecting"])
+        self.assertEqual(collect_answer(h, CONN), {"kind": "mail", "items": []})
+        self.assertIsNone(h["collecting"])
         self.assertTrue(all(m["stage"] == "waiting" for m in h["mail"].values()), "kept")
-        h["collecting"] = True
+        h["collecting"] = CONN
         self.assertIsNone(live_push(h), "no push to a held host")
 
     def test_a_held_publish_ends_the_subscription(self):
         h = self.record(1)
         h.update({"invites": set(), "withheld_at": {}, "invites_seen": {}})
-        collect_answer(h)
+        collect_answer(h, CONN)
         take_host_publish(h, {"hold": True, "reader": 4}, BOARD, {}, lambda: 1)
         self.assertTrue(h["held"])
-        self.assertFalse(h["collecting"])
+        self.assertIsNone(h["collecting"])
         take_host_publish(h, {"reader": 4, "devices": ["phone"], "invites": []}, BOARD, {},
                           lambda: 2)
         self.assertFalse(h["held"])
-        self.assertEqual(self.ids(collect_answer(h)), [0], "served again, collected again")
+        self.assertEqual(self.ids(collect_answer(h, CONN)), [0], "served again, collected again")
 
     def test_the_hosts_leaving_ends_the_subscription(self):
-        conn, other = object(), object()
+        other = object()
         h = self.record(1)
-        h["conn"] = (conn, None)
-        collect_answer(h)
+        collect_answer(h, CONN)
         host_left(h, other)
-        self.assertTrue(h["collecting"], "another connection's leaving is not this one's")
-        host_left(h, conn)
+        self.assertIs(h["collecting"], CONN, "another connection's leaving is not this one's")
+        host_left(h, CONN)
         self.assertIsNone(h["conn"])
-        self.assertFalse(h["collecting"])
+        self.assertIsNone(h["collecting"])
         h["mail"]["late"] = {"stage": "waiting", "device": "phone", "envelope": 9}
         self.assertIsNone(live_push(h))
+
+    def test_a_replacement_connection_never_inherits_a_subscription(self):
+        h = self.record(1)
+        collect_answer(h, CONN)
+        replacement = object()
+        host_attached(h, replacement, None)
+        self.assertIsNone(h["collecting"], "starts unsubscribed")
+        h["mail"]["late"] = {"stage": "waiting", "device": "phone", "envelope": 9}
+        self.assertIsNone(live_push(h), "no push until the replacement collects")
+        # The older connection's subscription is not the replacement's, even
+        # where its record survived the swap.
+        h["collecting"] = CONN
+        self.assertIsNone(live_push(h))
+        collect_answer(h, replacement)
+        h["mail"]["later"] = {"stage": "waiting", "device": "phone", "envelope": 10}
+        self.assertEqual(self.ids(live_push(h)), [10])
+
+    def test_the_same_connection_publishing_again_keeps_its_subscription(self):
+        h = self.record(1)
+        collect_answer(h, CONN)
+        host_attached(h, CONN, None)
+        self.assertIs(h["collecting"], CONN)
+
+    def test_a_held_hosts_collected_and_discard_change_nothing(self):
+        h = self.record(2, held=True)
+        h["mail"]["m00"]["stage"] = "sent"
+        self.assertIsNone(take_collected(h, {"id": "m00"}))
+        self.assertEqual(h["mail"]["m00"]["stage"], "sent")
+        self.assertNotIn("receipt", h["mail"]["m00"])
+        self.assertFalse(take_discard(h, "m01", "phone"))
+        self.assertEqual(h["mail"]["m01"]["stage"], "waiting")
+
+    def test_a_served_hosts_collected_and_discard_take_effect(self):
+        h = self.record(2)
+        receipt = {"id": "m00"}
+        self.assertIs(take_collected(h, receipt), h["mail"]["m00"])
+        self.assertEqual(h["mail"]["m00"]["stage"], "answered")
+        self.assertIs(h["mail"]["m00"]["receipt"], receipt)
+        self.assertIsNone(take_collected(h, {"id": "nope"}))
+        self.assertFalse(take_discard(h, "m01", "laptop"), "another browser's envelope")
+        self.assertEqual(h["mail"]["m01"]["stage"], "waiting")
+        self.assertTrue(take_discard(h, "m01", "phone"))
+        self.assertEqual(h["mail"]["m01"]["stage"], "gone")
 
     def test_a_held_boards_shelf_reads_empty_and_is_kept(self):
         h = self.record()

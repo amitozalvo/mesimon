@@ -111,6 +111,10 @@ pub(super) struct TeamCtx {
     last_members: u64,
     backoff_until: u64,
     applying: bool,
+    /// From `team_start` until Remote Control has read the seat's copy
+    /// (`control_start`): a retained seat-control record waits meanwhile
+    /// (T-1674), so it is never taken against a seat not yet loaded.
+    seat_unread: bool,
     /// note id → (rev, ticket): what the relay has of each note body.
     note_revs: HashMap<ulid::Ulid, (u64, ulid::Ulid)>,
     /// Visible projections while an I/O-failed intent waits. An actual local
@@ -274,6 +278,7 @@ impl TeamCtx {
             last_members: 0,
             backoff_until: 0,
             applying: false,
+            seat_unread: false,
             note_revs: HashMap::new(),
             blocked_digests: HashMap::new(),
             retention_full: false,
@@ -449,6 +454,7 @@ impl Daemon {
     /// At startup: load the identity and this board's sharing state, start
     /// the executor, and queue whatever changed while the daemon was down.
     pub(super) fn team_start(&mut self) {
+        self.team.seat_unread = true;
         match Paths::team_device_file().and_then(|p| DeviceFile::load(&p)) {
             Ok(device) => self.team.device = device,
             Err(e) => self.team.error = Some(format!("device file: {e}")),
@@ -548,6 +554,30 @@ impl Daemon {
         }
         self.team.state_dirty = false;
         true
+    }
+
+    /// Remote Control has read the seat's copy (`control_start`): a
+    /// seat-control record retained before it is taken now, so a downgrade
+    /// whose save failed before a restart holds from the start (T-1674).
+    pub(super) fn team_seat_read(&mut self) {
+        self.team.seat_unread = false;
+        if mesimon_core::team::enabled() {
+            self.team_retry_seat_control();
+        }
+    }
+
+    /// The retained records taken again, when one is the seat's Remote
+    /// Control (T-1674).
+    fn team_retry_seat_control(&mut self) {
+        let control = ObjectId(mesimon_core::team::SEAT_CONTROL_OBJECT);
+        if self
+            .team
+            .state
+            .as_ref()
+            .is_some_and(|s| s.pending_records.iter().any(|p| p.record.object == control))
+        {
+            self.team_retry_pending_records();
+        }
     }
 
     pub(super) fn team_defers_ticket_write(&self) -> bool {

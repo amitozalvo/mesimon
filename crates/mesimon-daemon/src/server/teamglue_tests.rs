@@ -4973,6 +4973,95 @@ fn a_siblings_downgrade_is_recorded_and_only_its_own_record_lets_it_go() {
     assert_eq!(mark(&b), None);
 }
 
+/// T-1674 (Astra round 8 H3): a sibling's downgrade whose save to
+/// `team.json` fails defers its record, never refuses it: no refused head
+/// is kept, the page cursor stays, the hold stays in memory, and the
+/// record is taken again until the downgrade is saved; a restart between
+/// takes it again once the seat's copy is read.
+#[test]
+fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let hex = object.to_hex();
+    let entry = |reader| SharedControlHost {
+        host: studio.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&studio.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&studio.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    let copy =
+        |h| SharedObject::SeatControl(SharedSeatControl { hosts: vec![h], ..Default::default() });
+    let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
+    let saved = |b: &Bed| {
+        TeamState::load(&b.d.paths.team_file())
+            .unwrap()
+            .unwrap()
+            .seat_control
+            .downgraded
+            .get(&studio.id().to_hex())
+            .copied()
+    };
+    b.apply(b.seat_record(&studio, &seat, object, 5, copy(entry(SEAT_CONTROL_READER))));
+    assert!(b.d.team_save());
+    let path = b.d.paths.team_file();
+    let downgrade = b.seat_record(&studio, &seat, object, 6, copy(entry(3)));
+    block(&path);
+    assert_eq!(b.d.team_receive_record(downgrade.clone()), ApplyOutcome::Deferred);
+    assert_eq!(mark(&b), Some(6), "held in memory");
+    let state = b.state();
+    assert!(state.rejected_heads.get(&hex).is_none_or(|h| *h < 6), "no refused head");
+    assert!(state.pending_records.iter().any(|p| p.matches(&downgrade)), "kept to retry");
+    let cursor = state.cursor;
+    assert!(!b.d.team_save_cursor(6));
+    assert_eq!(b.state().cursor, cursor, "the page cursor stays");
+    // Still failing: deferred again.
+    b.d.team_retry_pending_records();
+    assert!(b.state().pending_records.iter().any(|p| p.matches(&downgrade)));
+    unblock(&path);
+    assert_eq!(saved(&b), None, "never saved yet");
+    b.d.team_retry_pending_records();
+    assert_eq!(saved(&b), Some(6), "saved on the retry");
+    let state = b.state();
+    assert!(!state.pending_records.iter().any(|p| p.matches(&downgrade)));
+    assert_eq!(state.rejected_heads.get(&hex), Some(&6), "refused once saved");
+    assert_eq!(mark(&b), Some(6));
+
+    // A restart after the page was saved and before the downgrade was: the
+    // retained record is taken again once the seat's copy is read.
+    let (mut b, studio2, seat) = Bed::seat_pair();
+    let entry2 = |reader| SharedControlHost {
+        host: studio2.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&studio2.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&studio2.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    b.apply(b.seat_record(&studio2, &seat, object, 5, copy(entry2(SEAT_CONTROL_READER))));
+    let downgrade = b.seat_record(&studio2, &seat, object, 6, copy(entry2(3)));
+    let path = b.d.paths.team_file();
+    block(&path);
+    assert_eq!(b.d.team_receive_record(downgrade.clone()), ApplyOutcome::Deferred);
+    unblock(&path);
+    assert!(b.d.team_save_cursor(6), "the page, with the record retained");
+    b.restart_state();
+    let reloaded = b.state().clone();
+    assert!(reloaded.seat_control.downgraded.is_empty(), "the downgrade was never saved");
+    assert!(reloaded.pending_records.iter().any(|p| p.matches(&downgrade)));
+    b.d.control.seat = reloaded.seat_control.clone();
+    b.d.team.seat_unread = true;
+    assert_eq!(b.d.team_receive_record(downgrade.clone()), ApplyOutcome::Deferred, "unread");
+    assert!(b.d.control.seat.downgraded.is_empty());
+    b.d.team_seat_read();
+    // The environment gate is off in unit tests: its retry, as it runs.
+    b.d.team_retry_seat_control();
+    assert_eq!(b.d.control.seat.downgraded.get(&studio2.id().to_hex()), Some(&6));
+    let on_disk = TeamState::load(&path).unwrap().unwrap();
+    assert_eq!(on_disk.seat_control.downgraded.get(&studio2.id().to_hex()), Some(&6));
+    assert!(!b.state().pending_records.iter().any(|p| p.matches(&downgrade)), "refused now");
+}
+
 /// T-1665 (Astra M3, I12): a seat-control copy past what a sibling takes,
 /// wrapper included, is never offered; the team error says so.
 #[test]

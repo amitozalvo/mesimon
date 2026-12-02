@@ -38,18 +38,33 @@ pub(super) fn target(
 
 pub(super) type AfterPaste = Box<dyn FnOnce(&mut Daemon, bool) + Send>;
 
+/// Where a worker's look stands against its paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Look {
+    /// No key follows it at once: a read, or a look before a dispatch the
+    /// writer makes itself.
+    Before,
+    /// The last look before the paste (T-1674, Astra round 8 H4a): let go,
+    /// the paste follows at once, so the phone's delivery is pasted from
+    /// that moment, and whatever ends it after reads `unknown`.
+    Paste,
+    /// The words are in the box already (T-1672, Carbon B1): the delivery is
+    /// pasted before it is judged.
+    After,
+}
+
 /// Ask again after a slow read. A revoked phone grant or a new receipt
 /// ends this dispatch even if its worker still has the old pane's screen.
-/// `pasted`: the words are in the box already (T-1672, Carbon B1), so a
-/// phone's delivery ended here is `unknown`, never `rejected`.
+/// `look`: where it stands against the paste, so a phone's delivery ended
+/// once its paste was let go is `unknown`, never `rejected`.
 pub(super) fn check(
     tx: &Sender<Msg>,
     id: uuid::Uuid,
     receipt: ulid::Ulid,
-    pasted: bool,
+    look: Look,
 ) -> Result<(), String> {
     let (ask, permit) = channel();
-    tx.send(Msg::SteerCheck(id, receipt, pasted, ask)).map_err(|_| "daemon gone".to_string())?;
+    tx.send(Msg::SteerCheck(id, receipt, look, ask)).map_err(|_| "daemon gone".to_string())?;
     permit.recv().map_err(|_| "daemon gone".to_string())?
 }
 
@@ -186,7 +201,8 @@ impl Daemon {
                         }
                     };
                     anyhow::ensure!(ready, "check the original agent’s composer before sending");
-                    check(&tx, id, receipt, pasted).map_err(anyhow::Error::msg)
+                    let look = if pasted { Look::After } else { Look::Paste };
+                    check(&tx, id, receipt, look).map_err(anyhow::Error::msg)
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::AskerReplied(
@@ -296,13 +312,14 @@ impl Daemon {
                     }
                     // The relay checks the current turn and open requests.
                     // Plain prose never needs to take the visible composer.
-                    return check(&tx, id, receipt, false);
+                    // The writer dispatches it, after this look.
+                    return check(&tx, id, receipt, Look::Before);
                 }
                 let sight = codex::steer_sight(|i| {
                     if i > 0 {
                         std::thread::sleep(Duration::from_millis(codex::STEER_READ_GAP_MS));
                     }
-                    check(&tx, id, receipt, false)?;
+                    check(&tx, id, receipt, Look::Before)?;
                     let screen = backend
                         .capture_input_screen(&pane)
                         .map_err(|e| format!("could not deliver: {e}"))?;
@@ -322,7 +339,10 @@ impl Daemon {
                 })?;
                 match sight {
                     SteerSight::Composer => {
-                        check(&tx, id, receipt, false)?;
+                        // A bound steer is dispatched by the writer; any
+                        // other is pasted right after this look.
+                        let look = if job.bound.is_some() { Look::Before } else { Look::Paste };
+                        check(&tx, id, receipt, look)?;
                         if target(&backend, &sid, key.as_deref())? != pane {
                             return Err("the pane changed before delivery".into());
                         }
@@ -355,18 +375,24 @@ impl Daemon {
     }
 
     /// A worker's look (`Msg::SteerCheck`): a look after the paste marks
-    /// the phone's delivery pasted first (T-1672, Carbon B1), so whatever
-    /// ends it now settles `unknown`.
+    /// the phone's delivery pasted first (T-1672, Carbon B1), and the last
+    /// look before it marks it once it lets the paste go (T-1674, Astra
+    /// round 8 H4a), so whatever ends it from then settles `unknown`. A
+    /// refusal before the paste leaves it unpasted: `rejected`.
     pub(super) fn steer_check(
         &mut self,
         id: uuid::Uuid,
         receipt: ulid::Ulid,
-        pasted: bool,
+        look: Look,
     ) -> Result<(), String> {
-        if pasted && self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
+        if look == Look::After && self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
             self.control_pasted(id);
         }
-        self.steer_allowed(id, receipt)
+        let allowed = self.steer_allowed(id, receipt);
+        if look == Look::Paste && allowed.is_ok() {
+            self.control_pasted(id);
+        }
+        allowed
     }
 
     pub(super) fn steer_allowed(
@@ -474,6 +500,8 @@ impl Daemon {
                 owed.sent_at = None;
                 owed.steer = None;
                 owed.next_press = None;
+                // Parked, no give-up clock (T-1674): the hold spends none.
+                owed.expires = None;
                 if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
                     rec.pending_submit = true;
                 }

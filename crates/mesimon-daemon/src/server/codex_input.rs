@@ -276,6 +276,8 @@ impl Daemon {
                     owed.sent_at = None;
                     owed.steer = None;
                     owed.next_press = None;
+                    // Parked, no give-up clock (T-1674): the hold spends none.
+                    owed.expires = None;
                 }
             }
             Outcome::Unsupported

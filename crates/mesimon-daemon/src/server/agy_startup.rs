@@ -293,7 +293,8 @@ impl Daemon {
                         before_paste = false;
                         Ok(())
                     } else {
-                        steer::check(&tx, id, receipt, true).map_err(anyhow::Error::msg)
+                        steer::check(&tx, id, receipt, steer::Look::After)
+                            .map_err(anyhow::Error::msg)
                     }
                 })
             };
@@ -341,6 +342,9 @@ impl Daemon {
             }
             return Err(error.to_string());
         }
+        // The paste follows at once (T-1674, Astra round 8 H4a): from here a
+        // phone's delivery ended reads `unknown`.
+        self.control_pasted(id);
         Ok(())
     }
 
@@ -597,7 +601,9 @@ impl Daemon {
             let sent = deliver_from_composer(&tm, &seat, &words, title.is_none(), |_| {
                 looks += 1;
                 if let Some(receipt) = receipt {
-                    if let Err(e) = steer::check(&tx, id, receipt, looks > 1) {
+                    // Look 1 lets the paste go; any later one is before Enter.
+                    let look = if looks > 1 { steer::Look::After } else { steer::Look::Paste };
+                    if let Err(e) = steer::check(&tx, id, receipt, look) {
                         if e == super::REMOTE_CONTROL_HELD {
                             held = Some(if looks == 1 {
                                 HeldAt::BeforePaste
@@ -676,6 +682,10 @@ impl Daemon {
                 }
                 owed.sent = None;
                 owed.sent_at = None;
+                // Parked words have no give-up clock (T-1674, Astra round 8
+                // H4a), as a launch entry's: the paste's would drop them, and
+                // the phone's delivery with them, while the seat still holds.
+                owed.expires = None;
                 let now = now_ms();
                 owed.next_press = Some(now + SUBMIT_RETRY_MS);
                 owed.ready_by = Some(now + composer_wait_ms());
