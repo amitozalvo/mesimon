@@ -2280,17 +2280,17 @@ test("a visit's stops: open hands in raise order, closed ones kept until it ends
   const lowered = nextVisit(first, handSource({ hands: hands.map((h) => (h.id === "h3" ? { ...h, closed_by: "person", closed_ms: 3500 } : h)) }));
   assert.deepEqual(lowered.map((h) => [h.id, h.closed_by || ""]), [["h1", ""], ["h2", ""], ["h3", "person"]]);
   assert.equal(newestOpen(lowered), 1);
-  // A big board stops sending closed hands: the stop stays, as lowered when
-  // the person's Lower was on its way, else closed; nothing renumbers.
+  // A truncated board cannot prove a missing hand closed, even following a Lower.
   first[0].lowering = true;
   const compacted = nextVisit(first, handSource({ hands: [hands[0]] }));
-  assert.deepEqual(compacted.map((h) => [h.id, h.closed_by || ""]), [["h1", "person"], ["h2", ""], ["h3", "closed"]]);
+  assert.deepEqual(compacted.map((h) => [h.id, h.closed_by || ""]), [["h2", ""]]);
   // A hand raised during the visit joins at its end.
   const raised = nextVisit(lowered, handSource({ hands: [...hands, { id: "h4", ms: 4000, reason: "One more" }] }));
   assert.deepEqual(raised.map((h) => h.id), ["h1", "h2", "h3", "h4"]);
   // And the conversation still draws a stop the board stopped sending.
   const drawn = withVisit([hands[0]], compacted);
-  assert.deepEqual(drawn.map((h) => h.id).sort(), ["h1", "h2", "h3"]);
+  assert.deepEqual(drawn.map((h) => h.id), ["h2"]);
+  assert.deepEqual(withVisit([hands[0]], lowered).map(h=>h.id), ["h2","h3"], "only a genuine closure is retained");
   assert.equal(withVisit(hands, first), hands, "nothing to add leaves the board's list as it is");
 });
 
@@ -2344,6 +2344,67 @@ function handStore(t) {
   };
   return { store, emits };
 }
+
+test("decision reads, drafts, receipts and sends stay with the projecting computer", () => {
+  const { store } = handStore();
+  const requests = [];
+  const host = {
+    key: "holder", online: true, features: ["hand_decision_v1"],
+    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+  };
+  let route = host;
+  Object.assign(store, {
+    active: { pin: { board: "seat" } }, handDrafts: new Map(), via: () => route,
+    keyOf: conn => conn.key, refresh() {}, visitHands() {},
+  });
+  const hand = { id: "first", session: "asker", revision: 1, status: "open", waits: true, action: "answer_decision" };
+  const ticket = { id: "ticket", agent: { session: "asker" }, hand_board: "holder", person_hands: [hand] };
+  assert.equal(store.canAnswerDecision({ ...ticket, agent: null }, hand), false);
+  assert.equal(store.canAnswerDecision({ ...ticket, agent: { session: "replacement" } }, hand), false);
+  store.openDecision(ticket, hand);
+  assert.deepEqual(requests[0].body, { op: "hand_detail", ticket: "ticket", hand: "first" });
+  requests[0].reply({ result: "hand_detail", hand: "first", revision: 1, options: ["QA", "Review"] });
+  const draft = store.handDraft(ticket, hand);
+  Object.assign(draft, { choice: "QA", note: "Run it twice." });
+  route = { ...host, key: "other" };
+  store.sendDecision(ticket, hand);
+  assert.equal(requests.length, 1);
+  assert.equal(store.handDraft({ ...ticket, hand_board: "other" }, hand), undefined);
+  route = host;
+  store.sendDecision(ticket, hand);
+  store.sendDecision(ticket, hand);
+  assert.equal(requests.length, 2);
+  const write = requests[1].body;
+  assert.deepEqual(write, { op: "answer_decision", ticket: "ticket", hand: "first", revision: 1,
+    operation: draft.operation, option: "QA", note: "Run it twice." });
+  requests[1].reply({ result: "rejected", message: "Try again" });
+  assert.equal(draft.note, write.note);
+  store.sendDecision(ticket, hand);
+  assert.deepEqual(requests[2].body, write);
+  store.lostHandDrafts("other");
+  assert.equal(draft.pending, true);
+  store.lostHandDrafts("holder");
+  assert.equal(draft.pending, false);
+  assert.equal(draft.note, write.note);
+  const receipt = { ...hand, revision: 2, status: "queued", waits: false, action: "", option: "QA", note: write.note };
+  requests[2].reply({ result: "hand_decision", hand: hand.id, operation: write.operation, summary: receipt });
+  assert.deepEqual(store.currentHands(ticket), [receipt]);
+  store.handDrafts.clear();
+  const short = { ...receipt, receipt_omitted: true, option: undefined, note: undefined };
+  ticket.person_hands = [short];
+  store.readHandReceipt(ticket, short);
+  store.readHandReceipt(ticket, short);
+  assert.equal(requests.length, 4);
+  requests[3].reply({ result: "hand_state", summary: receipt });
+  const [full] = store.currentHands(ticket);
+  assert.deepEqual([full.option, full.note, full.waits, full.action], ["QA", write.note, false, ""]);
+  route = { ...host, features: [] };
+  assert.equal(store.decisionConnection(ticket), undefined);
+  store.active.pin.grant = "replacement-grant";
+  assert.equal(store.handDraft(ticket, hand), undefined);
+  store.live = false;
+  assert.deepEqual(store.currentHands(ticket), [short]);
+});
 
 test("a pinned hand holds the conversation off its end until the reader scrolls, and asks for no earlier page", () => {
   const { store, emits } = handStore();

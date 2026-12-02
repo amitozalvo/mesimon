@@ -190,3 +190,255 @@ fn phase2_old_paired_owner_may_lower_only_the_ordinary_hand() {
     assert_eq!(std::fs::read(path).unwrap(), before);
     assert_eq!(d.board.ticket(t).unwrap().open_hands[0].id, "typed");
 }
+
+#[test]
+fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores_the_question() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let conversation = d.hand_recipient(sid).unwrap().conversation;
+    let make = |id: &str, kind: &str| {
+        json!({"id":id,"by":format!("agent:{sid}"),"at_ms":now_ms(),
+        "reason":"Which lane?","revision":1,"conversation":conversation,"status":"open",
+        "ask":{"kind":kind,"why":"QA adds a second reader.","options":["QA","Review"],"recommend":"QA"}})
+    };
+    let mut forge = make("forge", "decision");
+    forge["ask"]["url"] = json!("https://github.com/org/project/pull/4");
+    seed(&mut d, t, json!([make("pick", "decision"), forge, make("question", "question")]));
+    let mut phone = Phone::connect(&mut d);
+    assert!(phone.features.as_array().unwrap().contains(&json!("hand_decision_v1")));
+    let read = |hand: &str| json!({"op":"hand_detail","ticket":t,"hand":hand});
+    let req = json!({"op":"answer_decision","ticket":t,"hand":"pick","revision":1,
+        "operation":uuid::Uuid::new_v4(),"option":"QA","note":"Smoke test first."});
+    assert_eq!(phone.send(&mut d, read("pick"))["options"], json!(["QA", "Review"]));
+    let forge = phone.send(&mut d, read("forge"));
+    assert_eq!(forge["result"], "hand_state");
+    assert!(forge["options"].is_null() && forge["summary"]["action"].is_null());
+    let awake = d.board.sessions[0].state.clone();
+    d.board.sessions[0].state = SessionState::Sleeping;
+    assert_eq!(phone.send(&mut d, read("pick"))["result"], "hand_state");
+    assert_eq!(phone.send(&mut d, req.clone())["result"], "rejected");
+    d.board.sessions[0].state = awake;
+    let snapshot = phone.send(&mut d, json!({"op":"snapshot","hand_decision_v1":true}));
+    let row = &snapshot["tickets"][0];
+    assert!(row["agent"]["hands"].is_null() && row["agent"]["hand"].is_null());
+    assert_eq!(row["person_hands"].as_array().unwrap().len(), 3);
+    for (key, value) in [
+        ("hand", json!("forge")),
+        ("hand", json!("question")),
+        ("option", json!("qa")),
+        ("revision", json!(0)),
+        ("note", json!("a\nb")),
+        ("note", json!("ö".repeat(257))),
+    ] {
+        let mut bad = req.clone();
+        bad[key] = value;
+        assert_eq!(phone.send(&mut d, bad)["result"], "rejected");
+    }
+    let queued = phone.send(&mut d, req.clone());
+    assert_eq!(queued["summary"]["status"], "queued", "{queued}");
+    assert_eq!(queued["operation"], req["operation"]);
+    assert_eq!(queued["receipt"]["status"], "queued");
+    assert_eq!(queued["summary"]["waits"], false);
+    assert_eq!(queued["summary"]["note"], "Smoke test first.");
+    assert_eq!(phone.send(&mut d, req.clone()), queued);
+    let mut changed = req.clone();
+    changed["option"] = json!("Review");
+    assert_eq!(phone.send(&mut d, changed)["result"], "rejected");
+    let saved = store::load(&d.paths).unwrap().board.ticket(t).unwrap().open_hands[0].clone();
+    assert_eq!(saved.responses.len(), 1);
+    let origin = saved.responses[0].paired.as_ref().unwrap();
+    assert_eq!(origin.device, phone.keys.id().to_hex());
+    assert_eq!(phone.send(&mut d, read("pick"))["summary"]["option"], "QA");
+    d.control.stored.as_mut().unwrap().grants.clear();
+    d.drain_hand_answers();
+    let restored = &d.board.ticket(t).unwrap().open_hands[0];
+    assert_eq!(restored.status, "open");
+    assert!(restored.revision > saved.revision);
+    assert_eq!(restored.operations.last().unwrap().receipt.status, "not_sent");
+    assert!(d.answer_probes.is_empty());
+    let again = store::load(&d.paths).unwrap().board.ticket(t).unwrap().open_hands[0].clone();
+    assert_eq!(*restored, again);
+}
+
+#[test]
+fn paired_crowded_ticket_preserves_waiting_ids_and_fetches_exact_answer_words_by_id() {
+    use mesimon_core::person_hand::ClosedHand;
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let conversation = d.hand_recipient(sid).unwrap().conversation;
+    let question = |name: &str| {
+        json!({
+            "id":name,"by":format!("agent:{sid}"),"at_ms":1,"revision":1,
+            "status":"open","reason":"Which lane?","conversation":conversation,
+            "ask":{"kind":"decision","why":"Choose.","options":["QA","Review"]}
+        })
+    };
+    let mut hands = vec![question("queued"), question("blank")];
+    hands.extend((0..7).map(|n| question(&format!("open-{n}"))));
+    seed(&mut d, t, json!(hands));
+    let mut phone = Phone::connect(&mut d);
+    let send = |id, note: &str| {
+        json!({"op":"answer_decision","ticket":t,"hand":id,"revision":1,
+        "operation":uuid::Uuid::new_v4(),"option":"Review","note":note})
+    };
+    let words = "ö".repeat(256);
+    assert_eq!(phone.send(&mut d, send("queued", &words))["summary"]["note"], words);
+    assert!(phone.send(&mut d, send("blank", "  "))["summary"]["note"].is_null());
+    let ticket = d.board.ticket_mut(t).unwrap();
+    let mut answered = ticket.open_hands[0].clone();
+    answered.details.status = "delivered".into();
+    for i in 0..120 {
+        answered.id = format!("closed-{i}");
+        ticket.closed_hands.push(ClosedHand {
+            hand: answered.clone(),
+            closed_by: "answered".into(),
+            closed_ms: 2,
+        });
+    }
+    let result = phone.send(&mut d, json!({"op":"ticket_detail","ticket":t}));
+    let rows = result["ticket"]["person_hands"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|r| r["waits"] == true).count(), 7);
+    let queued = rows.iter().find(|r| r["id"] == "queued").unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["receipt_omitted"], true);
+    assert!(queued["note"].is_null());
+    let read = |name| json!({"op":"hand_detail","ticket":t,"hand":name});
+    for (id, status) in [("queued", "queued"), ("closed-119", "delivered")] {
+        let r = phone.send(&mut d, read(id));
+        assert_eq!(r["summary"]["id"], id);
+        assert_eq!(r["summary"]["status"], status);
+        assert_eq!(r["summary"]["note"], words);
+        assert_eq!(r["summary"]["option"], "Review");
+    }
+}
+
+#[test]
+fn legacy_handover_requests_a_refresh_and_a_cold_pair_receives_the_board_only_card() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let mut phone = Phone::connect(&mut d);
+    seed(
+        &mut d,
+        t,
+        json!([{"id":"pick","by":format!("agent:{sid}"),"at_ms":1,"reason":"Which lane?",
+        "revision":1,"status":"open","ask":{"kind":"decision","why":"Review","options":["A","B"]}}]),
+    );
+    assert!(phone.send(&mut d, json!({"op":"snapshot"}))["message"]
+        .as_str()
+        .unwrap()
+        .contains("Refresh"));
+    d.control.stored.as_mut().unwrap().grants[0].paired_ms = d.control.hand_boot_ms + 1;
+    let board = phone.send(&mut d, json!({"op":"snapshot"}));
+    let card = &board["tickets"][0];
+    assert!(card["hand"]["reason"].as_str().unwrap().contains("Answer on the board"));
+    assert!(card["agent"]["hands"].is_null() && card["agent"]["hand"].is_null());
+}
+
+#[test]
+fn paired_hand_dispatch_rechecks_the_original_grant_at_each_input_edge() {
+    use crate::server::person_hands::delivery::Probe;
+    for edge in [
+        "probe",
+        "mod waiting",
+        "mod handed",
+        "codex parked",
+        "runtime mailbox",
+        "runtime allowed",
+        "after paste",
+    ] {
+        let (_dir, mut d, _rx, ticket, sid) = bed(true);
+        let codex =
+            matches!(edge, "codex parked" | "runtime mailbox" | "runtime allowed" | "after paste");
+        let s = &mut d.board.sessions[0];
+        if codex {
+            s.kind = SessionKind::Codex;
+            s.codex_thread_id = Some("original".into());
+        }
+        s.confidence = mesimon_core::board::Confidence::High;
+        s.pane_key = Some("%1".into());
+        let conversation = d.hand_recipient(sid).unwrap().conversation;
+        seed(
+            &mut d,
+            ticket,
+            json!([{"id":"lane","by":format!("agent:{sid}"),"at_ms":now_ms(),
+            "reason":"Which lane?","revision":1,"conversation":conversation,"status":"open",
+            "ask":{"kind":"decision","why":"Review.","options":["QA","Review"]}}]),
+        );
+        let mut phone = Phone::connect(&mut d);
+        let op = uuid::Uuid::new_v4();
+        assert_eq!(
+            phone.send(
+                &mut d,
+                json!({"op":"answer_decision","ticket":ticket,"hand":"lane",
+            "revision":1,"operation":op,"option":"QA"})
+            )["summary"]["status"],
+            "queued"
+        );
+        let batch = d.batch(ticket, op).unwrap();
+        let pane = Some("%1".into());
+        if edge == "probe" {
+            d.control.stored.as_mut().unwrap().grants.clear();
+            d.answer_probed(batch, pane, Probe::Native);
+        } else {
+            // Returning a probe to a temporarily unserved host cannot dispatch or cancel it.
+            let identity = d.control.identity.take();
+            d.answer_probed(batch.clone(), pane.clone(), Probe::Native);
+            assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].status, "queued");
+            d.control.identity = identity;
+            d.answer_probed(
+                batch,
+                pane.clone(),
+                if codex { Probe::Pane("%1".into()) } else { Probe::Native },
+            );
+            assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].status, "sending", "{edge}");
+            if edge == "mod handed" {
+                assert!(matches!(d.mod_next(sid,None,pane.clone(),vec!["submit".into()]),
+                    Response::ModFrames { frames } if !frames.is_empty()));
+            }
+            if edge == "after paste" {
+                assert!(d.permit_hand_input(ticket, op));
+            }
+            let delivery = uuid::Uuid::new_v4();
+            if matches!(edge, "runtime mailbox" | "runtime allowed") {
+                let rec = &mut d.board.sessions[0];
+                rec.codex_generation = Some(1);
+                rec.codex_dispatch = Some(delivery);
+                let owed = d.owed.get_mut(&sid).unwrap();
+                owed.sent.clone_from(&owed.parked);
+            }
+            if edge == "runtime allowed" {
+                let permit = |generation| LocalAction::HandInputPermit {
+                    session: sid,
+                    generation,
+                    dispatch: delivery,
+                };
+                assert!(!matches!(d.control_local(permit(0)), Response::Ok));
+                assert!(matches!(d.control_local(permit(1)), Response::Ok));
+            }
+            d.control.stored.as_mut().unwrap().grants.clear();
+            assert!(!d.hand_input_allowed(ticket, op));
+            if edge == "runtime mailbox" {
+                assert!(!matches!(
+                    d.control_local(LocalAction::HandInputPermit {
+                        session: sid,
+                        generation: 1,
+                        dispatch: delivery
+                    }),
+                    Response::Ok
+                ));
+            }
+            if !codex {
+                assert!(!matches!(d.mod_next(sid,None,pane,vec!["submit".into()]),
+                    Response::ModFrames { frames } if !frames.is_empty()));
+            }
+            if codex {
+                assert!(!d.codex_answer_dispatch_allowed(sid));
+            }
+            d.drain_hand_answers();
+        }
+        let h = &d.board.ticket(ticket).unwrap().open_hands[0];
+        if matches!(edge, "mod handed" | "runtime allowed" | "after paste") {
+            assert_eq!(h.status, "delivery_unknown", "{edge}");
+        } else {
+            assert_eq!(h.status, "open", "{edge}");
+            assert_eq!(h.operations.last().unwrap().receipt.status, "not_sent", "{edge}");
+        }
+    }
+}

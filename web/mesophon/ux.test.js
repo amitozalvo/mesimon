@@ -603,6 +603,18 @@ function fixture() {
             }
           }
           // A crown's setup proposal (T-1573 S4): read, never applied.
+          if (request.op === "hand_detail") {
+            const hand=state.tickets.find(t=>t.id===request.ticket)?.person_hands.find(h=>h.id===request.hand);
+            answer({result:"hand_detail",hand:hand.id,revision:hand.revision,options:state.decisionOptions,
+              recommend:state.decisionOptions[0],why:"QA adds a second reader."});
+          }
+          if (request.op === "answer_decision") {
+            (state.decisionWrites ||= []).push(request);
+            const hand=state.tickets.find(t=>t.id===request.ticket).person_hands.find(h=>h.id===request.hand);
+            Object.assign(hand,{status:"queued",waits:false,action:"",revision:hand.revision+1,option:request.option,note:request.note});
+            answer({ result: "hand_decision", hand: hand.id, operation: request.operation, receipt: { status: "queued" }, summary: hand });
+            state.update();
+          }
           if (request.op === "proposal") {
             (state.proposalReads ||= []).push(request);
             const sheet = state.proposals?.[request.hand];
@@ -7142,6 +7154,19 @@ async function handsFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(handsFixture);
+  await context.addInitScript(() => {
+    fixture.features.push("hand_decision_v1");
+    const snapshot=fixture.snapshot.bind(fixture);
+    fixture.snapshot=()=>{
+      const board=snapshot();
+      return {...board,tickets:board.tickets.map(t=>t.id!=="ticket-0"?t:({...t,hand_board:"board-a",person_hands:[
+        ...(t.agent?.hands||[]).map(h=>({...h,session:t.agent.session,asker:t.agent.provider,kind:"plain",
+          waits:!h.closed_by,status:h.closed_by?"closed":"open",action:h.closed_by?"":"lower"})),
+        ...(t.handElsewhere ? [{id:"former",reason:"Review the previous session",ms:0,session:"former",asker:"codex",
+          kind:"decision",status:"open",waits:true,action:""}] : []),
+      ]}))};
+    };
+  });
   await context.route("**/pkg/mesimon_web.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
   );
@@ -7227,11 +7252,10 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.locator('#chat [data-hand="h1"] .chat-hand-lower').click();
     await until(page, () => !document.querySelector('#chat [data-hand="h1"] .chat-hand-lower'));
     assert(Math.abs((await head()).y - was.y) <= 1, "the lowered row did not move");
-    assert(await bar.evaluate((n) => n.classList.contains("hand-bar-quiet")));
-    assert.match(await main.textContent(), /1\/3\s*· lowered/);
+    assert.match(await main.textContent(), /1\/2.*Which width/, "Lower advances to the next waiting hand");
     assert.equal(await page.locator('#chat [data-hand="h1"] .chat-hand-closed').textContent().then((t) => t.startsWith("lowered by you")), true);
     // A refused lower leaves the hand up.
-    await page.locator("#hand-newer").click();
+    await main.click();
     await until(page, () => document.querySelector('#chat [data-hand="h2"]')?.classList.contains("chat-hand-target"));
     await page.evaluate(() => { fixture.editDisposition = "rejected"; fixture.editRefusal = "hand is not open on this ticket"; });
     await page.locator('#chat [data-hand="h2"] .chat-hand-lower').click();
@@ -7239,18 +7263,18 @@ async function handsFlow(browser, engineName, size, viewport) {
     assert(!(await bar.evaluate((n) => n.classList.contains("hand-bar-quiet"))), "a refused lower keeps the hand open");
     await page.evaluate(() => { fixture.editDisposition = "edited"; });
     // Quick presses end where the last one points.
+    await page.locator("#hand-newer").click();
     await page.locator("#hand-older").click();
     await page.locator("#hand-newer").click();
-    await page.locator("#hand-newer").click();
     await until(page, () => document.querySelector('#chat [data-hand="h3"]')?.classList.contains("chat-hand-target"));
-    assert.match(await main.textContent(), /3\/3/);
+    assert.match(await main.textContent(), /2\/2/);
     // A new hand here joins the end, said aloud, and makes no banner.
     await page.evaluate(() => {
       fixture.tickets[0].agent.hands.push({ id: "h4", ms: Date.now(), reason: "Delete the old proof note?" });
       fixture.tickets[0].hand.more += 1;
       fixture.update();
     });
-    await until(page, () => /3\/4/.test(document.querySelector("#hand-bar-main").textContent));
+    await until(page, () => /2\/3/.test(document.querySelector("#hand-bar-main").textContent));
     assert.match(await page.locator("#hand-said").textContent(), /A new hand: Delete the old proof note\?/);
     assert(await page.locator("#awareness").isHidden(), "the conversation's own hand is the bar's to say");
     // Another ticket raises its first hand: a banner that stays, and the mark.
@@ -7285,7 +7309,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     // Not on the Chat tab: no bar, and the tab counts what waits.
     await page.locator("#tab-terminal").click();
     await until(page, () => !document.querySelector("#hand-bar"));
-    assert.equal(await page.locator("#tab-chat .tab-count-hand").textContent(), "3");
+    assert.equal(await page.locator("#tab-chat .tab-count-hand").textContent(), "4");
     await page.locator("#tab-chat").click();
     await bar.waitFor();
     // Lower the rest, leave and come back: no bar, and every lowered hand
@@ -7296,7 +7320,7 @@ async function handsFlow(browser, engineName, size, viewport) {
       fixture.tickets[0].handElsewhere = 0;
       fixture.update();
     });
-    await until(page, () => /lowered · none waiting/.test(document.querySelector("#hand-bar-main")?.textContent || ""));
+    await until(page, () => !document.querySelector("#hand-bar"));
     await leave();
     await open();
     await page.waitForTimeout(200);
@@ -7782,7 +7806,204 @@ const viewports = {
   tablet: { width: 900, height: 900 },
   phone: { width: 390, height: 844 },
 };
+// Exercise the served page with the negotiated host contract. Only transport is faked.
+async function decisionFlow(browser, engine, size, viewport) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor:1, hasTouch:size==="phone",
+    timezoneId:"UTC", locale:"en-GB", colorScheme:"dark", reducedMotion:"reduce", serviceWorkers:"block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    const f=window.fixture, t=f.tickets[0], ms=Date.UTC(2026,11,2,22,21);
+    f.features.push("hand_decision_v1","transcript","lower_hand_by_id","move","tag","rename","notes","pictures","keys","archive","crown");
+    Object.assign(t,{key:"T-1695",title:"Route the review",column:"REVIEW",crown:true,notes:1,
+      tags:[{name:"FEATURE",group:1,tint:6}],hand:{reason:"Which lane gets the review?",more:2}});
+    Object.assign(t.agent,{provider:"codex",state:"idle"});
+    t.hand_board = "board-a";
+    t.person_hands=["Which lane gets the review?","Who should review the change?","Where should I record the result?"].map((reason,i)=>({
+      id:["lane","reviewer","record"][i], session:t.agent.session, asker:"codex", kind:"decision", ms:ms+i*60000,
+      revision:1, status:"open", waits:true, action:"answer_decision", reason,
+    }));
+    f.tickets=[t,...["Recheck the release notes","Review the setup sheet","Verify the phone layout","Record the review outcome"].map((title,i)=>({
+      id:"background-"+i,key:"T-"+(1688+i),title,column:["TODO","TODO","IN PROGRESS","DONE"][i],
+    }))];
+    f.decisionOptions=["QA","Review"];
+    f.transcript=[{at:0,ms:ms-90000,kind:"prompt",text:"Choose a review lane before we move the ticket."},
+      {at:10,ms:ms-60000,kind:"reply",text:"The change is ready for a second reader."}];
+    const snapshot=f.snapshot.bind(f);
+    f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
+    if (innerWidth===390) {
+      const visual=Object.assign(new EventTarget(),{width:390,height:844,pageTop:0,offsetTop:0});
+      Object.defineProperty(window,"visualViewport",{value:visual,configurable:true});
+    }
+  });
+  await context.route("**/pkg/mesimon_web.js",route=>route.fulfill({contentType:"text/javascript",body:fakeCrypto}));
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  const shot=async(name,clip)=>{
+    await page.mouse.move(0,0);
+    await page.evaluate(()=>document.fonts.ready);
+    await page.screenshot({path:path.join(output,size+"-"+name+".png"),animations:"disabled",...(clip&&{clip})});
+  };
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Pairing code",{exact:true}).fill("fixture-pair-code");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    const card=page.locator('.ticket[data-id="ticket-0"]:visible').first();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await col.count()) await col.click();
+    await card.click();
+    const lane=page.locator('#chat [data-hand="lane"]');
+    const bar=page.locator("#hand-bar-main");
+    await page.locator("#prompt-mode").selectOption("queue");
+    await page.locator("#hand-older").click();
+    await page.locator("#hand-older").click();
+    const answer=lane.getByRole("button",{name:"Answer",exact:true});
+    const options=lane.getByRole("radiogroup");
+    const close=lane.getByRole("button",{name:"Close",exact:true});
+    const note=lane.getByRole("textbox",{name:"Optional note"});
+    const send=lane.getByRole("button",{name:"Send",exact:true});
+    const snapHand=async(name)=>{
+      await lane.evaluate(el=>{const chat=el.closest("#chat");chat.scrollTop+=el.getBoundingClientRect().top-chat.getBoundingClientRect().top-12;});
+      await page.waitForTimeout(100);
+      const jump=page.locator("#latest");
+      if (await jump.isVisible()) {
+        const r=await jump.boundingBox(), chat=await page.locator("#chat").boundingBox();
+        assert(r.y>=chat.y+chat.height-1,"Jump stays clear of the open hand");
+      }
+      await shot(name);
+    };
+    await answer.click();
+    await options.waitFor();
+    assert.equal(await lane.getByRole("radio").count(),2);
+    assert.equal(await lane.locator("input:checked").count(),0);
+    await snapHand("2-options");
+    await lane.getByRole("radio",{name:"QA",exact:true}).check();
+    assert.equal(await lane.locator(".decision-confirm strong").textContent(),"QA");
+    await snapHand("selected-confirm-a");
+    await note.fill("Only for QA");
+    await lane.getByRole("radio",{name:"Review",exact:true}).check();
+    assert.equal(await note.inputValue(),"");
+    assert.equal(await page.evaluate(()=>fixture.decisionWrites?.length||0),0);
+    await lane.getByRole("radio",{name:"Review",exact:true}).press("Escape");
+    await answer.waitFor();
+    assert.equal(await options.count(),0,"Escape folds only the hand");
+    const changeOptions=async(words)=>{
+      await page.evaluate(words=>{fixture.decisionOptions=words;fixture.tickets[0].person_hands[0].revision++;fixture.update();},words);
+      await answer.click();await options.waitFor();
+      await lane.getByRole("radio",{name:words.at(-1),exact:true}).waitFor();
+    };
+    await changeOptions(["QA","Review","Design","Docs","Web","Mobile","Release","Support","Core"]);
+    assert((await options.boundingBox()).height<=240);
+    await snapHand("9-options");
+    await lane.getByRole("radio",{name:"QA",exact:true}).check();
+    await snapHand("9-selected-confirm");
+    await close.click();
+    const long=["Yes: build it as pictured, a tap sends at once","Yes, but on the phone a tap asks to confirm before sending","Changes needed","Park it until the release is out"];
+    await changeOptions(long);
+    const rows=await lane.locator(".decision-radio").evaluateAll(nodes=>nodes.map(n=>{
+      const mark=n.querySelector(".option-mark").getBoundingClientRect(), label=n.querySelector(".option-label").getBoundingClientRect();
+      return {x:mark.x,h:n.clientHeight,lines:label.height,offset:mark.y+mark.height/2-label.y};
+    }));
+    assert(rows.every(r=>r.h>=44 && r.x===rows[0].x && Math.abs(r.offset-10)<=1));
+    if (size==="phone") assert(rows[1].lines>=40);
+    await snapHand("long-options");
+    await lane.getByRole("radio",{name:long[1],exact:true}).check();
+    assert.equal(await lane.locator(".decision-confirm strong").textContent(),long[1]);
+    await snapHand("long-selected-confirm");
+    await close.click();
+    await changeOptions(["QA","Review"]);
+    await lane.getByRole("radio",{name:"QA",exact:true}).check();
+    await note.fill("Run the smoke test first.");
+    if (size==="phone") {
+      await page.evaluate(()=>{visualViewport.height=500;visualViewport.dispatchEvent(new Event("resize"));});
+      await until(page,()=>document.documentElement.dataset.keyboard==="up");
+      await page.waitForTimeout(150);
+      for (const control of [send,note]) {
+        const r=await control.boundingBox();
+        assert(r.y>=0 && r.y+r.height<=500,"confirmation stays above the keyboard");
+      }
+      await shot("note-keyboard-up",{x:0,y:0,width:390,height:500});
+      await page.evaluate(()=>{visualViewport.height=844;visualViewport.dispatchEvent(new Event("resize"));});
+    }
+    await send.click();
+    await until(page,()=>document.querySelector("#hand-bar-main")?.textContent.includes("1/2"));
+    assert.match(await lane.innerText(),/Queued[\s\S]*QA[\s\S]*Run the smoke test first/);
+    assert.equal(await lane.getByRole("radio").count(),0);
+    await until(page,()=>document.querySelector('.chat-hand-target')?.dataset.hand==="reviewer");
+    const [write]=await page.evaluate(()=>fixture.decisionWrites);
+    assert.equal(write.hand,"lane");assert.equal(write.option,"QA");assert.equal(write.note,"Run the smoke test first.");
+    await lane.scrollIntoViewIfNeeded();
+    await shot("queued");
+    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+    else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+    else await page.locator('.ticket[data-id="background-2"]:visible').first().click();
+    await card.click();
+    assert.match(await lane.innerText(),/Queued/);
+    for (const [status, label, waits] of [
+      ["sending", "Sending…", false], ["waiting", "Waiting for codex", false],
+      ["delivery_unknown", "Delivery unknown", false], ["asker_unavailable", "Asker unavailable", true],
+      ["stale", "Target changed", false], ["unsafe_input", "Answer held", true],
+      ["delivered", "Answered", false],
+    ]) {
+      await page.evaluate(({ status, waits }) => {
+        const hand = fixture.tickets[0].person_hands[0];
+        Object.assign(hand, { status, waits, action: "", revision: hand.revision + 1 });
+        if (status === "delivered") hand.closed_by = "answered";
+        fixture.update();
+      }, { status, waits });
+      await lane.getByText(label, { exact: true }).waitFor();
+      assert.equal(await lane.getByRole("button").count(), 0);
+      if (["delivery_unknown", "asker_unavailable", "stale", "unsafe_input"].includes(status))
+        await lane.getByText("Check on the board", { exact: true }).waitFor();
+    }
+    await page.evaluate(()=>{
+      const h=fixture.tickets[0].person_hands[0];Object.assign(h,{status:"open",waits:true,action:"",revision:h.revision+1,session:"former",closed_by:undefined,option:undefined,note:undefined});
+      fixture.tickets[0].person_hands = [h];
+      fixture.tickets[0].hand = { reason: h.reason, more: 0 };
+      fixture.tickets[0].agent = null;
+      fixture.update();
+    });
+    const previous=page.locator('.detail-scroll [data-hand="lane"]:visible');
+    await previous.getByText("Answer on the board",{exact:true}).waitFor();
+    assert.equal(await previous.getByRole("button").count(),0);
+    await until(page, () => document.querySelector("#tab-chat")?.getAttribute("aria-selected") === "true");
+    const banner = page.getByRole("button", { name: "Dismiss", exact: true });
+    if (await banner.isVisible()) await banner.click();
+    await previous.getByText("Answer on the board", { exact: true }).scrollIntoViewIfNeeded();
+    assert(await previous.isVisible());
+    await shot("answer-on-the-board");
+    // Reconnect this page to a host without the decision feature. Even an
+    // addressable legacy row cannot distinguish a typed ask from a plain hand.
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      delete t.person_hands;
+      delete t.hand_board;
+      t.agent = { session:"older-agent", provider:"claude", state:"idle", hands:[
+        {id:"old", reason:"Which lane gets the review?", ms:1},
+      ] };
+      fixture.features = fixture.features.filter(f => f !== "hand_decision_v1");
+      fixture.requests.length = 0;
+      fixture.channel().close();
+    });
+    const old = page.locator('#chat [data-hand="old"]');
+    await old.getByText("Answer on the board",{exact:true}).waitFor();
+    assert.equal(await old.getByRole("button").count(),0);
+    const reads=await page.evaluate(()=>fixture.requests.filter(r=>r.op==="snapshot"));
+    assert(reads.some(r=>!r.hand_decision_v1),"older host receives the legacy snapshot request");
+    assert(!await page.evaluate(()=>fixture.requests.some(r=>["hand_detail","answer_decision"].includes(r.op))));
+    assert.deepEqual(errors,[]);
+  } catch (e) {
+    await shot("decision-failure");
+    console.error(errors);
+    throw e;
+  } finally { await context.close(); }
+}
+
 const flows = {
+  decision: decisionFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, terminal: terminalFlow,

@@ -7217,3 +7217,40 @@ a.set-row {
 .proposal-diff-row[data-mark="+"] .proposal-diff-text {
   font-weight: 600;
 }
+
+/* An option is selected locally until Send confirms it. */
+.decision-open { container-type: inline-size; }
+.hand-status, .hand-receipt p { margin: 0; color: var(--ink2); font-size: .875rem; line-height: 1.5; }
+.decision-radios { display: grid; margin-block: 3px 0; }
+@container (min-width: 290px) {
+  .decision-radios.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }
+}
+.decision-radio { position: relative; cursor: pointer; display: flex; gap: 7px; padding: 0 2px; min-width: 0; min-height: 44px; line-height: 1.25; align-items: center; }
+.decision-radio input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.decision-radio .option-mark { width: 16px; height: 16px; border-width: 1.5px; }
+.decision-radio small { font-size: .6875rem; color: var(--ink3); font-weight: 400; }
+.decision-radios.wrapping .decision-radio { align-items: flex-start; padding-block: 11px; }
+.decision-radios.wrapping .option-mark { margin-top: 2px; }
+.decision-radios.wrapping .option-label { min-width: 0; line-height: 20px; white-space: normal; overflow-wrap: anywhere; }
+.decision-confirm-line span { flex-shrink: 0; }
+.decision-radio.option-pick, .decision-radio.option-pick[aria-checked="true"] { background: transparent; border: 0; box-shadow: none; }
+.decision-radio:has(input:focus-visible) { border-radius: 4px; outline: 1px solid var(--ink2); }
+.decision-close { min-height: 44px; padding-inline: 2px 14px; color: var(--ink2); }
+.decision-confirm { padding-block: 9px 5px; border-top: 1px solid var(--line2); }
+.decision-confirm-line { display: flex; align-items: baseline; gap: .55em; margin-bottom: 7px; }
+.decision-confirm-line span { font-size: .8125rem; color: var(--ink2); }
+.decision-confirm-line strong { min-width: 0; overflow-wrap: anywhere; font-size: .9375rem; color: var(--ink); }
+.decision-confirm-controls { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: stretch; }
+.decision-confirm-controls input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font: inherit; font-size: 1rem; color: var(--ink); border: 1px solid var(--line2); border-radius: 8px; background: var(--s1); }
+.decision-confirm-controls input::placeholder { color: var(--ink3); opacity: 1; }
+.decision-confirm-controls input:focus-visible { outline: 1px solid var(--ink2); outline-offset: 0; }
+.decision-confirm-controls button { min-height: 44px; }
+.hand-receipt { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line2); color: var(--ink); }
+.hand-receipt > span { color: var(--ink2); font-size: .8125rem; font-weight: 600; }
+.hand-receipt p { margin-top: 5px; }
+:root[data-keyboard="up"]:has(.decision-confirm input:focus) .composer-area { display: none; }
+/* While reading a hand, place the real jump button on its own row. */
+.output-body:has(.decision-open) { display: flex; flex-direction: column; }
+.output-body:has(.decision-open) #latest { position: static; flex: none; align-self: flex-end; margin: 2px 12px; box-shadow: none; }
+.decision-radios.measure .decision-radio { width: max-content; }
+.ticket-hands:empty { display: none; }

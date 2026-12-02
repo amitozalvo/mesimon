@@ -59477,3 +59477,16 @@ switching back to the ordinary checkout, and a missed source commit after
 partial Git discovery. The gitfile watch and independent ref watches covered
 both sequences. Restoring the executable alone, without another watched input
 changing, can still leave the previous stamp on both scripts.
+## Answer a local decision hand from Remote Control (T-1701, slice 1)
+
+The person can select an exact option, add one line and press Send inside the
+hand on phone and desktop. Selecting another option clears the note. A queued
+answer keeps its words and leaves the waiting count. The ticket supplies the
+original asker and actual status even when the transcript or agent is gone.
+Older pages get a compatible card or a refresh instruction at handover.
+
+T-1610 displayed words already delivered. T-1657 located hands and offered
+Lower, which the writer refuses on a typed ask. The paired decision now uses
+the original local conversation and a durable operation bound to its grant,
+device and host. The final provider handoff rechecks that authority. The board
+still handles forge decisions, other typed replies, recovery and setup changes.

@@ -224,6 +224,7 @@ export class Store {
     // A crown's setup proposals as read (T-1573 S4), by `${board}:${hand}`:
     // `{revision, sheet}` or `{revision, refused}`; and the reads in flight,
     // each by the computer it went to, so that computer's loss frees it.
+    this.handDrafts = new Map();
     this.proposals = new Map();
     this.proposalLoading = new Map();
     this.proposalOpen = undefined;
@@ -663,6 +664,9 @@ export class Store {
     const drops = [];
     for (const b of group) {
       const at = b.pin.board;
+      for (const [key, draft] of this.handDrafts || []) {
+        if (draft.board === at || draft.host === at) this.handDrafts.delete(key);
+      }
       this.sessions.purge(at);
       this.starts.purge(at);
       this.lines.delete(at);
@@ -1238,13 +1242,132 @@ export class Store {
   editWaiting(ticket, op) {
     return !!ticket && !!this.active && this.edits.waiting(this.active.pin.board, ticket.id, op);
   }
-  // Lower one open hand for the person by its id (phase 1); the board that
-  // follows draws the row closed.
+  // Writes and cached drafts belong to the computer that projected this hand.
+  decisionConnection(ticket) {
+    const conn = this.live && ticket && this.via(ticket.id);
+    if (!conn?.online || conn.nowhere || ticket.hand_board !== this.keyOf(conn)) return;
+    return conn.features?.includes("hand_decision_v1") ? conn : undefined;
+  }
+  canAnswerDecision(ticket, hand) {
+    return hand.action === "answer_decision" && !!ticket.agent && hand.session === ticket.agent.session &&
+      ticket.agent.state !== "sleeping" && !hand.earlier_conversation && !!this.decisionConnection(ticket) && this.boardAllows("answer_decision");
+  }
+  handDraft(ticket, hand, create = false) {
+    if (!this.active || !ticket.hand_board) return;
+    const board = this.active.pin.board;
+    const host = ticket.hand_board;
+    const grant = this.cluster?.host(host)?.pin?.grant ?? this.active.pin.grant;
+    const key = [board, host, grant, ticket.id, hand.id].join("/");
+    if (create && !this.handDrafts.has(key)) this.handDrafts.set(key, { board, host });
+    return this.handDrafts.get(key);
+  }
+  lostHandDrafts(host) {
+    for (const draft of this.handDrafts?.values() || []) {
+      if (host && draft.host !== host) continue;
+      delete draft.receiptRead;
+      if (draft.pending) draft.error = "Connection dropped. Check the hand before sending again.";
+      draft.loading = draft.pending = false;
+    }
+  }
+  openDecision(ticket, hand) {
+    const conn = this.decisionConnection(ticket);
+    if (!conn || !this.canAnswerDecision(ticket, hand)) return;
+    const draft = this.handDraft(ticket, hand, true);
+    if (draft.loading) return;
+    draft.open = true;
+    if (draft.detail?.revision !== hand.revision) {
+      draft.loading = true;
+      const body = { op: "hand_detail", ticket: ticket.id, hand: hand.id };
+      const id = conn.request(body, reply => {
+        draft.loading = false;
+        if (conn !== this.decisionConnection(ticket)) return;
+        if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === hand.revision) {
+          Object.assign(draft, { detail: reply, error: "", choice: "", note: "", operation: undefined });
+        } else {
+          draft.error = reply.message || "The hand changed. Open it again.";
+          this.refresh();
+        }
+        this.emit();
+      });
+      if (id == null) {
+        draft.loading = false;
+        draft.error = "Could not read the hand.";
+      }
+    }
+    this.emit();
+  }
+  sendDecision(ticket, hand) {
+    const conn = this.decisionConnection(ticket);
+    const draft = this.handDraft(ticket, hand);
+    if (!conn || !this.canAnswerDecision(ticket, hand)) return;
+    if (!draft?.detail || draft.pending || hand.revision !== draft.detail.revision ||
+        !draft.detail.options.includes(draft.choice)) return;
+    if (new TextEncoder().encode(draft.note || "").length > 512) {
+      draft.error = "Shorten the note to 512 bytes.";
+      this.emit();
+      return;
+    }
+    draft.operation ||= crypto.randomUUID();
+    const body = {
+      op: "answer_decision", ticket: ticket.id, hand: hand.id, revision: hand.revision,
+      operation: draft.operation, option: draft.choice,
+    };
+    if (draft.note?.trim()) body.note = draft.note;
+    draft.pending = true;
+    const id = conn.request(body, reply => {
+      draft.pending = false;
+      if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
+        draft.open = false;
+        draft.receipt = reply.summary;
+        if (conn === this.decisionConnection(ticket) && this.currentTicket?.id === ticket.id && this.entry) {
+          this.entry.handAt = hand.id;
+          this.visitHands();
+        }
+        this.refresh();
+      } else {
+        draft.error = reply.message || "Check the hand on the board.";
+      }
+      this.emit();
+    });
+    if (id == null) {
+      draft.pending = false;
+      draft.error = "Not connected.";
+    }
+    this.emit();
+  }
+  readHandReceipt(ticket, hand) {
+    const conn = this.decisionConnection(ticket);
+    if (!conn || !hand.receipt_omitted) return;
+    const draft = this.handDraft(ticket, hand, true);
+    if (draft.receiptRead === hand.revision) return;
+    draft.receiptRead = hand.revision;
+    const body = { op: "hand_detail", ticket: ticket.id, hand: hand.id };
+    const id = conn.request(body, reply => {
+      if (conn !== this.decisionConnection(ticket)) return;
+      if (reply.result === "hand_state" && reply.summary?.id === hand.id) {
+        draft.receipt = reply.summary;
+        this.emit();
+      }
+    });
+    if (id == null) delete draft.receiptRead;
+  }
+  currentHands(ticket) {
+    const hands = ticket?.person_hands;
+    if (!this.live) return hands;
+    return hands?.map(hand => {
+      const receipt = this.handDraft(ticket, hand)?.receipt;
+      if (receipt && receipt.revision > hand.revision) return receipt;
+      if (hand.receipt_omitted && receipt?.revision === hand.revision && receipt.status === hand.status) {
+        // Only restore the missing words. Eligibility always comes from this snapshot.
+        return { ...hand, receipt_omitted: false, option: receipt.option, note: receipt.note };
+      }
+      return hand;
+    });
+  }
   lowerHand(ticket, hand) {
-    // The hand bar keeps a stop the board stops naming: lowered by you, when
-    // this was on its way (T-1598).
-    const stop = this.entry?.handVisit?.find((h) => h.id === hand);
-    if (stop) stop.lowering = true;
+    if (!ticket.agent || !this.decisionConnection(ticket) || !this.currentHands(ticket)?.some(
+      h => h.id === hand && h.action === "lower" && h.session === ticket.agent.session
+    )) return;
     return this.edit(ticket, "lower_hand_by_id", { hand }, {}, { hand });
   }
   // A crown's setup proposal (T-1573 S4) is read here and applied only on
@@ -2362,7 +2485,7 @@ export class Store {
       }
       return Math.max(0, Math.min(n - 1, this.pane.at));
     }
-    if (ticket.agent) return 0;
+    if (ticket.agent || ticket.person_hands?.some(h => !h.closed_by)) return 0;
     const desc = panes.findIndex((p) => p.kind === "note" && !p.crown);
     return desc >= 0 ? desc : Math.min(1, n - 1);
   }
@@ -2962,6 +3085,7 @@ export class Store {
     this.peerReads?.clear();
     this.revokedPeers.clear();
     this.peerRetries?.clear();
+    this.handDrafts?.clear();
     this.sessions.entries.clear();
     this.sessions.targets.clear();
     this.boards.clear();
@@ -3307,6 +3431,7 @@ export class Store {
     // A proposal read that went there is answered by no one now.
     for (const [k, host] of [...this.proposalLoading]) if (host === key) this.proposalLoading.delete(k);
     this.cluster.lost(key);
+    this.lostHandDrafts(key);
     if (this.cluster.size <= 1 || !this.cluster.anyLive) return this.onLost();
     this.sessions.lost(h?.conn?.incarnation);
     for (const entry of this.sessions.entries.values()) this.tell(entry);
@@ -3646,6 +3771,7 @@ export class Store {
     this.ticketDetail = this.detailAsked = undefined;
     // A read in flight is not answered now; the next board asks again.
     this.proposalLoading.clear();
+    this.lostHandDrafts();
     this.asking?.reject(new Error("the connection dropped"));
     this.asking = undefined;
     this.sessions.lost();
@@ -3666,6 +3792,7 @@ export class Store {
         const key = card.detail_stamp && ticket.detail_stamp
           ? ticketDetailKey(ticket) : original.context.key;
         this.ticketDetail = { board, key, ticket };
+        this.visitHands();
         this.emit();
       }
       this.loadTicketDetail();
@@ -3834,13 +3961,20 @@ export class Store {
     }
     if (!key || !this.live) return;
     const before = entry.handVisit;
-    entry.handVisit = nextVisit(before, handSource(this.currentTicket?.agent));
+    const projected = this.currentHands(this.currentTicket);
+    entry.handVisit = projected ? projected.filter(h => h.waits) : nextVisit(before, handSource(this.currentTicket?.agent));
+    if (entry.handAt && !this.handStops.some(h => h.id === entry.handAt)) {
+      const oldIndex = before?.findIndex(h => h.id === entry.handAt) ?? 0;
+      entry.handAt = this.handStops[Math.min(Math.max(oldIndex, 0), this.handStops.length - 1)]?.id;
+      entry.handTarget = entry.handAt;
+      entry.handPin = entry.handReveal = undefined;
+    }
     const added = before ? entry.handVisit.filter((h) => !before.some((b) => b.id === h.id)) : [];
     if (added.length) this.handSaid = `A new hand: ${added.at(-1).reason}`;
   }
   // The stops the bar steps through: none away, where no hand is known up.
   get handStops() {
-    return (this.live && this.entry?.handVisit) || [];
+    return this.live ? (this.entry?.handVisit || []).filter(h => !h.closed_by) : [];
   }
   // The selected stop: the one pressed last, else the newest open one.
   get handIndex() {
@@ -3851,7 +3985,7 @@ export class Store {
   // Whether the bar is on the page: the conversation on screen, live, with
   // a stop to show.
   handBarShown(ticket) {
-    return !!ticket && this.handStops.length > 0 && this.chatOnScreen(this.active?.pin.board, ticket.id);
+    return !!ticket && this.handStops.length > 0 && (this.currentHands(ticket) ? this.paneOnScreen(this.active?.pin.board, ticket.id) && (this.chatShown || !ticket.agent) : this.chatOnScreen(this.active?.pin.board, ticket.id));
   }
   // A press on the bar, a step or the chip: the stop becomes the selection,
   // and the conversation shows it in the same commit (`Chat`).
@@ -3910,7 +4044,7 @@ export class Store {
         ticket: t.id,
         sibling: rise.sibling,
         words: rise.sibling
-          ? "on another session of this ticket · your terminal shows it"
+          ? (t.person_hands ? "on another session of this ticket" : "on another session of this ticket · your terminal shows it")
           : `${t.key} · ${t.title.slice(0, 120)}${rise.first && t.hand?.reason ? ` · ${t.hand.reason}` : ""}`,
       }, (id) => this.navigateTicket(board, id));
     }
@@ -3923,6 +4057,8 @@ export class Store {
     const here = this.currentTicket;
     const rows = this.board.tickets.filter((t) => t.id !== here?.id && needsYou(t)).map((t) => ({ ticket: t, why: needWhy(t) }));
     if (here) {
+      const outside = this.currentHands(here)?.filter(h => h.waits && (h.earlier_conversation || h.session !== here.agent?.session));
+      if (outside) return rows.concat(outside.map(hand => ({here:true, hand, count:1})));
       const more = handCount(here) - handSource(here.agent).filter((h) => !h.closed_by).length;
       if (more > 0) rows.push({ here: true, count: more });
     }

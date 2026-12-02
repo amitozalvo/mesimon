@@ -744,9 +744,10 @@ impl TmuxBackend {
             anyhow::ensure!(result.trim().is_empty(), "original pane is attached or unavailable");
             Ok(())
         };
-        permit(pane, false)?;
         let buf = self.load_paste_buffer(text)?;
-        if let Err(e) = send(format!("paste-buffer -p -d -b {buf} -t {pane}")) {
+        if let Err(e) = permit(pane, false)
+            .and_then(|()| send(format!("paste-buffer -p -d -b {buf} -t {pane}")))
+        {
             let _ = self.run(&["delete-buffer", "-b", &buf]);
             return Err(e);
         }

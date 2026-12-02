@@ -51,6 +51,7 @@ pub(super) const OUTBOX_CAP: usize = 256;
 
 pub(super) struct Queued {
     frame: ModFrame,
+    hand: Option<(ulid::Ulid, uuid::Uuid)>,
     /// The pane the frame was queued for (`SessionRecord::pane_key`).
     pane: Option<String>,
     /// Handed to a bridge at least once (T-1674, Carbon B4): the mod may
@@ -676,11 +677,19 @@ impl Daemon {
     /// Queue a command for a session's mod, and hand it to a bridge that is
     /// waiting. Returns the frame's id.
     pub(super) fn mod_enqueue(&mut self, session: uuid::Uuid, command: ModCommand) -> String {
+        self.mod_enqueue_guarded(session, command, None)
+    }
+    pub(super) fn mod_enqueue_guarded(
+        &mut self,
+        session: uuid::Uuid,
+        command: ModCommand,
+        hand: Option<(ulid::Ulid, uuid::Uuid)>,
+    ) -> String {
         let id = ulid::Ulid::new().to_string();
         let pane = self.board.session(session).and_then(|s| s.pane_key.clone());
         let frame = ModFrame { id: id.clone(), command };
         let queue = self.modroad.outbox.entry(session).or_default();
-        queue.push_back(Queued { frame, pane, sent: false });
+        queue.push_back(Queued { frame, pane, sent: false, hand });
         if queue.len() > OUTBOX_CAP {
             queue.pop_front();
             self.journal.line(&format!("mod outbox full for {session}: the oldest frame dropped"));
@@ -689,7 +698,7 @@ impl Daemon {
         // frame's owed entry is not written yet, so `mod_frames` could not
         // tell the phone's from another's. The tick hands it out once served
         // (`mod_hand_withheld`).
-        if self.control_delivery_held(session) {
+        if hand.is_some() || self.control_delivery_held(session) {
             return id;
         }
         if let Some(waiter) = self.modroad.waiters.remove(&session) {
@@ -714,15 +723,20 @@ impl Daemon {
         let held = phone.is_some() && self.control_delivery_held(session);
         // Each response has one receipt, the ID of its single frame. That
         // receipt still identifies the response after a hold or a reconnect.
-        let Some(next) =
-            self.modroad.outbox.get_mut(&session).and_then(|q| {
-                q.iter_mut().find(|f| !(held && phone.as_ref() == Some(&f.frame.id)))
+        let at = self.modroad.outbox.get(&session).and_then(|q| {
+            q.iter().position(|f| {
+                !(held && phone.as_ref() == Some(&f.frame.id))
+                    && f.hand.is_none_or(|(ticket, op)| self.hand_input_allowed(ticket, op))
             })
-        else {
+        });
+        let Some(next) = at.and_then(|i| self.modroad.outbox.get_mut(&session)?.get_mut(i)) else {
             return Vec::new();
         };
         let Ok(frame) = serde_json::to_value(&next.frame) else { return Vec::new() };
         next.sent = true;
+        if let Some((_, op)) = next.hand {
+            self.awaiting_hand_input.remove(&op);
+        }
         if phone.as_ref() == Some(&next.frame.id) {
             self.control_pasted(session);
         }

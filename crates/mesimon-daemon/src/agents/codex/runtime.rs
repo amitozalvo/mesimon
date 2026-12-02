@@ -1047,6 +1047,7 @@ impl Observation {
                 side_work_hold: false,
                 has_side_chats: false,
                 bound_input: false,
+                paired_hand_permit: true,
                 receipt: None,
                 answer_offer: None,
                 resumed_side_parent: None,

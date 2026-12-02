@@ -328,16 +328,14 @@ export function handSource(agent) {
 const byRaise = (a, b) => a.ms - b.ms || legacyFirst(a.id, b.id);
 
 // A visit's stops: the hands open when it began and those raised since,
-// raise order. A stop the board names again takes its words and its state;
-// one it no longer names (a big board sends no closed hands) stays, closed:
-// lowered by the person when the person's Lower was on its way.
+// raise order. An ID missing from a compact snapshot carries no closure.
 export function nextVisit(visit, source) {
   if (!visit) return source.filter((h) => !h.closed_by).sort(byRaise);
   const named = new Map(source.map((h) => [h.id, h]));
-  const out = visit.map((v) => {
+  const out = visit.filter(v => v.closed_by || named.has(v.id)).map((v) => {
     const now = named.get(v.id);
     if (now) return { ...now, lowering: !now.closed_by && !!v.lowering };
-    return v.closed_by ? v : { ...v, closed_by: v.lowering ? "person" : "closed", closed_ms: v.closed_ms ?? null, lowering: false };
+    return v; // Only an explicit host closure survives a truncated projection.
   });
   const held = new Set(visit.map((v) => v.id));
   for (const h of source) if (!held.has(h.id) && !h.closed_by) out.push(h);
@@ -396,6 +394,7 @@ export function revealHand(node, id, pillShown) {
 
 const handRow = (row, h) => ({
   ...row, kind: "hand", id: h.id, ms: h.ms, text: h.reason, up: !h.closed_by,
+  ...(h.status && { summary:h, up:h.waits }),
   closedBy: h.closed_by, closedMs: h.closed_ms, setup: !!h.setup, revision: h.revision || 0,
 });
 
@@ -577,14 +576,16 @@ function Said({ store, line, rk }) {
 // and the host takes the request, and once closed says who closed it, when.
 // The hand bar (T-1598) finds a row by its id (`board` for the one hand an
 // older host names) and rings the one it took you to.
-const CLOSED_WORDS = { person: "lowered by you", agent: "withdrawn" };
+const CLOSED_WORDS = { answered: "answered", person: "lowered by you", agent: "withdrawn" };
 // A crown's setup proposal (T-1573 S4) is never lowered here: while it is
 // up it says where it is answered and opens the sheet of its changes, which
 // applies nothing (D4).
 function Hand({ row, provider, store, ticket, target, rk }) {
-  const lowers = row.up && row.id && !row.setup && ticket && store?.canEdit("lower_hand_by_id");
+  const hand = row.summary;
+  const lowers = hand?.action === "lower" && ticket?.agent && hand.session === ticket.agent.session &&
+    store.decisionConnection(ticket) && store.canEdit("lower_hand_by_id");
   const proposal = row.up && row.setup && row.id && ticket;
-  const closed = row.closedBy && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
+  const closed = row.closedBy && !handStatus[hand?.status] && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
   const id = row.id || (row.up ? "board" : undefined);
   return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}${id && id === target ? " chat-hand-target" : ""}`}
@@ -592,10 +593,117 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
       html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
+    ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} />`}
+    ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
     ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} />`}
     ${lowers && html`<button type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
       onClick=${() => store.lowerHand(ticket, row.id)}>Lower</button>`}
   </div>`;
+}
+
+const handStatus = {
+  queued:"Queued", sending:"Sending…", delivered:"Answered", acknowledged:"Acknowledged",
+  delivery_unknown:"Delivery unknown", asker_unavailable:"Asker unavailable", stale:"Target changed",
+  unsafe_input:"Answer held", not_sent:"Not sent", cancelled:"Cancelled", withdrawn:"Withdrawn",
+};
+export function TicketHands({ store, ticket }) {
+  const hands = store.currentHands(ticket) || [];
+  const box = useRef();
+  const visible = hands.filter(h => !ticket?.agent || h.earlier_conversation ||
+    h.session !== ticket.agent.session || !store.chatShown);
+  const reveal = store.entry?.handReveal;
+  useLayoutEffect(() => {
+    if (!reveal || !visible.some(h => h.id === reveal.id)) return;
+    const el = [...box.current.children].find(el => el.dataset.hand === reveal.id);
+    if (el) {
+      el.scrollIntoView({ block: "nearest" });
+      store.handRevealed(store.entry, { row: el, top: null }, reveal);
+    }
+  }, [reveal]);
+  return html`<div ref=${box} class="ticket-hands">${visible
+    .map(h => html`<${Hand} key=${h.id} row=${handRow({},h)} provider=${h.asker}
+      store=${store} ticket=${ticket} target=${store.entry?.handTarget} />`)}</div>`;
+}
+
+function Decision({ store, ticket, hand }) {
+  const draft = store.handDraft(ticket,hand);
+  const can = store.canAnswerDecision(ticket, hand);
+  const open = draft?.open && can;
+  const connected = !!store.decisionConnection(ticket);
+  const receiptRow = useRef();
+  useLayoutEffect(() => {
+    if (!connected || !hand.receipt_omitted || !receiptRow.current) return;
+    const visible = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        visible.disconnect();
+        store.readHandReceipt(ticket, hand);
+      }
+    });
+    visible.observe(receiptRow.current);
+    return () => visible.disconnect();
+  }, [connected, ticket.id, ticket.hand_board, hand.id, hand.revision, hand.receipt_omitted]);
+  const group = useRef();
+  const answer = useRef();
+  const detail = draft?.detail;
+  useLayoutEffect(() => {
+    const el = group.current;
+    if (!el) return;
+    const measure = () => {
+      el.classList.add("measure");
+      const width = (el.clientWidth - 8) / 2;
+      const short = [...el.children].every(row => row.offsetWidth <= width);
+      el.classList.remove("measure");
+      el.classList.toggle("compact", short && detail.options.length > 5);
+      el.classList.toggle("wrapping", !short);
+    };
+    measure();
+    (el.querySelector("input:checked") || el.querySelector("input"))?.focus({ preventScroll: true });
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    document.fonts.ready.then(() => { if (el.isConnected) measure(); });
+    return () => watch.disconnect();
+  }, [open,detail]);
+  const change = (option) => {
+    if (draft.choice === option) return;
+    Object.assign(draft, { choice: option, note: "", operation: undefined, error: "" });
+    store.emit();
+  };
+  const fold = () => {
+    draft.open = false;
+    store.emit();
+    requestAnimationFrame(() => answer.current?.focus({ preventScroll: true }));
+  };
+  const status = hand.status === "waiting" ? `Waiting for ${hand.asker}` : handStatus[hand.status];
+  const review = ["delivery_unknown","asker_unavailable","stale","unsafe_input"].includes(hand.status);
+  const current = detail?.revision === hand.revision;
+  return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
+      ${hand.option && html`<p>Your answer</p><strong>${hand.option}</strong>`}${hand.note && html`<p>${hand.note}</p>`}</div>`}
+    ${review && html`<p class="hand-status">Check on the board</p>`}
+    ${!can && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">Answer on the board</p>`}
+    ${draft?.open && !open && draft.choice && html`<p class="hand-status">Your choice <strong>${draft.choice}</strong></p>
+      ${draft.note && html`<p class="hand-status">${draft.note}</p>`}`}
+    ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>Answer</button>`}
+    ${open && html`<section class="decision-open" onKeyDown=${e => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fold(); }
+      }}>
+      ${current && html`<p class="hand-status">${detail.why}</p>
+        <div ref=${group} class="decision-radios" role="radiogroup" aria-label=${hand.reason}>
+        ${detail.options.map(option=>html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft.choice===option)}>
+          <input type="radio" name=${"decision-"+hand.id} checked=${draft.choice===option} aria-label=${option}
+            disabled=${draft.pending} onChange=${e => { e.currentTarget.focus({ preventScroll: true }); change(option); }} />
+          <span class="option-mark" aria-hidden="true"></span><span class="option-label" dir="auto">${option}</span>
+          ${detail.recommend===option && html`<small>recommended</small>`}</label>`)}
+        </div>`}
+      ${draft.choice && html`<section class="decision-confirm" aria-label="Confirm your choice">
+        <div class="decision-confirm-line"><span>Your choice</span><strong dir="auto">${draft.choice}</strong></div>
+        <div class="decision-confirm-controls"><input aria-label="Optional note" placeholder="Optional note" autocomplete="off"
+          type="text" value=${draft.note} disabled=${draft.pending} onInput=${e=>{draft.note=e.currentTarget.value;draft.operation=undefined;}} />
+          <button class="btn btn-pri" type="button" disabled=${!current||draft.pending}
+            onClick=${()=>store.sendDecision(ticket,hand)}>Send</button></div>
+        </section>`}
+      ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
+      <button class="btn btn-quiet decision-close" type="button" onClick=${fold}>Close</button>
+    </section>`}`;
 }
 
 function SetupLines({ store, ticket, row }) {
@@ -785,11 +893,13 @@ function Thinking({ text, held, scope }) {
 // - a reader at the end stays at the end.
 // `tail` is drawn after the rows: the dialog waiting on you (T-701).
 export function Chat({ store, entry, agent, tail }) {
-  const { doing, hand, hands, provider, live } = agent || {};
+  const { doing, hand, provider, live } = agent || {};
   // A turn under way says so from its first moment (T-1476): before the
   // transcript holds a step, the agent is thinking.
   const busy = ["starting", "working"].includes(agent?.state);
-  const ticket = store.board?.tickets?.find((t) => t.id === entry?.ticket);
+  const ticket = store.currentTicket;
+  const projected = store.currentHands(ticket);
+  const hands = projected ? projected.filter(h => !h.earlier_conversation && h.session === agent?.session) : agent?.hands;
   // An up proposal's sheet is read as its hand is drawn (T-1573 S4), so the
   // row can say how many changes it holds.
   const proposals = (hands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
@@ -834,6 +944,11 @@ export function Chat({ store, entry, agent, tail }) {
       arrived.current = { key: undefined, keys: new Set(), live: false };
       return;
     }
+    const confirmation = document.activeElement?.closest(".decision-confirm-controls");
+    if (confirmation && node.contains(confirmation)) {
+      confirmation.scrollIntoView({block:"nearest"});
+      return;
+    }
     const from = node.scrollTop;
     // What the box shows now: the page as drawn away is shorter than the
     // live one, and its scroll is judged by that (`chatScrolled`).
@@ -858,7 +973,7 @@ export function Chat({ store, entry, agent, tail }) {
       moved = again?.top != null;
       pin.top = again?.top ?? node.scrollTop;
     }
-    if (entry.handReveal) {
+    if (entry.handReveal && (!projected || hands.some(h=>h.id===entry.handReveal.id))) {
       moved = true;
       store.handRevealed(entry, revealHand(node, entry.handReveal.id, !following), entry.handReveal);
     }
@@ -896,15 +1011,19 @@ export function Chat({ store, entry, agent, tail }) {
     return () => { for (const e of events) node.removeEventListener(e, land); };
   }, [ref.current]);
   // A resize while a hand is pinned shows the hand again; else the end holds.
-  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => entry?.handPin && (() => {
-    const again = revealHand(ref.current, entry.handPin.id, true);
-    if (again?.top != null) entry.handPin.top = again.top;
-  })));
+  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
+    const confirm = document.activeElement?.closest(".decision-confirm-controls");
+    if (confirm && ref.current.contains(confirm)) return () => confirm.scrollIntoView({ block: "nearest" });
+    return entry?.handPin && (() => {
+      const again = revealHand(ref.current, entry.handPin.id, true);
+      if (again?.top != null) entry.handPin.top = again.top;
+    });
+  }));
   const split = splitThoughts(chat?.rows || []);
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
-  const drawn = store.live ? withVisit(hands, entry?.handVisit) : null;
-  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, store.live ? (drawn?.length ? drawn : hand) : null))));
+  const drawn = projected ? hands : store.live ? withVisit(hands, entry?.handVisit) : null;
+  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;

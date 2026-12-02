@@ -159,7 +159,19 @@ pub struct AnswerInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedHandOrigin {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub grant: String,
+    #[serde(default)]
+    pub device: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<PairedHandOrigin>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -723,6 +735,7 @@ mod compose_tests {
         position: usize,
     ) -> HandResponse {
         HandResponse {
+            paired: None,
             kind: kind.into(),
             text: text.into(),
             revision,

@@ -990,6 +990,9 @@ pub struct Snapshot {
     pub has_side_chats: bool,
     #[serde(default)]
     pub bound_input: bool,
+    /// This runtime consults the writer before forwarding a paired hand answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paired_hand_permit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<dispatch::Receipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1072,6 +1075,7 @@ impl Snapshot {
             side_work_hold,
             has_side_chats,
             bound_input,
+            paired_hand_permit,
             receipt,
             answer_offer,
             resumed_side_parent,
@@ -1107,6 +1111,7 @@ impl Snapshot {
             && side_work_hold == &other.side_work_hold
             && has_side_chats == &other.has_side_chats
             && bound_input == &other.bound_input
+            && paired_hand_permit == &other.paired_hand_permit
             && receipt == &other.receipt
             && answer_offer == &other.answer_offer
             && resumed_side_parent == &other.resumed_side_parent
@@ -2123,6 +2128,7 @@ mod tests {
             side_work_hold: false,
             has_side_chats: false,
             bound_input: false,
+            paired_hand_permit: false,
             receipt: None,
             answer_offer: None,
             resumed_side_parent: None,

@@ -16,6 +16,7 @@ pub(super) struct Seat {
     pub native_answer: bool,
     pub native_send: bool,
     pub runtime_hold: bool,
+    pub paired_hand_permit: bool,
 }
 
 fn has_dispatch(rec: &SessionRecord) -> bool {
@@ -122,6 +123,7 @@ impl Daemon {
                     Seat { generation: s.generation, thread: thread.clone(), ..Seat::default() };
             }
             seat.runtime_hold = s.observation_hold || s.side_work_hold;
+            seat.paired_hand_permit = s.paired_hand_permit;
             seat.turn.clone_from(&s.turn_id);
             seat.answer =
                 s.request.as_ref().zip(s.answer_offer).map(|(ask, offer)| (ask.id.clone(), offer));
@@ -191,7 +193,9 @@ impl Daemon {
             let allowed = if let Input::Answer { request, .. } = action {
                 d.control_codex_answer_allowed(id, request)
             } else {
-                d.owed_allowed(id) && d.owed.get(&id).map(|o| o.receipt_id) == receipt
+                d.codex_answer_dispatch_allowed(id)
+                    && d.owed_allowed(id)
+                    && d.owed.get(&id).map(|o| o.receipt_id) == receipt
             };
             if ask.is_some() {
                 d.persist_crown();
@@ -213,6 +217,14 @@ impl Daemon {
                 if !allowed {
                     return Err("Codex input authorization or delivery changed".into());
                 }
+                let action = match action {
+                    Input::Start { text, plan, expected_turn }
+                        if d.paired_owed_hand(id).is_some() =>
+                    {
+                        Input::PairedStart { text, plan, expected_turn }
+                    }
+                    other => other,
+                };
                 let request = dispatch::Request {
                     id: delivery,
                     session: id,

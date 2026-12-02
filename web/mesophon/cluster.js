@@ -160,6 +160,13 @@ export function seatFrom(card, from) {
   const bare = { ...card };
   for (const k of [...SEAT, "seat_at"]) delete bare[k];
   for (const k of SEAT) if (from?.[k]) bare[k] = from[k];
+  // Hand actions and revisions belong to the same holder as its session.
+  if (from?.person_hands) {
+    bare.person_hands = from.person_hands;
+    bare.hand_board = from.hand_board;
+  } else if (bare.person_hands) {
+    bare.person_hands = bare.person_hands.map(hand => ({ ...hand, action: "" }));
+  }
   if (SEAT.some((k) => from?.[k]) && Number.isFinite(from.seat_at) && from.seat_at > 0) bare.seat_at = from.seat_at;
   return bare;
 }

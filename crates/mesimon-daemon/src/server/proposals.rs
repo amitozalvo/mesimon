@@ -545,6 +545,7 @@ impl Daemon {
         let h = &mut hands.open_hands[idx];
         let status = if dest.is_some() { "queued" } else { "asker_unavailable" };
         h.details.responses.push(HandResponse {
+            paired: None,
             kind: kind.into(),
             text,
             operation,

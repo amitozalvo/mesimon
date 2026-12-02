@@ -186,20 +186,8 @@ impl Daemon {
                         std::thread::sleep(Duration::from_millis(codex::STEER_READ_GAP_MS));
                     }
                     let screen = backend.capture_input_screen(pane)?;
-                    let ready = match (kind, pasted) {
-                        (SessionKind::Agy, false) => {
-                            crate::agents::claude::composer::empty_agy_input(&screen)
-                        }
-                        (SessionKind::Agy, true) => {
-                            crate::agents::claude::composer::agy_input_active(&screen)
-                        }
-                        (SessionKind::Codex, true) => codex::steer_holds(&screen, Some(&words)),
-                        (_, false) => person_hands::delivery::answer_box_empty(kind, &screen),
-                        (_, true) => {
-                            crate::agents::read_box(kind, &screen)
-                                != crate::agents::claude::composer::Composer::Absent
-                        }
-                    };
+                    let ready =
+                        person_hands::delivery::reply_box_ready(kind, &screen, &words, pasted);
                     anyhow::ensure!(ready, "check the original agent’s composer before sending");
                     let look = if pasted { Look::After } else { Look::Paste };
                     check(&tx, id, receipt, look).map_err(anyhow::Error::msg)

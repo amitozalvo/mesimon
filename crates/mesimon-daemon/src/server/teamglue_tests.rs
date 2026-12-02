@@ -3566,6 +3566,7 @@ fn an_unknown_delivery_to_a_sibling_s_asker_is_resent_here() {
     let recipient =
         mesimon_core::person_hand::Recipient { session: sid, conversation: "c1".into() };
     let response = mesimon_core::person_hand::HandResponse {
+        paired: None,
         kind: "clarify".into(),
         text: "Into the shared drive".into(),
         revision: 1,

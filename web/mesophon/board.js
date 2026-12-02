@@ -394,6 +394,10 @@ const keptAgent = (agent) => ({
 // the current card's state and edits, and never borrow another seat's dialog.
 export function withTicketDetail(card, detail) {
   if (!card?.detail_omitted || card.id !== detail?.id || card.column !== detail.column) return card;
+  if (detail.person_hands && card.hand_board === detail.hand_board &&
+      (!card.holder_device || card.holder_device === detail.holder_device)) {
+    card = { ...card, person_hands: detail.person_hands };
+  }
   const ws = card.workspace;
   const full = detail.workspace;
   const workspace = ws && full && ws.kind === full.kind && ws.state === full.state &&
@@ -415,10 +419,13 @@ export function withTicketDetail(card, detail) {
 }
 
 // A ticket's open hands, as its card counts them (T-1598).
-export const handCount = (ticket) => (ticket?.hand ? 1 + (ticket.hand.more || 0) : 0);
+export const handCount = (ticket) => ticket?.person_hands?.filter(h => h.waits).length ?? (ticket?.hand ? 1 + (ticket.hand.more || 0) : 0);
 // And how many of them its card's own agent holds open.
 const ownOpen = (agent) => (agent?.hands?.length ? agent.hands.filter((h) => !h.closed_by).length : agent?.hand ? 1 : 0);
-export const handCounts = (tickets) => new Map((tickets || []).map((t) => [t.id, { n: handCount(t), own: ownOpen(t.agent) }]));
+export const handCounts = (tickets) => new Map((tickets || []).map(t => {
+  const own = t.person_hands?.filter(h => h.waits && !h.earlier_conversation && h.session === t.agent?.session);
+  return [t.id, { n: handCount(t), own: own?.length ?? ownOpen(t.agent) }];
+}));
 // The hands raised between two boards, by ticket: the card's count rose.
 // The words are the card's only while they are the new hand's (it had
 // none). On the ticket whose conversation is `shown`, a rise its own agent

@@ -27,6 +27,7 @@ pub enum Action {
     /// keyboard or the owner's paired device, on one ticket. Raises, edits
     /// and an asker's withdrawal are not this action.
     LowerHand,
+    AnswerHand,
     /// Materialize external content as a fresh, inert local ticket. There is
     /// no wire command for this seam. Existing agents and daemon automation
     /// do not acquire import authority from ordinary content-write access.
@@ -249,6 +250,12 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
                 "a paired device edits one ticket: its column, its title, its tags, its \
                  workspace and whether it is archived",
             ),
+        };
+    }
+    if *action == Action::AnswerHand {
+        return match (principal, resource) {
+            (Principal::Paired { .. }, Resource::Ticket { .. }) => Decision::Allow,
+            _ => deny("a paired device answers a decision on one ticket"),
         };
     }
     if *action == Action::LowerHand {
@@ -518,6 +525,14 @@ mod tests {
     fn paired_authority_is_limited_to_reads_and_existing_prompts() {
         let paired = Principal::Paired { device: "device".into(), grant: "grant".into() };
         let session = Resource::Session { id: uuid::Uuid::nil() };
+        let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+        assert_eq!(authorize(&paired, &Action::AnswerHand, &ticket), Decision::Allow);
+        for by in [Principal::Local, agent(), remote(), automation()] {
+            assert!(authorize(&by, &Action::AnswerHand, &ticket).denied());
+        }
+        for elsewhere in [&session, &Resource::Board] {
+            assert!(authorize(&paired, &Action::AnswerHand, elsewhere).denied());
+        }
         assert_eq!(authorize(&paired, &Action::PromptExisting, &session), Decision::Allow);
         assert_eq!(authorize(&paired, &Action::ApproveExisting, &session), Decision::Allow);
         for by in [agent(), remote(), automation()] {

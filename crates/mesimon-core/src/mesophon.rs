@@ -91,6 +91,12 @@ pub struct Device {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalAction {
     Status,
+    /// The local Codex runtime checks a paired start immediately before handoff.
+    HandInputPermit {
+        session: uuid::Uuid,
+        generation: u64,
+        dispatch: uuid::Uuid,
+    },
     Enable,
     Disable,
     Pair,
@@ -106,7 +112,11 @@ pub enum LocalAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Snapshot,
+    #[serde(rename = "snapshot")]
+    BoardSnapshot {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hand_decision_v1: bool,
+    },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
         ticket: String,
@@ -117,6 +127,19 @@ pub enum Request {
         ticket: String,
         #[serde(default)]
         hand: String,
+    },
+    HandDetail {
+        ticket: String,
+        hand: String,
+    },
+    AnswerDecision {
+        ticket: String,
+        hand: String,
+        revision: u64,
+        operation: uuid::Uuid,
+        option: String,
+        #[serde(default)]
+        note: Option<String>,
     },
     /// The owner lowers one open hand for the person by id (phase 1). An
     /// empty or missing id is refused by name, not by the parser.
@@ -593,6 +616,12 @@ pub struct TagOption {
     pub tint: u8,
 }
 
+impl Request {
+    /// Existing native clients request the original compatible board representation.
+    #[allow(non_upper_case_globals)]
+    pub const Snapshot: Self = Self::BoardSnapshot { hand_decision_v1: false };
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
@@ -670,6 +699,11 @@ pub struct Ticket {
     /// open one's words and how many more are open. Absent with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<CardHand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub person_hands: Vec<HandSummary>,
+    /// Control board that projected these hands. A sibling cannot act on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_board: Option<String>,
     /// This card has more detail available from `TicketDetail`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detail_omitted: bool,
@@ -694,6 +728,28 @@ pub struct CardHand {
     pub reason: String,
     #[serde(default)]
     pub more: u32,
+}
+
+/// A hand belongs to the ticket even after the asking session has left.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HandSummary {
+    #[serde(flatten)]
+    pub row: HandRow,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receipt_omitted: bool,
+    pub session: String,
+    pub asker: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier_conversation: bool,
+    pub kind: String,
+    pub status: String,
+    pub waits: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One open hand for the person in the asker's conversation (phase 1).
@@ -1412,6 +1468,23 @@ pub enum Reply {
     TicketDetail {
         ticket: Box<Ticket>,
     },
+    HandDetail {
+        hand: String,
+        revision: u64,
+        why: String,
+        options: Vec<String>,
+        recommend: Option<String>,
+        context_url: Option<String>,
+    },
+    HandState {
+        summary: Box<HandSummary>,
+    },
+    HandDecision {
+        hand: String,
+        operation: uuid::Uuid,
+        receipt: crate::person_hand::HandReceipt,
+        summary: Box<HandSummary>,
+    },
     /// `Request::Proposal`'s answer: the sheet at the hand's revision.
     Proposal {
         ticket: String,
@@ -2078,6 +2151,8 @@ mod tests {
     #[test]
     fn a_ticket_carries_tags_pickup_and_the_agent_s_step_only_when_known() {
         let bare = Ticket {
+            person_hands: Vec::new(),
+            hand_board: None,
             detail_omitted: false,
             detail_stamp: None,
             holder_device: None,
@@ -2426,6 +2501,8 @@ mod tests {
     #[test]
     fn the_queue_s_facts_ride_beside_its_words() {
         let ticket = |queue| Ticket {
+            person_hands: Vec::new(),
+            hand_board: None,
             detail_omitted: false,
             detail_stamp: None,
             holder_device: None,

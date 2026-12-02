@@ -377,16 +377,38 @@ impl Daemon {
         &mut self,
         ticket: Ulid,
         operation: Uuid,
+        answers: Vec<AnswerInput>,
+    ) -> Response {
+        self.queue_hand_answers(ticket, operation, answers, None)
+    }
+
+    pub(in crate::server) fn queue_hand_answers(
+        &mut self,
+        ticket: Ulid,
+        operation: Uuid,
         mut answers: Vec<AnswerInput>,
+        paired: Option<PairedHandOrigin>,
     ) -> Response {
         normalise_notes(&mut answers);
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
             return error("ticket unavailable");
         };
         let mut hands = t.person_hands();
-        let request = json!(["send", answers]).to_string();
+        let request = match &paired {
+            Some(origin) => json!(["answer_decision", origin, answers]),
+            None => json!(["send", answers]),
+        }
+        .to_string();
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
+        }
+        if paired.is_some()
+            && (answers.len() != 1
+                || !hands
+                    .open(&answers[0].id)
+                    .is_some_and(|h| self.paired_decision_eligible(ticket, h)))
+        {
+            return error("Answer on the board");
         }
         if answers.is_empty() || answers.len() > MAX_OPEN {
             return error("select up to nine answers");
@@ -436,8 +458,12 @@ impl Daemon {
             // An asker on another of the person's computers (T-1612 D2): the
             // answer waits in the hands, and that computer delivers it.
             let dest = h.by.strip_prefix("agent:").and_then(|s| s.parse().ok()).and_then(|sid| {
-                self.hand_recipient(sid)
-                    .or_else(|| self.seat_remote_recipient(ticket, sid, &h.conversation))
+                self.hand_recipient(sid).or_else(|| {
+                    paired
+                        .is_none()
+                        .then(|| self.seat_remote_recipient(ticket, sid, &h.conversation))
+                        .flatten()
+                })
             });
             let Some(dest) = dest.filter(|d| d.conversation == h.conversation) else {
                 return error("asker unavailable");
@@ -481,6 +507,7 @@ impl Daemon {
                 return error("the selected grant needs a forge target and its full commit");
             }
             h.details.responses.push(HandResponse {
+                paired: paired.clone(),
                 kind: a.kind.clone(),
                 text: a.text.clone(),
                 operation,

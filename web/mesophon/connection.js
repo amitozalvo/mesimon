@@ -49,6 +49,8 @@ export class Connection {
   }
   request(body, context) {
     if (!this.online || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (body.op === "snapshot" && this.features?.includes("hand_decision_v1"))
+      body = { ...body, hand_decision_v1: true };
     const id = this.next++;
     try {
       this.socket.send(

@@ -586,6 +586,7 @@ enum Msg {
     AgySurveySkipped(uuid::Uuid, String, bool),
     AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
     AnswerUnknown(person_hands::delivery::Batch),
+    HandInputPermit(ulid::Ulid, uuid::Uuid, std::sync::mpsc::SyncSender<bool>),
     AnswerChecked(
         Envelope,
         Vec<person_hands::delivery::ForgeCheck>,
@@ -1233,6 +1234,8 @@ pub struct Daemon {
     /// never sends it. Kept in `crown.json`.
     answer_probes: std::collections::HashSet<uuid::Uuid>,
     answer_attempts: HashMap<uuid::Uuid, Instant>,
+    /// Paired operations which have not crossed a provider input edge this boot.
+    awaiting_hand_input: std::collections::HashSet<uuid::Uuid>,
     verified_answers: Vec<person_hands::delivery::ForgeCheck>,
     crown_wake_entering: Tracked<Option<crownwake::Entering>>,
     /// The crown's wakes whose `submit` frame its bridge took (T-990): told
@@ -2090,6 +2093,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::AnswerLocated(..)
             | Msg::AgySurveySkipped(..)
             | Msg::AnswerProbed(..)
+            | Msg::HandInputPermit(..)
             | Msg::AnswerUnknown(..)
             | Msg::AnswerChecked(..) => "ticket answer".into(),
             Msg::AskerReplied(..) => "reply to asking session".into(),
@@ -2159,6 +2163,9 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::AgySurveySkipped(id, pane, sent) => d.agy_survey_skipped(id, pane, sent),
             Msg::AnswerProbed(batch, key, probe) => d.answer_probed(batch, key, probe),
+            Msg::HandInputPermit(t, op, reply) => {
+                let _ = reply.send(d.permit_hand_input(t, op));
+            }
             Msg::AnswerUnknown(batch) => d.answer_unknown(batch),
             Msg::AnswerChecked(env, specs, reply, stream, ok) => {
                 let resp = if ok {
@@ -2714,6 +2721,7 @@ impl Daemon {
             crown_wakes: Default::default(),
             answer_probes: Default::default(),
             answer_attempts: Default::default(),
+            awaiting_hand_input: Default::default(),
             verified_answers: Vec::new(),
             crown_wake_entering: Default::default(),
             crown_wakes_taken: Default::default(),
@@ -7020,7 +7028,12 @@ impl Daemon {
             let side = rec.codex_has_side_chats;
             let bound = self.codex_input_seat(id);
             let bound_plan = bound.is_some_and(|seat| !seat.native_plan);
-            let bound_send = bound.is_some_and(|seat| !seat.native_send);
+            // An older running Codex cannot recheck a grant at its mailbox. Use
+            // the existing original-pane path with a separate permit for Enter.
+            let bound_send = bound.is_some_and(|seat| {
+                !seat.native_send
+                    && (seat.paired_hand_permit || self.paired_owed_hand(id).is_none())
+            });
             let expected_turn = bound.and_then(|seat| seat.turn.clone());
             let local = !side
                 || (self
@@ -7288,6 +7301,9 @@ impl Daemon {
             }
             let wake = self.crown_wake_owed(id);
             if let Some(owed) = self.owed.get_mut(&id) {
+                if let Some((op, _)) = &owed.hand_answer {
+                    self.awaiting_hand_input.remove(op);
+                }
                 owed.mark_sent(now_ms());
                 // What the box should hold before Enter (T-1574's guard on a
                 // bound seat), whoever's words they are (T-1623). A box that

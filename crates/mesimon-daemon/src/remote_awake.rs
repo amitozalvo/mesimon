@@ -42,7 +42,8 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
     match req {
         // Automatic / background polling traffic and prefetches from an open tab
         // (`Store.tick` + `NoteBook` automatically prefetch `Note` bodies).
-        Request::Snapshot
+        Request::BoardSnapshot { .. }
+        | Request::HandDetail { .. }
         | Request::TicketDetail { .. }
         // A proposal's sheet loads by itself as its hand is drawn (T-1573 S4).
         | Request::Proposal { .. }
@@ -63,7 +64,8 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
             _ => false,
         },
         // All mutating and control actions.
-        Request::LowerHandById { .. }
+        Request::AnswerDecision { .. }
+        | Request::LowerHandById { .. }
         | Request::Dialog { .. }
         | Request::Permission { .. }
         | Request::Prompt { .. }

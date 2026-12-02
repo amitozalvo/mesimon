@@ -26,6 +26,13 @@ pub(crate) struct Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Action {
+    /// Older runtimes cannot parse this action. A runtime that can must ask the
+    /// live writer at handoff, even if it read the mailbox before a revocation.
+    PairedStart {
+        text: String,
+        plan: bool,
+        expected_turn: Option<String>,
+    },
     Start {
         text: String,
         #[serde(default)]

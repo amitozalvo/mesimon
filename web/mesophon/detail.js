@@ -11,7 +11,7 @@ import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./
 import { receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
-import { Chat } from "./transcript.js";
+import { TicketHands, Chat } from "./transcript.js";
 import { DetailsPane, ShellNote } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES } from "./store.js";
@@ -324,7 +324,11 @@ function NeedsSheet({ store }) {
   if (!store.needsOpen || !rows.length) return null;
   return html`<div id="needs-sheet" class="needs-sheet" role="dialog" aria-label="Needs you elsewhere" ref=${ref}>
     <p class="needs-sheet-title">Needs you elsewhere</p>
-    ${rows.map((row) => row.here
+    ${rows.map((row) => row.hand
+      ? html`<button type="button" key=${row.hand.id} class="needs-row needs-row-here" onClick=${()=>{
+          store.openNeeds(false); store.showPane(store.currentTicket.id,0); store.setOutputView("chat"); store.showHand(row.hand.id);
+        }}><b>This ticket · another session</b><span class="needs-row-why">${row.hand.reason}</span></button>`
+      : row.here
       ? html`<p key="here" class="needs-row needs-row-here"><span class="needs-row-name"><b>This ticket</b> · another session</span>
           <span class="needs-row-why"><span class="needs-why">✋ ${row.count}</span> · your terminal shows it</span></p>`
       : html`<button key=${row.ticket.id} type="button" class="needs-row" onClick=${() => store.select(row.ticket.id)}>
@@ -876,6 +880,7 @@ export function Detail({ store, bp }) {
               ${store.startsAgents && store.live && html`<${HostPick} store=${store} ticket=${ticket} />`}
             </div>`}
             ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
+            <${TicketHands} store=${store} ticket=${ticket} />
             <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} />
             ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
           </div>

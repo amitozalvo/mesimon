@@ -228,6 +228,37 @@ impl BoardInput {
         }
         observation.publish(config)?;
         std::fs::remove_file(path)?;
+        if frame.is_ok()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| matches!(a.request.action, Action::PairedStart { .. }))
+        {
+            use mesimon_core::{
+                command::{Command, Envelope, Response},
+                mesophon::LocalAction,
+                Principal,
+            };
+            let command = Command::Mesophon {
+                action: LocalAction::HandInputPermit {
+                    session: config.session,
+                    generation: config.generation,
+                    dispatch: id,
+                },
+            };
+            let timeout = Some(Duration::from_millis(500));
+            let result = crate::oneshot::one_shot(
+                &config.snapshot_path.with_file_name("orch.sock"),
+                &Envelope { principal: Principal::Local, command },
+                timeout,
+                timeout,
+            );
+            if !matches!(result, Ok(Response::Ok)) {
+                self.finish(observation, Outcome::Refused);
+                observation.publish(config)?;
+                return Ok(None);
+            }
+        }
         Ok(frame.ok())
     }
 
@@ -277,6 +308,7 @@ impl BoardInput {
         let settings_pending = self.native_settings.values().any(|thread| thread == &r.thread);
         let (method, params) = match &r.action {
             Action::Start { text, plan, expected_turn }
+            | Action::PairedStart { text, plan, expected_turn }
                 if idle && !settings_pending && !text.trim().is_empty() =>
             {
                 if expected_turn != &observation.snapshot.turn_id
@@ -603,7 +635,7 @@ impl BoardInput {
         }
         let same_thread = p["threadId"] == pending.request.thread;
         match &pending.request.action {
-            Action::Start { .. } => {
+            Action::Start { .. } | Action::PairedStart { .. } => {
                 if reply {
                     pending.turn = msg["result"]["turn"]["id"].as_str().map(str::to_owned);
                 }
@@ -866,6 +898,92 @@ mod tests {
         let old: Receipt =
             serde_json::from_value(json!({"id":uuid::Uuid::new_v4(),"outcome":"Refused"})).unwrap();
         assert_eq!(old.cause, None);
+    }
+
+    #[test]
+    fn paired_hand_runtime_rechecks_the_writer_before_emitting_the_turn() {
+        use mesimon_core::{
+            command::{Command, Envelope, Response},
+            mesophon::LocalAction,
+            Principal,
+        };
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        for allow in [true, false] {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let config = runtime_config(dir.path());
+            let mut observation = super::super::tests::selected();
+            observation.snapshot.bound_input = true;
+            for (method, status) in
+                [("turn/started", "inProgress"), ("turn/completed", "completed")]
+            {
+                observation
+                    .incoming(
+                        &config,
+                        json!({"method":method,"params":{
+                            "threadId":"main","turn":{"id":"turn","items":[],"status":status}
+                        }}),
+                    )
+                    .unwrap();
+            }
+            let id = uuid::Uuid::new_v4();
+            let session = config.session;
+            let generation = config.generation;
+            let request = Request {
+                id,
+                session,
+                generation,
+                thread: "main".into(),
+                expires: u64::MAX,
+                dismissed_plan: None,
+                action: Action::PairedStart {
+                    text: "QA".into(),
+                    plan: false,
+                    expected_turn: Some("turn".into()),
+                },
+            };
+            write_json(&dispatch::mailbox(&config.snapshot_path, generation), &request).unwrap();
+            let socket = UnixListener::bind(dir.path().join("orch.sock")).unwrap();
+            let writer = std::thread::spawn(move || {
+                socket.set_nonblocking(true).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut peer = loop {
+                    match socket.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(1))
+                        }
+                        Err(e) => panic!("missing permit request: {e}"),
+                    }
+                };
+                let mut line = String::new();
+                BufReader::new(&peer).read_line(&mut line).unwrap();
+                let envelope: Envelope = serde_json::from_str(&line).unwrap();
+                assert!(matches!(envelope.principal, Principal::Local));
+                assert!(matches!(envelope.command, Command::Mesophon {
+                    action: LocalAction::HandInputPermit { session: s, generation: g, dispatch: d }
+                } if (s,g,d) == (session,generation,id)));
+                let response =
+                    if allow { Response::Ok } else { Response::Err { message: "revoked".into() } };
+                writeln!(peer, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+            });
+            let mut input = BoardInput::default();
+            let sent = input.next(&config, &mut observation).unwrap();
+            writer.join().unwrap();
+            if allow {
+                let frame = sent.expect("the writer authorized the original operation");
+                assert_eq!(frame["method"], "turn/start");
+                assert_eq!(frame["params"]["input"][0]["text"], "QA");
+            } else {
+                assert!(sent.is_none());
+                assert_eq!(observation.snapshot.receipt.unwrap().outcome, Outcome::Refused);
+                assert!(input.active.is_none());
+            }
+        }
     }
 
     #[test]

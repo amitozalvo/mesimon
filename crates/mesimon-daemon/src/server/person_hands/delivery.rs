@@ -13,9 +13,10 @@ pub(in crate::server) struct Batch {
     words: String,
     checks: Vec<ForgeCheck>,
     pane: Option<String>,
+    origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
 }
 impl Daemon {
-    fn batch(&self, ticket: Ulid, operation: Uuid) -> Option<Batch> {
+    pub(in crate::server) fn batch(&self, ticket: Ulid, operation: Uuid) -> Option<Batch> {
         let mut members: Vec<_> = self
             .board
             .ticket(ticket)?
@@ -33,6 +34,7 @@ impl Daemon {
             operation,
             dest: first.recipient.clone()?,
             pane: first.pane.clone(),
+            origin: first.paired.clone(),
             // A question back about a proposal quotes it from its file
             // (T-1573), the same bytes for the paste and for the evidence.
             words: members
@@ -76,7 +78,11 @@ impl Daemon {
         }
         // The agent has the answer: the ask is done (T-1661).
         hands.close_answered(now_ms());
-        changed && self.save_person_hands(b.ticket, hands).is_ok()
+        let saved = changed && self.save_person_hands(b.ticket, hands).is_ok();
+        if saved && from == "sending" && to != "sending" {
+            self.awaiting_hand_input.remove(&b.operation);
+        }
+        saved
     }
 
     pub(in crate::server) fn recover_answers(&mut self) {
@@ -98,7 +104,11 @@ impl Daemon {
         }
         for (t, op, _) in self.answer_operations("sending") {
             if let Some(b) = self.batch(t, op) {
-                self.set_batch(&b, "sending", "delivery_unknown", None);
+                if self.batch_authority(&b)
+                    != super::super::mesophon::decisions::HandAuthority::Elsewhere
+                {
+                    self.set_batch(&b, "sending", "delivery_unknown", None);
+                }
             }
         }
     }
@@ -119,10 +129,79 @@ impl Daemon {
         ops
     }
 
+    fn batch_authority(&self, b: &Batch) -> super::super::mesophon::decisions::HandAuthority {
+        use super::super::mesophon::decisions::HandAuthority;
+        b.origin
+            .as_ref()
+            .map_or(HandAuthority::Allowed, |origin| self.paired_hand_authority(b.ticket, origin))
+    }
+
+    // Restore a queued, revoked decision to the person. Keep the old operation
+    // as a terminal receipt so a replay can never queue its words again.
+    fn revoke_hand_answer(&mut self, b: &Batch, from: &str) {
+        let Some(t) = self.board.ticket(b.ticket) else { return };
+        let mut hands = t.person_hands();
+        let Some(h) = hands.open_hands.iter_mut().find(|h| {
+            h.status == from && h.responses.last().is_some_and(|r| r.operation == b.operation)
+        }) else {
+            return;
+        };
+        if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == b.operation) {
+            op.receipt.status = "not_sent".into();
+        }
+        h.details.status = "open".into();
+        h.details.revision += 1;
+        if self.save_person_hands(b.ticket, hands).is_ok() {
+            self.awaiting_hand_input.remove(&b.operation);
+        }
+    }
+    pub(in crate::server) fn hand_input_allowed(&self, ticket: Ulid, op: Uuid) -> bool {
+        let Some(b) = self.batch(ticket, op) else { return false };
+        if self.control_dialog_request(b.dest.session).is_some()
+            || self.fill_pending(b.dest.session)
+        {
+            return false;
+        }
+        self.board.ticket(ticket).is_some_and(|t| {
+            t.open_hands.iter().any(|h| {
+                h.status == "sending" && h.responses.last().is_some_and(|r| r.operation == op)
+            })
+        }) && self.asker_available(&b)
+            && self.board.session(b.dest.session).is_some_and(|s| s.pane_key == b.pane)
+            && self.batch_authority(&b) == super::super::mesophon::decisions::HandAuthority::Allowed
+    }
+
+    pub(in crate::server) fn paired_owed_hand(&self, session: Uuid) -> Option<(Ulid, Uuid)> {
+        let owed = self.owed.get(&session)?;
+        let (op, _) = owed.hand_answer.as_ref()?;
+        let paired = self
+            .board
+            .ticket(owed.ticket)?
+            .open_hands
+            .iter()
+            .filter_map(|h| h.responses.last())
+            .any(|r| r.operation == *op && r.paired.is_some());
+        paired.then_some((owed.ticket, *op))
+    }
+
+    pub(in crate::server) fn permit_hand_input(&mut self, ticket: Ulid, op: Uuid) -> bool {
+        if !self.hand_input_allowed(ticket, op) {
+            return false;
+        }
+        self.awaiting_hand_input.remove(&op);
+        true
+    }
+
     fn asker_available(&self, b: &Batch) -> bool {
-        self.board
-            .session(b.dest.session)
-            .is_some_and(|s| s.ticket == b.ticket && s.state.is_live() && !s.observe_only())
+        (b.origin.is_none()
+            || self
+                .board
+                .live_agent(b.ticket)
+                .is_some_and(|s| s.id == b.dest.session && s.state.has_pane()))
+            && self
+                .board
+                .session(b.dest.session)
+                .is_some_and(|s| s.ticket == b.ticket && s.state.is_live() && !s.observe_only())
             && self.hand_recipient(b.dest.session).as_ref() == Some(&b.dest)
     }
 
@@ -158,6 +237,38 @@ impl Daemon {
                 .answer_attempts
                 .get(&op)
                 .is_none_or(|when| when.elapsed() >= Duration::from_secs(30));
+            use super::super::mesophon::decisions::HandAuthority;
+            let authority = self.batch_authority(&b);
+            if authority == HandAuthority::Elsewhere {
+                continue;
+            }
+            if authority == HandAuthority::Held {
+                occupied.insert(b.dest.session);
+                continue;
+            }
+            if authority == HandAuthority::Revoked {
+                let frame = self
+                    .board
+                    .ticket(t)
+                    .and_then(|t| {
+                        t.open_hands
+                            .iter()
+                            .filter_map(|h| h.responses.last())
+                            .find(|r| r.operation == op)
+                    })
+                    .and_then(|r| r.frame.clone());
+                if let Some(frame) = frame {
+                    self.mod_unqueue(b.dest.session, &frame);
+                }
+                self.cancel_codex_answer(&b);
+                if self.awaiting_hand_input.contains(&op) {
+                    self.revoke_hand_answer(&b, "sending");
+                } else {
+                    self.set_batch(&b, "sending", "delivery_unknown", None);
+                }
+                self.answer_attempts.remove(&op);
+                continue;
+            }
             if expired
                 || !self.asker_available(&b)
                 || self.board.session(b.dest.session).is_some_and(|s| s.pane_key != b.pane)
@@ -171,6 +282,15 @@ impl Daemon {
         }
         for (t, op, _) in self.answer_operations("queued") {
             let Some(b) = self.batch(t, op) else { continue };
+            use super::super::mesophon::decisions::HandAuthority;
+            match self.batch_authority(&b) {
+                HandAuthority::Allowed => {}
+                HandAuthority::Revoked => {
+                    self.revoke_hand_answer(&b, "queued");
+                    continue;
+                }
+                HandAuthority::Held | HandAuthority::Elsewhere => continue,
+            }
             // The asker runs on another of the person's computers (T-1612
             // D2): the answer is that computer's to deliver.
             if self.board.session(b.dest.session).is_none() && self.seat_remote_owner(t).is_some() {
@@ -244,7 +364,24 @@ impl Daemon {
 
     pub(in crate::server) fn answer_probed(&mut self, b: Batch, key: Option<String>, probe: Probe) {
         self.answer_probes.remove(&b.operation);
+        if !self.board.ticket(b.ticket).is_some_and(|t| {
+            t.open_hands.iter().any(|h| {
+                h.status == "queued"
+                    && h.responses.last().is_some_and(|r| r.operation == b.operation)
+            })
+        }) {
+            return;
+        }
         let id = b.dest.session;
+        use super::super::mesophon::decisions::HandAuthority;
+        match self.batch_authority(&b) {
+            HandAuthority::Allowed => {}
+            HandAuthority::Revoked => {
+                self.revoke_hand_answer(&b, "queued");
+                return;
+            }
+            HandAuthority::Held | HandAuthority::Elsewhere => return,
+        }
         if !self.ready_for_answer(&b) || self.board.session(id).is_none_or(|s| s.pane_key != key) {
             return;
         }
@@ -285,10 +422,17 @@ impl Daemon {
             return;
         }
         self.answer_attempts.insert(b.operation, Instant::now());
+        if b.origin.is_some() {
+            self.awaiting_hand_input.insert(b.operation);
+        }
         let rec = self.board.session(id).expect("probed session matched its pane");
         if matches!(probe, Probe::Native) {
-            let frame = self.mod_enqueue(id, ModCommand::Submit { text: b.words.clone() });
-            self.set_batch(&b, "sending", "sending", Some(&frame));
+            let guard = b.origin.as_ref().map(|_| (b.ticket, b.operation));
+            let frame =
+                self.mod_enqueue_guarded(id, ModCommand::Submit { text: b.words.clone() }, guard);
+            if !self.set_batch(&b, "sending", "sending", Some(&frame)) && guard.is_some() {
+                self.mod_unqueue(id, &frame);
+            }
         } else if rec.kind == SessionKind::Codex {
             let Probe::Pane(pane) = probe else { unreachable!() };
             if self.codex_park(id, b.ticket, &b.words, Ack::HAND_ANSWER, false).is_ok() {
@@ -300,8 +444,34 @@ impl Daemon {
         } else if let Probe::Pane(pane) = probe {
             let backend = self.backend.clone();
             let tx = self.tx.clone();
+            let guarded = b.origin.is_some();
+            let sid = rec.sid16();
+            let kind = rec.kind;
             std::thread::spawn(move || {
-                if backend.paste_text(&pane, &b.words).is_err() {
+                let result = if guarded {
+                    key.as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("original pane unavailable"))
+                        .and_then(|key| {
+                            backend.reply_to_pane(&sid, key, &b.words, |pane, pasted| {
+                                let screen = backend.capture_input_screen(pane)?;
+                                anyhow::ensure!(
+                                    reply_box_ready(kind, &screen, &b.words, pasted),
+                                    "original composer unavailable"
+                                );
+                                let (permit, result) = std::sync::mpsc::sync_channel(1);
+                                tx.send(Msg::HandInputPermit(b.ticket, b.operation, permit))
+                                    .map_err(|_| anyhow::anyhow!("daemon unavailable"))?;
+                                anyhow::ensure!(
+                                    result.recv_timeout(Duration::from_secs(2)).unwrap_or(false),
+                                    "hand delivery refused"
+                                );
+                                Ok(())
+                            })
+                        })
+                } else {
+                    backend.paste_text(&pane, &b.words)
+                };
+                if result.is_err() {
                     let _ = tx.send(Msg::AnswerUnknown(b));
                 }
             });
@@ -337,7 +507,19 @@ impl Daemon {
             self.drop_owed(id);
             return false;
         };
-        if self.asker_available(&b)
+        use super::super::mesophon::decisions::HandAuthority;
+        let authority = self.batch_authority(&b);
+        if authority == HandAuthority::Held {
+            return false;
+        }
+        if authority == HandAuthority::Revoked && self.awaiting_hand_input.contains(&op) {
+            self.cancel_codex_answer(&b);
+            self.revoke_hand_answer(&b, "sending");
+            self.answer_attempts.remove(&op);
+            return false;
+        }
+        if authority == HandAuthority::Allowed
+            && self.asker_available(&b)
             && self.board.session(id).is_some_and(|s| s.pane_key == b.pane)
             && self
                 .answer_attempts
@@ -361,12 +543,32 @@ impl Daemon {
             return false;
         };
         self.cancel_codex_answer(&b);
-        self.set_batch(&b, "sending", "delivery_unknown", None);
+        self.answer_unknown(b);
         self.answer_attempts.remove(&op);
         true
     }
 
     pub(in crate::server) fn answer_unknown(&mut self, b: Batch) {
+        use super::super::mesophon::decisions::HandAuthority;
+        if self.awaiting_hand_input.contains(&b.operation) {
+            match self.batch_authority(&b) {
+                HandAuthority::Revoked => {
+                    self.revoke_hand_answer(&b, "sending");
+                    return;
+                }
+                HandAuthority::Held => {
+                    self.set_batch(&b, "sending", "queued", None);
+                    return;
+                }
+                HandAuthority::Allowed => {
+                    let next =
+                        if self.asker_available(&b) { "queued" } else { "asker_unavailable" };
+                    self.set_batch(&b, "sending", next, None);
+                    return;
+                }
+                HandAuthority::Elsewhere => return,
+            }
+        }
         self.set_batch(&b, "sending", "delivery_unknown", None);
     }
 
@@ -379,7 +581,8 @@ impl Daemon {
     ) {
         for (t, op, _) in self.answer_operations("sending") {
             let Some(b) = self.batch(t, op) else { continue };
-            if b.dest.session != id
+            if self.awaiting_hand_input.contains(&op)
+                || b.dest.session != id
                 || !self.asker_available(&b)
                 || self.board.session(id).is_none_or(|s| s.pane_key != b.pane)
             {
@@ -466,7 +669,8 @@ impl Daemon {
         };
         // The asker on another of the person's computers (T-1621 review):
         // the resend waits in the hands for that computer, as a send does.
-        let remote = self.seat_remote_recipient(t, b.dest.session, &b.dest.conversation).is_some();
+        let remote = b.origin.is_none()
+            && self.seat_remote_recipient(t, b.dest.session, &b.dest.conversation).is_some();
         if !accept || !(self.asker_available(&b) || remote) {
             return super::answers::error(
                 "resend requires duplicate confirmation and the original asker",
@@ -615,6 +819,25 @@ pub(in crate::server) enum Probe {
     Stale,
     Native,
     Pane(String),
+}
+
+pub(in crate::server) fn reply_box_ready(
+    kind: SessionKind,
+    screen: &mesimon_backend_tmux::InputScreen,
+    words: &str,
+    pasted: bool,
+) -> bool {
+    if !pasted {
+        return answer_box_empty(kind, screen);
+    }
+    match kind {
+        SessionKind::Agy => crate::agents::claude::composer::agy_input_active(screen),
+        SessionKind::Codex => crate::agents::codex::steer_holds(screen, Some(words)),
+        _ => {
+            crate::agents::read_box(kind, screen)
+                != crate::agents::claude::composer::Composer::Absent
+        }
+    }
 }
 
 pub(in crate::server) fn answer_box_empty(
