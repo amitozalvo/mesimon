@@ -58238,3 +58238,114 @@ Astra round 7 H7 and H8 (T-1612 R9-web, T-1624 note `01M8THR4MFWXRT64A6VWP1MZBJ`
   `webkit phone` cell alone, and failed the same way with the branch point's `store.js`, `board.js`
   and `cluster.js`. It passes when run on its own; it passed 136/136 on this branch earlier today.
   Unrelated to this change and named here, not fixed.
+## Teams: Astra round-7 Rust invariants (T-1672, 2026-12-02)
+
+This is the mesimon-crates half of Astra round 7 (T-1624 note `01M8THR4MFWXRT64A6VWP1MZBJ`). Its
+plan was revised by Carbon's joint review with T-1671 (note `01M8TM2X8NGRHZWC7X52NB46TJ`,
+revisions R1–R4).
+
+The `MESIMON_TEAMS=1` gate is unchanged. New fields are `#[serde(default)]`:
+- `SharedControlHost.retired`;
+- `SeatControlCache.downgraded`.
+
+`Control.effective`, `epoch` and `in_flight_epoch` are kept in memory only.
+
+**Wire, locked with T-1671.**
+- `SEAT_CONTROL_READER` goes from 3 to 4. A reader of 3 reads every empty board as retired, so it
+  holds the seat. The relay holds a bound host below 4. It never holds a publish with no binding,
+  whatever its `reader`.
+- A held host's `collect` is answered `mail []` and does not subscribe it. A held publish ends an
+  earlier subscription.
+- A batch is at most 16 envelopes, oldest first, and an empty collect is answered. The
+  subscription outlives a delivery, so a later deposit is pushed.
+- A solo board's `Host` frame leaves out `reader` and `hold`, Teams on or not.
+
+**What changed, by finding.**
+- **H1, an unknown board read as a retirement.**
+  - An empty `control_board` is a retirement only with `retired: true`. Without it the board is
+    unknown: an upgrade with no `confirmed_team`, or a first `Published` lost. The board last read
+    is then kept, with the incoming `reader`, `applied` and `grants`.
+  - A named board is never retired.
+  - With Remote Control off, `retired` is set only when no `Retired` of this host remains
+    (Carbon R1). A pre-R8 board disabled offline (`team_board: None`) therefore stays unknown until
+    the relay prunes it.
+  - Both retirement frames carry the reader when the board is bound or the seat is shared: the
+    Disable, and the retired `Online`.
+- **H3, a downgrade left the cached reader in force.**
+  - The author's own seat-control record below the rules is recorded before it is refused, as
+    `downgraded[author] = revision`. That happens only past `cas_revision`, so a replay records
+    nothing.
+  - It is saved in `team.json`; `is_empty` counts it (Carbon R2). Serving drops at once.
+  - Only that author's own compatible record at a later revision lets it go, never a sibling's
+    echo of its old entry. Departure and a forget let it go too.
+- **H4b, resumed delivery ran early and against withheld grants.**
+  - Served again, the publish goes alone. Parked mail, `Collect` and every held phone delivery
+    wait for the `Published` that answers an unheld publish of this serving epoch.
+  - Every serving change, `Offline`, `Disable` and a forget move the epoch (Carbon R3).
+  - `control_live()` holds the phone's deliveries, dialog answers, collects, mail, reconnections
+    and the Codex answer check. `control_admits` (stored, not withheld, and listed by that answer)
+    gates mail filing, a dialog answer, the artifact follow-up, the Codex answer, browser commands
+    and the transcript reply.
+  - `control_delivery_allowed`, run on every tick, cancels only once an answer leaves the browser
+    out. Before any answer it holds, so an `Offline` blip cancels nothing (Carbon R3).
+- **H4a, the last looks before a key.**
+  - `steer_allowed` refuses while held. A native steer held before its paste is parked with
+    `pending_submit` and keeps the phone's delivery (Carbon R4).
+  - Its Enter is neither pressed nor spent while held (`press_steer`, `steer_pressed`).
+  - `paste_at`'s agy-launch branch keeps the words in `owed.sent`, and `control_steer` counts them
+    as waiting, so the phone is not told `submitted` before the worker's look.
+  - Held before agy's paste, the words are parked again with their clocks. Held after it (D4), no
+    Enter goes, the words stay in the box, and the phone hears `unknown`.
+  - The staged queue's worker check moved to its pre-Enter look, so a pre-paste hold reads "ready
+    to retry".
+  - An artifact's phone follow-up waits up to its deadline, and its confirmation window starts
+    again. A confirm-only answer still settles while held.
+- **M5, a solo frame changed under Teams.** `control_reader` no longer reads `team::enabled()`.
+- **M6, `fake_relay.py`.**
+  - `MAIL_BATCH = 16`;
+  - `collect_answer` answers every collect;
+  - `live_push` keeps the subscription and never pushes to a held host;
+  - `take_host_publish` records `held` and ends the subscription;
+  - `host_left` ends it on a disconnect or a board switch;
+  - `shelf_items` serves no shelf while held;
+  - `MIN_SEAT_READER = 4`.
+
+**Refuted.**
+- Naming the unconfirmed board instead of an explicit flag. A board the relay never binds leaves a
+  sibling's revoke owed and retried forever (`stale_revision`), and it reopens T-1631 A-H6.
+- `control_admits` inside `control_delivery_allowed` (the first plan). The tick would cancel every
+  held delivery while the epoch is unanswered (Carbon R3).
+- An agy Enter after a held paste (D4). It needs a new Enter road, and the words are not lost: they
+  are in the box.
+
+**Tests changed by decision.**
+- `an_empty_board_lets_a_siblings_board_go_only_as_a_retirement` now needs `retired`.
+- `an_older_or_unheard_sibling_holds_remote_control`: a reconnection waits for the answer.
+- These hold→serve tests answer the publish before delivery (`answer_until_live`):
+  - `mail_waits_while_held_…`;
+  - `a_phone_ask_waits_while_held_and_is_kept`;
+  - `parked_phone_words_…` (both);
+  - `codex_input_waits_…`.
+- The seat bed carries the relay's answer (`effective`).
+- `fake_relay_test.py` cases at reader 3 moved to 4.
+
+**Mutations.** Each fix was reverted alone against its tests.
+- Rust: 35 mutations, 34 red. These cover H1, R1, M5, H3, R2, H4b, R3, H4a, R4 and D4.
+- The survivor is `!held` in the `Published` epoch match, and it is equivalent. A held publish is
+  sent only while not serving, and every serving change moves the epoch, so the epoch match already
+  refuses it. It stays as the direct guard.
+- `fake_relay.py`: 10 mutations, all red.
+- Not unit-tested: the staged queue's worker-side move, which runs on a worker thread. It is covered
+  through `prepare_staged_queue` and `agy_e2e`.
+
+**Checks.**
+- `cargo build --workspace`.
+- `cargo ut --no-fail-fast` was green but for one test.
+  `team::device::tests::a_device_file_round_trips_and_keeps_its_identity` hit sign-in lock
+  contention, in a file this ticket does not touch. It passed alone, a named rerun.
+- `fake_relay_test.py`: 49 tests.
+- E2E under `ci/test-run.py`, all green:
+  - board: `mesophon_multihost_e2e` 1, `relay_sign_in_e2e` 1, `team_full_sync_e2e` 3,
+    `team_adversarial_e2e` 1, `team_link_e2e` 3;
+  - agents: `agy_e2e` 66.
+- The full workspace suite is owed after merge (`server.rs` outside its tests).

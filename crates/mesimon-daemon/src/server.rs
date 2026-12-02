@@ -676,7 +676,14 @@ enum Msg {
     ),
     AgyQueueSent(uuid::Uuid, ulid::Ulid, Result<(), String>, Sender<Result<(), String>>),
     AgyQueueConfirmed(uuid::Uuid, ulid::Ulid),
-    AgyLaunchInput(uuid::Uuid, uuid::Uuid, Option<ulid::Ulid>, Option<String>, bool),
+    AgyLaunchInput(
+        uuid::Uuid,
+        uuid::Uuid,
+        Option<ulid::Ulid>,
+        Option<String>,
+        bool,
+        Option<agy_startup::HeldAt>,
+    ),
     AgyPublished(uuid::Uuid, uuid::Uuid, Result<(String, agy_startup::Publication), String>),
     /// The pane sampler's reads landed (T-857): `pane_facts`, `activity`,
     /// the startup and composer captures, `ps`, `server_alive` and the
@@ -2286,8 +2293,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 let _ = reply.send(d.staged_queue_sent(id, op, sent));
             }
             Msg::AgyQueueConfirmed(id, op) => d.confirm_staged_queue(id, op),
-            Msg::AgyLaunchInput(id, token, receipt, title, sent) => {
-                d.agy_launch_input_done(id, token, receipt, title, sent)
+            Msg::AgyLaunchInput(id, token, receipt, title, sent, held) => {
+                d.agy_launch_input_done(id, token, receipt, title, sent, held)
             }
             Msg::AgyPublished(id, token, result) => d.agy_published(id, token, result),
             Msg::PaneSampled(sample) => d.on_pane_sampled(*sample),
@@ -18113,6 +18120,9 @@ impl Daemon {
             }
             let mut owed = Owed::pasted(ticket, ack, now_ms());
             owed.sent_at = None;
+            // The words themselves, so a hold before the paste parks them
+            // again (T-1672, Carbon R4).
+            owed.sent = Some(Parked { text: text.to_owned(), brief: false, title: false });
             self.owed.insert(id, owed);
             self.agy_launch_input(id, token, text.to_owned(), None);
             return Ok(());
@@ -18506,6 +18516,14 @@ impl Daemon {
     /// answer it for the person. A sampled screen from after the paste
     /// (`want_codex_inputs`) showing the box empty spares that read.
     fn press_steer(&mut self, id: uuid::Uuid, now: u64) -> bool {
+        // A phone's pasted words wait in the box while the seat holds Remote
+        // Control (T-1672, Astra round 7 H4): no Enter, and no press spent.
+        if self.control_delivery_held(id) {
+            if let Some(owed) = self.owed.get_mut(&id) {
+                owed.next_press = Some(now + SUBMIT_RETRY_MS);
+            }
+            return false;
+        }
         let Some(rec) = self.board.session(id) else {
             self.owed.remove(&id);
             return false;

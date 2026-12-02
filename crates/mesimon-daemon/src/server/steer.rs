@@ -11,6 +11,14 @@ pub(super) struct Attempt {
     bound: Option<codex::dispatch::Action>,
 }
 
+#[cfg(test)]
+impl Attempt {
+    /// A native steer's paste attempt, its caller's answer dropped.
+    pub(super) fn for_test(session: uuid::Uuid, receipt: ulid::Ulid) -> Self {
+        Attempt { session, receipt, result: channel().0, bound: None }
+    }
+}
+
 /// Use tmux's immutable pane id for the keys, even when a wake reuses the
 /// session name. Older session records learn the current key on the worker.
 pub(super) fn target(
@@ -64,9 +72,18 @@ impl Daemon {
     /// A steer's press worker finished (`Msg::SteerPressed`): the press is
     /// finished where the seat still owes that receipt.
     pub(super) fn steer_pressed(&mut self, id: uuid::Uuid, receipt: ulid::Ulid) {
-        if self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt)
-            && self.finish_steer_press(id, now_ms())
-        {
+        if !self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
+            return;
+        }
+        // The worker's last look found the seat held (T-1672, Astra round 7
+        // H4): no Enter went in, and none is spent; it is pressed once live.
+        if self.control_delivery_held(id) {
+            if let Some(owed) = self.owed.get_mut(&id) {
+                owed.next_press = Some(now_ms() + super::SUBMIT_RETRY_MS);
+            }
+            return;
+        }
+        if self.finish_steer_press(id, now_ms()) {
             self.persist_sessions();
             self.broadcast();
         }
@@ -335,6 +352,13 @@ impl Daemon {
         id: uuid::Uuid,
         receipt: ulid::Ulid,
     ) -> Result<(), String> {
+        // A worker's last look before a key (T-1672, Astra round 7 H4): a
+        // hold that began after it started stops it here, the words kept.
+        if self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt)
+            && self.control_delivery_held(id)
+        {
+            return Err(super::REMOTE_CONTROL_HELD.into());
+        }
         if !self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt)
             || !self.control_delivery_allowed(id)
         {
@@ -415,6 +439,22 @@ impl Daemon {
                 owed.screen_after = now;
                 owed.next_press = Some(now + SUBMIT_RETRY_MS);
                 self.control_pasted(id);
+            }
+            // Held before the paste (both of the worker's looks come first,
+            // T-1672, Astra round 7 H4): nothing went in. The words are
+            // parked, as a deferred Codex input's are, and the seat's idle
+            // input sends them once it may; the phone's delivery is kept.
+            Err(message) if message == super::REMOTE_CONTROL_HELD => {
+                if owed.parked.is_none() {
+                    owed.parked = owed.sent.take();
+                }
+                owed.sent = None;
+                owed.sent_at = None;
+                owed.steer = None;
+                owed.next_press = None;
+                if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
+                    rec.pending_submit = true;
+                }
             }
             Err(message) => {
                 let ticket = owed.ticket;

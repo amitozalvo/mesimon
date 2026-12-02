@@ -137,6 +137,15 @@ fn deliver_from_composer(
     })
 }
 
+/// Where a launch input's worker found the seat holding Remote Control
+/// (T-1672, Astra round 7 H4): before its paste nothing went in; before its
+/// Enter the words are in the box, unsent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldAt {
+    BeforePaste,
+    BeforeEnter,
+}
+
 const CHECK_DELIVERY: &str = "check delivery";
 const RETRY_READY: &str = "ready to retry";
 
@@ -277,10 +286,15 @@ impl Daemon {
                         let (reply, permit) = channel();
                         tx.send(Msg::AgyQueuePrepared(id, receipt, transcript, boundary, reply))
                             .map_err(|_| anyhow::anyhow!("daemon stopped"))?;
+                        // The checkpoint asked the seat (`steer_allowed`)
+                        // before saving the dispatch: a hold there leaves the
+                        // words queued to retry (T-1672, Carbon R4).
                         permit.recv()?.map_err(anyhow::Error::msg)?;
                         before_paste = false;
+                        Ok(())
+                    } else {
+                        steer::check(&tx, id, receipt).map_err(anyhow::Error::msg)
                     }
-                    steer::check(&tx, id, receipt).map_err(anyhow::Error::msg)
                 })
             };
             let sent = send().map_err(|e| e.to_string());
@@ -557,14 +571,25 @@ impl Daemon {
         }
         std::thread::spawn(move || {
             let seat = stage(id, token);
+            let (mut looks, mut held) = (0u8, None);
             let sent = deliver_from_composer(&tm, &seat, &words, title.is_none(), |_| {
+                looks += 1;
                 if let Some(receipt) = receipt {
-                    steer::check(&tx, id, receipt).map_err(anyhow::Error::msg)?;
+                    if let Err(e) = steer::check(&tx, id, receipt) {
+                        if e == super::REMOTE_CONTROL_HELD {
+                            held = Some(if looks == 1 {
+                                HeldAt::BeforePaste
+                            } else {
+                                HeldAt::BeforeEnter
+                            });
+                        }
+                        return Err(anyhow::Error::msg(e));
+                    }
                 }
                 Ok(())
             })
             .map_err(|e| e.to_string());
-            let _ = tx.send(Msg::AgyLaunchInput(id, token, receipt, title, sent.is_ok()));
+            let _ = tx.send(Msg::AgyLaunchInput(id, token, receipt, title, sent.is_ok(), held));
             let _ = result.send(sent);
         });
     }
@@ -576,6 +601,7 @@ impl Daemon {
         receipt: Option<ulid::Ulid>,
         title: Option<String>,
         sent: bool,
+        held: Option<HeldAt>,
     ) {
         if let Some(effects) = receipt.and_then(|op| self.steer_effects.remove(&op)) {
             for apply in effects {
@@ -603,9 +629,30 @@ impl Daemon {
                     rec.ticket_read = true;
                 }
             }
+        } else if held == Some(HeldAt::BeforePaste) {
+            // Nothing went in (T-1672, Carbon R4): the words are parked
+            // again, with their clocks, and the agy road sends them once the
+            // seat serves; the phone's delivery is kept.
+            rec.pending_submit = true;
+            if let Some(owed) = self.owed.get_mut(&id) {
+                if owed.parked.is_none() {
+                    owed.parked = owed.sent.take();
+                }
+                owed.sent = None;
+                owed.sent_at = None;
+                let now = now_ms();
+                owed.next_press = Some(now + SUBMIT_RETRY_MS);
+                owed.ready_by = Some(now + composer_wait_ms());
+            }
         } else {
             rec.detail =
                 Some("launch interrupted ∙ check the original pane before resending".into());
+            // Pasted and held before its Enter (T-1672, D4): no Enter goes,
+            // the words stay in the box, and the phone hears `unknown`.
+            if held == Some(HeldAt::BeforeEnter) {
+                self.control_pasted(id);
+                self.control_cancel(id);
+            }
             self.drop_owed(id);
         }
         self.settle_agy_clear(id);

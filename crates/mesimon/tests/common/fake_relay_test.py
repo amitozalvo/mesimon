@@ -7,8 +7,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_relay import (  # noqa: E402
-    host_publish_verdict, live_binding, mail_offered, publish_effective, publish_held,
-    take_host_publish, unbound_control_verdict, welcome_verdict, withheld_after)
+    MAIL_BATCH, collect_answer, host_left, host_publish_verdict, live_binding, live_push, mail_offered,
+    publish_effective, publish_held, shelf_items, take_host_publish, unbound_control_verdict,
+    welcome_verdict, withheld_after)
 
 BOARD = "aa" * 16
 OTHER = "bb" * 16
@@ -202,10 +203,16 @@ class HeldPublish(unittest.TestCase):
     def test_a_bound_host_below_the_rules_is_held(self):
         self.assertTrue(publish_held(False, 0, BOARD))
         self.assertTrue(publish_held(False, 2, BOARD))
-        self.assertFalse(publish_held(False, 3, BOARD))
+        # T-1672: a reader of 3 reads an unknown board as retired.
+        self.assertTrue(publish_held(False, 3, BOARD))
+        self.assertFalse(publish_held(False, 4, BOARD))
 
     def test_an_unbound_solo_board_without_a_reader_is_taken(self):
         self.assertFalse(publish_held(False, 0, None))
+
+    def test_an_unbound_board_is_never_held_for_its_reader(self):
+        for reader in (0, 3, 4):
+            self.assertFalse(publish_held(False, reader, None), reader)
 
     def test_a_held_publish_lets_go_of_nothing(self):
         h = self.record()
@@ -228,8 +235,8 @@ class HeldPublish(unittest.TestCase):
     def test_an_active_omission_after_a_hold_lets_go(self):
         h = self.record()
         tick = self.clock()
-        take_host_publish(h, {"hold": True, "reader": 3}, BOARD, {}, tick)
-        wire = {"reader": 3, "devices": ["phone"], "invites": []}
+        take_host_publish(h, {"hold": True, "reader": 4}, BOARD, {}, tick)
+        wire = {"reader": 4, "devices": ["phone"], "invites": []}
         self.assertEqual(take_host_publish(h, wire, BOARD, {}, tick), ["phone"])
         self.assertEqual(h["withheld_at"], {})
         self.assertEqual(set(h["shelves"]), {"phone"})
@@ -248,7 +255,7 @@ class HeldPublish(unittest.TestCase):
 
     def test_a_retirement_at_the_rules_prunes(self):
         h = self.record()
-        wire = {"reader": 3, "devices": [], "invites": []}
+        wire = {"reader": 4, "devices": [], "invites": []}
         self.assertEqual(take_host_publish(h, wire, BOARD, {}, self.clock()), [])
         self.assertEqual(h["withheld_at"], {})
         self.assertEqual(h["shelves"], {})
@@ -267,6 +274,91 @@ class MailOffered(unittest.TestCase):
 
     def test_a_live_push_sends_only_what_waits(self):
         self.assertEqual(mail_offered(self.mail(), False), ["w"])
+
+
+class Collect(unittest.TestCase):
+    """A host's `collect` (T-1672, as T-1671): batches of 16, an empty one
+    answered, the subscription kept, and nothing for a held host."""
+
+    def record(self, n=0, held=False):
+        mail = {f"m{i:02}": {"stage": "waiting", "device": "phone", "envelope": i}
+                for i in range(n)}
+        return {"conn": object(), "collecting": False, "held": held, "mail": mail,
+                "devices": {"phone"}, "shelves": {"phone": {"s1": {"id": "s1"}}}}
+
+    def ids(self, frame):
+        return [item["envelope"] for item in frame["items"]]
+
+    def test_seventeen_waiting_go_as_sixteen_then_one(self):
+        self.assertEqual(MAIL_BATCH, 16)
+        h = self.record(17)
+        first = collect_answer(h)
+        self.assertEqual(self.ids(first), list(range(16)), "oldest first")
+        for i in range(16):
+            h["mail"][f"m{i:02}"]["stage"] = "answered"
+        self.assertEqual(self.ids(collect_answer(h)), [16])
+
+    def test_an_empty_collect_is_answered(self):
+        h = self.record()
+        self.assertEqual(collect_answer(h), {"kind": "mail", "items": []})
+        self.assertTrue(h["collecting"])
+
+    def test_the_subscription_outlives_a_delivery(self):
+        h = self.record(1)
+        collect_answer(h)
+        self.assertTrue(h["collecting"], "still subscribed after a batch")
+        h["mail"]["late"] = {"stage": "waiting", "device": "phone", "envelope": 99}
+        self.assertEqual(self.ids(live_push(h)), [99])
+        self.assertTrue(h["collecting"])
+        self.assertIsNone(live_push(h), "nothing waits")
+
+    def test_a_held_host_collects_nothing_and_is_not_subscribed(self):
+        h = self.record(3, held=True)
+        self.assertEqual(collect_answer(h), {"kind": "mail", "items": []})
+        self.assertFalse(h["collecting"])
+        self.assertTrue(all(m["stage"] == "waiting" for m in h["mail"].values()), "kept")
+        h["collecting"] = True
+        self.assertIsNone(live_push(h), "no push to a held host")
+
+    def test_a_held_publish_ends_the_subscription(self):
+        h = self.record(1)
+        h.update({"invites": set(), "withheld_at": {}, "invites_seen": {}})
+        collect_answer(h)
+        take_host_publish(h, {"hold": True, "reader": 4}, BOARD, {}, lambda: 1)
+        self.assertTrue(h["held"])
+        self.assertFalse(h["collecting"])
+        take_host_publish(h, {"reader": 4, "devices": ["phone"], "invites": []}, BOARD, {},
+                          lambda: 2)
+        self.assertFalse(h["held"])
+        self.assertEqual(self.ids(collect_answer(h)), [0], "served again, collected again")
+
+    def test_the_hosts_leaving_ends_the_subscription(self):
+        conn, other = object(), object()
+        h = self.record(1)
+        h["conn"] = (conn, None)
+        collect_answer(h)
+        host_left(h, other)
+        self.assertTrue(h["collecting"], "another connection's leaving is not this one's")
+        host_left(h, conn)
+        self.assertIsNone(h["conn"])
+        self.assertFalse(h["collecting"])
+        h["mail"]["late"] = {"stage": "waiting", "device": "phone", "envelope": 9}
+        self.assertIsNone(live_push(h))
+
+    def test_a_held_boards_shelf_reads_empty_and_is_kept(self):
+        h = self.record()
+        h.update({"invites": set(), "withheld_at": {}, "invites_seen": {}})
+        self.assertEqual(shelf_items(h, "phone"), [{"id": "s1"}])
+        take_host_publish(h, {"hold": True, "reader": 4}, BOARD, {}, lambda: 1)
+        self.assertEqual(shelf_items(h, "phone"), [])
+        h["devices"] = {"phone"}
+        self.assertEqual(shelf_items(h, "phone"), [], "held, whatever the list")
+        self.assertIn("phone", h["shelves"], "kept")
+        take_host_publish(h, {"reader": 4, "devices": ["phone"], "invites": []}, BOARD, {},
+                          lambda: 2)
+        self.assertEqual(shelf_items(h, "phone"), [{"id": "s1"}])
+        self.assertEqual(shelf_items(h, "laptop"), [], "never listed")
+        self.assertEqual(shelf_items(None, "phone"), [])
 
 
 if __name__ == "__main__":

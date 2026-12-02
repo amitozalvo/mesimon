@@ -25,7 +25,12 @@ pub const RECORD_SCHEMA: u32 = 3;
 /// no withdrawal is let go; it collects no mail while held; and its entry
 /// keeps naming its control board until it retires it, so an entry with no
 /// board from a reader of 3 is a retirement, and from one below a lapse.
-pub const SEAT_CONTROL_READER: u32 = 3;
+///
+/// 4 (T-1672, Astra round 7): an entry with no board is a retirement only
+/// where it says so ([`SharedControlHost::retired`]); without it the board
+/// is unknown (an upgrade, a lost first acknowledgment) and the last one
+/// read is kept. A reader of 3 reads every empty board as retired.
+pub const SEAT_CONTROL_READER: u32 = 4;
 
 /// The cap on a seat's shared `CROWN.md`: a note's, so the crown doc reads
 /// and caps as a note does.
@@ -541,6 +546,12 @@ pub struct SharedControlHost {
     /// pairing again replaced leaves it once no computer holds it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<String>,
+    /// This host has no control board, its last one retired with the relay
+    /// (T-1672, Astra round 7 H1): the seat forgets the board it knew. An
+    /// empty `control_board` without it is unknown, and the board last read
+    /// is kept, so a sibling's withdrawal still reaches its shelves.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retired: bool,
 }
 
 /// One browser of the seat's Remote Control (T-1620). Keys and ids hex.
@@ -1153,6 +1164,7 @@ mod tests {
                     applied: Some([("11".repeat(16), 3)].into()),
                     reader: SEAT_CONTROL_READER,
                     grants: vec!["88".repeat(16)],
+                    retired: false,
                 }],
                 peers: vec![SharedControlPeer {
                     device: "33".repeat(16),

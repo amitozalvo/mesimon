@@ -133,7 +133,7 @@ def publish_effective(submitted, withheld_at, invites_seen, pair_hashes):
     return effective, readmit
 
 
-MIN_SEAT_READER = 3
+MIN_SEAT_READER = 4
 
 
 def publish_held(hold, reader, binding):
@@ -165,7 +165,12 @@ def take_host_publish(h, wire, binding, pairs, tick):
     if publish_held(wire.get("hold", False), wire.get("reader", 0), binding):
         h["invites"] = set()
         h["devices"] = set()
+        # A held host collects nothing: a subscription from before ends
+        # (T-1672, as T-1671).
+        h["held"] = True
+        h["collecting"] = False
         return []
+    h["held"] = False
     invites = list(wire.get("invites", []))
     h["invites"] = set(invites)
     submitted = wire.get("devices", [])
@@ -182,16 +187,65 @@ def take_host_publish(h, wire, binding, pairs, tick):
     return effective
 
 
-def mail_offered(mail, resend):
-    """The envelope ids a host is sent now, each marked `sent` (T-497): what
-    waits, and on a `collect` also what was sent and never answered
-    (`resend`, T-1669, as the relay's `mail_pending`), since a held host
-    keeps it unanswered. A deposit's live push sends only what waits."""
+MAIL_BATCH = 16
+
+
+def mail_offered(mail, resend, limit=MAIL_BATCH):
+    """The envelope ids a host is sent now, oldest first and at most
+    `limit` of them (T-1672, as the relay's batch), each marked `sent`
+    (T-497): what waits, and on a `collect` also what was sent and never
+    answered (`resend`, T-1669), since a held host keeps it unanswered. A
+    deposit's live push sends only what waits."""
     stages = ("waiting", "sent") if resend else ("waiting",)
-    ids = [i for i, m in mail.items() if m["stage"] in stages]
+    ids = [i for i, m in mail.items() if m["stage"] in stages][:limit]
     for i in ids:
         mail[i]["stage"] = "sent"
     return ids
+
+
+def mail_frame(mail, ids):
+    return {"kind": "mail", "items": [
+        {"device": mail[i]["device"], "envelope": mail[i]["envelope"]} for i in ids]}
+
+
+def collect_answer(h):
+    """A host's `collect` on its control board's record `h` (T-1672, as
+    T-1671): always answered, an empty batch included. Held, it gets no
+    mail and is not subscribed; otherwise it gets up to a batch and stays
+    subscribed, so a later deposit is pushed to it."""
+    if h.get("held"):
+        h["collecting"] = False
+        return {"kind": "mail", "items": []}
+    h["collecting"] = True
+    return mail_frame(h["mail"], mail_offered(h["mail"], True))
+
+
+def live_push(h):
+    """What a deposit pushes to a subscribed host, or None (T-1672): only
+    what waits, at most a batch, never to a held host. The subscription
+    stays."""
+    if not h.get("conn") or not h.get("collecting") or h.get("held"):
+        return None
+    ids = mail_offered(h["mail"], False)
+    return mail_frame(h["mail"], ids) if ids else None
+
+
+def host_left(h, conn):
+    """The host connection `conn` no longer serves the board `h` (a
+    disconnect, or a publish of another board): its collect subscription
+    ends with it (T-1672, as T-1671)."""
+    if h and h.get("conn") and h["conn"][0] is conn:
+        h["conn"] = None
+        h["collecting"] = False
+
+
+def shelf_items(h, dev):
+    """A browser's offline shelf read on a control board (T-1672, as
+    T-1671): nothing while the board's host is held or the browser is not
+    served; the shelf itself is kept."""
+    if h is None or h.get("held") or dev not in h["devices"]:
+        return []
+    return list(h["shelves"].get(dev, {}).values())
 
 
 def withheld_after(withheld_at, submitted, readmit):
@@ -335,7 +389,7 @@ def main():
         """The relay's record of one control board (under `mu`)."""
         return state["hosts"].setdefault(board, {
             "conn": None, "device": None, "devices": set(), "invites": set(),
-            "collecting": False, "mail": {}, "shelves": {},
+            "collecting": False, "held": False, "mail": {}, "shelves": {},
             # T-1665: when each browser was withdrawn here, and when each
             # invite was first listed, on one clock.
             "withheld_at": {}, "invites_seen": {},
@@ -367,21 +421,13 @@ def main():
         h = state["hosts"].get(board)
         return h["conn"] if h else None
 
-    def send_mail(board, resend=False):
-        """Waiting envelopes to a collecting, connected host (under `mu`).
-        A `collect` offers again what was sent and never answered (`resend`,
-        T-1669, as the relay's `mail_pending`): a host held when it arrived
-        kept it unanswered; a deposit's live push sends only what waits."""
+    def send_mail(board):
+        """A deposit's live push to a subscribed, connected host (under
+        `mu`): `live_push`."""
         h = state["hosts"].get(board)
-        if not h or not h["conn"] or not h["collecting"]:
-            return
-        ids = mail_offered(h["mail"], resend)
-        if not ids:
-            return
-        items = [{"device": h["mail"][i]["device"], "envelope": h["mail"][i]["envelope"]}
-                 for i in ids]
-        h["collecting"] = False
-        ws_send(h["conn"][0], h["conn"][1], json.dumps({"kind": "mail", "items": items}))
+        frame = live_push(h) if h else None
+        if frame is not None:
+            ws_send(h["conn"][0], h["conn"][1], json.dumps(frame))
 
     def purge_control_peer(board, browser):
         """`revoke_control_peer`: the browser leaves the board's ACL, its
@@ -910,9 +956,7 @@ def main():
                             dump_control()
                             break
                         if board is not None and board != wire["board"]:
-                            old = state["hosts"].get(board)
-                            if old and old["conn"] and old["conn"][0] is conn:
-                                old["conn"] = None
+                            host_left(state["hosts"].get(board), conn)
                         board = wire["board"]
                         h = control_board(board)
                         h["conn"] = (conn, wlock)
@@ -932,9 +976,7 @@ def main():
                         ws_send(conn, wlock, json.dumps({"kind": "published", "devices": effective}))
                     elif kind == "collect":
                         h = control_board(wire["board"])
-                        h["collecting"] = True
-                        if any(m["stage"] in ("waiting", "sent") for m in h["mail"].values()):
-                            send_mail(wire["board"], resend=True)
+                        ws_send(conn, wlock, json.dumps(collect_answer(h)))
                     elif kind == "collected" and board is not None:
                         h = control_board(board)
                         r = wire["receipt"]
@@ -983,10 +1025,7 @@ def main():
         finally:
             with mu:
                 if board is not None:
-                    h = state["hosts"].get(board)
-                    if h and h["conn"] and h["conn"][0] is conn:
-                        h["conn"] = None
-                        h["collecting"] = False
+                    host_left(state["hosts"].get(board), conn)
                 dump_control()
 
     def serve_browser(conn, wlock, reg, cred, is_browser_cred):
@@ -1100,10 +1139,7 @@ def main():
                                 items.append(item)
                         reply({"kind": "mailbox", "board": wire["board"], "items": items})
                     elif kind == "peek":
-                        h = state["hosts"].get(wire["board"])
-                        items = []
-                        if h is not None and dev in h["devices"]:
-                            items = list(h["shelves"].get(dev, {}).values())
+                        items = shelf_items(state["hosts"].get(wire["board"]), dev)
                         reply({"kind": "shelf", "board": wire["board"], "items": items, "last": True})
                     dump_control()
         finally:

@@ -4919,6 +4919,60 @@ fn a_seat_control_copy_without_its_authors_reader_is_refused() {
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
 }
 
+/// T-1672 (Astra round 7 H3, Carbon R2): a sibling's own record below the
+/// rules is refused and recorded, so its older reader-4 entry no longer
+/// stands for it; a replay no newer than what was taken or refused records
+/// nothing; a third computer's copy echoing its old entry lets nothing go;
+/// its own newer compatible record does.
+#[test]
+fn a_siblings_downgrade_is_recorded_and_only_its_own_record_lets_it_go() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
+        host: keys.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
+    let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
+    let r =
+        b.seat_record(&studio, &seat, object, 5, copy(vec![entry(&studio, SEAT_CONTROL_READER)]));
+    b.apply(r);
+    assert_eq!(mark(&b), None);
+    // A replay older than what was taken records nothing.
+    let r = b.seat_record(&studio, &seat, object, 4, copy(vec![entry(&studio, 3)]));
+    b.apply(r);
+    assert_eq!(mark(&b), None, "older than the accepted floor");
+    // Rolled back: refused, recorded, and kept in team.json.
+    let r = b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)]));
+    b.apply(r);
+    assert_eq!(mark(&b), Some(6));
+    let saved = &b.d.team.state.as_ref().unwrap().seat_control.downgraded;
+    assert_eq!(saved.get(&studio.id().to_hex()), Some(&6));
+    // The same record again, refused at its head: nothing moves.
+    let r = b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)]));
+    b.apply(r);
+    assert_eq!(mark(&b), Some(6));
+    // The laptop's copy echoes the studio's old entry: not the studio's word.
+    let echo = vec![entry(&laptop, SEAT_CONTROL_READER), entry(&studio, SEAT_CONTROL_READER)];
+    let r = b.seat_record(&laptop, &seat, object, 7, copy(echo));
+    b.apply(r);
+    assert_eq!(mark(&b), Some(6), "a sibling's echo lifts nothing");
+    b.restart_state();
+    let kept = &b.d.team.state.as_ref().unwrap().seat_control.downgraded;
+    assert_eq!(kept.get(&studio.id().to_hex()), Some(&6), "across a restart");
+    // The studio's own newer compatible record lets it go.
+    let r =
+        b.seat_record(&studio, &seat, object, 8, copy(vec![entry(&studio, SEAT_CONTROL_READER)]));
+    b.apply(r);
+    assert_eq!(mark(&b), None);
+}
+
 /// T-1665 (Astra M3, I12): a seat-control copy past what a sibling takes,
 /// wrapper included, is never offered; the team error says so.
 #[test]

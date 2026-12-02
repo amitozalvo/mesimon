@@ -424,6 +424,13 @@ pub struct SeatControlCache {
     /// named one is, once every computer acknowledges it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sweeps: BTreeMap<String, u64>,
+    /// Seat computer id hex → the revision of its own seat-control record
+    /// that said it reads below the seat's rules (T-1672, Astra round 7
+    /// H3): the record is refused, and while marked this computer holds,
+    /// whatever its older entry said. Let go by that computer's own
+    /// compatible record at a later revision, or its departure. Local only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub downgraded: BTreeMap<String, u64>,
 }
 
 /// The legacy clock watermark's cap (T-1636): older builds' copy only.
@@ -453,6 +460,7 @@ impl SeatControlCache {
             && self.acked.is_empty()
             && self.done.is_empty()
             && self.sweeps.is_empty()
+            && self.downgraded.is_empty()
     }
     /// The bucket `device` (hex) folds into: its first byte, mod
     /// [`REVOKED_BUCKETS`]; a device id is a hash, so they spread evenly.
@@ -596,6 +604,8 @@ impl SeatControlCache {
             v.retain(|by, _| computers.contains(by));
         }
         self.withdrawals.retain(|_, v| !v.is_empty());
+        // A departed computer's downgrade holds the seat no more (T-1672).
+        self.downgraded.retain(|by, _| computers.contains(by));
         let mut sweep = false;
         for (by, g) in std::mem::take(&mut self.sweeps) {
             if computers.contains(&by) {
@@ -1638,5 +1648,25 @@ mod tests {
         let departed = cache.done.keys().filter(|k| **k != me).count();
         assert_eq!(departed, DEPARTED_KEEP);
         assert!(!cache.done.contains_key(&gone), "the lowest let go");
+    }
+
+    /// T-1672 (Carbon R2): a downgrade alone keeps the seat copy in
+    /// `team.json`, and a departed computer's downgrade goes with it.
+    #[test]
+    fn a_downgrade_is_kept_and_goes_with_its_computer() {
+        let cache =
+            SeatControlCache { downgraded: [("aa".repeat(16), 3)].into(), ..Default::default() };
+        assert!(!cache.is_empty(), "a save keeps it");
+        let text = serde_json::to_string(&cache).unwrap();
+        let back: SeatControlCache = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, cache);
+        let (me, here, gone) = ("11".repeat(16), "22".repeat(16), "33".repeat(16));
+        let mut cache = SeatControlCache {
+            downgraded: [(here.clone(), 4), (gone.clone(), 5)].into(),
+            ..Default::default()
+        };
+        let now: BTreeSet<String> = [me.clone(), here.clone()].into();
+        cache.keep_computers(&now, &me, 30);
+        assert_eq!(cache.downgraded, [(here, 4)].into());
     }
 }

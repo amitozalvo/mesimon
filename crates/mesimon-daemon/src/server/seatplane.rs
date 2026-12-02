@@ -616,11 +616,7 @@ impl Daemon {
             // the seat's rules (T-1665, Astra H1): an older build's copy is
             // not read, and while it is of the seat nothing is served.
             SharedObject::SeatControl(c) => {
-                record.object == ObjectId(SEAT_CONTROL_OBJECT)
-                    && c.hosts.iter().any(|h| {
-                        h.host == author.to_hex()
-                            && h.reader >= mesimon_core::team::SEAT_CONTROL_READER
-                    })
+                record.object == ObjectId(SEAT_CONTROL_OBJECT) && reads_seat_rules(c, &author)
             }
             SharedObject::SeatPresence(p) => {
                 record.object == ObjectId::seat_presence(author) && p.host == author.to_hex()
@@ -636,6 +632,19 @@ impl Daemon {
             _ => MAX_OBJECT_BYTES + 4096,
         };
         if !fits || size > limit || !clean_strings(&value) {
+            // The author's own record says it reads below the seat's rules
+            // (T-1672, Astra round 7 H3): refused, and recorded first, so
+            // its older entry no longer stands for it and this computer
+            // holds. Only a record newer than any taken or refused here.
+            let hex = record.object.to_hex();
+            if let SharedObject::SeatControl(c) = &body.object {
+                if record.object == ObjectId(SEAT_CONTROL_OBJECT)
+                    && !reads_seat_rules(c, &author)
+                    && state.cas_revision(&hex).is_none_or(|r| record.revision > r)
+                {
+                    self.control_seat_downgraded(author, record.revision);
+                }
+            }
             self.feed.board_detail(
                 "mesimon",
                 "team_seat_refused",
@@ -652,6 +661,12 @@ impl Daemon {
         if matches!(&body.object, SharedObject::SeatHands(h) if self.board.ticket(h.ticket).is_none())
         {
             return ApplyOutcome::Deferred;
+        }
+        // The author's own compatible record, newer than its downgrade, lets
+        // that downgrade go (T-1672, Carbon R2): never another host's entry
+        // in it, which may echo what that host said before.
+        if let SharedObject::SeatControl(_) = &body.object {
+            self.control_seat_upgraded(author, record.revision);
         }
         let old = self.team.state.clone();
         // Nothing goes out while the sibling's record is taken: this
@@ -844,4 +859,12 @@ impl Daemon {
             conversation: conversation.to_owned(),
         })
     }
+}
+
+/// Whether a seat-control copy's author says, in its own entry, that it
+/// enforces the seat's rules (T-1665, Astra H1).
+fn reads_seat_rules(c: &mesimon_core::team::SharedSeatControl, author: &DeviceId) -> bool {
+    c.hosts
+        .iter()
+        .any(|h| h.host == author.to_hex() && h.reader >= mesimon_core::team::SEAT_CONTROL_READER)
 }
