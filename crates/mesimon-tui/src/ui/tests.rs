@@ -1704,18 +1704,50 @@ fn a_ticket_another_computer_holds_wears_its_host_badge() {
 /// remains readable through its last word at the width of the live report.
 #[test]
 fn a_remote_seat_shows_where_to_open_it_and_wraps_the_start_refusal() {
-    let mut app = app_seat_runs();
-    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+    let ticket = ulid_n(1);
     for (awake, state) in [(true, "running"), (false, "asleep")] {
-        app.team.board.as_mut().unwrap().remote_runs[0].awake = awake;
-        app.status = format!("T-1 is held on Studio ({state}): its session or worktree is on that computer, and a start here would run a second agent for it. It starts or wakes on Studio.");
-        let lines = render(&app, 120, 30);
-        let page = lines.join("\n");
-        assert!(page.contains(&format!("Studio · {state}")));
-        assert!(page.contains("Open it there or via Remote Control."));
-        assert!(!page.contains("no agent yet") && !page.contains("enter start agent"));
-        let footer = lines[28..].iter().map(|s| s.trim()).collect::<Vec<_>>().join(" ");
-        assert_eq!(footer, app.status);
+        for noted in [false, true] {
+            let mut app = app_seat_runs();
+            app.team.board.as_mut().unwrap().remote_runs[0].awake = awake;
+            if noted {
+                app.board_mut()
+                    .ticket_mut(ticket)
+                    .unwrap()
+                    .notes
+                    .push(note_meta(90, "Brief", "local"));
+                app.remember_note(
+                    ulid_n(90),
+                    1,
+                    Some(crate::peek::sanitize("A note on the ticket.")),
+                );
+            }
+            app.open_page(ticket);
+            assert!(app.status.is_empty());
+            let lines = render(&app, 120, 30);
+            let page = lines.join("\n");
+            let (_, preview) = page.split_once("PREVIEW").expect("remote ticket preview");
+            assert!(preview.contains(&format!("Studio · {state}")), "{page}");
+            assert!(preview.contains("Open it there or via Remote Control."), "{page}");
+            for absent in ["+ agent session", "enter start agent", "^r tier", "no agent yet"] {
+                assert!(!page.contains(absent), "{absent} on the fresh page:\n{page}");
+            }
+
+            assert!(app.mascot.borrow().is_none(), "unexpected egg on the rail:\n{page}");
+            if noted {
+                press(&mut app, 'j');
+                let note = render(&app, 120, 30).join("\n");
+                assert!(
+                    note.contains("DESCRIPTION") && note.contains("A note on the ticket."),
+                    "{note}"
+                );
+                press(&mut app, 'k');
+            }
+
+            app.status = format!("T-1 is held on Studio ({state}): its session or worktree is on that computer, and a start here would run a second agent for it. It starts or wakes on Studio.");
+            let lines = render(&app, 120, 30);
+            let footer = lines[28..].iter().map(|s| s.trim()).collect::<Vec<_>>().join(" ");
+            assert_eq!(footer, app.status);
+        }
     }
 }
 

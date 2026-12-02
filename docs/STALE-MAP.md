@@ -59363,3 +59363,12 @@ checking at submission, and an older host can keep reporting submission after a 
 The paired daemon's separate cursor diagnostic returned the appended wake, reply and
 person's prompt when asked from the preceding page's end. The missing handset turn
 reported on T-1695 did not reproduce with those three records available.
+
+## Remote-held tickets open on the holder before the notes (T-1693)
+
+The ticket rail shows a read-only seat on another computer. It keeps the host
+preview selectable ahead of the notes and drops the local start offer, tier
+hint and egg. The old refusal test set the status before its first draw, so the
+refusal covered the erroneous Enter hint. The regression opens the page with
+empty status for both running and asleep holders, with and without a note,
+then checks that a refusal still wraps through its recovery sentence.

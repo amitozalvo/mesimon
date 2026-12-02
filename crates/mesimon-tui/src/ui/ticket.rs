@@ -994,10 +994,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }),
             _ => None,
         };
-        // The empty seat (T-308): the cursor is on the `+ agent session`
-        // row and there is no document to show, so the zone previews the
-        // SESSION the press would start instead of standing empty.
-        let seat = matches!(row, Some(RailRow::NewAgent)).then_some(ticket_id);
+        // Before the notes, preview the local start or where to open the remote seat.
+        let seat =
+            matches!(row, Some(RailRow::NewAgent | RailRow::RemoteSeat)).then_some(ticket_id);
         // A hand the board keeps no record of its asker for (phase 1): that
         // hand alone, never another session's words.
         let alone = asked.as_ref().filter(|_| asker.is_none());
@@ -5310,12 +5309,12 @@ fn draw_rail(
     // (dogfood, minutes after T-300 shipped).
     let hands = app.visit_hands(ticket_id);
     let sessions_start = hands.len();
-    let offer = app.new_agent_row(ticket_id);
+    let seat = app.agent_seat_row(ticket_id);
     // The ticket's terminal (T-366) sits between the sessions and the offer.
     let ghost = app.terminal_of(ticket_id);
     let ghost_at = sessions_start + rail.len();
     let offer_at = ghost_at + usize::from(ghost.is_some());
-    let notes_start = offer_at + usize::from(offer);
+    let notes_start = offer_at + usize::from(seat.is_some());
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     // Each row's lines and its `rail_idx`, for the mouse (T-716).
@@ -5652,10 +5651,15 @@ fn draw_rail(
     // replaced the pair of spawn hints an empty rail used to carry (`c start
     // claude ∙ s shell`), which asked a first-time reader to choose between
     // two words before either meant anything.
-    if offer {
+    if let Some(seat) = seat {
         let selected = offer_at == rail_idx;
         owners.push((lines.len(), lines.len() + 1, offer_at));
-        let name = truncate(&format!("+ {} session", keymap::AGENT_WORD), w.saturating_sub(2));
+        let (label, tier_word) = if matches!(seat, RailRow::RemoteSeat) {
+            ("on another computer".to_owned(), None)
+        } else {
+            (format!("+ {} session", keymap::AGENT_WORD), app.offer_tier_word(ticket_id))
+        };
+        let name = truncate(&label, w.saturating_sub(2));
         let style = if selected {
             Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
         } else {
@@ -5665,7 +5669,7 @@ fn draw_rail(
         // The tier a start would take (T-1589, the subtitle's `on <tier>`
         // until then), right-aligned where the sessions' ages stand: the
         // tier is cut to the room the offer leaves, two cells of gap.
-        let on = app.offer_tier_word(ticket_id).and_then(|t| {
+        let on = tier_word.and_then(|t| {
             let room = w.saturating_sub(text.width() + 2 + 3 + 1);
             (room >= 3).then(|| format!("on {}", truncate(&t, room)))
         });
@@ -5690,7 +5694,11 @@ fn draw_rail(
     // cursor as it crossed from the sessions into them.
     // `^r` first (T-1589), right under the offer whose tier it steps: live
     // only on an unstarted ticket (T-1535).
-    let keys = trailer(&[keymap::Verb::TierNext, keymap::Verb::Shell, keymap::Verb::Sleep]);
+    let keys = if matches!(seat, Some(RailRow::RemoteSeat)) {
+        trailer(&[keymap::Verb::Shell, keymap::Verb::Sleep])
+    } else {
+        trailer(&[keymap::Verb::TierNext, keymap::Verb::Shell, keymap::Verb::Sleep])
+    };
     // The empty trailer's row keeps what is under it from sliding up as
     // the cursor leaves a session (T-975).
     if keys.is_empty() && has_notes {

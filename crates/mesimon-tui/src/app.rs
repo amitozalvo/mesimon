@@ -1675,6 +1675,8 @@ pub enum RailRow<'a> {
     /// — ahead of the notes, deliberately (the user's ask): what a ticket
     /// with nothing on it needs first is the agent, not the reading.
     NewAgent,
+    /// The seat belongs to another computer. Selecting it shows where to open it.
+    RemoteSeat,
     /// The ticket's `!` terminal, alive and not yet adopted (T-366): a ghost
     /// row under the sessions. The preview zone reads its pane; Enter arms,
     /// Enter again adopts it as a shell session of the ticket, and then it
@@ -8716,7 +8718,13 @@ impl App {
         }
         if !matches!(
             self.rail_rows(ticket).get(to),
-            Some(RailRow::Session(_) | RailRow::Terminal(_) | RailRow::NewAgent | RailRow::Hand(_))
+            Some(
+                RailRow::Session(_)
+                    | RailRow::Terminal(_)
+                    | RailRow::NewAgent
+                    | RailRow::RemoteSeat
+                    | RailRow::Hand(_)
+            )
         ) {
             return false;
         }
@@ -8732,6 +8740,7 @@ impl App {
                 .then_some(TailKey::Session(s.id)),
             RailRow::Terminal(t) => t.ticket.map(TailKey::Terminal),
             RailRow::NewAgent
+            | RailRow::RemoteSeat
             | RailRow::Hand(_)
             | RailRow::CrownDoc(_)
             | RailRow::CrownGhost(_)
@@ -8780,6 +8789,7 @@ impl App {
         match self.rail_row()? {
             RailRow::Note(n) => Some(n.id),
             RailRow::NewAgent
+            | RailRow::RemoteSeat
             | RailRow::Terminal(_)
             | RailRow::Session(_)
             | RailRow::Hand(_)
@@ -14759,6 +14769,7 @@ impl App {
         match self.rail_row()? {
             RailRow::Session(s) => Some(s.id),
             RailRow::NewAgent
+            | RailRow::RemoteSeat
             | RailRow::Terminal(_)
             | RailRow::Hand(_)
             | RailRow::CrownDoc(_)
@@ -15952,14 +15963,19 @@ impl App {
         Some(initials(name))
     }
 
+    fn remote_run(&self, ticket: ulid::Ulid) -> Option<&mesimon_core::team::TeamRemoteRun> {
+        let runs = &self.team.board.as_ref()?.remote_runs;
+        let id = ticket.to_string();
+        runs.iter().find(|r| r.ticket == id)
+    }
+
     /// Another of the person's computers holds this ticket's session or
     /// worktree (T-1612 D2): `Studio · running` while it wrote its presence
     /// lately, `Studio · asleep` once it went quiet with the ticket still
     /// its. What a card's and a ticket page's host badge reads; none on a
     /// board with one computer.
     pub fn remote_host(&self, ticket: ulid::Ulid) -> Option<String> {
-        let id = ticket.to_string();
-        let run = self.team.board.as_ref()?.remote_runs.iter().find(|r| r.ticket == id)?;
+        let run = self.remote_run(ticket)?;
         let host = mesimon_core::text::scrub_cells(&run.host, false);
         let host = if host.trim().is_empty() { "another computer".to_string() } else { host };
         Some(format!("{host} · {}", if run.awake { "running" } else { "asleep" }))
@@ -21587,9 +21603,7 @@ impl App {
         if let Some(t) = self.terminal_of(ticket) {
             rows.push(RailRow::Terminal(t));
         }
-        if self.new_agent_row(ticket) {
-            rows.push(RailRow::NewAgent);
-        }
+        rows.extend(self.agent_seat_row(ticket));
         rows.extend(self.ticket_crown_rows(ticket).into_iter().map(|c| match c {
             CrownRow::Doc(m) => RailRow::CrownDoc(m),
             CrownRow::Ghost(s) => RailRow::CrownGhost(s),
@@ -21684,7 +21698,7 @@ impl App {
             // on it as the ghost turns real (T-1557).
             RailRow::CrownGhost(s) => RailKey::CrownDoc(s),
             RailRow::Note(n) => RailKey::Note(n.id),
-            RailRow::NewAgent | RailRow::Terminal(_) => return None,
+            RailRow::NewAgent | RailRow::RemoteSeat | RailRow::Terminal(_) => return None,
         })
     }
 
@@ -21847,17 +21861,21 @@ impl App {
         self.board.live_agent(ticket).is_some_and(|r| r.unprompted)
     }
 
-    /// Does the rail carry the `+ agent session` row (T-300)? Exactly when
-    /// a press on it would work: the daemon's own two refusals, mirrored —
-    /// one claude per ticket (a parked one holds the seat), and never on an
-    /// archived ticket, which must not grow a pane no board surface shows.
-    /// A resumable corpse is neither, so a ticket whose claude died offers
-    /// the row beside it: `enter` on the corpse resumes the conversation,
-    /// `enter` here starts a new one.
+    /// A local seat can start an agent even beside a resumable corpse. A remote
+    /// seat keeps its own preview ahead of the notes without offering a start.
+    pub(crate) fn agent_seat_row(&self, ticket: ulid::Ulid) -> Option<RailRow<'_>> {
+        if self.board.live_agent(ticket).is_some() || self.board.ticket(ticket)?.is_archived() {
+            return None;
+        }
+        if self.remote_run(ticket).is_some() {
+            Some(RailRow::RemoteSeat)
+        } else {
+            (!self.content_only()).then_some(RailRow::NewAgent)
+        }
+    }
+
     pub fn new_agent_row(&self, ticket: ulid::Ulid) -> bool {
-        !self.content_only()
-            && self.board.live_agent(ticket).is_none()
-            && self.board.ticket(ticket).is_some_and(|t| !t.is_archived())
+        matches!(self.agent_seat_row(ticket), Some(RailRow::NewAgent))
     }
 
     fn spawn_and_focus(&mut self, ticket: ulid::Ulid, kind: SessionKind) -> Result<()> {
