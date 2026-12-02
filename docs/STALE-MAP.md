@@ -57701,3 +57701,30 @@ answer not kept, and nothing receding: T-1660's focus was lost.
   the conversation: the bar, `↳ Your answer` and its words keep their ink, the other ask
   recedes, Enter sends nothing) goes red with any one of the three edits reverted. `cargo ut
   --no-fail-fast` green with no reruns. The six e2e files above pass again on `62d5b153`.
+
+## The hand bar joins the field; a selected hand is tinted; the running step has no `>` (T-1657, 2026-12-02)
+
+- **The hand bar is the field's head row.** `HandBar` moved from `.composer-area`'s first child to
+  `.composer`'s first child (`detail.js`): a 36 px line flush with the field's rounded top
+  (`margin: -8px -8px 0 -14px`, top radius 19 px, a `--line` hairline under it), its words in the
+  field's 14 px inset, 13 px type and 14/16 px icons. Before, it was a separate 44 px `--s2` slab,
+  8 px wider than the field on each side. The presses keep the page's 44 px by overhanging the
+  36 px line by 4 px (as the composer's pills do), and their focus ring sits inside the line
+  (`outline-offset: -6px`). The field's own `:focus-within` and `!` shell border now wrap the bar
+  too. With the keyboard up the bar is still `display: none` and the chip beside Send takes over;
+  nothing else of the field changes there. The bar keeps an opaque `--s1` ground, because the theme
+  contrast probe reads the bar's own `backgroundColor` (a `color-mix` ground reads back as
+  `color(srgb …)` and the probe's `rgba?(` parse would throw).
+- **A selected hand is a tint, not an outline.** `.chat-hand-target` drew a 2 px `outline`, offset
+  2 px, in `--attn` or `--ink3`. Now a `::before` behind the row (`isolation: isolate`, `z-index: -1`,
+  `inset: -4px -8px -4px -2px`, square on the accent rule's side, 10 px on the other) fills with
+  `--attn` at 11% while the hand is up and `--ink` at 6% once it is down. It moves nothing and stays
+  within the 4 px `inBox` margin the hands flow asserts. The row's programmatic focus (a press on the
+  bar's words) shows no ring for a pointer; `:focus-visible` (keyboard) rings the tint in `--ink2`.
+- **`Doing` drops the `>`.** `Step` takes `mark` (default true); `Doing` passes `mark={false}`, so
+  the running row is its dot and the step, and historical `.chat-tool` rows keep the terminal icon.
+- **Checks.** Hands and hand-keys flows (chromium phone/desktop) during the work; a scratchpad walk
+  (chromium phone + desktop, webkit phone; dark and light) inspected by eye for the joined bar, the
+  tinted selection, the keyboard ring and the `Doing` row (0 icons in `.chat-doing`, 1 in the last
+  `.chat-tool`). `node --test state.test.js assets.test.js` 167 green; full `node ux.test.js` matrix 136/136
+  green (the fifteen-theme sweep included), no reruns.

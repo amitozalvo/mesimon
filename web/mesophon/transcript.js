@@ -571,10 +571,11 @@ function SetupLines({ store, ticket, row }) {
       onClick=${() => store.openProposal(ticket, row.id)}>${can ? "See the changes" : "See it on the board"}</button>`;
 }
 
-function Step({ text }) {
+// A step's line; the running one (Doing) has its dot and no `>` (T-1657).
+function Step({ text, mark = true }) {
   const { name, arg } = stepParts(text);
   // The space between the spans keeps the line's text one line.
-  return html`<${Icon} name="terminal" size=${12} width=${2.2} />${name && html`<span class="step-name">${name}</span>${" "}`}<span class="step-arg" onClick=${tapCopy}>${arg}</span>`;
+  return html`${mark && html`<${Icon} name="terminal" size=${12} width=${2.2} />`}${name && html`<span class="step-name">${name}</span>${" "}`}<span class="step-arg" onClick=${tapCopy}>${arg}</span>`;
 }
 
 function Row({ row, rk }) {
@@ -724,7 +725,7 @@ function Doing({ doing, scope }) {
   const step = doing && doing !== "thinking";
   const label = step ? doing : "Thinking…";
   return html`<p class=${step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking"} dir="auto" role=${step ? undefined : "status"}>
-    <span class="dot" aria-hidden="true"></span><${Swap} text=${label} scope=${scope}>${step ? html`<${Step} text=${doing} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
+    <span class="dot" aria-hidden="true"></span><${Swap} text=${label} scope=${scope}>${step ? html`<${Step} text=${doing} mark=${false} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
 }
 
 // The thinking block (T-1601): the newest thought, two lines at most and

@@ -3290,52 +3290,73 @@ select {
 .chat-hand-lower:disabled {
   color: var(--ink4);
 }
-/* The hand the hand bar took you to (T-1598): a still ring, in the
-   needs-you colour while the hand is up and quiet once it is down. The
-   offset stays inside the conversation's top padding, so a first row's
-   ring is never cut. */
-.chat-hand-target {
-  outline: 2px solid var(--ink3);
-  outline-offset: 2px;
-  border-radius: 4px;
+/* The hand the hand bar took you to (T-1598): a still tint behind the row,
+   from its accent rule to past its words (T-1657), in the needs-you colour
+   while the hand is up and the ink's once it is down. It is drawn behind the
+   row and moves nothing; it stays inside the conversation's top padding, so
+   a first row's tint is never cut. The keyboard's focus rings it. */
+.chat-hand {
+  position: relative;
+  isolation: isolate;
 }
-.chat-hand-up.chat-hand-target {
-  outline-color: var(--attn);
+.chat-hand::before {
+  content: "";
+  position: absolute;
+  inset: -4px -8px -4px -2px;
+  z-index: -1;
+  border-radius: 0 10px 10px 0;
+  pointer-events: none;
+}
+.chat-hand-target::before {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.chat-hand-up.chat-hand-target::before {
+  background: color-mix(in srgb, var(--attn) 11%, transparent);
 }
 .chat-hand:focus {
-  outline-style: solid;
+  outline: none;
 }
-.chat-hand:focus:not(.chat-hand-target) {
+.chat-hand:focus-visible::before {
   outline: 2px solid var(--ink2);
-  outline-offset: 2px;
+  outline-offset: 0;
 }
 
-/* ---- the hand bar (T-1598): the conversation's hands, one line over the field -- */
+/* ---- the hand bar (T-1598): the conversation's hands, the field's head ----------- */
+/* The first line inside the field's box (T-1657): one card with the words
+   under it, a hairline between, shorter than the field. Its presses keep
+   the page's 44 px, overhanging the 36 px line as the bar's pills do. */
 .hand-bar {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
-  min-height: 44px;
-  margin: -4px -8px 0;
-  padding: 0 2px;
-  border-radius: 12px;
-  background: var(--s2);
+  height: 36px;
+  margin: -8px -8px 0 -14px;
+  padding: 0 4px 0 2px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 19px 19px 0 0;
+  background: var(--s1);
 }
 .hand-bar-main {
   flex: 1;
   min-width: 0;
-  min-height: 44px;
+  height: 44px;
+  margin: -4px 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
+  gap: 7px;
+  padding: 0 10px 0 14px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 0;
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   text-align: start;
+}
+.hand-bar-main:focus-visible,
+.hand-bar-step:focus-visible {
+  outline-offset: -6px;
+  border-radius: 14px;
 }
 .hand-bar-mark,
 .hand-bar-count {
@@ -3372,13 +3393,14 @@ select {
   flex: none;
   width: 44px;
   height: 44px;
+  margin: -4px 0;
   display: grid;
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 0;
   background: transparent;
-  color: var(--ink);
+  color: var(--ink2);
 }
 .hand-bar-step:disabled {
   color: var(--ink4);

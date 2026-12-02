@@ -232,10 +232,11 @@ function startLabel(store, ticket, asleep, stopped, words) {
 }
 
 // The hand bar (T-1598): the conversation's hands for the person, one line
-// over the field. Its words show the selected hand in the conversation; the
-// steps walk older and newer, and stop at either end. A hand lowered while
-// the page is open stays, quiet, until the page is left. Lower itself is
-// only ever the hand's own button, where its words are whole.
+// at the head of the field's own box (T-1657). Its words show the selected
+// hand in the conversation; the steps walk older and newer, and stop at
+// either end. A hand lowered while the page is open stays, quiet, until the
+// page is left. Lower itself is only ever the hand's own button, where its
+// words are whole.
 const closedWord = (stop) => (stop.closed_by === "person" ? "lowered" : stop.closed_by === "agent" ? "withdrawn" : "closed");
 function HandBar({ store }) {
   const stops = store.handStops;
@@ -263,15 +264,15 @@ function HandBar({ store }) {
       aria-label=${`Raised hands · ${waiting} waiting on you`}>
     <button id="hand-bar-main" type="button" class="hand-bar-main" aria-label=${`Show hand ${at + 1} of ${stops.length}: ${stop.reason}`}
       onClick=${() => store.showHand(stop.id, "main")}>
-      <span class="hand-bar-mark" aria-hidden="true"><${Icon} name="hand" size=${15} width=${2.2} /></span>
+      <span class="hand-bar-mark" aria-hidden="true"><${Icon} name="hand" size=${14} width=${2.2} /></span>
       ${many && html`<span class="hand-bar-count">${at + 1}/${stops.length}</span>`}
       ${stop.closed_by && (waiting > 0 || !many) && html`<span class="hand-bar-state">· ${closedWord(stop)}</span>`}
       <span class="hand-bar-words" dir="auto">${words}</span>
     </button>
     ${many && html`<button id="hand-older" type="button" class="hand-bar-step" aria-label="Older hand" disabled=${at === 0}
-        onClick=${() => step(-1, "hand-newer")}><${Icon} name="chevronUp" size=${18} width=${2.4} /></button>
+        onClick=${() => step(-1, "hand-newer")}><${Icon} name="chevronUp" size=${16} width=${2.2} /></button>
       <button id="hand-newer" type="button" class="hand-bar-step" aria-label="Newer hand" disabled=${at === stops.length - 1}
-        onClick=${() => step(1, "hand-older")}><${Icon} name="chevronDown" size=${18} width=${2.4} /></button>`}
+        onClick=${() => step(1, "hand-older")}><${Icon} name="chevronDown" size=${16} width=${2.2} /></button>`}
   </div>`;
 }
 
@@ -438,7 +439,6 @@ function Composer({ store, ticket, entry, live }) {
   const hands = store.handBarShown(ticket);
   return html`<footer class="composer-area">
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
-    ${hands && html`<${HandBar} store=${store} />`}
     <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" hidden=${!letter}>
       <div class="bubble">
         <pre id="letter-text" dir="auto">${letter?.text || ""}</pre>
@@ -476,6 +476,7 @@ function Composer({ store, ticket, entry, live }) {
           ? `${asleep ? `Wake ${ticket.agent.provider}` : "Start an agent"} on ${ticket.key} with the first prompt`
           : "No agent selected"}</p>
       <div class="composer" data-starts=${String(starts)} data-shell=${String(shell)}>
+        ${hands && html`<${HandBar} store=${store} />`}
         <${ShellNote} id="shell-note" text=${entry?.draft} />
         <textarea id="prompt" ref=${field} aria-label=${starts ? "First prompt" : "Prompt"} aria-describedby="target" rows="1" dir="auto"
           placeholder=${entry?.why && agent ? "Say what to do differently…" : mails ? `Message ${agent.provider}…` : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? `Message ${agent.provider}…` : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
