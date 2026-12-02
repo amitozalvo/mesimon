@@ -1449,3 +1449,52 @@ fn a_withdrawn_renewal_never_repeats_the_question_back_of_the_raise_before() {
     let renewed = row_of(&rows, RENEWED);
     assert!(first < mine[0] && mine[0] < renewed, "{rows:#?}");
 }
+
+/// The lit hand's own answer under it reads with the hand (T-1660): the
+/// rest of the page recedes, the person's words and their label never; in
+/// the hands' page and in the asker's conversation alike.
+#[test]
+fn the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes() {
+    let mut waiting = paper();
+    waiting["status"] = json!("waiting");
+    waiting["revision"] = json!(2);
+    waiting["responses"] = json!([{"kind":"clarify","text":ASKED,
+        "revision":1,"operation":uuid_n(9),"position":0,"queued_ms":T_ASKED}]);
+    let mut answered = paper();
+    answered["status"] = json!("queued");
+    answered["revision"] = json!(2);
+    answered["responses"] = json!([{"kind":"answer","text":SILK,"note":"The client wants it premium.",
+        "revision":1,"operation":uuid_n(9),"position":0,"queued_ms":T_ASKED}]);
+    let jsonl = format!("{}\n", agy_call(0, T1, PAPER));
+    let path = write_transcript("lit-answer", &jsonl);
+    for (hand, label, words, ink) in [
+        (waiting, "↳ Your question for agy", ASKED, "base"),
+        (answered, "↳ Your answer", "Note: The client wants it premium.", "dim1"),
+    ] {
+        for conversation in [false, true] {
+            let mut b = snapshot(vec![hand.clone(), run()]);
+            if conversation {
+                let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+                rec.transcript_path = Some(path.display().to_string());
+            }
+            let p = Page::new(b, (120, 30));
+            let place = format!("{label}, conversation {conversation}");
+            assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("paper"), "{place}");
+            let theme = &p.app.theme;
+            let f = p.frame();
+            let lines = lines_of(&f);
+            if conversation {
+                assert!(lines.iter().any(|l| l.contains("PREVIEW")), "{lines:#?}");
+            }
+            let (lx, ly) = spot_of(&lines, label);
+            let (wx, wy) = spot_of(&lines, words);
+            let (ox, oy) = spot_of(&lines, RUN);
+            // The label past its arrow, and the person's own words.
+            assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{place}: {lines:#?}");
+            let ink = if ink == "base" { theme.rest.base } else { theme.rest.dim1 };
+            assert_eq!(f[(wx, wy)].fg, ink, "{place}: {words} keeps its ink");
+            // The other ask, unrelated to it, still recedes.
+            assert_eq!(f[(ox, oy)].fg, theme.recede(theme.attn), "{place}: {lines:#?}");
+        }
+    }
+}

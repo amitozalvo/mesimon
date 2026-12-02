@@ -219,6 +219,9 @@ pub(crate) struct Answers {
     pub room: std::cell::Cell<usize>,
     /// This frame's splice of the open hand into its document.
     pub spliced: std::cell::Cell<Option<Spliced>>,
+    /// How many rows of the person's own answer stand under the lit hand's
+    /// bar this frame (T-1660): the page's recede keeps them with the hand.
+    pub tail: std::cell::Cell<usize>,
     pub drawn: std::cell::RefCell<Option<Drawn>>,
     /// The narrow page's rail draws NEEDS YOU alone this frame: a hand is
     /// open under it and SESSIONS steps aside (T-1633).

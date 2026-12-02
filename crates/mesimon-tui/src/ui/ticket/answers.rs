@@ -324,6 +324,25 @@ fn recede(
     }
 }
 
+/// Where the lit hand's own answer rows end on screen (T-1660): the
+/// person's answer is drawn under the bar, outside it, and reads with the
+/// hand, not with the page that recedes. `end` where none follows the run:
+/// its blank and `↳` row must stand right under it.
+fn answer_end(f: &mut Frame, app: &App, area: Rect, x: u16, end: u16) -> u16 {
+    let tail = app.answers.tail.get();
+    let arrow = if app.theme.glyph_tier() == crate::glyphs::Tier::Ascii { "-" } else { "↳" };
+    let label = end + 1;
+    let at = x + GUTTER.len() as u16;
+    if tail < 2 || label >= area.bottom() || at >= area.right() {
+        return end;
+    }
+    let buf = f.buffer_mut();
+    if buf[(at, label)].symbol() != arrow {
+        return end;
+    }
+    (end as usize + tail).min(area.bottom() as usize) as u16
+}
+
 /// The lit hand's page, after everything else is drawn: the rest of
 /// PREVIEW recedes, and an open hand's rows take the pointer and its field
 /// the terminal's cursor.
@@ -337,8 +356,9 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone
     let lit = lit_rows(f, app, preview);
     let keep_x = preview.x..preview.right();
     if app.lit_hand().is_some() || app.sheet_hand().is_some() {
-        if let Some((_, rows)) = lit.clone() {
-            recede(f, app, preview, Some((rows, keep_x)));
+        if let Some((x, rows)) = lit.clone() {
+            let keep = rows.start..answer_end(f, app, preview, x, rows.end);
+            recede(f, app, preview, Some((keep, keep_x)));
         }
     }
     let Some((x, rows)) = lit else { return };

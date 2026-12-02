@@ -57385,3 +57385,24 @@ note's line glued on), not the person's words.
   beside the browser matrix, passed in the full rerun); `node --test state.test.js
   assets.test.js`; the full `ux.test.js` matrix once. No e2e names the changed functions; the
   diff touches no post-merge-suite file.
+
+## A lit hand's own answer no longer recedes with the page (T-1660, 2026-12-02)
+
+A lit hand (the cursor's, T-1607/T-1633) recedes the rest of PREVIEW in `answers::overlay`, keeping
+only the rows whose gutter holds the bar. The person's own answer (`answer_rows`: `↳ Your answer`,
+`↳ Your question for …`, `↳ You applied it`) is drawn under the bar but deliberately outside it, so
+it receded like an unrelated transcript row and read as nothing to do with the hand.
+
+- Both builders (the hands' page, `hand_rows`, and the asker's conversation, `conversation_body`,
+  whose `Composed` now caches `lit_tail`) count the lit hand's answer rows into `Answers::tail`, reset
+  each frame. `overlay` widens its kept span by that count (`answer_end`) only where the blank and
+  `↳` row stand right under the lit run, so a window cutting the run at its foot keeps nothing extra.
+- Unchanged: the answer stays out of the bar and in the person's ink; an open hand folds it away
+  (`folded`), so no splice interacts with it.
+
+**Checks.** `phase2_answers::the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes` (a waiting
+question back and a queued answer with a note, on the hands' page and in the conversation): label and
+words keep `rest.dim1`/`rest.base`, the other ask still recedes; red before the fix, and the
+conversation case red with only its tail zeroed. `cargo ut --no-fail-fast` green; one earlier `cargo ut`
+red, `resources::tests::tree_bytes_counts_what_removing_the_tree_frees`, passed alone (a rerun,
+untouched code). TUI only: no e2e reaches it, no post-merge suite owed.
