@@ -59519,3 +59519,11 @@ page, while pure black reaches only 14.350:1 on the ground. The crown chose
 body text as the ceiling. Already-legible ink survives byte for byte,
 including the spinner. The check also found a small loss on Graphite's
 faded Read line (4.523:1 versus 4.528:1 on None) and larger ones on Void.
+
+### T-1722 · Preserve the agent's hue at the body-text cap
+
+Cold review reproduced a red error and a green addition both turning grey
+on Solarized 256. Returning body ink at the cap could also tint a neutral
+or replace a dark red in truecolour. The ground correction now approaches
+the target in the original hue. Between two shades it respects the body
+cap, and an indexed ink with no suitable same-hue rung keeps its index.

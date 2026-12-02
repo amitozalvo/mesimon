@@ -212,7 +212,22 @@ fn check_ground_contrast(flavor: Flavor) {
                 let old = &none[(x, before_y)];
                 let new = &frame[(x, after_y)];
                 let target = ratio(old.fg, page).min(ratio(base, new.bg));
-                assert!(ratio(new.fg, new.bg) >= target, "{flavor:?} {style:?} agent grey {x}");
+                if ratio(new.fg, new.bg) < target {
+                    // A tinted body's contrast can fall between two neutral RGB steps.
+                    // Only the closest neutral under the cap is admissible here.
+                    let (r, g, b) = fixed_rgb(new.fg).unwrap();
+                    assert_eq!((r, g), (g, b), "{flavor:?} {style:?} agent grey {x}");
+                    let next = if matches!(flavor.ground(), crate::theme::Ground::Light) {
+                        r.checked_sub(1)
+                    } else {
+                        r.checked_add(1)
+                    }
+                    .unwrap();
+                    assert!(
+                        ratio(Color::Rgb(next, next, next), new.bg) > ratio(base, new.bg),
+                        "{flavor:?} {style:?} agent grey {x} could improve"
+                    );
+                }
             }
             for word in [
                 "Read(proof.md)",
@@ -377,4 +392,77 @@ fn authored_dim_text_meets_the_local_target_across_the_edge_ramp() {
         }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn authored_red_green_and_neutral_keep_their_hues_on_light_grounds() {
+    use crate::live::{fixed_rgb, Live, Shot};
+    let (mut app, path) = app_live("ground-agent-hues", false);
+    let rule = "─".repeat(78);
+    let mut failures = Vec::new();
+    for flavor in [Flavor::Solarized, Flavor::Chalk] {
+        for profile in [Profile::TrueColor, Profile::Ansi256] {
+            app.theme = Theme::new(flavor, profile);
+            let colors = if profile == Profile::TrueColor {
+                ["38;2;90;0;0", "38;2;0;75;0", "38;2;53;53;53"]
+            } else {
+                ["38;5;160", "38;5;34", "38;5;239"]
+            };
+            let [red, green, grey] = colors;
+            let raw = format!(
+                "{rule}\n❯ \n{rule}\n\x1b[{red}mERROR\x1b[{green}mADDED\x1b[{grey}mGREY\x1b[38;5;137mMIXED\x1b[0m"
+            );
+            app.live = Some(Live::fixed(
+                uuid_n(31),
+                Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)) },
+            ));
+            app.seed_pref(|p| {
+                if profile == Profile::TrueColor {
+                    p.screen.style = AgentScreen::Shoreline;
+                    p.screen.depth = 70;
+                    p.screen.reach = 3;
+                } else {
+                    p.screen.style = AgentScreen::Horizon;
+                    p.screen.depth = 50;
+                    p.screen.reach = 5;
+                }
+            });
+            let frame = cells(&app, 120, 30);
+            let y =
+                lines_of(&frame).iter().position(|r| r.contains("ERRORADDEDGREY")).unwrap() as u16;
+            if flavor == Flavor::Solarized && profile == Profile::Ansi256 {
+                // Muted orange has no darker cube rung on its hue line.
+                let mixed = &frame[(15, y)];
+                assert_eq!(mixed.fg, Color::Indexed(137));
+                let ratio =
+                    |fg, bg| crate::live::contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+                assert!(
+                    ratio(mixed.fg, mixed.bg)
+                        < ratio(mixed.fg, app.theme.bg.unwrap())
+                            .min(ratio(app.theme.rest.base, mixed.bg))
+                );
+            }
+            for (x, word) in [(1, "ERROR"), (6, "ADDED"), (11, "GREY")] {
+                let ink = frame[(x, y)].fg;
+                let (r, g, b) = fixed_rgb(ink).unwrap();
+                if flavor == Flavor::Solarized && profile == Profile::Ansi256 {
+                    match word {
+                        "ERROR" => assert_eq!(ink, Color::Indexed(124)),
+                        "ADDED" => assert_eq!(ink, Color::Indexed(28)),
+                        _ => {}
+                    }
+                }
+                let hue_kept = match word {
+                    "ERROR" => r > g && g == b,
+                    "ADDED" => g > r && r == b,
+                    _ => r == g && g == b,
+                };
+                if !hue_kept || (profile == Profile::Ansi256 && !matches!(ink, Color::Indexed(_))) {
+                    failures.push(format!("{flavor:?} {profile:?} {word}: {ink:?}"));
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

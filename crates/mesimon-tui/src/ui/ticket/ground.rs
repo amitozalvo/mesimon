@@ -254,37 +254,97 @@ fn match_page_contrast(
     if contrast(fg, bg) >= target {
         return ink;
     }
-    if target == cap {
-        return body;
-    }
-    if theme.profile == Profile::Ansi256 {
-        // Stay on this palette's own ramp on a terminal with discrete inks.
-        return [theme.rest.dim3, theme.rest.dim2, theme.rest.dim1]
-            .into_iter()
-            .find(|&step| {
-                fixed_rgb(step).is_some_and(|rgb| (target..=cap).contains(&contrast(rgb, bg)))
-            })
-            .unwrap_or(body);
-    }
-    // Moving toward black or white changes the ink's value without mixing
-    // another hue into an agent's colour. Body contrast still caps the result.
     let endpoint = match theme.flavor.ground() {
-        Ground::Light => Color::Rgb(0, 0, 0),
-        Ground::Dark => Color::Rgb(255, 255, 255),
+        Ground::Light => 0,
+        Ground::Dark => 255,
     };
-    let current = Color::Rgb(fg.0, fg.1, fg.2);
-    let mut low = 0u16;
-    let mut high = 255u16;
-    let mut best = body;
+    if theme.profile == Profile::Ansi256 {
+        return indexed_ink(ink, fg, bg, endpoint, target, cap);
+    }
+    let shade = |step: u16| {
+        mix(
+            Color::Rgb(endpoint, endpoint, endpoint),
+            Color::Rgb(fg.0, fg.1, fg.2),
+            f64::from(step) / 255.0,
+        )
+    };
+    let chromatic = fg.0 != fg.1 || fg.1 != fg.2;
+    let loses_hue = |(r, g, b)| chromatic && r == g && g == b;
+    let mut low = 0;
+    let mut high = 255;
     while high - low > 1 {
         let mid = (low + high) / 2;
-        let candidate = mix(endpoint, current, f64::from(mid) / 255.0);
-        let ratio = contrast(fixed_rgb(candidate).unwrap(), bg);
-        if ratio < target {
+        let rgb = fixed_rgb(shade(mid)).unwrap();
+        if contrast(rgb, bg) < target && !loses_hue(rgb) {
             low = mid;
         } else {
             high = mid;
-            best = if ratio <= cap { candidate } else { body };
+        }
+    }
+    // The cap can fall between two representable shades. Use the closest
+    // shade below it instead of substituting the theme's body colour.
+    let candidate = shade(high);
+    let rgb = fixed_rgb(candidate).unwrap();
+    let best = if !loses_hue(rgb) && contrast(rgb, bg) <= cap { candidate } else { shade(low) };
+    if contrast(fixed_rgb(best).unwrap(), bg) > contrast(fg, bg) {
+        best
+    } else {
+        ink
+    }
+}
+
+fn indexed_ink(
+    ink: Color,
+    fg: (u8, u8, u8),
+    bg: (u8, u8, u8),
+    endpoint: u8,
+    target: f32,
+    cap: f32,
+) -> Color {
+    // On the xterm cube a lightness step scales all three distances from
+    // black (or white) by the same fraction. A missing rung keeps the ink.
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let source = [fg.0, fg.1, fg.2].map(|v| u16::from(v.abs_diff(endpoint)));
+    let peak = *source.iter().max().unwrap();
+    let mut best = ink;
+    let mut best_ratio = contrast(fg, bg);
+    let mut consider = |index| {
+        let step = Color::Indexed(index);
+        let ratio = contrast(fixed_rgb(step).unwrap(), bg);
+        let closer = if best_ratio < target {
+            ratio > best_ratio
+        } else {
+            ratio >= target && ratio < best_ratio
+        };
+        if closer && ratio <= cap {
+            best = step;
+            best_ratio = ratio;
+        }
+    };
+    let neutral = fg.0 == fg.1 && fg.1 == fg.2;
+    if neutral {
+        for index in 232..=255 {
+            let grey: u8 = 8 + (index - 232) * 10;
+            if u16::from(grey.abs_diff(endpoint)) < peak {
+                consider(index);
+            }
+        }
+    }
+    for level in LEVELS {
+        let height = u16::from(level.abs_diff(endpoint));
+        if height >= peak || (height == 0 && !neutral) {
+            continue;
+        }
+        let components = source.map(|channel| {
+            let scaled = channel * height;
+            if scaled % peak != 0 {
+                return None;
+            }
+            let value = endpoint.abs_diff((scaled / peak) as u8);
+            LEVELS.iter().position(|&v| v == value).map(|i| i as u8)
+        });
+        if let [Some(r), Some(g), Some(b)] = components {
+            consider(16 + 36 * r + 6 * g + b);
         }
     }
     best
