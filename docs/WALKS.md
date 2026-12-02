@@ -29,7 +29,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 6 | Open a running `agy` turn with `Read` and `Bash` in the live pane. | One thinking line, tools below it (no duplicate truncated thought in the fade band); no shimmer on `agy`'s persisted thinking block. |
 | 7 | `{` and `}` in ticket preview, diff and releases. | Each steps a quarter page, not a half. |
 | 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
-| 9 | Focus the crown on the `crown-wake-held` board while its worker finishes. | One frame shows the header’s `!1`, an attention mark beside the crown title, and “Wake held · turn in progress” directly below the crown glyph. The RGB reason matches the badge colour. In monochrome the badge is reversed and the reason is bold. |
+| 9 | Focus the crown on the `crown-wake-held` board while its worker finishes. | One frame shows the header’s `!1`, a visible `!` beside the crown title, and “Wake held · turn in progress” directly below the crown glyph. In colour, the reason uses the badge’s background colour against a contrasting background. In monochrome the badge is reversed and the reason is bold. |
 
 Row 8, at both widths:
 

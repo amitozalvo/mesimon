@@ -59419,3 +59419,8 @@ full reason immediately beneath its crown glyph. In the live captures, the
 reason used the badge colour in RGB and bold text in monochrome.
 Requiring RGB had rejected the monochrome board. Frame mutations cover both
 profiles, including a correctly styled reason moved to another column or row.
+
+Cold review reproduced an invisible mark and reason when foreground and background
+were both amber. A live 256-colour board used palette index 214 behind the badge
+and mark, then 214 on 236 for the reason. Row 9 preserves palette indices, resolves
+reverse video and checks foreground against background on each required cell.

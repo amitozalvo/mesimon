@@ -15,7 +15,9 @@ from testboard import Wire
 ROOT = Path(__file__).resolve().parents[2]
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
 HELD_REASON = "Wake held · turn in progress"
-Ink = namedtuple("Ink", "fg bg bold reverse")
+DEFAULT_FG = "terminal foreground"
+DEFAULT_BG = "terminal background"
+Ink = namedtuple("Ink", "fg bg bold")
 
 
 def wait(read, matches, description, seconds=20):
@@ -215,43 +217,53 @@ def mesophon(output):
 
 
 def styled_rows(frame):
-    """Read RGB and emphasis from tmux capture-pane -e, which carries SGR across rows."""
-    fg = bg = None
-    bold = reverse = False
+    """Resolve tmux's SGR to displayed foreground, background and weight."""
+    fg, bg = DEFAULT_FG, DEFAULT_BG
+    bold = reverse = hidden = False
+
+    def displayed():
+        front, back = (bg, fg) if reverse else (fg, bg)
+        return Ink(back if hidden else front, back, bold)
+
     for line in frame.splitlines():
         ink = []
         end = 0
         for sgr in SGR.finditer(line):
-            ink.extend([Ink(fg, bg, bold, reverse)] * (sgr.start() - end))
+            ink.extend([displayed()] * (sgr.start() - end))
             end = sgr.end()
             # tmux writes semicolon-separated SGR, including compound resets like 0;7.
             params = iter(int(n or 0) for n in sgr[0][2:-1].split(";"))
             for code in params:
                 if code == 0:
-                    fg = bg = None
-                    bold = reverse = False
+                    fg, bg = DEFAULT_FG, DEFAULT_BG
+                    bold = reverse = hidden = False
                 elif code in (1, 22):
                     bold = code == 1
                 elif code in (7, 27):
                     reverse = code == 7
+                elif code in (8, 28):
+                    hidden = code == 8
                 elif code in (38, 48):
                     mode = next(params)
                     if mode == 2:
-                        rgb = (next(params), next(params), next(params))
+                        colour = (next(params), next(params), next(params))
                     elif mode == 5:
-                        next(params)  # palette index
-                        rgb = None
+                        colour = next(params)
                     else:
                         raise ValueError(f"unexpected tmux colour mode {mode}")
                     if code == 38:
-                        fg = rgb
+                        fg = colour
                     else:
-                        bg = rgb
-                elif 30 <= code <= 39 or 90 <= code <= 97:
-                    fg = None
-                elif 40 <= code <= 49 or 100 <= code <= 107:
-                    bg = None
-        ink.extend([Ink(fg, bg, bold, reverse)] * (len(line) - end))
+                        bg = colour
+                elif code == 39:
+                    fg = DEFAULT_FG
+                elif code == 49:
+                    bg = DEFAULT_BG
+                elif 30 <= code <= 37 or 90 <= code <= 97:
+                    fg = code - 30 if code < 90 else 8 + (code - 90)
+                elif 40 <= code <= 47 or 100 <= code <= 107:
+                    bg = code - 40 if code < 100 else 8 + (code - 100)
+        ink.extend([displayed()] * (len(line) - end))
         yield SGR.sub("", line), ink
 
 
@@ -262,21 +274,23 @@ def check_held_wake(frame):
     assert badge, "expected !1 in the board header"
     badge_ink = ink[badge.start():badge.end()]
     accent = badge_ink[0].bg
-    assert all(i.bg == accent if accent else i.reverse for i in badge_ink), (
-        "expected a needs-you badge in RGB or reverse video")
+
+    def on_accent(cell):
+        return cell.bg == accent and cell.fg != cell.bg
+
+    assert accent != DEFAULT_BG and all(on_accent(i) for i in badge_ink), (
+        "expected a visible needs-you badge")
 
     for title, ink in rows:
         mark = re.search(r"! (?P<crown>[♛K]) Coordinate the release\b", title)
         if mark:
-            mark_ink = ink[mark.start()]
-            assert (mark_ink.bg == accent if accent else mark_ink.reverse), (
-                "expected the attention treatment on the crown's !")
+            assert on_accent(ink[mark.start()]), "expected a visible ! on the crown's attention colour"
             notice, ink = next(rows, ("", []))
             col = mark.start("crown")
             assert notice.startswith(HELD_REASON, col), "expected the reason directly below the crown"
             reason_ink = ink[col:col + len(HELD_REASON)]
-            assert all(i.fg == accent if accent else i.bold for i in reason_ink), (
-                "expected the full reason in needs-you ink")
+            assert all(i.fg != i.bg and (i.bold if accent == DEFAULT_FG else i.fg == accent)
+                       for i in reason_ink), "expected the full reason in visible needs-you ink"
             return
     raise AssertionError("expected ! beside the crown title")
 
