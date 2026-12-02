@@ -542,7 +542,7 @@ pub(super) fn reply_after_pastes(
     reviews: Vec<Receiver<ClientReply>>,
     saved: Result<(), String>,
     mut response: Response,
-    told: Option<(uuid::Uuid, u64)>,
+    told: Option<crownrules::Delivery>,
     reply: Sender<ClientReply>,
 ) {
     std::thread::spawn(move || {

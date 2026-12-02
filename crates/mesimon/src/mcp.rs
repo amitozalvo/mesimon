@@ -630,14 +630,15 @@ fn render(resp: Response) -> Value {
         // `content[0]` JSON (T-930, T-1511): Codex code-mode `exec` wrappers
         // parse `content[0]` and drop `content[1]`, which lost post-compaction
         // refreshes once the daemon marked the reply written. `read_attachment`
-        // and `read_note` defer delivery at the daemon; refusals append static
-        // `crown_rules` alone (omitting `crown_notes`); any non-text fallback
-        // pushes rather than displacing `content[0]`.
+        // and `read_note` defer delivery at the daemon. An older daemon
+        // may wrap a refusal, which renders as the original error alone.
         Response::CrownRules { rules, notes, inner } => {
             let is_note = matches!(&*inner, Response::Note { .. });
             let mut result = render(*inner);
-            let is_error = result["isError"].as_bool().unwrap_or(false);
-            if !is_error && !is_note {
+            if result["isError"] == true {
+                return result;
+            }
+            if !is_note {
                 if let Some(body) = result["content"][0]["text"].as_str() {
                     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(body) {
                         map.insert("crown_rules".into(), json!(rules));
@@ -651,7 +652,7 @@ fn render(resp: Response) -> Value {
                     }
                 }
             }
-            let extra_val = if is_error || notes.is_empty() {
+            let extra_val = if notes.is_empty() {
                 json!({ "crown_rules": rules })
             } else {
                 json!({ "crown_rules": rules, "crown_notes": notes })
@@ -1072,16 +1073,7 @@ mod tests {
         assert_eq!(refused["isError"], true);
         assert_eq!(refused["content"].as_array().unwrap().len(), 1);
         let err_text = refused["content"][0]["text"].as_str().unwrap();
-        assert!(err_text.starts_with("no such column: NOPE\n\n"), "{err_text}");
-        // The rules ride as JSON after the refusal: compared decoded, since
-        // the shapes they carry (T-1573) hold quotes the JSON escapes.
-        let json = err_text.rsplit_once('\n').map(|(_, j)| j).unwrap();
-        let tail: Value = serde_json::from_str(json).unwrap();
-        assert_eq!(tail["crown_rules"], rules, "{err_text}");
-        assert!(
-            !err_text.contains("crown_notes") && !err_text.contains("Standing ledger"),
-            "refusals must not disclose crown notes: {err_text}"
-        );
+        assert_eq!(err_text, "no such column: NOPE");
     }
 
     #[test]

@@ -772,7 +772,8 @@ impl Daemon {
             // Ours is the later: the outgoing pass sends it over theirs.
             return Ok(());
         }
-        let (resp, _) = self.crown_docs.write(&self.paths, CrownScope::Board, theirs.clone(), rev);
+        let (resp, refresh) =
+            self.crown_docs.write(&self.paths, CrownScope::Board, theirs.clone(), rev);
         if let Response::Err { message } = resp {
             return Err(message);
         }
@@ -781,7 +782,9 @@ impl Daemon {
             state.seat_crown_digest = digest_of(&theirs);
             state.seat_crown_ms = doc.edited_ms;
         }
-        self.crown_rules.forget(None);
+        if refresh.rules_changed {
+            self.crown_rules.forget(None);
+        }
         self.feed.board_detail("mesimon", "team_seat_crown_doc", "applied", "board CROWN.md");
         self.broadcast();
         Ok(())

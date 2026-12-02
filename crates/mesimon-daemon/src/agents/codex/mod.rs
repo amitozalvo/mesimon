@@ -962,6 +962,10 @@ pub struct Snapshot {
     /// this seat (T-930): each is a context the crown's rules may not be in.
     #[serde(default)]
     pub compactions: u64,
+    /// Latest completed compaction item on the selected thread. The same
+    /// item may be observed more than once and its start is not a completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compaction: Option<String>,
     /// A context compaction item in flight on the foreground thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compacting: bool,
@@ -1061,6 +1065,7 @@ impl Snapshot {
             last_release,
             steers,
             compactions,
+            last_compaction,
             compacting,
             compaction_completed,
             collaboration_mode,
@@ -1095,6 +1100,7 @@ impl Snapshot {
             && last_release == &other.last_release
             && steers == &other.steers
             && compactions == &other.compactions
+            && last_compaction == &other.last_compaction
             && compacting == &other.compacting
             && compaction_completed == &other.compaction_completed
             && collaboration_mode == &other.collaboration_mode
@@ -2110,6 +2116,7 @@ mod tests {
             turn_number: Some(0),
             steers: 0,
             compactions: 0,
+            last_compaction: None,
             compacting: false,
             compaction_completed: false,
             collaboration_mode: None,

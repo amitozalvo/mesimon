@@ -349,6 +349,8 @@ pub struct Update {
     pub turn_id: Option<String>,
     pub reply: Option<String>,
     pub reply_key: Option<String>,
+    /// A completed compaction item reported by this update on the selected thread.
+    pub compaction_item: Option<String>,
     /// Only a completed `plan` item supplies authoritative plan text.
     pub plan: Option<String>,
     pub activity: Option<String>,
@@ -515,6 +517,7 @@ impl Ledger {
             turn_id: self.active_turn.clone(),
             reply: None,
             reply_key: None,
+            compaction_item: None,
             plan: None,
             activity: None,
             step: None,
@@ -908,6 +911,11 @@ impl Ledger {
                             self.observe_item(item, true, &mut update);
                         }
                     }
+                    if result != TurnOutcome::Completed {
+                        // A cancelled /compact can list its unfinished item in
+                        // the closing turn. Only a successful turn confirms it.
+                        update.compaction_item = None;
+                    }
                     retire_cancelled_compaction(&mut self.items, turn);
                     self.terminal = Some(result);
                     self.runtime_active = false;
@@ -1032,6 +1040,9 @@ impl Ledger {
         let terminal = item_terminal(item, completed);
         if kind == "contextCompaction" {
             self.saw_compaction = true;
+            if terminal && !matches!(string(item, "status"), Some("interrupted" | "failed")) {
+                update.compaction_item = Some(id.to_owned());
+            }
         } else if !matches!(kind, "reasoning" | "hookPrompt") {
             self.saw_task_item = true;
         }
@@ -2211,6 +2222,10 @@ mod tests {
             let mut ledger = ready();
             start(&mut ledger, "compact");
             let done=ledger.observe(7,&frame("turn/completed",json!({"turn":{"id":"compact","status":status,"items":[{"type":"contextCompaction","id":"compact-item"}]}})));
+            assert_eq!(
+                done.compaction_item.as_deref(),
+                (status == "completed").then_some("compact-item")
+            );
             if status == "completed" {
                 assert_eq!(done.signals, vec![Signal::Ready]);
             } else {

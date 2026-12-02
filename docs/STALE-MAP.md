@@ -59274,3 +59274,22 @@ agent, hides the Inbox, and checks the return after that agent becomes idle. Kee
 clock six minutes ahead through the idle card’s render exposed the historical digest
 at both widths. The idle-only board also exposed the old 1 px divider at 390 px. Its
 phone capture sits beside the empty board’s.
+## A genuine compaction delivers one copy of the crown rules (T-1702, 2026-12-02)
+
+T-1695 had already received the rules on its own full read. Of six subsequent
+keyed results with another copy, two followed real Claude compactions and one
+followed Apply changing both crown documents. The other three followed
+`PreCompact` or a screen-inferred end. The stale ask immediately before the
+fourth result returned only its error. The next hook re-armed delivery.
+
+The daemon pairs Claude's compact session start and post hook and treats the
+screen as evidence for the card's compaction indicator alone. Codex identifies
+a completed item on the selected thread. A changed thread, crown tenure or
+effective rules digest also makes one delivery due. Explicit own full reads
+remain available. Handover retains a written delivery, checking for a recorded
+Claude boundary while down. A reservation travels with a reply through the
+connection write. Dropping it permits a retry and an acknowledgement for an
+older event cannot settle a newer one. Refusals carry their own error alone.
+
+The deterministic six-result replay keeps rows 2, 3 and 6. The existing NX2
+post-compaction guarantee stands. The proposal to retire that copy was declined.

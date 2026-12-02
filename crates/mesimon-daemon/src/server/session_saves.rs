@@ -188,7 +188,7 @@ impl Daemon {
         &mut self,
         reply: Sender<ClientReply>,
         response: Response,
-        told: Option<(uuid::Uuid, u64)>,
+        told: Option<crownrules::Delivery>,
         wait: bool,
     ) {
         self.after_session_save(wait, move |_, result| {
@@ -202,7 +202,7 @@ impl Daemon {
 pub(super) fn saved_reply(
     saved: Result<(), String>,
     response: Response,
-    told: Option<(uuid::Uuid, u64)>,
+    told: Option<crownrules::Delivery>,
 ) -> ClientReply {
     let (response, told) = match saved {
         Ok(()) => (response, told),

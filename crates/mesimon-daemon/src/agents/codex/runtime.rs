@@ -1040,6 +1040,7 @@ impl Observation {
                 turn_number: Some(0),
                 steers: 0,
                 compactions: 0,
+                last_compaction: None,
                 compacting: false,
                 compaction_completed: false,
                 collaboration_mode: None,
@@ -1398,6 +1399,7 @@ impl Observation {
             // What a launch said of its stored conversation is no longer
             // this seat's once it moves on (T-1571).
             self.snapshot.resumed_side_parent = None;
+            self.snapshot.last_compaction = None;
         }
         self.snapshot.thread_id = Some(id.into());
         self.selection_unconfirmed = false;
@@ -1574,6 +1576,9 @@ impl Observation {
     }
 
     fn apply(&mut self, update: Update) {
+        if let Some(item) = update.compaction_item {
+            self.snapshot.last_compaction = Some(item);
+        }
         self.snapshot.state = update.state;
         self.snapshot.observation_hold = update.observation_hold;
         if self.ledger.as_ref().is_some_and(|ledger| ledger.last_turn.is_some()) {
@@ -3941,9 +3946,11 @@ else:
         event(&mut observer, "b", "item/completed", side_compaction);
         assert!(observer.snapshot.compacting, "a side close cannot clear the seat");
         assert_eq!(observer.snapshot.compactions, 1);
+        assert_eq!(observer.snapshot.last_compaction, None, "side completion and foreground start");
         event(&mut observer, "main", "item/completed", main_compaction);
         assert!(!observer.snapshot.compacting);
         assert_eq!(observer.snapshot.compactions, 2);
+        assert_eq!(observer.snapshot.last_compaction.as_deref(), Some("main-compact"));
     }
 
     #[test]

@@ -1,15 +1,5 @@
-//! The crown's rules are said once per crowning (T-930), not on every
-//! receipt: the first call a crowned session makes after it was crowned,
-//! after its conversation compacted or cleared, and after the daemon
-//! started comes back with them beside the call's own answer, whichever
-//! tool it is, and every later call comes back without them. The crown's
-//! own `get_ticket` carries them always, so that read is the telling and
-//! adds nothing. A restart tells again only where the rules text or the
-//! seat's context may have moved since (T-1279). A session counts as told only once a reply carrying them
-//! was written to its connection, and a compaction forgets them at either
-//! edge of its window, so nothing said inside it counts. A person may crown
-//! an agent already at work, uncrown it and crown it again; each crowning
-//! starts fresh. A resume keeps the conversation that read them.
+//! Crown rules on the wire: one successful delivery per tenure, new conversation,
+//! completed compaction or changed rule text. Own full reads always carry them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -59,19 +49,17 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert_eq!(listed(&mut c, sa), Some(crown_view()), "the first crown call, whichever tool");
     assert_eq!(listed(&mut c, sa), None, "said once");
     assert_eq!(listed(&mut c, sb), None, "a worker is never told the crown's rules");
-    // A refusal carries them as well when it is the first call.
+    // A refused first call leaves the first successful delivery pending.
     assert!(matches!(c.request(Command::Uncrown), Response::Ok));
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    match c.send_raw(
-        Principal::Agent { session: sa },
-        Command::AgentReadTicket { key: "T-999".into(), full: false, plan: false },
-    ) {
-        Response::CrownRules { rules, inner, .. } => {
-            assert_eq!(rules, crown_view());
-            assert!(matches!(*inner, Response::Err { .. }), "{inner:?}");
-        }
-        other => panic!("a refused first call: {other:?}"),
-    }
+    assert!(matches!(
+        c.send_raw(
+            Principal::Agent { session: sa },
+            Command::AgentReadTicket { key: "T-999".into(), full: false, plan: false },
+        ),
+        Response::Err { .. }
+    ));
+    assert_eq!(listed(&mut c, sa), Some(crown_view()));
     assert_eq!(listed(&mut c, sa), None);
 
     // ---- the crown's own get_ticket is the telling, and adds nothing ----
@@ -90,10 +78,8 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
     assert_eq!(listed(&mut c, sa), Some(crown_view()), "crowned again: told again");
 
-    // ---- a compaction: what was said inside the window counts for nothing --
-    // The rules are told again once the window closes, however it closes:
-    // the compaction's end, an interrupted one (no PostCompact, the next
-    // prompt closes it), or one whose PreCompact never came.
+    // A real boundary can arrive on either hook. Screen recovery and a
+    // vetoed or abandoned attempt carry no evidence of context loss.
     let compacting = |c: &mut TestClient| c.sessions_of(a).first().is_some_and(|r| r.compacting);
     let secs = std::time::Duration::from_secs(5);
     // No PreCompact (first: a SessionStart{compact} right after a PostCompact
@@ -103,24 +89,21 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert_eq!(listed(&mut c, sa), Some(crown_view()));
     hook_send(&hook_sock, &sa.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
     wait_until(secs, "that window to close", || !compacting(&mut c));
-    assert_eq!(listed(&mut c, sa), Some(crown_view()), "no PostCompact, still forgotten");
-    assert_eq!(listed(&mut c, sa), None);
+    assert_eq!(listed(&mut c, sa), None, "the Stop does not rearm it");
     hook_send(&hook_sock, &sa.to_string(), "PreCompact", r#"{"trigger":"manual"}"#);
     wait_until(secs, "the compaction window", || compacting(&mut c));
-    assert_eq!(listed(&mut c, sa), Some(crown_view()), "said inside the window");
-    assert_eq!(listed(&mut c, sa), None);
+    assert_eq!(listed(&mut c, sa), None, "PreCompact alone is provisional");
     hook_send(&hook_sock, &sa.to_string(), "PostCompact", r#"{"trigger":"manual"}"#);
     wait_until(secs, "the compaction's end", || !compacting(&mut c));
-    assert_eq!(listed(&mut c, sa), Some(crown_view()), "the end forgets what the window heard");
+    assert_eq!(listed(&mut c, sa), Some(crown_view()), "PostCompact confirms a real boundary");
     assert_eq!(listed(&mut c, sa), None);
     // Interrupted: PreCompact alone, then the next prompt closes the window.
     hook_send(&hook_sock, &sa.to_string(), "PreCompact", r#"{"trigger":"manual"}"#);
     wait_until(secs, "a second window", || compacting(&mut c));
-    assert_eq!(listed(&mut c, sa), Some(crown_view()));
+    assert_eq!(listed(&mut c, sa), None);
     hook_send(&hook_sock, &sa.to_string(), "UserPromptSubmit", r#"{"prompt":"go"}"#);
     wait_until(secs, "the interrupted window to close", || !compacting(&mut c));
-    assert_eq!(listed(&mut c, sa), Some(crown_view()), "an abandoned compaction counts too");
-    assert_eq!(listed(&mut c, sa), None);
+    assert_eq!(listed(&mut c, sa), None, "an abandoned compaction changes no context");
     hook_send(&hook_sock, &sa.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
 
     // ---- a clear forgets them; a resume keeps them -------------------------
@@ -144,13 +127,11 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     }
 
     // ---- a restart keeps them where nothing moved (T-1279) ------------------
-    // With no transcript to read, the restart cannot say the context held:
-    // the crown is told again.
+    // Handover alone supplies no evidence of a new conversation or compaction.
     drop(c);
     h.restart();
     let mut c = h.client("crown-rules-after");
-    assert_eq!(listed(&mut c, sa), Some(crown_view()), "no transcript: told again");
-    assert_eq!(listed(&mut c, sa), None);
+    assert_eq!(listed(&mut c, sa), None, "same crown after handover");
     // A transcript whose last record predates the telling: the same rules
     // in the same context, so the new daemon sends nothing.
     let transcript = h.repo.join("crown-transcript.jsonl");
@@ -549,15 +530,14 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
     assert_eq!(after_pic["crown_rules"], crown_view(), "{after_pic}");
     assert_eq!(after_pic["crown_notes"], expected_notes, "{after_pic}");
 
-    // 5. Tools-Off / `Response::Err` refusals carry static `crown_rules`
-    // without disclosing crown note IDs or names.
+    // 5. Tools-Off refusals contain the error alone.
     crown_again(&mut c, sa);
     assert!(matches!(c.request(Command::SetMcpTools { on: false }), Response::Ok));
     let denied = mcp.call("list_board", json!({}));
     assert_eq!(denied["isError"], true, "{denied}");
     assert_eq!(denied["content"].as_array().unwrap().len(), 1, "{denied}");
     let denied_text = denied["content"][0]["text"].as_str().unwrap();
-    assert!(denied_text.contains(&json_text(&crown_view())), "{denied_text}");
+    assert!(!denied_text.contains("crown_rules"), "{denied_text}");
     for secret in [
         "crown_notes",
         "Crown brief",
@@ -706,14 +686,13 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
     assert!(own.get("crown_rules").is_none(), "{own}");
     assert_eq!(listed(&mut c, sa), None);
 
-    // Tools-Off / error replies send static `crown_view()` only without
-    // disclosing or prematurely acknowledging user `CROWN.md` docs.
+    // Tools-Off errors leave the composed rules owed.
     crown_again(&mut c, sa);
     assert!(matches!(c.request(Command::SetMcpTools { on: false }), Response::Ok));
     let denied = mcp.call("list_board", json!({}));
     assert_eq!(denied["isError"], true, "{denied}");
     let denied_text = denied["content"][0]["text"].as_str().unwrap();
-    assert!(denied_text.contains(&json_text(&crown_view())), "{denied_text}");
+    assert!(!denied_text.contains("crown_rules"), "{denied_text}");
     assert!(
         !denied_text.contains("Global rule") && !denied_text.contains("Board rule"),
         "tools-Off refusal must omit user CROWN.md instructions: {denied_text}"
@@ -792,11 +771,4 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
         }),
     );
     assert_eq!(mcp.call_ok("list_board", json!({}))["crown_rules"], expected_starter);
-}
-
-/// `text` as it reads inside a JSON string: the rules ride a refusal as JSON,
-/// and the shapes they carry (T-1573) hold quotes the JSON escapes.
-fn json_text(text: &str) -> String {
-    let quoted = serde_json::to_string(text).unwrap();
-    quoted[1..quoted.len() - 1].to_string()
 }

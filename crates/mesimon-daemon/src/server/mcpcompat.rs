@@ -106,32 +106,25 @@ fn downgrade_ambiguous(response: Response) -> Response {
 
 pub(super) fn wire_reply(
     response: Response,
-    told: Option<(uuid::Uuid, u64)>,
+    told: Option<crownrules::Delivery>,
     protocol: u32,
-) -> (Response, Option<(uuid::Uuid, u64)>) {
-    if protocol == 0 {
-        let (inner, told) = match response {
-            Response::CrownRules { inner, .. } => (*inner, None),
-            other => (other, told),
-        };
-        return (downgrade_ambiguous(inner), told);
-    }
-    if protocol < MCP_PROTOCOL {
-        let response = match response {
-            Response::CrownRules { rules, inner, .. }
-                if matches!(*inner, Response::AgentBoardAskUnknown { .. }) =>
-            {
-                Response::CrownRules {
-                    rules,
-                    notes: Vec::new(),
-                    inner: Box::new(downgrade_ambiguous(*inner)),
-                }
+) -> (Response, Option<crownrules::Delivery>) {
+    // A deferred operation can turn into a refusal after its automatic
+    // delivery was reserved. Downgrading can likewise turn a receipt into
+    // an error. Release either reservation before writing the refusal.
+    let downgrade =
+        |inner| if protocol < MCP_PROTOCOL { downgrade_ambiguous(inner) } else { inner };
+    match response {
+        Response::CrownRules { rules, notes, inner } => {
+            let inner = downgrade(*inner);
+            if protocol == 0 || matches!(inner, Response::Err { .. }) {
+                (inner, None)
+            } else {
+                (Response::CrownRules { rules, notes, inner: Box::new(inner) }, told)
             }
-            other => downgrade_ambiguous(other),
-        };
-        return (response, told);
+        }
+        other => (downgrade(other), told),
     }
-    (response, told)
 }
 
 #[cfg(test)]
@@ -182,60 +175,43 @@ mod tests {
 
     #[test]
     fn stripping_rules_from_a_deferred_reply_never_counts_them_as_delivered() {
-        let told = Some((uuid::Uuid::nil(), 3));
-        let wrapped = || Response::CrownRules {
-            rules: "rules".into(),
-            notes: Vec::new(),
-            inner: Box::new(Response::Err { message: "a refusal".into() }),
+        let mut rules = crownrules::CrownRules::default();
+        let session = uuid::Uuid::nil();
+        let mut wire = |inner, protocol| {
+            let told = rules.reserve(session, false).unwrap();
+            let wrapped = Response::CrownRules {
+                rules: "rules".into(),
+                notes: Vec::new(),
+                inner: Box::new(inner),
+            };
+            let (response, told) = wire_reply(wrapped, Some(told), protocol);
+            (response, told.is_some())
         };
-        let (old, old_told) = wire_reply(wrapped(), told, 0);
-        assert!(matches!(old, Response::Err { .. }));
-        assert_eq!(old_told, None);
-        let (p1, p1_told) = wire_reply(wrapped(), told, 1);
-        assert!(matches!(p1, Response::CrownRules { .. }));
-        assert_eq!(p1_told, told);
-        let (new, new_told) = wire_reply(wrapped(), told, MCP_PROTOCOL);
-        assert!(matches!(new, Response::CrownRules { .. }));
-        assert_eq!(new_told, told);
-
+        let (old, told) = wire(Response::Ok, 0);
+        assert!(matches!(old, Response::Ok) && !told);
+        for protocol in [1, MCP_PROTOCOL] {
+            let (response, told) = wire(Response::Ok, protocol);
+            assert!(matches!(response, Response::CrownRules { .. }) && told);
+        }
         let ambiguous = || Response::AgentBoardAskUnknown {
             board: "relay".into(),
             reply: false,
             reason: "did not answer in time".into(),
             detail: "the ask was written before timeout; do not resend blindly".into(),
         };
-        let (p0_amb, p0_told) = wire_reply(ambiguous(), told, 0);
-        match p0_amb {
-            Response::Err { message } => {
-                assert!(message.contains("relay") && message.contains("do not resend blindly"));
-            }
-            other => panic!("expected protocol 0 Err fallback, got {other:?}"),
+        for protocol in [0, 1] {
+            let (old, told) = wire(ambiguous(), protocol);
+            assert!(
+                matches!(old, Response::Err { message } if message.contains("relay") && message.contains("do not resend blindly"))
+            );
+            assert!(!told);
         }
-        assert_eq!(p0_told, told);
-
-        // Protocol 1 downgrades AgentBoardAskUnknown to Err while keeping CrownRules intact.
-        let (p1_amb, p1_amb_told) = wire_reply(ambiguous(), told, 1);
-        assert!(matches!(p1_amb, Response::Err { .. }));
-        assert_eq!(p1_amb_told, told);
-
-        let wrapped_amb = Response::CrownRules {
-            rules: "rules".into(),
-            notes: Vec::new(),
-            inner: Box::new(ambiguous()),
-        };
-        let (p0_wrapped, p0_wrapped_told) = wire_reply(wrapped_amb.clone(), told, 0);
-        assert!(matches!(p0_wrapped, Response::Err { .. }));
-        assert_eq!(p0_wrapped_told, None);
-
-        let (p1_wrapped, p1_wrapped_told) = wire_reply(wrapped_amb, told, 1);
-        match p1_wrapped {
-            Response::CrownRules { inner, .. } => assert!(matches!(*inner, Response::Err { .. })),
-            other => panic!("expected protocol 1 CrownRules(Err), got {other:?}"),
-        }
-        assert_eq!(p1_wrapped_told, told);
-
-        let (modern_amb, modern_told) = wire_reply(ambiguous(), told, MCP_PROTOCOL);
-        assert!(matches!(modern_amb, Response::AgentBoardAskUnknown { .. }));
-        assert_eq!(modern_told, told);
+        let (modern, told) = wire(ambiguous(), MCP_PROTOCOL);
+        assert!(
+            matches!(modern, Response::CrownRules { inner, .. } if matches!(*inner, Response::AgentBoardAskUnknown {..}))
+                && told
+        );
+        let (refused, told) = wire(Response::Err { message: "paste failed".into() }, MCP_PROTOCOL);
+        assert!(matches!(refused, Response::Err { message } if message == "paste failed") && !told);
     }
 }

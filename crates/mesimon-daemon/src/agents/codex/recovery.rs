@@ -686,6 +686,7 @@ mod tests {
             turn_number: Some(0),
             steers: 0,
             compactions: 0,
+            last_compaction: None,
             compaction_completed: false,
             compacting: false,
             collaboration_mode: None,

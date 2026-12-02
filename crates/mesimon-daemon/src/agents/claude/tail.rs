@@ -221,7 +221,7 @@ pub fn prompted_since(path: &Path, since: u64) -> bool {
 /// `compact_boundary` dated at or after `since` (or undated), met before
 /// any dated record older than it,
 /// `Some(false)` at that older record, and `None` where the window ends
-/// first or there is no file, which the caller reads as compacted.
+/// first or there is no file.
 pub fn compacted_since(path: &Path, since: u64) -> Option<bool> {
     use serde_json::Value;
     for v in tail_records_in(path, PROMPT_WINDOW)? {

@@ -380,24 +380,23 @@ impl Daemon {
             self.crown_recheck.entry(worker).or_default();
             self.crown_heard.entry(worker).or_default().restored = true;
         }
-        // The rules told under this text come back where nothing says the
-        // seat's context moved since (T-1279): a Claude seat's transcript
-        // shows no compaction after the telling and none is under way, or
-        // a Codex seat's first snapshot will be compared with what it kept.
+        // Preserve the crown's delivery across handover. A confirmed
+        // transcript boundary while down invalidates a Claude delivery.
+        // Codex compares the selected thread and item on its next snapshot.
         let still = |id: &uuid::Uuid, told: &crownrules::Told| {
             let Some(seat) = self.board.sessions.iter().find(|s| s.id == *id) else {
                 return false;
             };
-            if seat.compacting || seat.ticket != crown {
+            if seat.ticket != crown {
                 return false;
             }
             match seat.kind {
-                SessionKind::Codex => told.codex.is_some(),
-                SessionKind::Claude => seat.transcript_path.as_deref().is_some_and(|p| {
+                SessionKind::Codex | SessionKind::Agy => true,
+                SessionKind::Claude => seat.transcript_path.as_deref().is_none_or(|p| {
                     crate::agents::claude::tail::compacted_since(
                         std::path::Path::new(p),
                         told.told_ms,
-                    ) == Some(false)
+                    ) != Some(true)
                 }),
                 _ => false,
             }

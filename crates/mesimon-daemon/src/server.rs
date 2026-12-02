@@ -535,11 +535,9 @@ struct ClientReply {
     response: Response,
     /// Shutdown waits for the connection writer to put the response on wire.
     delivered: Option<Sender<()>>,
-    /// A crowned session this reply carries the crown's rules to, with the
-    /// reset count it was sent under (T-930): the connection writer reports
-    /// it once the line is written (`Msg::CrownTold`), and only then is the
-    /// session counted as told.
-    told: Option<(uuid::Uuid, u64)>,
+    /// Held until the connection writer acknowledges delivery (T-930).
+    /// Dropping a refused or unwritten reply releases its reservation.
+    told: Option<crownrules::Delivery>,
 }
 
 /// The root checkout's default branch, where the root is a repository:
@@ -614,7 +612,7 @@ enum Msg {
     SessionsSaved(Result<(), String>),
     Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
     /// A reply carrying the crown's rules reached its connection (T-930).
-    CrownTold(uuid::Uuid, u64),
+    CrownTold(crownrules::Delivery),
     Hook {
         frame: HookFrame,
         agy_automatic: bool,
@@ -2284,7 +2282,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TranscriptRead(read) => d.control_transcript_read(*read),
             Msg::ShelfRead(build, pages) => d.shelf_read(*build, pages),
             Msg::AgentSampled(id, read) => d.sample_landed(id, *read),
-            Msg::CrownTold(session, gen) => d.crown_rules.acked(session, gen, now_ms()),
+            Msg::CrownTold(delivery) => d.crown_rules.acked(delivery, now_ms()),
             Msg::Request(env, protocol, reply, stream)
                 if matches!(env.command, Command::AgentMergeTicket { .. })
                     && d.through_prs()
@@ -4304,15 +4302,15 @@ fn wait_writable(peer: &UnixStream, deadline: Instant) -> std::io::Result<()> {
 fn write_reply(
     writer: &Mutex<UnixStream>,
     json: &str,
-    told: Option<(uuid::Uuid, u64)>,
+    told: Option<crownrules::Delivery>,
     tx: &Sender<Msg>,
 ) -> bool {
     let Ok(mut w) = writer.lock() else { return false };
     if writeln!(w, "{json}").and_then(|()| w.flush()).is_err() {
         return false;
     }
-    if let Some((session, generation)) = told {
-        let _ = tx.send(Msg::CrownTold(session, generation));
+    if let Some(delivery) = told {
+        let _ = tx.send(Msg::CrownTold(delivery));
     }
     true
 }
@@ -6197,7 +6195,13 @@ impl Daemon {
             asks.push((id, snapshot.request.take(), plan));
             // A new thread or a compaction is a context the crown's rules
             // may not be in (T-930).
-            self.crown_rules.codex_context(id, snapshot.thread_id.clone(), snapshot.compactions);
+            self.crown_rules.codex_context(
+                id,
+                snapshot.thread_id.clone(),
+                snapshot.compactions,
+                snapshot.last_compaction.as_deref(),
+                snapshot.compaction_completed,
+            );
             // The crown's expectation of this seat's turn, by the runtime's
             // turn id (T-983): an already observed snapshot too, which is
             // what a restart's first one is.
@@ -7575,20 +7579,6 @@ impl Daemon {
         if !child {
             self.hear_prompt_id(id, &frame);
         }
-        // A conversation that starts again holds none of the crown's rules
-        // (T-930): a startup, a `/clear` or a compaction's new start. A
-        // resume keeps the history it read them in.
-        if !child
-            && frame.event == "SessionStart"
-            && frame
-                .payload
-                .get("source")
-                .and_then(serde_json::Value::as_str)
-                .or(frame.reason.as_deref())
-                != Some("resume")
-        {
-            self.crown_rules.forget(Some(id));
-        }
         // D32c invariant 2: the hook-driven path passes the chokepoint too.
         //
         // The principal is `Automation`, not `Agent`. A hook frame is the
@@ -7640,6 +7630,7 @@ impl Daemon {
             }
         }
         let now = now_ms();
+        let claude_before = self.board.session(id).and_then(|s| s.claude_session_id);
         let agy_lead = self.board.session(id).and_then(|s| s.agy_conversation_id.clone());
         let mut observation = self
             .board
@@ -7672,23 +7663,38 @@ impl Daemon {
         if agy_automatic {
             observation.signal = Some(Signal::TurnStarted);
         }
-        // On agy, a crowned lead's initial `AgySessionStart` or in-pane
-        // `AgyTitle` conversation switch (`/clear`, `/resume`) opens a context
-        // without the crown's rules; child subagent hooks and uncrowned worker
-        // starts leave `crown_rules.generation` untouched (T-1511).
         let agy_now = self.board.session(id).and_then(|s| s.agy_conversation_id.as_deref());
         let agy_switched = agy_lead.is_some() && agy_now != agy_lead.as_deref();
         let agy_new_idle = frame.event == crate::agents::agy::TITLE
             && agy_now.is_some()
             && agy_now != agy_lead.as_deref()
             && frame.payload["agent_state"].as_str() == Some("idle");
-        let agy_started = frame.event == crate::agents::agy::SESSION_START
-            && agy_now.is_some()
-            && crate::agents::agy::frame_conversation(&frame) == agy_now;
-        if (agy_switched || agy_started)
-            && self.board.session(id).is_some_and(|s| self.board.is_crowned(s.ticket))
-        {
-            self.crown_rules.forget(Some(id));
+        if let Some(seat) = self.board.session(id).filter(|s| self.board.is_crowned(s.ticket)) {
+            if agy_switched {
+                self.crown_rules.forget(Some(id));
+            }
+            if seat.kind == SessionKind::Claude && !child {
+                use crownrules::CompactEdge;
+                use mesimon_core::attention::StartSource;
+                match observation.signal.as_ref() {
+                    Some(Signal::PreCompact { .. }) => self.crown_rules.clear_compact_edge(id),
+                    Some(Signal::PostCompact { .. }) => {
+                        self.crown_rules.claude_compacted(id, CompactEdge::PostCompact(now))
+                    }
+                    Some(Signal::SessionStart { source: StartSource::Compact }) => {
+                        self.crown_rules.claude_compacted(id, CompactEdge::SessionStart(now))
+                    }
+                    Some(Signal::SessionStart { source })
+                        if claude_before != seat.claude_session_id
+                            || (matches!(source, StartSource::Clear | StartSource::Fork)
+                                && crate::agents::claude::hooks::identity_of(&frame).is_none()) =>
+                    {
+                        self.crown_rules.clear_compact_edge(id);
+                        self.crown_rules.forget(Some(id));
+                    }
+                    _ => {}
+                }
+            }
         }
         // Pane death is transport lifecycle shared by shells and both agents.
         if frame.event == "PaneDied" {
@@ -7899,11 +7905,6 @@ impl Daemon {
             // record carries the window: the card paints it, and auto-park
             // waits it out.
             if decision.before.compacting != decision.after.compacting {
-                // A compaction keeps no tool result whole (T-930): at either
-                // edge, finished or abandoned, the crown is told its rules on
-                // its next call, so a reply sent inside the window counts for
-                // nothing.
-                self.crown_rules.forget(Some(id));
                 if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                     rec.compacting = decision.after.compacting;
                     dirty = true;
@@ -9676,7 +9677,6 @@ impl Daemon {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == *id) {
                 rec.compacting = false;
             }
-            self.crown_rules.forget(Some(*id));
         }
         !stranded.is_empty()
     }
@@ -9726,7 +9726,6 @@ impl Daemon {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.compacting = false;
             }
-            self.crown_rules.forget(Some(id));
             self.feed.board("daemon", "compaction_ended_on_screen", Some(ticket));
             changed = true;
         }
@@ -10460,11 +10459,8 @@ impl Daemon {
             self.crown_answer_lines.remove(&id);
         }
         rec.set_state(change.to.clone());
-        if !change.to.has_pane()
-            && std::mem::take(&mut rec.compacting)
-            && rec.kind != SessionKind::Codex
-        {
-            self.crown_rules.forget(Some(id));
+        if !change.to.has_pane() {
+            rec.compacting = false;
         }
         rec.confidence = change.confidence;
         let stop_words = detail.is_some();
@@ -10853,7 +10849,13 @@ impl Daemon {
         &mut self,
         session: uuid::Uuid,
         mut resp: Response,
-    ) -> (Response, Option<(uuid::Uuid, u64)>) {
+    ) -> (Response, Option<crownrules::Delivery>) {
+        // A full own read may have waited for ticket facts. Recompose it
+        // against the current crown and documents at the delivery boundary.
+        let explicit = match &mut resp {
+            Response::AgentTicket { ticket } => ticket.crown.take().is_some(),
+            _ => false,
+        };
         let Some(crown_ticket) = self
             .board
             .sessions
@@ -10872,45 +10874,32 @@ impl Daemon {
         if self.refresh_crown_docs() {
             self.broadcast();
         }
-        let Some(generation) = self.crown_rules.owed(session) else {
-            return (resp, None);
-        };
-        // Non-JSON payload tools (`read_attachment` PNG at `content[0]`,
-        // `read_note` verbatim markdown) stay untouched and leave the rules
-        // owed for the crown's next structured tool call (T-1511).
-        if matches!(resp, Response::Attachment { .. } | Response::Note { .. }) {
+        if matches!(
+            resp,
+            Response::Attachment { .. } | Response::Note { .. } | Response::Err { .. }
+        ) || !self.board.mcp_tools
+            || self.agent_tools_for(crown_ticket) == mesimon_core::board::AgentTools::Off
+        {
             return (resp, None);
         }
-        let is_err = matches!(resp, Response::Err { .. });
-        let tools_off = !self.board.mcp_tools
-            || self.agent_tools_for(crown_ticket) == mesimon_core::board::AgentTools::Off;
-        let has_user_docs = self.crown_docs.has_docs();
-        let rules =
-            if is_err || tools_off { mcp::crown_view() } else { self.crown_docs.crown_view() };
-        let told =
-            if tools_off || (is_err && has_user_docs) { None } else { Some((session, generation)) };
+        let told = self.crown_rules.reserve(session, explicit);
+        if told.is_none() && !explicit {
+            return (resp, None);
+        }
+        let rules = self.crown_docs.crown_view();
         if let Response::AgentTicket { ticket } = &mut resp {
             if ticket.crowned == Some(true) {
                 ticket.crown = Some(rules);
                 return (resp, told);
             }
         }
-        let notes = if is_err {
-            Vec::new()
-        } else {
-            self.board
-                .ticket(crown_ticket)
-                .map(|t| {
-                    t.notes
-                        .iter()
-                        .map(|n| mesimon_core::command::CrownNoteView {
-                            id: n.id,
-                            name: n.name.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let notes = self
+            .board
+            .ticket(crown_ticket)
+            .into_iter()
+            .flat_map(|t| &t.notes)
+            .map(|n| mesimon_core::command::CrownNoteView { id: n.id, name: n.name.clone() })
+            .collect();
         (Response::CrownRules { rules, notes, inner: Box::new(resp) }, told)
     }
 
@@ -10919,7 +10908,7 @@ impl Daemon {
         &mut self,
         caller: Option<uuid::Uuid>,
         resp: Response,
-    ) -> (Response, Option<(uuid::Uuid, u64)>) {
+    ) -> (Response, Option<crownrules::Delivery>) {
         match caller {
             Some(session) => self.with_crown_rules(session, resp),
             None => (resp, None),
@@ -25801,9 +25790,7 @@ impl Daemon {
         let exited_mid_turn = rec.observed_in_turn();
         let reason = if rec.state.is_live() { ExitReason::Killed } else { ExitReason::Dismissed };
         rec.set_state(SessionState::Exited { reason });
-        if std::mem::take(&mut rec.compacting) && rec.kind != SessionKind::Codex {
-            self.crown_rules.forget(Some(id));
-        }
+        rec.compacting = false;
         if rec.kind == SessionKind::Codex && reap.is_some() {
             rec.codex_stopping = true;
             rec.observation_hold = true;
@@ -26444,9 +26431,7 @@ impl Daemon {
             rec.codex_observed_seq = 0;
             rec.codex_pending_seq = None;
             rec.codex_stopping = false;
-            if std::mem::take(&mut rec.compacting) && rec.kind != SessionKind::Codex {
-                self.crown_rules.forget(Some(id));
-            }
+            rec.compacting = false;
             if rec.kind == SessionKind::Codex {
                 rec.codex_thread_id = if first_codex_turn { None } else { resumed_thread };
                 if first_codex_turn {
@@ -26756,9 +26741,7 @@ impl Daemon {
         }
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.set_state(SessionState::Sleeping);
-            if std::mem::take(&mut rec.compacting) && rec.kind != SessionKind::Codex {
-                self.crown_rules.forget(Some(id));
-            }
+            rec.compacting = false;
             if rec.kind == SessionKind::Codex {
                 rec.codex_stopping = true;
                 rec.observation_hold = true;
@@ -29511,6 +29494,110 @@ mod mod_fill_dialog_tests {
 mod crown_rules_write_tests {
     use super::*;
 
+    /// Replay the six ordinary replies on the T-1695 transcript, including
+    /// both screen-inferred ends and the stale ask before row 4.
+    #[test]
+    fn six_crown_results_carry_rules_only_on_rows_two_three_and_six() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let session = d.board.sessions[0].id;
+        let own = d.board.sessions[0].ticket;
+        d.board.crown = Some(own);
+        let worker = ulid::Ulid::new();
+        for (id, key) in [(own, "T-1695"), (worker, "T-1493")] {
+            let mut t = queued_person_push_tests::worker_ticket(id, "IN PROGRESS", "a");
+            t.short_key = key.into();
+            d.board.tickets.push(t);
+        }
+        let hook = |d: &mut Daemon, event: &str, reason: &str| {
+            d.on_hook(HookFrame {
+                session: session.to_string(),
+                event: event.into(),
+                reason: Some(reason.into()),
+                pane: None,
+                road: Road::Hooks,
+                payload: serde_json::json!({}),
+            });
+        };
+        let screen_end = |d: &mut Daemon| {
+            let first = d.machines[&session].compacting_since().unwrap() + COMPACT_SCREEN_GRACE_MS;
+            for (at, ended) in [(first, false), (first + COMPACT_CLEAR_MS, true)] {
+                d.screens.insert(
+                    sid.clone(),
+                    (
+                        at,
+                        mesimon_backend_tmux::InputScreen {
+                            lines: vec![
+                                "────────────────────".into(),
+                                "❯ ".into(),
+                                "────────────────────".into(),
+                            ],
+                            cursor: None,
+                        },
+                    ),
+                );
+                assert_eq!(d.settle_compactions(at), ended);
+            }
+        };
+        let full = d.handle_agent(session, Command::AgentGetTicket { full: true });
+        let (full, telling) = d.with_crown_rules(session, full);
+        assert!(matches!(full, Response::AgentTicket { ticket } if ticket.crown.is_some()));
+        d.crown_rules.acked(telling.unwrap(), now_ms());
+        let carries = |d: &mut Daemon, response| {
+            let (response, delivery) = d.with_crown_rules(session, response);
+            let wrapped = matches!(&response, Response::CrownRules { rules, .. } if rules == &d.crown_docs.crown_view());
+            assert_eq!(delivery.is_some(), wrapped);
+            if let Some(delivery) = delivery {
+                d.crown_rules.acked(delivery, now_ms());
+            }
+            wrapped
+        };
+        let sleep = |key: &str| Response::AgentTicketUpdated {
+            key: key.into(),
+            seen: "seen".into(),
+            change: mesimon_core::command::AgentTicketChange::Sleep { state: None },
+        };
+        let read = |d: &Daemon, key: &str| {
+            let mut ticket = d.agent_ticket_view(worker).unwrap();
+            ticket.key = key.into();
+            Response::AgentTicket { ticket }
+        };
+        hook(&mut d, "PreCompact", "auto");
+        screen_end(&mut d);
+        let merge = Response::AgentMerged {
+            key: "T-1694".into(),
+            detail: "merged".into(),
+            notice: "sent".into(),
+            seen: None,
+        };
+        assert!(!carries(&mut d, merge), "row 1");
+        hook(&mut d, "SessionStart", "compact");
+        hook(&mut d, "PostCompact", "auto");
+        let view = read(&d, "T-1493");
+        assert!(carries(&mut d, view), "row 2");
+        std::fs::write(d.paths.global_crown_file().unwrap(), "Revised global instructions")
+            .unwrap();
+        std::fs::write(d.paths.board_crown_file(), "Revised board instructions").unwrap();
+        assert!(carries(&mut d, sleep("T-1698")), "row 3");
+        let (refused, delivery) = d.with_crown_rules(
+            session,
+            Response::Err { message: "changed since it was read".into() },
+        );
+        assert!(matches!(refused, Response::Err { .. }) && delivery.is_none());
+        hook(&mut d, "PreCompact", "auto");
+        let view = read(&d, "T-1699");
+        assert!(!carries(&mut d, view), "row 4");
+        screen_end(&mut d);
+        let ask =
+            serde_json::from_value(serde_json::json!({"resp": "agent_asked", "key": "T-1699"}))
+                .unwrap();
+        assert!(!carries(&mut d, ask), "row 5");
+        hook(&mut d, "SessionStart", "compact");
+        hook(&mut d, "PostCompact", "auto");
+        assert!(carries(&mut d, sleep("T-1697")), "row 6");
+        assert!(!carries(&mut d, sleep("T-1700")), "the next ordinary receipt");
+    }
+
     /// T-930's review (b): a reply whose write fails acknowledges nothing,
     /// and one that is written acknowledges its session under its count.
     /// The write fails because this end's own sending is shut (T-971): a
@@ -29522,13 +29609,20 @@ mod crown_rules_write_tests {
     fn only_a_written_reply_tells_the_crown() {
         let (tx, rx) = channel();
         let s = uuid::Uuid::new_v4();
+        let mut rules = crownrules::CrownRules::default();
         let (ours, _theirs) = UnixStream::pair().unwrap();
         ours.shutdown(std::net::Shutdown::Write).unwrap();
-        assert!(!write_reply(&Mutex::new(ours), "{}", Some((s, 7)), &tx), "a failed write");
+        assert!(
+            !write_reply(&Mutex::new(ours), "{}", Some(rules.reserve(s, false).unwrap()), &tx),
+            "a failed write"
+        );
         assert!(rx.try_recv().is_err(), "nothing acknowledged");
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        assert!(write_reply(&Mutex::new(ours), "{}", Some((s, 7)), &tx));
-        assert!(matches!(rx.try_recv(), Ok(Msg::CrownTold(got, 7)) if got == s));
+        assert!(write_reply(&Mutex::new(ours), "{}", Some(rules.reserve(s, false).unwrap()), &tx));
+        assert!(rules.reserve(s, false).is_none(), "ack in the queue still owns the reservation");
+        let Msg::CrownTold(written) = rx.try_recv().unwrap() else { panic!("missing ack") };
+        rules.acked(written, 7);
+        assert_eq!(rules.kept("rules")[&s].told_ms, 7);
     }
 }
 
@@ -29804,8 +29898,8 @@ mod claude_child_hook_tests {
                 json!({"source":"startup", "session_id":lead, "transcript_path":lead_path,
                     "permission_mode":"default", "prompt_id":"lead-prompt"}),
             ));
-            let generation = daemon.crown_rules.owed(id).unwrap();
-            daemon.crown_rules.acked(id, generation, now_ms());
+            let delivery = daemon.crown_rules.reserve(id, false).unwrap();
+            daemon.crown_rules.acked(delivery, now_ms());
 
             daemon.on_hook(frame(
                 "SessionStart",
@@ -29826,11 +29920,11 @@ mod claude_child_hook_tests {
             assert!(!record.compacting);
             assert_eq!(record.state, before_failure);
             assert_eq!(daemon.prompt_ids.get(&id).map(String::as_str), Some("lead-prompt"));
-            assert_eq!(daemon.crown_rules.owed(id), None);
+            assert!(daemon.crown_rules.reserve(id, false).is_none());
 
             daemon.on_hook(frame("SessionStart", json!({"source":"compact", "session_id":lead})));
             assert!(daemon.board.session(id).unwrap().compacting);
-            assert!(daemon.crown_rules.owed(id).is_some());
+            assert!(daemon.crown_rules.reserve(id, false).is_some());
             daemon.on_hook(frame("PostCompact", json!({"trigger":"manual"})));
             assert!(!daemon.board.session(id).unwrap().compacting);
         }
@@ -30995,22 +31089,14 @@ mod crown_checkout_tests {
         );
         assert!(note_told.is_none());
         assert!(matches!(note_resp, Response::Note { ref text, .. } if text == "# Verbatim\n"));
-        assert!(d.crown_rules.owed(crown_session).is_some());
+        assert!(d.crown_rules.reserve(crown_session, false).is_some());
 
-        // `Response::Err` carries static `crown_rules` with empty `notes`.
         let (err_resp, err_told) =
             d.with_crown_rules(crown_session, Response::Err { message: "denied".into() });
-        assert!(err_told.is_some());
-        match err_resp {
-            Response::CrownRules { notes, inner, .. } => {
-                assert!(notes.is_empty(), "refusals never disclose crown note metadata: {notes:?}");
-                assert!(matches!(*inner, Response::Err { .. }));
-            }
-            other => panic!("expected CrownRules over Err, got {other:?}"),
-        }
+        assert!(err_told.is_none());
+        assert!(matches!(err_resp, Response::Err { message } if message == "denied"));
 
-        // An uncrowned agy worker's `AgySessionStart` and `AgyTitle` switch must
-        // not bump `crown_rules.generation` while a crown reply is in flight.
+        // A worker changing conversations cannot cancel the crown's reservation.
         let worker_ticket = ulid::Ulid::new();
         let mut wt = d.board.tickets[0].clone();
         wt.id = worker_ticket;
@@ -31025,7 +31111,7 @@ mod crown_checkout_tests {
             d.paths.repo_root.display().to_string(),
             SessionState::Running,
         ));
-        let (_, Some((_, gen_in_flight))) =
+        let (_, Some(gen_in_flight)) =
             d.with_crown_rules(crown_session, Response::NoteWritten { note: None })
         else {
             panic!("crown rules owed");
@@ -31051,16 +31137,15 @@ mod crown_checkout_tests {
                 "agent_state": "working"
             }),
         });
-        d.crown_rules.acked(crown_session, gen_in_flight, now_ms());
-        assert_eq!(
-            d.crown_rules.owed(crown_session),
-            None,
+        d.crown_rules.acked(gen_in_flight, now_ms());
+        assert!(
+            d.crown_rules.reserve(crown_session, false).is_none(),
             "uncrowned agy worker hooks must not void an in-flight crown ack"
         );
 
         // By contrast, the crowned agy lead's own conversation switch voids an in-flight ack.
         d.crown_rules.forget(Some(crown_session));
-        let (_, Some((_, crown_gen))) =
+        let (_, Some(crown_gen)) =
             d.with_crown_rules(crown_session, Response::NoteWritten { note: None })
         else {
             panic!("crown rules owed after forget");
@@ -31076,28 +31161,18 @@ mod crown_checkout_tests {
                 "agent_state": "working"
             }),
         });
-        d.crown_rules.acked(crown_session, crown_gen, now_ms());
+        d.crown_rules.acked(crown_gen, now_ms());
         assert!(
-            d.crown_rules.owed(crown_session).is_some(),
+            d.crown_rules.reserve(crown_session, false).is_some(),
             "crowned agy lead conversation switch voids in-flight ack"
         );
 
-        // User-authored CROWN.md: `Response::Err` carries only static `crown_view()`
-        // with `told == None` so the next valid call still delivers user docs,
-        // and an exited session on the crowned ticket receives nothing at all.
         std::fs::write(d.paths.board_crown_file(), "Private board rule\n").unwrap();
         d.refresh_crown_docs();
-        assert!(d.crown_docs.has_docs());
         let (err_with_docs, err_doc_told) =
             d.with_crown_rules(crown_session, Response::Err { message: "bad arg".into() });
-        assert!(err_doc_told.is_none(), "error reply must not ack composed CROWN.md digest");
-        match err_with_docs {
-            Response::CrownRules { rules, notes, .. } => {
-                assert_eq!(rules, mcp::crown_view(), "error reply omits user CROWN.md text");
-                assert!(notes.is_empty());
-            }
-            other => panic!("expected CrownRules over Err, got {other:?}"),
-        }
+        assert!(err_doc_told.is_none());
+        assert!(matches!(err_with_docs, Response::Err { message } if message == "bad arg"));
         let (ok_with_docs, ok_doc_told) =
             d.with_crown_rules(crown_session, Response::NoteWritten { note: None });
         assert!(ok_doc_told.is_some());
