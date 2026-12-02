@@ -3687,7 +3687,9 @@ test("a card held out of reach on a board on one computer takes no words live (T
   const { store } = clusterStore(t);
   store.onReply(boardOf([card("u1", working("s1"), takenOver(HEX("d"))), card("u2", working("s2"))], { host_device: HEX("a") }));
   const [u1, u2] = ["u1", "u2"].map((id) => store.board.tickets.find((x) => x.id === id));
-  assert.equal(u1.agent.promptable, false, "the stranded card is not promptable");
+  // MacBook's s1 on a card Mini holds is MacBook's own, never shown (T-1667 B2).
+  assert.equal(u1.agent, undefined, "the stranded card shows none of MacBook's seat");
+  assert.equal(store.mailsPrompt(u1), false);
   assert.equal(u2.agent.promptable, true, "the paired computer's own card is");
 });
 
@@ -4383,6 +4385,88 @@ test("a board on one computer mails its own session as before, holder named or n
   assert.equal(ownSeats(named, undefined), named);
   assert.equal(ownSeats(named, HEX("d").toUpperCase()), named);
   assert.equal(ownSeats(named, HEX("a")).tickets[0].agent, undefined);
+});
+
+// ---- T-1667 round 1: the cold review's B1–B3 and the owners' order ----------------
+test("B1: no memory overwrites an awake answer, however new its moment (T-1667)", () => {
+  const c = new Cluster(() => ({ stop() {}, online: true }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {}, online: true });
+  const live = studioSelf()[0].board;
+  c.took("B", live, 90);
+  assert.equal(c.remembered("B", studioNamesMini(100)[0].board, 100), false, "a shelf the terminal's clock wrote ahead");
+  assert.deepEqual([c.host("B").fresh, c.host("B").at, c.host("B").reply], [true, 90, live]);
+  assert.equal(c.list().find((h) => h.key === "B").live, true, "still awake");
+  // Once the answer is no longer awake, the newer memory is laid.
+  c.lost("B");
+  assert.equal(c.remembered("B", studioNamesMini(100)[0].board, 100), true);
+  assert.equal(c.host("B").reply.tickets[0].holder_device, HEX("d"));
+});
+
+test("B2: a board on one computer, live, shows and keeps none of its own seat on a card another holds (T-1667)", (t) => {
+  const { store } = clusterStore(t);
+  const saveBoard = writes(t, store);
+  const studioCard = card("u1", working("s1"), { ...takenOver(HEX("d"), 50), stopped: working("s0", "exited"), workspace: { kind: "worktree" } });
+  store.onReply(boardOf([studioCard, card("u2", working("s2"), takenOver(HEX("a"), 50))], { host_device: HEX("a") }));
+  const [u1, u2] = ["u1", "u2"].map((id) => store.board.tickets.find((x) => x.id === id));
+  assert.deepEqual([u1.holder_device, u1.agent, u1.stopped, u1.workspace], [HEX("d"), undefined, undefined, undefined]);
+  assert.equal(u2.agent.session, "s2", "its own held card keeps its seat");
+  const written = saveBoard.mock.calls.at(-1).arguments[1].snapshot.tickets;
+  assert.deepEqual(written.map((x) => x.agent?.session), [undefined, "s2"], "written so");
+});
+
+test("B3: peers read, an older shelf's newer holder, then the saved board: Mini is written once the read lands (T-1667)", async (t) => {
+  const studioSnap = (() => {
+    const b = new BoardState();
+    b.update(studioSelf()[0].board);
+    return b.snapshot();
+  })();
+  const kept = { peers: [studioKept, miniKept], boards: { [HEX("c")]: { snapshot: studioSnap, at: 90 } } };
+  const { store, entry } = clusterStore(t, { awake: false, kept, open: false });
+  t.mock.method(store, "detail", () => {});
+  const saveBoard = writes(t, store);
+  const read = Promise.withResolvers();
+  store.storage.readBoard = () => read.promise;
+  store.openBoard(entry);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.board?.receivedAt, 90, "the kept boards made the board");
+  store.onShelf(studioNamesMini(), HEX("c"));
+  assert.equal(store.board.tickets.find((x) => x.id === "u1").holder_device, HEX("d"));
+  assert.equal(saveBoard.mock.callCount(), 0, "nothing written while the saved board is read");
+  // The saved board as last written: Studio, no newer than the board shown.
+  read.resolve({ snapshot: studioSnap, savedAt: 60 });
+  await read.promise;
+  await Promise.resolve();
+  assert.deepEqual(keptHolder(saveBoard), [90, HEX("d"), 50], "Mini is written");
+  // A forget lets an owed write go with the board.
+  store.owedHolders = new Set([entry.pin.board]);
+  store.forgetRemembered(entry.pin.board);
+  assert.equal(store.owedHolders.has(entry.pin.board), false);
+});
+
+test("a peer board merged on restore is written with the owners read back (T-1667)", async (t) => {
+  const studioSnap = (() => {
+    const b = new BoardState();
+    b.update(studioSelf()[0].board);
+    return b.snapshot();
+  })();
+  const kept = { peers: [studioKept, miniKept], boards: { [HEX("c")]: { snapshot: studioSnap, at: 90 } }, owners: { u2: HEX("c") } };
+  const { store, entry, saved } = clusterStore(t, { awake: false, kept, open: false });
+  t.mock.method(store, "detail", () => {});
+  writes(t, store);
+  store.storage.readBoard = async () => undefined;
+  const peersRead = Promise.withResolvers();
+  const readPeers = store.storage.readPeers;
+  store.storage.readPeers = async (id) => (await peersRead.promise, readPeers(id));
+  store.openBoard(entry);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  store.onShelf(shelfOf(70, [card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio, miniPinned] }));
+  store.onShelf(studioNamesMini(), HEX("c"));
+  saved.length = 0;
+  peersRead.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const value = saved.at(-1)?.[1];
+  assert.equal(value?.boards?.[HEX("c")]?.snapshot.tickets[0].holder_device, HEX("d"), "the merged peer board");
+  assert.equal(value?.owners?.u2, HEX("c"), "with the owner read back");
 });
 
 test("with no holder named, the computer showing the session outweighs a stale kept owner (T-1634 FIX 2)", (t) => {

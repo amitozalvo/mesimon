@@ -57994,3 +57994,20 @@ Astra round 6 High #7 and the browser half of High #8 (T-1612 R8-web, T-1624 not
   `mergeBoards` strip, `takeShelved`, the seal guard, the peer persist). `node --test state.test.js
   assets.test.js` 190 green. `ux.test.js` chromium phone and desktop `shelf`, `cluster`, `mail-prompt`
   6/6. No reruns. The full `ux.test.js` matrix not run: state logic only, no view, style or flow change.
+
+## Mesophon: T-1667 round 1, the cold review's three blockers and the owners' order (T-1667, 2026-12-02)
+
+The cold review (note `01M8TD5ACCCBNTMEXTZXGV2KSR`) held the first cut on three holes and one order.
+- **B1.** `Cluster.remembered` refused only an *older* memory over an awake answer: a shelf whose
+  terminal's clock ran ahead of the page overwrote it and cleared `fresh`. The awake guard is now first.
+- **B2.** A live answer on a board on one computer skipped `ownSeats`, so the paired computer's own
+  agent stayed on a card Mini holds, and was written. The one-computer branch of `onReply` strips it too.
+  The T-1630 FIX 2 test now asserts no agent on that card (it asserted a non-promptable one).
+- **B3.** A holder merged while the saved board's read was out was dropped by `rememberBoard`; a saved
+  board no newer, and naming no newer holder, then wrote nothing, so IndexedDB kept Studio. That write is
+  now owed (`owedHolders`) and `restoreBoard` makes it when the read lands; a forget drops it.
+- **Order.** `restorePeers` persisted a merged peer board before reading back the kept owners; it now
+  persists after them.
+- Four tests (B1, B2, B3, the owners). Each fix reverted alone turns its own red (B2 also T-1630 FIX 2;
+  the forget's drop turns B3 red). `node --test state.test.js assets.test.js` 194 green. `ux.test.js`
+  chromium phone and desktop `shelf`, `cluster`, `mail-prompt` 6/6. No reruns.

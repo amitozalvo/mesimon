@@ -518,18 +518,18 @@ export class Cluster {
   // Whether it was newer than what the page held for that computer, or
   // gave it a newer holder (T-1667): an older memory is not laid, but a
   // holder it names later than the held board does stays, either way round.
-  // An awake answer is the daemon's word, and no memory changes it.
+  // An awake answer is the daemon's word, and no memory changes it, however
+  // new its moment (a terminal's clock can run ahead of this page's).
   remembered(key, reply, at) {
     const h = this.hosts.get(key);
-    if (!h || h.revoked) return false;
+    if (!h || h.revoked || h.fresh) return false;
     if (h.reply && h.at >= at) {
-      if (h.fresh) return false;
       const kept = withNewerHolders(h.reply, h.at, reply, at);
       if (kept === h.reply) return false;
       h.reply = kept;
       return true;
     }
-    Object.assign(h, { reply: h.reply ? withNewerHolders(reply, at, h.reply, h.at, h.fresh) : reply, at, fresh: false });
+    Object.assign(h, { reply: h.reply ? withNewerHolders(reply, at, h.reply, h.at) : reply, at, fresh: false });
     return true;
   }
   lost(key) {

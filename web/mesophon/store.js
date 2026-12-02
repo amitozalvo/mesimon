@@ -384,7 +384,13 @@ export class Store {
     // it. Wait for the saved board's timestamp before writing the shelf.
     // A remembered board is written again only when another memory gave it
     // a newer holder (`holders`, T-1663).
-    if (!board || (board.cached && (!(board.shelved || holders) || this.boardReads.has(id)))) return;
+    if (!board || (board.cached && !(board.shelved || holders))) return;
+    // While the saved board is read, a newer holder is owed a write
+    // (T-1667): `restoreBoard` makes it once the read lands.
+    if (board.cached && this.boardReads.has(id)) {
+      if (holders) (this.owedHolders ||= new Set()).add(id);
+      return;
+    }
     const snapshot = board.snapshot();
     const signature = JSON.stringify(snapshot);
     if (this.remembered.get(id) === signature) return;
@@ -406,6 +412,7 @@ export class Store {
     }
     if (this.boardReads.get(id) !== read) return;
     this.boardReads.delete(id);
+    const owed = !!this.owedHolders?.delete(id);
     // A live answer wins. An offline board, including one from the shelf,
     // gives way to a newer saved board (T-1654).
     const held = this.boards.get(id);
@@ -419,11 +426,12 @@ export class Store {
       // An older saved board can still name a ticket's newer holder (T-1663).
       holders = held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0);
     }
-    if (held?.shelved || holders) this.rememberBoard(id, { holders });
+    if (held?.shelved || holders || owed) this.rememberBoard(id, { holders: holders || owed });
     if (this.active === chosen && this.board?.cached) this.sync();
   }
   forgetRemembered(board) {
     this.boardReads.delete(board);
+    this.owedHolders?.delete(board);
     this.remembered.delete(board);
     this.peeks.again(board);
     this.sent.purge(board);
@@ -3058,12 +3066,13 @@ export class Store {
         merged = (this.cluster.remembered(key, kept.snapshot, kept.at) && held) || merged;
       }
     this.remergeCached();
-    if (merged) this.persistPeers(id);
     // Whose session each ticket was, so words written away go to it: where
     // no live board or remembered card says so already.
     if (!this.live && saved?.owners && typeof saved.owners === "object")
       for (const [ticket, key] of Object.entries(saved.owners))
         if (typeof key === "string" && this.cluster.host(key) && !this.cluster.owners.has(ticket)) this.cluster.owners.set(ticket, key);
+    // Written with the owners just read back, never without them.
+    if (merged) this.persistPeers(id);
     // A mailbox up before this read synced and peeked the paired computer
     // only: the others now too.
     if (this.mailbox?.ready) this.mailReady();
@@ -3596,7 +3605,9 @@ export class Store {
         if (!reply) return;
       } else {
         this.cluster.took(key, reply);
-        // A session held where this page cannot reach takes no words (T-1630).
+        // The paired computer's own seat only (T-1667), and a session held
+        // where this page cannot reach takes no words (T-1630).
+        reply = ownSeats(reply, reply.host_device || this.active.device);
         if (Array.isArray(reply.tickets)) reply = { ...reply, tickets: reply.tickets.map((t) => this.asleepCard(t)) };
       }
       this.refused = undefined;
