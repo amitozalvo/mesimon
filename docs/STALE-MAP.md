@@ -58663,9 +58663,9 @@ the `MESIMON_TEAMS=1` gate is unchanged. No field is persisted: `Pending.mail` a
 - Pressing nothing on a held `filled` while keeping the owed entry. Such an entry waits for an ack
   that the person may never give. The delivery is settled `unknown`, and the entry goes.
 
-**Found, not fixed.** A phone's steer that goes by the mod's plain `submit` still reads
-`submitted` as soon as its frame is queued. A hold landing before the bridge polls does not
-withhold that frame. This is the same class as B4, on the submit road, and is owed a ticket.
+**Found in round 2, fixed in round 3.** A phone's steer that went by the mod's plain `submit`
+read `submitted` as soon as its frame was queued, and a hold landing before the bridge polled did
+not withhold it. That is the same class as B4, on the submit road.
 
 **Mutations (round 2).** 27 were run: 25 red, 2 survived by design.
 - First run: 6 more survived.
@@ -58692,3 +58692,36 @@ withhold that frame. This is the same class as B4, on the submit road, and is ow
     `the_crown_lets_one_agent_edit_the_others`, which drive the fill and its Enter through
     the real bridge.
 - The full workspace suite is still owed after merge (`server.rs` outside its tests).
+
+**Round 3: the plain `submit` road (H4a's sibling of B4).**
+- A phone's delivery now waits for its words to be the mod's: a frame the bridge has not taken,
+  a `submit` or a `fill`, or a fill not yet reported (`mod_words_owed`).
+  - `control_steer`, the queue's send-now, the queue's own send (`deliver_queued_ask`) and
+    `prompt_going_in` all read it. None of them settles `submitted` before the take, and no letter
+    goes beside the words.
+- `mod_taken` settles a phone's `submit` `submitted` (and pasted) once the bridge acks its frame.
+  A fill still waits for its `filled`.
+- `mod_enqueue` wakes no waiting bridge while the seat holds a phone's delivery on that session.
+  The frame's owed entry is not written yet at that point, so `mod_frames` could not tell it
+  from any other frame. The tick hands it out once served (`mod_hand_withheld`, which now runs
+  before the tick's early return when nothing is owed).
+- A frame handed out as it was queued marks the delivery pasted (`control_mark_handed`, called
+  by `mod_submit`, `mod_fill` and `control_steer` after their entries are written). Taken back
+  after that, it reads `unknown`.
+- Withdrawn before the take, the frame is unqueued and never handed out, and the phone hears
+  `rejected`; handed but not taken, `unknown`. A frame never taken in time settles the
+  delivery the same way when its give-up clock ends.
+
+**Mutations (round 3).** 11 were run, all red. The first run had 3 survivors:
+- the tick's hand-out with nothing owed;
+- the queue's own send;
+- a steer handed at once to a waiting bridge.
+`a_phones_submit_waits_from_every_road` now covers each.
+
+**Checks (round 3).**
+- `cargo fmt --check`, `git diff --check`.
+- `cargo ut --no-fail-fast`: 4,761 passed, 0 failed.
+- `mod_turns_e2e` on both roads, 11 + 11.
+- On the mod road, `crown_e2e`'s `the_crown_sends_now_into_a_working_turn` and
+  `the_crown_lets_one_agent_edit_the_others`, which drive the real bridge's take.
+- All green, no reruns. The full workspace suite is still owed after merge.

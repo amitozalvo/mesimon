@@ -8047,6 +8047,13 @@ impl Daemon {
         self.owed.get(&id).is_some_and(|o| o.fill.is_some() && !o.filled)
     }
 
+    /// Words owed down `id`'s mod and not yet the mod's (T-1674): a frame
+    /// its bridge has not taken, a `submit` or a `fill`, or a fill not yet
+    /// reported. A phone's delivery waits on them, held or withdrawn.
+    fn mod_words_owed(&self, id: uuid::Uuid) -> bool {
+        self.fill_pending(id) || self.owed.get(&id).is_some_and(|o| o.frame.is_some() && !o.taken)
+    }
+
     /// Anything owed on any of the ticket's sessions.
     fn owed_on(&self, ticket: ulid::Ulid) -> bool {
         self.owed.values().any(|o| o.ticket == ticket)
@@ -8383,6 +8390,7 @@ impl Daemon {
         let delivery = owed.receipt_id;
         let frame = owed.frame.clone();
         self.owed.insert(id, owed);
+        self.control_mark_handed(id);
         if let Some(key) = key {
             self.remember_board_prompt(id, delivery, Some(key), frame);
         }
@@ -8416,6 +8424,7 @@ impl Daemon {
         let mut owed = Owed::submitted(ticket, words, frame, ack, now_ms());
         owed.fill = Some(key);
         self.owed.insert(id, owed);
+        self.control_mark_handed(id);
         self.feed.board_outcome("daemon", "prompt_by_mod_fill", Some(ticket), key.word());
         true
     }
@@ -8714,8 +8723,17 @@ impl Daemon {
     /// The session's bridge printed `frame` (its next poll acked it): the
     /// mod has the words (T-575).
     pub(super) fn mod_taken(&mut self, id: uuid::Uuid, frame: &str) {
+        let mut submit = false;
         if let Some(owed) = self.owed.get_mut(&id).filter(|o| o.frame.as_deref() == Some(frame)) {
+            submit = !owed.taken && owed.fill.is_none();
             owed.taken = true;
+        }
+        // A phone's `submit` the bridge took (T-1674): the words are the
+        // mod's to send, and the phone hears `submitted`. A fill waits for
+        // its report (`on_mod_fill`).
+        if submit && self.control_delivery_principal(id).is_some() {
+            self.control_pasted(id);
+            self.control_submitted(id);
         }
         self.take_crown_wake(id, frame);
     }
@@ -9527,10 +9545,10 @@ impl Daemon {
     fn settle_owed(&mut self, now: u64) -> bool {
         let mut changed = self.expire_agy_crown_wakes(now);
         changed |= self.watch_agy_wake_boxes(now);
+        self.mod_hand_withheld();
         if self.owed.is_empty() {
             return changed;
         }
-        self.mod_hand_withheld();
         let expired: Vec<uuid::Uuid> = self
             .owed
             .iter()
@@ -9583,6 +9601,9 @@ impl Daemon {
                     // way to the bridge: the crown's ask is unknown.
                     Some(frame) if !owed.taken => {
                         self.mod_unqueue(id, frame);
+                        // The phone's delivery with it (T-1674): `rejected`
+                        // unhanded, `unknown` once a bridge had the frame.
+                        self.control_cancel(id);
                         self.crown_ask_unread(
                             id,
                             frame,
@@ -21072,7 +21093,9 @@ impl Daemon {
                 if self.refused_for_person != Some(id) {
                     self.control_cancel(id);
                 }
-            } else if !self.parked(id) {
+            } else if !self.parked(id) && !self.mod_words_owed(id) {
+                // Words down the mod wait for its bridge to take them
+                // (T-1674): `mod_taken` or the fill's report settles them.
                 self.control_submitted(id);
             }
         }

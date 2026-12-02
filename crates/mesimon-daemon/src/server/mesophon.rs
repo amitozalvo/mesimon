@@ -6261,7 +6261,7 @@ impl Daemon {
             || self.steering(id)
             || self.board.sessions.iter().any(|s| s.id == id && s.pending_submit)
             || self.control_input_in_flight(id)
-            || self.fill_pending(id)
+            || self.mod_words_owed(id)
             || self.owed.get(&id).is_some_and(|o| o.sent_at.is_none() || o.staged_queue.is_some())
             || self
                 .queued
@@ -7542,10 +7542,11 @@ impl Daemon {
 
     /// Whether the words a phone just sent into `id` are still on their way
     /// to the agent, its delivery owed: parked for their paste, a steer
-    /// owed its count or Enter, or a fill its mod has not reported (T-1674,
-    /// Carbon B4), whose key goes only while the phone may.
+    /// owed its count or Enter, a mod frame its bridge has not taken, or a
+    /// fill its mod has not reported (T-1674, Carbon B4), whose key goes
+    /// only while the phone may.
     fn control_input_waits(&self, id: uuid::Uuid) -> bool {
-        self.parked(id) || self.steering(id) || self.fill_pending(id)
+        self.parked(id) || self.steering(id) || self.mod_words_owed(id)
     }
 
     /// A phone's Steer: the words go into the pane now, mid-turn.
@@ -7584,6 +7585,8 @@ impl Daemon {
                             mail: false,
                         },
                     );
+                    // A bridge that was waiting holds the mod frame already.
+                    self.control_mark_handed(id);
                 }
                 if !waiting {
                     self.control_submitted(id);
@@ -22825,6 +22828,8 @@ mod seat_control_tests {
         let going_in = "a prompt is already going in to this agent";
         assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
         b.d.control.pending.insert(id, p);
+        b.d.owed.get_mut(&id).unwrap().taken = true;
+        assert!(b.d.control_input_waits(id), "taken, its report still to come");
         b.d.owed.get_mut(&id).unwrap().filled = true;
         assert!(!b.d.control_input_waits(id), "reported");
     }
@@ -23264,6 +23269,196 @@ mod seat_control_tests {
         assert!(!b.d.control.pending.contains_key(&id));
         assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
         assert!(b.d.owed.get(&id).is_some_and(|o| o.filled), "the key was tried");
+    }
+
+    /// A phone's words owed down a Claude mod session's plain `submit`, the
+    /// seat holding Remote Control: its bed, the desk's board, the session
+    /// and the frame.
+    fn phone_submit(desk: &DeviceKeys) -> (Bed, BoardId, uuid::Uuid, String) {
+        let (mut b, desk_board, id, fill) = phone_fill(desk);
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.owed.clear();
+        b.d.mod_unqueue(id, &fill);
+        let words = super::super::Parked { text: "words".into(), brief: false, title: false };
+        assert!(b.d.mod_submit(id, ticket, words, super::super::Ack::PROMPT));
+        let frame = b.d.owed[&id].frame.clone().unwrap();
+        (b, desk_board, id, frame)
+    }
+
+    /// The H4a sibling of Carbon B4 on the plain `submit` road: a phone's
+    /// words stay owed until the session's bridge takes their frame. Held,
+    /// the frame is withheld, even from a bridge already waiting; withdrawn
+    /// before the take, it is never handed out and the phone hears
+    /// `rejected`; taken, `submitted`; and a letter never goes beside it.
+    #[test]
+    fn a_phones_mod_submit_waits_for_its_bridge_to_take_it() {
+        // Held: withheld, a waiting bridge woken by nothing, the clock unspent.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, _) = phone_submit(&desk);
+        assert!(b.d.control_input_waits(id), "owed until taken");
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
+        let p = b.d.control.pending.remove(&id).unwrap();
+        let reply = file_letter(&mut b, id, ticket);
+        let going_in = "a prompt is already going in to this agent";
+        assert!(matches!(&reply, Reply::Rejected { message } if message == going_in), "{reply:?}");
+        b.d.control.pending.insert(id, p);
+        assert!(polled(&mut b, id).is_empty(), "withheld from the bridge");
+        let park = b.d.mod_park.take().expect("the poll parks");
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(b.d.mod_park_reply(park, tx).is_none());
+        let other = b.d.mod_enqueue(id, super::super::ModCommand::Ping);
+        assert!(rx.try_recv().is_err(), "a frame queued while held wakes no bridge");
+        b.d.mod_unqueue(id, &other);
+        b.d.owed.get_mut(&id).unwrap().expires = Some(0);
+        b.d.settle_owed(now_ms());
+        assert!(rx.try_recv().is_err() && b.d.owed.contains_key(&id), "kept, held");
+        // Served, withdrawn before the take: never handed, rejected.
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.control.withheld.insert(b.phone.id());
+        b.d.settle_owed(now_ms());
+        assert!(rx.try_recv().is_err(), "never handed to the mod");
+        assert!(polled(&mut b, id).is_empty());
+        assert!(!b.d.owed.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
+
+        // Served: handed out (pasted), and `submitted` only once taken.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        assert!(b.d.control.pending[&id].pasted);
+        assert_eq!(heard(&b, b.grant, 11), None, "handed is not taken");
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert!(b.d.owed[&id].taken);
+        assert!(!b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
+
+        // Handed, withdrawn before the take: unknown, and not handed again.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        b.d.control.withheld.insert(b.phone.id());
+        assert!(polled(&mut b, id).is_empty(), "taken back");
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+
+        // Served, never taken in time: the phone's delivery goes with it.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, _) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.owed.get_mut(&id).unwrap().expires = Some(0);
+        b.d.settle_owed(now_ms());
+        assert!(!b.d.owed.contains_key(&id) && !b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
+    }
+
+    /// The same, the bridge waiting as the words are queued while served:
+    /// handed at once, so the phone's delivery is pasted from the start.
+    #[test]
+    fn a_phones_mod_submit_handed_at_once_is_pasted() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, fill) = phone_fill(&desk);
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.owed.clear();
+        b.d.mod_unqueue(id, &fill);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert!(polled(&mut b, id).is_empty());
+        let park = b.d.mod_park.take().expect("the poll parks");
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(b.d.mod_park_reply(park, tx).is_none());
+        let words = super::super::Parked { text: "words".into(), brief: false, title: false };
+        assert!(b.d.mod_submit(id, ticket, words, super::super::Ack::PROMPT));
+        assert!(rx.try_recv().is_ok(), "handed to the waiting bridge");
+        assert!(b.d.control.pending[&id].pasted, "the mod may hold it");
+    }
+
+    /// A Claude mod session's bridge, speaking `submit` and `fill`, parked
+    /// on its poll: what it is handed arrives on the receiver.
+    fn parked_bridge(
+        b: &mut Bed,
+        id: uuid::Uuid,
+    ) -> std::sync::mpsc::Receiver<super::super::ClientReply> {
+        let rec = &mut b.d.board.sessions[0];
+        rec.kind = SessionKind::Claude;
+        rec.road = mesimon_core::road::Road::Mod;
+        rec.pending_submit = false;
+        b.d.modroad.seat_bridge(id, &["submit", "fill"]);
+        assert!(polled(b, id).is_empty());
+        let park = b.d.mod_park.take().expect("the poll parks");
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(b.d.mod_park_reply(park, tx).is_none());
+        rx
+    }
+
+    /// The plain `submit` road from a phone's steer and from the queue's own
+    /// send: the phone's delivery waits for the bridge's take, pasted from
+    /// the start when a waiting bridge was handed the frame at once; and a
+    /// frame queued while held reaches a waiting bridge once served, with
+    /// nothing else owed.
+    #[test]
+    fn a_phones_submit_waits_from_every_road() {
+        // A steer into a working turn, the bridge waiting.
+        let mut b = bed(&[]);
+        b.d.queued.clear();
+        b.d.owed.clear();
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        b.d.board
+            .tickets
+            .push(super::super::queued_person_push_tests::worker_ticket(ticket, "TODO", "a"));
+        b.d.board.sessions[0].state = SessionState::Running;
+        let rx = parked_bridge(&mut b, id);
+        let reply = b.d.control_steer((b.grant, b.phone.id(), 41), (ticket, id), "words");
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
+            "{reply:?}"
+        );
+        assert!(rx.try_recv().is_ok(), "handed at once");
+        assert!(b.d.control.pending[&id].pasted, "the mod may hold it");
+        let frame = b.d.owed[&id].frame.clone().unwrap();
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert_eq!(heard(&b, b.grant, 41).as_deref(), Some("submitted"));
+
+        // The queue's own send of a phone's letter.
+        let mut b = bed(&[]);
+        b.d.owed.clear();
+        let (id, ticket) = mailed_words(&mut b);
+        let _rx = parked_bridge(&mut b, id);
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let response = b.d.deliver_queued_ask(
+            ticket,
+            QueuedSeat::Pane(id),
+            "mailed words".into(),
+            super::super::Ack::QUEUED,
+            false,
+            false,
+        );
+        assert!(!matches!(response, Response::Err { .. }), "{response:?}");
+        let frame = b.d.owed.get(&id).and_then(|o| o.frame.clone()).expect("down the mod");
+        assert!(b.d.control.pending.contains_key(&id), "owed until taken");
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert!(!b.d.control.pending.contains_key(&id), "taken: settled");
+
+        // Held with nothing owed: a frame queued meanwhile reaches the
+        // waiting bridge once served.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id) = parked_phone_words(&desk);
+        b.d.owed.clear();
+        let rx = parked_bridge(&mut b, id);
+        let _ = b.d.mod_enqueue(id, super::super::ModCommand::Ping);
+        assert!(rx.try_recv().is_err(), "held");
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.settle_owed(now_ms());
+        assert!(rx.try_recv().is_ok(), "handed once served");
     }
 
     /// M5: a solo board's frames carry no reader with Teams on, so they are

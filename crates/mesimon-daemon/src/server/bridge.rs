@@ -685,6 +685,13 @@ impl Daemon {
             queue.pop_front();
             self.journal.line(&format!("mod outbox full for {session}: the oldest frame dropped"));
         }
+        // Never while the seat holds a phone's delivery here (T-1674): the
+        // frame's owed entry is not written yet, so `mod_frames` could not
+        // tell the phone's from another's. The tick hands it out once served
+        // (`mod_hand_withheld`).
+        if self.control_delivery_held(session) {
+            return id;
+        }
         if let Some(waiter) = self.modroad.waiters.remove(&session) {
             let frames = self.mod_frames(session);
             reply_now(waiter.reply, Response::ModFrames { frames });
@@ -744,6 +751,16 @@ impl Daemon {
             if let Some(waiter) = self.modroad.waiters.remove(&session) {
                 reply_now(waiter.reply, Response::ModFrames { frames });
             }
+        }
+    }
+
+    /// A phone's delivery whose words' mod frame a bridge already holds
+    /// (handed as it was queued) is pasted (T-1674): taken back, it reads
+    /// `unknown`.
+    pub(super) fn control_mark_handed(&mut self, session: uuid::Uuid) {
+        let frame = self.owed.get(&session).and_then(|o| o.frame.clone());
+        if frame.is_some_and(|f| self.mod_frame_handed(session, &f)) {
+            self.control_pasted(session);
         }
     }
 
