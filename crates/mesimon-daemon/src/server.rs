@@ -8444,9 +8444,6 @@ impl Daemon {
     pub(super) fn on_mod_fill(&mut self, id: uuid::Uuid, frame: &HookFrame) {
         let Some(fid) = frame.reason.as_deref() else { return };
         let outcome = frame.payload["outcome"].as_str().unwrap_or("");
-        // Taken before this report, by the bridge's own ack.
-        let was_taken =
-            self.owed.get(&id).is_some_and(|o| o.frame.as_deref() == Some(fid) && o.taken);
         // The report is the mod's: it had the frame, and every frame handed
         // before it (T-1679, Astra round 9 H4a). They leave the queue now,
         // as the bridge's ack would, so a bridge polling again before that
@@ -8479,7 +8476,8 @@ impl Daemon {
         };
         let Some(rec) = self.board.session(id) else { return };
         let sid = rec.sid16();
-        let phone = self.control_delivery_principal(id).is_some();
+        // The phone's own fill (T-1679, Carbon B1), never one queued behind.
+        let phone = self.control_owns(id);
         if outcome == "filled" {
             self.mod_taken(id, fid);
             let ticket = self.owed.get(&id).map(|o| o.ticket);
@@ -8495,9 +8493,7 @@ impl Daemon {
                 if self.control_delivery_held(id) {
                     self.control_cancel(id);
                 }
-                if !self.control_delivery_allowed(id)
-                    || self.control_delivery_principal(id).is_none()
-                {
+                if !self.control_delivery_allowed(id) || !self.control_owns(id) {
                     self.journal.line(&format!("fill key for session {id}: Remote Control held"));
                     self.feed.board_outcome("daemon", key.words().1, ticket, "held");
                     self.persist_and_notify();
@@ -8612,11 +8608,7 @@ impl Daemon {
         // absent or unread outcome is unknown (round 3), and no keys follow
         // either.
         if key == FillKey::SendNow && owed.ask.is_some() {
-            if outcome == "refused" {
-                self.crown_ask_refused(id, fid, why);
-            } else {
-                self.crown_ask_unread(id, fid, FILL_UNREAD);
-            }
+            self.crown_ask_refused(id, fid, why);
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.pending_submit = false;
             }
@@ -8632,26 +8624,20 @@ impl Daemon {
         self.feed.board_outcome("daemon", key.refused_word(), Some(ticket), why);
         // A phone's words go nowhere the seat has not allowed (T-1674,
         // Carbon B4). Held, refused words wait as parked words do, for
-        // `settle_owed` to send once it serves; words a throw may have left
-        // in the box are unknown. A grant gone takes them back.
+        // `settle_owed` to send once it serves. A grant gone takes them back.
         if phone {
             if self.control_delivery_held(id) {
-                if outcome == "refused" || !was_taken {
-                    owed.parked = Some(words);
-                    owed.mod_road = true;
-                    owed.next_press = Some(now_ms() + SUBMIT_RETRY_MS);
-                    owed.expires = None;
-                    owed.frame = None;
-                    owed.fill = None;
-                    owed.filled = false;
-                    owed.taken = false;
-                    self.owed.insert(id, owed);
-                    if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                        rec.pending_submit = true;
-                    }
-                } else {
-                    self.control_pasted(id);
-                    self.control_cancel(id);
+                owed.parked = Some(words);
+                owed.mod_road = true;
+                owed.next_press = Some(now_ms() + SUBMIT_RETRY_MS);
+                owed.expires = None;
+                owed.frame = None;
+                owed.fill = None;
+                owed.filled = false;
+                owed.taken = false;
+                self.owed.insert(id, owed);
+                if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                    rec.pending_submit = true;
                 }
                 self.persist_and_notify();
                 return;
@@ -8695,6 +8681,10 @@ impl Daemon {
                 }
             }
         }
+        // The same delivery's entry (T-1679, Carbon B1): a phone's it
+        // carried is carried still.
+        self.control_mark_handed(id);
+        self.control_stamp_owed(id);
         if let (Some(ask), Some(frame)) =
             (from.ask, self.owed.get(&id).and_then(|o| o.frame.clone()))
         {
@@ -8772,7 +8762,7 @@ impl Daemon {
         // A phone's `submit` the bridge took (T-1674): the words are the
         // mod's to send, and the phone hears `submitted`. A fill waits for
         // its report (`on_mod_fill`).
-        if submit && self.control_delivery_principal(id).is_some() {
+        if submit && self.control_owns(id) {
             self.control_pasted(id);
             self.control_submitted(id);
         }
@@ -8965,10 +8955,16 @@ impl Daemon {
         // take or still owed: no key follows for a browser withdrawn since,
         // and the words are not kept for a resend; the phone hears
         // `rejected` for a refusal, else `unknown`.
-        let phone = !owed.phone_grants.is_empty() || self.control_delivery_principal(id).is_some();
-        if phone && !self.control_phone_words_stand(id, &owed.phone_grants) {
+        // Only the delivery these words carry is settled here (T-1679,
+        // Carbon B1); a phone's queued behind them neither settles nor
+        // bars them.
+        let owned = self.control_rides(id, owed.receipt_id);
+        let phone = !owed.phone_grants.is_empty() || owned;
+        if phone && !self.control_phone_words_stand(id, &owed.phone_grants, owned) {
             self.journal.line(&format!("mod submit {fid} for session {id}: its browser is gone"));
-            self.control_settle_refused(id, refused);
+            if owned {
+                self.control_settle_refused(id, refused);
+            }
             self.feed.board_outcome("daemon", "prompt_submit_refused", Some(ticket), outcome);
             self.persist_and_notify();
             return;
@@ -8991,7 +8987,7 @@ impl Daemon {
         // words take no keys: refused before the take, they wait parked for
         // the paste road, which goes once served; else they stay unsent.
         if after_stop && phone && !self.control_live() {
-            if refused && self.control_delivery_principal(id).is_some() {
+            if refused && owned {
                 if let Some(words) = owed.sent.take() {
                     let now = now_ms();
                     owed.parked = Some(words);
@@ -9013,7 +9009,7 @@ impl Daemon {
                     return;
                 }
             }
-            if !refused {
+            if !refused && owned {
                 self.control_unconfirmed(id);
             }
         } else if after_stop {
@@ -9034,7 +9030,7 @@ impl Daemon {
             if let (Some(sid), Some(words), true) = (pane, owed.sent.clone(), free) {
                 let text = self.launch_words(ticket, &words);
                 let pasted = self.backend.paste_text(&sid, &text);
-                if phone {
+                if owned {
                     match pasted {
                         Ok(()) => self.control_submitted(id),
                         Err(_) => self.control_unconfirmed(id),
@@ -9090,7 +9086,7 @@ impl Daemon {
         // the agent's own side (`get_ticket`'s `asked: dropped, by: agent`),
         // never silently. A phone's receipt still owed settles here (T-1674,
         // Carbon N2): never left in flight.
-        if phone {
+        if owned {
             self.control_settle_refused(id, refused);
         }
         self.mark_unsent(id, owed.sent);
@@ -9157,6 +9153,9 @@ impl Daemon {
     }
 
     fn take_board_prompt(&mut self, id: uuid::Uuid, words: Option<&str>) -> Option<ulid::Ulid> {
+        // A mod frame no bridge was handed (T-1679, Carbon m1) is not the
+        // agent's yet: no prompt takes its receipt.
+        let unhanded = self.mod_unhanded(id);
         let rec = self.board.sessions.iter_mut().find(|s| s.id == id)?;
         let now = now_ms();
         rec.board_prompts.retain(|p| p.expires > now);
@@ -9166,7 +9165,9 @@ impl Daemon {
         let text = words?;
         let matches = |text: &str| {
             let key = mesimon_core::text::fnv1a(text.bytes());
-            rec.board_prompts.iter().position(|p| p.words == Some(key))
+            rec.board_prompts.iter().position(|p| {
+                p.words == Some(key) && p.frame.as_ref().is_none_or(|f| !unhanded.contains(f))
+            })
         };
         let found = matches(text).or_else(|| {
             let (tag, body) = text.split_once('\n')?;
@@ -9214,6 +9215,9 @@ impl Daemon {
             .get(&id)
             .and_then(|o| o.frame.as_deref())
             .is_some_and(|f| !self.mod_frame_handed(id, f));
+        // Only the phone's delivery this entry carries is settled by it
+        // (T-1679, Carbon B1).
+        let owned = self.control_owns(id);
         // A `/` command or a `!` line acked off the screen (T-876, T-894)
         // is the box's own, not a prompt: words still unsent stay so, and
         // a queued ask stays queued.
@@ -9282,7 +9286,9 @@ impl Daemon {
             self.notice_turns.remove(&id);
         }
         if ahead_of_steer {
-            self.control_unsent(id);
+            if owned {
+                self.control_unsent(id);
+            }
             self.feed.board_outcome("local", "prompt_not_sent", Some(ticket), PROMPT_AHEAD_OF_ASK);
         }
         let mut acked_owed = false;
@@ -9309,7 +9315,9 @@ impl Daemon {
                 Some(ticket),
                 PROMPT_AHEAD_OF_ASK,
             );
-            self.control_unsent(id);
+            if owned {
+                self.control_unsent(id);
+            }
             changed = true;
         } else if unhanded {
             // Neither settled nor dropped: a person's prompt ahead of it.
@@ -9677,7 +9685,9 @@ impl Daemon {
             // A phone's frame withheld while the seat holds Remote Control
             // (T-1674, Carbon B4): the hold spends none of its clock.
             let frame = self.owed.get(&id).and_then(|o| o.frame.clone());
-            if self.control_delivery_held(id)
+            let owned = self.control_owns(id);
+            if owned
+                && self.control_delivery_held(id)
                 && frame.is_some_and(|f| !self.mod_frame_handed(id, &f))
             {
                 if let Some(o) = self.owed.get_mut(&id) {
@@ -9721,7 +9731,10 @@ impl Daemon {
                         self.mod_unqueue(id, frame);
                         // The phone's delivery with it (T-1674): `rejected`
                         // unhanded, `unknown` once a bridge had the frame.
-                        self.control_cancel(id);
+                        // Only the one this entry carried (T-1679).
+                        if owned {
+                            self.control_cancel(id);
+                        }
                         self.crown_ask_unread(
                             id,
                             frame,
@@ -9804,7 +9817,10 @@ impl Daemon {
             // (T-1674, Astra round 8 H4a): no key crosses a hold. Served
             // again, a grant the seat withdrew meanwhile takes them back, as
             // `unknown` once pasted.
-            if self.control_delivery_held(id) {
+            // Only the phone's own words (T-1679, Carbon B1): board words
+            // beside a phone's queued ones are not its delivery.
+            let owned = self.control_owns(id);
+            if owned && self.control_delivery_held(id) {
                 if let Some(owed) = self.owed.get_mut(&id) {
                     owed.next_press = Some(now + SUBMIT_RETRY_MS);
                     if owed.parked.is_some() {
@@ -9818,7 +9834,7 @@ impl Daemon {
                 }
                 continue;
             }
-            if !self.control_delivery_allowed(id) {
+            if owned && !self.control_delivery_allowed(id) {
                 changed = true;
                 continue;
             }
@@ -21209,8 +21225,14 @@ impl Daemon {
                 return Response::Err { message: message.into() };
             }
         }
+        let before = id.and_then(|id| self.owed.get(&id).map(|o| o.receipt_id));
         let response = self.deliver(ticket, seat, text, ack, plan, immediately);
         if let Some(id) = id {
+            // The queued words' own entry carries the phone's delivery from
+            // here (T-1679, Carbon B1), and only that one.
+            self.control_own_new(id, before);
+            self.control_mark_handed(id);
+            self.control_stamp_owed(id);
             if self.control_delivery_principal(id).is_some() && self.parked(id) {
                 if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
                     rec.pending_prefill = false;

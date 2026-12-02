@@ -271,7 +271,10 @@ fn late_board_hook_keeps_the_persons_queued_and_parked_words() {
         d.modroad.seat_bridge(sid, &["submit"]);
         d.paste_template(ticket, "board news", Ack::BACKGROUND_TASK).unwrap();
         let frame = d.owed[&sid].frame.clone().unwrap();
-        d.mod_taken(sid, &frame);
+        // Handed to the bridge and acked by it: taken (T-1679).
+        let speaks = vec!["submit".to_string()];
+        let _ = d.mod_next(sid, None, None, speaks.clone());
+        let _ = d.mod_next(sid, Some(frame.clone()), None, speaks.clone());
         d.drop_owed(sid);
         d.on_hook(prompt_frame(sid, Road::Mod, "board news"));
         assert!(hand_up(d, ticket));
@@ -280,6 +283,8 @@ fn late_board_hook_keeps_the_persons_queued_and_parked_words() {
         d.paste_template(ticket, "more board news", Ack::BACKGROUND_TASK).unwrap();
         let words = Parked { text: "my own answer".into(), brief: false, title: false };
         d.park(sid, ticket, words, Ack::PROMPT);
+        // Its bridge had the frame before its prompt came.
+        let _ = d.mod_next(sid, None, None, speaks);
         d.on_hook(prompt_frame(sid, Road::Mod, "more board news"));
         assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "my own answer");
     });

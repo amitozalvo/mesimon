@@ -58919,3 +58919,38 @@ been handed the crown's frame, which a real bridge cannot do. They now poll firs
   "the successor's turn carries none of it" check, because the crown's own `unknown` wake
   names the ask. It fails the same way with the daemon sources at `ad00d55d`.
 - The full workspace suite is owed after merge (`server.rs` outside its tests).
+
+**Round 2: Carbon's cold review (HOLD, B1, B2, m1).**
+- **B1, ownership, not exclusion.**
+  - `Pending.behind` is now `Pending.owed`, the `receipt_id` of the entry carrying the phone's
+    own words. It is `None` while they wait in the queue.
+  - It is written only by the phone's own road:
+    - the steer, once its paste made the entry;
+    - `deliver_queued_ask`, for an entry the send made (`control_own_new`), which covers a
+      letter, a live Queue and a queue send-now;
+    - `resubmit`, which keeps the receipt.
+  - Only that entry settles the delivery: `mod_frames`, `control_mark_handed`,
+    `control_stamp_owed`, `mod_taken`, `on_mod_fill`, `on_mod_submit`, `settle_prompt` and
+    `settle_owed` (expiry, holds and withdrawals) all read `control_owns`/`control_rides`.
+  - `control_cancel_kept` tears down that entry alone (its owed entry, due Codex paste and
+    `pending_submit`). A cancelled letter spares the submit it waited behind.
+  - `on_mod_submit` judges an entry's own browsers (`phone_grants`) without the status of a
+    delivery it does not carry (`control_phone_words_stand(.., owned)`).
+- **B2.** `control_seat_compatible_with` also reads `author_revs`. A sibling whose own
+  compatible record was taken here is compatible, even when the copy in force echoes it below
+  the rules or leaves it out. Downgrades still bar it, and compaction still reads `hosts`.
+- **m1.**
+  - `take_board_prompt` takes no receipt for a frame no bridge was handed (`mod_unhanded`).
+  - `on_mod_fill`'s two unreachable `else` arms after the non-`refused` return are gone.
+- **Tests changed.** Each setup that joined a `Pending` and an owed entry by hand now joins
+  them as the roads do (`phone_owns`). `notified.rs`'s late-board-hook test now hands its
+  frames to the bridge before their prompts.
+- **Mutations (round 2).** 12 were run, 11 red.
+  - The survivor gates `settle_prompt`'s `control_unsent` for words a person's prompt went
+    ahead of. The same prompt takes the queue (`take_queued` → `control_cancel_kept`), which
+    settles the letter anyway.
+- **Checks (round 2).**
+  - `cargo fmt --check` and `git diff --check`.
+  - `cargo ut --no-fail-fast`: 4,778 passed, 0 failed.
+  - `mod_turns_e2e` on both roads, 11 + 11.
+  - All green, no reruns. The full workspace suite is still owed after merge.

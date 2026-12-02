@@ -704,10 +704,12 @@ impl Daemon {
     /// Carbon B4): their frame stays queued, unhanded. Handed out, the
     /// phone's delivery is pasted: the mod may fill or submit them.
     fn mod_frames(&mut self, session: uuid::Uuid) -> Vec<serde_json::Value> {
+        // Only the phone's own words' frame (T-1679, Carbon B1): a board
+        // frame beside a phone's queued words is no delivery of the phone's.
         let phone = self
-            .control_delivery_principal(session)
-            .and(self.owed.get(&session))
-            .filter(|o| !o.taken)
+            .owed
+            .get(&session)
+            .filter(|o| !o.taken && self.control_owns(session))
             .and_then(|o| o.frame.clone());
         let held = phone.is_some() && self.control_delivery_held(session);
         let mut handed_phone = false;
@@ -758,6 +760,9 @@ impl Daemon {
     /// (handed as it was queued) is pasted (T-1674): taken back, it reads
     /// `unknown`.
     pub(super) fn control_mark_handed(&mut self, session: uuid::Uuid) {
+        if !self.control_owns(session) {
+            return;
+        }
         let frame = self.owed.get(&session).and_then(|o| o.frame.clone());
         if frame.is_some_and(|f| self.mod_frame_handed(session, &f)) {
             self.control_pasted(session);
@@ -785,6 +790,12 @@ impl Daemon {
             !gone
         });
         taken
+    }
+
+    /// The frames queued for `session` no bridge was handed yet.
+    pub(super) fn mod_unhanded(&self, session: uuid::Uuid) -> Vec<String> {
+        let queue = self.modroad.outbox.get(&session);
+        queue.into_iter().flatten().filter(|f| !f.sent).map(|f| f.frame.id.clone()).collect()
     }
 
     /// Whether the frame `id` queued for `session` was handed to a bridge,

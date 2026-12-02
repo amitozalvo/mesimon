@@ -5175,10 +5175,39 @@ fn a_compatible_record_below_a_siblings_floor_still_lifts_its_downgrade() {
         }
         assert_eq!(mark(&b), None, "lifted by its own 7");
         assert_eq!(b.d.control.seat.author_revs.get(&studio.id().to_hex()), Some(&7));
+        // Compatible again though the copy in force echoes it below the
+        // rules (Carbon B2).
+        assert!(b.d.control_seat_compatible(), "compatible by its own 7");
         let on_disk = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
         assert!(on_disk.seat_control.downgraded.is_empty(), "saved");
         assert!(!b.state().pending_records.iter().any(|p| p.matches(&back)));
     }
+}
+
+/// T-1679 (Carbon B2): a sibling newly joined whose first compatible record
+/// lands below the floor of a copy that leaves it out is compatible by its
+/// own record.
+#[test]
+fn a_sibling_left_out_of_the_copy_in_force_is_compatible_by_its_own_record() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let entry = |keys: &DeviceKeys| SharedControlHost {
+        host: keys.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
+        reader: SEAT_CONTROL_READER,
+        ..Default::default()
+    };
+    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let later = b.seat_record(&laptop, &seat, object, 8, copy(vec![entry(&laptop)]));
+    assert_eq!(b.d.team_receive_record(later), ApplyOutcome::Applied);
+    assert!(!b.d.control_seat_compatible(), "the studio is not known to enforce yet");
+    let first = b.seat_record(&studio, &seat, object, 7, copy(vec![entry(&studio)]));
+    assert_eq!(b.d.team_receive_record(first), ApplyOutcome::Rejected);
+    assert!(b.d.control_seat_compatible(), "by its own 7");
 }
 
 /// T-1674 (Carbon B2): a rollback and the return from it, both retained,
