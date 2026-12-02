@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { holderSince, newerClaim } from "./cluster.js";
+import { holderSince, newerClaim, sameClaim, seatFrom } from "./cluster.js";
 // An agent whose process ended unasked and is still news (T-1208, T-1219):
 // a crash or a logout in the last day, on a ticket outside the board's last
 // column. A person's own kill, a quit or a clear is only idle, and so is an
@@ -149,18 +149,19 @@ export class BoardState {
     let kept = false;
     this.tickets = this.tickets.map((t) => {
       const o = other.get(t.id);
-      if (!o || !newerClaim({ ticket: o, at }, { ticket: t, at: this.receivedAt || 0 })) return t;
+      if (!o) return t;
+      // The same claim, the card held now from a computer without the seat:
+      // the holder's seat the other card shows stays.
+      if (sameClaim(o, t)) {
+        if (t.agent || !(o.agent || o.stopped)) return t;
+        kept = true;
+        return seatFrom(t, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace });
+      }
+      if (!newerClaim({ ticket: o, at }, { ticket: t, at: this.receivedAt || 0 })) return t;
       kept = true;
-      const { holder_device, holder_since_ms, agent, stopped, workspace, ...rest } = t;
-      const seat = o.agent || o.stopped;
-      return {
-        ...rest,
-        holder_device: o.holder_device,
-        ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }),
-        ...(seat && { agent: seat }),
-        ...(o.stopped && { stopped: o.stopped }),
-        ...(o.workspace && { workspace: o.workspace }),
-      };
+      const { holder_device, holder_since_ms, ...rest } = t;
+      return seatFrom({ ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }) },
+        { ...o, agent: o.agent || o.stopped });
     });
     return kept;
   }

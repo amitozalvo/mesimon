@@ -57778,3 +57778,23 @@ The cold review held the first cut on four ways a newer holder was still lost or
   `holderOf`, `remergeCached`). Each goes red with its own fix reverted, one at a time.
   `node --test state.test.js assets.test.js` 181 green. `ux.test.js` chromium phone and desktop:
   `shelf` 2/2, `cluster` and `mail-prompt` 4/4. No reruns.
+
+## Mesophon: T-1663 round 2, a holder's seat never rides with another holder (T-1663, 2026-12-02)
+
+The round-2 cold read held one blocker. `mergeBoards` swapped in the newest holder but kept the
+picked card's seat. Studio's card (`uuid-studio`) named Mini as holder, and laid over the saved
+board it also wiped Mini's real `uuid-mini`.
+- `cluster.js`: `sameHolder` (device in any case) and `sameClaim` (and the same since), and
+  `seatFrom(card, from)`, which moves `agent`, `stopped` and `workspace` together. When the
+  newest claim names another holder than the card, `mergeBoards` drops the card's seat and
+  carries only the claiming card's, where it has one. A newer since on the same holder moves
+  the pair alone.
+- `board.js` `keepNewerHolders`: on the same claim, a card held now with no agent takes the
+  other card's agent, stopped agent and worktree (keeping its own worktree if it has one). A card
+  that shows its own agent keeps it.
+- Tests: the `mergeBoards` test asserts no `uuid-studio` beside Mini, the claiming card's seat
+  riding, and a holder named in upper case keeping the card's seat. A store test lays MacBook's
+  and Studio's shelves over the saved board, then checks `uuid-mini` on the card, in what is
+  written, and in the sealed envelope. A BoardState test covers the same-claim tie in both orders.
+  Each fix reverted alone turns its tests red. `node --test state.test.js assets.test.js` 183
+  green. `ux.test.js` chromium phone and desktop `shelf`, `cluster`, `mail-prompt` 6/6. No reruns.

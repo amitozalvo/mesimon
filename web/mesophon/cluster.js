@@ -128,6 +128,22 @@ export function newerClaim(a, b) {
     (a.at || 0) - (b.at || 0) || (da > db) - (da < db)) > 0;
 }
 
+// Whether two cards name the same holder device, in any case; and the same
+// claim, since the same moment too.
+export const sameHolder = (a, b) => claimsHolder(a) && claimsHolder(b) &&
+  a.holder_device.toLowerCase() === b.holder_device.toLowerCase();
+export const sameClaim = (a, b) => sameHolder(a, b) && holderSince(a) === holderSince(b);
+
+// A card's seat (T-1663): its agent, the stopped one, and its worktree, as
+// the computer that wrote it holds them. It moves with a holder only.
+export const SEAT = ["agent", "stopped", "workspace"];
+export function seatFrom(card, from) {
+  const bare = { ...card };
+  for (const k of SEAT) delete bare[k];
+  for (const k of SEAT) if (from?.[k]) bare[k] = from[k];
+  return bare;
+}
+
 // The device the daemons name as holding a ticket's session or worktree
 // (T-1628): `holder_device` on any computer's card, weighed by `newerClaim`.
 // Undefined where no computer says (a host older than the field).
@@ -289,11 +305,13 @@ export function mergeBoards(hosts, primary) {
       const c = { ticket: v.ticket, live: v.host.live, at: v.host.at };
       if (newerClaim(c, claim)) claim = c;
     }
-    if (!claim || (claim.ticket.holder_device === card.holder_device && holderSince(claim.ticket) === holderSince(card)))
-      return card;
+    if (!claim || sameClaim(claim.ticket, card)) return card;
     const { holder_device, holder_since_ms, ...rest } = card;
-    return { ...rest, holder_device: claim.ticket.holder_device,
+    const held = { ...rest, holder_device: claim.ticket.holder_device,
       ...(holderSince(claim.ticket) && { holder_since_ms: claim.ticket.holder_since_ms }) };
+    // Another holder than the card's: the card's seat was the superseded
+    // one's, so only the claiming card's seat rides, where it has one.
+    return sameHolder(claim.ticket, card) ? held : seatFrom(held, claim.ticket);
   });
   return { reply: { ...lead.reply, tickets }, owners, lead: lead.key };
 }

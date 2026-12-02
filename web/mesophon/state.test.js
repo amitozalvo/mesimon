@@ -4061,6 +4061,49 @@ test("mergeBoards keeps the newest holder any computer names when its own comput
   const u1 = merged.reply.tickets[0];
   assert.deepEqual([u1.holder_device, u1.holder_since_ms, u1.title], [HEX("d"), 50, "b"], "B's card, Mini's holder");
   assert.equal(merged.owners.get("u1"), "D");
+  assert.equal(u1.agent, undefined, "never Studio's uuid-studio beside Mini");
+  // The claiming card's own seat rides where it has one; a holder named in
+  // another case is the same holder, and the card's seat stays.
+  const seated = { ...a, reply: { ...a.reply, tickets: [card("u1", working("uuid-mini"), { ...takenOver(HEX("d"), 50), workspace: { kind: "worktree" } })] } };
+  const moved = mergeBoards([seated, b, d], "A").reply.tickets[0];
+  assert.deepEqual([moved.agent?.session, moved.workspace?.kind], ["uuid-mini", "worktree"]);
+  const upper = { ...b, reply: { ...b.reply, tickets: [card("u1", working("uuid-b"), takenOver(HEX("d").toUpperCase(), 10))] } };
+  assert.equal(mergeBoards([a, upper, d], "A").reply.tickets[0].agent?.session, "uuid-b");
+});
+
+test("the merged board laid over the saved one keeps the holder's session on the same claim (T-1663)", async (t) => {
+  const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false, kept: { peers: [studioKept, miniKept] } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  t.mock.method(store, "detail", () => {});
+  const saveBoard = writes(t, store);
+  await savedMini(store);
+  // MacBook's shelf names Mini since 50 with no agent; Studio's, newer, names
+  // itself since 10 with uuid-studio: the merged card is Studio's, Mini's holder.
+  store.onShelf(shelfOf(90, [card("u1", null, takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
+  store.onShelf(shelfOf(95, [card("u1", working("uuid-studio"), takenOver(HEX("b"), 10))], { host_device: HEX("b") }), HEX("c"));
+  assert.equal(store.board.receivedAt, 95, "the merged board is laid");
+  const u1 = store.board.tickets.find((x) => x.id === "u1");
+  assert.deepEqual([u1.holder_device, u1.holder_since_ms, u1.agent?.session], [HEX("d"), 50, "uuid-mini"]);
+  assert.equal(keptHolder(saveBoard)[1], HEX("d"));
+  assert.equal(saveBoard.mock.calls.at(-1).arguments[1].snapshot.tickets[0].agent?.session, "uuid-mini", "written so");
+  sealsFor(store, mail, HEX("9"));
+  assert.equal(mail.at(-1).envelope.body.session, "uuid-mini");
+});
+
+test("a same-claim card without the seat never wipes the holder's, in either order (T-1663)", () => {
+  const mini = card("u1", working("uuid-mini"), { ...takenOver(HEX("d"), 50), workspace: { kind: "worktree" } });
+  const bare = card("u1", null, takenOver(HEX("d"), 50));
+  for (const [first, second] of [[[mini, 50], [bare, 95]], [[bare, 95], [mini, 50]]]) {
+    const b = new BoardState();
+    b.update(boardOf([first[0]]), { cached: true, at: first[1] });
+    b.update(boardOf([second[0]]), { cached: true, at: second[1] });
+    assert.deepEqual([b.tickets[0].agent?.session, b.tickets[0].workspace?.kind], ["uuid-mini", "worktree"]);
+  }
+  // A card that shows its own agent on the same claim keeps it.
+  const b = new BoardState();
+  b.update(boardOf([mini]), { cached: true, at: 50 });
+  b.update(boardOf([card("u1", working("uuid-new"), takenOver(HEX("d"), 50))]), { cached: true, at: 95 });
+  assert.equal(b.tickets[0].agent.session, "uuid-new");
 });
 
 test("holderOf ties by the greater device in any order, and a negative since is none (T-1663)", () => {
