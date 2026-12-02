@@ -217,7 +217,7 @@ export class Connection {
       else
         this.onState(
           "unpaired",
-          "Pairing did not complete. Generate a new code on the host and try again.",
+          "Pairing did not complete. Check Remote Control on your computer. If it says Waiting, let the linked computers finish syncing before pairing.",
         );
     };
     ws.onerror = () => ws.close();

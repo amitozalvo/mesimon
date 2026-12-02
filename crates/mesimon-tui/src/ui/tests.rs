@@ -1643,6 +1643,25 @@ fn a_ticket_another_computer_holds_wears_its_host_badge() {
     golden("board_seat_runs_120x30", &lines);
 }
 
+/// No empty-seat invitation under the remote badge. The daemon's refusal
+/// remains readable through its last word at the width of the live report.
+#[test]
+fn a_remote_seat_shows_where_to_open_it_and_wraps_the_start_refusal() {
+    let mut app = app_seat_runs();
+    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+    for (awake, state) in [(true, "running"), (false, "asleep")] {
+        app.team.board.as_mut().unwrap().remote_runs[0].awake = awake;
+        app.status = format!("T-1 is held on Studio ({state}): its session or worktree is on that computer, and a start here would run a second agent for it. It starts or wakes on Studio.");
+        let lines = render(&app, 120, 30);
+        let page = lines.join("\n");
+        assert!(page.contains(&format!("Studio · {state}")));
+        assert!(page.contains("Open it there or via Remote Control."));
+        assert!(!page.contains("no agent yet") && !page.contains("enter start agent"));
+        let footer = lines[28..].iter().map(|s| s.trim()).collect::<Vec<_>>().join(" ");
+        assert_eq!(footer, app.status);
+    }
+}
+
 /// A run named for a ticket this board does not have draws nothing: the
 /// board reads exactly as the same board with no runs at all.
 #[test]
@@ -10610,6 +10629,7 @@ fn test_no_drawn_structure() {
     pairing.control = mesimon_core::mesophon::Info {
         enabled: true,
         connected: true,
+        pairing_hold: None,
         origin: "https://remote.mesimon.dev".into(),
         code: Some("7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ".into()),
         error: None,
@@ -13159,6 +13179,7 @@ fn golden_mesophon_pair_and_revoke() {
     app.control = mesimon_core::mesophon::Info {
         enabled: true,
         connected: true,
+        pairing_hold: None,
         origin: "https://relay.example:8444".into(),
         // A real code's shape: 32 Crockford symbols in dashed fours.
         code: Some("7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ".into()),
@@ -13206,6 +13227,13 @@ fn golden_mesophon_pair_and_revoke() {
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("REMOTE CONTROL ∙ DISCONNECTED")), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("waits for the relay connection")), "{lines:?}");
+    app.control.connected = true;
+    app.control.pairing_hold = Some("Waiting for linked computers to sync.".into());
+    let lines = render(&app, 120, 30);
+    assert!(lines.iter().any(|l| l.contains("REMOTE CONTROL ∙ WAITING")));
+    assert!(lines.iter().any(|l| l.contains("Waiting for linked computers to sync.")));
+    assert_eq!(app.sharing_words(&SharingRow::ControlPair, false).2, "");
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).expect("held pair row is inert");
     app.control.enabled = false;
     assert!(render(&app, 120, 30).iter().any(|l| l.contains("REMOTE CONTROL ∙ OFF")));
 }

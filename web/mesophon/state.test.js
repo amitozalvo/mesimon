@@ -43,6 +43,24 @@ test("delivery acknowledgement clears only the submitted draft, not newer edits"
   assert.equal(entry.draft, "next draft");
   assert.equal(entry.receipt.waiting, false);
 });
+test("a failed pairing points to the host's waiting status", async (t) => {
+  const { Connection } = await import("./connection.js");
+  const states = [];
+  t.mock.method(globalThis, "WebSocket", function () { return {}; });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else delete globalThis.location;
+  });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://example.test" } });
+  const connection = new Connection({ Browser: class {}, identity: {}, onLost() {},
+    onState: (state, message) => states.push({ state, message }) });
+  await connection.connect(undefined, "pair-code", 3);
+  connection.socket.onclose();
+  assert.equal(states.at(-1).state, "unpaired");
+  assert.match(states.at(-1).message, /Waiting.*linked computers finish syncing/);
+});
+
 test("disconnect preserves input and queryable receipts without a waiting lock", () => {
   const sessions = new Sessions();
   const entry = sessions.get("board", ticket("one", "session"));

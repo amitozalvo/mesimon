@@ -747,8 +747,7 @@ function HostAsleep({ store, ticket }) {
   if (!asleep) return null;
   return html`<p id="host-asleep" class="agent-line host-line" role="status">
     <span class="host-chip" data-state="asleep">${asleep.name} · ${asleep.unreachable ? "Out of reach" : "Asleep"}</span>
-    <span>${ticket.agent ? "Its agent runs there." : "Its session is there; this page has not read it yet."}
-      ${asleep.unreachable ? "This page has no way to reach it: starts, live actions and words wait until it can."
+    <span>${ticket.agent ? "Its agent runs there." : "Its session is there; this page has not read it yet."} ${asleep.unreachable ? "This page has no way to reach it: starts, live actions and words wait until it can."
         : store.mailsPrompt(ticket) ? "Words you write wait at the relay for it." : "Starts and live actions wait until it wakes."}</span></p>`;
 }
 

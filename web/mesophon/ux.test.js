@@ -4035,6 +4035,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
     await pressMode(page, "agents");
     await open("studio-1");
     await until(page, () => document.querySelector("#host-asleep")?.textContent.includes("Studio · Asleep"));
+    assert.match(await page.locator("#host-asleep").textContent(), /Its agent runs there\. (?:Words|Starts)/);
     assert(await page.locator("#send").isDisabled(), "no live words to an asleep computer");
     // Studio wakes and MacBook sleeps: the board stays, with no wall.
     await page.evaluate(() => (fixture.peer.up = true));

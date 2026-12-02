@@ -282,7 +282,15 @@ fn merged_word(w: &mesimon_core::command::WorktreeItem) -> String {
 
 pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let theme = &app.theme;
-    let area = f.area();
+    let mut area = f.area();
+    let remote = app.remote_host(ticket_id);
+    let status = if remote.is_some() && matches!(app.mode, Mode::Normal) {
+        chrome::ticket_status(app, area)
+    } else {
+        Vec::new()
+    };
+    let footer_height = status.len().max(1) as u16;
+    area.height -= footer_height - 1;
     let Some(ticket) = app.board.ticket(ticket_id) else {
         return;
     };
@@ -527,7 +535,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // Another of the person's computers holds the ticket (T-1612 D2): where
     // its session or worktree lives, on the row that says where the code
     // does, in the quiet step — `Studio · running`, `Studio · asleep`.
-    if let Some(remote) = app.remote_host(ticket.id) {
+    if let Some(remote) = remote {
         let lead = if wt_spans.is_empty() { " " } else { " ∙ " };
         wt_spans.push(Span::styled(format!("{lead}{}", truncate(&remote, 48)), d2));
     }
@@ -1391,10 +1399,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // Rendered from the keymap like every other screen (`m` stays out of it
     // by carrying prio 0 — the merge conversation happens on the identity
     // line, next to the branch state it acts on).
-    let footer = chrome::footer_line(app, area.width);
+    let footer =
+        if status.is_empty() { vec![chrome::footer_line(app, area.width)] } else { status };
     f.render_widget(
         Paragraph::new(footer),
-        Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: 1 },
+        Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: footer_height },
     );
     answers::overlay(f, app, preview_area, two_zone);
     if let Some(zone) = page_zone {
@@ -2792,6 +2801,14 @@ fn box_clause(rec: &mesimon_core::board::SessionRecord) -> String {
 fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Vec<Line<'static>> {
     let theme = &app.theme;
     let w = area.width as usize;
+    if let Some(host) = app.remote_host(ticket.id) {
+        return vec![
+            Line::default(),
+            Line::from(Span::styled(format!("   {host}"), theme.dim1())),
+            Line::default(),
+            Line::from(Span::styled("   Open it there or via Remote Control.", theme.dim2())),
+        ];
+    }
     let ctx = app.frame_ctx();
     let mut lines = vec![
         Line::default(),

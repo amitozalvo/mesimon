@@ -16244,6 +16244,11 @@ impl App {
                 }),
                 "enable",
             ),
+            SharingRow::ControlPair if self.control.pairing_hold.is_some() => (
+                "Pairing on hold".into(),
+                self.control.pairing_hold.clone().unwrap_or_default(),
+                "",
+            ),
             SharingRow::ControlPair => (
                 "Pair a browser".into(),
                 match &self.control.error {

@@ -59123,3 +59123,17 @@ Review caught a selected words-only hand losing its `›` after a question back.
 The quiet stem now fills only the blank gutter. The regression checks the selected
 heading, the stem beside the ask, and the reply immediately below it, both while
 the question is queued and while the hand waits for its agent.
+
+## Remote-held tickets, pairing holds and delayed prompt receipts (T-1692, 2026-12-02)
+
+The ticket preview names the remote holder and points to that computer or Remote
+Control. Its start refusal wraps on the ticket page, including the recovery
+sentence at 120 columns. Remote Control reports a seat hold independently of the
+relay connection, hides the pairing code and refuses to mint one until the hold
+lifts. An unsuccessful browser pairing directs the person to the host's status.
+The asleep ticket's two sentences have an explicit space between them.
+
+A long-running prompt could outlive 128 polls. Its pending receipt survived,
+but the next poll could evict the newly submitted result by its old command ID.
+Receipts now age from their latest update. The browser can read the submission
+and clear its matching draft, while a rejection still returns the person's words.

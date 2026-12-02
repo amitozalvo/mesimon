@@ -493,7 +493,7 @@ pub(super) struct Control {
     /// a browser the relay does not list yet would be refused its pairing.
     welcomes_waiting: Vec<WaitingWelcome>,
     high: HashMap<BoardId, u64>,
-    receipts: HashMap<BoardId, BTreeMap<u64, Reply>>,
+    receipts: HashMap<BoardId, indexmap::IndexMap<u64, Reply>>,
     pending: HashMap<uuid::Uuid, Pending>,
     /// Starts on their way, by ticket (T-498).
     starts: HashMap<ulid::Ulid, StartWait>,
@@ -636,7 +636,7 @@ pub(super) struct Control {
 const RELAY_TOO_OLD: &str = "update the relay to pair a browser on a shared board";
 /// Why the seat's Remote Control serves no browser (T-1665).
 const SEAT_HELD: &str =
-    "waiting for every computer of this seat to update mesimon and to read this one";
+    "Waiting for linked computers to sync. Check that each is online and up to date.";
 /// The most transcript pages read at once (T-626): a phone asks one at a
 /// time, so this is several phones, and a further ask is refused.
 const READING_MAX: usize = 4;
@@ -845,10 +845,13 @@ impl Control {
             .map(|(_, c)| c)
             .collect();
         let receipts = self.receipts.entry(grant).or_default();
+        // A delayed command starts its retention window again when its result
+        // changes. The browser still needs to poll for the final receipt.
+        receipts.shift_remove(&id);
         receipts.insert(id, reply);
         while receipts.len() > 128 {
             let Some(oldest) = receipts.keys().copied().find(|k| !held.contains(k)) else { break };
-            receipts.remove(&oldest);
+            receipts.shift_remove(&oldest);
         }
     }
 }
@@ -949,23 +952,27 @@ impl Daemon {
             0o600,
         )
     }
+    fn control_pairing_hold(&self) -> Option<&'static str> {
+        (self.control.stored.is_some() && !self.control_serving())
+            .then_some(if self.control.retire_unknown { RETIRE_UNKNOWN } else { SEAT_HELD })
+    }
+
     pub(super) fn control_info(&self) -> Info {
+        let hold = self.control_pairing_hold();
         Info {
             enabled: self.control.stored.is_some() || self.control.barred,
             connected: self.control.online,
+            pairing_hold: hold.map(str::to_owned),
             origin: self.control.origin.clone(),
             code: self
                 .control
                 .invite
                 .as_ref()
-                .filter(|i| Instant::now() < i.expires)
+                .filter(|i| hold.is_none() && Instant::now() < i.expires)
                 .map(|i| i.code.encode()),
             // A hold says so from its first moment (T-1665), not from the
             // tick that closes its browsers.
-            error: self.control.error.clone().or_else(|| {
-                (self.control.stored.is_some() && !self.control_serving())
-                    .then(|| SEAT_HELD.to_string())
-            }),
+            error: self.control.error.clone().or_else(|| hold.map(str::to_owned)),
             devices: self
                 .control
                 .stored
@@ -1112,6 +1119,9 @@ impl Daemon {
                 }
             }
             LocalAction::Pair => {
+                if let Some(reason) = self.control_pairing_hold() {
+                    return fail(reason);
+                }
                 if !self.control.online {
                     return fail("connect Mesophon to a compatible relay first");
                 }
@@ -8081,7 +8091,7 @@ impl Daemon {
             let receipts = self.control.receipts.entry(grant).or_default();
             match before {
                 Some(reply) => receipts.insert(command, reply),
-                None => receipts.remove(&command),
+                None => receipts.shift_remove(&command),
             };
         }
         if let Some(due) = c.codex_due {
@@ -14938,7 +14948,18 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         assert!(control.receipts[&grant].contains_key(&6));
         assert!(!control.receipts[&other].contains_key(&5));
         control.pending.clear();
+        for id in [5, 6] {
+            control.remember(grant, id, Reply::delivery("submitted"));
+        }
+        // A snapshot between submission and the phone's status poll.
         control.remember(grant, 400, Reply::Changed);
+        for id in [5, 6] {
+            assert!(matches!(&control.receipts[&grant][&id],
+                Reply::Delivery { status, .. } if status == "submitted"));
+        }
+        for id in 401..530 {
+            control.remember(grant, id, Reply::Changed);
+        }
         assert!(!control.receipts[&grant].contains_key(&5));
     }
 
@@ -20381,6 +20402,7 @@ mod seat_control_tests {
         assert!(take(&mut b.d, &current));
         assert!(b.d.control_serving());
         assert!(b.d.control.error.is_none());
+        assert!(b.d.control_info().pairing_hold.is_none());
         // The empty list is answered; the phone's goes next.
         let generation = b.d.control.generation;
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
@@ -20392,7 +20414,14 @@ mod seat_control_tests {
         // A computer never heard from holds it too.
         let laptop = DeviceKeys::generate();
         let mut c = bed(&[&desk, &laptop]);
-        assert_eq!(c.d.control_info().error.as_deref(), Some(SEAT_HELD), "said at once");
+        c.d.control.online = true;
+        let info = c.d.control_info();
+        assert!(info.connected);
+        assert_eq!(info.pairing_hold.as_deref(), Some(SEAT_HELD));
+        assert_eq!(info.error.as_deref(), Some(SEAT_HELD), "said at once");
+        assert!(matches!(c.d.control_local(LocalAction::Pair),
+            Response::Err { message } if message == SEAT_HELD));
+        assert!(c.d.control.invite.is_none());
         let _ = take(&mut c.d, &current);
         assert!(!c.d.control_serving(), "the laptop said nothing");
         // A computer alone on its seat serves as before.

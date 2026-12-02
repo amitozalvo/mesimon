@@ -316,6 +316,8 @@ pub(super) fn draw_sharing(f: &mut Frame, app: &App) {
             "NOT SIGNED IN"
         } else if !app.control.enabled {
             "OFF"
+        } else if app.control.pairing_hold.is_some() {
+            "WAITING"
         } else if app.control.connected {
             "CONNECTED"
         } else {

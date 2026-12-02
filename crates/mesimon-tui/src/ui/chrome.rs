@@ -985,6 +985,38 @@ fn mode_word(app: &App) -> Option<&'static str> {
     (!resting).then_some(word)
 }
 
+/// A status may need more than the ticket page's usual single footer row.
+pub(super) fn ticket_status(app: &App, area: Rect) -> Vec<Line<'static>> {
+    if app.status.is_empty() || app.keys_paused().is_some() {
+        return Vec::new();
+    }
+    let width = usize::from(area.width.saturating_sub(1));
+    let message = crate::text::one_line(&app.status);
+    if message.width() <= width {
+        return Vec::new();
+    }
+    crate::peek::wrap(&message, width, usize::from(area.height / 3))
+        .into_iter()
+        .map(|row| status_line(app, &row, usize::from(area.width)))
+        .collect()
+}
+
+fn status_line(app: &App, message: &str, width: usize) -> Line<'static> {
+    let theme = &app.theme;
+    let (band, text) = if app.status_flash_lit() {
+        (theme.delete_row(), theme.err_text().add_modifier(Modifier::BOLD))
+    } else if let Some(bg) = theme.selected_bg {
+        (Style::default().bg(bg), Style::default().fg(theme.sel.base))
+    } else {
+        (Style::default(), Style::default().fg(theme.rest.base))
+    };
+    Line::from(vec![
+        Span::styled(format!(" {message}"), text),
+        Span::raw(" ".repeat(width.saturating_sub(1 + message.width()))),
+    ])
+    .style(band)
+}
+
 /// THE footer, for every screen. A pending status outranks the hints — it is
 /// the answer to the key just pressed — and otherwise the line is rendered
 /// from the keymap, filtered to what this screen can actually do right now.
@@ -1025,16 +1057,7 @@ pub(super) fn footer_line(app: &App, width: u16) -> Line<'static> {
         return Line::from(spans).style(band);
     }
     if !app.status.is_empty() {
-        // A refusal's flash (T-764) wears the layout pause's treatment.
-        let (band, text) = if app.status_flash_lit() {
-            (theme.delete_row(), theme.err_text().add_modifier(Modifier::BOLD))
-        } else {
-            (band, Style::default().fg(ink.base))
-        };
-        let mut spans =
-            vec![Span::styled(format!(" {}", crate::text::one_line(&app.status)), text)];
-        pad_to(&mut spans);
-        return Line::from(spans).style(band);
+        return status_line(app, &crate::text::one_line(&app.status), width);
     }
     // A live pick's keys are the footer's (T-1192): the frame around it
     // has receded, and these are what still read.

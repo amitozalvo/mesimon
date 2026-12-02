@@ -63,6 +63,9 @@ pub enum RemoteAwake {
 pub struct Info {
     pub enabled: bool,
     pub connected: bool,
+    /// Why pairing is waiting even when the relay transport is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_hold: Option<String>,
     pub origin: String,
     pub code: Option<String>,
     pub error: Option<String>,

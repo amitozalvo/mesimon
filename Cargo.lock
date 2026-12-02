@@ -916,6 +916,7 @@ dependencies = [
  "anyhow",
  "base64",
  "image",
+ "indexmap",
  "libc",
  "mesimon-backend-tmux",
  "mesimon-core",

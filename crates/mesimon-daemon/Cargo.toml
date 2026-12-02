@@ -20,6 +20,7 @@ ulid.workspace = true
 uuid.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
+indexmap = "2"
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 signal-hook = "0.3"
