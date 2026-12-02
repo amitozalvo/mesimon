@@ -59266,3 +59266,11 @@ delivery paths. A screenshot taken after load could miss a pairing flash, so the
 Chromium fixture holds initialization on a paired reload, watches pairing visibility
 through the transition, and captures the empty live board and relay loss at both widths.
 Commands and capture names are in `docs/WALKS.md`.
+
+### Row 8 cold review
+
+An empty board passed with both old behaviours restored. Row 8 now renders one working
+agent, hides the Inbox, and checks the return after that agent becomes idle. Keeping the
+clock six minutes ahead through the idle card’s render exposed the historical digest
+at both widths. The idle-only board also exposed the old 1 px divider at 390 px. Its
+phone capture sits beside the empty board’s.

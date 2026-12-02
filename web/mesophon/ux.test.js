@@ -5584,9 +5584,9 @@ async function emptyBootFlow(browser, engineName, size, viewport) {
     // The same flow can run directly in the UX matrix with its usual wire fixture.
     const empty = JSON.parse(process.env.MESOPHON_WALK_BOARD || '{"tickets":[]}');
     assert.deepEqual(empty.tickets, []);
-    const setEmpty = (board) => {
+    const setEmpty = ({ tickets, ...board }) => {
       const snapshot = fixture.snapshot.bind(fixture);
-      fixture.tickets = board.tickets;
+      fixture.tickets = tickets;
       fixture.snapshot = () => ({ ...snapshot(), ...board });
     };
     const liveAndEmpty = () => document.querySelector("#shell")?.dataset.link === "live" &&
@@ -5616,21 +5616,41 @@ async function emptyBootFlow(browser, engineName, size, viewport) {
     assert.equal(await pill.locator(".pips").count(), 0);
     assert.equal(await pill.locator(".pill-word").evaluate(n => getComputedStyle(n).borderLeftWidth), "0px");
     await shot("zero-running");
-    // Return after the absence that used to surface the digest.
+    // The old digest counted an agent that finished while the Inbox was hidden.
+    await page.evaluate(() => {
+      fixture.tickets = [{ id: "proof", key: "T-1", title: "Review the proof", column: "IN PROGRESS",
+        agent: { session: "proof-agent", provider: "claude", state: "working", promptable: true } }];
+      fixture.update();
+    });
+    const proofIn = (group) => page.locator("#tickets .group")
+      .filter({ has: page.getByText(group, { exact: true }) }).locator('.ticket[data-id="proof"]');
+    await proofIn("Working").waitFor();
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));
-      const now = Date.now;
-      Date.now = () => now() + 6 * 60000;
-      try {
-        delete document.hidden;
-        document.dispatchEvent(new Event("visibilitychange"));
-        fixture.update();
-      } finally {
-        Date.now = now;
-      }
+      window.walkRealNow = Date.now;
+      Date.now = () => window.walkRealNow() + 6 * 60000;
+      fixture.tickets[0].agent.state = "idle";
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+      fixture.update();
     });
-    assert.equal(await page.locator("#digest").count(), 0);
+    // The idle card is evidence that the returning snapshot has rendered.
+    await proofIn("Idle").waitFor();
+    await until(page, () => document.querySelector("#shell").dataset.link === "live");
+    assert.equal(await page.locator("#digest").count(), 0, "no return digest after one working agent finishes");
+    await page.evaluate(() => { Date.now = window.walkRealNow; });
+    if (size === "phone") {
+      const border = await pill.locator(".pill-word").evaluate(n => getComputedStyle(n).borderLeftWidth);
+      assert.equal(border, "0px", "one idle agent at 390 px leaves no divider before Live");
+      assert.equal(await pill.locator(".pips").count(), 0, "the hidden idle count takes no space");
+      await shot("idle-only");
+    }
+    await page.evaluate(() => {
+      fixture.tickets = [];
+      fixture.update();
+    });
+    await until(page, liveAndEmpty);
     await page.evaluate(() => {
       fixture.relayDown = true;
       fixture.channel().close();

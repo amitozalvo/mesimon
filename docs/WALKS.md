@@ -101,9 +101,13 @@ python3 -B ci/test-run.py -- ci/demo/testboard walk-empty --bin target/debug/mes
 The browser fixture takes the empty daemon snapshot’s columns and tickets. It pairs, reloads,
 and holds crypto initialization while the boot screen is visible. An observer checks pairing
 visibility through to the live board. Inspect `paired-boot`, `zero-running` and
-`relay-unreachable` under `$out/chromium/{phone,desktop}/`, alongside `hands-jump` and
+`relay-unreachable` under `$out/chromium/{phone,desktop}/`. Compare the empty phone
+board with `phone/chromium-phone-idle-only.png`: one idle agent at 390 px leaves the
+Live pill without a divider. At both widths the agent finishes while the page is hidden.
+The walk holds the clock six minutes ahead until the Inbox shows the idle card and
+checks for a return digest. Read these captures alongside `hands-jump` and
 `doing` from the populated fixtures. The Doing capture uses Nord for its blue running dot.
-[Reference PNGs of boot, the empty board and relay loss](../ci/demo/captures/walk-8/)
+[Reference PNGs of boot, the empty and idle-only boards, and relay loss](../ci/demo/captures/walk-8/)
 
 **Mesophon.** From `web/mesophon`, one flow, both sizes, then read the PNGs:
 
