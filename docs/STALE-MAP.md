@@ -59325,4 +59325,4 @@ In the verifier’s 660-second scripted wait, the crown lit at the five-second
 test threshold. After a minute of silence, `PaneQuiet` interrupted the
 simulated turn and the daemon delivered the wake. The named scenario now
 sets its own five-second threshold and allows five quiet minutes to read the
-card. Row 9 in `docs/WALKS.md` captures the count and notice together.
+card.

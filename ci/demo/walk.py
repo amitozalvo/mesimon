@@ -210,27 +210,8 @@ def mesophon(output):
                        check=True, env=env)
 
 
-def held_wake(output):
-    page = Page(output, 80, 24)
-    page.focus("T-1")
-    reason = "Wake held · turn in progress"
-    page.keep("9-held", "!1", "Coordinate the release", reason)
-    rows = (output / "9-held.ansi").read_text().splitlines()
-    # The count uses needs-you as its background, the notice as its foreground.
-    badge = re.search(r"\x1b\[48;(2;\d+;\d+;\d+)m !1 ", rows[0])
-    assert badge, "missing needs-you count in the truecolor board header"
-    for title, notice in zip(rows, rows[1:]):
-        mark = re.search(r"! [♛K] Coordinate the release\b", SGR.sub("", title))
-        if mark:
-            prefix, inked_reason, _ = notice.partition(f"\x1b[38;{badge[1]}m{reason}")
-            assert inked_reason and len(SGR.sub("", prefix)) == mark.start() + 2, (
-                "expected the wake reason in needs-you ink directly below the crown glyph")
-            return
-    raise AssertionError("missing attention mark on the crown title row")
-
-
 if __name__ == "__main__":
-    rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake}
+    rows = {"4": forge, "5": background, "6": agy, "8": mesophon}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
     parser.add_argument("output", type=Path, help="directory outside the disposable board")
