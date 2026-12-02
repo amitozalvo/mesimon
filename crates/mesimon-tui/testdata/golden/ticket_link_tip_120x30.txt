@@ -6,10 +6,9 @@
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
-   The research is at https://mesimon.dev/research for the long version.                  ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
-   you                                                                                     x sleep
- ❯ And the key?
+                                                                                          ⠋ ✻ claude               >1y
+   you                                                                                    ◦ $ bash                 >1y
+ ❯ And the key?                                                                            x sleep
 
    claude
    The walk came from T-1, measured since.
@@ -19,6 +18,7 @@
    The goldens did n╰──── enter open ──╯
 
    Nothing else changed in the keys.
+
 
  ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
    tests · 7s                                                                                ▀█ ▄▀▀   █▀

@@ -59378,3 +59378,19 @@ remote row taking the first note's selection there. The no-checkout guard now
 runs first, and Enter opens that note's editor. On a checkout, the board and
 ticket keymaps also suppress Shift+Enter when it would start a remote-held
 ticket locally. A selected shell still offers capture output.
+## The ticket page gives the live tmux screen its own ground (T-1717)
+
+Horizon adds one blank seam row above the captured terminal. Shoreline uses
+the same room for a stationary tide and ends at the conversation's right edge.
+Both keep the footer at full width. Settings › Appearance stores the style,
+fade reach and depth per machine. The defaults are Horizon, no reach and full
+depth. None preserves the old live page, including its 55% closed-rule ink.
+The live area starts only where the ticket page already has a preview zone.
+
+The approved simulation mixes the fade ink into the mean ground of each row.
+Rounding that mean before the mix moved a faint letter by one RGB step.
+Version 11 and the real testboard agreed cell for cell in the two styled
+screens on Graphite, Chalk and Void at 120×30 and 150×36. The flat 256-colour
+ground uses a theme-specific grey. On 16/8-colour and mono terminals the seam
+keeps its blank row and the terminal keeps its inks. A multiline ask above a
+dialog reserves space below the seam even when tmux has no preceding rows.

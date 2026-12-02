@@ -6,19 +6,19 @@
 
   PREVIEW                                                              { } page preview    NEEDS YOU                 1
 
-   • step 11 of the plan                                                                   ! The proposal is up. Ship~
-   • step 12 of the plan
-                                                                                           SESSIONS                  2
-   you
- ❯ Go on; measure the pane sizes too.                                                     ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
-   claude                                                                                  x sleep
-   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured
+   • step 12 of the plan                                                                   ! The proposal is up. Ship~
+
+   you                                                                                     SESSIONS                  2
+ ❯ Go on; measure the pane sizes too.
+                                                                                          ⠋ ✻ claude               >1y
+   claude                                                                                 ◦ $ bash                 >1y
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured      x sleep
    facts so far: every agent pane is on tmux's alternate screen, an unattached pane
    sits at 80×24 while an attached one is 187×52.
 
    ! claude raised a hand  >1y
    The proposal is up. Ship the hybrid view, or measure more first?
+
 
  ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
    tests · 7s                                                                                ▀█ ▄▀▀   █▀

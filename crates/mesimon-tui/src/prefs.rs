@@ -27,6 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 use mesimon_core::channel::Channel;
@@ -95,6 +96,57 @@ pref_words!(ring PeekLevel {
     All => "all",
     Off => "off",
 });
+
+/// The live terminal at the foot of a ticket page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AgentScreen {
+    None,
+    Shoreline,
+    #[default]
+    Horizon,
+}
+
+pref_words!(ring AgentScreen {
+    None => "none",
+    Shoreline => "shoreline",
+    Horizon => "horizon",
+});
+
+/// The three machine choices share a flat JSON object with older prefs.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default)]
+pub(crate) struct ScreenPrefs {
+    #[serde(rename = "agent_screen", deserialize_with = "screen_style")]
+    pub style: AgentScreen,
+    #[serde(rename = "fade_reach", deserialize_with = "fade_reach")]
+    pub reach: u8,
+    #[serde(rename = "screen_depth", deserialize_with = "screen_depth")]
+    pub depth: u8,
+}
+
+impl Default for ScreenPrefs {
+    fn default() -> Self {
+        Self { style: AgentScreen::Horizon, reach: 0, depth: 100 }
+    }
+}
+
+// A future or malformed value falls back independently of the other choices.
+// The original JSON stays in Prefs::doc until the person changes that row.
+fn screen_style<'de, D: Deserializer<'de>>(d: D) -> Result<AgentScreen, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().and_then(AgentScreen::from_key).unwrap_or_default())
+}
+fn fade_reach<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(Value::deserialize(d)?.as_u64().filter(|n| *n <= 10).unwrap_or(0) as u8)
+}
+fn screen_depth<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(Value::deserialize(d)?
+        .as_u64()
+        .filter(|n| (10..=100).contains(n) && n % 10 == 0)
+        .unwrap_or(100) as u8)
+}
+
+const REACH_WORDS: [&str; 11] = ["none", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+const DEPTH_WORDS: [&str; 10] = ["10", "20", "30", "40", "50", "60", "70", "80", "90", "100"];
 
 /// What the terminal's tab reads (T-492): nothing of ours, the board's
 /// name alone, or `mesimon ∙ <board>`.
@@ -365,6 +417,7 @@ pub(crate) struct Prefs {
     /// belongs to the terminal the board runs in, not to a repo. The two
     /// after it shape the words and are read only while it is on.
     pub tab_title: TabTitle,
+    pub screen: ScreenPrefs,
     /// `2 need you ∙ <board>` while any ticket does. On by default.
     pub tab_title_needs_you: bool,
     /// The ticket whose pane is on screen, through a focus. On by default.
@@ -545,6 +598,7 @@ impl Default for Prefs {
             merge_train: true,
             merge_train_notice: true,
             status_top: false,
+            screen: ScreenPrefs::default(),
             tab_title: TabTitle::Mesimon,
             tab_title_needs_you: false,
             tab_title_focus: true,
@@ -860,6 +914,9 @@ impl Prefs {
                     "bottom"
                 }
             }
+            PrefKey::AgentScreen => self.screen.style.key(),
+            PrefKey::FadeReach => REACH_WORDS[self.screen.reach as usize],
+            PrefKey::ScreenDepth => DEPTH_WORDS[self.screen.depth as usize / 10 - 1],
             PrefKey::TabTitle => self.tab_title.key(),
             PrefKey::TabTitleNeedsYou => onoff(self.tab_title_needs_you),
             PrefKey::TabTitleFocus => onoff(self.tab_title_focus),
@@ -910,6 +967,16 @@ impl Prefs {
         }
     }
 
+    pub(crate) fn cycle_screen(&mut self, key: PrefKey) {
+        match key {
+            PrefKey::AgentScreen => self.screen.style = self.screen.style.next(),
+            PrefKey::FadeReach => self.screen.reach = (self.screen.reach + 1) % 11,
+            PrefKey::ScreenDepth => self.screen.depth = self.screen.depth % 100 + 10,
+            _ => return,
+        }
+        self.doc.remove(key.name());
+    }
+
     fn body(&self) -> String {
         let mut doc = self.doc.clone();
         doc.insert("schema_version".into(), Value::from(SCHEMA));
@@ -935,6 +1002,14 @@ impl Prefs {
         doc.insert(STATUS_TOP_KEY.into(), Value::from(self.status_top));
         // A word this build does not know is a newer build's pick, kept
         // the way a foreign theme name is.
+        for (key, value) in [
+            (PrefKey::AgentScreen, Value::from(self.screen.style.key())),
+            (PrefKey::FadeReach, Value::from(self.screen.reach)),
+            (PrefKey::ScreenDepth, Value::from(self.screen.depth)),
+        ] {
+            // A pick clears just its original entry in cycle_screen.
+            doc.entry(key.name()).or_insert(value);
+        }
         let foreign_title = doc
             .get(TAB_TITLE_KEY)
             .and_then(Value::as_str)
@@ -1179,6 +1254,9 @@ impl BoardPrefs {
             PrefKey::NotifySoundNeedsYou | PrefKey::NotifySoundDone => self.sound(key).is_some(),
             PrefKey::WeekStart
             | PrefKey::StatusTop
+            | PrefKey::AgentScreen
+            | PrefKey::FadeReach
+            | PrefKey::ScreenDepth
             | PrefKey::TabTitle
             | PrefKey::TabTitleNeedsYou
             | PrefKey::TabTitleFocus
@@ -1468,7 +1546,9 @@ pub(crate) fn load(path: &Path) -> Loaded {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(_) => return unreadable(),
     };
-    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(raw) = serde_json::from_str::<Value>(&text) else { return unreadable() };
+    let screen = ScreenPrefs::deserialize(&raw).unwrap_or_default();
+    let Value::Object(doc) = raw else {
         return unreadable();
     };
     let schema = doc.get("schema_version").and_then(Value::as_u64).unwrap_or(0);
@@ -1588,6 +1668,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         merge_train,
         merge_train_notice,
         status_top,
+        screen,
         tab_title,
         tab_title_needs_you,
         tab_title_focus,
@@ -1689,6 +1770,14 @@ pub fn doctor_line() -> String {
     }
     if let Some(f) = std::env::var("MESIMON_THEME").ok().as_deref().and_then(Flavor::from_name) {
         line = format!("pinned to {} by MESIMON_THEME ∙ {line}", f.name());
+    }
+    line.push_str(&format!(" ∙ agent screen {}", p.screen.style.key()));
+    if p.screen.style != AgentScreen::None {
+        line.push_str(&format!(
+            " (fade reach {}, depth {})",
+            p.word(PrefKey::FadeReach),
+            p.screen.depth
+        ));
     }
     if let Some(n) = loaded.notice {
         line = format!("{line} ∙ {n}");
@@ -1868,6 +1957,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("msmn-prefs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("prefs.json")
+    }
+
+    #[test]
+    fn agent_screen_choices_round_trip_independently() {
+        let path = scratch("agent-screen");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"schema_version":1}"#).unwrap();
+        let mut prefs = load(&path).prefs;
+        assert_eq!(prefs.screen.style, AgentScreen::Horizon);
+        assert_eq!((prefs.screen.reach, prefs.screen.depth), (0, 100));
+        for key in [PrefKey::AgentScreen, PrefKey::FadeReach, PrefKey::ScreenDepth] {
+            prefs.cycle_screen(key);
+        }
+        save(&path, &prefs).unwrap();
+        let prefs = load(&path).prefs;
+        assert_eq!(prefs.screen.style, AgentScreen::None);
+        assert_eq!((prefs.screen.reach, prefs.screen.depth), (1, 10));
+        std::fs::write(&path, r#"{"agent_screen":"future","fade_reach":200,"screen_depth":40}"#)
+            .unwrap();
+        let mut prefs = load(&path).prefs;
+        assert_eq!(prefs.screen.style, AgentScreen::Horizon);
+        assert_eq!((prefs.screen.reach, prefs.screen.depth), (0, 40));
+        prefs.cycle_screen(PrefKey::ScreenDepth);
+        save(&path, &prefs).unwrap();
+        let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["agent_screen"], "future");
+        assert_eq!(raw["fade_reach"], 200);
+        assert_eq!(raw["screen_depth"], 50);
+        prefs.cycle_screen(PrefKey::AgentScreen);
+        prefs.cycle_screen(PrefKey::FadeReach);
+        save(&path, &prefs).unwrap();
+        assert_eq!(load(&path).prefs.screen.style, AgentScreen::None);
+        assert_eq!(load(&path).prefs.screen.reach, 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

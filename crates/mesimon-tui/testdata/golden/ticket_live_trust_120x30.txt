@@ -7,11 +7,11 @@
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
-                                                                                          ! ✻ claude               >1y
-   claude                                                                                     Claude Code asks to trus~
-   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured     ◦ $ bash                 >1y
-   facts so far: every agent pane is on tmux's alternate screen, an unattached pane        x sleep
-   sits at 80×24 while an attached one is 187×52.
+   claude                                                                                 ! ✻ claude               >1y
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured         Claude Code asks to trus~
+   facts so far: every agent pane is on tmux's alternate screen, an unattached pane       ◦ $ bash                 >1y
+   sits at 80×24 while an attached one is 187×52.                                          x sleep
+
  ──────────────────────────────────────────────────────────────────────────────
   Accessing workspace:
 

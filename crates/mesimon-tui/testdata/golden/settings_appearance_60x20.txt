@@ -12,8 +12,8 @@
   │  New replies              ● on                       │
   │  Pull requests on cards   always                     │
   │  Card corner              ● age         ○ cost       │
-  │                                                      │
-  │                                                      │
+  │  Agent screen             horizon                    │
+  │  Fade reach               none                       │
   │                                                      │
   │ the columns side by side ∙ b on the board            │
   ╰──────────── jk select ∙ enter change ∙ b this board ─╯

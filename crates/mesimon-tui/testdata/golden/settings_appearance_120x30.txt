@@ -14,15 +14,15 @@
       │                      Crown's actions          ● lightning   ○ still                                      │
       │  Crown               Mascot                   ● high-res    ○ low-res                                    │
       │                      Card moves               ● animated    ○ instant                                    │
-      │  Terminal            Replies on cards         ● cursor      ○ all       ○ off                            │
+      │  Terminal            Replies on cards         ● cursor      ○ all         ○ off                          │
       │                      Column widths            ○ off                                                      │
-      │  Usage               Summary on cards         ● full        ○ hover     ○ none                           │
+      │  Usage               Summary on cards         ● full        ○ hover       ○ none                         │
       │                      New replies              ● on                                                       │
-      │  About               Pull requests on cards   ● always      ○ news      ○ off                            │
+      │  About               Pull requests on cards   ● always      ○ news        ○ off                          │
       │                      Card corner              ● age         ○ cost                                       │
-      │                                                                                                          │
-      │                                                                                                          │
-      │                                                                                                          │
+      │                      Agent screen             ○ none        ○ shoreline   ● horizon                      │
+      │                      Fade reach               none                                                       │
+      │                      Depth                    100                                                        │
       │                                                                                                          │
       │                     the columns side by side ∙ b on the board                                            │
       ╰───────────────────────────────────────────────── jk select ∙ enter change ∙ b this board ∙ esc sections ─╯

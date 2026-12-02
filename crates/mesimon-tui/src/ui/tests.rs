@@ -21,6 +21,7 @@ mod arrive;
 mod phase1_contract;
 #[path = "tests/rail_shin.rs"]
 mod rail_shin;
+mod screen_ground;
 #[path = "tests/stacked.rs"]
 mod stacked;
 #[path = "tests/terminal_comparison.rs"]
@@ -17118,7 +17119,7 @@ fn the_zone_reads_the_whole_conversation_and_tab_walks_the_links_on_screen() {
     // A page up brings the first reply's link onto the screen, and the
     // walk starts from it.
     let mut lines = render(&app, 120, 30);
-    for _ in 0..4 {
+    for _ in 0..app.preview.view.get().max {
         if lines.iter().any(|l| l.contains("mesimon.dev/research")) {
             break;
         }
@@ -17324,13 +17325,12 @@ fn an_ask_of_lines_grows_the_box_and_moves_the_zone_up() {
     assert!(lines[at + 2].contains("and push"), "{lines:#?}");
     assert!(lines[at + 3].contains("now  shift+tab"), "the delivery row under: {lines:#?}");
     assert_eq!(lines[at + 4..], one[first + 2..], "the status line as it was: {lines:#?}");
-    // The rows the lines took are on the page ground, not the terminal's
-    // own (a reset cell is the terminal's default, white on a light one).
+    // The expanded composer and the margin under it share the pane ground.
     let buf = cells(&app, 120, 30);
-    let ground = app.theme.bg.expect("the test theme paints its ground");
-    for y in [at, at + 1, at + 2] {
+    let ground = Color::Rgb(6, 6, 7);
+    for y in [at, at + 1, at + 2, at + 4] {
         for x in [0u16, 4, 60] {
-            assert_eq!(buf[(x, y as u16)].bg, ground, "({x}, {y}) on the page ground");
+            assert_eq!(buf[(x, y as u16)].bg, ground, "({x}, {y}) on the pane ground");
         }
     }
     let zone = one.iter().position(|l| l.contains("PREVIEW")).expect("the heading") + 1;
@@ -17706,7 +17706,8 @@ fn the_fade_never_repeats_the_conversation() {
     let spin = lines.iter().position(|l| l.contains("Churned for 28s")).expect("the spinner line");
     let zone = |l: &String| l.chars().take(88).collect::<String>();
     assert!(zone(&lines[spin - 1]).trim().is_empty(), "a blank parts it from the conversation");
-    assert!(lines[spin - 2].contains("187×52"), "the conversation rests over it: {lines:#?}");
+    assert!(zone(&lines[spin - 2]).trim().is_empty(), "the seam above the fade");
+    assert!(lines[spin - 3].contains("187×52"), "the conversation rests over it: {lines:#?}");
 
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
@@ -17729,8 +17730,9 @@ fn a_link_paged_away_is_let_go_and_tab_starts_on_screen() {
     next_link(&mut app);
     assert!(app.page_cursor_link().is_some(), "the visible link");
     let mut lines = render(&app, 120, 30);
-    for _ in 0..4 {
-        if !lines.iter().any(|l| l.contains("mesimon.dev/proposal")) {
+    for _ in 0..app.preview.view.get().max {
+        // The foot pill can cover part of a link on the last visible row.
+        if !lines.iter().any(|l| l.contains("Research is mostly done")) {
             break;
         }
         page(&mut app, '{');
@@ -17739,7 +17741,7 @@ fn a_link_paged_away_is_let_go_and_tab_starts_on_screen() {
     assert!(!lines.iter().any(|l| l.contains("mesimon.dev/proposal")), "{lines:#?}");
     assert!(app.page_cursor_link().is_none(), "off the screen, the selection is let go");
     assert!(lines.last().is_some_and(|l| l.contains("enter focus")), "{lines:#?}");
-    for _ in 0..4 {
+    for _ in 0..app.preview.view.get().max {
         if lines.iter().any(|l| l.contains("mesimon.dev/research")) {
             break;
         }
@@ -17795,7 +17797,8 @@ fn on_a_codex_pane_the_field_is_typed_on_its_prompt_row() {
     // The blank run between the pane's words and its box is one row.
     assert!(lines[at - 1].contains("Worked for 8s"), "{lines:#?}");
     assert!(lines[at - 3].contains("Hi! 👋"), "the pane's words over its box: {lines:#?}");
-    assert!(lines[at - 4].contains("187×52"), "the conversation rests on the pane: {lines:#?}");
+    assert!(lines[at - 4].chars().take(88).all(char::is_whitespace), "the seam");
+    assert!(lines[at - 5].contains("187×52"), "the conversation rests on the pane: {lines:#?}");
     ask_field(&mut app, "summarise the ticket", false);
     let open = render(&app, 120, 30);
     // Open, the field is on the `›` row between the page's rules, the
@@ -19484,7 +19487,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let (width, height) = size;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| super::draw(f, app)).unwrap();
-        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 9));
+        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 10));
         assert_eq!(app.live_size.get(), pane_size);
         assert_eq!(app.live.as_ref().unwrap().wished(), pane_size);
         let backend = terminal.backend();
@@ -19624,7 +19627,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         assert!(lines[words + 1].contains("queued ∙ after T-2"));
         let status_row: String = lines[words + 2].chars().take(126).collect();
         assert_eq!(status_row.trim(), footer);
-        assert_eq!(app.live_size.get(), Some((125, 28)));
+        assert_eq!(app.live_size.get(), Some((125, 27)));
     }
 
     // A real pane draft takes the box back, including an indented continuation
@@ -21880,8 +21883,8 @@ fn agy_tools_pane(thought: &str, cut: usize, clip: &str) -> crate::live::Live {
 
 /// agy's row of the thought over its running tools is the thinking block's
 /// thought (T-1651): clipped with dots short of the block's own cut or past
-/// it, it is read once, in the block, and the fade keeps the tool rows under
-/// one blank.
+/// it, it is read once, in the block, and the fade keeps its blank row ahead
+/// of the tools under the seam.
 #[test]
 fn agy_thought_row_clipped_over_running_tools_is_read_once() {
     let thought = "Initial assumption assumed hand-state synchronization was resolved in previous patches. User report contradicts this, indicating stale raised **hands** remain on the cards after the agent lowers them.";
@@ -21898,8 +21901,9 @@ fn agy_thought_row_clipped_over_running_tools_is_read_once() {
         assert!(lines[th + 1].contains("Initial assumption"), "{lines:#?}");
         // The pane's columns (the shin's are to their right).
         let blank = lines[th + 2].chars().take(80).all(char::is_whitespace);
-        assert!(blank, "one blank parts them: {lines:#?}");
-        assert!(lines[th + 3].trim_start().starts_with("• Read("), "{lines:#?}");
+        assert!(blank, "the seam parts them: {lines:#?}");
+        assert!(lines[th + 3].chars().take(80).all(char::is_whitespace), "the blank fade row");
+        assert!(lines[th + 4].trim_start().starts_with("• Read("), "{lines:#?}");
         assert!(lines.iter().any(|l| l.trim_start().starts_with("• Bash(")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("⣿ Running command... 2s")), "{lines:#?}");
     }

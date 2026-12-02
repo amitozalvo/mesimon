@@ -638,6 +638,9 @@ pub enum Verb {
     /// A card moved by anything but this board's own keys plays its move
     /// (T-817): a switch on the Appearance list, on by default, per machine.
     CardMoves,
+    AgentScreen,
+    FadeReach,
+    ScreenDepth,
     /// Column widths (T-1135): the opt-in switch on the Appearance list, off
     /// by default, per machine, that the `Width` rows and `CursorGrow` sit
     /// behind.
@@ -1974,6 +1977,9 @@ pub struct Ctx {
     pub card_cost: bool,
     /// The board is drawn as a table (T-1240, `b`).
     pub board_table: bool,
+    pub agent_screen: &'static str,
+    pub fade_reach: &'static str,
+    pub screen_depth: &'static str,
     /// How a ticket's summary shows on its card (T-696): `full`, `hover`
     /// or `none` — the row's word.
     pub summary_word: &'static str,
@@ -5997,6 +6003,27 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    MenuItem {
+        verb: Verb::AgentScreen,
+        label: |_| "Agent screen".into(),
+        detail: |_| "the ground under the agent's live terminal".into(),
+        avail: always,
+        key: "",
+    },
+    MenuItem {
+        verb: Verb::FadeReach,
+        label: |_| "Fade reach".into(),
+        detail: |_| "rows the ground takes to deepen below the seam".into(),
+        avail: |c| c.agent_screen != "none",
+        key: "",
+    },
+    MenuItem {
+        verb: Verb::ScreenDepth,
+        label: |_| "Depth".into(),
+        detail: |_| "how far the ground shifts from the page colour".into(),
+        avail: |c| c.agent_screen != "none",
+        key: "",
+    },
     // A card's move (T-817), by automove, an agent, the merge train, a phone
     // or a teammate: on by default, since an instant move is easy to miss.
     // This board's own keys never play one; the cursor rides those.
@@ -7180,6 +7207,9 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             Verb::NewReplies,
             Verb::CardPrs,
             Verb::CardCorner,
+            Verb::AgentScreen,
+            Verb::FadeReach,
+            Verb::ScreenDepth,
         ],
         SettingsSection::Notifications => &[
             Verb::NotifyToggle,
@@ -7335,6 +7365,11 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::StatusLine => pick(&["top", "bottom"], !c.status_top),
         Verb::CrownLightning => pick(&["lightning", "still"], !c.crown_lightning),
         Verb::ShinDetail => pick(&["high-res", "low-res"], !c.shin_detail),
+        Verb::AgentScreen => {
+            choice(&["none", "shoreline", "horizon"], or(c.agent_screen, "horizon"))
+        }
+        Verb::FadeReach => Value::Word(or(c.fade_reach, "none").into()),
+        Verb::ScreenDepth => Value::Word(or(c.screen_depth, "100").into()),
         Verb::CardMoves => pick(&["animated", "instant"], !c.card_moves),
         Verb::Peek => choice(&["cursor", "all", "off"], or(c.peek_word, "cursor")),
         Verb::ColumnWidths => Value::Switch(c.column_widths),
@@ -7473,6 +7508,9 @@ pub fn pref_key(verb: Verb) -> Option<PrefKey> {
         Verb::CrownOfferPref => PrefKey::CrownOffer,
         Verb::CrownLightning => PrefKey::CrownLightning,
         Verb::ShinDetail => PrefKey::ShinDetail,
+        Verb::AgentScreen => PrefKey::AgentScreen,
+        Verb::FadeReach => PrefKey::FadeReach,
+        Verb::ScreenDepth => PrefKey::ScreenDepth,
         Verb::CardMoves => PrefKey::CardMoves,
         Verb::ColumnWidths => PrefKey::ColumnWidths,
         Verb::CursorGrow => PrefKey::CursorGrow,
@@ -12947,6 +12985,9 @@ mod tests {
                     Verb::NewReplies,
                     Verb::CardPrs,
                     Verb::CardCorner,
+                    Verb::AgentScreen,
+                    Verb::FadeReach,
+                    Verb::ScreenDepth,
                 ],
             ),
             (SettingsSection::Notifications, vec![Verb::NotifyToggle]),
@@ -13917,6 +13958,9 @@ mod tests {
             Verb::UsageCodex,
             Verb::UsageAgy,
             Verb::CardCorner,
+            Verb::AgentScreen,
+            Verb::FadeReach,
+            Verb::ScreenDepth,
             Verb::Mouse,
             Verb::EditorChoice,
             Verb::ReleaseChannel,

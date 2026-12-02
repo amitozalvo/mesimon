@@ -11951,6 +11951,9 @@ impl App {
                 .unwrap_or(""),
             snooze_needs_you: self.prefs.snooze_needs_you,
             status_top: self.prefs.status_top,
+            agent_screen: self.prefs.screen.style.key(),
+            fade_reach: self.prefs.word(PrefKey::FadeReach),
+            screen_depth: self.prefs.word(PrefKey::ScreenDepth),
             tab_title_word: self.prefs.tab_title.name(),
             tab_title: self.prefs.tab_title.is_on(),
             tab_title_needs_you: self.prefs.tab_title_needs_you,
@@ -13754,6 +13757,10 @@ impl App {
             // T-492. No push either: the BOARD writes to its own stdout,
             // and `lib.rs`'s loop reads every one of these each frame — off
             // gives the terminal its own state back at once.
+            Verb::AgentScreen | Verb::FadeReach | Verb::ScreenDepth => {
+                let key = keymap::pref_key(verb).expect("screen preference");
+                self.set_pref(key.label(), |p| p.cycle_screen(key));
+            }
             Verb::TabTitle => {
                 let t = self.prefs.tab_title.next();
                 let word = match t {
@@ -39998,6 +40005,35 @@ mod tests {
         assert_eq!(v["keep_awake"], false, "{v}");
         assert_eq!(v["snooze_needs_you"], false);
         assert!(app.prefs.keep_awake, "and the override still holds");
+    }
+
+    #[test]
+    fn the_agent_screen_rows_cycle_on_the_machine_and_remember_the_hidden_choices() {
+        let (mut app, _, _) = app_with_claude(SessionState::Running, false);
+        let (machine, board) = pref_scratch("agent-screen");
+        app.prefs_path = Some(machine.clone());
+        app.board_prefs_path = Some(board.clone());
+        app.settings_section = keymap::SettingsSection::Appearance;
+        app.settings_board_scope = true;
+        let press_row = |app: &mut App, verb| {
+            app.mode = Mode::Settings { idx: app.settings_row(verb) };
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        };
+        press_row(&mut app, Verb::FadeReach);
+        press_row(&mut app, Verb::ScreenDepth);
+        press_row(&mut app, Verb::AgentScreen);
+        let rows = keymap::settings_items(&app.ctx());
+        assert!(rows.iter().all(|r| !matches!(r.verb, Verb::FadeReach | Verb::ScreenDepth)));
+        press_row(&mut app, Verb::AgentScreen);
+        let ctx = app.ctx();
+        let rows = keymap::settings_items(&ctx);
+        assert!(rows.iter().any(|r| r.verb == Verb::FadeReach));
+        assert!(rows.iter().any(|r| r.verb == Verb::ScreenDepth));
+        assert_eq!((ctx.agent_screen, ctx.fade_reach, ctx.screen_depth), ("shoreline", "1", "10"));
+        let saved = crate::prefs::load(&machine).prefs;
+        assert_eq!(saved.word(PrefKey::AgentScreen), "shoreline");
+        assert_eq!((saved.screen.reach, saved.screen.depth), (1, 10));
+        assert!(!board.exists());
     }
 
     /// A key the machine keeps is inert in board scope: the status says so

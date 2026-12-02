@@ -974,6 +974,7 @@ dependencies = [
  "qrcodegen",
  "ratatui",
  "semver",
+ "serde",
  "serde_json",
  "sha2",
  "terminal-colorsaurus",

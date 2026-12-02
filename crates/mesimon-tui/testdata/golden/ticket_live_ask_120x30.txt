@@ -6,10 +6,9 @@
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
-   • step 10 of the plan                                                                  ⠋ ✻ claude               >1y
-   • step 11 of the plan                                                                  ◦ $ bash                 >1y
-   • step 12 of the plan                                                                   x sleep
-
+   • step 11 of the plan                                                                  ⠋ ✻ claude               >1y
+   • step 12 of the plan                                                                  ◦ $ bash                 >1y
+                                                                                           x sleep
    you
  ❯ Go on; measure the pane sizes too.
 
@@ -17,6 +16,7 @@
    Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured
    facts so far: every agent pane is on tmux's alternate screen, an unattached pane
    sits at 80×24 while an attached one is 187×52.
+
 
  ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
    tests · 7s

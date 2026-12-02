@@ -967,8 +967,8 @@ impl Said {
 }
 
 /// How much of a fade row's colour is kept: row `r` of `f`, top first.
-pub(crate) fn fade_keep(r: usize, f: usize) -> f32 {
-    (r as f32 + 1.0) / (f as f32 + 1.0)
+pub(crate) fn fade_keep(r: usize, f: usize) -> f64 {
+    (r as f64 + 1.0) / (f as f64 + 1.0)
 }
 
 // ---------------------------------------------------------------------------
