@@ -8,6 +8,7 @@ memory, as the public wire describes them (T-1612).
 
 Seams, files in the state directory:
 - `register-pending`: hold a registration's answer while it exists.
+- `hold-updates-<device>`: refuse updates by that device to existing non-reserved objects.
 - `vault-unavailable`: answer `unavailable` to a put of the seat vault.
 - `inject.json`: before the next request, add the members, wrapped keys and
   records it names to a board (a stand-in for a relay that lies), then
@@ -854,6 +855,10 @@ def main():
                 if record["epoch"] < board["epoch"]:
                     return err("stale_epoch")
                 if oid[:8] == b"\x00" * 6 + b"\x03\x00" and os.path.exists(os.path.join(state_dir, "vault-unavailable")):
+                    return err("unavailable")
+                # Hold an owner's ticket update behind another computer's put.
+                if (req.get("expected") is not None and oid[:6] != bytes(6)
+                        and os.path.exists(os.path.join(state_dir, "hold-updates-" + dev))):
                     return err("unavailable")
                 payload = json.dumps([obj, req.get("expected"), record], sort_keys=True)
                 done = board["ops"].get(req["operation"])

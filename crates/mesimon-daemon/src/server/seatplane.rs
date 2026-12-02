@@ -724,6 +724,7 @@ impl Daemon {
             Published {
                 revision: record.revision,
                 digest: project::digest(body),
+                ticket_scalars: None,
                 kind: kind_of(body),
                 by: None,
             },

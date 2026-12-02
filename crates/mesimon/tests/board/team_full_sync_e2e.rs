@@ -298,6 +298,107 @@ fn puts_of(rig: &Rig, from: usize, object: ObjectId) -> usize {
 }
 
 #[test]
+fn a_cross_computer_move_survives_concurrent_promotion_and_contributor_move() {
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("team-move");
+    let origin = repository(&rig.dir().join("a"));
+    let mut owners = [
+        rig.mac("A", origin.clone()),
+        rig.mac("B", clone(&origin, &rig.dir().join("b"))),
+        rig.mac("C", clone(&origin, &rig.dir().join("c"))),
+    ];
+    // The creator is also the seat's lowest owner, so only it numbers its ticket.
+    owners.sort_by_key(|mac| keys_of(mac).id().to_hex());
+    let [mut a, mut b, mut c] = owners;
+    share(&mut a);
+    link(&mut a, &mut b);
+    link(&mut a, &mut c);
+    let mut t = join_from(&rig, &mut a, "Teammate");
+    ok(a.client.request(Command::AddColumn { name: "Walkthrough".into(), after: None }));
+    wait_until(LONG, "all computers have the manual column", || {
+        [&mut b, &mut c, &mut t]
+            .iter_mut()
+            .all(|mac| mac.client.board().column("Walkthrough").is_some())
+    });
+    let hold = rig.dir().join(format!("hold-updates-{}", device_id(&mut a)));
+    fs::write(&hold, []).unwrap();
+    let create =
+        |mac: &mut Mac, title: &str| match mac.client.request(Command::CreateTicketWithNote {
+            title: title.into(),
+            text: format!("Note for {title}"),
+            column: "TODO".into(),
+            workspace: None,
+            tier: None,
+            tags: vec![],
+            uploads: vec![],
+        }) {
+            Response::Created { id, .. } => id,
+            response => panic!("create ticket: {response:?}"),
+        };
+    let ticket = create(&mut a, "A's ticket");
+    let object = ObjectId::from(ticket).to_hex();
+    wait_until(LONG, "A has queued its number and B has the provisional ticket", || {
+        rig.state(&a).outbox.iter().any(|o| {
+            o.object == object
+                && matches!(&o.body.object, SharedObject::Ticket(s) if s.canonical_key.is_some())
+        }) && key_of(&mut b, ticket) == Some(provisional_key(ticket))
+    });
+    create(&mut b, "B's ticket");
+    wait_until(LONG, "B has the note on A's ticket", || {
+        b.client.board().ticket(ticket).is_some_and(|s| !s.notes.is_empty())
+    });
+    let note = b.client.board().ticket(ticket).unwrap().notes[0].clone();
+    let theirs = create(&mut t, "T's ticket");
+    for (mac, id) in [(&mut b, ticket), (&mut t, theirs)] {
+        ok(mac.client.request(Command::MoveTicket {
+            id,
+            column: "Walkthrough".into(),
+            before: None,
+        }));
+    }
+    assert!(matches!(
+        b.client.request(Command::WriteNote {
+            ticket,
+            note: Some(note.id),
+            text: "Edited on B".into(),
+            rev: Some(note.rev)
+        }),
+        Response::NoteWritten { .. }
+    ));
+    wait_until(LONG, "A pulls B's move while its own number is queued", || {
+        let seen = rig.state(&c).revision(&object);
+        c.client.board().ticket(ticket).is_some_and(|s| s.column == "Walkthrough")
+            && seen.is_some_and(|r| r >= 2 && Some(r) == rig.state(&a).revision(&object))
+    });
+    fs::remove_file(hold).unwrap();
+    let converged = |mac: &mut Mac| {
+        let board = mac.client.board();
+        board.ticket(ticket).is_some_and(|s| {
+            s.column == "Walkthrough"
+                && s.short_key.starts_with("T-")
+                && s.notes.iter().any(|n| n.id == note.id && n.name == "Edited on B")
+        }) && board.ticket(theirs).is_some_and(|s| s.column == "Walkthrough")
+    };
+    let objects = [ticket, theirs, note.id].map(|id| ObjectId::from(id).to_hex());
+    wait_until(LONG, "both moves and the note edit settled on every computer", || {
+        let head = rig.state(&a);
+        [&mut a, &mut b, &mut c, &mut t].into_iter().all(|mac| {
+            let state = rig.state(mac);
+            converged(mac)
+                && state.outbox.iter().all(|o| !objects.contains(&o.object))
+                && objects.iter().all(|id| {
+                    head.revision(id).is_some() && state.revision(id) == head.revision(id)
+                })
+        })
+    });
+    let b = rig.stop(b);
+    let mut b = rig.start(b.name, b.home.clone(), b.repo.clone());
+    assert!(converged(&mut b), "B reopened the moved tickets");
+}
+
+#[test]
 fn zero_rekey_canonical_keys_e2e() {
     if !require_tmux() {
         return;

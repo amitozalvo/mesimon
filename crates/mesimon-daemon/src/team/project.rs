@@ -68,6 +68,27 @@ pub fn with_authority(body: &RecordBody, a: Authority) -> RecordBody {
     }
 }
 
+/// Ticket fields that change together under the board's last-writer rule.
+pub fn ticket_scalars(body: &RecordBody) -> Option<String> {
+    let SharedObject::Ticket(SharedTicket {
+        title,
+        column,
+        order,
+        created_at,
+        created_by,
+        archived,
+        deleted,
+        tags,
+        notes: _,
+        canonical_key: _,
+        tainted: _,
+    }) = &body.object
+    else {
+        return None;
+    };
+    Some(digest(&(title, column, order, created_at, created_by, archived, deleted, tags)))
+}
+
 /// A ticket's tags as they cross: scrubbed, capped, never an empty name.
 pub fn shared_tags(tags: &[TagRef]) -> Vec<TagRef> {
     // A tag's name as the board's own rule caps it (T-1627): one line,

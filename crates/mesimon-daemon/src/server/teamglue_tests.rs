@@ -1420,6 +1420,7 @@ fn a_confirmed_link_is_saved_first_and_finished_after_a_restart() {
         Published {
             revision: 1,
             digest: project::digest(&landed.body),
+            ticket_scalars: None,
             kind: "board".into(),
             by: None,
         },
@@ -2176,6 +2177,125 @@ fn no_one_but_the_lowest_owner_echoes_a_taint_bit() {
     m.d.board.ticket_mut(t).unwrap().title = "edited".into();
     m.d.team_after_broadcast();
     assert!(shared_ticket(&m.outbound(ObjectId::from(t)).unwrap()).tainted);
+}
+
+/// A promotion carries a whole ticket, but the number is its only local change.
+#[test]
+fn a_pending_number_takes_the_peers_latest_ticket_before_retrying() {
+    for in_flight in [false, true] {
+        let mut b = Bed::owner().sharing();
+        let peer = DeviceKeys::generate();
+        b.with_seat_mate(&peer);
+        let id = ulid::Ulid::new();
+        let object = ObjectId::from(id);
+        b.apply(b.record_by(&peer, object, 1, 0, ticket("before")));
+        b.d.team
+            .state
+            .as_mut()
+            .unwrap()
+            .key_reservations
+            .insert(id, KeyReservation { n: 7, confirmed: true });
+        b.d.team_after_broadcast();
+        let op = in_flight.then(|| b.put_in_flight(object));
+        b.apply(b.record_by(
+            &peer,
+            object,
+            2,
+            0,
+            with("renamed", |s| {
+                s.column = "REVIEW".into();
+                s.order = "a1".into();
+                s.tags.push(mesimon_core::board::TagRef { name: "BUG".into(), group: 1 });
+            }),
+        ));
+        if let Some(op) = op {
+            b.answer(Tag::Put(op), Err(ErrorCode::StaleRevision));
+        }
+        b.d.team_after_broadcast();
+        b.restart_state();
+        let retry = shared_ticket(&b.outbound(object).unwrap());
+        assert_eq!(retry.canonical_key, Some(7));
+        assert_eq!((&*retry.title, &*retry.column, &*retry.order), ("renamed", "REVIEW", "a1"));
+        assert_eq!(retry.tags[0].name, "BUG");
+        assert_eq!(b.d.board.ticket(id).unwrap().column, "REVIEW");
+    }
+}
+
+#[test]
+fn a_ticket_draft_from_separately_arriving_notes_cannot_move_the_ticket_back() {
+    let mut b = Bed::new();
+    let (t, n) = (ulid::Ulid::new(), ulid::Ulid::new());
+    let object = ObjectId::from(t);
+    let incoming = |column: &str| {
+        with("from A", |s| {
+            s.column = column.into();
+            s.notes = vec![n];
+        })
+    };
+    b.apply(b.record(t, 1, 0, incoming("TODO")));
+    b.d.team_after_broadcast();
+    let sent = b.put_in_flight(object);
+    assert!(shared_ticket(&b.outbound(object).unwrap()).notes.is_empty());
+    b.apply(b.record(n, 1, 0, project::note_body(t, "description".into())));
+    b.apply(b.record(t, 3, 0, incoming("REVIEW")));
+    // A late success for the older, incomplete projection must not requeue it.
+    b.answer(
+        Tag::Put(sent),
+        Ok(Wire::Accepted { receipt: Receipt { object, revision: 2, seq: 2 } }),
+    );
+    assert_eq!(b.d.board.ticket(t).unwrap().column, "REVIEW");
+    assert!(b.outbound(object).is_none());
+    assert_eq!(b.note(t, n), "description");
+}
+
+#[test]
+fn a_local_note_reorder_and_a_remote_column_move_both_survive() {
+    let mut b = Bed::new();
+    let (t, first, second) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    let incoming = |column: &str| {
+        with("from A", |s| {
+            s.column = column.into();
+            s.notes = vec![first, second];
+        })
+    };
+    b.apply(b.record(t, 1, 0, incoming("TODO")));
+    for n in [first, second] {
+        b.apply(b.record(n, 1, 0, project::note_body(t, n.to_string())));
+    }
+    b.d.board.ticket_mut(t).unwrap().notes.reverse();
+    b.d.team_after_broadcast();
+    b.restart_state();
+    b.apply(b.record(t, 2, 0, incoming("REVIEW")));
+    b.d.team_after_broadcast();
+    let retry = shared_ticket(&b.outbound(ObjectId::from(t)).unwrap());
+    assert_eq!(retry.notes, [second, first]);
+    assert_eq!(retry.column, "REVIEW");
+}
+
+#[test]
+fn a_ticket_move_waits_for_its_new_column_across_pages_and_restart() {
+    let mut b = Bed::new();
+    let id = ulid::Ulid::new();
+    b.apply(b.record(id, 1, 0, ticket("moved")));
+    b.apply(b.record(id, 2, 0, with("moved", |s| s.column = "Walkthrough".into())));
+    assert_eq!(b.state().revision(&ObjectId::from(id).to_hex()), Some(1));
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(id)).is_none());
+    b.restart_state();
+    b.apply(b.record_by(
+        &b.author,
+        project::columns_id(),
+        1,
+        0,
+        RecordBody::new(SharedObject::Columns(SharedColumns {
+            names: vec!["TODO".into(), "Walkthrough".into()],
+            ..Default::default()
+        })),
+    ));
+    b.d.team_retry_pending_records();
+    b.d.team_after_broadcast();
+    assert_eq!(b.d.board.ticket(id).unwrap().column, "Walkthrough");
+    assert!(b.outbound(ObjectId::from(id)).is_none());
 }
 
 /// B5: a lone owner computer numbers a ticket at once; a teammate's
@@ -3683,7 +3803,13 @@ fn a_tainted_tickets_tombstone_carries_the_taint() {
     state.tainted_tickets.insert(gone);
     state.published.insert(
         hex,
-        Published { revision: 3, digest: "d".into(), kind: "ticket".into(), by: None },
+        Published {
+            revision: 3,
+            digest: "d".into(),
+            ticket_scalars: None,
+            kind: "ticket".into(),
+            by: None,
+        },
     );
     b.d.team_after_broadcast();
     let Some(RecordBody { object: SharedObject::Ticket(stone), .. }) =
@@ -4432,6 +4558,7 @@ fn retain_vault(b: &mut Bed, revision: u64, body: &RecordBody) {
         Published {
             revision,
             digest: crate::team::project::digest(body),
+            ticket_scalars: None,
             kind: "seat_vault".into(),
             by: None,
         },

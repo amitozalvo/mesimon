@@ -23,6 +23,9 @@ pub const TEAM_SCHEMA: u32 = 4;
 pub struct Published {
     pub revision: u64,
     pub digest: String,
+    /// Ticket content without its independently changing note list and seat authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_scalars: Option<String>,
     /// `ticket` | `note` | `columns` | `board`, so a published object that
     /// vanished from the board can be tombstoned as what it was.
     #[serde(default)]
@@ -43,6 +46,9 @@ pub struct PendingRecord {
     pub publication: Option<Published>,
     #[serde(default)]
     pub note_rev: Option<u64>,
+    /// This ticket intent keeps a pending local change to its note order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_note_order: bool,
     #[serde(default)]
     pub local_before: Option<LocalSnapshot>,
     #[serde(default)]
@@ -70,6 +76,7 @@ impl PendingRecord {
             record,
             publication: None,
             note_rev: None,
+            keep_note_order: false,
             local_before: None,
             local_after: None,
             local_intermediate: Vec::new(),
@@ -1280,7 +1287,13 @@ mod tests {
         assert!(state.outbox[0].dirty);
         state.published.insert(
             object.to_hex(),
-            Published { revision: 4, digest: "d".into(), kind: "board".into(), by: None },
+            Published {
+                revision: 4,
+                digest: "d".into(),
+                ticket_scalars: None,
+                kind: "board".into(),
+                by: None,
+            },
         );
         state.outbox.clear();
         state.enqueue(object, body("four"), None);
@@ -1349,7 +1362,13 @@ mod tests {
         let object = ObjectId::random();
         old.published.insert(
             object.to_hex(),
-            Published { revision: 3, digest: "old".into(), kind: "ticket".into(), by: None },
+            Published {
+                revision: 3,
+                digest: "old".into(),
+                ticket_scalars: None,
+                kind: "ticket".into(),
+                by: None,
+            },
         );
         let mut json = serde_json::to_value(old).unwrap();
         json.as_object_mut().unwrap().remove("revision_floors");

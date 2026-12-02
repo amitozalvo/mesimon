@@ -241,7 +241,13 @@ pub(super) fn commit_directory(
     state.remember_revision(&object, revision);
     state.published.insert(
         object,
-        Published { revision, digest: project::digest(body), kind: "members".into(), by: None },
+        Published {
+            revision,
+            digest: project::digest(body),
+            ticket_scalars: None,
+            kind: "members".into(),
+            by: None,
+        },
     );
     promoted
 }
@@ -1329,6 +1335,7 @@ impl Daemon {
             Published {
                 revision: record.revision,
                 digest: project::digest(body),
+                ticket_scalars: None,
                 kind: "seat_vault".into(),
                 by: None,
             },

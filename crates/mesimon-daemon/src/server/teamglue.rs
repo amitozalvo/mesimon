@@ -1905,6 +1905,7 @@ impl Daemon {
                             Published {
                                 revision: receipt.revision,
                                 digest: project::digest(&entry.body),
+                                ticket_scalars: project::ticket_scalars(&entry.body),
                                 kind,
                                 by: None,
                             },
@@ -2088,15 +2089,12 @@ impl Daemon {
                 // an owner fills in a number it holds, the seat's lowest owner
                 // sets the taint an outsider left off, and no one else echoes.
                 if p.digest != digest {
-                    if let Some(&(canonical, tainted)) = state.published_authority.get(&hex) {
-                        let theirs = project::Authority { canonical, tainted };
-                        if project::digest(&project::with_authority(body, theirs)) == p.digest {
-                            let heal = seat_owner
-                                && ((mine.canonical.is_some() && theirs.canonical.is_none())
-                                    || (leader && mine.tainted && !theirs.tainted));
-                            if !heal {
-                                continue;
-                            }
+                    if let Some(theirs) = published_ticket_content(state, &hex, body) {
+                        let heal = seat_owner
+                            && ((mine.canonical.is_some() && theirs.canonical.is_none())
+                                || (leader && mine.tainted && !theirs.tainted));
+                        if !heal {
+                            continue;
                         }
                     }
                 }
@@ -3093,8 +3091,40 @@ impl Daemon {
         // Defer dependencies before accepting a content intent. Broadcasts
         // during application are suppressed until publication is finalized.
         let key = record.object.to_hex();
-        let mut pending = state.outbox.iter().any(|o| o.object == key);
+        let queued = state.outbox.iter().find(|o| o.object == key);
+        // An outbox entry may only assign a number, repair taint, or
+        // reflect note bodies arriving separately. None edits the ticket's
+        // placement, title or tags. Check the board as well as the queued
+        // bytes: a real edit can follow a put already in flight.
         let retained = state.pending_records.iter().find(|p| p.matches(record)).cloned();
+        let draft = queued.and_then(|entry| {
+            // A later edit made during a retained apply keeps its own protection.
+            if retained.as_ref().is_some_and(|p| p.publication.is_some()) {
+                return None;
+            }
+            let SharedObject::Ticket(incoming) = &body.object else { return None };
+            if incoming.deleted {
+                return None;
+            }
+            let t = self.board.ticket(ulid::Ulid::from(record.object))?;
+            let local = self.team_ticket_body(t);
+            let published = state.published.get(&key)?;
+            let same_scalars = |b: &RecordBody| match &published.ticket_scalars {
+                Some(base) => project::ticket_scalars(b).as_ref() == Some(base),
+                // Older publications have only the full digest.
+                None => published_ticket_content(state, &key, b).is_some(),
+            };
+            (same_scalars(&entry.body) && same_scalars(&local)).then(|| {
+                if published_ticket_content(state, &key, &local).is_some() {
+                    TicketDraft::Authority
+                } else {
+                    TicketDraft::NoteOrder
+                }
+            })
+        });
+        let keep_note_order = matches!(draft, Some(TicketDraft::NoteOrder))
+            || retained.as_ref().is_some_and(|p| p.keep_note_order);
+        let mut pending = queued.is_some() && draft.is_none();
         // A note can arrive before its parent. It has not been accepted
         // yet: publishing it here would make its own retry stale.
         if !pending
@@ -3107,6 +3137,15 @@ impl Daemon {
             && self.columns_barred
             && matches!(&body.object, SharedObject::Ticket(t)
                 if !t.deleted && self.board.ticket(ulid::Ulid::from(record.object)).is_none())
+        {
+            return ApplyOutcome::Deferred;
+        }
+        // Ticket and Columns records travel independently. Publishing the
+        // landing-column fallback here would turn a delivery order into a move.
+        if !pending
+            && matches!(&body.object, SharedObject::Ticket(t)
+            if !t.deleted && !t.archived && self.board.column(&t.column).is_none()
+                && mesimon_core::board::sanitize_column_name(&t.column).as_ref() == Some(&t.column))
         {
             return ApplyOutcome::Deferred;
         }
@@ -3147,6 +3186,7 @@ impl Daemon {
         let publication = Published {
             revision: record.revision,
             digest: project::digest(&body),
+            ticket_scalars: project::ticket_scalars(&body),
             kind: kind_of(&body),
             by: Some(name),
         };
@@ -3162,9 +3202,23 @@ impl Daemon {
         let applied_at =
             retained.as_ref().and_then(|p| p.applied_at.clone()).unwrap_or_else(now_iso);
         let target_rev = retained.as_ref().and_then(|p| p.note_rev).or(note_rev);
+        // The publication describes the signed record. Its apply intent can
+        // preserve a locally reordered note list while taking the peer's move.
+        let mut body = body;
+        if let SharedObject::Ticket(t) = &mut body.object {
+            if keep_note_order {
+                t.notes.clear(); // team_apply_ticket keeps the current order.
+            }
+        }
         let (local_after, local_intermediate) =
             self.team_expected_local_digest(record.object, &body, &member, target_rev, &applied_at);
         let state = self.team.state.as_mut().expect("sharing state");
+        if draft.is_some() {
+            // Retire its operation with the durable incoming intent. The next
+            // diff projects our number and note order over the applied
+            // content. A late receipt for the retired operation is harmless.
+            state.outbox.retain(|o| o.object != key);
+        }
         state.remember_revision(&key, record.revision);
         // Only an owner's number is the ticket's published one (FABLE-M8,
         // T-1627): a teammate's record naming any is the seat's to heal.
@@ -3176,6 +3230,7 @@ impl Daemon {
             if entry.publication.is_none() {
                 entry.publication = Some(publication);
                 entry.note_rev = target_rev;
+                entry.keep_note_order = keep_note_order;
                 entry.local_before = local_before;
                 entry.local_after = local_after;
                 entry.local_intermediate = local_intermediate;
@@ -3186,6 +3241,7 @@ impl Daemon {
                 record: record.clone(),
                 publication: Some(publication),
                 note_rev: target_rev,
+                keep_note_order,
                 local_before,
                 local_after,
                 local_intermediate,
@@ -4811,6 +4867,25 @@ fn file_stamp(path: Option<&std::path::Path>) -> String {
                 .map(|t| format!("{}:{}:{}:{}", m.dev(), m.ino(), t.as_nanos(), m.len()))
         })
         .unwrap_or_else(|| "missing".into())
+}
+
+/// A local ticket draft that can follow a peer's edit to its content.
+enum TicketDraft {
+    Authority,
+    NoteOrder,
+}
+
+/// The authority of the published ticket if all its content matches `body`.
+fn published_ticket_content(
+    state: &TeamState,
+    key: &str,
+    body: &RecordBody,
+) -> Option<project::Authority> {
+    let &(canonical, tainted) = state.published_authority.get(key)?;
+    let authority = project::Authority { canonical, tainted };
+    let published = state.published.get(key)?;
+    (project::digest(&project::with_authority(body, authority)) == published.digest)
+        .then_some(authority)
 }
 
 fn is_tombstone(body: &RecordBody) -> bool {

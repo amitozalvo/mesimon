@@ -59137,3 +59137,22 @@ A long-running prompt could outlive 128 polls. Its pending receipt survived,
 but the next poll could evict the newly submitted result by its old command ID.
 Receipts now age from their latest update. The browser can read the submission
 and clear its matching draft, while a rejection still returns the person's words.
+## T-1691 — A cross-computer move survives Teams sync
+
+Scenario 4 recorded B moving A’s ticket, T moving a different ticket 1.753 seconds
+later, and all four boards settling on TODO for A’s ticket. The capture has no
+per-object revision trace. The four-daemon regression reproduced the reversal by
+letting B’s move land while A still had a canonical-number update queued. Partial
+note lists produced the same stale ticket draft as note bodies arrived separately.
+
+Every move entry point saves the placement and broadcasts it. Teams compares
+per-object revisions. A queued full-ticket snapshot used to suppress the incoming
+move and retry its old column and order against the newer revision. A draft that
+only changes seat authority or the note list now takes the peer’s ticket fields
+and reprojects its own changes. The comparison includes the visible ticket in
+case another edit followed an in-flight put. A ticket that arrives ahead of its
+valid destination column waits for the column across pages and restart.
+
+Signed-record tests cover promotion, late receipts, note order, title, tags and
+placement. The four-daemon test holds the creator’s promotion, moves both tickets,
+edits A’s note on B and checks all four boards and B’s reopened copy.
