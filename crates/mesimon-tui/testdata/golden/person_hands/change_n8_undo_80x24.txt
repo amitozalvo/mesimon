@@ -8,17 +8,17 @@
 
   ! Set up a QA lane before DONE                                applied 6 of 7
 
-  SESSIONS                                                                   1
-
- ⠋ ✻ claude                                                                >1y
-
-
-  NOTES                                                                      0
-
-
   PREVIEW
+
  ▎ ! claude raised a hand  >1y ∙ applied 6 of 7                          u undo
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ~
+
+   ↳ You applied it  >1y
+     Applied 6 of 7.
+     applied: column QA after REVIEW; QA description work a second agent checks
+     before DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier
+     (board); board crown instructions
+     skipped: REVIEW free_worktree on
+
  jk select row ∙ u undo setup ∙ r rename ∙ d delete                      ? keys

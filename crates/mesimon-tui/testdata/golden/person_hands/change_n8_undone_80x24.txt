@@ -8,17 +8,17 @@
 
   ! Set up a QA lane before DONE                                 undone 5 of 5
 
-  SESSIONS                                                                   1
-
- ⠋ ✻ claude                                                                >1y
-
-
-  NOTES                                                                      0
-
-
   PREVIEW
+
  ▎ ! claude raised a hand  >1y ∙ undone 5 of 5
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ~
+
+   ↳ You undid it  >1y
+     Undone 5 of 5.
+     undone: column QA removed
+
+
+
+
  jk select row ∙ r rename ∙ d delete                                     ? keys

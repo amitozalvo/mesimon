@@ -58509,3 +58509,35 @@ Astra round 8 H7 and H8 (T-1612 R10-web, T-1624 note `01M8TVJA97R0E7H3W05KWSYGP7
   the late removal not filtered. The 13 round-1 mutations are all still red.
 - **Checks.** `node --test` on state, assets, the three hands reads and person-hands: 264 green. The
   full chromium matrix (three sizes): 68/68. No reruns.
+
+## A selected answered hand keeps its `↳` rows in view at 80×24 (T-1666, 2026-12-02)
+
+On the narrow page a hand row's preview is `NARROW_PREVIEW_ROWS` under the rail, and the reveal
+pinned only the hand's head (two rows down). An answered `question`, `decision` or `step` (and an
+applied or undone setup proposal) ran past it: `↳ Your answer` / `↳ Your report` / `↳ You applied
+it` and the words under it were cut to `~`, in the asker's conversation and alone. WALKS row 3.
+
+- **The window keeps the hand's whole run.** `Composed::heads` holds each hand's rows (head to
+  the foot of the answer under it, `latest` row included), not only its head; `hand_run` reads
+  it, and `reveal_hand` takes the run (`0..rows.len()` for a hand alone). The pinned window rises
+  until the run's foot fits, its head never above the top: the rule an open hand's spliced rows
+  already had (T-1633), now one rule for both. `asks_outside` reads the run's start.
+- **SESSIONS steps aside when it does not fit.** For a hand row carrying answer rows
+  (`answer_rows` non-empty, no sheet open), the rail is drawn at its usual size first; when the
+  hand alone (`alone_layout`, split out of `alone_rows`) is taller than the preview that leaves,
+  the buffer and the hits recorded since (`mouse::Map::mark` / `rewind`) are taken back and the
+  rail is drawn as for an open hand (NEEDS YOU only). A hand that fits keeps SESSIONS:
+  `answer_waiting_80x24` is unchanged.
+- **Refuted.** Stepping SESSIONS aside for every answered hand left four blank rows under a short
+  one and changed `answer_waiting_80x24`. Growing the reserve by an estimate was not tried: the
+  rail cuts to its area from the foot, so a reserve short of SESSIONS' rows would leave its heading
+  over no session (read from `draw_rail`). Scrolling alone could not do it at 80×24: the step's eight
+  rows never fit the five the preview had.
+- **Goldens.** `change_n8{,_undo,_undo_armed,_undone}_80x24` now show `↳ You applied it` /
+  `↳ You undid it` and their rows where they showed `~`, SESSIONS and NOTES stepped aside.
+
+**Checks.** `phase2_answers::a_selected_answered_ask_keeps_its_answer_in_view` (80×24 and
+120×30, alone and in the conversation, question, decision and step closed as answered: head,
+question, `↳` label and every row under it on screen) goes red with the step-aside taken out
+(80×24 alone, `back`) and with the run rule taken out (80×24 conversation, `proof`). `cargo ut`
+green, no reruns. No e2e names a changed function; the diff is TUI-only.

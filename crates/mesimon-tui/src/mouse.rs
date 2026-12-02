@@ -142,6 +142,17 @@ impl Map {
         }
     }
 
+    /// How many spots are recorded: where `rewind` returns to.
+    pub fn mark(&self) -> usize {
+        self.spots.len()
+    }
+
+    /// Forgets the spots recorded since `mark`: what a draw taken back
+    /// recorded.
+    pub fn rewind(&mut self, mark: usize) {
+        self.spots.truncate(mark);
+    }
+
     /// `target` covers `rect`, on whatever layer is open now.
     pub fn record(&mut self, rect: Rect, target: Target) {
         if rect.width > 0 && rect.height > 0 {

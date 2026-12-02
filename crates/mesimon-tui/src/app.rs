@@ -1917,9 +1917,10 @@ pub(crate) struct Composed {
     pub selected: Option<LinkAt>,
     pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
     pub doc: PageDoc,
-    /// Each hand's head row among `rows`, by the hand's id (phase 1): where
-    /// the page reads a hand, open or lowered.
-    pub heads: std::rc::Rc<Vec<(String, usize)>>,
+    /// Each hand's rows among `rows`, by the hand's id (phase 1): from its
+    /// head, where the page reads a hand, open or lowered, to the foot of
+    /// the person's answer under it (T-1666).
+    pub heads: std::rc::Rc<Vec<(String, std::ops::Range<usize>)>>,
     /// Each message's first row among `rows`, by its key (T-1633): where a
     /// reader's place is kept across growth and a resize (`return_to`).
     pub starts: std::rc::Rc<Vec<((u64, usize), usize)>>,

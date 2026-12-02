@@ -1251,6 +1251,12 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let open_here =
             asked.as_ref().is_some_and(|h| app.sheet_hand().is_some_and(|(s, _)| s.id == h.id));
         app.answers.hands_only.set(open_here);
+        // A hand open under the rail (T-1633): SESSIONS steps aside, its
+        // heading and rows with it, and NEEDS YOU keeps its own.
+        let step_aside = {
+            let needs_you = 2 + app.visit_hands(ticket_id).len() as u16;
+            rail_h.saturating_sub(needs_you).max(NARROW_PREVIEW_ROWS.min(rail_h))
+        };
         // The rail keeps the rows its cursor's hand needs first (it scrolls
         // around that row in what it has), the preview the rest.
         let reserve = if reading.is_some() {
@@ -1258,29 +1264,38 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             // rail scrolls to keep the cursor's row).
             (rail_h / 2).max(NARROW_PREVIEW_ROWS).min(rail_h.saturating_sub(RAIL_HAND_MIN))
         } else if open_here {
-            // A hand open under the rail (T-1633): SESSIONS steps aside, its
-            // heading and rows with it, and NEEDS YOU keeps its own.
-            let needs_you = 2 + app.visit_hands(ticket_id).len() as u16;
-            rail_h.saturating_sub(needs_you).max(NARROW_PREVIEW_ROWS.min(rail_h))
+            step_aside
         } else if asked.is_some() {
             NARROW_PREVIEW_ROWS.min(rail_h / 2).min(rail_h.saturating_sub(RAIL_HAND_MIN))
         } else {
             rail_h.saturating_sub(rail_h.saturating_sub(need).max(rail_h.min(3)))
         };
-        let rail_used = draw_rail(
-            f,
-            Rect {
-                x: area.x + 1,
-                y: rail_y,
-                width: area.width.saturating_sub(2),
-                height: rail_h - reserve,
-            },
-            &[],
-            app,
-            ticket_id,
-            rail_idx,
-            now,
-        ) as u16;
+        let rail = |reserve: u16| Rect {
+            x: area.x + 1,
+            y: rail_y,
+            width: area.width.saturating_sub(2),
+            height: rail_h - reserve,
+        };
+        // A hand carrying the person's answer (T-1666) is measured against
+        // what the rail leaves it: the rail drawn as it would be first.
+        let answered = asked
+            .as_ref()
+            .filter(|h| !open_here && !answer_rows(app, ticket_id, &h.id, width).is_empty());
+        let before = answered.map(|_| (f.buffer_mut().clone(), app.hits.borrow().mark()));
+        let mut rail_used = draw_rail(f, rail(reserve), &[], app, ticket_id, rail_idx, now) as u16;
+        if let (Some(hand), Some((buf, mark))) = (answered, before) {
+            // Its head, words and `↳` rows not all under the `PREVIEW`
+            // heading there: SESSIONS steps aside for it as for an open hand.
+            let room = rail_h.saturating_sub(rail_used + 1) as usize;
+            let budget = room.saturating_sub(if room >= 6 { 2 } else { 1 });
+            let asker = app.hand_asker(ticket_id, hand);
+            if alone_layout(app, ticket_id, hand, asker, width).rows.len() > budget {
+                *f.buffer_mut() = buf;
+                app.hits.borrow_mut().rewind(mark);
+                rail_used =
+                    draw_rail(f, rail(step_aside), &[], app, ticket_id, rail_idx, now) as u16;
+            }
+        }
         let top = rail_y + rail_used + 1;
         let room = (rail_y + rail_h).saturating_sub(top) as usize;
         if let (true, true, Some((key, layout))) = (asked.is_none(), reading.is_none(), hand_layout)
@@ -1871,7 +1886,7 @@ fn draw_preview(
             if let Some((key, _, true)) = &doc {
                 let span = picked.clone();
                 reveal_hand(app, rec.ticket, *key, top_n, false, |id| {
-                    hand_head(app, rec.id, id).or(span.as_ref().map(|s| s.start))
+                    hand_run(app, rec.id, id).or(span.clone())
                 });
             }
             let mut revealing = false;
@@ -2079,7 +2094,7 @@ fn draw_preview(
             if tail {
                 if let (Some(key), Some(rec)) = (key, record) {
                     reveal_hand(app, rec.ticket, key, budget, false, |id| {
-                        hand_head(app, rec.id, id)
+                        hand_run(app, rec.id, id)
                     });
                 }
                 let first_y = area.y + lines.len() as u16;
@@ -2175,7 +2190,7 @@ fn draw_preview(
         let budget = (area.height as usize).saturating_sub(lines.len());
         app.answers.room.set(budget);
         let rows = alone_rows(app, ticket, hand, None, width, key);
-        reveal_hand(app, ticket, key, budget, false, |_| Some(0));
+        reveal_hand(app, ticket, key, budget, false, |_| Some(0..rows.len()));
         let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), false);
         doc_tip_area(app, area, lines.len(), budget, page_keys(app));
         lines.extend(shown);
@@ -2269,7 +2284,7 @@ fn asks_outside(
         .heads
         .iter()
         .filter(|(id, _)| open.contains(&id.as_str()))
-        .map(|(id, at)| (*at, id.clone()))
+        .map(|(id, at)| (at.start, id.clone()))
         .collect();
     heads.sort();
     let above = heads.iter().filter(|(at, _)| *at < offset).map(|(_, id)| id.clone()).collect();
@@ -3528,7 +3543,7 @@ fn conversation_body(
     let mut links: Vec<crate::app::PageLink> = Vec::new();
     let mut tables: Vec<Rc<Vec<crate::rich::MarkedLink>>> = Vec::new();
     let mut row_table: Vec<u32> = Vec::new();
-    let mut heads: Vec<(String, usize)> = Vec::new();
+    let mut heads: Vec<(String, std::ops::Range<usize>)> = Vec::new();
     let mut starts: Vec<((u64, usize), usize)> = Vec::new();
     let mut focus: Option<std::ops::Range<usize>> = None;
     let mut lit_tail = Rc::new(Vec::new());
@@ -3589,7 +3604,7 @@ fn conversation_body(
         }
         let hand = t.person_hand(m);
         if let Some(h) = hand {
-            heads.push((h.id.clone(), rows.len()));
+            heads.push((h.id.clone(), rows.len()..rows.len()));
         }
         starts.push((m.key, rows.len()));
         let focused = hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str()));
@@ -3693,6 +3708,9 @@ fn conversation_body(
             rows.push(answers::latest_row(theme, picked));
         }
         row_table.resize(rows.len(), table);
+        if let Some((_, run)) = heads.last_mut().filter(|_| hand.is_some()) {
+            run.end = rows.len();
+        }
         if focused {
             focus = Some(focus_from..rows.len());
         }
@@ -4030,7 +4048,7 @@ fn narrow_hand_preview(
     let asker = app.hand_asker(ticket, hand);
     match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
         Some((rec, (key, rows))) => {
-            reveal_hand(app, ticket, key, budget, true, |id| hand_head(app, rec.id, id));
+            reveal_hand(app, ticket, key, budget, true, |id| hand_run(app, rec.id, id));
             let first = out.len();
             let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
             let last = first + shown.len().saturating_sub(1);
@@ -4040,7 +4058,7 @@ fn narrow_hand_preview(
         None => {
             let key = crate::text::hash64((ticket, "hand", &hand.id));
             let rows = alone_rows(app, ticket, hand, asker, width, key);
-            reveal_hand(app, ticket, key, budget, true, |_| Some(0));
+            reveal_hand(app, ticket, key, budget, true, |_| Some(0..rows.len()));
             out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), false));
         }
     }
@@ -4080,14 +4098,13 @@ fn narrow_reading_preview(
 /// A hand with no conversation of its asker's to place it in (phase 1):
 /// its head and words, and, where the board has no record of who asked,
 /// a line that says so. Never another session's words.
-fn alone_rows(
+fn alone_layout(
     app: &App,
     ticket: ulid::Ulid,
     hand: &crate::app::VisitHand,
     asker: Option<&mesimon_core::board::SessionRecord>,
     width: usize,
-    key: u64,
-) -> Vec<Line<'static>> {
+) -> HandLayout {
     let held = match asker {
         Some(rec) => crate::transcript::hands_for(&app.board, rec),
         None => crate::transcript::unheld_hands(&app.board, ticket),
@@ -4129,6 +4146,19 @@ fn alone_rows(
             ),
         ]));
     }
+    layout
+}
+
+/// `alone_layout`'s rows as the document drawn under pager `key`.
+fn alone_rows(
+    app: &App,
+    ticket: ulid::Ulid,
+    hand: &crate::app::VisitHand,
+    asker: Option<&mesimon_core::board::SessionRecord>,
+    width: usize,
+    key: u64,
+) -> Vec<Line<'static>> {
+    let layout = alone_layout(app, ticket, hand, asker, width);
     let row_table = vec![0; layout.rows.len()];
     *app.page_doc.borrow_mut() = Some(crate::app::PageDoc {
         key,
@@ -4377,27 +4407,30 @@ fn bind_hand_view(
     shown
 }
 
-/// A hand's head row in its asker's laid-out conversation (phase 1).
-fn hand_head(app: &App, session: uuid::Uuid, id: &str) -> Option<usize> {
+/// A hand's rows in its asker's laid-out conversation (phase 1): its head
+/// to the foot of the person's answer under it.
+fn hand_run(app: &App, session: uuid::Uuid, id: &str) -> Option<std::ops::Range<usize>> {
     let composed = app.page_composed.borrow();
-    composed.get(&session)?.heads.iter().find(|(h, _)| h == id).map(|(_, at)| *at)
+    composed.get(&session)?.heads.iter().find(|(h, _)| h == id).map(|(_, at)| at.clone())
 }
 
 /// The page is reading the cursor's hand (phase 1), open or lowered, in
 /// the document drawn under pager `key`: the frame says so (`read_at`, what
 /// leaving the row keeps), and a row first landed on moves the window to
-/// its head (`at`), with what led up to it above. Once its head is laid
-/// out; until then the landing waits.
+/// its head, with what led up to it above (`at`: its head to the foot of
+/// the answer under it). Once its head is laid out; until then the landing
+/// waits.
 fn reveal_hand(
     app: &App,
     ticket: ulid::Ulid,
     key: u64,
     budget: usize,
     narrow: bool,
-    at: impl Fn(&str) -> Option<usize>,
+    at: impl Fn(&str) -> Option<std::ops::Range<usize>>,
 ) {
     let Some(id) = app.reading_hand(ticket) else { return };
-    let head = at(&id);
+    let run = at(&id);
+    let head = run.as_ref().map(|r| r.start);
     let width = app.page_width.get();
     // Where a reveal puts the head in a window of `budget` rows: two rows
     // down on the narrow page (none on a tiny one), a third down on the wide.
@@ -4441,13 +4474,15 @@ fn reveal_hand(
     if let (Some((k, pinned, rel)), Some(head)) = (pin, head) {
         if k == key && pinned == id {
             let mut start = head.saturating_sub(rel.min(lead));
-            // An open hand's rows stay whole in the window (T-1633): it
-            // rises until their foot fits, its head never above the top.
-            if let Some(sp) = app.answers.spliced.get().filter(|sp| sp.key == key) {
-                let end = sp.head + sp.run;
-                if end > start + budget {
-                    start = end.saturating_sub(budget).min(sp.head);
-                }
+            // An open hand's rows stay whole in the window (T-1633), and an
+            // answered one's `↳` rows under it (T-1666): it rises until
+            // their foot fits, its head never above the top.
+            let spliced = app.answers.spliced.get().filter(|sp| sp.key == key);
+            let end =
+                spliced.map(|sp| sp.head + sp.run).into_iter().chain(run.map(|r| r.end)).max();
+            if let Some(end) = end.filter(|&end| end > start + budget) {
+                let top = spliced.map_or(head, |sp| sp.head);
+                start = end.saturating_sub(budget).min(top);
             }
             app.preview.request.set(Some((key, start)));
         }

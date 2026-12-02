@@ -1633,3 +1633,89 @@ fn an_ask_answered_this_visit_is_lit_under_the_cursor() {
         p.untouched();
     }
 }
+
+// ---- answered rows in view (T-1666) ----------------------------------------
+
+/// `h` sent with `response` and then closed as answered at its receipt.
+fn answered(mut h: Value, response: Value) -> (Value, Value) {
+    let mut r = response;
+    r["revision"] = json!(1);
+    r["operation"] = json!(uuid_n(9));
+    r["position"] = json!(0);
+    r["queued_ms"] = json!(T_ASKED);
+    h["status"] = json!("sending");
+    h["revision"] = json!(2);
+    h["responses"] = json!([r]);
+    let mut closed = h.clone();
+    closed["status"] = json!("delivered");
+    closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+    closed["closed_ms"] = json!(T_ASKED + 5000);
+    (h, closed)
+}
+
+/// The walk's row 3 at 80×24 (T-1666): a selected answered ask shows its
+/// head, its question and the person's `↳` rows together, in its asker's
+/// conversation and alone, whichever of the three kinds it is.
+#[test]
+fn a_selected_answered_ask_keeps_its_answer_in_view() {
+    let path = write_transcript("answer-in-view", &format!("{}\n", agy_call(0, T1, PAPER)));
+    let hands = [
+        (
+            question(),
+            "↳ Your answer",
+            vec!["Opening hours"],
+            json!({"kind":"answer","text":"Opening hours"}),
+        ),
+        (
+            paper(),
+            "↳ Your answer",
+            vec![MATTE, "Note: Cheaper."],
+            json!({"kind":"answer","text":MATTE,"note":"Cheaper."}),
+        ),
+        (
+            step(),
+            "↳ Your report",
+            vec!["I’ve done it", "Note: Approved at 10:40"],
+            json!({"kind":"done","text":"I’ve done it","note":"Approved at 10:40"}),
+        ),
+    ];
+    let pairs: Vec<_> = hands.iter().map(|(h, _, _, r)| answered(h.clone(), r.clone())).collect();
+    for size in SIZES {
+        for conversation in [false, true] {
+            let board = |closed: bool| {
+                let sent = pairs.iter().map(|(open, done)| if closed { done } else { open });
+                let mut b = snapshot(if closed { vec![] } else { sent.clone().cloned().collect() });
+                if closed {
+                    b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+                        serde_json::from_value(json!(sent.collect::<Vec<_>>())).unwrap();
+                }
+                if conversation {
+                    let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+                    rec.transcript_path = Some(path.display().to_string());
+                }
+                b
+            };
+            let mut p = Page::new(board(false), size);
+            p.refresh(board(true));
+            for (i, (h, label, words, _)) in hands.iter().enumerate() {
+                if i > 0 {
+                    p.press(KeyCode::Char('j'));
+                }
+                let place = format!("{size:?} conversation {conversation} {}", h["id"]);
+                assert_eq!(p.app.lit_hand().map(|l| l.id.as_str()), h["id"].as_str(), "{place}");
+                let lines = p.lines();
+                let head = lines
+                    .iter()
+                    .position(|l| l.contains("▎ ¡ agy raised a hand"))
+                    .unwrap_or_else(|| panic!("{place}: the head: {lines:#?}"));
+                let reason = h["reason"].as_str().unwrap();
+                assert!(lines[head + 1].contains(reason), "{place}: {lines:#?}");
+                let mut at = head + 2 + row_of(&lines[head + 2..], label);
+                for w in words {
+                    at += 1;
+                    assert!(lines[at].contains(w), "{place}: {w} under {label}: {lines:#?}");
+                }
+            }
+        }
+    }
+}
