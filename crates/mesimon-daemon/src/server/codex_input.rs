@@ -15,6 +15,7 @@ pub(super) struct Seat {
     pub native_plan: bool,
     pub native_answer: bool,
     pub native_send: bool,
+    pub runtime_hold: bool,
 }
 
 fn has_dispatch(rec: &SessionRecord) -> bool {
@@ -45,6 +46,9 @@ impl Daemon {
         self.codex_bound.remove(&id);
         if !has_dispatch(&self.board.sessions[at]) {
             return false;
+        }
+        if let Some(dispatch) = self.board.sessions[at].codex_dispatch {
+            self.settle_codex_ask(id, dispatch, &Outcome::Unknown, None, None, true);
         }
         clear_dispatch(&mut self.board.sessions[at]);
         // A person's typed answer is the outbox's: unknown, never unsent words.
@@ -95,6 +99,7 @@ impl Daemon {
                 *seat =
                     Seat { generation: s.generation, thread: thread.clone(), ..Seat::default() };
             }
+            seat.runtime_hold = s.observation_hold || s.side_work_hold;
             seat.turn.clone_from(&s.turn_id);
             seat.answer =
                 s.request.as_ref().zip(s.answer_offer).map(|(ask, offer)| (ask.id.clone(), offer));
@@ -132,6 +137,7 @@ impl Daemon {
             rec.observation_hold = true;
         }
         let path = dispatch::mailbox(&codex::snapshot_path(&self.paths, id), generation);
+        let ask = self.bind_codex_ask(id, &action, delivery);
         self.persist_sessions();
         self.after_session_save(true, move |d, result| {
             let current = d.board.session(id).is_some_and(|s| {
@@ -141,6 +147,16 @@ impl Daemon {
                     && s.state.has_pane()
             });
             if !current {
+                if ask.is_some() {
+                    d.settle_codex_ask(
+                        id,
+                        delivery,
+                        &Outcome::Refused,
+                        None,
+                        Some("the addressed Codex pane changed before publication"),
+                        true,
+                    );
+                }
                 return;
             }
             // A phone's words the seat holds now (T-1669, Carbon R3) wait in
@@ -155,7 +171,23 @@ impl Daemon {
             } else {
                 d.owed_allowed(id) && d.owed.get(&id).map(|o| o.receipt_id) == receipt
             };
+            if ask.is_some() {
+                d.persist_crown();
+            }
+            if result.is_ok() && allowed {
+                if let Some((ticket, ask_id)) = ask {
+                    if d.hold_unpublished_start(id, ticket, ask_id, delivery) {
+                        d.persist_and_notify();
+                        return;
+                    }
+                }
+            }
             let result = result.and_then(|()| {
+                if let Some((ticket, ask)) = ask {
+                    if let Some(why) = d.codex_ask_publication_error(ticket, ask) {
+                        return Err(why.into());
+                    }
+                }
                 if !allowed {
                     return Err("Codex input authorization or delivery changed".into());
                 }
@@ -172,7 +204,9 @@ impl Daemon {
             });
             if let Err(error) = result {
                 d.journal.line(&error);
-                d.finish_codex_dispatch(id, delivery, Outcome::Refused);
+                if !d.settle_codex_ask(id, delivery, &Outcome::Refused, None, Some(&error), false) {
+                    d.finish_codex_dispatch(id, delivery, Outcome::Refused);
+                }
                 d.persist_and_notify();
             }
         });
@@ -188,11 +222,22 @@ impl Daemon {
             .filter(|r| r.id == outstanding)
             .filter(|r| r.outcome != Outcome::Pending);
         if let Some(r) = settled {
+            if self.settle_codex_ask(id, outstanding, &r.outcome, r.cause, None, s.observation_hold)
+            {
+                return true;
+            }
             return self.finish_codex_dispatch(id, outstanding, r.outcome.clone());
         }
         let runtime_has_it = s.receipt.as_ref().is_some_and(|r| r.id == outstanding);
         if !runtime_has_it && now_ms().saturating_sub(rec.codex_dispatch_since) >= 30_000 {
-            return self.finish_codex_dispatch(id, outstanding, Outcome::Unknown);
+            return self.settle_codex_ask(
+                id,
+                outstanding,
+                &Outcome::Unknown,
+                None,
+                None,
+                s.observation_hold,
+            ) || self.finish_codex_dispatch(id, outstanding, Outcome::Unknown);
         }
         false
     }

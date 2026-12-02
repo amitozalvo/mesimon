@@ -39,6 +39,7 @@ struct ServerRequest {
 
 struct Active {
     request: Request,
+    refusal: Option<dispatch::RefusalCause>,
     replied: bool,
     turn: Option<String>,
     user_turn: Option<String>,
@@ -54,6 +55,7 @@ impl Active {
     fn new(request: Request) -> Self {
         Self {
             request,
+            refusal: None,
             replied: false,
             turn: None,
             user_turn: None,
@@ -214,7 +216,12 @@ impl BoardInput {
             Ok(_) => Outcome::Pending,
             Err(outcome) => outcome.clone(),
         };
-        observation.snapshot.receipt = Some(Receipt { id, outcome });
+        observation.snapshot.receipt = Some(Receipt {
+            id,
+            cause: (outcome == Outcome::Refused)
+                .then(|| active.refusal.unwrap_or(dispatch::RefusalCause::RejectedBeforeWrite)),
+            outcome,
+        });
         if let Ok(frame) = &frame {
             observation.record_outgoing(frame, true)?;
             self.active = Some(active);
@@ -278,6 +285,10 @@ impl BoardInput {
                     return Err(Outcome::Refused);
                 }
                 ("turn/start", text_params(text))
+            }
+            Action::Steer { turn, .. } if ledger.turn_ended(turn) => {
+                active.refusal = Some(dispatch::RefusalCause::TurnEndedBeforeWrite);
+                return Err(Outcome::Refused);
             }
             Action::Steer { turn, text }
                 if running && ledger.turn_id() == Some(turn) && !text.trim().is_empty() =>
@@ -514,7 +525,8 @@ impl BoardInput {
         let key = json!(active.wire_id()).to_string();
         observation.native_requests.remove(&key);
         observation.steers.remove(&key);
-        observation.snapshot.receipt = Some(Receipt { id: active.request.id, outcome });
+        observation.snapshot.receipt =
+            Some(Receipt { id: active.request.id, outcome, cause: None });
     }
 
     /// Stock wraps an idle user-shell command in a synthetic turn. Keep it in
@@ -796,6 +808,64 @@ mod tests {
                 assert_eq!(*outcome, Outcome::Pending);
             }
         }
+    }
+
+    #[test]
+    fn codex_retry_r1_only_a_proven_turn_end_authorizes_recovery() {
+        for edge in ["completed", "replaced", "dialog", "rpc_error", "rpc_error_after_item"] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = runtime_config(dir.path());
+            let mut obs = super::super::tests::selected();
+            obs.snapshot.bound_input = true;
+            let started = |id: &str| json!({"method":"turn/started","params":{"threadId":"main","turn":{"id":id}}});
+            obs.incoming(&config, started("old")).unwrap();
+            match edge {
+                "completed" => obs.incoming(&config, json!({"method":"turn/completed","params":{"threadId":"main","turn":{"id":"old","status":"completed","items":[]}}})).unwrap(),
+                "replaced" => obs.incoming(&config, started("new")).unwrap(),
+                "dialog" => obs.incoming(&config, json!({"id":12,"method":"item/commandExecution/requestApproval","params":{"threadId":"main","turnId":"old","itemId":"cmd"}})).unwrap(),
+                _ => {}
+            }
+            let request = Request {
+                id: uuid::Uuid::new_v4(),
+                session: config.session,
+                generation: config.generation,
+                thread: "main".into(),
+                expires: u64::MAX,
+                dismissed_plan: None,
+                action: Action::Steer { turn: "old".into(), text: "same ask".into() },
+            };
+            write_json(&dispatch::mailbox(&config.snapshot_path, config.generation), &request)
+                .unwrap();
+            let mut input = BoardInput::default();
+            let frame = input.next(&config, &mut obs).unwrap();
+            if edge.starts_with("rpc") {
+                let frame = frame.expect("steer crossed the write boundary");
+                assert_eq!(frame["method"], "turn/steer");
+                if edge == "rpc_error_after_item" {
+                    input.server(&config, &mut obs, &mut json!({"method":"item/started","params":{"threadId":"main","turnId":"old","item":{"type":"userMessage","id":"m","clientUserMessageId":request.id}}})).unwrap();
+                }
+                input
+                    .server(
+                        &config,
+                        &mut obs,
+                        &mut json!({"id":frame["id"],"error":{"code":-32600}}),
+                    )
+                    .unwrap();
+                assert_eq!(obs.snapshot.receipt.as_ref().unwrap().cause, None);
+            } else {
+                assert!(frame.is_none(), "{edge}");
+                let cause = if edge == "dialog" {
+                    dispatch::RefusalCause::RejectedBeforeWrite
+                } else {
+                    dispatch::RefusalCause::TurnEndedBeforeWrite
+                };
+                assert_eq!(obs.snapshot.receipt.as_ref().unwrap().cause, Some(cause), "{edge}");
+            }
+            assert_eq!(obs.snapshot.receipt.unwrap().outcome, Outcome::Refused);
+        }
+        let old: Receipt =
+            serde_json::from_value(json!({"id":uuid::Uuid::new_v4(),"outcome":"Refused"})).unwrap();
+        assert_eq!(old.cause, None);
     }
 
     #[test]

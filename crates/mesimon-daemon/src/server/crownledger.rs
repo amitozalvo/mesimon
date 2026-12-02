@@ -221,6 +221,10 @@ impl Daemon {
     /// down, written only when it changed, so a quiet board writes nothing
     /// and, since T-839, builds nothing either: the 1 s bucket built and
     /// serialised the whole ledger to learn that.
+    pub(super) fn crown_saved(&self) -> bool {
+        !self.crown_barred && !self.ledger_dirty()
+    }
+
     pub(super) fn persist_crown(&mut self) {
         if self.crown_barred || !self.ledger_dirty() {
             return;
@@ -580,6 +584,7 @@ mod tests {
                 since_ms: 9,
                 text: Some("reply with mango".into()),
                 compact_turn: None,
+                codex: None,
                 again: false,
             }],
         );

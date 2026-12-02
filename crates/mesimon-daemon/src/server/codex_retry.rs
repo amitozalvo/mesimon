@@ -1,0 +1,517 @@
+//! One automatic idle delivery for an explicitly steered crown ask whose
+//! addressed turn ended before the Codex relay could write its frame.
+use super::*;
+use crate::agents::codex::{
+    self,
+    dispatch::{Action as Input, Outcome, RefusalCause},
+};
+use crownask::{CodexDelivery, CodexTarget, CrownAsk, Stage};
+
+pub(super) const TURN_MISSED: &str = "The turn ended before Codex received the words.";
+
+fn clear_unpublished(rec: &mut SessionRecord, held: bool) {
+    rec.codex_dispatch = None;
+    rec.codex_dispatch_start = false;
+    rec.codex_dispatch_since = 0;
+    rec.observation_hold = held;
+}
+
+impl Daemon {
+    pub(super) fn arm_codex_retry(&mut self, ticket: ulid::Ulid) {
+        let Some(ask) = self.crown_ask_latest_clone(ticket) else { return };
+        let Some(id) = ask.session else { return };
+        let Some(seat) = self.codex_input_seat(id).filter(|s| !s.native_send) else { return };
+        let Some(turn) = self.board.session(id).and_then(|s| s.codex_turn_id.clone()) else {
+            return;
+        };
+        if ask.pane.is_none()
+            || !self.steering(id)
+            || !ask.text.as_deref().is_some_and(|t| !road::is_command(t) && !road::is_shell(t))
+        {
+            return;
+        }
+        let target = CodexTarget { generation: seat.generation, thread: seat.thread.clone(), turn };
+        let a = self.crown_ask_mut(ticket, ask.id).unwrap();
+        a.codex = Some(CodexDelivery::Armed);
+        a.target = Some(target);
+    }
+
+    pub(super) fn waiting_codex_retry(&self, ticket: ulid::Ulid) -> Option<&CrownAsk> {
+        self.crown_asks
+            .get(&ticket)?
+            .last()
+            .filter(|a| a.stage == Stage::Queued && a.codex == Some(CodexDelivery::Waiting))
+    }
+
+    fn retry_invalid(&self, ticket: ulid::Ulid, a: &CrownAsk) -> Option<&'static str> {
+        let Some((id, target)) = a.session.zip(a.target.as_ref()) else {
+            return Some("the board restarted before delivering the words");
+        };
+        if self.prompt_target(ticket) != Some(id)
+            || self.pane_of(id) != a.pane
+            || self.tier_owed(id)
+        {
+            return Some("the pane addressed by the ask changed");
+        }
+        let Some(seat) = self.codex_input_seat(id).filter(|s| !s.native_send) else {
+            return Some("bound Codex input is no longer available on the addressed pane");
+        };
+        if target.thread != seat.thread || target.generation != seat.generation {
+            return Some("the Codex thread addressed by the ask changed");
+        }
+        if self.board.session(id).is_some_and(|s| s.unsent.is_some()) {
+            return Some("a person's unsent prompt is waiting in the pane");
+        }
+        if a.stage != Stage::Queued && self.queued.iter().any(|q| q.ticket == ticket) {
+            return Some("a newer input is waiting on the ticket");
+        }
+        if self.crown_asks.get(&ticket)?.last()?.id != a.id {
+            return Some("a newer crown ask was accepted");
+        }
+        if self.board.crown != Some(a.crown)
+            || self.open_ticket(ticket).is_err()
+            || self.crown_ask_hold(a.crown, ticket, &QueuedSeat::Pane(id)).is_some()
+        {
+            return Some("the crown no longer has permission to send to this pane");
+        }
+        None
+    }
+
+    pub(super) fn codex_retry_hold(
+        &self,
+        ticket: ulid::Ulid,
+        a: &CrownAsk,
+    ) -> Option<&'static str> {
+        let id = a.session?;
+        let rec = self.board.session(id)?;
+        let sid = rec.sid16();
+        let q = self.queued.iter().find(|q| q.ticket == ticket);
+        if self.pane_waits_on_you(id) || q.is_some_and(|q| q.held.is_some()) {
+            return Some("A dialog or question is waiting for a person.");
+        }
+        if rec.state == SessionState::Running {
+            return Some("The board is waiting for the agent's idle.");
+        }
+        if !self.codex_ready.contains(&id) || rec.codex_side_work || rec.codex_stopping {
+            return Some("Codex has not reported a ready composer.");
+        }
+        let after = rec.state_changed_at.unwrap_or(0).max(q.map_or(0, |q| q.queued_at));
+        if self
+            .person_read_at(&sid)
+            .is_none_or(|at| at < after || now_ms().saturating_sub(at) > PERSON_READ_MS)
+        {
+            return Some("The board is waiting for a fresh reading of the pane.");
+        }
+        match self.person_hold(id) {
+            Some(crownwake::PersonHold::Client(crownwake::ClientHold::Recent)) => {
+                return Some("A person is typing in the pane.")
+            }
+            Some(crownwake::PersonHold::Client(_)) => {
+                return Some("A person's activity in the pane is unknown.")
+            }
+            Some(crownwake::PersonHold::Draft) => {
+                return Some("A person's draft is in the composer.")
+            }
+            None => {}
+        }
+        if !self.screens.get(&sid).and_then(|(_, s)| self.codex_view(id, s)).is_some_and(|s| {
+            codex::input_ready(&s) && !codex::dialog_shown(&s) && !codex::composer_holds_text(&s)
+        }) {
+            return Some("The Codex composer is not ready for the words.");
+        }
+        if q.is_some_and(|q| !self.ask_holders(q).is_empty() || self.checkout_unresolved(&q.cwd)) {
+            return Some("The checkout is busy.");
+        }
+        None
+    }
+
+    pub(super) fn drop_invalid_codex_retries(&mut self) -> bool {
+        let mut dropped = false;
+        for i in (0..self.queued.len()).rev() {
+            let q = &self.queued[i];
+            let Some(a) = self.waiting_codex_retry(q.ticket).filter(|a| Some(a.crown) == q.by)
+            else {
+                continue;
+            };
+            if let Some(why) = self.retry_invalid(q.ticket, a) {
+                let ask = a.id;
+                let ticket = self.queued.remove(i).ticket;
+                self.crown_ask_dropped(ticket, Some(ask), "board", why);
+                dropped = true;
+            }
+        }
+        if dropped {
+            self.persist_queue();
+        }
+        dropped
+    }
+
+    /// Consume the queue entry before publishing. This idle send has no
+    /// native-key fallback and no second entry for a manual send to take.
+    pub(super) fn start_codex_retry(&mut self, i: usize) -> bool {
+        let ticket = self.queued[i].ticket;
+        let Some(a) = self.waiting_codex_retry(ticket).cloned() else { return false };
+        let Some(id) = a.session else { return false };
+        if self.owed.contains_key(&id) {
+            return false;
+        }
+        let Some(seat) = self.codex_input_seat(id) else { return false };
+        let expected_turn = seat.turn.clone();
+        let q = self.queued.remove(i);
+        let ack = q.ack(Ack::QUEUED);
+        let action = Input::Start { text: q.text.clone(), plan: false, expected_turn };
+        let words = Parked { text: q.text, brief: false, title: false };
+        let mut owed = Owed::launch(ticket, words.clone(), ack);
+        owed.sent = Some(words);
+        owed.mark_sent(now_ms());
+        self.owed.insert(id, owed);
+        self.crown_ask_sent(ticket, id, false, None);
+        self.crown_ask_mut(ticket, a.id).unwrap().codex = Some(CodexDelivery::Waiting);
+        if self.dispatch_codex(id, action) {
+            self.feed.board_ask("agent", "ask_agent_sent", Some(ticket), None, Some(a.id), &[]);
+        } else {
+            self.drop_owed(id);
+            self.crown_ask_dropped(
+                ticket,
+                Some(a.id),
+                "board",
+                "bound Codex input was unavailable",
+            );
+        }
+        self.persist_queue();
+        true
+    }
+
+    pub(super) fn bind_codex_ask(
+        &mut self,
+        id: uuid::Uuid,
+        action: &Input,
+        delivery: uuid::Uuid,
+    ) -> Option<(ulid::Ulid, ulid::Ulid)> {
+        let o = self.owed.get(&id)?;
+        let (ticket, ask) = (o.ticket, o.ask?);
+        let a = self.crown_ask_mut(ticket, ask)?;
+        a.codex = Some(match (&a.codex, action) {
+            (Some(CodexDelivery::Armed), Input::Steer { turn, .. })
+                if a.target.as_ref().is_some_and(|t| &t.turn == turn) =>
+            {
+                CodexDelivery::Steering(delivery)
+            }
+            (Some(CodexDelivery::Waiting), Input::Start { .. }) => {
+                CodexDelivery::Starting(delivery)
+            }
+            _ => return None,
+        });
+        self.persist_crown();
+        Some((ticket, ask))
+    }
+
+    /// The save callback runs on a later writer turn. Re-read the seat and
+    /// checkout there. If a hold arrived during the save no frame exists.
+    pub(super) fn hold_unpublished_start(
+        &mut self,
+        id: uuid::Uuid,
+        ticket: ulid::Ulid,
+        ask: ulid::Ulid,
+        delivery: uuid::Uuid,
+    ) -> bool {
+        let Some(a) =
+            self.crown_asks.get(&ticket).and_then(|l| l.iter().find(|a| a.id == ask)).cloned()
+        else {
+            return false;
+        };
+        if a.codex != Some(CodexDelivery::Starting(delivery))
+            || self.retry_invalid(ticket, &a).is_some()
+        {
+            return false;
+        }
+        let cwd = &self.board.session(id).unwrap().cwd;
+        let held = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold)
+            || self.codex_retry_hold(ticket, &a).is_some()
+            || self.checkout_unresolved(cwd)
+            || self
+                .working_by(Some(cwd), &mesimon_core::quiet::is_working)
+                .iter()
+                .any(|t| *t != ticket);
+        if !held {
+            return false;
+        }
+        let runtime_hold = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold);
+        self.drop_owed(id);
+        let rec = self.board.sessions.iter_mut().find(|r| r.id == id).unwrap();
+        clear_unpublished(rec, runtime_hold);
+        self.queue_missed_codex_ask(ticket, id, a);
+        self.persist_crown();
+        true
+    }
+
+    pub(super) fn codex_ask_publication_error(
+        &self,
+        ticket: ulid::Ulid,
+        ask: ulid::Ulid,
+    ) -> Option<&'static str> {
+        let a = self.crown_asks.get(&ticket)?.iter().find(|a| a.id == ask)?;
+        if !self.crown_saved() {
+            return Some("the board could not save the ask receipt");
+        }
+        if matches!(a.codex, Some(CodexDelivery::Starting(_))) {
+            self.retry_invalid(ticket, a)
+        } else {
+            let id = a.session?;
+            let seat = self.codex_input_seat(id);
+            (self.pane_of(id) != a.pane
+                || !a.target.as_ref().is_some_and(|t| {
+                    seat.is_some_and(|s| s.thread == t.thread && s.generation == t.generation)
+                }))
+            .then_some("the pane or thread addressed by the ask changed")
+        }
+    }
+
+    /// The retained dispatch id, independent of which ask is latest or owns
+    /// the current owed entry. Only turn-miss evidence can re-arm the queue.
+    pub(super) fn settle_codex_ask(
+        &mut self,
+        id: uuid::Uuid,
+        delivery: uuid::Uuid,
+        outcome: &Outcome,
+        cause: Option<RefusalCause>,
+        local: Option<&str>,
+        independent_hold: bool,
+    ) -> bool {
+        let Some(rec) = self.board.session(id) else { return false };
+        if rec.codex_dispatch != Some(delivery) {
+            return false;
+        }
+        let ticket = rec.ticket;
+        let Some(a) = self.crown_asks.get(&ticket).and_then(|list| list.iter().find(|a|
+            a.session == Some(id) && matches!(a.codex, Some(CodexDelivery::Starting(x) | CodexDelivery::Steering(x)) if x == delivery))).cloned()
+        else { return false };
+        let start = a.codex == Some(CodexDelivery::Starting(delivery));
+        let owns = self.owed.get(&id).is_some_and(|o| o.ask == Some(a.id));
+        let success = matches!(outcome, Outcome::Started { client_message, .. } if start && *client_message == delivery)
+            || (!start && *outcome == Outcome::Steered);
+        if success && owns {
+            return false;
+        } // ordinary named receipt settles the ask
+        if owns {
+            self.drop_owed(id);
+        }
+        if let Some(rec) = self
+            .board
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.codex_dispatch == Some(delivery))
+        {
+            rec.codex_dispatch = None;
+            rec.codex_dispatch_start = false;
+            rec.codex_dispatch_since = 0;
+            rec.pending_submit = self.owed.contains_key(&id);
+            rec.observation_hold = independent_hold || rec.pending_submit;
+        }
+        let missed =
+            *outcome == Outcome::Refused && cause == Some(RefusalCause::TurnEndedBeforeWrite);
+        let unwritten = missed
+            || cause == Some(RefusalCause::RejectedBeforeWrite)
+            || matches!(outcome, Outcome::Unsupported | Outcome::Deferred)
+            || local.is_some();
+        if success {
+            self.crown_ask_handed(ticket, a.id);
+        } else if !unwritten {
+            self.crown_ask_lost(
+                ticket,
+                Some(a.id),
+                "Codex did not confirm whether it received the words",
+            );
+        } else {
+            let reason = local.or_else(|| self.retry_invalid(ticket, &a)).or_else(|| {
+                (!owns || self.queued.iter().any(|q| q.ticket == ticket))
+                    .then_some("another input took the seat")
+            });
+            if let Some(why) = reason {
+                self.crown_ask_dropped(ticket, Some(a.id), "board", why);
+            } else if missed && !start {
+                self.queue_missed_codex_ask(ticket, id, a);
+            } else {
+                self.crown_ask_dropped(
+                    ticket,
+                    Some(a.id),
+                    "board",
+                    "Codex refused the input before delivery",
+                );
+            }
+        }
+        self.persist_crown();
+        self.feed.board(
+            "daemon",
+            if unwritten { "prompt_submit_refused" } else { "prompt_submit_unreceived" },
+            Some(ticket),
+        );
+        true
+    }
+
+    pub(super) fn queue_missed_codex_ask(
+        &mut self,
+        ticket: ulid::Ulid,
+        id: uuid::Uuid,
+        a: CrownAsk,
+    ) {
+        let ask = self.crown_ask_mut(ticket, a.id).unwrap();
+        ask.stage = Stage::Queued;
+        ask.codex = Some(CodexDelivery::Waiting);
+        ask.again = true;
+        ask.own_turn = false;
+        ask.released = false;
+        ask.since_ms = now_ms();
+        self.requeue_crown_ask(ticket, id, a.id, a.text.expect("a bound steer carries words"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codex::dispatch;
+    use crownask::ledger_tests::{bed, Bed};
+
+    const WORDS: &str = "keep the same words";
+    fn sent(name: &str) -> (Bed, ulid::Ulid, uuid::Uuid) {
+        let mut b = bed(name);
+        let d = &mut b.d;
+        let r = &mut d.board.sessions[0];
+        r.kind = SessionKind::Codex;
+        r.started_by = Some(b.crown);
+        r.codex_generation = Some(7);
+        r.codex_turn_id = Some("old".into());
+        d.codex_bound.insert(
+            b.seat,
+            codex_input::Seat {
+                generation: 7,
+                thread: "thread".into(),
+                turn: Some("old".into()),
+                ..Default::default()
+            },
+        );
+        d.crown_ask_queued(b.worker, b.crown);
+        let mut owed = Owed::pasted(b.worker, Ack::QUEUED, now_ms());
+        owed.steer = Some(0);
+        owed.sent = Some(Parked { text: WORDS.into(), brief: false, title: false });
+        d.owed.insert(b.seat, owed);
+        d.crown_ask_sent(b.worker, b.seat, true, Some(WORDS.into()));
+        let ask = d.crown_ask_sent_id(b.worker).unwrap();
+        d.arm_codex_retry(b.worker);
+        d.owed.get_mut(&b.seat).unwrap().steer = None;
+        assert!(d.dispatch_codex(b.seat, Input::Steer { turn: "old".into(), text: WORDS.into() }));
+        let delivery = d.board.sessions[0].codex_dispatch.unwrap();
+        (b, ask, delivery)
+    }
+    fn mailbox(b: &Bed) -> std::path::PathBuf {
+        dispatch::mailbox(&codex::snapshot_path(&b.d.paths, b.seat), 7)
+    }
+    fn frame(b: &mut Bed) -> dispatch::Request {
+        b.d.sessions_saved(Ok(()));
+        let path = mailbox(b);
+        let f = serde_json::from_slice(&std::fs::read(&path).expect("published mailbox")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        f
+    }
+    fn idle(b: &mut Bed) {
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.codex_ready.insert(b.seat);
+        b.d.crown_ask_turn_ended(b.worker, None);
+    }
+    fn sample(b: &mut Bed, line: &str) {
+        let now = now_ms();
+        b.d.attached_at = now;
+        b.d.screens.insert(
+            b.d.board.sessions[0].sid16(),
+            (
+                now,
+                mesimon_backend_tmux::InputScreen {
+                    lines: vec![line.into()],
+                    cursor: Some((2, 0)),
+                },
+            ),
+        );
+    }
+    fn refused(b: &mut Bed, delivery: uuid::Uuid, cause: Option<RefusalCause>, held: bool) -> bool {
+        b.d.settle_codex_ask(b.seat, delivery, &Outcome::Refused, cause, None, held)
+    }
+    #[test]
+    fn codex_retry_r1_end_before_or_after_refusal_one_start_one_count() {
+        for ended in [false, true] {
+            for held in [false, true] {
+                let (mut b, ask, steer) = sent(&format!("r1{}{}", ended as u8, held as u8));
+                assert!(matches!(frame(&mut b).action, Input::Steer { .. }));
+                if ended {
+                    idle(&mut b);
+                }
+                assert!(refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), held));
+                assert!(!refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), held));
+                assert_eq!(b.d.queued.len(), 1);
+                assert_eq!(b.d.board.sessions[0].observation_hold, held);
+                if !ended {
+                    b.d.drain_queue();
+                    assert!(!mailbox(&b).exists());
+                    idle(&mut b);
+                }
+                sample(&mut b, "› ");
+                if held {
+                    b.d.drain_queue();
+                    assert_eq!(b.d.queued.len(), 1);
+                    b.d.board.sessions[0].observation_hold = false;
+                }
+                assert!(b.d.drain_queue(), "{:?}", b.d.crown_asked_view(b.worker));
+                let req = frame(&mut b);
+                assert!(matches!(req.action,Input::Start {ref text,..} if text==WORDS));
+                assert_eq!(req.thread, "thread");
+                assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
+                assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
+                assert!(!refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false));
+                assert!(refused(&mut b, req.id, Some(RefusalCause::RejectedBeforeWrite), false));
+                assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped");
+                assert!(!b.d.drain_queue());
+                assert!(!mailbox(&b).exists());
+                assert!(b.d.board.sessions[0].unsent.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn codex_retry_r1_ambiguous_local_success_and_superseded_receipts() {
+        for kind in ["legacy", "unknown", "auth", "save", "steered", "newer"] {
+            let (mut b, ask, delivery) = sent(&format!("retry-{kind}"));
+            if kind == "save" {
+                b.d.sessions_saved(Err("could not save input".into()));
+            } else {
+                frame(&mut b);
+                idle(&mut b);
+                if kind == "newer" {
+                    b.d.crown_ask_queued(b.worker, b.crown);
+                }
+                let (outcome, cause, local) = match kind {
+                    "auth" => (Outcome::Refused, None, Some("authorization changed")),
+                    "newer" => (Outcome::Refused, Some(RefusalCause::TurnEndedBeforeWrite), None),
+                    "steered" => (Outcome::Steered, None, None),
+                    "unknown" => (Outcome::Unknown, None, None),
+                    _ => (Outcome::Refused, None, None),
+                };
+                if !b.d.settle_codex_ask(b.seat, delivery, &outcome, cause, local, false) {
+                    assert!(b.d.finish_codex_dispatch(b.seat, delivery, outcome));
+                }
+            }
+            let stage =
+                b.d.crown_asks[&b.worker].iter().find(|a| a.id == ask).unwrap().stage.word();
+            assert_eq!(
+                stage,
+                match kind {
+                    "legacy" | "unknown" => "unknown",
+                    "steered" => "handed",
+                    _ => "dropped",
+                },
+                "{kind}"
+            );
+            assert!(b.d.queued.is_empty());
+            assert!(!mailbox(&b).exists());
+            assert!(b.d.board.sessions[0].unsent.is_none());
+        }
+    }
+}

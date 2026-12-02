@@ -538,6 +538,11 @@ impl Ledger {
         &self.state
     }
 
+    pub fn turn_ended(&self, turn: &str) -> bool {
+        self.retired_turns.contains(turn)
+            || (self.turn_id() == Some(turn) && self.terminal.is_some())
+    }
+
     pub fn turn_id(&self) -> Option<&str> {
         self.active_turn.as_deref()
     }

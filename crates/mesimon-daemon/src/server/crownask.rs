@@ -116,6 +116,23 @@ impl Stage {
     }
 }
 
+/// A bound Codex send-now ask. Only a correlated, pre-write refusal of
+/// its steer can move this record to the idle queue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum CodexDelivery {
+    Armed,
+    Steering(uuid::Uuid),
+    Waiting,
+    Starting(uuid::Uuid),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CodexTarget {
+    pub generation: u64,
+    pub thread: String,
+    pub turn: String,
+}
+
 /// One of the crown's asks to a ticket's agent.
 #[derive(Clone, Debug)]
 pub(super) struct CrownAsk {
@@ -147,6 +164,8 @@ pub(super) struct CrownAsk {
     /// Already put back on the queue once after such a removal: a second
     /// removal drops it.
     pub(super) again: bool,
+    pub(super) codex: Option<CodexDelivery>,
+    pub(super) target: Option<CodexTarget>,
     pub(super) stage: Stage,
     pub(super) since_ms: u64,
 }
@@ -166,12 +185,18 @@ impl CrownAsk {
             text: None,
             compact_turn: None,
             again: false,
+            codex: None,
+            target: None,
             stage: Stage::Queued,
             since_ms: now,
         }
     }
 
     fn set(&mut self, stage: Stage, now: u64) {
+        if !matches!(stage, Stage::Sent | Stage::Queued) {
+            self.codex = None;
+            self.target = None;
+        }
         self.stage = stage;
         self.since_ms = now;
     }
@@ -191,6 +216,9 @@ impl CrownAsk {
         let (by, why) = match &self.stage {
             Stage::Dropped { by, why } => ((*by).to_string(), why.clone()),
             Stage::Unknown { why } => (String::new(), why.clone()),
+            Stage::Queued if self.codex == Some(CodexDelivery::Waiting) => {
+                (String::new(), super::codex_retry::TURN_MISSED.into())
+            }
             Stage::Queued if self.again => (String::new(), REQUEUED_WHY.to_string()),
             _ => (String::new(), String::new()),
         };
@@ -292,12 +320,15 @@ pub(super) struct KeptAsk {
     pub(super) compact_turn: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) again: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) codex: Option<CodexDelivery>,
 }
 
 impl KeptAsk {
     /// The record as the ledger keeps it, if it is out.
     pub(super) fn of(a: &CrownAsk) -> Option<KeptAsk> {
         let handed = match a.stage {
+            Stage::Queued if a.codex == Some(CodexDelivery::Waiting) => false,
             Stage::Sent => false,
             Stage::Handed => true,
             _ => return None,
@@ -317,6 +348,7 @@ impl KeptAsk {
             text: a.text.clone(),
             compact_turn: a.compact_turn.clone(),
             again: a.again,
+            codex: a.codex.clone(),
         })
     }
 
@@ -335,7 +367,18 @@ impl KeptAsk {
             text: self.text,
             compact_turn: self.compact_turn,
             again: self.again,
-            stage: if self.handed { Stage::Handed } else { Stage::Sent },
+            stage: if matches!(self.codex, Some(CodexDelivery::Waiting | CodexDelivery::Armed)) {
+                Stage::Dropped {
+                    by: "board",
+                    why: "the board restarted before sending the words".into(),
+                }
+            } else if self.handed {
+                Stage::Handed
+            } else {
+                Stage::Sent
+            },
+            target: None,
+            codex: self.codex,
             since_ms: self.since_ms,
         }
     }
@@ -343,7 +386,11 @@ impl KeptAsk {
 
 impl Daemon {
     /// The crown's ask `ask` on `target`, while the board holds it.
-    fn crown_ask_mut(&mut self, target: ulid::Ulid, ask: ulid::Ulid) -> Option<&mut CrownAsk> {
+    pub(super) fn crown_ask_mut(
+        &mut self,
+        target: ulid::Ulid,
+        ask: ulid::Ulid,
+    ) -> Option<&mut CrownAsk> {
         self.crown_asks.get_mut(&target)?.iter_mut().find(|a| a.id == ask)
     }
 
@@ -387,7 +434,7 @@ impl Daemon {
         let board = &self.board;
         self.crown_asks.retain(|t, _| board.ticket(*t).is_some());
         let list = self.crown_asks.entry(target).or_default();
-        list.retain(CrownAsk::blocks);
+        list.retain(|a| a.blocks() || (a.stage == Stage::Sent && a.codex.is_some()));
         list.push(CrownAsk::queued(crown, now_ms()));
     }
 
@@ -430,6 +477,12 @@ impl Daemon {
         let Some(ask) = self.crown_ask_latest(target).filter(|a| a.stage == Stage::Queued) else {
             return;
         };
+        let counted = ask.codex == Some(CodexDelivery::Waiting);
+        if counted {
+            // A manual send consumes the queue entry by the ordinary road.
+            // The automatic drain binds its new Start id at dispatch.
+            ask.codex = None;
+        }
         ask.session = Some(session);
         ask.pane = pane;
         ask.frame = frame.clone();
@@ -455,6 +508,9 @@ impl Daemon {
         }
         // Its expectation keeps the receipt that begins its turn (T-973).
         self.expect_dispatched(target, id, session, frame.filter(|_| submit));
+        if counted {
+            return;
+        }
         if let Some(ticket) = self.board.ticket_mut(target) {
             ticket.record_crown_dispatch(now_ms());
             if let Err(e) = store::save_ticket(&self.paths, ticket) {
@@ -579,7 +635,7 @@ impl Daemon {
 
     /// The agent's own edge for the words: its turn now carries the ask,
     /// unless another ask still out rides it (`keeps_turn`).
-    fn crown_ask_handed(&mut self, target: ulid::Ulid, ask: ulid::Ulid) -> bool {
+    pub(super) fn crown_ask_handed(&mut self, target: ulid::Ulid, ask: ulid::Ulid) -> bool {
         let Some(a) = self.crown_ask_mut(target, ask).filter(|a| a.stage == Stage::Sent) else {
             return false;
         };
@@ -1224,6 +1280,11 @@ impl Daemon {
         let now = now_ms();
         let (latest, earlier) = self.crown_asks.get(&target)?.split_last()?;
         let mut view = latest.view(now);
+        if latest.codex == Some(CodexDelivery::Waiting) && latest.stage == Stage::Queued {
+            if let Some(why) = self.codex_retry_hold(target, latest) {
+                view.why = format!("{} {why}", super::codex_retry::TURN_MISSED);
+            }
+        }
         view.earlier = earlier.iter().map(|a| a.view(now)).collect();
         Some(view)
     }

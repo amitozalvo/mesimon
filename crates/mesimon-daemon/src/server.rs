@@ -120,6 +120,7 @@ mod bridge;
 #[cfg(test)]
 mod brief_owed;
 mod codex_input;
+mod codex_retry;
 mod crownask;
 mod crownexpect;
 mod crownhold;
@@ -6111,6 +6112,7 @@ impl Daemon {
         let mut quota = Vec::new();
         let mut steered = Vec::new();
         let mut compacted = Vec::new();
+        let mut retry_queued = false;
         // Each seat's open request and last plan (T-846), projected into the
         // phone's cards after the loop, once the state they gate on landed.
         let mut asks: Vec<CodexAsk> = Vec::new();
@@ -6344,7 +6346,10 @@ impl Daemon {
                 dirty |= std::mem::take(&mut rec.compacting);
                 continue;
             }
-            dirty |= self.codex_receipt(id, &snapshot);
+            if self.codex_receipt(id, &snapshot) {
+                retry_queued |= self.waiting_codex_retry(self.board.sessions[at].ticket).is_some();
+                dirty = true;
+            }
             let rec = &mut self.board.sessions[at];
             let screen_gated_wait = matches!(
                 rec.state,
@@ -6616,6 +6621,9 @@ impl Daemon {
         for (id, ask, plan) in &asks {
             let plan = plan.as_ref().map(|(key, text)| (key.as_str(), text.as_str()));
             self.control_codex_ask(*id, ask.as_ref(), plan);
+        }
+        if retry_queued {
+            self.drain_queue();
         }
         let mut quota_moved = false;
         for (at, limits) in quota {
@@ -11635,6 +11643,9 @@ impl Daemon {
                     AskRoad::SentNow | AskRoad::SentImmediately => {
                         if let err @ Response::Err { .. } = self.send_queued_ask(target) {
                             return err;
+                        }
+                        if deliver == Deliver::Now {
+                            self.arm_codex_retry(target);
                         }
                         // The ask by its id, and any still out beside it
                         // (T-974): the feed says which record went.
@@ -20595,6 +20606,7 @@ impl Daemon {
             .and_then(|l| l.iter().find(|a| a.id == ask))
             .map(|a| a.crown);
         let Some(crown) = crown else { return };
+        let codex = self.waiting_codex_retry(target).is_some();
         let seat = QueuedSeat::Pane(session);
         let refused = if self.open_ticket(target).is_err() {
             Some("its ticket is closed")
@@ -20608,9 +20620,13 @@ impl Daemon {
             None
         };
         if let Some(why) = refused {
-            let why = format!(
+            let why = if codex {
+                why.to_string()
+            } else {
+                format!(
                 "Claude Code removed the prompt from its queue at a person's interrupt, and {why}"
-            );
+            )
+            };
             self.crown_ask_dropped(target, Some(ask), "board", &why);
             self.feed.board_ask(
                 "daemon",
@@ -20654,7 +20670,11 @@ impl Daemon {
             "daemon",
             "crown_ask_requeued",
             Some(target),
-            Some("removed from Claude Code's queue at a person's interrupt"),
+            Some(if codex {
+                codex_retry::TURN_MISSED
+            } else {
+                "removed from Claude Code's queue at a person's interrupt"
+            }),
             Some(ask),
             &[],
         );
@@ -21008,10 +21028,11 @@ impl Daemon {
 
     fn drain_queue(&mut self) -> bool {
         self.drain_hand_answers();
+        let dropped = self.drop_invalid_codex_retries();
         // Nothing queued ranks nothing (T-838): the order sorts every
         // column's tickets, once a second.
         if self.queued.is_empty() {
-            return false;
+            return dropped;
         }
         // An ask held for a person (T-966) has its pane read again, once a
         // second (`want_person`): a client leaving or going idle is heard by
@@ -21021,7 +21042,9 @@ impl Daemon {
             .iter()
             .filter(|q| !q.held_for_person())
             .filter_map(|q| match q.seat {
-                QueuedSeat::Pane(id) => self.typed_under_a_person(id, q).then_some(id),
+                QueuedSeat::Pane(id) => (self.waiting_codex_retry(q.ticket).is_some()
+                    || self.typed_under_a_person(id, q))
+                .then_some(id),
                 _ => None,
             })
             .filter_map(|id| self.board.session(id).map(|s| s.sid16()))
@@ -21058,7 +21081,11 @@ impl Daemon {
                 continue;
             }
             let cwd = self.queued[i].cwd.clone();
-            let quiet = !seen.contains(&cwd)
+            let retry_ready = self
+                .waiting_codex_retry(ticket)
+                .is_none_or(|a| self.codex_retry_hold(ticket, a).is_none());
+            let quiet = retry_ready
+                && !seen.contains(&cwd)
                 && self.ask_holders(&self.queued[i]).is_empty()
                 && !self.checkout_unresolved(&cwd)
                 && self.queued_target_ready_in(&self.queued[i], &reaping);
@@ -21070,8 +21097,12 @@ impl Daemon {
         // Highest index first, so the lower indexes stay valid as entries
         // leave; which checkout pastes first does not matter.
         take.sort_unstable_by(|a, b| b.cmp(a));
-        let mut changed = false;
+        let mut changed = dropped;
         for i in take {
+            if self.waiting_codex_retry(self.queued[i].ticket).is_some() {
+                changed |= self.start_codex_retry(i);
+                continue;
+            }
             if self.queued[i].staged_at.is_some() {
                 let ticket = self.queued[i].ticket;
                 changed |= matches!(self.send_queued_ask(ticket), Response::Ok);
