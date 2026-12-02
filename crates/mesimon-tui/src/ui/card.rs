@@ -865,6 +865,7 @@ pub(super) fn render(
     ghost: bool,
     collect: Option<bool>,
     remote: Option<&str>,
+    repeated: Option<&mesimon_core::board::RepeatedAsks>,
 ) -> (Vec<Line<'static>>, Option<crate::tags::StripeEnd>) {
     let theme = ctx.theme;
     let t_cells = (ctx.width as usize).saturating_sub(crate::tags::BAR + 2);
@@ -1510,6 +1511,21 @@ pub(super) fn render(
         row.push(Span::raw(" "));
         lines.push(Line::from(row).style(acc_style));
         drew_line2 = true;
+    }
+    if !drew_line2 && !ctx.row && !trail && !held && !doomed && !ghost {
+        let room = t_cells.saturating_sub(glyph_cells + brief_room);
+        if let Some(words) = repeated.and_then(|asks| asks.line(room)) {
+            let mut row = bar_spans();
+            row.push(Span::raw(" ".repeat(1 + glyph_cells)));
+            let ink = if cursorish { theme.sel.dim2 } else { theme.rest.dim2 };
+            row.push(Span::styled(words, Style::default().fg(ink)));
+            let used = super::spans_width(&row) + brief_w + 1;
+            row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
+            row.extend(brief.iter().cloned());
+            row.push(Span::raw(" "));
+            lines.push(Line::from(row).style(acc_style));
+            drew_line2 = true;
+        }
     }
     if !drew_line2 && brief_w > 0 {
         lines.push(brief_row(brief.clone()));

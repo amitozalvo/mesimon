@@ -461,6 +461,9 @@ fn sample_ticket(n: u128, key: &str, title: &str) -> mesimon_core::board::Ticket
         execution_policy: Default::default(),
         workspace_defaulted: false,
         asks_sent: 0,
+        ask_baseline: 0,
+        first_ask_ms: None,
+        ask_landing_id: Some(String::new()),
         tier: None,
         import_origin: None,
         envelope: None,
@@ -657,6 +660,7 @@ fn sample_card(
         false,
         false,
         false,
+        None,
         None,
         None,
     )

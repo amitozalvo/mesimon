@@ -456,7 +456,7 @@ impl Daemon {
         // Its expectation keeps the receipt that begins its turn (T-973).
         self.expect_dispatched(target, id, session, frame.filter(|_| submit));
         if let Some(ticket) = self.board.ticket_mut(target) {
-            ticket.asks_sent = ticket.asks_sent.saturating_add(1);
+            ticket.record_crown_dispatch(now_ms());
             if let Err(e) = store::save_ticket(&self.paths, ticket) {
                 self.journal.line(&format!("saving crown ask count: {e:#}"));
             }
@@ -1719,6 +1719,9 @@ pub(in crate::server) mod ledger_tests {
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,

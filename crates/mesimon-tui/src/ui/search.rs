@@ -437,6 +437,7 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
         false,
         None,
         app.remote_host(ticket.id).as_deref(),
+        None,
     );
     // A second tag ends the card's stripe and hangs under it (T-1159).
     let mut hang = end.map(|end| {

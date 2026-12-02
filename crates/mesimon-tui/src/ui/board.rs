@@ -392,6 +392,16 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         let wake_drawn =
             if row { card::row_fields_drawn(ctx.width) } else { open || snooze.is_some() };
         let (owed_row, ship_row) = app.card_owed(t.id, wake && wake_drawn);
+        let repeated = app.board.card_ask_interval(t).and_then(|(count, first)| {
+            use mesimon_core::board::RepeatedAsks;
+            if crate::frame_clock::before(ctx.now_ms, first.saturating_add(RepeatedAsks::AFTER_MS))
+            {
+                return None;
+            }
+            let elapsed = ctx.now_ms.saturating_sub(first);
+            crate::frame_clock::after_ms(3_600_000 - elapsed % 3_600_000);
+            RepeatedAsks::at(count, first, ctx.now_ms).map(|asks| asks.with_cost(app.cost_of(t.id)))
+        });
         let render = |open: bool, peek: Option<&crate::peek::Peek>| {
             card::render(
                 &ctx,
@@ -435,6 +445,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                 // A move's trail is where the card was, not the card.
                 if left { None } else { app.collect_mark(t.id) },
                 app.remote_host(t.id).as_deref(),
+                repeated.as_ref(),
             )
         };
         let (mut lines, end) = render(open, peek.as_deref());

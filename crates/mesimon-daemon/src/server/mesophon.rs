@@ -6762,7 +6762,7 @@ impl Daemon {
     fn board_snapshot_for(
         &self,
         live: bool,
-        include_crown_docs: bool,
+        person: bool,
         seat: SeatView,
     ) -> (Reply, Option<usize>) {
         let columns = self.board.sorted_columns();
@@ -6809,6 +6809,19 @@ impl Daemon {
                 .flat_map(|c| self.board.column_tickets(&c.name))
                 .map(|t| {
                     let mut row = self.control_ticket_row(t, &book, &order);
+                    if live && person {
+                        let now = now_ms();
+                        row.repeated_asks = self
+                            .board
+                            .card_ask_interval(t)
+                            .and_then(|(count, first)| {
+                                mesimon_core::board::RepeatedAsks::at(count, first, now)
+                            })
+                            .map(|asks| {
+                                let cost = self.costs.account(t.id, now);
+                                asks.with_cost(cost.as_ref().map(|(c, _)| c))
+                            });
+                    }
                     if !live {
                         for agent in card_agents(&mut row) {
                             agent.dialog = None;
@@ -6824,7 +6837,7 @@ impl Daemon {
             archived: sent_archived(&self.board).map(|t| self.control_card(t, &book)).collect(),
             omitted: 0,
             theme: self.worn_theme.clone(),
-            has_crown_docs: include_crown_docs.then(|| self.crown_docs.has_docs()),
+            has_crown_docs: person.then(|| self.crown_docs.has_docs()),
             read_only: self.team_viewer_refusal().is_some(),
             content_only: self.team_content_only(),
             peer_hosts: Vec::new(),
@@ -7054,6 +7067,7 @@ impl Daemon {
             detail_stamp: None,
             holder_device: None,
             holder_since_ms: None,
+            repeated_asks: None,
             file_tools_off: self.agent_tools_for(t.id) == mesimon_core::board::AgentTools::Off,
             id: t.id.to_string(),
             queued: None,
@@ -13306,6 +13320,7 @@ mod tests {
                 detail_stamp: None,
                 holder_device: None,
                 holder_since_ms: None,
+                repeated_asks: None,
                 file_tools_off: false,
                 queued: None,
                 queue: None,
@@ -14579,6 +14594,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,
@@ -14630,6 +14648,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,
@@ -14681,6 +14702,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,
@@ -14994,6 +15018,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,
@@ -15073,6 +15100,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,
@@ -16287,6 +16317,9 @@ mod board_fit_tests {
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             envelope: None,
             workspace: None,

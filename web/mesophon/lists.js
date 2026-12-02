@@ -241,7 +241,7 @@ function Face({ store, ticket, board, column, archived }) {
 
 // On a desktop's Board a card drags (T-530): `drag` is its column's drop
 // state, absent where nothing drags.
-function Card({ store, ticket, board, column, drag }) {
+function Card({ store, ticket, board, column, drag, onBoard }) {
   const needs = needsYou(ticket);
   const cls = `ticket card${needs ? " card-attn" : ""}${drag?.before === ticket.id ? " drop-before" : ""}`;
   return html`<button type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
@@ -257,6 +257,8 @@ function Card({ store, ticket, board, column, drag }) {
       drag.end();
     })}>
     <${Face} store=${store} ticket=${ticket} board=${board} column=${column} />
+    ${onBoard && store.live && !board.cached && ticket.repeated_asks && html`
+      <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`}
   </button>`;
 }
 
@@ -489,7 +491,7 @@ export function BoardList({ store, board, bp }) {
       ${bp === "phone" && about && html`<p class="column-note" dir="auto">${about}</p>`}
       <div class=${`cards${here && here.before === null ? " drop-end" : ""}`}>
         ${ghosts.map((item) => html`<${Ghost} key=${item.id} store=${store} item=${item} />`)}
-        ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} />`)}
+        ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} onBoard=${true} />`)}
       </div>
       ${store.filesHere && !board.closedColumns.includes(column) && html`<button type="button" class="add-to-column" data-column=${column}
         onClick=${() => store.openComposer(column)}><${Icon} name="plus" size=${16} /><span>${bp === "phone" ? `New ticket in ${column}` : `Add to ${column}`}</span></button>`}

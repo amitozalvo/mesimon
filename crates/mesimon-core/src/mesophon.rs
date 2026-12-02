@@ -682,6 +682,8 @@ pub struct Ticket {
     /// Since when that computer holds it, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder_since_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_asks: Option<crate::board::RepeatedAsks>,
 }
 
 /// A card's hands (phase 1): the oldest open reason and the rest's count.
@@ -2078,6 +2080,7 @@ mod tests {
             detail_stamp: None,
             holder_device: None,
             holder_since_ms: None,
+            repeated_asks: None,
             file_tools_off: false,
             queued: None,
             queue: None,
@@ -2424,6 +2427,7 @@ mod tests {
             detail_stamp: None,
             holder_device: None,
             holder_since_ms: None,
+            repeated_asks: None,
             file_tools_off: false,
             queued: Some("next".into()),
             queue,

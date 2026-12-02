@@ -73,6 +73,9 @@ fn ticket(n: u128, key: &str, title: &str, column: &str, order: &str) -> Ticket 
         execution_policy: Default::default(),
         workspace_defaulted: false,
         asks_sent: 0,
+        ask_baseline: 0,
+        first_ask_ms: None,
+        ask_landing_id: Some(String::new()),
         tier: None,
         import_origin: None,
         envelope: None,
@@ -590,6 +593,60 @@ fn an_unfocused_board_turns_its_spinner_slower_and_never_stops_it() {
     assert_eq!(next(&app), Some(ms(crate::app::UNFOCUSED_STEP_MS)), "slower, still asked");
     app.on_event(Event::FocusGained).unwrap();
     assert_eq!(next(&app), Some(ms(crate::glyphs::SPIN_STEP_MS)), "full pace on return");
+}
+
+#[test]
+fn golden_repeated_asks_on_a_closed_work_card() {
+    let mut b = fixture(false);
+    b.columns[1].settings.on_done = Some("review".into());
+    b.columns[2].settings.on_working = Some("in progress".into());
+    let ticket = b.ticket_mut(ulid_n(3)).unwrap();
+    ticket.asks_sent = 3;
+    ticket.first_ask_ms = Some(mesimon_core::clock::now_ms() - 92 * 60_000);
+    let mut app = app_graphite(b);
+    app.costs.push(mesimon_core::cost::TicketCost {
+        ticket: ulid_n(3),
+        usd: 26.37,
+        ..Default::default()
+    });
+    let lines = render(&app, 80, 24);
+    assert!(lines.iter().any(|line| line.contains("3 asks · 1h · ~$26")));
+    golden("board_repeated_asks_80x24", &lines);
+}
+
+#[test]
+fn repeated_asks_yields_to_the_hand_fresh_reply_and_remote_holder() {
+    let id = ulid_n(5);
+    let mut b = fixture_raised();
+    b.columns[1].settings.on_done = Some("review".into());
+    b.columns[2].settings.on_working = Some("in progress".into());
+    let t = b.ticket_mut(id).unwrap();
+    t.asks_sent = 3;
+    t.first_ask_ms = Some(mesimon_core::clock::now_ms() - 92 * 60_000);
+    let mut app = app_graphite(b);
+    let frame = |app: &App| render(app, 120, 30).join("\n");
+    let check = |app: &App, priority: &str| {
+        let text = frame(app);
+        assert!(text.contains(priority), "{text}");
+        assert!(!text.contains("3 asks"), "{text}");
+    };
+    check(&app, "Auth0 or cookie?");
+    app.board_mut().ticket_mut(id).unwrap().raised = None;
+    assert!(frame(&app).contains("3 asks"));
+    app.seed_pref(|p| p.new_replies = true);
+    app.board_mut().crown = Some(ulid_n(3));
+    app.crown_said.insert(
+        id,
+        mesimon_core::command::CrownSaid {
+            ticket: id,
+            words: "Reading the verdict".into(),
+            at_ms: 1,
+        },
+    );
+    check(&app, "Reading the verdict");
+    app.crown_said.clear();
+    app.team = app_seat_runs().team;
+    check(&app, "Desk · asleep");
 }
 
 #[test]

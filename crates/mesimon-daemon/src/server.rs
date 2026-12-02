@@ -17222,6 +17222,9 @@ impl Daemon {
             execution_policy: source.execution_policy,
             workspace_defaulted: source.workspace_defaulted,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: source.tier,
             import_origin: source.import_origin,
             envelope: None,
@@ -17382,6 +17385,9 @@ impl Daemon {
             execution_policy: Default::default(),
             workspace_defaulted,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier,
             import_origin: None,
             envelope,
@@ -25204,6 +25210,14 @@ impl Daemon {
     /// their turn.
     fn set_ticket_agg(&mut self, t: ulid::Ulid, legs: &[worktree::RepoFlags]) -> bool {
         let a = worktree::aggregate(legs);
+        // A sampled subset cannot close the ask interval of a workspace.
+        let expected = self.worktrees.get(&t).map(|b| b.repos.len().max(1));
+        if !a.unchecked
+            && expected == Some(legs.len())
+            && legs.iter().all(|l| !l.unchecked && l.trouble.is_none() && !l.tip.is_empty())
+        {
+            self.observe_ask_landing(t, legs, a.merged);
+        }
         if !a.unchecked {
             let was = self.wt_answered.insert(t, a.merged);
             let owed = self.crown_heard.get(&t).is_some_and(|h| h.awaits_merge());
@@ -25217,6 +25231,39 @@ impl Daemon {
         let changed = self.wt_agg.get(&t) != Some(&a);
         self.wt_agg.insert(t, a);
         changed
+    }
+
+    fn observe_ask_landing(&mut self, id: ulid::Ulid, legs: &[worktree::RepoFlags], merged: bool) {
+        let Some(ticket) = self.board.ticket(id) else { return };
+        if !merged && ticket.ask_landing_id.is_some() {
+            return;
+        }
+        let landing = merged.then(|| {
+            // Branch tips identify the work. A forge may later give the same
+            // landing a different merge commit; an untouched sibling may move.
+            use sha2::{Digest, Sha256};
+            let mut tips: Vec<_> =
+                legs.iter().filter(|l| l.touched()).map(|l| (&l.name, &l.tip)).collect();
+            tips.sort_unstable();
+            let mut hash = Sha256::new();
+            for (name, tip) in tips {
+                hash.update(name.as_bytes());
+                hash.update([0]);
+                hash.update(tip.as_bytes());
+                hash.update([0]);
+            }
+            format!("{:x}", hash.finalize())
+        });
+        if landing.is_some() && landing == ticket.ask_landing_id {
+            return;
+        }
+        let mut staged = ticket.clone();
+        if staged.observe_ask_landing(landing) {
+            match store::save_ticket(&self.paths, &staged) {
+                Ok(()) => *self.board.ticket_mut(id).expect("sampled ticket") = staged,
+                Err(e) => self.journal.line(&format!("saving ask landing: {e:#}")),
+            }
+        }
     }
 
     /// Each ticket's pull requests for the snapshot (T-739), newest first.
@@ -30592,6 +30639,140 @@ mod landing_tests {
             unchecked,
             ..Default::default()
         }
+    }
+
+    fn restarted_ask_interval(first_tip: Option<&str>, current_tip: &str, should_reset: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut old, _, _) = queued_person_push_tests::daemon(dir.path());
+        let Response::Created { id } =
+            old.create_ticket(&Principal::Local, "TODO".into(), "ask interval".into(), None, None)
+        else {
+            panic!("create ticket")
+        };
+        let key = old.board.ticket(id).unwrap().short_key.clone();
+        if let Some(tip) = first_tip {
+            old.observe_ask_landing(id, &[leg(tip, true, false)], true);
+        } else {
+            old.board.ticket_mut(id).unwrap().ask_landing_id = None;
+        }
+        let t = old.board.ticket_mut(id).unwrap();
+        for ms in [100, 200, 300] {
+            t.record_crown_dispatch(ms);
+        }
+        store::save_ticket(&old.paths, t).unwrap();
+        drop(old);
+
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let disk = store::load_ticket_by_key(&d.paths, &key).unwrap();
+        d.board.tickets.push(disk);
+        d.worktrees.insert(
+            id,
+            Binding::new(
+                dir.path().join("work"),
+                "topic".into(),
+                "b0".into(),
+                current_tip.into(),
+                BindingStatus::Attached,
+            ),
+        );
+        d.set_ticket_agg(id, &[leg(current_tip, true, false)]);
+        let t = store::load_ticket_by_key(&d.paths, &key).unwrap();
+        assert_eq!(t.asks_sent, 3);
+        assert!(t.ask_landing_id.is_some());
+        assert_eq!(
+            (t.ask_baseline, t.first_ask_ms),
+            if should_reset { (3, None) } else { (0, Some(100)) }
+        );
+        d.board.ticket_mut(id).unwrap().record_crown_dispatch(400);
+        let before = d.board.ticket(id).unwrap().first_ask_ms;
+        d.set_ticket_agg(id, &[leg(current_tip, true, false)]);
+        assert_eq!(d.board.ticket(id).unwrap().first_ask_ms, before);
+        assert!(d.crown_landed.is_empty());
+    }
+
+    #[test]
+    fn repeated_asks_whole_workspace_and_person_only_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let Response::Created { id } =
+            d.create_ticket(&Principal::Local, "TODO".into(), "multi".into(), None, None)
+        else {
+            panic!("create ticket")
+        };
+        let mut b = Binding::new(
+            dir.path().join("work"),
+            "topic".into(),
+            "b0".into(),
+            "b0".into(),
+            BindingStatus::Attached,
+        );
+        for name in ["api", "web"] {
+            b.repos.push(worktree::RepoBinding {
+                name: name.into(),
+                base: "main".into(),
+                default_base: "main".into(),
+                base_oid: "b0".into(),
+                branch_oid: "b0".into(),
+            });
+        }
+        d.worktrees.insert(id, b);
+        let first = now_ms() - 92 * 60_000;
+        let t = d.board.ticket_mut(id).unwrap();
+        t.column = "REVIEW".into();
+        for ms in [first, first + 100, first + 200] {
+            t.record_crown_dispatch(ms);
+        }
+        let view = serde_json::to_value(d.agent_ticket_view(id).unwrap()).unwrap();
+        let phone = |d: &Daemon| {
+            let (mesimon_core::mesophon::Reply::Board { tickets, .. }, _) = d.control_board()
+            else {
+                panic!("phone board")
+            };
+            tickets.into_iter().find(|t| t.id == id.to_string()).unwrap().repeated_asks
+        };
+        let mut api = leg("one", true, false);
+        api.name = "api".into();
+        let mut web = leg("two", false, false);
+        web.name = "web".into();
+        d.set_ticket_agg(id, &[api.clone()]);
+        d.set_ticket_agg(id, &[api.clone(), web.clone()]);
+        assert_eq!(phone(&d).unwrap().count, 3);
+        let Response::Board { board, .. } = d.snapshot() else { panic!("desk board") };
+        assert_eq!(board.card_ask_interval(board.ticket(id).unwrap()), Some((3, first)));
+        d.board.rename_column("REVIEW", "Checking").unwrap();
+        assert_eq!(phone(&d).unwrap().minutes / 60, 1);
+        d.board.ticket_mut(id).unwrap().column = "TODO".into();
+        assert!(phone(&d).is_none());
+        d.board.ticket_mut(id).unwrap().column = "Checking".into();
+        web.merged = true;
+        d.set_ticket_agg(id, &[api.clone(), web.clone()]);
+        assert!(phone(&d).is_none());
+        d.board.ticket_mut(id).unwrap().record_crown_dispatch(99);
+        d.set_ticket_agg(id, &[web, api]);
+        assert_eq!(d.board.ticket(id).unwrap().first_ask_ms, Some(99));
+        assert!(d.crown_landed.is_empty());
+        for key in ["ask_baseline", "first_ask_ms", "ask_landing_id", "repeated_asks"] {
+            assert!(view.get(key).is_none());
+            assert!(serde_json::to_value(d.agent_ticket_view(id).unwrap())
+                .unwrap()
+                .get(key)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn repeated_asks_restart_same_landing_preserves_the_new_interval() {
+        restarted_ask_interval(Some("old"), "old", false);
+    }
+
+    #[test]
+    fn repeated_asks_restart_new_landing_resets_the_interval() {
+        restarted_ask_interval(Some("old"), "new", true);
+    }
+
+    #[test]
+    fn repeated_asks_legacy_first_landing_stamps_without_reset() {
+        restarted_ask_interval(None, "new", false);
     }
 
     #[test]

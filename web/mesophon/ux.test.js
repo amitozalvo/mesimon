@@ -5752,6 +5752,29 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     assert.deepEqual(await anatomy(), inNow);
+    // The quiet statistic belongs only to the live Board card.
+    const askLine = page.locator('#tickets .ticket[data-id="ticket-0"] .repeated-asks');
+    await page.evaluate(() => {
+      fixture.tickets[0].repeated_asks = { count: 3, minutes: 93, cost: "$26" };
+      fixture.update();
+    });
+    await askLine.waitFor();
+    assert.equal((await askLine.textContent()).trim(), "3 asks · 1h · ~$26");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-repeated-asks.png`) });
+    await mode("agents");
+    assert.equal(await page.locator(".repeated-asks").count(), 0);
+    await mode("board");
+    if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    await askLine.waitFor();
+    await context.setOffline(true);
+    await page.evaluate(() => { for (const socket of fixture.sockets) socket.close(); });
+    await until(page, () => document.querySelector("#shell").dataset.link === "nonet");
+    await askLine.waitFor({ state: "detached" });
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-repeated-asks-offline.png`) });
+    await context.setOffline(false);
+    await askLine.waitFor();
+    await page.evaluate(() => { delete fixture.tickets[0].repeated_asks; fixture.update(); });
+    await askLine.waitFor({ state: "detached" });
     // A glyph never moves a card's lower lines (T-948): two neighbouring
     // cards, one with the agent's mark and a shell's glyph and one with
     // neither, hold their tags' line at the same place in the card, and

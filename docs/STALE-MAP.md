@@ -59214,3 +59214,25 @@ and the survey's end, in either order. A lead prompt is evidence of that end.
 A feedback write can also end on a background stop. Its named idle title retires the review
 witness while the task keeps running. If the ten-second fallback already surfaced the review,
 that title returns the lead to its background park.
+## Repeated sent crown asks on a work or review card (T-1699, 2026-12-02)
+
+Three dispatched asks since a ticket's last observed landing and 90 minutes
+since the first send expose an ordinary-ink line on its card. The work and
+review columns identify each other through their configured turn moves. The
+elapsed time includes idle time. The dollar figure is the priced estimate for
+the whole ticket. The live paired Board and the TUI use the same counts.
+A real hand, fresh reply or remote holder keeps the TUI notice row.
+
+The ticket retains three defaulted values beside its lifetime dispatch count:
+`ask_baseline`, `first_ask_ms` and `ask_landing_id`. One identifier covers
+the sorted repository names and branch tips of every touched leg of a fully
+landed workspace. After restart the same landing preserves a newer interval;
+a different full landing clears it once. A legacy ticket's first conclusive
+sample establishes the identifier and preserves the interval. A partial
+landing cannot close it. Legacy dispatch history starts at the next send.
+
+Heading detection lost four late audit rounds in the replay. A lifetime
+three-ask threshold also marked a normal plan, review and build within
+15 minutes. These observations motivated the time gate, landing boundary and
+work-column filter. The displayed count measures asks; an audit can receive
+more than one ask per verdict.

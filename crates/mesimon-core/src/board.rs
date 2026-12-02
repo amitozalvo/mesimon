@@ -2350,6 +2350,14 @@ pub struct Ticket {
     /// Crown asks dispatched to this ticket since this counter was added.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub asks_sent: u32,
+    /// Lifetime count immediately before the first dispatch in this interval.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ask_baseline: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ask_ms: Option<u64>,
+    /// None on older tickets; an empty identifier means no observed landing yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_landing_id: Option<String>,
     /// Per-ticket workspace strategy (M4 layering: the ticket field is the truth;
     /// a column's `workspace` setting only defaults a NEW ticket, stamped here at
     /// mint — T-117). `None` = inherit the board default. Must stay after the
@@ -2953,7 +2961,70 @@ impl WorkspaceStrategy {
 /// either.
 pub const DEFAULT_WORKSPACE: WorkspaceStrategy = WorkspaceStrategy::SharedCheckout;
 
+/// Person-facing facts for a single work card. Cost is the whole ticket's estimate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepeatedAsks {
+    pub count: u32,
+    pub minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<String>,
+}
+
+impl RepeatedAsks {
+    pub const AFTER_MS: u64 = 90 * 60_000;
+
+    pub fn at(count: u32, first: u64, now: u64) -> Option<Self> {
+        let elapsed = now.saturating_sub(first);
+        (elapsed >= Self::AFTER_MS).then_some(Self { count, minutes: elapsed / 60_000, cost: None })
+    }
+
+    pub fn with_cost(mut self, cost: Option<&crate::cost::TicketCost>) -> Self {
+        self.cost =
+            cost.filter(|c| c.usd > 0.0 && c.unpriced == 0).map(|c| crate::cost::usd_corner(c.usd));
+        self
+    }
+
+    pub fn line(&self, width: usize) -> Option<String> {
+        let asks = format!("{} asks", self.count);
+        let duration = format!("{asks} · {}h", self.minutes / 60);
+        if let Some(cost) = &self.cost {
+            let full = format!("{duration} · ~{cost}");
+            if full.chars().count() <= width {
+                return Some(full);
+            }
+        }
+        if duration.chars().count() <= width {
+            return Some(duration);
+        }
+        (asks.len() <= width).then_some(asks)
+    }
+}
+
 impl Ticket {
+    pub fn record_crown_dispatch(&mut self, now_ms: u64) {
+        if self.first_ask_ms.is_none() {
+            self.ask_baseline = self.asks_sent;
+            self.first_ask_ms = Some(now_ms);
+        }
+        self.asks_sent = self.asks_sent.saturating_add(1);
+    }
+
+    /// An unmerged sample establishes a legacy baseline but never forgets a landing.
+    pub fn observe_ask_landing(&mut self, landing: Option<String>) -> bool {
+        if self.ask_landing_id.is_none() {
+            self.ask_landing_id = Some(landing.unwrap_or_default());
+            return true;
+        }
+        let Some(landing) = landing else { return false };
+        if self.ask_landing_id.as_ref() == Some(&landing) {
+            return false;
+        }
+        self.ask_landing_id = Some(landing);
+        self.ask_baseline = self.asks_sent;
+        self.first_ask_ms = None;
+        true
+    }
+
     /// Import provenance can only narrow the stored execution policy. This also
     /// keeps a partial or hand-edited import from silently enabling automation.
     pub fn effective_execution_policy(&self) -> ExecutionPolicy {
@@ -3791,6 +3862,24 @@ impl Template {
 pub const KEY_PREFIX: &str = "T-";
 
 impl Board {
+    /// The person's card line follows reciprocal work/review settings across renames.
+    pub fn card_ask_interval(&self, t: &Ticket) -> Option<(u32, u64)> {
+        let first = t.first_ask_ms?;
+        let count = t.asks_sent.saturating_sub(t.ask_baseline);
+        if count < 3 || t.archived.is_some() {
+            return None;
+        }
+        let col = self.column(&t.column)?;
+        let paired = |other: &str, working: bool| {
+            self.column(other).is_some_and(|c| {
+                let back = if working { &c.settings.on_working } else { &c.settings.on_done };
+                c.name != col.name && back.as_deref() == Some(&col.name)
+            })
+        };
+        let work = col.settings.on_done.as_deref().is_some_and(|dest| paired(dest, true));
+        let review = col.settings.on_working.as_deref().is_some_and(|dest| paired(dest, false));
+        (work || review).then_some((count, first))
+    }
     pub fn with_default_columns() -> Self {
         let mut b = Board::default();
         let mut prev = String::new();
@@ -5933,6 +6022,39 @@ mod tests {
         assert!(rec.dialog_print.is_none());
     }
 
+    #[test]
+    fn repeated_asks_replays_three_sends_and_the_clock_on_the_work_card() {
+        let b = Board::with_default_columns();
+        let mut t = ticket(1682, "IN PROGRESS", "a");
+        t.asks_sent = 12; // Existing lifetime count, no interval yet.
+        let first = 1_796_220_295_000;
+        for offset in [0, 2_578_000] {
+            t.record_crown_dispatch(first + offset);
+        }
+        assert_eq!(b.card_ask_interval(&t), None);
+        t.record_crown_dispatch(first + 4_894_000);
+        let (count, start) = b.card_ask_interval(&t).unwrap();
+        assert_eq!((count, start, t.asks_sent), (3, first, 15));
+        for now in [0, first + 5_399_999] {
+            assert!(RepeatedAsks::at(count, start, now).is_none());
+        }
+        let asks = RepeatedAsks::at(count, start, first + 5_400_000).unwrap();
+        assert_eq!(asks.line(80).as_deref(), Some("3 asks · 1h"));
+        let mut cost = crate::cost::TicketCost { usd: 26.37, ..Default::default() };
+        assert_eq!(
+            asks.clone().with_cost(Some(&cost)).line(80).as_deref(),
+            Some("3 asks · 1h · ~$26")
+        );
+        assert_eq!(asks.line(6).as_deref(), Some("3 asks"));
+        cost.unpriced = 1;
+        assert!(asks.clone().with_cost(Some(&cost)).cost.is_none());
+        assert!(asks.with_cost(Some(&Default::default())).cost.is_none());
+        t.column = "REVIEW".into();
+        assert!(b.card_ask_interval(&t).is_some());
+        t.column = "TODO".into();
+        assert!(b.card_ask_interval(&t).is_none());
+    }
+
     fn ticket(id: u128, column: &str, order: &str) -> Ticket {
         Ticket {
             id: ulid::Ulid(id),
@@ -5951,6 +6073,9 @@ mod tests {
             execution_policy: Default::default(),
             workspace_defaulted: false,
             asks_sent: 0,
+            ask_baseline: 0,
+            first_ask_ms: None,
+            ask_landing_id: Some(String::new()),
             tier: None,
             import_origin: None,
             envelope: None,

@@ -2206,6 +2206,19 @@ select {
   align-items: center;
   gap: 4px 8px;
 }
+.repeated-asks {
+  display: block;
+  color: var(--ink3);
+  font-size: var(--small, 12px);
+  white-space: nowrap;
+  overflow: hidden;
+}
+@container (max-width: 170px) {
+  .repeated-asks .ask-cost { display: none; }
+}
+@container (max-width: 105px) {
+  .repeated-asks .ask-span { display: none; }
+}
 .card-line .ticket-meta {
   margin-inline-start: auto;
   flex-wrap: nowrap;
