@@ -59500,3 +59500,22 @@ The chat now keeps the question through Send visible if they fit and gives
 the note and Send priority when the keyboard leaves less room. The original
 picture fixture navigated by the arrows and scrolled the row before capture.
 The regression opens the first of four visible hands directly.
+
+## Dim text on the live agent screen (T-1722)
+
+At depth 100 the Chalk ground stays #D9D5CD. Both Horizon and Shoreline
+now bring a dim foreground up to its contrast under None, capped at the
+theme's body ink on the actual cell. The held Shift+Enter key went from
+2.265:1 to 3.138:1 (None 3.125), and Read(proof.md) from 2.807:1 to
+3.098:1 (None 3.054). The enabled keycap has its own background. Its
+neighbouring “ask agent” words sit on the ground. The rule, held reason,
+queued words, delivery hints and unbacked agent text use the same check.
+Fade weights are measured against the corresponding pane row under None,
+which can fit one more row on a short screen.
+
+The old 1.5:1 fallback missed both reported losses. Requiring uncapped
+parity would even have changed the spinner. It reads at 14.477:1 on Chalk's
+page, while pure black reaches only 14.350:1 on the ground. The crown chose
+body text as the ceiling. Already-legible ink survives byte for byte,
+including the spinner. The check also found a small loss on Graphite's
+faded Read line (4.523:1 versus 4.528:1 on None) and larger ones on Void.

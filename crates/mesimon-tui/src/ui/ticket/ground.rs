@@ -4,9 +4,11 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier},
+    text::Line,
 };
 
 use crate::{
+    live::{contrast, fixed_rgb},
     prefs::{AgentScreen, Prefs},
     theme::{Flavor, Ground, Profile, Theme},
 };
@@ -52,6 +54,9 @@ pub(super) struct ScreenGround {
     reach: u8,
     tide: bool,
     fade_rows: u16,
+    // Only spans whose ink was already mixed or promoted differently on
+    // None need a separate reference. Other cells carry their own page ink.
+    page_inks: Vec<Vec<Option<Color>>>,
 }
 
 impl ScreenGround {
@@ -71,6 +76,7 @@ impl ScreenGround {
             reach: if theme.profile == Profile::TrueColor { prefs.screen.reach } else { 0 },
             tide: has_tide(theme, prefs),
             fade_rows,
+            page_inks: Vec::new(),
         })
     }
 
@@ -109,6 +115,45 @@ impl ScreenGround {
         FadeGround::Mean(sum.map(|v| f64::from(v) / f64::from(self.width())))
     }
 
+    pub(super) fn remember_page_inks(&mut self, drawn: &[Line], plain: &[Line]) {
+        let width = self.width() as usize;
+        for (line, reference) in drawn.iter().zip(plain) {
+            let mut inks = Vec::new();
+            let mut x = 1; // the pane starts one cell after the surface's margin
+            for (span, page) in line.spans.iter().zip(&reference.spans) {
+                let end = (x + span.width()).min(width);
+                if span.style.fg != page.style.fg {
+                    inks.resize(x, None);
+                    inks.resize(end, page.style.fg);
+                }
+                x = end;
+                if x == width {
+                    break;
+                }
+            }
+            self.page_inks.push(inks);
+        }
+    }
+
+    pub(super) fn insert_rows(&mut self, y: u16, count: u16) {
+        let at = usize::from(y.saturating_sub(self.area.y + 1)).min(self.page_inks.len());
+        self.page_inks.splice(at..at, (0..count).map(|_| Vec::new()));
+    }
+
+    // Editor spans paint ordinary theme inks over the pane.
+    pub(super) fn clear_page_inks(&mut self, rect: Rect) {
+        let start = usize::from(rect.x.saturating_sub(self.area.x));
+        let end = usize::from(rect.right().saturating_sub(self.area.x));
+        for y in rect.y.max(self.area.y + 1)..rect.bottom() {
+            if let Some(row) = self.page_inks.get_mut(usize::from(y - self.area.y - 1)) {
+                let end = end.min(row.len());
+                if start < end {
+                    row[start..end].fill(None);
+                }
+            }
+        }
+    }
+
     /// Leave unpainted cells transparent until the local composer has placed
     /// its extra rows. An explicit tmux background, even the page colour,
     /// then survives the final pass.
@@ -144,16 +189,26 @@ impl ScreenGround {
                 }
                 let bg = self.shade(x, row);
                 cell.set_bg(bg);
-                if row >= self.fade_rows
-                    && cell.symbol() != " "
-                    && !cell.modifier.contains(Modifier::REVERSED)
-                {
+                if cell.symbol() != " " && !cell.modifier.contains(Modifier::REVERSED) {
                     // A long run on an even ground needs just one contrast check.
-                    let key = (cell.fg, bg);
+                    let reference = self
+                        .page_inks
+                        .get(usize::from(row))
+                        .and_then(|r| r.get(usize::from(x)))
+                        .copied()
+                        .flatten()
+                        .unwrap_or(cell.fg);
+                    let live = row >= self.fade_rows;
+                    let key = (cell.fg, reference, bg, live);
                     let ink = match last {
                         Some((pair, ink)) if key == pair => ink,
                         _ => {
-                            let ink = super::readable_ink(theme, cell.fg, Some(bg));
+                            let current = if live {
+                                super::readable_ink(theme, cell.fg, Some(bg))
+                            } else {
+                                cell.fg
+                            };
+                            let ink = match_page_contrast(theme, current, bg, reference, self.page);
                             last = Some((key, ink));
                             ink
                         }
@@ -172,6 +227,67 @@ impl ScreenGround {
             }
         }
     }
+}
+
+/// Keep the rendered ink if it already reads as well as on the page. The
+/// theme's body ink is the ceiling for a correction, including on Void,
+/// where a lighter ground can make the page contrast unattainable.
+fn match_page_contrast(
+    theme: &Theme,
+    ink: Color,
+    bg: Color,
+    page_ink: Color,
+    page: Color,
+) -> Color {
+    let body = theme.rest.base;
+    if ink == body {
+        return ink;
+    }
+    let (Some(fg), Some(bg), Some(reference), Some(page), Some(base)) =
+        (fixed_rgb(ink), fixed_rgb(bg), fixed_rgb(page_ink), fixed_rgb(page), fixed_rgb(body))
+    else {
+        // Terminal-defined colours have no measurable RGB value.
+        return ink;
+    };
+    let cap = contrast(base, bg);
+    let target = contrast(reference, page).min(cap);
+    if contrast(fg, bg) >= target {
+        return ink;
+    }
+    if target == cap {
+        return body;
+    }
+    if theme.profile == Profile::Ansi256 {
+        // Stay on this palette's own ramp on a terminal with discrete inks.
+        return [theme.rest.dim3, theme.rest.dim2, theme.rest.dim1]
+            .into_iter()
+            .find(|&step| {
+                fixed_rgb(step).is_some_and(|rgb| (target..=cap).contains(&contrast(rgb, bg)))
+            })
+            .unwrap_or(body);
+    }
+    // Moving toward black or white changes the ink's value without mixing
+    // another hue into an agent's colour. Body contrast still caps the result.
+    let endpoint = match theme.flavor.ground() {
+        Ground::Light => Color::Rgb(0, 0, 0),
+        Ground::Dark => Color::Rgb(255, 255, 255),
+    };
+    let current = Color::Rgb(fg.0, fg.1, fg.2);
+    let mut low = 0u16;
+    let mut high = 255u16;
+    let mut best = body;
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        let candidate = mix(endpoint, current, f64::from(mid) / 255.0);
+        let ratio = contrast(fixed_rgb(candidate).unwrap(), bg);
+        if ratio < target {
+            low = mid;
+        } else {
+            high = mid;
+            best = if ratio <= cap { candidate } else { body };
+        }
+    }
+    best
 }
 
 /// Keep fractional channel averages until the ink is mixed. Rounding the

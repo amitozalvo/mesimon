@@ -1157,6 +1157,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 // the lines past the first (T-1191), into the rows the zone
                 // was laid out short of, and the lines take theirs.
                 if grow > 0 {
+                    if let Some(screen) = &mut surface {
+                        screen.insert_rows(field_y + 1, grow);
+                    }
                     let cols = zone.x..zone.x + zone.width;
                     let buf = f.buffer_mut();
                     for y in (field_y + 1..zone.y + zone.height).rev() {
@@ -1188,6 +1191,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let x = if c.bare || buf.as_str().starts_with('!') { c.x } else { c.words_x };
                 let n = rows.len() as u16;
                 let rect = Rect { x, y: field_y, width: c.right - x, height: n };
+                if let Some(screen) = &mut surface {
+                    screen.clear_page_inks(rect);
+                }
                 f.render_widget(Paragraph::new(rows), rect);
                 let at = (x + cx.min(rect.width.saturating_sub(1)), field_y + cy);
                 f.set_cursor_position(at);
@@ -1216,6 +1222,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     let line =
                         delivery_row(theme, c, word, tier_word.as_deref(), cycles, lit, shell);
                     let rect = Rect { x: c.x, y: under, width: c.right - c.x, height: 1 };
+                    if let Some(screen) = &mut surface {
+                        screen.clear_page_inks(rect);
+                    }
                     f.render_widget(Paragraph::new(line), rect);
                 }
             }
@@ -1839,7 +1848,7 @@ fn draw_preview(
         // The zone's rows for the screen's rows `view`: the live window
         // from the seam down, the fade over it, the conversation's room.
         let prompt_row = shot.prompt_row();
-        let lay = |view: &[usize]| {
+        let lay = |view: &[usize], zone_h: usize, seam: bool, rule_ink: Color| {
             // A queued ask (T-1189): the closed box is its rule, the ask's
             // words and the row that says when they go, in the open field's
             // rows, so one row of words opens without a row moving. Only
@@ -1867,7 +1876,7 @@ fn draw_preview(
             // Without a visible prompt the open ask sits above the dialog.
             // Keep its words and delivery row below the decorative seam, even
             // when the dialog fills the pane or has no preceding fade rows.
-            let (live_n, bare_rows) = if gap > 0
+            let (live_n, bare_rows) = if seam
                 && !closed
                 && !prompt_row.is_some_and(|p| view[view.len() - live_n..].contains(&p))
             {
@@ -1911,17 +1920,17 @@ fn draw_preview(
         let trimmed = spinner.as_ref().map(|(rows, _)| {
             let mut view = view.clone();
             view.retain(|i| !(rows.start + 1..rows.end).contains(i));
-            let laid = lay(&view);
+            let laid = lay(&view, zone_h, gap > 0, rule_ink);
             (view, laid)
         });
-        let (spinner, view, Lay { queued, live_from, drawn_n, above, fade_n, top_n }) =
-            match trimmed {
-                Some((trimmed, laid)) if laid.top_n >= 2 => (spinner, trimmed, laid),
-                _ => {
-                    let laid = lay(&view);
-                    (None, view, laid)
-                }
-            };
+        let (spinner, view, layout) = match trimmed {
+            Some((trimmed, laid)) if laid.top_n >= 2 => (spinner, trimmed, laid),
+            _ => {
+                let laid = lay(&view, zone_h, gap > 0, rule_ink);
+                (None, view, laid)
+            }
+        };
+        let Lay { live_from, drawn_n, fade_n, top_n, .. } = layout;
         // The conversation keeps the rows over the window, resting on the
         // fade — at its foot until `{` asks for earlier, so a short one
         // reads into the pane rather than hanging under the heading; two
@@ -2023,36 +2032,67 @@ fn draw_preview(
             if let Some(surface) = surface {
                 surface.clear(f.buffer_mut());
             }
-            let mut raw: Vec<Line<'static>> = Vec::with_capacity(window_rows);
-            raw.resize(fade_pad, Line::default());
-            for r in 0..fade_n {
-                let row = &shot.rows[view[above - fade_n + r]];
-                let ground = surface.as_ref().map_or(ground::FadeGround::Flat(theme.bg), |g| {
-                    g.fade_ground((fade_pad + r) as u16)
-                });
-                raw.push(faded_line(theme, row, live::fade_keep(r, fade_n), ground));
-            }
-            // The box, closed (T-1156): one rule in the box's place, with
-            // the key that opens it — no field to be typed in, and no
-            // state or facts, which the agent's own footer under it shows
-            // (T-1175) — and the pane's rows over and under it as they
-            // are. Open, the pane's own rules frame the field as before.
-            raw.extend(view[live_from..].iter().flat_map(|&i| {
-                let row = &shot.rows[i];
-                match boxed {
-                    _ if trust_keys == Some(i) => vec![trust_rule(app, box_w, rule_ink)],
-                    _ if spinner.as_ref().is_some_and(|(rows, _)| rows.start == i) => spinner
-                        .as_ref()
-                        .map(|(_, row)| live_line(theme, row, deep.or(theme.bg)))
-                        .into_iter()
-                        .collect(),
-                    Some((top, ..)) if closed && i == top => {
-                        queued.clone().unwrap_or_else(|| vec![closed_rule(app, 0, box_w, rule_ink)])
+            let pane_lines = |screen: Option<&ScreenGround>, ink_layout: &Lay, rule_ink| {
+                let ink_ground = if screen.is_some() { deep } else { theme.bg };
+                let mut raw = Vec::with_capacity(window_rows);
+                raw.resize(fade_pad, Line::default());
+                // Keep the source row aligned even when None fits more of the
+                // fade, the live dialog, or the queued ask above its footer.
+                let fade_start = ink_layout.above - ink_layout.fade_n;
+                for r in 0..fade_n {
+                    let source = layout.above - fade_n + r;
+                    let row = &shot.rows[view[source]];
+                    if source >= ink_layout.live_from {
+                        raw.push(live_line(theme, row, ink_ground));
+                        continue;
                     }
-                    Some((top, _, bottom)) if closed && (top..=bottom).contains(&i) => Vec::new(),
-                    _ => vec![live_line(theme, row, deep.or(theme.bg))],
+                    let keep = if (fade_start..ink_layout.above).contains(&source) {
+                        live::fade_keep(source - fade_start, ink_layout.fade_n)
+                    } else {
+                        live::fade_keep(r, fade_n)
+                    };
+                    let ground = screen.map_or(ground::FadeGround::Flat(theme.bg), |g| {
+                        g.fade_ground((fade_pad + r) as u16)
+                    });
+                    raw.push(faded_line(theme, row, keep, ground));
                 }
-            }));
+                // The box, closed (T-1156): one rule in the box's place, with
+                // the key that opens it — no field to be typed in, and no
+                // state or facts, which the agent's own footer under it shows
+                // (T-1175) — and the pane's rows over and under it as they
+                // are. Open, the pane's own rules frame the field as before.
+                raw.extend(view[live_from..].iter().flat_map(|&i| {
+                    let row = &shot.rows[i];
+                    match boxed {
+                        _ if trust_keys == Some(i) => vec![trust_rule(app, box_w, rule_ink)],
+                        _ if spinner.as_ref().is_some_and(|(rows, _)| rows.start == i) => spinner
+                            .as_ref()
+                            .map(|(_, row)| live_line(theme, row, ink_ground))
+                            .into_iter()
+                            .collect(),
+                        Some((top, ..)) if closed && i == top => layout
+                            .queued
+                            .as_ref()
+                            .and(ink_layout.queued.as_ref())
+                            .cloned()
+                            .unwrap_or_else(|| vec![closed_rule(app, 0, box_w, rule_ink)]),
+                        Some((top, _, bottom)) if closed && (top..=bottom).contains(&i) => {
+                            Vec::new()
+                        }
+                        _ => vec![live_line(theme, row, ink_ground)],
+                    }
+                }));
+                raw
+            };
+            let raw = pane_lines(surface.as_ref(), &layout, rule_ink);
+            if let Some(screen) = surface {
+                // None can fit an extra fade row on a short screen. Compare
+                // the actual ink of the same pane row in each layout.
+                let page_rule = page_rule_ink(theme);
+                let page_layout = lay(&view, zone_h + gap, false, page_rule);
+                let plain = pane_lines(None, &page_layout, page_rule);
+                screen.remember_page_inks(&raw, &plain);
+            }
             f.render_widget(Paragraph::new(raw), Rect { width: pane_width, ..rect });
             app.live_rect.set(Some(window));
             // No cursor in the pane's picture: the terminal's cursor blinks,

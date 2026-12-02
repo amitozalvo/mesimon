@@ -160,3 +160,221 @@ fn the_editor_above_a_dialog_stays_inside_the_agent_screen() {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+/// The walk-agy screen, with an unsubmitted draft so that the disabled key
+/// and its explanation both sit directly on the terminal ground.
+fn check_ground_contrast(flavor: Flavor) {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+
+    let thought = "Checking the proof before running the layout tests.";
+    let (mut app, path) = agy_thinking_page(flavor.name(), thought);
+    app.theme = Theme::new(flavor, Profile::TrueColor);
+    let rule = "─".repeat(78);
+    // An agent's own status row can cross the 1.5:1 fallback on the page
+    // and miss it on the ground. Exercise both sides on every palette.
+    let shades: String = (0..=255).step_by(4).map(|v| format!("\x1b[38;2;{v};{v};{v}mx")).collect();
+    let raw = format!(
+        "{thought}\n\n• Read(proof.md)\n• Bash(cargo test)\n⣿ Running command... 2s\n{rule}\n> unfinished\n{rule}\n{shades}"
+    );
+    app.live = Some(Live::fixed(
+        uuid_n(31),
+        Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((12, 6)) },
+    ));
+    let page = app.theme.bg.unwrap();
+    let base = app.theme.rest.base;
+    let ratio = |fg, bg| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+    let find = |frame: &ratatui::buffer::Buffer, word: &str| {
+        let lines = lines_of(frame);
+        let (y, row) = lines
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains(word))
+            .unwrap_or_else(|| panic!("missing {word} on {flavor:?}: {lines:#?}"));
+        let x = row[..row.find(word).unwrap()].chars().count();
+        frame[(x as u16, y as u16)].clone()
+    };
+    app.seed_pref(|p| p.screen.style = AgentScreen::None);
+    let none = cells(&app, 120, 30);
+    for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
+        for reach in [0, 5] {
+            app.seed_pref(|p| {
+                p.screen.style = style;
+                p.screen.reach = reach;
+                p.screen.depth = 100;
+            });
+            let frame = cells(&app, 120, 30);
+            let status = |buf: &ratatui::buffer::Buffer| {
+                lines_of(buf).iter().position(|r| r.starts_with(" xxxxx")).expect("agent greys")
+                    as u16
+            };
+            let (before_y, after_y) = (status(&none), status(&frame));
+            for x in 1..=64 {
+                let old = &none[(x, before_y)];
+                let new = &frame[(x, after_y)];
+                let target = ratio(old.fg, page).min(ratio(base, new.bg));
+                assert!(ratio(new.fg, new.bg) >= target, "{flavor:?} {style:?} agent grey {x}");
+            }
+            for word in [
+                "Read(proof.md)",
+                "Bash(cargo test)",
+                "Running command",
+                "shift+enter ",
+                "held ∙",
+                "----",
+            ] {
+                let old = find(&none, word);
+                let new = find(&frame, word);
+                let target = ratio(old.fg, page).min(ratio(base, new.bg));
+                let actual = ratio(new.fg, new.bg);
+                assert!(
+                    actual >= target,
+                    "{flavor:?} {style:?} reach {reach} {word}: {actual:.4} < {target:.4}"
+                );
+                if word == "Running command" {
+                    assert_eq!(new.fg, base, "{flavor:?}: the body ink stays itself");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+macro_rules! theme_contrast {
+    ($($name:ident: $flavor:ident),+ $(,)?) => {
+        $(#[test]
+        fn $name() { check_ground_contrast(Flavor::$flavor); })+
+    };
+}
+
+theme_contrast! {
+    contrast_chalk: Chalk, contrast_solarized: Solarized, contrast_latte: Latte,
+    contrast_gruvbox_light: GruvboxLight, contrast_graphite: Graphite, contrast_void: Void,
+    contrast_blue: Blue, contrast_amber: Amber, contrast_green: Green, contrast_nord: Nord,
+    contrast_mocha: Mocha, contrast_tokyo: Tokyo, contrast_rose: Rose, contrast_gruvbox: Gruvbox,
+    contrast_ice: Ice,
+}
+
+#[test]
+fn the_ground_keeps_queued_and_multiline_editor_inks_readable() {
+    use crate::live::{contrast, fixed_rgb};
+
+    let (mut app, path) = app_live("ground-queued", false);
+    app.theme = Theme::new(Flavor::Chalk, Profile::TrueColor);
+    app.rich_keys = true;
+    app.pending = vec![queued_words(3, &["T-3"], "queued words")];
+    let page = app.theme.bg.unwrap();
+    let base = app.theme.rest.base;
+    let ratio = |fg, bg| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+    for editor in [false, true] {
+        if editor {
+            ask_field_on(&mut app, ulid_n(3), "typed words\nsecond line", true, false);
+        }
+        app.seed_pref(|p| p.screen.style = AgentScreen::None);
+        let none = cells(&app, 120, 30);
+        app.seed_pref(|p| {
+            p.screen.style = AgentScreen::Shoreline;
+            p.screen.reach = 5;
+        });
+        let styled = cells(&app, 120, 30);
+        let rows = lines_of(&styled);
+        let words: &[&str] = if editor {
+            &["typed words", "second line", "queued", "shift+tab"]
+        } else {
+            &["❯  queued words", "queued words", "after its turn", "^y send now"]
+        };
+        for &word in words {
+            let (y, row) = rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.contains(word))
+                .unwrap_or_else(|| panic!("{word}: {rows:#?}"));
+            let x = row[..row.find(word).unwrap()].chars().count() as u16;
+            let old = &none[(x, y as u16)];
+            let new = &styled[(x, y as u16)];
+            assert_eq!(old.symbol(), new.symbol());
+            assert!(
+                ratio(new.fg, new.bg) >= ratio(old.fg, page).min(ratio(base, new.bg)),
+                "{word}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn page_contrast_when_the_seam_clips_a_fade_row() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+    let (mut app, path) = app_live("ground-short", false);
+    app.theme = Theme::new(Flavor::Chalk, Profile::TrueColor);
+    let rule = "─".repeat(78);
+    let raw = format!(
+        "oldest\nolder\nthird\nsecond\nnewest\n{rule}\n❯ \n{rule}\n{}",
+        (0..12).map(|i| format!("status {i}")).collect::<Vec<_>>().join("\n")
+    );
+    app.live = Some(Live::fixed(
+        uuid_n(31),
+        Shot { rows: crate::live::parse(&raw), cols: 80, cursor: Some((2, 6)) },
+    ));
+    let page = app.theme.bg.unwrap();
+    let ratio = |fg, bg| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+    // At this height "second" fits in both fades, but None fits one more
+    // preceding row. Comparing the same ordinal would accept 3.09 vs 5.02.
+    let cell = |app: &App| {
+        let buf = cells(app, 120, 25);
+        let y = lines_of(&buf).iter().position(|r| r.trim_start().starts_with("second")).unwrap();
+        buf[(1, y as u16)].clone()
+    };
+    app.seed_pref(|p| p.screen.style = AgentScreen::None);
+    let old = cell(&app);
+    app.seed_pref(|p| p.screen.style = AgentScreen::Horizon);
+    let new = cell(&app);
+    let target = ratio(old.fg, page).min(ratio(app.theme.rest.base, new.bg));
+    assert!(ratio(new.fg, new.bg) >= target);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn authored_dim_text_meets_the_local_target_across_the_edge_ramp() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+
+    let (mut app, path) = app_live("ground-authored", false);
+    let rule = "─".repeat(85);
+    let raw = format!("{rule}\n❯ \n{rule}\n\x1b[38;5;244m{}\x1b[0m", "x".repeat(85));
+    app.live = Some(Live::fixed(
+        uuid_n(31),
+        Shot { rows: crate::live::parse(&raw), cols: 85, cursor: Some((2, 1)) },
+    ));
+    for profile in [Profile::TrueColor, Profile::Ansi256] {
+        app.theme = Theme::new(Flavor::Solarized, profile);
+        app.seed_pref(|p| p.screen.style = AgentScreen::None);
+        let none = cells(&app, 120, 30);
+        app.seed_pref(|p| {
+            p.screen.style = AgentScreen::Shoreline;
+            p.screen.reach = 5;
+        });
+        let frame = cells(&app, 120, 30);
+        let y = lines_of(&frame).iter().position(|r| r.starts_with(" xxx")).unwrap() as u16;
+        let rgb = |color| fixed_rgb(color).unwrap();
+        for x in 1..=85 {
+            let prev = &none[(x, y)];
+            let new = &frame[(x, y)];
+            assert_eq!((prev.symbol(), new.symbol()), ("x", "x"));
+            let bg = rgb(new.bg);
+            let cap = contrast(rgb(app.theme.rest.base), bg);
+            let target = contrast(rgb(prev.fg), rgb(app.theme.bg.unwrap())).min(cap);
+            let current = contrast(rgb(prev.fg), bg);
+            if current >= target {
+                assert_eq!(new.fg, prev.fg, "already readable {profile:?} x={x}");
+            } else {
+                assert!((target..=cap).contains(&contrast(rgb(new.fg), bg)), "{profile:?} x={x}");
+            }
+            if profile == Profile::Ansi256 {
+                assert!(matches!(new.fg, Color::Indexed(_)));
+            } else {
+                let (r, g, b) = rgb(new.fg);
+                assert!(r == g && g == b, "Solarized's body tint leaked into the agent's grey");
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
