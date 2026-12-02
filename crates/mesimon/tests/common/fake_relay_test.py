@@ -377,7 +377,7 @@ class Collect(unittest.TestCase):
     def test_a_held_hosts_collected_and_discard_change_nothing(self):
         h = self.record(2, held=True)
         h["mail"]["m00"]["stage"] = "sent"
-        self.assertIsNone(take_collected(h, {"id": "m00"}))
+        self.assertIsNone(take_collected(h, "phone", {"id": "m00"}))
         self.assertEqual(h["mail"]["m00"]["stage"], "sent")
         self.assertNotIn("receipt", h["mail"]["m00"])
         self.assertFalse(take_discard(h, "m01", "phone"))
@@ -386,14 +386,34 @@ class Collect(unittest.TestCase):
     def test_a_served_hosts_collected_and_discard_take_effect(self):
         h = self.record(2)
         receipt = {"id": "m00"}
-        self.assertIs(take_collected(h, receipt), h["mail"]["m00"])
+        self.assertIs(take_collected(h, "phone", receipt), h["mail"]["m00"])
         self.assertEqual(h["mail"]["m00"]["stage"], "answered")
         self.assertIs(h["mail"]["m00"]["receipt"], receipt)
-        self.assertIsNone(take_collected(h, {"id": "nope"}))
+        self.assertIsNone(take_collected(h, "phone", {"id": "nope"}))
         self.assertFalse(take_discard(h, "m01", "laptop"), "another browser's envelope")
         self.assertEqual(h["mail"]["m01"]["stage"], "waiting")
         self.assertTrue(take_discard(h, "m01", "phone"))
         self.assertEqual(h["mail"]["m01"]["stage"], "gone")
+
+    def test_a_collected_naming_another_browser_changes_nothing(self):
+        h = self.record(1)
+        h["mail"]["m00"]["stage"] = "sent"
+        self.assertIsNone(take_collected(h, "laptop", {"id": "m00"}))
+        self.assertEqual(h["mail"]["m00"]["stage"], "sent")
+        self.assertNotIn("receipt", h["mail"]["m00"])
+
+    def test_a_terminal_receipt_is_never_replaced(self):
+        h = self.record(2)
+        first = {"id": "m00", "n": 1}
+        self.assertIs(take_collected(h, "phone", first), h["mail"]["m00"])
+        self.assertIsNone(take_collected(h, "phone", {"id": "m00", "n": 2}))
+        self.assertIs(h["mail"]["m00"]["receipt"], first)
+        self.assertFalse(take_discard(h, "m00", "phone"), "an answered envelope stays answered")
+        self.assertEqual(h["mail"]["m00"]["stage"], "answered")
+        self.assertTrue(take_discard(h, "m01", "phone"))
+        self.assertIsNone(take_collected(h, "phone", {"id": "m01"}), "a gone envelope stays gone")
+        self.assertEqual(h["mail"]["m01"]["stage"], "gone")
+        self.assertNotIn("receipt", h["mail"]["m01"])
 
     def test_a_held_boards_shelf_reads_empty_and_is_kept(self):
         h = self.record()

@@ -764,6 +764,29 @@ impl Daemon {
         }
     }
 
+    /// The bridge printed every frame it was handed up to `ack` (its
+    /// cumulative ack): those leave the queue, and their ids are returned.
+    /// A frame withheld from it meanwhile (T-1679, Astra round 9 H4a), a
+    /// phone's held ahead of a ping, was never handed, so stays queued and
+    /// untaken. An `ack` that names no handed frame drops nothing.
+    pub(super) fn mod_acked(&mut self, session: uuid::Uuid, ack: &str) -> Vec<String> {
+        let Some(queue) = self.modroad.outbox.get_mut(&session) else { return Vec::new() };
+        let Some(at) = queue.iter().position(|q| q.frame.id == ack && q.sent) else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        let mut i = 0;
+        queue.retain(|q| {
+            let gone = i <= at && q.sent;
+            i += 1;
+            if gone {
+                taken.push(q.frame.id.clone());
+            }
+            !gone
+        });
+        taken
+    }
+
     /// Whether the frame `id` queued for `session` was handed to a bridge,
     /// or is gone from the queue because the bridge acked it.
     pub(super) fn mod_frame_handed(&self, session: uuid::Uuid, id: &str) -> bool {
@@ -795,12 +818,7 @@ impl Daemon {
                 return Response::Err { message: "not this session's pane".into() };
             }
         }
-        let mut taken = Vec::new();
-        if let (Some(ack), Some(queue)) = (ack, self.modroad.outbox.get_mut(&session)) {
-            if let Some(at) = queue.iter().position(|q| q.frame.id == ack) {
-                taken.extend(queue.drain(..=at).map(|q| q.frame.id));
-            }
-        }
+        let taken = ack.map(|ack| self.mod_acked(session, &ack)).unwrap_or_default();
         // A newer poll takes the seat: the older one is told, and its bridge
         // (a straggler, or this bridge's own dead connection) goes.
         if let Some(old) = self.modroad.waiters.remove(&session) {

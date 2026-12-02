@@ -309,6 +309,42 @@ test('a fill the engine does not take is reported refused, with a reason (T-601)
   expect(JSON.parse(reports[0].stdin)).toEqual({ outcome: 'refused', reason: 'not_filled' })
 })
 
+test('a fill that throws is unknown, never refused; a read that throws is refused (T-1679)', async ($, on) => {
+  mock.env(on, ENV)
+  const runs = recordRuns(on)
+  on('prompt.read', () => ({ value: { text: '', cursor: 0 } }) as any)
+  on('prompt.fill', () => {
+    throw new Error('the box went away')
+  })
+  bridgeSaying(on, [JSON.stringify({ id: '01J', kind: 'fill', text: 'go' })])
+  on('session.start', () => ({ cwd: '/repo' }) as any)
+  await $.session.start({ cwd: '/repo' } as any)
+  await settle()
+  const reports = runs.filter(r => r.argv.includes('ModFill'))
+  expect(reports.map(reasonOf)).toEqual(['01J'])
+  expect(JSON.parse(reports[0].stdin).outcome).toBe('unknown')
+})
+
+test('a fill whose box cannot be read is refused, nothing filled (T-1679)', async ($, on) => {
+  mock.env(on, ENV)
+  const runs = recordRuns(on)
+  let fills = 0
+  on('prompt.read', () => {
+    throw new Error('no composer')
+  })
+  on('prompt.fill', () => {
+    fills += 1
+    return { isFilled: true } as any
+  })
+  bridgeSaying(on, [JSON.stringify({ id: '01K', kind: 'fill', text: 'go' })])
+  on('session.start', () => ({ cwd: '/repo' }) as any)
+  await $.session.start({ cwd: '/repo' } as any)
+  await settle()
+  expect(fills).toBe(0)
+  const reports = runs.filter(r => r.argv.includes('ModFill'))
+  expect(JSON.parse(reports[0].stdin).outcome).toBe('refused')
+})
+
 const QUESTIONS = [{
   question: 'Which colour?', header: 'Colour', multiSelect: false,
   options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }],

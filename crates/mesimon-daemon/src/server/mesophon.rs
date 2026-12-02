@@ -147,6 +147,11 @@ struct Filed {
 }
 /// Where a retirement the relay has not heard waits (`Retired`).
 const RETIRED_FILE: &str = "mesophon-retired.json";
+/// Present while a retirement may be owed for a board this build cannot
+/// name (T-1679, Astra round 9 H1): `mesophon-retired.json` unreadable, or
+/// Remote Control disabled while `mesophon.json` was barred. Until it goes,
+/// this computer is never said retired to the seat.
+const RETIRE_UNKNOWN_FILE: &str = "mesophon-retired-unknown";
 /// How many filed envelopes `Stored::filed` remembers.
 const FILED_KEEP: usize = 256;
 /// The ordinary reply cap, before the live channel's envelope and seal.
@@ -446,6 +451,11 @@ struct Pending {
     /// whose words they are holds and withdraws them as a live Queue's
     /// would, and their receipt was the letter's, so `command` names none.
     mail: bool,
+    /// The owed delivery already on the session when this one was made
+    /// (its `receipt_id`, T-1679, Astra round 9 H4b): a taken submit
+    /// waiting for its prompt. That prompt's ack is not this delivery's,
+    /// so it neither settles nor drops it.
+    behind: Option<ulid::Ulid>,
 }
 
 impl Pending {
@@ -469,6 +479,9 @@ pub(super) struct Control {
     pub(super) stored: Option<Stored>,
     /// A disabled board the relay has not yet heard is empty (T-698).
     retired: Option<Retired>,
+    /// A retirement may be owed for a board not known here (T-1679):
+    /// `RETIRE_UNKNOWN_FILE` is on disk.
+    retire_unknown: bool,
     barred: bool,
     pub(super) keys: Option<mesimon_team::crypto::DeviceKeys>,
     identity: Option<String>,
@@ -679,6 +692,7 @@ impl Control {
             jobs: None,
             generation: 0,
             retired: None,
+            retire_unknown: false,
             stored: None,
             barred: false,
             keys: None,
@@ -851,9 +865,23 @@ impl Daemon {
             self.control.dialogs_written = crate::dialogs::text(&dialogs);
         }
         self.control.persisted_dialogs = dialogs.into_iter().collect();
-        self.control.retired = std::fs::read(self.paths.state_dir.join(RETIRED_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        // A retirement that does not read is one still owed, for a board
+        // not known (T-1679, Astra round 9 H1): never a retirement done.
+        let unknown = self.paths.state_dir.join(RETIRE_UNKNOWN_FILE);
+        self.control.retire_unknown = !matches!(std::fs::metadata(&unknown), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        self.control.retired = match std::fs::read(self.paths.state_dir.join(RETIRED_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            read => {
+                let r = read.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                if r.is_none() {
+                    // The unreadable file stays until the marker is written:
+                    // a later retirement overwrites it only after that.
+                    let _ = self.control_retire_unknown();
+                    self.control.retire_unknown = true;
+                }
+                r
+            }
+        };
         match std::fs::read(self.paths.state_dir.join("mesophon.json")) {
             Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
                 Ok(s)
@@ -879,11 +907,25 @@ impl Daemon {
         self.control_seat_restore_after_start();
         self.team_seat_read();
     }
+    /// Record that a retirement may be owed for a board not known here
+    /// (T-1679): durable before anything that could forget it.
+    fn control_retire_unknown(&mut self) -> anyhow::Result<()> {
+        store::write_atomic(&self.paths.state_dir.join(RETIRE_UNKNOWN_FILE), "", 0o600)?;
+        self.control.retire_unknown = true;
+        Ok(())
+    }
     /// Record, or with `None` clear, the board the relay must hear is empty.
     fn control_retire(&mut self, retired: Option<Retired>) -> anyhow::Result<()> {
         let path = self.paths.state_dir.join(RETIRED_FILE);
         match &retired {
-            Some(r) => store::write_atomic(&path, &serde_json::to_string(r)?, 0o600)?,
+            Some(r) => {
+                // An unreadable retirement read at start is overwritten here:
+                // what it owed is kept unknown first (T-1679).
+                if self.control.retire_unknown {
+                    self.control_retire_unknown()?;
+                }
+                store::write_atomic(&path, &serde_json::to_string(r)?, 0o600)?
+            }
             None => match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
@@ -1004,6 +1046,10 @@ impl Daemon {
                     if self.control_retire(Some(retired)).is_err() {
                         return fail("could not disable Mesophon");
                     }
+                } else if self.control.barred && self.control_retire_unknown().is_err() {
+                    // Barred, the board in force is not known here (T-1679,
+                    // Astra round 9 H1): its retirement is owed, unknown.
+                    return fail("could not disable Mesophon");
                 }
                 self.control.mail_held.clear();
                 match std::fs::remove_file(self.paths.state_dir.join("mesophon.json")) {
@@ -6335,6 +6381,7 @@ impl Daemon {
                 pasted: false,
                 send_now_receipt: None,
                 mail: true,
+                behind: self.owed.get(&id).map(|o| o.receipt_id),
             },
         );
         self.feed.board(by.actor(), "mesophon_prompt_mail", Some(ticket));
@@ -7489,6 +7536,7 @@ impl Daemon {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: self.owed.get(&id).map(|o| o.receipt_id),
         };
         let reply = if queued {
             self.forget_queued(ticket, "queued_ask_replaced", "mesophon", "person");
@@ -7585,6 +7633,7 @@ impl Daemon {
                             pasted: false,
                             send_now_receipt: None,
                             mail: false,
+                            behind: None,
                         },
                     );
                     // A bridge that was waiting holds the mod frame already.
@@ -7664,6 +7713,7 @@ impl Daemon {
                         pasted: false,
                         send_now_receipt: receipt,
                         mail: false,
+                        behind: self.owed.get(&id).map(|o| o.receipt_id),
                     },
                 );
                 None
@@ -7800,6 +7850,12 @@ impl Daemon {
             return false;
         }
         true
+    }
+    /// Whether the phone's delivery pending on `id` is the one the owed
+    /// entry `receipt` carries (T-1679, Astra round 9 H4b), not one made
+    /// behind it: only then does that entry's ack or end settle it.
+    pub(super) fn control_rides(&self, id: uuid::Uuid, receipt: ulid::Ulid) -> bool {
+        self.control.pending.get(&id).is_some_and(|p| p.behind != Some(receipt))
     }
     pub(super) fn control_pasted(&mut self, id: uuid::Uuid) {
         if let Some(p) = self.control.pending.get_mut(&id) {
@@ -8325,7 +8381,9 @@ impl Daemon {
                 applied: Some(self.control.seat.acked.clone()),
                 reader,
                 grants: Vec::new(),
-                retired: unpruned.is_none() && !barred,
+                // A retirement owed for a board not known (T-1679, Astra
+                // round 9 H1) is no retirement done either.
+                retired: unpruned.is_none() && !barred && !self.control.retire_unknown,
             });
         }
         let me = public.map(|p| p.id().to_hex());
@@ -14716,6 +14774,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
                 pasted: false,
                 send_now_receipt: Some((grant, device, 6)),
                 mail: false,
+                behind: None,
             },
         );
         control.remember(grant, 5, Reply::delivery("queued"));
@@ -22140,6 +22199,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: None,
         };
         b.d.control.pending.insert(id, pending);
         assert!(b.d.control_delivery_held(id));
@@ -22192,6 +22252,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: None,
         };
         b.d.control.pending.insert(id, pending);
         let mut behind = b.d.queued[0].clone();
@@ -22280,6 +22341,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: None,
         };
         b.d.control.pending.insert(id, pending);
         let words = super::super::Parked { text: "words".into(), brief: false, title: false };
@@ -22744,6 +22806,72 @@ mod seat_control_tests {
         assert_eq!(b.d.control.generation, generation);
     }
 
+    // ---------------------------------------------------- T-1679, Astra round 9
+
+    /// H1: a retirement disabled offline whose file does not read at the
+    /// next start (an I/O or decode failure) is owed for a board not known:
+    /// this computer is never said retired, across a further restart and a
+    /// later retirement that overwrites the file.
+    #[test]
+    fn an_unreadable_retirement_is_unknown_never_retired() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let me = b.host.id().to_hex();
+        let _ = b.d.control_local(LocalAction::Disable);
+        let dir = b.d.paths.state_dir.clone();
+        assert!(dir.join(RETIRED_FILE).exists(), "retiring");
+        // Decode failure.
+        std::fs::write(dir.join(RETIRED_FILE), b"{not json").unwrap();
+        b.d.control_start();
+        assert!(b.d.control.retired.is_none() && b.d.control.retire_unknown);
+        let own = own_entry(&b.d, &me);
+        assert!(own.control_board.is_empty() && !own.retired, "unknown, never retired");
+        // Kept on disk: the next start reads it unknown even once the
+        // unreadable file is gone.
+        std::fs::remove_file(dir.join(RETIRED_FILE)).unwrap();
+        b.d.control.retire_unknown = false;
+        b.d.control_start();
+        assert!(!own_entry(&b.d, &me).retired, "durable");
+        // An I/O failure (a directory where the file is) reads the same.
+        std::fs::remove_file(dir.join(RETIRE_UNKNOWN_FILE)).unwrap();
+        std::fs::create_dir(dir.join(RETIRED_FILE)).unwrap();
+        b.d.control_start();
+        assert!(b.d.control.retire_unknown, "read error");
+        assert!(dir.join(RETIRE_UNKNOWN_FILE).exists(), "marked on disk");
+        std::fs::remove_dir(dir.join(RETIRED_FILE)).unwrap();
+        // A later retirement, pruned by the relay, leaves the unknown one.
+        let _ = b.d.control_local(LocalAction::Enable);
+        let _ = b.d.control_local(LocalAction::Disable);
+        let generation = b.d.control.generation;
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
+        assert!(b.d.control.retired.is_none(), "pruned");
+        assert!(!own_entry(&b.d, &me).retired, "the unknown board is still owed");
+    }
+
+    /// H1: Remote Control disabled while `mesophon.json` is barred (nothing
+    /// stored, so no retirement names its board) leaves the retirement owed
+    /// for a board not known, on disk: never said retired, now or after a
+    /// restart.
+    #[test]
+    fn disabling_a_barred_board_is_unknown_never_retired() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let me = b.host.id().to_hex();
+        b.d.control.stored = None;
+        b.d.control.barred = true;
+        b.d.control.retired = None;
+        let Response::Mesophon { .. } = b.d.control_local(LocalAction::Disable) else {
+            panic!("disable")
+        };
+        assert!(!b.d.control.barred);
+        let own = own_entry(&b.d, &me);
+        assert!(own.control_board.is_empty() && !own.retired, "unknown, never retired");
+        assert!(b.d.paths.state_dir.join(RETIRE_UNKNOWN_FILE).exists(), "durable");
+        b.d.control.retire_unknown = false;
+        b.d.control_start();
+        assert!(!own_entry(&b.d, &me).retired, "after a restart");
+    }
+
     /// A phone's letter of words for the session `id` on `ticket`, filed:
     /// its answer.
     fn file_letter(b: &mut Bed, id: uuid::Uuid, ticket: ulid::Ulid) -> Reply {
@@ -23123,6 +23251,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: None,
         };
         b.d.control.pending.insert(id, p);
         assert!(b.d.prepare_staged_queue(id, op, Some("elsewhere"), None).is_err());
@@ -23529,6 +23658,146 @@ mod seat_control_tests {
         answer_until_live(&mut b);
         b.d.settle_owed(now_ms());
         assert!(rx.try_recv().is_ok(), "handed once served");
+    }
+
+    // ---------------------------------------------------- T-1679, Astra round 9
+
+    /// H4a: the bridge's cumulative ack takes only frames it was handed. A
+    /// phone's submit withheld while the seat holds, a ping queued after it
+    /// and handed alone: the ping's ack leaves the submit queued, untaken
+    /// and unsettled, across the tick; served, the submit is handed out.
+    #[test]
+    fn a_bridges_ack_never_takes_a_withheld_submit() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        let ping = b.d.mod_enqueue(id, super::super::ModCommand::Ping);
+        assert_eq!(polled(&mut b, id), vec![ping.clone()], "the ping alone");
+        assert!(polled_after(&mut b, id, Some(&ping)).is_empty(), "withheld still");
+        assert!(!b.d.owed[&id].taken, "never handed, never taken");
+        assert!(!b.d.mod_frame_handed(id, &frame), "still queued");
+        assert!(b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11), None, "nothing said submitted");
+        b.d.settle_owed(now_ms());
+        assert!(!b.d.mod_frame_handed(id, &frame), "kept across the tick");
+        assert!(b.d.control.pending.contains_key(&id));
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()], "handed once served");
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
+    }
+
+    /// H4a: a prompt heard while a phone's submit waits unhanded (a local
+    /// prompt through the hook) is not its ack: the entry, the frame and
+    /// the phone's delivery stay, so the frame is still withheld while the
+    /// seat holds and goes once served.
+    #[test]
+    fn a_prompt_never_settles_an_unhanded_mod_frame() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        b.d.ack_owed(id, Some("the person's own words"));
+        assert!(b.d.owed.get(&id).is_some_and(|o| o.frame.as_deref() == Some(frame.as_str())));
+        assert!(b.d.control.pending.contains_key(&id), "the delivery kept");
+        assert_eq!(heard(&b, b.grant, 11), None, "nothing said submitted");
+        assert!(polled(&mut b, id).is_empty(), "still withheld while held");
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        // Handed, its prompt is its ack again.
+        b.d.ack_owed(id, Some("words"));
+        assert!(!b.d.owed.contains_key(&id));
+    }
+
+    /// H4b: a letter queued on a busy session behind a plain submit the
+    /// bridge took keeps its browser's delivery when that submit's prompt
+    /// is heard, as its queue entry stays: it goes under its grant, never
+    /// the automation's.
+    #[test]
+    fn a_letter_behind_a_taken_submit_keeps_its_delivery() {
+        let mut b = bed(&[]);
+        b.d.queued.clear();
+        b.d.owed.clear();
+        b.d.control.pending.clear();
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        let _rx = parked_bridge(&mut b, id);
+        let words = super::super::Parked { text: "earlier".into(), brief: false, title: false };
+        assert!(b.d.mod_submit(id, ticket, words, super::super::Ack::PROMPT));
+        let frame = b.d.owed[&id].frame.clone().unwrap();
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert!(b.d.owed[&id].taken);
+        // The earlier words went in before the letter came, not in its
+        // millisecond: an ack takes a queued ask from no later than its words.
+        b.d.owed.get_mut(&id).unwrap().sent_at = Some(now_ms() - 1_000);
+        let (id, _) = mailed_words(&mut b);
+        assert!(b.d.control.pending.get(&id).is_some_and(|p| p.mail));
+        b.d.ack_owed(id, Some("earlier"));
+        assert!(!b.d.owed.contains_key(&id), "the earlier submit acked");
+        assert_eq!(b.d.queued.len(), 1, "the letter queued still");
+        let p = b.d.control.pending.get(&id).expect("the letter's delivery kept");
+        assert!(p.mail && p.grant == b.grant);
+    }
+
+    /// H4a: a phone's fill its bridge acked whose report never comes in
+    /// time is settled `unknown`, nothing left in flight for the phone.
+    #[test]
+    fn an_acked_fill_unreported_in_time_is_unknown() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert!(b.d.owed[&id].taken && b.d.control.pending.contains_key(&id));
+        b.d.owed.get_mut(&id).unwrap().expires = Some(0);
+        b.d.settle_owed(now_ms());
+        assert!(!b.d.owed.contains_key(&id));
+        assert!(!b.d.control.pending.contains_key(&id), "nothing stuck");
+        assert!(!b.d.control_input_in_flight(id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+    }
+
+    /// H4a: a fill the mod reports thrown (`unknown`) may have left the
+    /// words in the box: nothing is sent again, no key, the phone hears
+    /// `unknown`; only the known `refused` sends them by `submit`.
+    #[test]
+    fn a_thrown_fill_is_unknown_never_resubmitted() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        fill_report(&mut b, id, &frame, "unknown");
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty(), "nothing resubmitted");
+        assert!(b.d.owed.get(&id).is_some_and(|o| o.filled && o.fill.is_some()));
+        assert!(!b.d.control.pending.contains_key(&id));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+        // The known `refused` goes by `submit`.
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        fill_report(&mut b, id, &frame, "refused");
+        let submit = b.d.owed[&id].frame.clone().unwrap();
+        assert_ne!(submit, frame);
+        assert_eq!(polled_after(&mut b, id, Some(&frame)), vec![submit]);
+    }
+
+    /// H4a: a fill's report that comes before its bridge's ack retires the
+    /// fill's frame: a bridge polling again with no ack (a new one, or the
+    /// old one's connection lost) is handed the refused fill's `submit`,
+    /// never the fill a second time.
+    #[test]
+    fn a_fill_reported_before_its_ack_is_never_handed_again() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        fill_report(&mut b, id, &frame, "refused");
+        let submit = b.d.owed[&id].frame.clone().unwrap();
+        assert_eq!(polled(&mut b, id), vec![submit], "the fill retired");
     }
 
     /// The mod's report on the `submit` frame `frame`: its outcome, and the
@@ -24005,6 +24274,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: None,
         };
         b.d.control.pending.insert(id, p);
         let reply = send_now(&mut b, ticket, id, 43);
@@ -24094,6 +24364,7 @@ mod seat_control_tests {
             pasted: false,
             send_now_receipt: None,
             mail: false,
+            behind: None,
         };
         b.d.control.pending.insert(id, p);
         b.d.control_cancel(id);

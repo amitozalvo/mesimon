@@ -671,6 +671,16 @@ impl Daemon {
         }
         let hex = record.object.to_hex();
         if state.revision(&hex).is_some_and(|r| record.revision <= r) {
+            // The author's own compatible record is its reader evidence at
+            // its own revision (T-1679, Astra round 9 H3), whatever a
+            // sibling's later copy of the object did to the body: its
+            // downgrade, if older, goes, and the body is not taken. Until
+            // `team.json` holds that, the record waits.
+            if matches!(&body.object, SharedObject::SeatControl(_))
+                && !self.control_seat_upgraded(author, record.revision)
+            {
+                return ApplyOutcome::Deferred;
+            }
             return ApplyOutcome::Rejected;
         }
         // A ticket's hands wait for the ticket itself.

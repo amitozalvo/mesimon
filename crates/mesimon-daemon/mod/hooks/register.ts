@@ -828,18 +828,22 @@ async function submitPrompt($: any, id: string, text: string) {
  */
 async function fillPrompt($: any, id: string, text: string) {
   let report: Record<string, unknown>
+  // A throw once the fill was asked for may have left the words in the box
+  // (T-1679): that is `unknown`, never the confirmed `refused`.
+  let filling = false
   try {
     const box: any = await $.prompt.read()
     if (typeof box?.text === 'string' && box.text.trim() !== '') {
       report = { outcome: 'refused', reason: 'draft' }
     } else {
+      filling = true
       const r: any = await $.prompt.fill({ text, mode: 'replace' })
       report = r?.isFilled
         ? { outcome: 'filled' }
         : { outcome: 'refused', reason: String(r?.refusal ?? 'not_filled') }
     }
   } catch (err) {
-    report = { outcome: 'refused', error: String(err) }
+    report = { outcome: filling ? 'unknown' : 'refused', error: String(err) }
   }
   await relay($, 'ModFill', id, report, false)
 }

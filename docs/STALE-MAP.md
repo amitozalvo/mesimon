@@ -58828,3 +58828,94 @@ Astra round 9 H7 and H8 (T-1624 note `01M8V3QTVJ6J4J9XRPV746WADA`, main `ad00d55
 - **Mutations**, each alone: 8 run, 7 red. They were: the ledger joined by order; the join keeping
   the older moment; the loser's worktree; spelling without worktree; spelling without exit; no
   shelf guard; the shelf unflagged. The eighth was the unreachable branch above.
+## Teams: Astra round-9 Rust invariants, mod bridge ack and fill, `fake_relay.py` receipts (T-1679, 2026-12-02)
+
+The mesimon-crates half of Astra round 9 (T-1624 note `01M8V3QTVJ6J4J9XRPV746WADA`). Nothing on
+the wire changes, and the `MESIMON_TEAMS=1` gate is unchanged. One file is new on disk,
+`mesophon-retired-unknown`, a marker with no content. `Pending.behind` lives in memory only.
+
+**What changed, by finding.**
+- **H1, a retirement nobody can name.**
+  - At start, `mesophon-retired.json` that fails to read or decode no longer reads as no
+    retirement. The marker `mesophon-retired-unknown` is written, and the unreadable file stays.
+  - Disable while `mesophon.json` is barred writes the same marker, since nothing stored names
+    the board then.
+  - While the marker stands, the computer's seat entry names no board and never says `retired`,
+    so a sibling keeps the board it last read.
+  - The marker is re-written before a later retirement overwrites the unreadable file. No
+    relay answer can clear it, because the board it stands for is not known here.
+- **H4a, the bridge's ack (`mod_acked`).** A cumulative ack drops only frames handed to the
+  bridge, up to the frame it names. A phone's submit withheld ahead of a handed ping stays
+  queued, untaken and unsettled across the tick. It is handed out once the seat serves again.
+- **H4a, a prompt against an unhanded frame.** `settle_prompt` takes no prompt as the ack of a
+  mod frame no bridge was handed. The entry, the frame and the phone's delivery stay, and the
+  crown's receipt reads the prompt as one it did not send.
+- **H4b, a letter behind a taken submit.**
+  - A phone delivery made while another owed entry is on the session records that entry's
+    receipt as `Pending.behind`. This covers a letter, a live Queue and a queue send-now.
+  - That entry's ack or expiry neither settles nor drops the delivery (`control_rides`). The
+    letter keeps its browser's grant for its own turn.
+- **H4a, fills.**
+  - A fill the bridge acked whose `ModFill` never comes in time settles the phone `unknown`, and
+    nothing is left in flight.
+  - The mod reports a throw after `$.prompt.fill` was called as `unknown`. A throw before it,
+    while reading the box, stays `refused`. Only `refused` is resubmitted.
+  - Any other outcome sends nothing again and presses no key. The entry is kept for its ack, and
+    the phone hears `unknown`.
+  - Any `ModFill` report retires the frames handed up to and including the fill, as the ack
+    would. A bridge that polls again before its ack is never handed the fill twice.
+- **H3, evidence below a sibling's floor.** A compatible seat-control record below the object's
+  applied revision (a sibling's later copy) still goes through `control_seat_upgraded` for its
+  author before it is refused. Its own revision lifts an older downgrade, saved first. A failed
+  save defers it, so finalization keeps it for a retry instead of dropping it.
+- **M6, `fake_relay.py`.**
+  - `collected` must name the envelope's own browser (`device` on the wire), and only a
+    `waiting` or `sent` envelope takes it.
+  - `discard` changes no terminal envelope either. An answered or gone receipt is never replaced.
+
+**Refuted.**
+- Withholding everything behind a held frame, so that what is handed stays a contiguous prefix.
+  A ping or a crown's frame would then wait out a phone's hold. Acking only handed frames is
+  enough.
+- Treating a prompt ahead of an unhanded frame as superseding it, with unqueue and `rejected`,
+  as a parked launch's words are. A crown's wake or ask on that frame would be lost. The frame
+  goes after the person's prompt instead.
+- A correlation check in `mod_taken`. A letter is refused while a frame is untaken
+  (`prompt_going_in`), so no `Pending` can sit behind it there.
+- A stamp of the owed receipt on `Pending` on every delivery road. Recording only the entry a
+  delivery was made behind touches three sites, not every road.
+
+**Tests changed.** The two `peer.rs` FIFO tests sent their prompt hook before any bridge had
+been handed the crown's frame, which a real bridge cannot do. They now poll first.
+
+**Mutations.** Each fix was reverted alone against its tests.
+- Rust: 15 run, 14 red.
+  - The survivor re-writes the marker before an overwrite. It matters only when the marker
+    write failed at start, which no unit bed can make happen without the overwrite failing too.
+- `fake_relay.py`: 3, all red.
+- `register.test.ts`: two cases, a throw from `fill` and a throw from `read`.
+
+**Checks.**
+- `cargo fmt --check` and `git diff --check`.
+- `cargo ut --no-fail-fast`, in two runs:
+  - The first: 2 reds. One was this ticket's new letter test, which raced the ack's
+    millisecond cutoff and was fixed by backdating the earlier submit. The other was
+    `working_relay_survives_descendant_eperm` (Codex runtime, EINVAL, untouched here), which
+    then passed alone three times. It is a named rerun.
+  - The final run: 4,772 passed, 1 red. The red was
+    `working_relay_survives_descendant_esrch`, the same Codex runtime pair. It passed alone
+    three times and is a named rerun.
+- `fake_relay_test.py`: 56 tests.
+- `mod_plugin` (`register.test.ts` on this machine's Claude Code) is green, and red with the
+  throw reported `refused` again.
+- E2E under `ci/test-run.py`:
+  - hooks road: the whole `mods` binary (32 tests); the five Teams and Mesophon board files
+    (9); `prompt_e2e` and `ask_queue_e2e` (15); and 9 `crown_e2e` tests that drive a refusal,
+    a re-send after Esc, a taken wake or a fill.
+  - mod road: `mod_turns_e2e` and `mod_bridge_e2e` (17), and the same 9 `crown_e2e` tests.
+  - All green but one, with no reruns.
+- **Pre-existing, not this ticket's.** On the mod road,
+  `crown_e2e::a_crown_ask_tracks_the_pane_and_the_paste_after_a_refused_submit` fails at its
+  "the successor's turn carries none of it" check, because the crown's own `unknown` wake
+  names the ask. It fails the same way with the daemon sources at `ad00d55d`.
+- The full workspace suite is owed after merge (`server.rs` outside its tests).

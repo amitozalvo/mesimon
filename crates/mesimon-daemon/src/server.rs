@@ -8444,6 +8444,16 @@ impl Daemon {
     pub(super) fn on_mod_fill(&mut self, id: uuid::Uuid, frame: &HookFrame) {
         let Some(fid) = frame.reason.as_deref() else { return };
         let outcome = frame.payload["outcome"].as_str().unwrap_or("");
+        // Taken before this report, by the bridge's own ack.
+        let was_taken =
+            self.owed.get(&id).is_some_and(|o| o.frame.as_deref() == Some(fid) && o.taken);
+        // The report is the mod's: it had the frame, and every frame handed
+        // before it (T-1679, Astra round 9 H4a). They leave the queue now,
+        // as the bridge's ack would, so a bridge polling again before that
+        // ack is never handed the fill a second time.
+        for taken in self.mod_acked(id, fid) {
+            self.mod_taken(id, &taken);
+        }
         let Some(key) =
             self.owed.get(&id).filter(|o| o.frame.as_deref() == Some(fid)).and_then(|o| o.fill)
         else {
@@ -8573,6 +8583,26 @@ impl Daemon {
         let said = frame.payload["reason"].as_str().or(frame.payload["error"].as_str());
         let why = said.map(|s| mesimon_core::text::cap_bytes(s, 120)).unwrap_or("refused");
         self.journal.line(&format!("mod fill {fid} for session {id}: {outcome}: {why}"));
+        // Only the known `refused` says the box was left as it was (T-1679,
+        // Astra round 9 H4a): a fill that threw, or any word this build does
+        // not read, may have left the words in the box. Nothing is sent
+        // again and no key follows; the entry waits for its ack, as after a
+        // key the board did not press, and the phone hears `unknown`.
+        if outcome != "refused" {
+            let ticket = self.owed.get(&id).map(|o| o.ticket);
+            if let Some(o) = self.owed.get_mut(&id) {
+                o.taken = true;
+                o.filled = true;
+            }
+            if phone {
+                self.control_pasted(id);
+                self.control_unconfirmed(id);
+            }
+            self.crown_ask_unread(id, fid, FILL_UNREAD);
+            self.feed.board_outcome("daemon", key.refused_word(), ticket, why);
+            self.persist_and_notify();
+            return;
+        }
         let Some(mut owed) = self.owed.remove(&id) else { return };
         let ticket = owed.ticket;
         // The crown's ask is not slowed to the turn's end behind its back
@@ -8606,7 +8636,7 @@ impl Daemon {
         // in the box are unknown. A grant gone takes them back.
         if phone {
             if self.control_delivery_held(id) {
-                if outcome == "refused" || !owed.taken {
+                if outcome == "refused" || !was_taken {
                     owed.parked = Some(words);
                     owed.mod_road = true;
                     owed.next_press = Some(now_ms() + SUBMIT_RETRY_MS);
@@ -9176,6 +9206,14 @@ impl Daemon {
     ) -> bool {
         let ahead_of_steer =
             self.owed.get(&id).is_some_and(|o| o.steer.is_some() && o.sent_at.is_none());
+        // A mod frame no bridge was handed (T-1679, Astra round 9 H4a): its
+        // words are not the agent's, so no prompt is their ack. The entry,
+        // its frame and the phone's delivery stay the frame's to settle.
+        let unhanded = self
+            .owed
+            .get(&id)
+            .and_then(|o| o.frame.as_deref())
+            .is_some_and(|f| !self.mod_frame_handed(id, f));
         // A `/` command or a `!` line acked off the screen (T-876, T-894)
         // is the box's own, not a prompt: words still unsent stay so, and
         // a queued ask stays queued.
@@ -9233,7 +9271,11 @@ impl Daemon {
                 });
             self.receipt_prompt(
                 id,
-                ahead.is_some() || ahead_of_launch || ahead_of_steer || ahead_of_codex_brief,
+                ahead.is_some()
+                    || ahead_of_launch
+                    || ahead_of_steer
+                    || ahead_of_codex_brief
+                    || unhanded,
             );
             // A prompt begins a turn of its own: only the notice's ack,
             // below, marks it as the notice's (T-1247).
@@ -9269,6 +9311,8 @@ impl Daemon {
             );
             self.control_unsent(id);
             changed = true;
+        } else if unhanded {
+            // Neither settled nor dropped: a person's prompt ahead of it.
         } else if let Some(owed) = self.drop_owed(id) {
             acked_owed = true;
             // A Codex crown's turn began while its wake was owed (T-918).
@@ -9303,7 +9347,11 @@ impl Daemon {
             }
             // A phone's words that waited for this pane (a relaunch onto
             // its tier pick, T-643, or a composer still coming up) went in.
-            self.control_submitted(id);
+            // Only this entry's own (T-1679, Astra round 9 H4b): a letter
+            // queued behind these words keeps its delivery for its turn.
+            if self.control_rides(id, owed.receipt_id) {
+                self.control_submitted(id);
+            }
             if let Some(ask) = owed.asked {
                 self.mark_turn(ticket, ask);
             }
@@ -9681,6 +9729,17 @@ impl Daemon {
                         );
                         self.mark_unsent(id, owed.sent.clone());
                         self.feed.board("daemon", "prompt_submit_unreceived", Some(owed.ticket));
+                    }
+                    // A fill the mod took and never reported in time
+                    // (T-1679, Astra round 9 H4a): whether its words stand
+                    // in the box is unknown, and so is the phone's delivery,
+                    // which leaves nothing in flight behind it.
+                    Some(_) if owed.fill.is_some() && !owed.filled => {
+                        if self.control_rides(id, owed.receipt_id) {
+                            self.control_pasted(id);
+                            self.control_unconfirmed(id);
+                        }
+                        self.feed.board("automation", "submit_unacked", Some(owed.ticket));
                     }
                     // Taken and queued behind a turn that is still running:
                     // the checkout stops counting it, as a paste's does.

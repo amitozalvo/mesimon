@@ -258,26 +258,33 @@ def host_left(h, conn):
         h["collecting"] = None
 
 
-def take_collected(h, receipt):
-    """A host's `collected` receipt on its board's record `h`: the mail it
-    answers, now answered, or None. A held host's receipt changes nothing
-    (T-1674, as the relay)."""
+MAIL_PENDING = ("waiting", "sent")
+
+
+def take_collected(h, device, receipt):
+    """A host's `collected` receipt on its board's record `h`, for the
+    envelope browser `device` sent: the mail it answers, now answered, or
+    None. A held host's receipt changes nothing (T-1674, as the relay); nor
+    does one naming another browser's envelope, or one for an envelope
+    already answered or gone, whose receipt stays (T-1679, as the relay)."""
     if h.get("held"):
         return None
     m = h["mail"].get(receipt["id"])
-    if m is not None:
-        m["stage"] = "answered"
-        m["receipt"] = receipt
+    if m is None or m["device"] != device or m["stage"] not in MAIL_PENDING:
+        return None
+    m["stage"] = "answered"
+    m["receipt"] = receipt
     return m
 
 
 def take_discard(h, mail_id, device):
     """A host's `discard` of one browser's envelope: gone, unless the host
-    is held (T-1674, as the relay). Returns whether it went."""
+    is held (T-1674, as the relay), the envelope is another browser's, or it
+    was already answered or gone (T-1679). Returns whether it went."""
     if h.get("held"):
         return False
     m = h["mail"].get(mail_id)
-    if m is None or m["device"] != device:
+    if m is None or m["device"] != device or m["stage"] not in MAIL_PENDING:
         return False
     m["stage"] = "gone"
     return True
@@ -1024,7 +1031,7 @@ def main():
                     elif kind == "collected" and board is not None:
                         h = control_board(board)
                         r = wire["receipt"]
-                        m = take_collected(h, r)
+                        m = take_collected(h, wire["device"], r)
                         if m is not None:
                             for p in state["peers"].values():
                                 if p["board"] == board and p["device"] == m["device"] and p.get("subscribed"):

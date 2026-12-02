@@ -5125,6 +5125,62 @@ fn a_downgrade_outlives_a_siblings_later_copy_and_a_restart() {
     }
 }
 
+/// T-1679 (Astra round 9 H3): the studio's compatible record at 7 lets its
+/// downgrade at 6 go though the laptop's copy at 8 was taken first and the
+/// object's floor refuses 7's body: live, and retained across the floor,
+/// where finalization drops it from the retry list. Its evidence is saved
+/// before it is refused; a failed save keeps it to retry.
+#[test]
+fn a_compatible_record_below_a_siblings_floor_still_lifts_its_downgrade() {
+    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    let object = ObjectId(SEAT_CONTROL_OBJECT);
+    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
+        host: keys.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
+        reader,
+        ..Default::default()
+    };
+    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
+    for (retained, blocked) in [(false, false), (true, false), (false, true)] {
+        let (mut b, studio, seat) = Bed::seat_pair();
+        let laptop = DeviceKeys::generate();
+        b.with_seat_mate(&laptop);
+        let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
+        let rules = SEAT_CONTROL_READER;
+        b.apply(b.seat_record(&studio, &seat, object, 5, copy(vec![entry(&studio, rules)])));
+        b.apply(b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)])));
+        assert_eq!(mark(&b), Some(6), "held");
+        let echo = vec![entry(&laptop, rules), entry(&studio, 3)];
+        let later = b.seat_record(&laptop, &seat, object, 8, copy(echo));
+        assert_eq!(b.d.team_receive_record(later), ApplyOutcome::Applied);
+        assert_eq!(mark(&b), Some(6), "the laptop's echo lifts nothing");
+        let back = b.seat_record(&studio, &seat, object, 7, copy(vec![entry(&studio, rules)]));
+        if blocked {
+            let path = b.d.paths.team_file();
+            block(&path);
+            assert_eq!(b.d.team_receive_record(back.clone()), ApplyOutcome::Deferred);
+            unblock(&path);
+            assert_eq!(mark(&b), Some(6), "kept until saved");
+            assert!(b.state().pending_records.iter().any(|p| p.matches(&back)), "to retry");
+            b.d.team.retry_at = 1;
+            b.d.team_retry_pending_records();
+        } else if retained {
+            let state = b.d.team.state.as_mut().unwrap();
+            state.pending_records.push(PendingRecord::deferred(back.clone()));
+            b.d.team.retry_at = 1;
+            b.d.team_retry_pending_records();
+        } else {
+            assert_eq!(b.d.team_receive_record(back.clone()), ApplyOutcome::Rejected);
+        }
+        assert_eq!(mark(&b), None, "lifted by its own 7");
+        assert_eq!(b.d.control.seat.author_revs.get(&studio.id().to_hex()), Some(&7));
+        let on_disk = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        assert!(on_disk.seat_control.downgraded.is_empty(), "saved");
+        assert!(!b.state().pending_records.iter().any(|p| p.matches(&back)));
+    }
+}
+
 /// T-1674 (Carbon B2): a rollback and the return from it, both retained,
 /// end unheld, the author's own newest record kept as its last. Retried in
 /// the order they came within the budget; with each author's own revision

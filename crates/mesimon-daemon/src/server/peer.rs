@@ -691,6 +691,12 @@ mod tests {
         (dir, d, crown, sid)
     }
 
+    /// The crown's bridge polls and is handed what waits: only words it
+    /// had can be the prompt that follows (T-1679).
+    fn bridge_polls(d: &mut Daemon, sid: uuid::Uuid) {
+        let _ = d.mod_next(sid, None, None, vec!["submit".into()]);
+    }
+
     fn link_with(d: &mut Daemon, peer_repo: &Path) -> String {
         std::fs::create_dir_all(peer_repo).unwrap();
         let other = std::fs::canonicalize(peer_repo).unwrap().to_string_lossy().into_owned();
@@ -743,6 +749,7 @@ mod tests {
             "first ask was delivered first"
         );
         let road = d.board.session(sid).unwrap().road;
+        bridge_polls(&mut d, sid);
         d.on_hook(prompt_frame(sid, road, "first ask"));
         assert_eq!(d.queued.len(), 1, "ack of first ask must not drop queued second ask");
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "second ask");
@@ -782,6 +789,7 @@ mod tests {
 
         // Acking alpha and returning to Idle drains beta next, keeping gamma behind it.
         let road = d.board.session(sid).unwrap().road;
+        bridge_polls(&mut d, sid);
         d.on_hook(prompt_frame(sid, road, "alpha"));
         assert_eq!(d.queued.len(), 2, "both beta and gamma survive alpha's ack");
         d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
