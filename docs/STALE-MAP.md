@@ -57573,3 +57573,78 @@ Verified:
 
 `team.json`, `mesophon.json` and the seat-control object gained defaulted fields: the full
 workspace suite is owed after merge.
+
+## Teams: Carbon round-1 blockers on the T-1653 withdrawals (T-1653, 2026-12-02)
+
+Carbon's cold review of `917fd8f9..8f17ea0d` (note `01M8T2FQ0VG95GD5H9TA2M4348`) held on four
+blockers. All four are fixed in `team/state.rs` and `server/mesophon.rs`.
+
+- **B1, an older build's echo.** An older sibling echoes this computer's tombstone with no
+  maker.
+  - A maker-less tombstone takes its maker from the kept tombstone of the same grant and
+    generation, or else from the named withdrawal of that browser at that generation.
+  - It becomes a number barrier only when nothing names it and no named withdrawal (here or
+    in the copy) reaches its generation.
+  - The same guard applies to the copy's `revoked_gens`, so a lagging sibling's mirror of a
+    withdrawal let go here is still a mirror.
+- **B2, compaction undone.**
+  - `SeatControlCache.done` holds, per computer, the generation up to which its withdrawals
+    were let go. Compaction raises it, and `withdraw_by` ignores anything at or under it, so a
+    tombstone or a sibling's copy never takes a withdrawal back.
+  - The apply path's cache now starts from the whole cached seat. A field-by-field copy had
+    dropped `done` on every pull, which the mutation pass caught.
+  - The caps run once a copy is merged and compacted (`control_seat_bound`), never inside
+    `withdraw_by`. An unchanged pull compares equal and saves nothing.
+  - Admission also counts a kept tombstone that names its maker. Before, an old pairing of a
+    let-go browser was kept out only by that tombstone re-adding the withdrawal on every
+    pull.
+- **B3, unbounded computer keys.** Only the seat's current computers (me plus
+  `seat_siblings()`, at most three, `MAX_SEAT_DEVICES`) are kept as makers or as keys of
+  `applied`, `acked`, `done`, hosts' `applied`, every `seen` and tombstones' `by`.
+  - A withdrawal named by any other computer folds into its own browser's exact number
+    barrier. That barrier withdraws every pairing that did not see it, and none that did,
+    since such a pairing is numbered past it.
+  - The size test now takes the worst case Carbon gave: 64-character names of 4-byte
+    characters, thirty revoked computers in every vector, 13-digit times. It measures 119,364
+    of 131,072 bytes and asserts an 8 KiB margin. `WITHDRAWALS_KEEP` stays 160.
+- **B4, two exit paths.**
+  - `control_seat_settle` and compaction do nothing while `barred`, when the grant file was
+    unreadable at start.
+  - `control_peer` pushes no waiting welcome when the pairing's publish found the connection
+    gone, and `Online` clears the last connection's peers and waiting welcomes.
+
+New tests:
+- `a_withdrawal_let_go_is_never_taken_again` (160 held, the tombstone and the mirror riding
+  along while a grant file save is owed, then a pull that must not save).
+- `an_unreadable_grant_file_holds_every_withdrawal`.
+- `a_pairing_on_a_lost_connection_is_never_welcomed_on_the_next`.
+- `an_older_or_unpublished_reader_holds_compaction` extended with the older build's echo of a
+  kept tombstone and of one only it keeps.
+- `the_largest_seat_copy_stays_within_what_a_sibling_takes` rewritten as above.
+
+Mutations: each of these, reverted alone, turns its test red:
+- both maker lookups;
+- the cache keeping `done`;
+- the `done` skip;
+- the mirror guard;
+- tombstones in admission;
+- `keep_computers`;
+- the `barred` guard;
+- the welcome check on a lost connection.
+
+Three are second layers and go red only with their first:
+- the caps run after compaction (behind `done`);
+- `Online` clearing (behind the check on a lost connection);
+- the number guard on a maker-less tombstone (behind the maker lookup).
+
+Verified:
+- rebased on `bb152fcb`;
+- `cargo build --workspace`;
+- `cargo ut` (green; `agents::codex::runtime::tests::working_relay_survives_descendant_eperm`,
+  outside this diff, failed once in five daemon runs);
+- `fake_relay_test.py` (20);
+- e2e `mesophon_multihost`, `team_link`, `team_full_sync`, `team_adversarial`, `relay_sign_in`
+  (9/9, no reruns);
+- `git diff --check`.
+
+`team.json` gained `seat_control.done`, so the full workspace suite is owed after merge.

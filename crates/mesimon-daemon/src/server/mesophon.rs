@@ -1248,6 +1248,9 @@ impl Daemon {
         );
         match event {
             NetEvent::Online(origin, mail, shelf) => {
+                // Every browser was on the connection before (Carbon B4).
+                self.control.peers.clear();
+                self.control.welcomes_waiting.clear();
                 self.control.origin = origin;
                 self.control.online = true;
                 self.control.mail = mail;
@@ -1407,6 +1410,12 @@ impl Daemon {
             self.control.send(Wire::Close { peer });
             return;
         };
+        // The publish the pairing asked for found the connection gone
+        // (Carbon B4): this peer was on it. The grant stands; the browser
+        // connects again on the next one, already listed.
+        if !self.control.online {
+            return;
+        }
         let (Some(s), Some(keys)) = (&self.control.stored, &self.control.keys) else {
             return;
         };
@@ -7384,6 +7393,9 @@ impl Daemon {
     /// This host's side of the seat's Remote Control, with what it knows
     /// of the others': what the seat-control object is written from.
     pub(crate) fn control_seat_snapshot(&self) -> SharedSeatControl {
+        // What a pairing here saw, of the seat's current computers alone
+        // (Carbon B3).
+        let computers = self.control_seat_computers();
         let mut hosts = Vec::new();
         let mut peers: Vec<SharedControlPeer> =
             self.control.seat.peers.iter().filter(|p| p.revoked).cloned().collect();
@@ -7420,7 +7432,16 @@ impl Daemon {
                         revoked: false,
                         at_ms: g.paired_ms,
                         revocation_gen: g.revocation_gen,
-                        seen: g.seen.clone(),
+                        seen: computers
+                            .as_ref()
+                            .map(|c| {
+                                g.seen
+                                    .iter()
+                                    .filter(|(k, _)| c.contains(*k))
+                                    .map(|(k, v)| (k.clone(), *v))
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| g.seen.clone()),
                         by: String::new(),
                     });
                 }
@@ -7462,6 +7483,12 @@ impl Daemon {
             return true;
         }
         let me = self.control_host_public().map(|p| p.id());
+        // Only the seat's current computers are named (Carbon B3).
+        let computers = self.control_seat_computers();
+        let ours = |by: &BTreeMap<String, u64>| -> BTreeMap<String, u64> {
+            let keep = |k: &String| computers.as_ref().is_none_or(|c| c.contains(k));
+            by.iter().filter(|(k, _)| keep(k)).map(|(k, g)| (k.clone(), *g)).collect()
+        };
         let mut hosts: Vec<SharedControlHost> = Vec::new();
         for h in &incoming.hosts {
             let Some(public) = self.control_sibling(&h.host) else { continue };
@@ -7485,7 +7512,7 @@ impl Daemon {
                 browsers,
                 host_sign: Some(hex::encode(&public.sign)),
                 host_kex: Some(hex::encode(&public.kex)),
-                applied: h.applied.clone(),
+                applied: h.applied.as_ref().map(ours),
             });
         }
         // A sibling the incoming copy leaves out is kept as last read (T-1621
@@ -7503,15 +7530,10 @@ impl Daemon {
         // withdrawal raises its browser's revocation generation (T-1631),
         // which outlives the capped list of tombstones and no clock moves;
         // the incoming copy's generations are taken whole, never lowered.
-        let mut cache = SeatCache {
-            withdrawn: self.control.seat.withdrawn.clone(),
-            revoked_gens: self.control.seat.revoked_gens.clone(),
-            revoked_buckets: self.control.seat.revoked_buckets.clone(),
-            withdrawals: self.control.seat.withdrawals.clone(),
-            applied: self.control.seat.applied.clone(),
-            acked: self.control.seat.acked.clone(),
-            ..SeatCache::default()
-        };
+        // Every field kept but the hosts and peers this copy rebuilds: a
+        // field left out here is lost on every pull (`done`, Carbon B2).
+        let mut cache =
+            SeatCache { hosts: Vec::new(), peers: Vec::new(), ..self.control.seat.clone() };
         // Every withdrawal by its maker first (T-1653, A-H4): the incoming
         // copy's, then each tombstone naming who withdrew it. Merging only
         // adds: an entry leaves this copy by this computer's own compaction.
@@ -7533,10 +7555,14 @@ impl Daemon {
         // a withdrawal already named here (Carbon review of T-1653's plan):
         // an older sibling echoing the mirror must not turn a named
         // withdrawal into one no acknowledgment lets go.
+        // The copy's own named withdrawals count (Carbon B2): one this
+        // computer let go is no longer named here, and its mirror is still
+        // a mirror.
         for (device, gen) in &incoming.revoked_gens {
             if let Some(device) = DeviceId::parse(device) {
                 let device = device.to_hex();
-                if cache.named_gen(&device) < *gen {
+                let theirs = incoming.withdrawals.get(&device).and_then(|v| v.values().max());
+                if cache.named_gen(&device).max(theirs.copied().unwrap_or(0)) < *gen {
                     cache.revoke_gen(&device, *gen);
                 }
             }
@@ -7595,10 +7621,34 @@ impl Daemon {
             } else {
                 seen().unwrap_or(legacy_barrier)
             };
-            // Named by its maker, it was taken above (T-1653); an older
-            // build's decides by its number.
-            let by = DeviceId::parse(&p.by).filter(|_| p.revocation_gen > 0).map(|b| b.to_hex());
-            if by.is_none() {
+            // Named by its maker, it was taken above (T-1653). An older
+            // build echoes the same tombstone with no maker (Carbon B1): the
+            // one kept here or in the copy, or else the named withdrawal of
+            // that browser at that generation, names it, so it stays named
+            // and its maker's acknowledgment lets it go. One nothing names
+            // decides by its number, unless a named withdrawal already
+            // reaches that far.
+            // A maker no longer of the seat decides by its number too
+            // (Carbon B3).
+            let by = DeviceId::parse(&p.by)
+                .filter(|_| p.revocation_gen > 0)
+                .or_else(|| {
+                    let named =
+                        self.control.seat.peers.iter().chain(incoming.peers.iter()).find(|q| {
+                            q.revoked
+                                && q.grant == p.grant
+                                && q.device == hexed
+                                && q.revocation_gen == gen
+                        });
+                    let named = named.and_then(|q| DeviceId::parse(&q.by));
+                    named.or_else(|| {
+                        let at = cache.withdrawals.get(&hexed)?.iter().find(|(_, g)| **g == gen);
+                        at.filter(|_| p.revocation_gen > 0).and_then(|(b, _)| DeviceId::parse(b))
+                    })
+                })
+                .map(|b| b.to_hex())
+                .filter(|b| computers.as_ref().is_none_or(|c| c.contains(b)));
+            if by.is_none() && cache.named_gen(&hexed) < gen {
                 cache.revoke_gen(&hexed, gen);
             }
             if peers.iter().any(|q| q.grant == p.grant) || peers.len() >= WITHDRAWN_KEEP {
@@ -7614,6 +7664,11 @@ impl Daemon {
                 ..Default::default()
             });
         }
+        // What every computer enforces is let go, and the bounds applied,
+        // only now that the copy is merged (Carbon B2).
+        self.control_seat_bound(&mut cache, &hosts);
+        // The tombstones as this copy keeps them judge the grants with it.
+        cache.peers = peers.clone();
         // A grant here goes with a tombstone naming it, and with any
         // withdrawal of its browser its pairing did not see (one the
         // withdrawing computer never saw), by generation alone.
@@ -7659,7 +7714,7 @@ impl Daemon {
                 revoked: false,
                 at_ms: p.at_ms,
                 revocation_gen: p.revocation_gen,
-                seen: p.seen.clone(),
+                seen: ours(&p.seen),
                 by: String::new(),
             });
             adopt.push(Grant {
@@ -7669,7 +7724,7 @@ impl Daemon {
                 name,
                 paired_ms: p.at_ms,
                 revocation_gen: p.revocation_gen,
-                seen: p.seen.clone(),
+                seen: ours(&p.seen),
             });
         }
         let seat = SeatCache { hosts, peers, ..cache };
@@ -7820,6 +7875,7 @@ impl Daemon {
         } else {
             self.control.seat.withdraw_by(&device, &me, gen);
         }
+        self.control.seat.enforce_caps();
     }
 
     /// Both stores hold what memory does (T-1653, A-H5): this computer now
@@ -7827,28 +7883,54 @@ impl Daemon {
     /// named one every computer of the seat says it enforces, an older build
     /// or a computer never heard from holding them all. Saved in
     /// `team.json` at once, so the copy kept is the one told. Nothing while
-    /// a grant file save is owed.
+    /// a grant file save is owed, or while the grant file could not be read
+    /// at all (Carbon B4): what it holds is unknown.
     pub(super) fn control_seat_settle(&mut self) {
-        if self.control.grants_unsaved || self.control_seat_board().is_none() {
+        if self.control.grants_unsaved || self.control.barred || self.control_seat_board().is_none()
+        {
             return;
         }
         let before = self.control.seat.clone();
-        self.control.seat.acked = self.control.seat.applied.clone();
-        let siblings = self.seat_siblings();
-        let seat = &self.control.seat;
-        let mut readers: Vec<Option<&BTreeMap<String, u64>>> = vec![Some(&seat.acked)];
-        for id in &siblings {
-            readers
-                .push(seat.hosts.iter().find(|h| h.host == *id).and_then(|h| h.applied.as_ref()));
-        }
-        let readers: Vec<Option<BTreeMap<String, u64>>> =
-            readers.into_iter().map(|r| r.cloned()).collect();
-        let refs: Vec<Option<&BTreeMap<String, u64>>> =
-            readers.iter().map(Option::as_ref).collect();
-        self.control.seat.compact(&refs);
+        let mut seat = self.control.seat.clone();
+        seat.acked = seat.applied.clone();
+        let hosts = seat.hosts.clone();
+        self.control_seat_bound(&mut seat, &hosts);
+        self.control.seat = seat;
         if self.control.seat != before && !self.control_seat_persist() {
             self.control.seat = before;
         }
+    }
+
+    /// The seat's current computers, this one included, by device id hex
+    /// (Carbon B3): the only makers a withdrawal is kept by. None without a
+    /// shared seat, where nothing is folded.
+    fn control_seat_computers(&self) -> Option<std::collections::BTreeSet<String>> {
+        self.control_seat_board()?;
+        let me = self.control_host_public()?.id().to_hex();
+        Some(std::iter::once(me).chain(self.seat_siblings()).collect())
+    }
+
+    /// Let go of what every computer of the seat enforces (T-1653, A-H5),
+    /// unless a grant file save is owed or the file is unreadable; keep only
+    /// the seat's computers (Carbon B3); then the cap (A-M2), once nothing
+    /// on its way out counts toward it (Carbon B2). `hosts` is the seat's
+    /// as `cache` will hold it.
+    fn control_seat_bound(&self, cache: &mut SeatCache, hosts: &[SharedControlHost]) {
+        if !self.control.grants_unsaved && !self.control.barred {
+            let mut readers: Vec<Option<&BTreeMap<String, u64>>> = vec![Some(&cache.acked)];
+            for id in self.seat_siblings() {
+                readers.push(hosts.iter().find(|h| h.host == id).and_then(|h| h.applied.as_ref()));
+            }
+            let readers: Vec<Option<BTreeMap<String, u64>>> =
+                readers.into_iter().map(|r| r.cloned()).collect();
+            let refs: Vec<Option<&BTreeMap<String, u64>>> =
+                readers.iter().map(Option::as_ref).collect();
+            cache.compact(&refs);
+        }
+        if let Some(computers) = self.control_seat_computers() {
+            cache.keep_computers(&computers);
+        }
+        cache.enforce_caps();
     }
 
     /// One past every revocation generation this host knows (T-1636, A-H5):
@@ -19409,15 +19491,31 @@ mod seat_control_tests {
         // E5: an older build's entry holds it, and its exact map names it.
         // That build echoes the mirror back: no number barrier of it here,
         // which no acknowledgment would let go (Carbon review).
+        // It echoes this computer's tombstone too, without its maker, a
+        // field it does not know (Carbon B1): the tombstone keeps its maker.
+        let kept = b.d.control.seat.peers.iter().find(|p| p.revoked && p.device == phone);
+        let kept = kept.cloned().unwrap();
+        assert_eq!(kept.by, me);
+        let echo = SharedControlPeer { by: String::new(), ..kept.clone() };
+        // And one of a grant whose tombstone it alone still keeps.
+        let orphan = SharedControlPeer { grant: BoardId::random().to_hex(), ..echo.clone() };
         let mut copy = SharedSeatControl {
             hosts: vec![host_entry(&desk, desk_board, &[])],
+            peers: vec![echo, orphan.clone()],
             revoked_gens: [(phone.clone(), gen)].into(),
             ..Default::default()
+        };
+        let maker = |b: &Bed| {
+            let t = b.d.control.seat.peers.iter().find(|p| p.revoked && p.grant == kept.grant);
+            t.map(|t| t.by.clone())
         };
         assert!(b.d.control_apply_seat_control(&copy));
         assert_eq!(b.d.control.seat.named_gen(&phone), gen, "E7b: kept, though left out");
         assert_eq!(b.d.control_seat_snapshot().revoked_gens.get(&phone), Some(&gen));
         assert!(!b.d.control.seat.revoked_gens.contains_key(&phone), "the echo is no barrier");
+        assert_eq!(maker(&b), Some(me.clone()), "the echo took the maker away");
+        let named = b.d.control.seat.peers.iter().find(|p| p.grant == orphan.grant);
+        assert_eq!(named.map(|p| p.by.as_str()), Some(me.as_str()), "named by its withdrawal");
         copy.revoked_gens.clear();
         // Behind: still held.
         copy.hosts = vec![SharedControlHost {
@@ -19438,6 +19536,12 @@ mod seat_control_tests {
             b.d.control.seat,
             "the copy kept is the one told"
         );
+        // The echo, still in the copy, neither takes it again nor leaves a
+        // barrier no acknowledgment lets go (Carbon B1, B2).
+        assert!(b.d.control_apply_seat_control(&copy));
+        assert_eq!(b.d.control.seat.named_gen(&phone), 0);
+        assert!(!b.d.control.seat.revoked_gens.contains_key(&phone));
+        assert_eq!(maker(&b), Some(me.clone()));
         // Its tombstone keeps the phone's old pairing out all the same.
         let old = BoardId::random();
         let mut stale = copy.clone();
@@ -19590,52 +19694,176 @@ mod seat_control_tests {
         assert!(b.d.control.peers.contains_key(&b.peer), "untouched");
     }
 
-    /// A-M2 (T-1653): the largest seat-control object this computer writes
-    /// (every browser named by all three computers, the older reader's
-    /// mirror, 96 live browsers with what their pairings saw, 64
-    /// tombstones, three hosts) stays within what a sibling takes.
+    /// Carbon B2 (T-1653): a withdrawal every computer let go is never
+    /// taken again. Its tombstone, and the sibling's mirror of it, still in
+    /// the copy, neither push a withdrawal still held into a bucket at the
+    /// cap nor make a pull that brings nothing new save anything.
+    #[test]
+    fn a_withdrawal_let_go_is_never_taken_again() {
+        use crate::team::state::WITHDRAWALS_KEEP;
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        let desk_hex = desk.id().to_hex();
+        let tablet = DeviceKeys::generate();
+        let tablet_hex = tablet.id().to_hex();
+        let at = |gen: u64| SharedControlHost {
+            applied: Some([(desk_hex.clone(), gen)].into()),
+            ..host_entry(&desk, BoardId::random(), &[])
+        };
+        // The desk withdrew the tablet at 2, and both computers enforce it.
+        let mut copy = named_withdrawal(vec![at(2)], &tablet, &desk, 2);
+        assert!(b.d.control_apply_seat_control(&copy));
+        assert_eq!(b.d.control.seat.named_gen(&tablet_hex), 0, "let go");
+        assert_eq!(b.d.control.seat.done_of(&desk_hex), 2);
+        // The desk has not let it go yet, and withdraws as many other
+        // browsers as the seat names; the tablet's tombstone rides along.
+        for i in 0..WITHDRAWALS_KEEP as u64 {
+            let other = DeviceKeys::generate().id().to_hex();
+            copy.withdrawals.insert(other, [(desk_hex.clone(), 3 + i)].into());
+        }
+        // A grant file save is owed: nothing is let go this round, so only
+        // what was let go before keeps the tablet out.
+        b.d.control.grants_unsaved = true;
+        let phone_kept = b.d.control.stored.as_ref().unwrap().grants.len();
+        assert!(b.d.control_apply_seat_control(&copy));
+        assert_eq!(b.d.control.seat.named_gen(&tablet_hex), 0, "never taken again");
+        assert_eq!(b.d.control.seat.withdrawals.len(), WITHDRAWALS_KEEP);
+        assert!(b.d.control.seat.revoked_buckets.is_empty(), "nothing folded");
+        assert!(
+            !b.d.control.seat.revoked_gens.contains_key(&tablet_hex),
+            "the mirror is no barrier"
+        );
+        assert_eq!(b.d.control.stored.as_ref().unwrap().grants.len(), phone_kept);
+        // Taken again, nothing is new: nothing is saved (`team.json` cannot
+        // be written, and no save is asked for).
+        let file = b.d.paths.team_file();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        let before = b.d.control.seat.clone();
+        assert!(b.d.control_apply_seat_control(&copy), "a pull that brings nothing saves nothing");
+        assert_eq!(b.d.control.seat, before);
+    }
+
+    /// Carbon B4 (T-1653): a grant file this computer could not read at
+    /// start may still hold any grant. While it is barred, a withdrawal the
+    /// seat sends is kept, never told as enforced, and never let go.
+    #[test]
+    fn an_unreadable_grant_file_holds_every_withdrawal() {
+        let desk = DeviceKeys::generate();
+        let mut b = bed(&[&desk]);
+        b.d.control.stored = None;
+        b.d.control.barred = true;
+        let desk_hex = desk.id().to_hex();
+        let host = SharedControlHost {
+            applied: Some([(desk_hex.clone(), 3)].into()),
+            ..host_entry(&desk, BoardId::random(), &[])
+        };
+        let copy = named_withdrawal(vec![host], &b.phone, &desk, 3);
+        assert!(b.d.control_apply_seat_control(&copy));
+        let phone = b.phone.id().to_hex();
+        assert_eq!(b.d.control.seat.named_gen(&phone), 3, "kept");
+        assert_eq!(b.d.control.seat.acked.get(&desk_hex), None, "not told as enforced");
+        let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        assert_eq!(saved.seat_control.named_gen(&phone), 3, "team.json keeps it");
+    }
+
+    /// Carbon B4 (T-1653): the publish a pairing asks for finds the
+    /// connection gone. The grant stands; that connection's browser is never
+    /// welcomed on the next one, nor counted on it.
+    #[test]
+    fn a_pairing_on_a_lost_connection_is_never_welcomed_on_the_next() {
+        let mut b = bed(&[]);
+        let generation = b.d.control.generation;
+        let (dead, gone) = std::sync::mpsc::sync_channel(0);
+        drop(gone);
+        b.d.control.jobs = Some(dead);
+        let tablet = DeviceKeys::generate();
+        let invite = Invite {
+            code: InviteCode::mint(&b.host.public()),
+            expires: Instant::now() + Duration::from_secs(600),
+        };
+        let proof = hex::encode(&invite.code.proof(&tablet.public()));
+        b.d.control.invite = Some(invite);
+        b.d.on_control(
+            generation,
+            NetEvent::Frame(Wire::Peer {
+                peer: "peer-2".into(),
+                device: tablet.id(),
+                name: "Tablet".into(),
+                public: tablet.public(),
+                proof: Some(proof),
+                challenge: ObjectId::random(),
+            }),
+        );
+        assert!(!b.d.control.online);
+        assert!(grants(&b.d).iter().any(|(_, d)| *d == tablet.id()), "the grant stands");
+        assert!(b.d.control.welcomes_waiting.is_empty(), "nothing waits on a lost connection");
+        // The next connection lists it; that peer is not on it.
+        let (tx, wires) = std::sync::mpsc::sync_channel(64);
+        b.d.control.jobs = Some(tx);
+        b.d.on_control(generation, NetEvent::Online(String::new(), false, false));
+        b.d.on_control(generation, NetEvent::Frame(Wire::Published));
+        let sent: Vec<Wire> = wires.try_iter().collect();
+        assert!(!sent.iter().any(|w| matches!(w, Wire::Welcome { .. })), "no stale welcome");
+        assert!(!b.d.control.peers.contains_key("peer-2"));
+    }
+
+    /// A-M2 + Carbon B3 (T-1653): the largest seat-control object this
+    /// computer writes stays within what a sibling takes. Every browser is
+    /// named by all three computers and by thirty the seat revoked over its
+    /// life (`MAX_SEAT_HISTORY`), as are what each host says it enforces,
+    /// what each pairing saw and the tombstones; 96 live browsers and the
+    /// grants here carry 64-character names of 4-byte characters. The
+    /// revoked computers' keys are gone, their withdrawals kept by number.
     #[test]
     fn the_largest_seat_copy_stays_within_what_a_sibling_takes() {
         use crate::team::state::WITHDRAWALS_KEEP;
         let (desk, laptop) = (DeviceKeys::generate(), DeviceKeys::generate());
         let mut b = bed(&[&desk, &laptop]);
         let computers = [&b.host, &desk, &laptop].map(|k| k.id().to_hex());
-        let vector: BTreeMap<String, u64> =
-            computers.iter().map(|c| (c.clone(), 1_000_000_000)).collect();
+        let former: Vec<String> = (0..30).map(|_| DeviceKeys::generate().id().to_hex()).collect();
+        let every = || computers.iter().chain(former.iter());
+        let at =
+            |gen: u64| -> BTreeMap<String, u64> { every().map(|c| (c.clone(), gen)).collect() };
+        // Ten-digit generations: the widest a seat reaches.
+        let (gen, behind) = (1_000_000_000, 999_999_999);
+        let name = "\u{1D54F}".repeat(64);
+        assert_eq!(name.len(), 256);
+        let mut devices = Vec::new();
         for _ in 0..WITHDRAWALS_KEEP + 10 {
             let device = DeviceKeys::generate().id().to_hex();
-            for c in &computers {
-                b.d.control.seat.withdraw_by(&device, c, 1_000_000_000);
+            for c in every() {
+                b.d.control.seat.withdraw_by(&device, c, gen);
             }
+            devices.push(device);
         }
-        assert!(b.d.control.seat.withdrawals.len() <= WITHDRAWALS_KEEP);
         for (keys, board) in [(&desk, BoardId::random()), (&laptop, BoardId::random())] {
             let browsers: Vec<DeviceId> = (0..32).map(|_| DeviceKeys::generate().id()).collect();
+            // Behind, so nothing is let go: the copy stays at its largest.
             b.d.control.seat.hosts.push(SharedControlHost {
-                applied: Some(vector.clone()),
+                applied: Some(at(behind)),
                 ..host_entry(keys, board, &browsers)
             });
             for device in browsers {
                 b.d.control.seat.peers.push(SharedControlPeer {
                     device: device.to_hex(),
-                    name: "x".repeat(64),
+                    name: name.clone(),
                     sign: "ab".repeat(32),
                     kex: "cd".repeat(32),
                     grant: BoardId::random().to_hex(),
-                    at_ms: 1_000_000_000,
-                    revocation_gen: 1_000_000_000,
-                    seen: vector.clone(),
+                    at_ms: 1_800_000_000_000,
+                    revocation_gen: gen,
+                    seen: at(gen),
                     ..Default::default()
                 });
             }
         }
-        for _ in 0..WITHDRAWN_KEEP {
+        for i in 0..WITHDRAWN_KEEP {
             b.d.control.seat.peers.push(SharedControlPeer {
-                by: computers[1].clone(),
-                ..tombstone(DeviceKeys::generate().id(), BoardId::random(), 1_000_000_000)
+                by: if i % 2 == 0 { computers[1].clone() } else { former[i % 30].clone() },
+                ..tombstone(DeviceKeys::generate().id(), BoardId::random(), gen)
             });
         }
-        b.d.control.seat.acked = vector.clone();
         let s = b.d.control.stored.as_mut().unwrap();
         let template = s.grants[0].clone();
         s.grants = (0..32)
@@ -19645,20 +19873,38 @@ mod seat_control_tests {
                     id: BoardId::random(),
                     device: k.id(),
                     public: k.public(),
-                    name: "x".repeat(64),
-                    seen: vector.clone(),
-                    revocation_gen: 1_000_000_000,
-                    paired_ms: 1_000_000_000,
+                    name: name.clone(),
+                    seen: at(gen),
+                    revocation_gen: gen,
+                    paired_ms: 1_800_000_000_000,
                     ..template.clone()
                 }
             })
             .collect();
+        b.d.control_seat_settle();
+        let seat = &b.d.control.seat;
+        let ours = |k: &String| computers.contains(k);
+        assert!(seat.withdrawals.values().flat_map(|v| v.keys()).all(ours));
+        assert!(seat.applied.keys().chain(seat.acked.keys()).chain(seat.done.keys()).all(ours));
+        assert!(seat.peers.iter().flat_map(|p| p.seen.keys()).all(ours));
+        assert!(seat.peers.iter().filter(|p| !p.by.is_empty()).map(|p| &p.by).all(ours));
+        assert!(seat.hosts.iter().flat_map(|h| h.applied.iter().flat_map(|a| a.keys())).all(ours));
+        // A revoked computer's withdrawal still withdraws, by its number.
+        assert!(
+            devices.iter().filter(|d| !seat.admits(d, gen, &at(gen))).count() >= WITHDRAWALS_KEEP
+        );
+        let names = seat.withdrawals.len()
+            + seat.revoked_gens.keys().filter(|d| !seat.withdrawals.contains_key(*d)).count();
+        assert!(names <= WITHDRAWALS_KEEP);
         let snap = b.d.control_seat_snapshot();
         assert_eq!(snap.peers.iter().filter(|p| !p.revoked).count(), 96);
+        assert!(snap.peers.iter().flat_map(|p| p.seen.keys()).all(ours));
+        assert_eq!(snap.withdrawals.len(), WITHDRAWALS_KEEP, "at its largest");
         let object = mesimon_core::team::SharedObject::SeatControl(snap);
         let size = serde_json::to_vec(&object).unwrap().len();
         let limit = 4 * crate::team::seat_plane::MAX_OBJECT_BYTES;
-        assert!(size < 104 * 1024 && size < limit, "{size} bytes");
+        eprintln!("largest seat copy: {size} bytes of {limit}");
+        assert!(size < limit - 8 * 1024, "{size} bytes");
     }
 
     /// T-1653: Remote Control turned on after the seat was read, and the

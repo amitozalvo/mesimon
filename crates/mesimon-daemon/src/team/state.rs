@@ -408,6 +408,12 @@ pub struct SeatControlCache {
     /// Behind `applied` while a grant file save is owed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acked: BTreeMap<String, u64>,
+    /// Withdrawing computer id hex → the generation up to which every
+    /// computer of the seat enforces its withdrawals (T-1653, Carbon B2):
+    /// those were let go here, and are never taken again, from a tombstone
+    /// or a sibling's copy. Never falls.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub done: BTreeMap<String, u64>,
 }
 
 /// The legacy clock watermark's cap (T-1636): older builds' copy only.
@@ -431,6 +437,7 @@ impl SeatControlCache {
             && self.withdrawals.is_empty()
             && self.applied.is_empty()
             && self.acked.is_empty()
+            && self.done.is_empty()
     }
     /// The bucket `device` (hex) folds into: its first byte, mod
     /// [`REVOKED_BUCKETS`]; a device id is a hash, so they spread evenly.
@@ -459,6 +466,7 @@ impl SeatControlCache {
             .chain(self.withdrawals.values().flat_map(|v| v.values()))
             .chain(self.applied.values())
             .chain(self.acked.values())
+            .chain(self.done.values())
             .copied()
             .chain(self.peers.iter().map(|p| p.revocation_gen))
             .max()
@@ -470,17 +478,25 @@ impl SeatControlCache {
     /// past any number barrier an older build or an overflow left (T-1631,
     /// T-1636).
     pub fn admits(&self, device: &str, gen: u64, seen: &BTreeMap<String, u64>) -> bool {
-        let named = self
-            .withdrawals
-            .get(device)
-            .is_none_or(|v| v.iter().all(|(by, g)| seen.get(by).is_some_and(|s| s >= g)));
+        let saw = |by: &String, g: &u64| seen.get(by).is_some_and(|s| s >= g);
+        let named = self.withdrawals.get(device).is_none_or(|v| v.iter().all(|(by, g)| saw(by, g)));
+        // A kept tombstone naming its maker is one too (Carbon B2): it
+        // outlives the withdrawal's compaction, so a pairing that never saw
+        // it stays out once every computer let the withdrawal go.
+        let tombs = self
+            .peers
+            .iter()
+            .filter(|p| p.revoked && p.device == device && !p.by.is_empty() && p.revocation_gen > 0)
+            .all(|p| saw(&p.by, &p.revocation_gen));
         let barrier = self.revoked_gen(device);
-        named && (barrier == 0 || gen > barrier)
+        named && tombs && (barrier == 0 || gen > barrier)
     }
     /// A withdrawal of `device` made by `by` at `gen` (T-1653): kept by its
     /// maker, never lowered, and counted as taken here.
     pub fn withdraw_by(&mut self, device: &str, by: &str, gen: u64) {
-        if gen == 0 {
+        // Let go already (Carbon B2): every computer enforces it, so taking
+        // it again would only undo the compaction.
+        if gen == 0 || gen <= self.done_of(by) {
             return;
         }
         let g = self
@@ -492,7 +508,10 @@ impl SeatControlCache {
         *g = (*g).max(gen);
         let a = self.applied.entry(by.to_owned()).or_insert(gen);
         *a = (*a).max(gen);
-        self.enforce_cap();
+    }
+    /// Up to where `by`'s withdrawals were let go; 0 when none.
+    pub fn done_of(&self, by: &str) -> u64 {
+        self.done.get(by).copied().unwrap_or(0)
     }
     /// Raise an older build's number barrier for `device` to `gen`; it
     /// never falls.
@@ -504,11 +523,51 @@ impl SeatControlCache {
         }
         let r = self.revoked_gens.entry(device.to_owned()).or_insert(gen);
         *r = (*r).max(gen);
-        self.enforce_cap();
+    }
+    /// Only the seat's current computers are named as makers (T-1653,
+    /// Carbon B3): a seat holds at most three, so no vector grows past them.
+    /// A withdrawal by any other computer (one revoked from the seat, or a
+    /// key no seat holds) becomes its own browser's number barrier, which
+    /// still withdraws every pairing that did not see it and none that did
+    /// (one that saw it is numbered past it). What each computer says it
+    /// saw or enforces keeps the current ones alone.
+    pub fn keep_computers(&mut self, computers: &BTreeSet<String>) {
+        let folded: Vec<(String, u64)> = self
+            .withdrawals
+            .iter()
+            .flat_map(|(d, v)| {
+                v.iter().filter(|(by, _)| !computers.contains(*by)).map(|(_, g)| (d.clone(), *g))
+            })
+            .collect();
+        for v in self.withdrawals.values_mut() {
+            v.retain(|by, _| computers.contains(by));
+        }
+        self.withdrawals.retain(|_, v| !v.is_empty());
+        for (device, g) in folded {
+            self.revoke_gen(&device, g);
+        }
+        for m in [&mut self.applied, &mut self.acked, &mut self.done] {
+            m.retain(|by, _| computers.contains(by));
+        }
+        for h in &mut self.hosts {
+            if let Some(a) = h.applied.as_mut() {
+                a.retain(|by, _| computers.contains(by));
+            }
+        }
+        for p in &mut self.peers {
+            p.seen.retain(|by, _| computers.contains(by));
+            if !p.by.is_empty() && !computers.contains(&p.by) {
+                // Its number decides now, as the withdrawal it names does.
+                p.by.clear();
+            }
+        }
     }
     /// Past [`WITHDRAWALS_KEEP`] browsers named, by maker or by number, the
     /// lowest is folded into its bucket (T-1653, A-M2: the accepted limit).
-    fn enforce_cap(&mut self) {
+    /// Applied once a copy is merged and what is let go has gone (Carbon
+    /// B2), never while merging: a withdrawal on its way out must not push
+    /// one still held into a bucket.
+    pub fn enforce_caps(&mut self) {
         loop {
             let mut named: BTreeSet<&String> = self.withdrawals.keys().collect();
             named.extend(self.revoked_gens.keys());
@@ -541,21 +600,26 @@ impl SeatControlCache {
     /// Let go of every named withdrawal each reader has acknowledged
     /// (T-1653, A-H5): `readers` is every computer of the seat, this one
     /// included, by what it says it enforces; one that says nothing (an
-    /// older build, or one never heard from) holds all of them. Whether
-    /// anything went.
-    pub fn compact(&mut self, readers: &[Option<&BTreeMap<String, u64>>]) -> bool {
+    /// older build, or one never heard from) holds all of them. Each
+    /// maker's are let go up to the least any reader enforces, and that
+    /// floor is kept in [`Self::done`] (Carbon B2).
+    pub fn compact(&mut self, readers: &[Option<&BTreeMap<String, u64>>]) {
         let Some(readers) = readers.iter().copied().collect::<Option<Vec<_>>>() else {
-            return false;
+            return;
         };
-        let before = self.withdrawals.len();
-        let mut changed = false;
+        let makers: BTreeSet<String> =
+            self.withdrawals.values().flat_map(|v| v.keys().cloned()).collect();
+        for by in makers {
+            let floor = readers.iter().map(|r| r.get(&by).copied().unwrap_or(0)).min().unwrap_or(0);
+            if floor > self.done_of(&by) {
+                self.done.insert(by, floor);
+            }
+        }
+        let done = &self.done;
         for v in self.withdrawals.values_mut() {
-            let n = v.len();
-            v.retain(|by, g| !readers.iter().all(|r| r.get(by).is_some_and(|a| a >= g)));
-            changed |= v.len() != n;
+            v.retain(|by, g| *g > done.get(by).copied().unwrap_or(0));
         }
         self.withdrawals.retain(|_, v| !v.is_empty());
-        changed || self.withdrawals.len() != before
     }
     /// A bucket's barrier; 0 when nothing folded into it.
     pub fn bucket_gen(&self, bucket: u8) -> u64 {
