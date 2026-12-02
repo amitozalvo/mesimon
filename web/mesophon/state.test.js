@@ -4166,3 +4166,44 @@ test("the link's own words are marked as the pill's, the page's other words are 
   store.status = "Could not save the Sent list. It may be lost on reload.";
   assert.notEqual(store.status, store.linkStatus, "a failed save stays on the strip");
 });
+
+// T-1656 review (B2): every way out of boot lands on a screen.
+test("a pairing link with no code boots as the page would without it (T-1656)", async (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+    delete globalThis.location;
+    delete globalThis.history;
+  });
+  globalThis.document = { hidden: false, documentElement: { dataset: {} } };
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.location = { hash: "#pair=", pathname: "/", search: "" };
+  const replaced = [];
+  globalThis.history = { state: null, replaceState: (_s, _t, url) => replaced.push(url) };
+  const Browser = class { free() {} };
+  const fresh = new Store(Browser);
+  t.mock.method(fresh, "emit", () => {});
+  await fresh.boot({}, { seed: "s", boards: [] });
+  assert.equal(fresh.screen, "pair", "an unpaired browser reaches pairing, never stays on boot");
+  assert.deepEqual(replaced, ["/"], "the empty link is taken off the address");
+  const paired = new Store(Browser);
+  t.mock.method(paired, "emit", () => {});
+  const opened = [];
+  t.mock.method(paired, "openBoard", (entry) => opened.push(entry.pin.board));
+  const entry = { pin: { board: "b" }, title: "B" };
+  await paired.boot({}, { seed: "s", boards: [entry], lastBoard: "b" });
+  assert.deepEqual(opened, ["b"], "a paired browser opens its board");
+});
+
+test("back to the board from pairing on the kept copy: the line is the pill's again (T-1656)", (t) => {
+  const { store, entry } = clusterStore(t, { open: false });
+  t.mock.method(store, "detail", () => {});
+  store.kept = true;
+  store.status = store.linkStatus = "Opened without the relay: the board as this browser remembers it. It reconnects by itself.";
+  store.returnBoard = entry;
+  store.showPairing();
+  store.status = "Code filled in. Pairing needs a connection: Connect when you’re back online.";
+  store.returnToBoard();
+  assert.equal(store.screen, "shell");
+  assert.equal(store.status, store.linkStatus, "no pairing words left drawn under the board");
+});

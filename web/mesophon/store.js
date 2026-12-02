@@ -31,7 +31,6 @@ function ticketDetailKey(ticket) {
     agent?.dialog_omitted, agent?.permission?.request, agent?.permission_omitted, agent?.hands,
   ]]);
 }
-// How long away before the Inbox says what changed meanwhile (T-1208).
 // Why a ticket needs you, in the words of the banner for the same thing.
 function needWhy(t) {
   const agent = t.agent;
@@ -2876,6 +2875,9 @@ export class Store {
     this.reading = undefined;
     this.noteDraft = undefined;
     this.openCluster(chosen);
+    // The kept copy reaches nothing: its line is the pill's again, not the
+    // pairing page's words a return to the board leaves behind.
+    if (this.kept) this.status = this.linkStatus;
     this.sync();
     if (this.kept) return;
     // The paired computer was removed from the seat (T-1628): never reached
@@ -4360,11 +4362,13 @@ export class Store {
       this.watchForRelay();
     }
     const link = new URLSearchParams(location.hash.slice(1));
-    if (link.has("pair")) {
+    // A pairing link with no code in it boots as the page would without it.
+    if (link.has("pair") && linkCode(link.get("pair"))) {
       const remembered = identity.boards.find((b) => b.pin.board === identity.lastBoard && !b.revoked);
       if (remembered) this.returnBoard = remembered;
       return this.pairFromLink(link.get("pair"));
     }
+    if (link.has("pair")) history.replaceState(history.state, "", location.pathname + location.search);
     const linked = identity.boards.find((b) => b.pin.board === link.get("board") && !b.revoked);
     if (linked && link.get("ticket")) linked.selected = link.get("ticket");
     const remembered =

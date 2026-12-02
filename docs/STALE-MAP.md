@@ -57446,3 +57446,30 @@ red with the old code restored; ticket/shelf/kept assert no banner, a `sr-only` 
 pill's word and the kept Inbox's "As of"; the start flow asserts no `#digest` after a long absence.
 `node --test state.test.js assets.test.js` 162 green. Full `node ux.test.js` matrix: one red,
 webkit/phone `scroll`, which then passed alone three times (webkit phone and tablet); named as a rerun.
+
+**Review round (Carbon HOLD, note `01M8T1EYV6YQ9SANPQPD1P03TP`).**
+
+- **B1, refuted assumption: "the header's pill is on every page".** `#board-header` is
+  `display: none` on the desktop (≥1101 px) and on a phone's ticket page, so after the strip went
+  quiet those had no link state at all. The pill moved to `pill.js` (`Pill`, `linkLabel`) and is
+  drawn once per breakpoint: the header's on phone and tablet; on the desktop a `.side-link` row
+  under the board's name in the sidebar (full on the wide sidebar, compact on the rail: its icon,
+  or the live dot, with the word `sr-only`); and on a phone's ticket page a compact `#detail-link`
+  in the head's title row while the link is not live (its own `:has(#detail-link)` grid columns).
+  A tablet keeps the header beside an open ticket, so it draws no second chip. The pill's base
+  rules left the ≤1100 px block for this. `pill.js` is in `sw.js`'s PAGE.
+- **B2.** A `#pair=` link with no code fell into `pairFromLink`'s early return and left the page on
+  `"boot"`: `boot()` now pairs from a link only when `linkCode` keeps a code, and otherwise takes
+  the link off the address and boots as usual. `app.js` awaits `store.boot()`, so its rejection
+  reaches the pairing page's error line. On the kept copy, `openBoard()` puts the status back to
+  `linkStatus`, so "Back to board" from pairing leaves no pairing words drawn under the board.
+  The two leftover digest comments are gone.
+- **Checks.** State tests for the empty link (unpaired → `"pair"`, paired → its board) and the kept
+  return, each red with its fix reverted. UX: the shelf flow asserts `#link-pill` at every size (in
+  `#sidebar` on the desktop) and `#detail-link` on a phone's ticket page, inside the head and on
+  Back's row; navigation asserts the sidebar's chip whole, then compact inside the rail; pair-link
+  boots `#pair=` to pairing unpaired and to the board paired. Boot, desktop sidebar and rail, phone
+  header, phone ticket page and kept-page screenshots were inspected by eye (the boot view with
+  `init()` held 2.5 s: the shin alone, both sizes).
+  `node --test state.test.js assets.test.js` 167 green; full `node ux.test.js` matrix 136/136 green,
+  no reruns.

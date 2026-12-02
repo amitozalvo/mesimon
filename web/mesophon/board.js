@@ -321,9 +321,6 @@ export function withTicketDetail(card, detail) {
   } };
 }
 
-// What happened while this page was not looked at (T-1208): turns that
-// finished, agents newly waiting on you, and how many still work, from the
-// agents' states then and now. Nothing when nothing finished or asked.
 // A ticket's open hands, as its card counts them (T-1598).
 export const handCount = (ticket) => (ticket?.hand ? 1 + (ticket.hand.more || 0) : 0);
 // And how many of them its card's own agent holds open.

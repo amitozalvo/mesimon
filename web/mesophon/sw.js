@@ -31,6 +31,7 @@ const PAGE = [
   "./notes.js",
   "./notepad.js",
   "./pictures.js",
+  "./pill.js",
   "./queue.js",
   "./summary.js",
   "./sent.js",

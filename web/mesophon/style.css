@@ -4867,32 +4867,6 @@ button.sent-bubble:hover {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .pill-button {
-    min-height: 44px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    padding: 0;
-    border: 0;
-    background: transparent;
-  }
-  .pill {
-    height: 32px;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 0 12px;
-    border-radius: 999px;
-    background: var(--s2);
-    color: var(--ink2);
-    font-size: 0.8125rem;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .pill[data-link="live"] {
-    background: var(--calm-soft);
-    color: var(--calm);
-  }
   #sidebar {
     display: none;
   }
@@ -5171,6 +5145,55 @@ button.sent-bubble:hover {
 }
 
 /* ---- the header's strip: a dot per agent, then the link's word ------------------ */
+.pill-button {
+  min-height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.pill {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--s2);
+  color: var(--ink2);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pill[data-link="live"] {
+  background: var(--calm-soft);
+  color: var(--calm);
+}
+/* The same chip on the desktop's sidebar, under the board's name, and a
+   compact one (its icon, the word read) on the rail and a ticket's own page
+   while the link is not live (T-1656). */
+.side-link {
+  display: flex;
+  padding: 0 6px;
+}
+.side-link .pill {
+  max-width: 100%;
+  overflow: hidden;
+}
+#shell[data-side="rail"] .side-link {
+  justify-content: center;
+  padding: 0;
+}
+.pill-compact {
+  justify-content: center;
+}
+.pill-compact .pill {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
 .pill .pips {
   display: inline-flex;
   align-items: center;
@@ -5726,6 +5749,24 @@ button.sent-bubble:hover {
   .detail-head:has(#needs-mark):has(#ticket-more) {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
+  /* The link's compact chip while away (T-1656) takes a column of its own
+     on the title's row, before the needs mark and the actions. */
+  .detail-head:has(#detail-link) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .detail-head:has(#detail-link):has(#needs-mark),
+  .detail-head:has(#detail-link):has(#ticket-more) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+  .detail-head:has(#detail-link):has(#needs-mark):has(#ticket-more) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  }
+  .detail-head #detail-link {
+    position: relative;
+    z-index: 1;
+    grid-row: 1;
+    margin: -6px 0;
+  }
   .detail-head > .detail-title {
     display: contents;
   }
@@ -6280,6 +6321,7 @@ input[type="checkbox"][role="switch"]:checked::before {
     padding-bottom: 0;
   }
   .detail-head #back,
+  .detail-head #detail-link,
   .detail-head #needs-mark,
   .detail-head #ticket-more {
     margin-top: 0;
@@ -6292,6 +6334,7 @@ input[type="checkbox"][role="switch"]:checked::before {
   padding-bottom: 0;
 }
 :root[data-keyboard="up"] .detail-head #back,
+:root[data-keyboard="up"] .detail-head #detail-link,
 :root[data-keyboard="up"] .detail-head #needs-mark,
 :root[data-keyboard="up"] .detail-head #ticket-more {
   margin-top: 0;

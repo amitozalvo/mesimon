@@ -961,7 +961,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     // The relay answers and the terminal does not: the line says so (T-1219),
     // to a screen reader; the pill alone draws how the link stands (T-1656).
     assert.deepEqual(strip, ["Terminal away · waiting for mesimon|sr-only"]);
-    assert.notEqual(await page.locator(".pill-word").textContent(), "Live");
+    assert.notEqual(await page.locator("#link-pill .pill-word").textContent(), "Live");
     await page.locator("#quick-more").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /waits at the relay/);
@@ -3895,11 +3895,31 @@ async function shelfFlow(browser, engineName, size, viewport) {
     assert.equal(await page.evaluate(() => fixture.peeks), 1);
     // Away, the pill alone says so: no banner over the Inbox (T-1656).
     assert.equal(await page.locator("#away-note, .hero").count(), 0);
-    assert.notEqual(await page.locator(".pill-word").textContent(), "Live");
+    // Every size draws it (T-1656 review): the header's chip on a phone or
+    // tablet, the sidebar's on a desktop.
+    assert(await page.locator("#link-pill").isVisible(), "the link's chip is on the page");
+    assert.notEqual(await page.locator("#link-pill .pill-word").textContent(), "Live");
+    if (size === "desktop") assert(await page.locator("#sidebar #link-pill").isVisible(), "the desktop's chip is in its sidebar");
     assert.match(await page.locator('.ticket[data-id="shelf-1"]').textContent(), /Shelf said this/);
     assert(!(await page.locator("body").textContent()).includes("Forged board"), "the relay's own copy is not read");
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
     await page.locator('.ticket[data-id="shelf-1"]').locator("visible=true").click();
+    // A ticket's own page on a phone hides the header: its head keeps a
+    // compact chip while away, which opens Connection (T-1656 review).
+    if (size === "phone") {
+      const chip = page.locator("#detail-link");
+      assert(await chip.isVisible(), "the ticket's page says the link is away");
+      assert.match(await chip.getAttribute("aria-label"), /^Connection: (?!Live)/);
+      const head = await page.locator(".detail-head").boundingBox();
+      const box = await chip.boundingBox();
+      assert(box.x >= head.x && box.x + box.width <= head.x + head.width + 0.5, "the chip stays inside the head");
+      const back = await page.locator("#back").boundingBox();
+      assert(Math.abs(box.y + box.height / 2 - (back.y + back.height / 2)) < 8, "the chip sits on the title's row, beside Back");
+      await page.screenshot({ path: path.join(output, `${engineName}-${size}-shelf-detail-away.png`) });
+    } else {
+      assert.equal(await page.locator("#detail-link").count(), 0, "the header's or the sidebar's chip already says it");
+      assert(await page.locator("#link-pill").isVisible(), "beside the open ticket, the chip stays in view");
+    }
     await page.locator("#tab-notes").click();
     await until(page, () => document.querySelector('.pane-note[aria-hidden="false"]')?.textContent.includes("Shelf description canary"));
     assert.match(await page.locator('.pane-note[aria-hidden="false"] .note-pane-meta').textContent(), /as of/);
@@ -4826,6 +4846,11 @@ async function pairLinkFlow(browser, engineName) {
   page.on("pageerror", (error) => errors.push(String(error)));
   const code = "7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ";
   try {
+    // A link with no code in it boots as the page would (T-1656 review):
+    // pairing on an unpaired browser, never a page stuck booting.
+    await page.goto(`${origin}/#pair=`);
+    await until(page, () => !document.querySelector("#onboarding").hidden && document.querySelector("#booting").hidden);
+    assert.equal(await page.evaluate(() => location.hash), "");
     await page.goto(`${origin}/#pair=${code}`);
     await until(page, (code) => document.querySelector("#code").value === code, code);
     assert.equal(await page.evaluate(() => location.hash), "", "the code leaves the address bar");
@@ -4843,6 +4868,11 @@ async function pairLinkFlow(browser, engineName) {
     assert(await page.locator("#cancel-pair").isVisible());
     await page.locator("#cancel-pair").click();
     await until(page, () => !document.querySelector("#shell").hidden && document.querySelector("#onboarding").hidden);
+    // And on a paired browser the empty link opens its board.
+    await page.evaluate(() => history.replaceState(null, "", "#pair="));
+    await page.reload();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    assert(await page.locator("#onboarding").isHidden());
     assert.deepEqual(errors, []);
     console.log(`${engineName}: pairing from a QR link passed`);
   } catch (error) {
@@ -5402,7 +5432,7 @@ async function keptFlow(browser, engineName) {
     // over the Inbox, and the strip's line is read, not drawn.
     assert.equal(await page.locator("#away-note, .hero").count(), 0);
     assert.equal(await page.locator("#shell").getAttribute("data-link"), "relay");
-    assert.equal(await page.locator(".pill-word").textContent(), "Relay unreachable");
+    assert.equal(await page.locator("#link-pill .pill-word").textContent(), "Relay unreachable");
     assert.equal(await page.locator("#connection").getAttribute("class"), "sr-only");
     assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox still says when it was read");
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
@@ -5469,7 +5499,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   // The header's pill (T-1656): a divider before the link's word only
   // beside a drawn count, and no blank room where none is.
   const pillDrawn = () => page.evaluate(() => {
-    const pill = document.querySelector("#board-header .pill");
+    const pill = document.querySelector("#board-header #link-pill .pill");
     const pips = pill.querySelector(".pips");
     const word = pill.querySelector(".pill-word");
     const children = pips ? [...pips.children] : [];
@@ -6307,7 +6337,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         fixture.update();
       });
       await until(page, () => !!document.querySelector("#board-header .pip-count-working, #board-header .pip-count-needs"));
-      await page.locator(".pill-button").click();
+      await page.locator("#link-pill").click();
       await settings.waitFor({ state: "visible" });
       await page.locator("#settings-done").click();
       await settings.waitFor({ state: "hidden" });
@@ -6315,11 +6345,19 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     if (size === "desktop") {
       // The sidebar folds to a rail that stays folded across a reload,
       // and Settings stays at its foot as an icon.
+      // The link's chip sits under the board's name (T-1656 review), whole
+      // on the full sidebar and its icon alone on the rail, inside it.
+      assert.equal(await page.locator("#sidebar #link-pill .pill-word").textContent(), "Live");
+      assert(await page.locator("#sidebar #link-pill .pill-word").isVisible());
       await page.locator("#side-toggle").click();
       await until(page, () => document.querySelector("#shell").dataset.side === "rail");
       assert((await page.locator("#sidebar").boundingBox()).width < 80);
       assert(await page.locator('#sidebar .mode[data-mode="board"]').isVisible());
       assert(await page.locator("#settings").isVisible());
+      const rail = await page.locator("#sidebar").boundingBox();
+      const chip = await page.locator("#sidebar #link-pill").boundingBox();
+      assert(chip && chip.x >= rail.x && chip.x + chip.width <= rail.x + rail.width, "the rail's chip fits the rail");
+      assert.equal(await page.locator("#sidebar #link-pill").getAttribute("aria-label"), "Connection: Live");
       await page.screenshot({ path: path.join(output, `${engineName}-${size}-rail.png`) });
     }
     await page.reload();

@@ -11,6 +11,7 @@ import { needsYou } from "./board.js";
 import { NewTicket, QuickNew, StartSheet, CardSheet, AwaySheet } from "./compose.js";
 import { NoteSheet } from "./notepad.js";
 import { ProposalSheet } from "./dialogs.js";
+import { Pill, linkLabel } from "./pill.js";
 import { THEMES } from "./themes.js";
 
 // Subscribe during the commit, not after paint: a fast boot can emit before
@@ -48,78 +49,6 @@ const lightOf = (store) =>
     : store.board?.tickets.some(needsYou)
       ? "attn"
       : "calm";
-
-const linkLabel = {
-  live: "Live",
-  connecting: "Connecting",
-  asleep: "Offline",
-  relay: "Relay unreachable",
-  nonet: "No connection",
-};
-
-// The pill's word (T-1219): how the link stands, which the page draws
-// nowhere else (T-1656).
-const linkWord = (store) =>
-  store.link === "connecting" && store.terminalAway
-    ? "Terminal away"
-    : store.link === "connecting" && store.phase === "reconnecting"
-    ? "Reconnecting"
-    : store.link === "connecting" && store.phase === "checking"
-      ? "Checking"
-      : linkLabel[store.link];
-
-function LinkIcon({ link, size = 14 }) {
-  if (link === "live") return html`<span class="dot" aria-hidden="true"></span>`;
-  if (link === "connecting") return html`<${Icon} name="spinner" size=${size} cls="spin" />`;
-  return html`<${Icon} name=${link === "asleep" ? "moon" : "wifiOff"} size=${size} />`;
-}
-
-// The header's strip (T-1208): how many agents need you, stopped, work and
-// idle, each a dot and its count (T-1219: a dot per agent pushed the board's
-// name out), and the link's word. A press opens Settings, where the
-// connection's hops are spelled out. On a narrow page the quieter counts
-// give way first, so the board's name keeps its room; a count that gives
-// way is not drawn at all, so no divider stands beside nothing.
-const PIPS = ["needs", "stopped", "working", "idle"];
-const pillRoom = () =>
-  matchMedia("(max-width: 280px)").matches
-    ? []
-    : matchMedia("(max-width: 340px)").matches
-      ? PIPS.slice(0, 2)
-      : matchMedia("(max-width: 420px)").matches
-        ? PIPS.slice(0, 3)
-        : PIPS;
-
-function usePillRoom() {
-  const [room, setRoom] = useState(pillRoom);
-  useEffect(() => {
-    const update = () => setRoom(pillRoom());
-    addEventListener("resize", update);
-    return () => removeEventListener("resize", update);
-  }, []);
-  return room;
-}
-
-function Pill({ store }) {
-  const room = usePillRoom();
-  const link = store.link;
-  const board = store.board;
-  const counts = {};
-  for (const t of board?.tickets || [])
-    if (t.agent) {
-      // A parked or an ended agent is counted only while its stop is news.
-      const pip = board.phaseOf(t);
-      if (pip === "idle" && ["sleeping", "exited"].includes(t.agent.state)) continue;
-      counts[pip] = (counts[pip] || 0) + 1;
-    }
-  const pips = room.filter((p) => counts[p]);
-  return html`<button type="button" class="pill-button" aria-label=${`Connection: ${linkWord(store)}`}
-    aria-haspopup="dialog" onClick=${() => store.openSettings(true)}>
-    <span class="pill" data-link=${link}>
-      ${link === "live" && pips.length > 0 && html`<span class="pips" aria-hidden="true">${pips.map((p) => html`<span class=${`pip-count pip-count-${p}`} key=${p}><i class=${`pip pip-${p}`}></i>${counts[p]}</span>`)}</span>`}
-      ${link !== "live" && html`<${LinkIcon} link=${link} />`}<span class="pill-word">${linkWord(store)}</span></span>
-  </button>`;
-}
 
 // While the page boots (store.boot() has not said whether a board is paired
 // here): neither the pairing page nor the board. A slow boot shows the shin.
@@ -455,6 +384,7 @@ function Sidebar({ store, bp }) {
           onClick=${() => store.setRail(!store.rail)}><${Icon} name="panelLeft" size=${18} /></button>
         <button type="button" class="icon-btn side-close" aria-label="Close" onClick=${() => store.openSheet(false)}><${Icon} name="x" size=${20} /></button>
       </div>
+      ${bp === "desktop" && html`<div class="side-link"><${Pill} store=${store} id="link-pill" compact=${store.rail} /></div>`}
       ${(open || store.boardMenuOpen) && html`<${BoardMenu} store=${store} drawer=${open} />`}
       <nav class="side-nav" aria-label="View"><${ModeButtons} store=${store} board=${store.board} /></nav>
       <div class="side-foot">
@@ -576,7 +506,7 @@ function Shell({ store, bp, hidden }) {
         <span id="board-title">${board?.title || store.active?.title || "Paired board"}</span>
         <${Icon} name="chevronDown" size=${16} cls="muted" />
       </button>
-      <${Pill} store=${store} />
+      ${bp !== "desktop" && html`<${Pill} store=${store} id="link-pill" />`}
     </header>
     ${!hidden && html`<${Strip} store=${store} />`}
     <div class="workspace">

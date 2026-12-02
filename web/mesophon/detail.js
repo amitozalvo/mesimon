@@ -17,6 +17,7 @@ import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
 import { enterSends, keepAtEnd } from "./viewport.js";
+import { Pill } from "./pill.js";
 
 // The pane's width in cells, for drawing its lines as the screen they came
 // from (T-506). An older host names none: the longest line stands in, which
@@ -843,6 +844,7 @@ export function Detail({ store, bp }) {
           <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${(on) => setOpened(on ? ticket.id : undefined)} />
         </div>`}
       </div>
+      ${bp === "phone" && store.link !== "live" && html`<${Pill} store=${store} id="detail-link" compact=${true} />`}
       ${ticket && html`<${NeedsMark} store=${store} />`}
       ${store.opensCardSheet(ticket) && html`<button id="ticket-more" type="button" class="icon-btn" aria-haspopup="dialog"
         aria-label=${`Actions for ${ticket.key}`} onClick=${() => store.openCardSheet(ticket.id)}><${Icon} name="more" size=${22} width=${3} /></button>`}
