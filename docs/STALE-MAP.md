@@ -59169,3 +59169,10 @@ Applying a retained move can consume the draft that carried a local ticket
 number or note order. A retry outside a page now reprojects once when a record
 applies, so a key delivery alone queues the merged ticket. The projection also
 counts withheld notes as present when checking for deletions.
+
+## Prepare v0.1.0-beta.24.unstable.2 (T-1694, 2026-12-02)
+
+The candidate starts at `5f92faf2`. Its release notes cover the range from
+the unstable.1 tag at `acfb18af`, including the intervening changes that
+still carried the unstable.1 workspace version. Pre-bump all-target Clippy
+passed without source edits.

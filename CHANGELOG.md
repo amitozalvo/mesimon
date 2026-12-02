@@ -10,6 +10,80 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.24.unstable.2 — 2026-12-02
+
+### Upgrade
+
+- Existing boards open in this build. A ticket with a typed ask uses ticket
+  schema 9. The crown ledger uses schema 4 while a wake for an unconfirmed
+  ask is pending, and the ask queue uses schema 8 for a queued review wake.
+  Earlier builds leave files with a newer schema untouched. A new
+  `dialogs.json` remembers the Claude plan or question open at handover.
+- Teams upgrades `team.json` to schema 4. Update the computers you plan to
+  link to this build so they can read the shared board's new records.
+
+### Added
+
+- **Use one board on up to three of your own computers.** Teams is on by
+  default in Unstable. In Sharing, choose **Link my computer**, or run
+  `mesimon link`. Enter the link code in a clone on the other computer
+  and compare the six characters on both screens before confirming.
+  Set `MESIMON_TEAMS=0` to turn sharing and linking off.
+- **Shared boards carry column settings, tags and note attachments.**
+  Tickets created offline can start with a provisional key that still
+  finds the ticket after it receives its board number. Your linked
+  computers also share the board's `CROWN.md`, raised hands and which
+  computer holds each session or worktree. You can answer a hand on one
+  computer and have it reach the agent on another.
+- **Remote Control shows a linked board once.** An already paired phone
+  can reach the other linked computers. Opening a ticket or sending words
+  follows the computer that holds it. If that computer is asleep, the
+  phone can keep the send for it. The terminal names the holder when a
+  session there prevents a second start.
+- **Answer a raised hand in place.** Press Enter on the hand to see its
+  choices or write an answer. Use `n` to add a note to a choice, or
+  Shift+Enter to ask for clarification. Reply fields support word motion
+  and deletion. The gutter connects the hand to your reply, which stays
+  visible on narrow screens. An answered ask closes when its agent
+  receives the answer.
+- **Review setup changes proposed by the crown.** The crown can propose
+  changes to instructions, tiers, defaults and columns. Keep or skip each
+  change and apply it on the proposing computer. You can edit proposed
+  instructions yourself or undo an applied change while the hand is open.
+  Remote Control can show the proposal. Settings › Crown › Proposes setup
+  turns proposals on or off.
+
+### Changed
+
+- **Conversations are easier to follow during a turn.** New rows appear
+  line by line, with one thinking block for the current turn. A waking
+  agent's previous conversation stays visible under the launch status.
+  Long notes lists scroll above the shin, and `{` and `}` scroll a
+  quarter page. Ticket and pull request tips still work with Ask open.
+- **Remote Control shows your own words for a hand reply.** The selected
+  hand sits above the message field, one chip shows connection status on
+  every page, and conversation tables keep words whole in narrow cells.
+  Joined boards show their shared title and respect the viewer's access.
+
+### Fixed
+
+- Ticket moves between computers survive concurrent edits, late notes and
+  a restart. Owner renames keep their identity on the board, and a rejected
+  update no longer prevents later edits from syncing.
+- Remote Control remembers which computer holds a ticket across reloads
+  and drops removed computers. Pairing shows when a seat is on hold.
+  Delayed sends keep their receipt so the phone can clear a delivered
+  draft or return the words from a refused send.
+- A Claude plan or question survives a daemon handover with `U`. A seat
+  first launched for a plan can wake in its requested mode. Codex takes a
+  crown's `/new` command and can accept a new ask after a failed turn.
+- agy takes idle input when its composer is ready. A lost ask or turn
+  error wakes the crown, and an artifact that requests no review leaves
+  the seat idle. The crown can park a failed turn. Answers also reach
+  agents idle on background tasks.
+- The write gate protects Mesimon's local state directory on every
+  supported agent transport.
+
 ## v0.1.0-beta.24.unstable.1 — 2026-11-30
 
 ### Upgrade
