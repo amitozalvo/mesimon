@@ -57394,15 +57394,24 @@ only the rows whose gutter holds the bar. The person's own answer (`answer_rows`
 it receded like an unrelated transcript row and read as nothing to do with the hand.
 
 - Both builders (the hands' page, `hand_rows`, and the asker's conversation, `conversation_body`,
-  whose `Composed` now caches `lit_tail`) count the lit hand's answer rows into `Answers::tail`, reset
-  each frame. `overlay` widens its kept span by that count (`answer_end`) only where the blank and
-  `↳` row stand right under the lit run, so a window cutting the run at its foot keeps nothing extra.
+  whose `Composed` caches it as `lit_tail`) put the words of the lit hand's answer rows in
+  `Answers::tail`, reset each frame. `overlay` keeps a row under the lit run (`answer_end`) only while
+  the screen reads as the answer's next row: its blank, its `↳`/`->` row, its words.
+- Refuted in review (HOLD, first delivery): a row *count* clamped to PREVIEW's bottom. PREVIEW is the
+  whole zone; a window cut inside the answer then kept what the zone draws under the document, the
+  live pane's rows (`live_rect`) or the working row, and in ASCII a pane row beginning `-` passed for
+  the `->` arrow. Matching the drawn words stops at the document's last drawn row, whatever is under
+  it; the window's cut row (its `~`, a cue drawn over it) recedes with the page.
 - Unchanged: the answer stays out of the bar and in the person's ink; an open hand folds it away
   (`folded`), so no splice interacts with it.
 
 **Checks.** `phase2_answers::the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes` (a waiting
-question back and a queued answer with a note, on the hands' page and in the conversation): label and
-words keep `rest.dim1`/`rest.base`, the other ask still recedes; red before the fix, and the
-conversation case red with only its tail zeroed. `cargo ut --no-fail-fast` green; one earlier `cargo ut`
-red, `resources::tests::tree_bytes_counts_what_removing_the_tree_frees`, passed alone (a rerun,
-untouched code). TUI only: no e2e reaches it, no post-merge suite owed.
+question back and a queued answer with a note, on the hands' page and in the conversation, each
+branch proven by `page_composed`): label and words keep `rest.dim1`/`rest.base`, the other ask still
+recedes; red before the fix, and the conversation case red with only its tail emptied.
+`a_lit_answer_cut_by_the_window_keeps_nothing_under_it` (a running session, a 31-line answer the
+window cuts): the drawn rows keep their ink, the working row recedes. `answers::tests::
+the_kept_answer_ends_where_the_document_drew_it` (both glyph tiers on a crafted buffer: whole, cut,
+run cut at its foot over a `-` pane row, no blank). The last two red under the count clamp.
+`cargo ut --no-fail-fast` green on the rebased branch, no reruns (the first delivery's one red,
+`resources::tests::tree_bytes_counts_what_removing_the_tree_frees`, passed alone). TUI only: no e2e reaches it, no post-merge suite owed.

@@ -324,23 +324,36 @@ fn recede(
     }
 }
 
+/// The words of a lit hand's answer rows, as `answer_end` reads them off
+/// the screen.
+pub(super) fn tail_words(rows: &[Line<'static>]) -> std::rc::Rc<Vec<String>> {
+    let words = |l: &Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+    std::rc::Rc::new(rows.iter().map(|l| words(l).trim_end().to_string()).collect())
+}
+
 /// Where the lit hand's own answer rows end on screen (T-1660): the
 /// person's answer is drawn under the bar, outside it, and reads with the
-/// hand, not with the page that recedes. `end` where none follows the run:
-/// its blank and `↳` row must stand right under it.
+/// hand, not with the page that recedes. Only the rows the document drew
+/// under the run: each row on from `end` is kept while it reads as the
+/// answer's next row (its blank, its `↳` or `->` row, its words), so a
+/// window cut inside the answer keeps nothing of what is drawn under it,
+/// the pane's rows or the working row.
 fn answer_end(f: &mut Frame, app: &App, area: Rect, x: u16, end: u16) -> u16 {
-    let tail = app.answers.tail.get();
-    let arrow = if app.theme.glyph_tier() == crate::glyphs::Tier::Ascii { "-" } else { "↳" };
-    let label = end + 1;
-    let at = x + GUTTER.len() as u16;
-    if tail < 2 || label >= area.bottom() || at >= area.right() {
-        return end;
-    }
+    let tail = std::rc::Rc::clone(&app.answers.tail.borrow());
     let buf = f.buffer_mut();
-    if buf[(at, label)].symbol() != arrow {
+    let mut kept = end;
+    for (y, want) in (end..area.bottom()).zip(tail.iter()) {
+        let got: String = (x..area.right()).map(|x| buf[(x, y)].symbol()).collect();
+        if got.trim_end() != want {
+            break;
+        }
+        kept = y + 1;
+    }
+    // The blank alone is no answer.
+    if kept < end + 2 {
         return end;
     }
-    (end as usize + tail).min(area.bottom() as usize) as u16
+    kept
 }
 
 /// The lit hand's page, after everything else is drawn: the rest of
@@ -1121,6 +1134,56 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(found, Some((area.x, 5..7)), "{profile:?}");
+        }
+    }
+
+    /// The lit hand's answer is kept only as far as the document drew it
+    /// (T-1660): a window cut inside it, or a run cut at its foot, keeps
+    /// none of what is drawn under the document; in ASCII too, where the
+    /// arrow is `->` and a pane row may begin with `-`.
+    #[test]
+    fn the_kept_answer_ends_where_the_document_drew_it() {
+        for profile in [Profile::TrueColor, Profile::Mono] {
+            let app = App::for_test(Default::default(), Theme::new(Flavor::Graphite, profile));
+            let arrow = if profile == Profile::Mono { "->" } else { "↳" };
+            let label = format!("{GUTTER}{arrow} Your answer  >1y");
+            let row = |w: &str| Line::from(vec![Span::raw(GUTTER), Span::raw(w.to_string())]);
+            let answer = [
+                Line::default(),
+                Line::from(label.clone()),
+                row("  Silk"),
+                row("  Reason 1"),
+                row("  Reason 2"),
+            ];
+            app.answers.tail.replace(tail_words(&answer));
+            let area = Rect { x: 1, y: 1, width: 30, height: 10 };
+            // What the screen holds under the run (it ends at row 4), and
+            // the row the kept span ends at.
+            let cases: [(&[&str], u16); 4] = [
+                // Drawn whole, the page's rows under it.
+                (&["", &label, "    Silk", "    Reason 1", "    Reason 2", "", "  - pane"], 9),
+                // The window cut inside it: its cue row, then the pane.
+                (&["", &label, "    Silk", "    Reason 1~", "", "  - pane"], 7),
+                // The run cut at its foot: the pane's rows at once.
+                (&["", "  - pane", "    Silk"], 4),
+                // No blank under the run: nothing of it is the answer.
+                (&[&label, "    Silk"], 4),
+            ];
+            for (under, want) in cases {
+                let mut terminal =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12)).unwrap();
+                let mut got = 0;
+                terminal
+                    .draw(|f| {
+                        let buf = f.buffer_mut();
+                        for (i, words) in under.iter().enumerate() {
+                            buf.set_string(area.x, 4 + i as u16, words, Style::default());
+                        }
+                        got = answer_end(f, &app, area, area.x, 4);
+                    })
+                    .unwrap();
+                assert_eq!(got, want, "{profile:?}: {under:?}");
+            }
         }
     }
 }

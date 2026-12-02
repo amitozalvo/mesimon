@@ -1480,6 +1480,8 @@ fn the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes() {
             let p = Page::new(b, (120, 30));
             let place = format!("{label}, conversation {conversation}");
             assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("paper"), "{place}");
+            let composed = p.app.page_composed.borrow().contains_key(&uuid_n(51));
+            assert_eq!(composed, conversation, "{place}: the builder that drew it");
             let theme = &p.app.theme;
             let f = p.frame();
             let lines = lines_of(&f);
@@ -1497,4 +1499,36 @@ fn the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes() {
             assert_eq!(f[(ox, oy)].fg, theme.recede(theme.attn), "{place}: {lines:#?}");
         }
     }
+}
+
+/// A lit answer the conversation's window cuts (T-1660): what is drawn of it
+/// keeps its ink, and what the zone draws under the window, the working
+/// row, still recedes.
+#[test]
+fn a_lit_answer_cut_by_the_window_keeps_nothing_under_it() {
+    let reasons: Vec<String> = (1..=30).map(|n| format!("Reason {n} for the silk.")).collect();
+    let mut answered = paper();
+    answered["status"] = json!("queued");
+    answered["revision"] = json!(2);
+    answered["responses"] = json!([{"kind":"answer","text":format!("{SILK}\n{}", reasons.join("\n")),
+        "revision":1,"operation":uuid_n(9),"position":0,"queued_ms":T_ASKED}]);
+    let path = write_transcript("lit-cut", &format!("{}\n", agy_call(0, T1, PAPER)));
+    let mut b = snapshot(vec![answered, run()]);
+    let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    rec.transcript_path = Some(path.display().to_string());
+    rec.state = SessionState::Running;
+    let p = Page::new(b, (120, 30));
+    assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("paper"));
+    assert!(p.app.page_composed.borrow().contains_key(&uuid_n(51)), "the conversation drew it");
+    let theme = &p.app.theme;
+    let f = p.frame();
+    let lines = lines_of(&f);
+    let (lx, ly) = spot_of(&lines, "↳ Your answer");
+    assert_ne!(f[(lx - 2, ly)].symbol(), "▎", "the answer stays out of the bar: {lines:#?}");
+    assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{lines:#?}");
+    let (rx, ry) = spot_of(&lines, "Reason 12 for the silk.");
+    assert_eq!(f[(rx, ry)].fg, theme.rest.base, "drawn, it keeps its ink: {lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("Reason 30")), "the window cuts it: {lines:#?}");
+    let (wx, wy) = spot_of(&lines, "working");
+    assert_eq!(f[(wx, wy)].fg, theme.recede(theme.rest.dim2), "the working row recedes");
 }

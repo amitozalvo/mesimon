@@ -1924,7 +1924,7 @@ pub(crate) struct Composed {
     /// reader's place is kept across growth and a resize (`return_to`).
     pub starts: std::rc::Rc<Vec<((u64, usize), usize)>>,
     /// The lit hand's answer rows under its bar (`Answers::tail`, T-1660).
-    pub lit_tail: usize,
+    pub lit_tail: std::rc::Rc<Vec<String>>,
 }
 
 /// One message's rows and links, rendered once for its words, width and

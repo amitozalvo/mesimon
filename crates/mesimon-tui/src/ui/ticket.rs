@@ -290,7 +290,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     app.hand_shown.set(crate::app::HandShown::Drawn(None));
     // The open hand's rows are spliced afresh each frame (T-1633).
     app.answers.spliced.set(None);
-    app.answers.tail.set(0);
+    app.answers.tail.take();
     app.answers.drawn.borrow_mut().take();
     app.page_width.set(area.width);
     app.ask_cues.borrow_mut().take();
@@ -3468,8 +3468,8 @@ fn conversation_body(
     if let Some(c) = app.page_composed.borrow().get(&rec.id) {
         if c.stamp == stamp && c.width == width && c.flavor == flavor && c.selected == selected {
             *app.page_doc.borrow_mut() = Some(c.doc.clone());
-            if c.lit_tail > 0 {
-                app.answers.tail.set(c.lit_tail);
+            if !c.lit_tail.is_empty() {
+                app.answers.tail.replace(Rc::clone(&c.lit_tail));
             }
             return Some((key, Rc::clone(&c.rows)));
         }
@@ -3531,7 +3531,7 @@ fn conversation_body(
     let mut heads: Vec<(String, usize)> = Vec::new();
     let mut starts: Vec<((u64, usize), usize)> = Vec::new();
     let mut focus: Option<std::ops::Range<usize>> = None;
-    let mut lit_tail = 0;
+    let mut lit_tail = Rc::new(Vec::new());
     let mut cache = app.page_messages.borrow_mut();
     let mut selected = selected;
     for m in messages {
@@ -3675,7 +3675,7 @@ fn conversation_body(
         if let Some(h) = hand.filter(|h| !answers::folded(app, &h.id)) {
             let answered = answer_rows(app, rec.ticket, &h.id, width);
             if lit_here.is_some() {
-                lit_tail = answered.len();
+                lit_tail = answers::tail_words(&answered);
             }
             rows.extend(answered);
         }
@@ -3746,11 +3746,11 @@ fn conversation_body(
             doc,
             heads: Rc::new(heads),
             starts: Rc::new(starts),
-            lit_tail,
+            lit_tail: Rc::clone(&lit_tail),
         },
     );
-    if lit_tail > 0 {
-        app.answers.tail.set(lit_tail);
+    if !lit_tail.is_empty() {
+        app.answers.tail.replace(lit_tail);
     }
     Some((key, rows))
 }
@@ -4272,7 +4272,7 @@ fn hand_rows(
             if !answers::folded(app, &h.id) {
                 let answered = answer_rows(app, ticket, &h.id, width);
                 if lit.is_some() {
-                    app.answers.tail.set(answered.len());
+                    app.answers.tail.replace(answers::tail_words(&answered));
                 }
                 rows.extend(answered);
             }
