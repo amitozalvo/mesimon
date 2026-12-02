@@ -16,7 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handSource, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
-import { Cluster, groupBoards, membersOf, mergeBoards, mergeShelves, pairingsOf, peersOf, reroutes } from "./cluster.js";
+import { Cluster, groupBoards, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -1831,15 +1831,18 @@ export class Store {
   takeShelved(item) {
     const board = this.active.pin.board;
     if (item.kind === "board") {
+      // The paired computer's own seat only (T-1667): a card naming another
+      // holder carries none of the paired computer's agent.
+      const shelf = ownSeats(item.board, item.board.host_device || this.active.device);
       if (this.board && item.at <= (this.board.receivedAt || 0)) {
-        if (this.board.cached && this.board.keepNewerHolders(item.board.tickets, item.at)) this.rememberBoard(undefined, { holders: true });
+        if (this.board.cached && this.board.keepNewerHolders(shelf.tickets, item.at)) this.rememberBoard(undefined, { holders: true });
         return;
       }
       if (!this.board) {
         this.board = new BoardState(this.active.selected);
         this.boards.set(board, this.board);
       }
-      this.board.update(item.board, { cached: true, at: item.at, shelved: true });
+      this.board.update(shelf, { cached: true, at: item.at, shelved: true });
       this.rememberBoard();
     } else if (item.kind === "notes") {
       const book = this.noteBook();
@@ -3047,9 +3050,15 @@ export class Store {
     this.joinPeers(chosen);
     if (this.strandIfAlone()) return;
     // Each computer's last board, so a reload shows the board at once.
+    // A shelf read first can lend one a newer holder (T-1667): kept again.
+    let merged = false;
     for (const [key, kept] of Object.entries(saved?.boards || {}))
-      if (kept?.snapshot && Number.isFinite(kept.at)) this.cluster.remembered(key, kept.snapshot, kept.at);
+      if (kept?.snapshot && Number.isFinite(kept.at)) {
+        const held = !!this.cluster.host(key)?.reply;
+        merged = (this.cluster.remembered(key, kept.snapshot, kept.at) && held) || merged;
+      }
     this.remergeCached();
+    if (merged) this.persistPeers(id);
     // Whose session each ticket was, so words written away go to it: where
     // no live board or remembered card says so already.
     if (!this.live && saved?.owners && typeof saved.owners === "object")
@@ -4113,7 +4122,8 @@ export class Store {
     // The shelf can show an older holder while the saved board is loading.
     if (this.boardReads.has(this.active?.pin.board)) return;
     const text = entry.draft;
-    if (!text.trim() || this.letterOf(ticket)) return;
+    // The card can lose its agent while the away sheet is open (T-1667).
+    if (!text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
     const bytes = new TextEncoder().encode(text).length;
     if (bytes > MAIL_PROMPT_MAX_BYTES) {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));
@@ -4128,6 +4138,11 @@ export class Store {
       return;
     }
     const owner = route?.key;
+    // Never another computer's session sealed to the holder's pin (T-1667).
+    if (owner && this.cluster.seatedElsewhere(ticket.id, owner, session)) {
+      this.refuse(entry, `Not sent: ${route.name} holds this ticket now, and this page has not seen its agent there yet.`);
+      return;
+    }
     let envelope;
     try {
       const body = { kind: "prompt", ticket: ticket.id, session, text, written_at: Date.now() };

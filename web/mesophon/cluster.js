@@ -144,6 +144,44 @@ export function seatFrom(card, from) {
   return bare;
 }
 
+// A computer's board `reply` (as of `at`) with each ticket's newer holder
+// claim from `other`, another memory of the same computer's board as of
+// `otherAt` (`otherLive`: its awake answer) (T-1667): a board is whole by its
+// own moment, but a holder is the latest claim either names. The holder pair
+// moves, and the seat with it when the holder changes. `reply` itself where
+// no ticket took one.
+export function withNewerHolders(reply, at, other, otherAt, otherLive = false) {
+  const theirs = new Map((other?.tickets || []).map((t) => [t?.id, t]));
+  let took = false;
+  const tickets = (reply?.tickets || []).map((t) => {
+    const o = t && theirs.get(t.id);
+    if (!o || sameClaim(o, t) || !newerClaim({ ticket: o, at: otherAt, live: otherLive }, { ticket: t, at })) return t;
+    took = true;
+    const { holder_device, holder_since_ms, ...rest } = t;
+    const held = { ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }) };
+    return sameHolder(o, t) ? held : seatFrom(held, o);
+  });
+  return took ? { ...reply, tickets } : reply;
+}
+
+// A card as computer `device` reported it (T-1667): one naming another
+// computer as its holder carries none of that computer's own agent, stopped
+// agent or worktree, which are the reporter's, never the holder's. A card
+// naming no holder, or a reporter of unknown device, stays as it is.
+export function ownSeat(card, device) {
+  return hex(device) && claimsHolder(card) && card.holder_device.toLowerCase() !== device.toLowerCase() &&
+    SEAT.some((k) => card[k]) ? seatFrom(card) : card;
+}
+// The same for every card of a board `reply` from `device`.
+export function ownSeats(reply, device) {
+  if (!Array.isArray(reply?.tickets)) return reply;
+  const tickets = reply.tickets.map((t) => ownSeat(t, device));
+  return tickets.some((t, i) => t !== reply.tickets[i]) ? { ...reply, tickets } : reply;
+}
+// The device a computer's board speaks for: the one it answered with, else
+// the one it was named by.
+const reporterOf = (h) => [h?.reply?.host_device, h?.device].find((d) => hex(d));
+
 // The device the daemons name as holding a ticket's session or worktree
 // (T-1628): `holder_device` on any computer's card, weighed by `newerClaim`.
 // Undefined where no computer says (a host older than the field).
@@ -282,7 +320,8 @@ export function mergeBoards(hosts, primary) {
         byId.set(t.id, []);
         order.push(t.id);
       }
-      byId.get(t.id).push({ host: h, ticket: t });
+      // Each computer speaks for its own seat only (T-1667).
+      byId.get(t.id).push({ host: h, ticket: ownSeat(t, reporterOf(h)) });
     }
   };
   visit(lead);
@@ -355,7 +394,12 @@ export function mergeShelves(shelves) {
     for (const item of items || []) {
       const it = { ...item, host };
       if (it.kind === "board") {
-        if (!boards.has(host) || it.at > boards.get(host).at) boards.set(host, it);
+        // The newest frame is that computer's board, each ticket with the
+        // newest holder any of its frames names (T-1667).
+        const was = boards.get(host);
+        if (!was) boards.set(host, it);
+        else if (it.at > was.at) boards.set(host, { ...it, board: withNewerHolders(it.board, it.at, was.board, was.at) });
+        else boards.set(host, { ...was, board: withNewerHolders(was.board, was.at, it.board, it.at) });
       } else if (it.kind === "notes") {
         if (!notes.has(it.ticket) || it.at > notes.get(it.ticket).at) notes.set(it.ticket, it);
       } else if (it.kind === "transcript") {
@@ -471,11 +515,21 @@ export class Cluster {
     if (typeof reply.host_name === "string" && reply.host_name.trim()) h.name = reply.host_name.trim();
   }
   // A computer's board from memory or the shelf: known, not awake.
-  // Whether it was newer than what the page held for that computer.
+  // Whether it was newer than what the page held for that computer, or
+  // gave it a newer holder (T-1667): an older memory is not laid, but a
+  // holder it names later than the held board does stays, either way round.
+  // An awake answer is the daemon's word, and no memory changes it.
   remembered(key, reply, at) {
     const h = this.hosts.get(key);
-    if (!h || h.revoked || (h.reply && h.at >= at)) return false;
-    Object.assign(h, { reply, at, fresh: false });
+    if (!h || h.revoked) return false;
+    if (h.reply && h.at >= at) {
+      if (h.fresh) return false;
+      const kept = withNewerHolders(h.reply, h.at, reply, at);
+      if (kept === h.reply) return false;
+      h.reply = kept;
+      return true;
+    }
+    Object.assign(h, { reply: h.reply ? withNewerHolders(reply, at, h.reply, h.at, h.fresh) : reply, at, fresh: false });
     return true;
   }
   lost(key) {
@@ -515,6 +569,18 @@ export class Cluster {
     // A board on one computer is that computer's: the board's own route.
     const h = several && held && hosts.find((x) => x.key === held.key);
     return h ? { key: h.key, conn: h.conn, name: h.name || "Computer", asleep: !h.live } : undefined;
+  }
+  // Whether `session` on ticket `id` is another computer's than `key`'s
+  // (T-1667): `key`'s own board does not show it and another computer's
+  // does, so it is never sealed to `key`.
+  seatedElsewhere(id, key, session) {
+    const shows = (h) => {
+      const t = h.reply?.tickets?.find((x) => x?.id === id);
+      return !!session && [t?.agent?.session, t?.stopped?.session].includes(session);
+    };
+    const hosts = this.list();
+    const mine = hosts.find((h) => h.key === key);
+    return !(mine && shows(mine)) && hosts.some((h) => h.key !== key && shows(h));
   }
   // The awake computers a start may choose, when there is a choice.
   startChoices() {

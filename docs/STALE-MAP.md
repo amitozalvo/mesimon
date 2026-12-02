@@ -57966,3 +57966,31 @@ Rebased onto `695ddd52`, whose commits since the base change only `web/` and doc
 `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e` (3), `team_adversarial_e2e` and
 `team_link_e2e` (3) pass, and agents `agy_e2e` passes (66). The full workspace suite is still owed
 after merge.
+
+## Mesophon: one computer's memories merge holders, and a seat is its reporter's own (T-1667, 2026-12-02)
+
+Astra round 6 High #7 and the browser half of High #8 (T-1612 R8-web, T-1624 note
+`01M8TC3RK3ST6J4PXKDGSZSZB0`). The daemon half of #8 (R8-rust) omits a remote holder's host-local seat.
+- **#7.** One computer's boards were picked whole by their moment: Studio's saved board (90, Studio
+  since 10) hid its older shelf naming Mini (80, since 50) in either order, and of several shelf frames
+  only the newest survived. `withNewerHolders` (`cluster.js`) gives the board laid each ticket's newer
+  claim from the other memory, by `newerClaim`: the pair, and the seat when the holder changes.
+  `mergeShelves` uses it across one computer's frames; `Cluster.remembered` on an older memory too
+  (returning true, so the store re-merges and persists the peer board) and on a newer one. An awake
+  answer (`fresh`) is never changed by an older memory. `restorePeers` persists the peer boards when a
+  kept one merged with a shelf read first.
+- **#8.** A card naming another holder than its reporter carries the reporter's own agent, stopped agent
+  and worktree, never the holder's. `ownSeat`/`ownSeats` drop them where the reporter's device is known
+  (`host_device`, else the device it was named by): in `mergeBoards` per computer, and in `takeShelved`
+  (the paired computer's own shelf). A reporter of unknown device, or a card naming no holder or its own
+  device in any case, is unchanged, so a board on one computer mails as before. `sealPrompt` also
+  refuses a session another computer shows while the holder's own board does not (a board kept before
+  this fix), and no longer throws on a card that lost its agent while the away sheet was open.
+- Changed by this decision: three T-1630 tests and the T-1663 `mergeBoards` test sealed MacBook's or
+  Studio's own session to Mini, or let it ride with Mini's holder. Their last parts now assert it never
+  does, and that Mini's own board or shelf seals `uuid-mini`. Four T-1634 tests gave Studio and Mini the
+  same `s1`; each computer now has its own session (no behaviour change).
+- Seven tests. Each fix reverted alone turns its own red (`remembered`, `mergeShelves`, the
+  `mergeBoards` strip, `takeShelved`, the seal guard, the peer persist). `node --test state.test.js
+  assets.test.js` 190 green. `ux.test.js` chromium phone and desktop `shelf`, `cluster`, `mail-prompt`
+  6/6. No reruns. The full `ux.test.js` matrix not run: state logic only, no view, style or flow change.
