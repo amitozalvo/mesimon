@@ -13841,7 +13841,7 @@ fn a_park_dims_the_title_and_news_sweeps_the_crown() {
     assert!(!bolt_cells(&mut app, &buf).is_empty(), "the worker's bolt reaches the crown");
     assert!(matches!(
         app.crown_mark(t3),
-        crate::ui::CrownMark::Holder { sweep: Some(ms) } if (250..400).contains(&ms)
+        crate::ui::CrownMark::Holder { sweep: Some(ms), .. } if (250..400).contains(&ms)
     ));
     assert!(app.animating());
 }
@@ -21609,6 +21609,53 @@ fn golden_board_wake_open() {
     app.theme = Theme::new(Flavor::Graphite, Profile::Mono);
     let rows = render(&app, 120, 30);
     assert!(rows.iter().any(|l| l.contains("~ @  T-3")), "{rows:#?}");
+}
+
+#[test]
+fn golden_board_held_crown_wake() {
+    use mesimon_core::board::CrownWakeNotice::{Plan, Turn};
+    let mut app = wake_board(fixture(false));
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    let crown = ulid_n(3);
+    std::sync::Arc::make_mut(&mut app.board).crown_wake_notice = Some(Turn);
+    let rows = render(&app, 80, 24);
+    assert!(rows[0].contains("!1"));
+    let (y, row) = rows.iter().enumerate().find(|(_, r)| r.contains(Turn.words())).unwrap();
+    let x = row[..row.find(Turn.words()).unwrap()].width();
+    assert_eq!(Some(cells(&app, 80, 24)[(x as u16, y as u16)].fg), app.theme.attn_text().fg);
+    golden("board_held_crown_wake_80x24", &rows);
+    let narrow = render(&app, 63, 24);
+    assert_eq!(narrow.iter().filter(|row| row.contains("Wake held · turn in ~")).count(), 1);
+    app.cursor_col = 0;
+    assert!(render(&app, 80, 24).iter().any(|r| r.contains(Turn.words())));
+    for table in [false, true] {
+        if table {
+            app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+        }
+        std::sync::Arc::make_mut(&mut app.board)
+            .sessions
+            .iter_mut()
+            .find(|s| s.ticket == crown)
+            .unwrap()
+            .state = SessionState::RequiresAction { reason: Reason::Plan };
+        std::sync::Arc::make_mut(&mut app.board).crown_wake_notice = Some(Plan);
+        let rows = render(&app, 120, 30);
+        assert!(rows[0].contains("!1"));
+        assert!(rows.iter().any(|r| r.contains(Plan.words())), "{rows:#?}");
+        std::sync::Arc::make_mut(&mut app.board).ticket_mut(crown).unwrap().raised =
+            fixture_raised().ticket_mut(ulid_n(5)).unwrap().raised.take();
+        let rows = render(&app, 120, 30);
+        assert!(rows[0].contains("!1"));
+        assert!(rows.iter().any(|r| r.contains("Auth0 or cookie?")));
+        assert!(!rows.iter().any(|r| r.contains("Wake held")));
+        std::sync::Arc::make_mut(&mut app.board).ticket_mut(crown).unwrap().raised = None;
+        assert!(render(&app, 120, 30).iter().any(|r| r.contains(Plan.words())));
+        std::sync::Arc::make_mut(&mut app.board).crown_wake_notice = None;
+        let rows = render(&app, 120, 30);
+        assert!(rows[0].contains("!1"));
+        assert!(!rows.iter().any(|r| r.contains("Wake held")));
+    }
 }
 
 /// A table row carries the marks in a slot before its tier (T-1589): the

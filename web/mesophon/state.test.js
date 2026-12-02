@@ -1040,6 +1040,29 @@ test("a remembered board keeps who wears the crown, never what it last did (T-62
   restored.update(JSON.parse(JSON.stringify(board.snapshot())), { cached: true });
   assert.equal(crownTouch(restored, { ...restored.tickets[1], crowned: worker.crowned }), undefined);
 });
+test("a cold crown remembers only an approved wake reason and never ages it", () => {
+  const board = new BoardState();
+  const remembered = new BoardState();
+  const card = { ...ticket("one", "seat"), crown: true };
+  const copy = (notice) => {
+    board.update({ title: "Board", columns: ["TODO"], tickets: [{ ...card,
+      crown_wake_notice: notice, wake_since: 1 }] });
+    const saved = board.snapshot();
+    assert.equal("wake_since" in saved.tickets[0], false);
+    remembered.update(saved, { cached: true, at: 1 });
+    return saved.tickets[0];
+  };
+  for (const reason of ["no crown agent", "your ask goes first", "draft in pane",
+    "turn in progress", "plan review", "usage limit", "prompt in pane", "agent unavailable"]) {
+    const words = `Wake held · ${reason}`;
+    assert.equal(copy(words).crown_wake_notice, words);
+    assert.equal(remembered.sections().needs.length, 1);
+  }
+  for (const value of [undefined, "Wake held · private draft", { reason: "prompt in pane" }]) {
+    assert.equal("crown_wake_notice" in copy(value), false);
+    assert.equal(remembered.sections().needs.length, 0);
+  }
+});
 test("a remembered board keeps a worktree's branch and state, never whether it may change (T-642)", () => {
   const board = new BoardState();
   board.update({

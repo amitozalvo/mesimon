@@ -100,7 +100,7 @@ UNTIL_SECONDS = 120
 # and the tools on PATH. HOME and SHELL are the test board's own.
 KEEP_ENV = ("USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
             "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMPDIR", "__CF_USER_TEXT_ENCODING",
-            "MESIMON_TMUX_BIN")
+            "MESIMON_TMUX_BIN", "MESIMON_TEST_WAKE_HOLD_MS")
 STEP_KEYS = ("call", "wait", "say", "reply", "turn")
 # Mesimon's banner and sound ladders' own off (`mesimon-tui/src/notify.rs`).
 QUIET = {"MESIMON_NOTIFY": "off", "MESIMON_SOUND": "off"}

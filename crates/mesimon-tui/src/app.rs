@@ -10806,7 +10806,10 @@ impl App {
                 .map(|s| s.landed(now))
                 .filter(|ms| (0..crate::theme::CROWN_FLASH_MS as i64).contains(ms))
                 .map(|ms| ms as u64);
-            return CrownMark::Holder { sweep: self.crowning_ms(id).or(woke) };
+            return CrownMark::Holder {
+                sweep: self.crowning_ms(id).or(woke),
+                wake: self.board.crown_wake_notice,
+            };
         }
         if let Some(s) = strike {
             let ms = s.landed(now);

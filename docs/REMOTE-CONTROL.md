@@ -406,7 +406,8 @@ credentials, remembered grants and, per grant, the last board it saw, the ticket
 it sent, the notes it read and the note edits it sent, and the prompts waiting for an
 away terminal (with their words, until it answers), in IndexedDB. The remembered board holds ticket keys, titles, columns (with
 their descriptions), tags, the board’s tag names, agent states and when each agent
-entered its state; never output, an agent’s step or reply line, prompt or queued text,
+entered its state. A crown also keeps its last known held-wake reason, drawn from eight fixed phrases.
+The browser shows it as of the saved board and measures no wake time offline. The saved board excludes output, an agent’s step or reply line, prompt or queued text,
 tool input or dialog content. The Sent list keeps every ticket still on its way (sealed,
 while it is only in this browser) and up to 50 settled ones: title, column, tags, key,
 status and when it was picked up, and the details only of a ticket that has not landed.

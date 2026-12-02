@@ -3388,6 +3388,35 @@ pub enum FollowUpMode {
     Steer,
 }
 
+/// Person-facing notice while the crown has overdue, undelivered news.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrownWakeNotice {
+    NoAgent,
+    PersonAsk,
+    Draft,
+    Turn,
+    Plan,
+    Limit,
+    Prompt,
+    Unavailable,
+}
+
+impl CrownWakeNotice {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NoAgent => "Wake held · no crown agent",
+            Self::PersonAsk => "Wake held · your ask goes first",
+            Self::Draft => "Wake held · draft in pane",
+            Self::Turn => "Wake held · turn in progress",
+            Self::Plan => "Wake held · plan review",
+            Self::Limit => "Wake held · usage limit",
+            Self::Prompt => "Wake held · prompt in pane",
+            Self::Unavailable => "Wake held · agent unavailable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Board {
     pub columns: Vec<Column>,
@@ -3580,6 +3609,9 @@ pub struct Board {
     /// starts the ticket itself, and nothing about the authority changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crown: Option<ulid::Ulid>,
+    /// A live snapshot field. The columns file never carries a hold across handover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crown_wake_notice: Option<CrownWakeNotice>,
     /// This board's agent tiers (T-443): its own, and its overrides of the
     /// machine's by id (`tier::Book`). The machine's live in `tiers.toml`
     /// and ride the snapshot separately.
@@ -3719,6 +3751,7 @@ impl Default for Board {
             follow_up_mode: FollowUpMode::default(),
             prompts: crate::prompts::PromptSet::default(),
             crown: None,
+            crown_wake_notice: None,
             tiers: Vec::new(),
             default_tier: None,
             setup_pending: false,
@@ -4825,6 +4858,7 @@ impl Board {
         crate::attention::attention_queue(self)
             .iter()
             .map(|s| s.ticket)
+            .chain(self.crown.filter(|_| self.crown_wake_notice.is_some()))
             .chain(self.woke_tickets().iter().map(|t| t.id))
             .chain(self.raised_tickets_by(needs).iter().map(|t| t.id))
             .chain(
@@ -5024,6 +5058,7 @@ impl Board {
             follow_up_mode: self.follow_up_mode,
             prompts: self.prompts.clone(),
             crown: self.crown,
+            crown_wake_notice: self.crown_wake_notice,
             tiers: self.tiers.clone(),
             default_tier: self.default_tier.clone(),
             setup_pending: self.setup_pending,

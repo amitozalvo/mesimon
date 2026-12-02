@@ -1,5 +1,12 @@
 // The bounded host projection and local list preferences, one instance per board.
 import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, joinSame, ledgerOf, newerClaim, sameClaim, seatFrom, withClaims } from "./cluster.js";
+// A remembered crown carries only this board-owned vocabulary. No pane or
+// ticket text and no clock enter saved storage with the reason.
+const wakeReasons = new Set([
+  "no crown agent", "your ask goes first", "draft in pane", "turn in progress",
+  "plan review", "usage limit", "prompt in pane", "agent unavailable",
+].map((reason) => `Wake held · ${reason}`));
+
 // An agent whose process ended unasked and is still news (T-1208, T-1219):
 // a crash or a logout in the last day, on a ticket outside the board's last
 // column. A person's own kill, a quit or a clear is only idle, and so is an
@@ -18,7 +25,7 @@ export function stoppedUnasked(ticket, columns = [], now = Date.now()) {
 // A ticket needs you while its agent waits on a dialog, or while any hand
 // is up on it (T-1598), as the terminal lights it: a hand stops no turn, so
 // its agent may well be idle, or have none at all.
-export const needsYou = (ticket) => ticket?.agent?.state === "needs attention" || !!ticket?.hand;
+export const needsYou = (ticket) => ticket?.agent?.state === "needs attention" || !!ticket?.hand || !!ticket?.crown_wake_notice;
 const phase = (ticket, columns, now) =>
   needsYou(ticket)
     ? "needs"
@@ -35,7 +42,7 @@ export const RECENT_MS = 3600000;
 // it. A ticket Now lists by no agent is listed while it is under an hour
 // old (T-668), so one just filed is there to start.
 const nowGroup = (ticket, columns, now) => {
-  if (ticket.hand) return "needs";
+  if (needsYou(ticket)) return "needs";
   if (ticket.agent) {
     const age = now - ticket.agent.since;
     const group = phase(ticket, columns, now);
@@ -323,7 +330,7 @@ export class BoardState {
       ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
       tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created,
-        holder_device, holder_since_ms, holder_at, seat_at }) => ({
+        holder_device, holder_since_ms, holder_at, seat_at, crown_wake_notice }) => ({
         id,
         key,
         title,
@@ -339,6 +346,7 @@ export class BoardState {
         // Who wears the crown is a fact of the board (T-623); what it last
         // did is news, shown live and never kept.
         ...(crown === true && { crown }),
+        ...(crown === true && wakeReasons.has(crown_wake_notice) && { crown_wake_notice }),
         tags: (tags || []).map(({ group, name, tint }) => ({ group, name, tint })),
         // How many notes, and their digest (T-532): the notes this browser
         // read are kept apart, in `notes:<grant>`.

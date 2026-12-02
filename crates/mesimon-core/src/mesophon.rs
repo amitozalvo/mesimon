@@ -605,6 +605,8 @@ pub struct Command {
 pub struct Ticket {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub file_tools_off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crown_wake_notice: Option<String>,
     /// The words queued for the ticket's agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<String>,
@@ -2082,6 +2084,7 @@ mod tests {
             holder_since_ms: None,
             repeated_asks: None,
             file_tools_off: false,
+            crown_wake_notice: None,
             queued: None,
             queue: None,
             id: "01J".into(),
@@ -2429,6 +2432,7 @@ mod tests {
             holder_since_ms: None,
             repeated_asks: None,
             file_tools_off: false,
+            crown_wake_notice: None,
             queued: Some("next".into()),
             queue,
             id: "01J".into(),

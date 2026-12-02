@@ -1,0 +1,20 @@
+title = "A running crown with a worker's wake held"
+start_here = [
+    "The crown starts the second ticket. Its worker finishes while the crown stays in its turn.",
+    "After ten minutes, read the crown card from the board. Attach to the crown and type a draft to clear its wake notice. Submit the draft to let its scripted turn end.",
+]
+
+[[ticket]]
+name = "Crown"
+title = "Coordinate the release"
+crown = true
+steps = [
+    { call = "get_ticket", args = { key = "T-2" } },
+    { call = "start_agent", args = { key = "T-2", workspace = "shared_checkout", seen = "$seen", plan = false }, mark = "worker-started" },
+]
+
+[[ticket]]
+name = "Worker"
+title = "Read the release notes"
+agent = false
+steps = [{ say = "The release notes are ready." }, { turn = "end" }]

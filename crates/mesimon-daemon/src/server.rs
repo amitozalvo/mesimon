@@ -1308,6 +1308,7 @@ pub struct Daemon {
     /// The holds the crown's owed wake has met in this wait (T-1320): each
     /// writes one `crown_wake_held` row, and the wake's going one release.
     crown_wake_held: crownwake::WakeHeld,
+    wake_watch: crownwake::WakeWatch,
     /// The session `paste_at` last refused for a person at its pane, before
     /// any key (T-958): the dispatch's own answer that the words are still
     /// the sender's, which a queue road reads (`took_person_refusal`) to
@@ -2735,6 +2736,7 @@ impl Daemon {
             crown_submit_refused: Default::default(),
             crown_wake_failed_on: None,
             crown_wake_held: Default::default(),
+            wake_watch: Default::default(),
             refused_for_person: None,
             refused_why: A_PERSON_ATTACHED,
             agy_unready: HashMap::new(),
@@ -5224,9 +5226,12 @@ impl Daemon {
         // Every tmux and `ps` read the stages above asked for goes to one
         // worker (T-857); its answers land as `Msg::PaneSampled`, and the
         // stages that read them run there, under their own names.
+        let wake_repaint = self.refresh_wake_notice(Instant::now(), None);
         stage!(self, "queue_pane_sample", self.queue_pane_sample());
         if changed {
             stage!(self, "persist_sessions", self.persist_sessions());
+        }
+        if changed || wake_repaint {
             stage!(self, "broadcast", self.broadcast());
         }
         // ≤1 write() per wheel bucket, no fsync (14 §1.7).
@@ -13909,6 +13914,9 @@ impl Daemon {
         // Kept until its `entered`, its refusal, its seat or pane gone or a
         // crown change, however many are out (T-990, round 2): one evicted
         // could no longer be owed again by its refusal.
+        for wake in &e.wakes {
+            wake.clear_hold_age();
+        }
         self.crown_wakes_taken.push(e);
     }
 
@@ -16920,6 +16928,8 @@ impl Daemon {
     }
 
     fn broadcast(&mut self) {
+        // A receipt, person action or crown change can clear a card between ticks.
+        self.refresh_wake_notice(Instant::now(), None);
         self.board_version = self.board_version.wrapping_add(1);
         self.archive_due = true;
         // Keep the focused status line's `!N` live while a session holds focus
@@ -25363,6 +25373,7 @@ impl Daemon {
         self.pane_inflight = true;
         self.pane_gen = self.pane_gen.wrapping_add(1);
         let gen = self.pane_gen;
+        self.wake_watch.sampling(&query, gen, Instant::now());
         let backend = self.backend.clone();
         let repo = self.paths.repo_root.clone();
         self.off_writer(move || {
@@ -25394,6 +25405,7 @@ impl Daemon {
                 s.took.as_millis()
             ));
         }
+        let wake_read = self.wake_watch.completed(&s);
         let at = s.at;
         let mut changed = false;
         let mut repaint = false;
@@ -25483,6 +25495,7 @@ impl Daemon {
             changed |= stage!(self, "drain_queue", self.drain_queue());
         }
         repaint |= self.absorb_agy_thoughts(s.agy_thoughts, at);
+        repaint |= self.refresh_wake_notice(Instant::now(), wake_read);
         if changed {
             stage!(self, "persist_sessions", self.persist_sessions());
         }

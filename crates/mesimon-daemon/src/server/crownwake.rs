@@ -127,6 +127,9 @@
 
 use super::crownexpect::{overrun_clause, Overrun};
 use super::*;
+
+mod notice;
+pub(super) use notice::WakeWatch;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -456,6 +459,9 @@ impl WakeCause {
 /// `to` rather than adding a clause. `from` stays what the crown last heard.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct CrownWake {
+    /// Age on the person-facing card only. Updating it does not dirty the delivery ledger.
+    #[serde(skip)]
+    held_since: std::cell::Cell<Option<Instant>>,
     pub(super) worker: ulid::Ulid,
     pub(super) cause: WakeCause,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1085,6 +1091,10 @@ pub(super) fn lingering_clause(l: Linger) -> String {
 }
 
 impl CrownWake {
+    pub(super) fn clear_hold_age(&self) {
+        self.held_since.set(None);
+    }
+
     /// `to` reads merged where the crown last heard the branch unmerged, or
     /// merged at another tip. With nothing heard before, `absent_from`.
     fn merged_since_from(&self, absent_from: bool) -> bool {
@@ -1168,6 +1178,7 @@ impl CrownWake {
     ) -> CrownWake {
         let Owed { finished, linger, late, ask, overrun, merge, tasks, .. } = owed;
         CrownWake {
+            held_since: Default::default(),
             worker,
             cause,
             from,
@@ -4188,6 +4199,8 @@ impl Daemon {
     /// with it, said once in the feed, and what it was told goes too — a
     /// new crown has heard nothing.
     pub(super) fn drop_crown_wakes(&mut self) {
+        self.board.crown_wake_notice = None;
+        self.wake_watch = Default::default();
         // A failed delivery's hold was the old seat's (T-936).
         self.crown_wake_failed_on = None;
         self.crown_heard.clear();
@@ -4355,6 +4368,9 @@ fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
     let since = std::mem::replace(owed, wakes);
     for w in since {
         if let Some(first) = owed.iter_mut().find(|o| o.worker == w.worker) {
+            first
+                .held_since
+                .set(first.held_since.get().into_iter().chain(w.held_since.get()).min());
             let rides = w.owed();
             first.absorb(w.cause, w.from, w.to, rides);
             first.exited = w.exited.or(first.exited);
@@ -7492,6 +7508,191 @@ pub(in crate::server) mod tests {
 
     fn wake(worker: ulid::Ulid, cause: WakeCause) -> CrownWake {
         CrownWake::new(worker, cause, None, None, Owed::default())
+    }
+
+    // Assert both the value a snapshot sees and whether this observation
+    // requests publication. A final quiet value alone misses a one-tick flash.
+    fn observe_notice(
+        d: &mut Daemon,
+        now: Instant,
+        read: Option<Instant>,
+        want: Option<mesimon_core::board::CrownWakeNotice>,
+    ) {
+        let was = d.board.crown_wake_notice;
+        assert_eq!(d.refresh_wake_notice(now, read), was != want);
+        assert_eq!(d.board.crown_wake_notice, want);
+    }
+
+    #[test]
+    fn held_wake_clock_reasons_and_surviving_news() {
+        use mesimon_core::board::CrownWakeNotice::*;
+        let mut b = crate::server::crownask::ledger_tests::bed("notice-clock");
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        b.d.board.sessions[0].ticket = b.crown;
+        observe_notice(&mut b.d, at(0), None, None);
+        b.d.crown_wakes.push(wake(b.worker, WakeCause::Finished));
+        observe_notice(&mut b.d, at(0), None, None);
+        observe_notice(&mut b.d, at(599_999), Some(at(599_999)), None);
+        b.d.crown_wakes.push(wake(ulid::Ulid(3), WakeCause::Finished));
+        observe_notice(&mut b.d, at(600_000), None, None);
+        observe_notice(&mut b.d, at(600_000), Some(at(599_999)), None);
+        observe_notice(&mut b.d, at(600_000), Some(at(600_000)), Some(Turn));
+        for (state, reason) in [
+            (SessionState::RequiresAction { reason: Reason::Plan }, Plan),
+            (SessionState::Throttled, Limit),
+            (SessionState::RequiresAction { reason: Reason::Permission }, Prompt),
+        ] {
+            b.d.board.sessions[0].state = state;
+            observe_notice(&mut b.d, at(600_001), Some(at(600_001)), Some(reason));
+            assert_eq!(b.d.board.needs_you_count(now_ms()), 1);
+        }
+        b.d.board.sessions[0].kind = SessionKind::Agy;
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let sid = b.d.board.sessions[0].sid16();
+        b.d.screens.insert(sid.clone(), (now_ms(), agy_box("still composing", false)));
+        observe_notice(&mut b.d, at(600_002), Some(at(600_002)), Some(Draft));
+        b.d.screens.remove(&sid);
+        b.d.board.sessions[0].state = SessionState::RequiresAction { reason: Reason::Permission };
+        b.d.owed.insert(b.seat, crate::server::Owed::pasted(b.crown, Ack::QUEUED, now_ms()));
+        observe_notice(&mut b.d, at(600_002), Some(at(600_002)), Some(Unavailable));
+        b.d.park_ask(b.crown, QueuedSeat::Pane(b.seat), "mine".into(), Asker::Person, false, false)
+            .unwrap();
+        observe_notice(&mut b.d, at(600_003), Some(at(600_003)), Some(PersonAsk));
+        b.d.queued.clear();
+        b.d.owed.clear();
+        b.d.crown_wakes.remove(0);
+        observe_notice(&mut b.d, at(600_004), None, None);
+        assert_eq!(b.d.board.needs_you_count(now_ms()), 1, "the permission alone still counts");
+        b.d.board.sessions.clear();
+        observe_notice(&mut b.d, at(1_199_999), None, None);
+        observe_notice(&mut b.d, at(1_200_000), None, Some(NoAgent));
+        let bytes = serde_json::to_vec(&b.d.crown_wakes[0]).unwrap();
+        let restored: CrownWake = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.held_since.get(), None, "a restored wake starts fresh");
+        b.d.drop_crown_wakes();
+        observe_notice(&mut b.d, at(2_000_000), None, None);
+    }
+
+    #[test]
+    fn held_wake_typist_vetoes_earlier_gates_on_both_roads() {
+        for road in [mesimon_core::road::Road::Hooks, mesimon_core::road::Road::Mod] {
+            for gate in ["busy", "ask", "ack"] {
+                let mut b =
+                    crate::server::crownask::ledger_tests::bed(&format!("veto-{road:?}-{gate}"));
+                b.d.board.sessions[0].ticket = b.crown;
+                b.d.board.sessions[0].road = road;
+                if road == mesimon_core::road::Road::Mod {
+                    b.d.modroad.seat_bridge(b.seat, &["submit"]);
+                }
+                b.d.crown_wakes.push(wake(b.worker, WakeCause::Finished));
+                if gate == "ack" {
+                    b.d.owed.insert(
+                        b.seat,
+                        crate::server::Owed::pasted(b.crown, Ack::QUEUED, now_ms()),
+                    );
+                } else if gate == "ask" {
+                    b.d.park_ask(
+                        b.crown,
+                        QueuedSeat::Pane(b.seat),
+                        "mine".into(),
+                        Asker::Person,
+                        false,
+                        false,
+                    )
+                    .unwrap();
+                }
+                let sid = b.d.board.sessions[0].sid16();
+                let start = Instant::now();
+                let at = |ms| start + Duration::from_millis(ms);
+                observe_notice(&mut b.d, at(0), None, None);
+                assert!(b.d.pane_due.facts && b.d.pane_due.screens.contains(&sid));
+                observe_notice(&mut b.d, at(600_000), None, None);
+                b.d.board.sessions[0].state =
+                    SessionState::Idle { stop_reason: StopReason::EndTurn };
+                observe_notice(&mut b.d, at(605_000), None, None);
+                b.d.active_clients.insert(sid.clone(), ClientHold::Recent);
+                observe_notice(&mut b.d, at(605_001), Some(at(605_001)), None);
+                b.d.active_clients.remove(&sid);
+                b.d.owed.clear();
+                b.d.queued.clear();
+                b.d.board.sessions[0].state = SessionState::Running;
+                observe_notice(&mut b.d, at(606_000), Some(at(606_000)), None);
+                observe_notice(&mut b.d, at(1_205_999), Some(at(1_205_999)), None);
+                observe_notice(
+                    &mut b.d,
+                    at(1_206_000),
+                    Some(at(1_206_000)),
+                    Some(mesimon_core::board::CrownWakeNotice::Turn),
+                );
+                b.d.active_clients.insert(sid, ClientHold::Recent);
+                observe_notice(&mut b.d, at(1_206_001), Some(at(1_206_001)), None);
+            }
+        }
+    }
+
+    #[test]
+    fn held_wake_unknown_activity_needs_continuous_observations() {
+        use mesimon_core::board::CrownWakeNotice::*;
+        let mut b = crate::server::crownask::ledger_tests::bed("notice-unknown");
+        let s = &mut b.d.board.sessions[0];
+        s.ticket = b.crown;
+        s.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let sid = s.sid16();
+        b.d.active_clients.insert(sid.clone(), ClientHold::Unknown);
+        b.d.crown_wakes.push(wake(b.worker, WakeCause::Finished));
+        let start = Instant::now();
+        let at = |sec| start + Duration::from_secs(sec);
+        observe_notice(&mut b.d, at(0), None, None);
+        observe_notice(&mut b.d, at(0), Some(at(0)), None);
+        observe_notice(&mut b.d, at(601), None, None);
+        for sec in 602..=4202 {
+            observe_notice(&mut b.d, at(sec), Some(at(sec)), (sec >= 1202).then_some(Prompt));
+        }
+        b.d.active_clients.insert(sid, ClientHold::Recent);
+        observe_notice(&mut b.d, at(4203), Some(at(4203)), None);
+    }
+
+    #[test]
+    fn held_wake_retry_folds_keep_only_the_oldest_surviving_age() {
+        use mesimon_core::board::CrownWakeNotice::NoAgent;
+        let mut b = crate::server::crownask::ledger_tests::bed("notice-fold");
+        let start = Instant::now();
+        b.d.crown_wakes.push(wake(b.worker, WakeCause::Finished));
+        observe_notice(&mut b.d, start, None, None);
+        let earlier = b.d.crown_wakes.pop().unwrap();
+        b.d.crown_wakes.push(wake(b.worker, WakeCause::Delivered));
+        observe_notice(&mut b.d, start + Duration::from_secs(400), None, None);
+        restore_wakes(&mut b.d.crown_wakes, vec![earlier]);
+        assert_eq!(b.d.crown_wakes.len(), 1);
+        observe_notice(&mut b.d, start + Duration::from_secs(600), None, Some(NoAgent));
+        b.d.drop_crown_wakes();
+        b.d.board.crown = Some(ulid::Ulid(3));
+        b.d.crown_wakes.push(wake(b.worker, WakeCause::Finished));
+        observe_notice(&mut b.d, start + Duration::from_secs(601), None, None);
+    }
+
+    #[test]
+    fn held_wake_take_expiry_and_edited_paste_leave_the_card() {
+        use mesimon_core::board::CrownWakeNotice::*;
+        let start = Instant::now();
+        let end = start + Duration::from_secs(600);
+        let (mut b, _) = agy_wake_bed("notice-expiry", "the wake", now_ms());
+        raise_told_hand(&mut b);
+        observe_notice(&mut b.d, start, None, None);
+        observe_notice(&mut b.d, end, Some(end), Some(Unavailable));
+        assert!(agy_wake_receipt("the wake", "my draft the wake").is_none());
+        let expires = b.d.crown_agy_wakes[0].expires_ms.unwrap();
+        b.d.expire_agy_crown_wakes(expires + 1);
+        observe_notice(&mut b.d, end, Some(end), None);
+        assert_eq!(agy_wake_held(&b).as_deref(), Some("unconfirmed"));
+        let pending = vec![wake(b.worker, WakeCause::Finished)];
+        *b.d.crown_wake_entering = Some(in_box(b.crown, b.seat, "100:%1", pending));
+        observe_notice(&mut b.d, end, Some(end), None);
+        let later = end + Duration::from_secs(600);
+        observe_notice(&mut b.d, later, Some(later), Some(Unavailable));
+        b.d.take_crown_wake(b.seat, "F1");
+        observe_notice(&mut b.d, later, None, None);
     }
 
     /// T-1320: a crown wake held for a person at the crown's pane writes one

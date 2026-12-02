@@ -59299,3 +59299,22 @@ due. The wake updates the provider identity before startup hooks arrive, so
 those hooks alone cannot detect a missing-history replacement. The Claude and
 agy wake tests park a crown that has received its rules, resume with history
 present, then remove its history and verify one copy on the fresh wake.
+## Held wakes on the crown card (T-1696, 2026-12-02)
+
+A running crown can need the person while its worker's news is waiting.
+After ten eligible minutes the daemon publishes one fixed reason on the
+crown's board and Remote Control cards. A person hand owns the notice line
+while open, and overlapping causes count the ticket once. The age follows
+undelivered news through folds and retries, and starts fresh on handover.
+A mod take, agy receipt or agy expiry removes its attempt from the signal.
+
+The first delivery blocker cannot establish that nobody is typing. The
+existing sampler reads the crown's clients and composer behind earlier
+blockers and on the mod road. A recent typist resets the interval. A paned
+crown needs a fresh reading at the threshold. Continuous unknown client
+activity on the typed road eventually reads as a prompt in the pane.
+
+An offline reload initially moved a lit crown back to Working on both screen
+sizes. The browser now remembers the last published reason from the same
+eight phrases as the host. Its existing freshness label dates the snapshot.
+The browser stores neither a hold timer nor the contents of a wake or draft.

@@ -774,7 +774,7 @@ fn worktree_mark(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrownMark<'a> {
     None,
-    Holder { sweep: Option<u64> },
+    Holder { sweep: Option<u64>, wake: Option<mesimon_core::board::CrownWakeNotice> },
     Touched { action: &'a str, land: Option<Land> },
     Residue,
 }
@@ -902,7 +902,12 @@ pub(super) fn render(
     // ticket page still says what the session is at.
     // Words a launch never delivered (T-570) are the third: the agent sits
     // at an empty prompt and the person is the only way forward.
-    let glyph = if ticket.is_woke()
+    let wake_notice = match crown {
+        CrownMark::Holder { wake, .. } => wake,
+        _ => None,
+    };
+    let glyph = if wake_notice.is_some()
+        || ticket.is_woke()
         || ticket.hand_raised_by(|h| here(h, ctx.elsewhere))
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())
@@ -1176,7 +1181,7 @@ pub(super) fn render(
     // the title's plain ink to the holder's tint as it passes. One run, mark
     // and title, so the glow crosses the gap between them.
     let sweep = match crown {
-        CrownMark::Holder { sweep: Some(elapsed) }
+        CrownMark::Holder { sweep: Some(elapsed), .. }
             if !(doomed || trail || attn_card || held || snooze.is_some()) =>
         {
             Some(CrownSweep {
@@ -1447,7 +1452,12 @@ pub(super) fn render(
             (sessions.iter().any(|s| s.on_agy_sign_in()) && !(trail || doomed || held))
                 .then(|| (mesimon_core::board::AGY_SIGN_IN, theme.attn_text()))
         })
-        .or_else(|| quota.as_deref().map(|line| (line, theme.attn_text())));
+        .or_else(|| quota.as_deref().map(|line| (line, theme.attn_text())))
+        .or_else(|| {
+            wake_notice
+                .filter(|_| !(trail || doomed || held))
+                .map(|n| (n.words(), theme.attn_text()))
+        });
     if let Some((message, style)) = notice {
         let room = if brief_last { 0 } else { brief_room };
         let suffix = if raised.is_some() { more.as_str() } else { "" };
@@ -2113,10 +2123,11 @@ fn underline_row(
 pub(super) fn needs_you(
     ticket: &Ticket,
     sessions: &[&SessionRecord],
-    elsewhere: &std::collections::HashSet<String>,
+    app: &crate::app::App,
 ) -> bool {
-    ticket.is_woke()
-        || ticket.hand_raised_by(|h| here(h, elsewhere))
+    (app.board.crown_wake_notice.is_some() && app.board.is_crowned(ticket.id))
+        || ticket.is_woke()
+        || ticket.hand_raised_by(|h| here(h, &app.proposals.elsewhere))
         || is_waiting(sessions)
         || is_unsent(sessions)
         || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())

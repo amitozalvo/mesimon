@@ -521,7 +521,10 @@ fn appearance(app: &App, width: usize) -> Preview<'_> {
                 ms: t as i64 - crate::strike::LEADER_MS as i64,
             });
             let (mark, touched) = if crown {
-                (CrownMark::Holder { sweep: None }, CrownMark::Touched { action: "moved", land })
+                (
+                    CrownMark::Holder { sweep: None, wake: None },
+                    CrownMark::Touched { action: "moved", land },
+                )
             } else {
                 (CrownMark::None, CrownMark::None)
             };

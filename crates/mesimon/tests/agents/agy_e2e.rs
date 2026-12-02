@@ -82,10 +82,17 @@ impl Bed {
     /// A daemon wired to `fake_relay.py` on loopback so a paired `TestPhone`
     /// speaks the sealed control channel end-to-end.
     fn boot_with_relay(name: &str) -> Option<(Self, u16)> {
+        Self::boot_with_relay_env(name, &[])
+    }
+
+    fn boot_with_relay_env(name: &str, extra: &[(&str, &str)]) -> Option<(Self, u16)> {
         let env = [("MESIMON_SLEEP_MIN_AGE_MS", "0"), ("MESIMON_PANE_QUIET_MS", "600000")];
         let mut relay_child: Option<Child> = None;
         let mut http_port: u16 = 0;
         let h = Harness::boot_staged(name, None, &env, |owner, repo| {
+            for &(key, value) in extra {
+                owner.set_env(key, value);
+            }
             init_repo(repo, "README.md", "agy fixture.\n");
             let fake = owner.dir.join("fake_agy.py");
             std::fs::write(&fake, FAKE_AGY).unwrap();
@@ -2637,6 +2644,90 @@ fn intervening_working_titles_preserve_the_command_and_refused_calls_never_type(
         assert!(keys.iter().all(|key| key["id"] == "ordinary"), "{keys:?}");
         assert_eq!(bed.decisions().len(), 1);
     }
+}
+
+/// A worker finish reaches the same card on the board and a paired phone.
+#[test]
+fn crown_wake_held_through_a_turn_and_plan_clears_on_one_delivery() {
+    use mesimon_core::board::CrownWakeNotice::{Plan, Turn};
+    let Some((bed, port)) =
+        Bed::boot_with_relay_env("agy-held-crown", &[("MESIMON_TEST_WAKE_HOLD_MS", "2500")])
+    else {
+        return;
+    };
+    let h = &bed.h;
+    let mut c = h.client("held-crown");
+    agy_board(&mut c);
+    let mut phone = TestPhone::pair(&mut c, port);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
+        Response::Ok
+    ));
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id, .. } = start(&mut c, crown, true) else { panic!("start crown") };
+    bed.await_prompt(0, "turn", "Coordinate");
+    c.await_state(id, "working", |s| *s == SessionState::Running);
+    assert!(matches!(
+        c.request(Command::SetAgentProvider { provider: AgentProvider::ClaudeCode }),
+        Response::Ok
+    ));
+    let worker = ticket(&mut c, "Check the release notes");
+    let key = c.key_of(worker);
+    assert!(matches!(c.crown_start(id, &key, "shared_checkout"), Response::AgentStarted { .. }));
+    let ws = c.board().live_agent(worker).unwrap().id;
+    h.one_turn(&mut c, ws);
+    wait_until(Duration::from_secs(15), "a finish owed to the busy crown", || {
+        feed_count(h, "crown_wake_held:busy", crown) == 1
+    });
+    let phone_notice = |phone: &mut TestPhone| {
+        let (_, Reply::Board { tickets, .. }) = phone.call(api::Request::Snapshot) else {
+            panic!("paired board")
+        };
+        tickets.into_iter().find(|t| t.id == crown.to_string()).unwrap().crown_wake_notice
+    };
+    assert_eq!(c.board().crown_wake_notice, None);
+    assert_eq!(phone_notice(&mut phone), None);
+    wait_until(
+        Duration::from_secs(15),
+        "both running cards light without another ticket event",
+        || {
+            let board = c.board();
+            board.crown_wake_notice == Some(Turn)
+                && board.needs_you_count(0) == 1
+                && phone_notice(&mut phone).as_deref() == Some(Turn.words())
+        },
+    );
+    bed.cue_with("auto-proposal", "# Proposal\nCheck the release notes.");
+    c.await_state(id, "plan review", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    wait_until(Duration::from_secs(15), "the plan and held wake count once", || {
+        let board = c.board();
+        board.crown_wake_notice == Some(Plan)
+            && board.needs_you_count(0) == 1
+            && phone_notice(&mut phone).as_deref() == Some(Plan.words())
+    });
+    // The fixture is still at its review prompt. A stop cue only ends a
+    // running turn. Use the ordinary plan answer before finishing the turn.
+    let dialog = phone.await_dialog(crown, "reviewable plan");
+    let (_, answer) = phone.call(api::Request::Dialog {
+        ticket: crown.to_string(),
+        session: id.to_string(),
+        request: dialog.request,
+        response: DialogAnswer::Accept,
+    });
+    assert!(!matches!(answer, Reply::Rejected { .. }), "{answer:?}");
+    bed.await_prompt(1, "turn", "[Approved] proposal.md");
+    bed.cue("stop");
+    wait_until(Duration::from_secs(25), "one delivered wake and both cards quiet", || {
+        c.board().crown_wake_notice.is_none()
+            && phone_notice(&mut phone).is_none()
+            && feed_count(h, "crown_wake_delivered", crown) == 1
+    });
+    assert_eq!(feed_count(h, "crown_wake_sent", crown), 1);
 }
 
 #[test]

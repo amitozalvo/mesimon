@@ -235,6 +235,7 @@ function Face({ store, ticket, board, column, archived }) {
     <span class="card-corner">${!tagged && meta}<${WorktreeMark} ticket=${ticket} />${since && html`<span class="card-age">${since}</span>`}</span>
     ${tagged && html`<span class="card-line"><${Tags} ticket=${ticket} />${meta}</span>`}
     ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span>${ticket.hand.more > 0 && html`<span class="card-hand-more"> +${ticket.hand.more}</span>`}</span>`}
+    ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
     <${Headline} agent=${agent} />
   </span>`;
 }
@@ -279,6 +280,7 @@ function NeedCard({ store, ticket, board, live }) {
   const { permission, dialog, trust, session } = agent;
   const entry = (permission || dialog || trust) ? store.entryFor(ticket) : undefined;
   const off = !live || answerBusy(entry);
+  const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention";
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
   const question = answerable(dialog) ? dialog.questions[0] : undefined;
   const expired = permission && Date.now() >= permission.expires_at;
@@ -318,7 +320,7 @@ function NeedCard({ store, ticket, board, live }) {
     ${agent.dialog_omitted && html`<div class="need-body"><p class="need-note">${store.canLoadTicketDetail
       ? "Open the ticket to review this dialog." : DIALOG_OMITTED}</p></div>`}
     ${!live
-      ? html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
+      ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
         ? html`<div class="need-actions">
             <button type="button" class="btn" disabled=${off || expired}

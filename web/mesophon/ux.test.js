@@ -2939,6 +2939,67 @@ async function crownFlow(browser, engineName, size, viewport) {
     await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    // One running crown with no independent attention. An older host omits
+    // the notice. The same card moves between Inbox groups on live updates.
+    const crownCard = page.locator('.ticket[data-id="ticket-0"]');
+    const need = page.locator('.need').filter({ has: crownCard });
+    const reason = "Wake held · turn in progress";
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      fixture.tickets = [t];
+      Object.assign(t, { crown: true, title: "Fix OSC-11 detection", key: "T-3", tags: [] });
+      t.agent.since = Date.now() - 720000;
+      fixture.update();
+    });
+    await until(page, () => document.querySelectorAll(".ticket[data-id]").length === 1);
+    assert.equal(await need.count(), 0);
+    await page.evaluate((reason) => {
+      fixture.tickets[0].crown_wake_notice = reason;
+      fixture.update();
+    }, reason);
+    await need.waitFor();
+    assert.equal(await need.locator(".card-hand-text").textContent(), reason);
+    assert.equal(await need.locator(".spin").count(), 1);
+    assert.equal(await need.locator("button").count(), 1, "only the card opens");
+    await shot("wake-held-inbox");
+    await pressMode(page, "board");
+    if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    assert.equal(await crownCard.locator(".card-hand-text").textContent(), reason);
+    await shot("wake-held-board");
+    await pressMode(page, "agents");
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      t.agent.state = "needs attention";
+      t.crown_wake_notice = "Wake held · plan review";
+      t.hand = { reason: "Which branch?", more: 1 };
+      fixture.update();
+    });
+    await until(page, () => document.querySelector(".need .card-hand-more")?.textContent.trim() === "+1");
+    assert.equal(await need.locator(".card-hand-text").textContent(), "Which branch?");
+    assert.equal(await page.locator(".needs .ticket").count(), 1);
+    await page.evaluate(() => { delete fixture.tickets[0].hand; fixture.update(); });
+    await until(page, () => document.querySelector(".need .card-hand-text")?.textContent === "Wake held · plan review");
+    await page.evaluate(() => { delete fixture.tickets[0].crown_wake_notice; fixture.update(); });
+    await need.locator(".card-hand-text").waitFor({ state: "detached" });
+    assert.equal(await need.count(), 1);
+    await page.evaluate((reason) => {
+      fixture.tickets[0].agent.state = "working";
+      fixture.tickets[0].crown_wake_notice = reason;
+      fixture.update();
+    }, reason);
+    await until(page, (r) => document.querySelector(".need .card-hand-text")?.textContent === r, reason);
+    await page.evaluate(() => localStorage.setItem("fixture-relay-down", "1"));
+    await page.reload();
+    await need.waitFor();
+    assert.equal(await need.locator(".card-hand-text").textContent(), reason);
+    assert.equal(await need.locator(".need-note, .need-actions").count(), 0);
+    await shot("wake-held-offline");
+    assert.notEqual(await page.locator("#link-pill .pill-word").textContent(), "Live");
+    await page.evaluate(() => localStorage.removeItem("fixture-relay-down"));
+    await page.reload();
+    await until(page, () => document.querySelector("#link-pill .pill-word")?.textContent === "Live");
+    await need.waitFor({ state: "detached" });
+    assert.equal(await crownCard.locator(".card-hand-text").count(), 0);
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
 

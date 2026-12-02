@@ -7068,6 +7068,11 @@ impl Daemon {
             holder_device: None,
             holder_since_ms: None,
             repeated_asks: None,
+            crown_wake_notice: self
+                .board
+                .crown_wake_notice
+                .filter(|_| crowned)
+                .map(|n| n.words().to_owned()),
             file_tools_off: self.agent_tools_for(t.id) == mesimon_core::board::AgentTools::Off,
             id: t.id.to_string(),
             queued: None,
@@ -13322,6 +13327,7 @@ mod tests {
                 holder_since_ms: None,
                 repeated_asks: None,
                 file_tools_off: false,
+                crown_wake_notice: None,
                 queued: None,
                 queue: None,
                 id: format!("01J{n}"),
