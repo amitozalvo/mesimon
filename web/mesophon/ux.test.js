@@ -2946,12 +2946,12 @@ async function crownFlow(browser, engineName, size, viewport) {
     const reason = "Wake held · turn in progress";
     await page.evaluate(() => {
       const t = fixture.tickets[0];
-      fixture.tickets = [t];
+      fixture.tickets = [t, fixture.tickets[6]];
       Object.assign(t, { crown: true, title: "Fix OSC-11 detection", key: "T-3", tags: [] });
       t.agent.since = Date.now() - 720000;
       fixture.update();
     });
-    await until(page, () => document.querySelectorAll(".ticket[data-id]").length === 1);
+    await until(page, () => document.querySelectorAll(".ticket[data-id]").length === 2);
     assert.equal(await need.count(), 0);
     await page.evaluate((reason) => {
       fixture.tickets[0].crown_wake_notice = reason;
@@ -2962,6 +2962,14 @@ async function crownFlow(browser, engineName, size, viewport) {
     assert.equal(await need.locator(".spin").count(), 1);
     assert.equal(await need.locator("button").count(), 1, "only the card opens");
     await shot("wake-held-inbox");
+    await page.locator('.ticket[data-id="ticket-6"]').click();
+    assert.deepEqual(errors, [], "opening the worker while the crown needs you");
+    await page.locator("#needs-mark").click();
+    const elsewhere = page.locator("#needs-sheet button.needs-row");
+    assert.match(await elsewhere.locator(".needs-row-name").textContent(), /T-3 · Fix OSC-11 detection/);
+    assert.equal(await elsewhere.locator(".needs-row-why").textContent(), reason);
+    await elsewhere.click();
+    await overview();
     await pressMode(page, "board");
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     assert.equal(await crownCard.locator(".card-hand-text").textContent(), reason);

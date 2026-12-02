@@ -154,11 +154,15 @@ impl Daemon {
             Some(reason) => reason,
             None => self.queued_wake_notice(crown, seat, bound, now)?,
         };
-        if pane.is_some()
-            && (self.board.crown_wake_notice != Some(reason) || self.wake_watch.last_read.is_none())
-        {
-            // Only a read begun after this wake's deadline can light its pane.
-            if read.is_none_or(|start| start.saturating_duration_since(since) < bound) {
+        if pane.is_some() {
+            // First lighting needs a fresh read. While lit, a change of reason
+            // can use the same pane's last read if it qualifies for this wake.
+            let sampled = if self.board.crown_wake_notice.is_some() {
+                self.wake_watch.last_read
+            } else {
+                read
+            };
+            if sampled.is_none_or(|start| start.saturating_duration_since(since) < bound) {
                 return None;
             }
         }

@@ -36,7 +36,8 @@ function needWhy(t) {
   const agent = t.agent;
   if (agent?.state === "needs attention")
     return agent.permission || agent.trust || agent.dialog?.kind === "plan" ? "Approval needed" : "Your input is needed";
-  return `✋ ${t.hand.reason}${t.hand.more > 0 ? ` +${t.hand.more}` : ""}`;
+  if (t.hand) return `✋ ${t.hand.reason}${t.hand.more > 0 ? ` +${t.hand.more}` : ""}`;
+  return t.crown_wake_notice;
 }
 const receiptOps = ["prompt", "send_now", "take_back", "permission", "dialog", "status"];
 // The edits that act on a ticket's session, sent to its computer (T-1618).

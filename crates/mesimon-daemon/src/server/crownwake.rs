@@ -7538,12 +7538,19 @@ pub(in crate::server) mod tests {
         observe_notice(&mut b.d, at(600_000), None, None);
         observe_notice(&mut b.d, at(600_000), Some(at(599_999)), None);
         observe_notice(&mut b.d, at(600_000), Some(at(600_000)), Some(Turn));
+        // A queued ask or state change broadcasts before the next pane sample.
+        b.d.park_ask(b.crown, QueuedSeat::Pane(b.seat), "mine".into(), Asker::Person, false, false)
+            .unwrap();
+        observe_notice(&mut b.d, at(600_001), None, Some(PersonAsk));
+        b.d.queued.clear();
+        observe_notice(&mut b.d, at(600_001), None, Some(Turn));
         for (state, reason) in [
-            (SessionState::RequiresAction { reason: Reason::Plan }, Plan),
             (SessionState::Throttled, Limit),
+            (SessionState::RequiresAction { reason: Reason::Plan }, Plan),
             (SessionState::RequiresAction { reason: Reason::Permission }, Prompt),
         ] {
             b.d.board.sessions[0].state = state;
+            observe_notice(&mut b.d, at(600_001), None, Some(reason));
             observe_notice(&mut b.d, at(600_001), Some(at(600_001)), Some(reason));
             assert_eq!(b.d.board.needs_you_count(now_ms()), 1);
         }
