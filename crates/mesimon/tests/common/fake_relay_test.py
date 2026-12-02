@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fake_relay import (  # noqa: E402
-    host_publish_verdict, mail_offered, publish_effective, publish_held, take_host_publish,
-    unbound_control_verdict, welcome_verdict, withheld_after)
+    host_publish_verdict, live_binding, mail_offered, publish_effective, publish_held,
+    take_host_publish, unbound_control_verdict, welcome_verdict, withheld_after)
 
 BOARD = "aa" * 16
 OTHER = "bb" * 16
@@ -233,6 +233,18 @@ class HeldPublish(unittest.TestCase):
         self.assertEqual(take_host_publish(h, wire, BOARD, {}, tick), ["phone"])
         self.assertEqual(h["withheld_at"], {})
         self.assertEqual(set(h["shelves"]), {"phone"})
+
+    def test_an_unshared_boards_binding_holds_no_solo_publish(self):
+        """Carbon B1: a binding kept after its team board was unshared is
+        no live binding, so a solo publish at reader 0 is taken."""
+        self.assertEqual(live_binding(BOARD, {BOARD: board()}), BOARD)
+        self.assertIsNone(live_binding(BOARD, {}))
+        self.assertIsNone(live_binding(None, {BOARD: board()}))
+        h = self.record()
+        wire = {"devices": ["phone"], "invites": []}
+        self.assertEqual(
+            take_host_publish(h, wire, live_binding(BOARD, {}), {}, self.clock()), ["phone"])
+        self.assertEqual(h["devices"], {"phone"})
 
     def test_a_retirement_at_the_rules_prunes(self):
         h = self.record()

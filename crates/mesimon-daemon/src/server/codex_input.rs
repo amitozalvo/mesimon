@@ -260,11 +260,22 @@ impl Daemon {
             Outcome::Deferred if card_answer => {
                 self.control_codex_answer_result(id, false);
             }
-            Outcome::Deferred if self.owed.get(&id).is_some_and(|o| o.parked.is_some()) => {
+            Outcome::Deferred
+                if self.owed.get(&id).is_some_and(|o| o.parked.is_some() || o.sent.is_some()) =>
+            {
                 // Nothing crossed the relay. Retain the original parked
-                // entry, including its queue and crown receipt.
+                // entry, including its queue and crown receipt. A bound
+                // steer's words, never parked, are parked now (T-1669, Carbon
+                // B3), so the seat's idle input sends them once it may.
+                rec.observation_hold = false;
                 if let Some(owed) = self.owed.get_mut(&id) {
+                    if owed.parked.is_none() {
+                        owed.parked = owed.sent.take();
+                    }
+                    owed.sent = None;
                     owed.sent_at = None;
+                    owed.steer = None;
+                    owed.next_press = None;
                 }
             }
             Outcome::Unsupported

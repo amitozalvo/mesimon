@@ -58080,8 +58080,9 @@ every solo frame and make a bound-looking frame for the hosted relay. A gate-off
 - Refusing a held publish that lists devices with `invalid_request`: an older host sends its stored
   lists, and the relay empties them instead.
 
-**Note for the relay.** `fake_relay.py` holds on `binding is not None`, exactly as T-1668 states,
-so a stale binding to a deleted board would also hold a gate-off host at reader 0.
+**Binding read live.** `fake_relay.py` holds on the live binding, as T-1668 does: a binding kept
+after its team board was unshared is no binding, so a solo publish at reader 0 is taken
+(`live_binding`, Carbon B1 below). The stored binding is still what the control board keeps.
 
 **Checks.**
 - 15 new seat-control tests, 74 in all; mesophon 201.
@@ -58111,11 +58112,8 @@ so a stale binding to a deleted board would also hold a gate-off host at reader 
 - `None` taken as the list on a shared seat;
 - Python: the `resend` stages, and each half of `publish_held`.
 
-Not separately red:
-- the `drain_queue` skip, because `deliver_queued_ask`'s hold behind it keeps the entry anyway;
-- the staged send's hold, which no test reaches;
-- the `drive_codex_inputs` skip and the Codex dispatch deferral, which no unit test reaches without
-  a live Codex pane.
+The `drain_queue` skip, the staged send's hold, the `drive_codex_inputs` skip and the Codex
+dispatch deferral got their tests in the round below.
 
 `cargo build --workspace` and `cargo ut --no-fail-fast` are green.
 
@@ -58127,3 +58125,54 @@ alone on a rerun:
 
 The full workspace suite is owed after merge, because the control wire and the seat-control schema
 changed.
+
+### Round 2: Carbon's HOLD (T-1543 note `01M8TG6J64AZRN2WHRM0RRD0FJ`, relayed `01M8TG926575AH6N97S9GKE0WK`)
+
+- **B1, the fake relay's held rule read the stored binding.** `take_host_publish` is now given
+  `live_binding(binding, boards)`; `h["team_board"]` keeps the stored one. The earlier version of
+  this block said a stale binding would hold a gate-off host; that is no longer so.
+- **B2, parked phone words on the Claude and agy roads went in while held.**
+  - `mod_deliver_parked` returns without sending while held. Served, it cancels a delivery whose
+    grant is gone (`control_delivery_allowed`) before the submit.
+  - `settle_owed`, for a parked entry, renews `next_press`, `ready_by` and `bridge_by` while held,
+    so the hold spends none of the composer's or the bridge's wait. Served, a gone grant takes the
+    words back before any road: the mod, agy's launch input and the paste.
+- **B3, a held bound Codex steer was refused.** `Outcome::Deferred` now also keeps an entry whose
+  words were sent and never parked: they are parked, `sent`, `sent_at`, `steer` and `next_press`
+  are cleared, `observation_hold` is let go and `pending_submit` kept, so the seat's idle input sends
+  them once it serves. `SteerPasted` needs no check of its own: its dispatch defers the same way.
+- **B4, a confirmed dialog answer stalled while held.** `control_deliver_dialogs` reads an answer's
+  confirmation before the hold, since its last key went in before it.
+
+**Tests**, seven new or extended, all in memory:
+- `parked_phone_words_wait_on_the_paste_and_agy_roads_while_held` (Claude and agy);
+- `parked_phone_words_wait_on_the_mod_road_while_held` (the bridge's poll and the tick; a gone
+  grant at the poll);
+- `codex_input_waits_while_held_and_a_late_hold_defers_it` (`drive_codex_inputs` and the deferral
+  after the save);
+- `a_held_bound_steer_is_parked_not_refused`;
+- `a_held_phone_ask_holds_only_its_own_tickets_queue` (the drain tries no key for the held words and
+  tries another ticket's in the same checkout and pass; its own queue keeps its order);
+- the staged send added to `a_phone_ask_waits_while_held_and_is_kept`;
+- the confirmed answer added to `a_phone_answer_waits_while_held_until_its_deadline`;
+- `fake_relay_test.py`: `test_an_unshared_boards_binding_holds_no_solo_publish`.
+
+**Mutations**, each reverted alone, all red:
+- the drain skip;
+- the staged send's hold;
+- the `drive_codex_inputs` skip;
+- the dispatch closure's hold;
+- the `Deferred` guard back to parked-only;
+- the confirmation read after the hold;
+- `settle_owed`'s hold;
+- `settle_owed`'s gone-grant check;
+- `mod_deliver_parked`'s hold;
+- `mod_deliver_parked`'s gone-grant check;
+- Python: `live_binding` returning the stored binding.
+
+Rebased onto `9dd34f2a`, whose changes since the base are `web/` and docs: no conflict.
+
+`cargo build --workspace` and `cargo ut --no-fail-fast` (4,726) are green; `fake_relay_test.py`
+has 41 cases. E2e: board `mesophon_multihost_e2e`, `relay_sign_in_e2e`, `team_full_sync_e2e`,
+`team_adversarial_e2e` and `team_link_e2e`, and agents `agy_e2e`: 75 passed, no reruns. The full
+workspace suite is still owed after merge.

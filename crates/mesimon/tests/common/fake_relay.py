@@ -146,6 +146,13 @@ def publish_held(hold, reader, binding):
     return bool(hold) or (reader < MIN_SEAT_READER and binding is not None)
 
 
+def live_binding(binding, boards):
+    """The team board a stored binding names while the relay still holds it
+    (T-1669, as T-1668): an unshared board's binding is kept but holds no
+    publish, so a solo publish after an unshare is taken as solo."""
+    return binding if binding is not None and binding in boards else None
+
+
 def take_host_publish(h, wire, binding, pairs, tick):
     """A `host` publish taken onto its control board's record `h` (T-1665,
     T-1669): held, it serves no browser and invites none, and leaves what
@@ -920,7 +927,8 @@ def main():
                         for p in state["peers"].values():
                             if p["board"] == board and p.get("pair_hash") and not p.get("admitted"):
                                 pairs.setdefault(p["device"], []).append(p["pair_hash"])
-                        effective = take_host_publish(h, wire, binding, pairs, tick)
+                        effective = take_host_publish(
+                            h, wire, live_binding(binding, teams["boards"]), pairs, tick)
                         ws_send(conn, wlock, json.dumps({"kind": "published", "devices": effective}))
                     elif kind == "collect":
                         h = control_board(wire["board"])

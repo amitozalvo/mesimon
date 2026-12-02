@@ -8624,6 +8624,15 @@ impl Daemon {
             ));
             return true;
         }
+        // A phone's words wait while the seat holds Remote Control (T-1669,
+        // Carbon B2): `settle_owed` sends them once it serves, and a grant
+        // withdrawn meanwhile takes them back.
+        if self.control_delivery_held(id) {
+            return false;
+        }
+        if !self.control_delivery_allowed(id) {
+            return true;
+        }
         let Some(mut owed) = self.owed.remove(&id) else { return false };
         let Some(words) = owed.parked.take() else { return false };
         // A parked wake's words went down the mod: the ask's frame is this
@@ -9558,6 +9567,26 @@ impl Daemon {
             if self.steering(id) {
                 changed |= self.press_steer(id, now);
                 continue;
+            }
+            // A phone's parked words wait while the seat holds Remote
+            // Control (T-1669, Carbon B2), on every road: the hold spends none
+            // of their clocks. Served again, a grant the seat withdrew
+            // meanwhile takes them back.
+            if self.owed.get(&id).is_some_and(|o| o.parked.is_some()) {
+                if self.control_delivery_held(id) {
+                    if let Some(owed) = self.owed.get_mut(&id) {
+                        owed.next_press = Some(now + SUBMIT_RETRY_MS);
+                        owed.ready_by = Some(now + composer_wait_ms());
+                        if owed.mod_road {
+                            owed.bridge_by = Some(now + mod_bridge_wait_ms());
+                        }
+                    }
+                    continue;
+                }
+                if !self.control_delivery_allowed(id) {
+                    changed = true;
+                    continue;
+                }
             }
             let Some(rec) = self.board.session(id) else {
                 self.owed.remove(&id);
