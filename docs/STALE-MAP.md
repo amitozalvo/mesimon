@@ -59436,3 +59436,16 @@ The Claude path carries only `again`, so it skipped that guard.
 A legacy ticket with an active ask interval closes it on its first observed
 full landing, even when the first sample after restart is already merged.
 Previously that sample only stamped the landing ID and left the old clock running.
+## Build identity in a linked worktree (T-1704)
+
+Cargo now watches the HEAD file Git resolves for this worktree and its current
+branch ref. A packed branch watches the packed refs and loose heads directory
+until its next commit creates a loose ref. Detached HEAD needs only its own file.
+The old relative paths went through a linked worktree's `.git` pointer as if it
+were a directory. A scratch build kept its old SHA and `+dirty` through both
+the commit that cleaned the tree and a subsequent empty commit.
+
+The crown kept the checkout's existing stamp semantics. `+dirty` records
+`git status` when the stamp runs. Edits between stamps can go unmarked.
+Mesimon seeds a separate `target/` for each ticket. In a scratch check, pointing
+two checkouts at one live `CARGO_TARGET_DIR` reused the first checkout's stamp.
