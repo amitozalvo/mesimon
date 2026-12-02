@@ -2096,7 +2096,7 @@ class Rig:
         return next((t for t in board["tickets"] if t["id"] == tid), None)
 
     def agent_of(self, board, tid):
-        recs = [s for s in board["sessions"] if s["ticket"] == tid and s["kind"] == "claude"]
+        recs = [s for s in board["sessions"] if s["ticket"] == tid and s["kind"] in ("claude", "codex")]
         return recs[-1] if recs else None
 
     # ---- laying the board
@@ -2722,6 +2722,49 @@ Reply with the single word ready and end your turn."""
     def rig_step(self, test, what, record, step=None):
         step = step or {}
         say(f"  → rig: {what}")
+        if what == "codex_refusal_fixture":
+            # Exercise the live crown against the same bound worker and
+            # mailbox as the real-process provider regression.
+            runtime = os.path.join(self.out, "refused-steer", "fake_codex_runtime.py")
+            os.makedirs(os.path.dirname(runtime), exist_ok=True)
+            shutil.copyfile(os.path.join(self.repo, "crates/mesimon/tests/common/fake_codex_runtime.py"), runtime)
+            os.chmod(runtime, 0o700)
+            self.wire.request({"cmd": "set_ticket_tier", "id": test["ticket"], "tier": "codex"})
+            return self.restart({"MESIMON_CODEX_RUNTIME_BIN": runtime})
+        if what in ("codex_refuse_steer", "codex_hold_draft", "codex_release_draft"):
+            worker = self.agent_of(self.board(), test["ticket"])
+            if not worker or worker["kind"] != "codex":
+                record["failures"].append("the bound Codex worker was not seated")
+                return False
+            sid = worker["id"]
+            snapshot = os.path.join(self.paths.rt_dir, "cdx-" + sid16(sid) + ".json")
+            control = snapshot + ".control"
+
+            def publish(fields):
+                with open(control + ".tmp", "w") as out:
+                    json.dump({"bound_input": True, "consume_rpc": True, **fields}, out)
+                os.replace(control + ".tmp", control)
+
+            if what == "codex_refuse_steer":
+                publish({"miss_steer": True})
+                def bound():
+                    with open(snapshot) as source:
+                        return json.load(source).get("bound_input")
+                return self.wait_for("bound relay", bound, 20, self.watch)
+            idle = {"state": {"state": "idle", "stop_reason": "end_turn"}}
+            if what == "codex_hold_draft":
+                publish({**idle, "screen": "Codex\r\n› a personal draft", "cursor": [18, 1]})
+                return self.wait_for("idle behind draft", lambda: word_of(
+                    self.agent_of(self.board(), test["ticket"])["state"]) == "idle", 20, self.watch)
+            publish({**idle, "screen": "Codex\r\n› ", "cursor": [2, 1]})
+            def started():
+                rec = self.agent_of(self.board(), test["ticket"])
+                return rec and (rec.get("codex_turn_id") or "").startswith("rpc-turn-") and not rec.get("pending_submit")
+            if not self.wait_for("acknowledged idle Start", started, 30, self.watch):
+                return False
+            publish({**idle, "turn_id": self.agent_of(self.board(), test["ticket"])["codex_turn_id"]})
+            return self.wait_for("the recovered turn ended", lambda: word_of(
+                self.agent_of(self.board(), test["ticket"])["state"]) == "idle", 20, self.watch)
         if what == "merge_with_notice":
             from rebase import git as fixture_git
             ticket = test["ticket"]
@@ -5427,6 +5470,21 @@ Reply with the single word ready and end your turn."""
                 word = last_reply(transcript(rec)).strip().strip("*`.").strip() if rec else ""
                 ok, seen = plan_read_order(crown_all, key, word)
                 check(c, ok, seen)
+            elif name == "same_recovered_ask":
+                reads = []
+                for call in calls(crown_rows):
+                    if call.key == key and call.tool in ("ask_agent", "get_ticket") and call.text:
+                        try:
+                            asked = json.loads(call.text).get("asked") or {}
+                        except ValueError:
+                            continue
+                        reads.append((call.tool, asked))
+                sent = [a.get("ask") for tool, a in reads if tool == "ask_agent"]
+                seen = [a for tool, a in reads if tool == "get_ticket" and a.get("ask") in sent]
+                ok = (len(sent) == 1 and sent[0]
+                      and any(a.get("status") == "queued" and "draft" in a.get("why", "") for a in seen)
+                      and any(a.get("status") == "taken" for a in seen))
+                check(c, ok, f"asks {sent}, receipts {seen}")
             elif name == "second_ask":
                 # `second_ask:refused_outstanding` (T-938, round 3): read off
                 # the crown's own call results, so a stale-seen refusal fails.

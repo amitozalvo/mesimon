@@ -467,7 +467,20 @@ impl Daemon {
                 if self.control_owns(id) {
                     self.control_unsent(id);
                 }
-                self.drop_owed(id);
+                if let Some(o) = self.drop_owed(id) {
+                    if let Some(ask) = o.ask.filter(|ask| {
+                        self.crown_asks.get(&o.ticket).is_some_and(|list| {
+                            list.iter().any(|a| a.id == *ask && a.codex.is_some())
+                        })
+                    }) {
+                        self.crown_ask_dropped(
+                            o.ticket,
+                            Some(ask),
+                            "board",
+                            "bound Codex input was unavailable before dispatch",
+                        );
+                    }
+                }
             }
             for apply in effects {
                 apply(self, result.is_ok());

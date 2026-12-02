@@ -124,6 +124,7 @@ pub(super) enum CodexDelivery {
     Steering(uuid::Uuid),
     Waiting,
     Starting(uuid::Uuid),
+    UnconfirmedAfterRestart,
 }
 
 #[derive(Clone, Debug)]
@@ -328,7 +329,14 @@ impl KeptAsk {
     /// The record as the ledger keeps it, if it is out.
     pub(super) fn of(a: &CrownAsk) -> Option<KeptAsk> {
         let handed = match a.stage {
-            Stage::Queued if a.codex == Some(CodexDelivery::Waiting) => false,
+            Stage::Queued | Stage::Dropped { .. }
+                if matches!(a.codex, Some(CodexDelivery::Armed | CodexDelivery::Waiting)) =>
+            {
+                false
+            }
+            Stage::Unknown { .. } if a.codex == Some(CodexDelivery::UnconfirmedAfterRestart) => {
+                false
+            }
             Stage::Sent => false,
             Stage::Handed => true,
             _ => return None,
@@ -372,6 +380,8 @@ impl KeptAsk {
                     by: "board",
                     why: "the board restarted before sending the words".into(),
                 }
+            } else if self.codex == Some(CodexDelivery::UnconfirmedAfterRestart) {
+                Stage::Unknown { why: super::codex_retry::HANDOVER_UNKNOWN.into() }
             } else if self.handed {
                 Stage::Handed
             } else {
@@ -1117,6 +1127,12 @@ impl Daemon {
             let same_seat = seat.is_some_and(|s| {
                 a.session.is_none_or(|id| id == s.id) && bind_pane(a, s.pane_key.as_deref())
             });
+            if a.stage == Stage::Sent && a.codex.is_some() {
+                if !a.own_turn {
+                    a.released = true;
+                }
+                continue;
+            }
             if a.session.is_some() && !same_seat {
                 if matches!(a.stage, Stage::Sent | Stage::Handed) {
                     a.set(
@@ -1197,12 +1213,31 @@ impl Daemon {
         let now = now_ms();
         let gone: Vec<(ulid::Ulid, ulid::Ulid, &'static str)> = self
             .all_crown_asks()
-            .filter(|(t, a)| a.blocks() && !self.crown_recheck.contains_key(t))
+            .filter(|(t, a)| {
+                (a.blocks() || (a.stage == Stage::Sent && a.codex.is_some()))
+                    && !self.crown_recheck.contains_key(t)
+            })
             .filter_map(|(t, a)| {
                 let live = self.board.live_agent(t).filter(|s| s.state.has_pane());
                 let owed =
                     a.session.and_then(|s| self.owed.get(&s)).is_some_and(|o| o.ask == Some(a.id));
                 let parked = self.pending_resumes.iter().any(|r| Some(r.session) == a.session);
+                if a.stage == Stage::Sent && a.codex.is_some() {
+                    let correlated = live.is_some_and(|s| {
+                        Some(s.id) == a.session
+                            && match a.codex {
+                                Some(CodexDelivery::Steering(d) | CodexDelivery::Starting(d)) => {
+                                    s.codex_dispatch == Some(d)
+                                }
+                                _ => false,
+                            }
+                    });
+                    return (!owed && !correlated).then_some((
+                        t,
+                        a.id,
+                        "the Codex delivery no longer has a matching receipt",
+                    ));
+                }
                 settle_why(a, live, owed, parked, now).map(|why| (t, a.id, why))
             })
             .collect();
@@ -1240,6 +1275,7 @@ impl Daemon {
                 self.crown_asks.insert(worker, list);
             }
         }
+        self.reconcile_codex_asks_after_restart();
         let asks: Vec<(ulid::Ulid, ulid::Ulid, ulid::Ulid)> = self
             .turn_asks
             .iter()

@@ -9,6 +9,9 @@ use crownask::{CodexDelivery, CodexTarget, CrownAsk, Stage};
 
 pub(super) const TURN_MISSED: &str = "The turn ended before Codex received the words.";
 
+pub(super) const HANDOVER_UNKNOWN: &str =
+    "the board restarted without confirmation that Codex received the words";
+
 fn clear_unpublished(rec: &mut SessionRecord, held: bool) {
     rec.codex_dispatch = None;
     rec.codex_dispatch_start = false;
@@ -17,6 +20,43 @@ fn clear_unpublished(rec: &mut SessionRecord, held: bool) {
 }
 
 impl Daemon {
+    /// Never create a fresh mailbox request on restore. Reattach only to an
+    /// exact durable dispatch, so the ordinary observer can consume its reply.
+    pub(super) fn reconcile_codex_asks_after_restart(&mut self) {
+        let pending: Vec<_> = self
+            .crown_asks
+            .iter()
+            .flat_map(|(ticket, list)| {
+                list.iter()
+                    .filter(|a| a.stage == Stage::Sent && a.codex.is_some())
+                    .map(|a| (*ticket, a.clone()))
+            })
+            .collect();
+        for (ticket, a) in pending {
+            let Some(id) = a.session else { continue };
+            let Some(CodexDelivery::Steering(delivery) | CodexDelivery::Starting(delivery)) =
+                a.codex
+            else {
+                continue;
+            };
+            if self.board.session(id).is_some_and(|r| {
+                r.codex_dispatch == Some(delivery) && r.pane_key == a.pane && r.state.has_pane()
+            }) && !self.owed.contains_key(&id)
+            {
+                let mut owed =
+                    Owed::pasted(ticket, Ack { board_authored: true, ..Ack::QUEUED }, now_ms());
+                owed.ask = Some(a.id);
+                owed.sent = a.text.map(|text| Parked { text, brief: false, title: false });
+                owed.mark_sent(now_ms());
+                self.owed.insert(id, owed);
+            } else {
+                self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
+                self.crown_ask_mut(ticket, a.id).unwrap().codex =
+                    Some(CodexDelivery::UnconfirmedAfterRestart);
+            }
+        }
+    }
+
     pub(super) fn arm_codex_retry(&mut self, ticket: ulid::Ulid) {
         let Some(ask) = self.crown_ask_latest_clone(ticket) else { return };
         let Some(id) = ask.session else { return };
@@ -26,7 +66,7 @@ impl Daemon {
         };
         if ask.pane.is_none()
             || !self.steering(id)
-            || !ask.text.as_deref().is_some_and(|t| !road::is_command(t) && !road::is_shell(t))
+            || !ask.text.as_deref().is_some_and(|t| !road::is_command(t))
         {
             return;
         }
@@ -68,7 +108,9 @@ impl Daemon {
         if self.crown_asks.get(&ticket)?.last()?.id != a.id {
             return Some("a newer crown ask was accepted");
         }
-        if self.board.crown != Some(a.crown)
+        let by = Principal::Automation { rule: "queued_ask".into() };
+        if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied()
+            || self.board.crown != Some(a.crown)
             || self.open_ticket(ticket).is_err()
             || self.crown_ask_hold(a.crown, ticket, &QueuedSeat::Pane(id)).is_some()
         {
@@ -95,13 +137,6 @@ impl Daemon {
         if !self.codex_ready.contains(&id) || rec.codex_side_work || rec.codex_stopping {
             return Some("Codex has not reported a ready composer.");
         }
-        let after = rec.state_changed_at.unwrap_or(0).max(q.map_or(0, |q| q.queued_at));
-        if self
-            .person_read_at(&sid)
-            .is_none_or(|at| at < after || now_ms().saturating_sub(at) > PERSON_READ_MS)
-        {
-            return Some("The board is waiting for a fresh reading of the pane.");
-        }
         match self.person_hold(id) {
             Some(crownwake::PersonHold::Client(crownwake::ClientHold::Recent)) => {
                 return Some("A person is typing in the pane.")
@@ -113,6 +148,13 @@ impl Daemon {
                 return Some("A person's draft is in the composer.")
             }
             None => {}
+        }
+        let after = rec.state_changed_at.unwrap_or(0).max(q.map_or(0, |q| q.queued_at));
+        if self
+            .person_read_at(&sid)
+            .is_none_or(|at| at < after || now_ms().saturating_sub(at) > PERSON_READ_MS)
+        {
+            return Some("The board is waiting for a fresh reading of the pane.");
         }
         if !self.screens.get(&sid).and_then(|(_, s)| self.codex_view(id, s)).is_some_and(|s| {
             codex::input_ready(&s) && !codex::dialog_shown(&s) && !codex::composer_holds_text(&s)
@@ -250,7 +292,10 @@ impl Daemon {
         ticket: ulid::Ulid,
         ask: ulid::Ulid,
     ) -> Option<&'static str> {
-        let a = self.crown_asks.get(&ticket)?.iter().find(|a| a.id == ask)?;
+        let Some(a) = self.crown_asks.get(&ticket).and_then(|l| l.iter().find(|a| a.id == ask))
+        else {
+            return Some("the ask no longer owns this delivery");
+        };
         if !self.crown_saved() {
             return Some("the board could not save the ask receipt");
         }
@@ -258,6 +303,11 @@ impl Daemon {
             self.retry_invalid(ticket, a)
         } else {
             let id = a.session?;
+            if self.board.crown != Some(a.crown)
+                || self.crown_ask_hold(a.crown, ticket, &QueuedSeat::Pane(id)).is_some()
+            {
+                return Some("the crown no longer has permission to send to this pane");
+            }
             let seat = self.codex_input_seat(id);
             (self.pane_of(id) != a.pane
                 || !a.target.as_ref().is_some_and(|t| {
@@ -317,11 +367,17 @@ impl Daemon {
         if success {
             self.crown_ask_handed(ticket, a.id);
         } else if !unwritten {
-            self.crown_ask_lost(
-                ticket,
-                Some(a.id),
-                "Codex did not confirm whether it received the words",
-            );
+            if a.target.is_none() {
+                self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
+                self.crown_ask_mut(ticket, a.id).unwrap().codex =
+                    Some(CodexDelivery::UnconfirmedAfterRestart);
+            } else {
+                self.crown_ask_lost(
+                    ticket,
+                    Some(a.id),
+                    "Codex did not confirm whether it received the words",
+                );
+            }
         } else {
             let reason = local.or_else(|| self.retry_invalid(ticket, &a)).or_else(|| {
                 (!owns || self.queued.iter().any(|q| q.ticket == ticket))
@@ -407,7 +463,10 @@ mod tests {
         dispatch::mailbox(&codex::snapshot_path(&b.d.paths, b.seat), 7)
     }
     fn frame(b: &mut Bed) -> dispatch::Request {
-        b.d.sessions_saved(Ok(()));
+        // The previous callback may have queued another session revision.
+        while !b.d.session_saves.idle() {
+            b.d.sessions_saved(Ok(()));
+        }
         let path = mailbox(b);
         let f = serde_json::from_slice(&std::fs::read(&path).expect("published mailbox")).unwrap();
         std::fs::remove_file(path).unwrap();
@@ -435,6 +494,173 @@ mod tests {
     fn refused(b: &mut Bed, delivery: uuid::Uuid, cause: Option<RefusalCause>, held: bool) -> bool {
         b.d.settle_codex_ask(b.seat, delivery, &Outcome::Refused, cause, None, held)
     }
+    #[test]
+    fn codex_retry_r2_slot_and_recipient_at_each_writer_boundary() {
+        for change in ["slot", "pane", "thread", "generation", "permission", "native"] {
+            for edge in ["refusal", "queued", "save"] {
+                let (mut b, ask, steer) = sent(&format!("r2{}{}", &change[..1], &edge[..1]));
+                frame(&mut b);
+                let alter = |b: &mut Bed| match change {
+                    "slot" => {
+                        b.d.board.sessions[0].unsent = Some(mesimon_core::board::Unsent {
+                            text: " X\nβ ".into(),
+                            brief: true,
+                        })
+                    }
+                    "pane" => b.d.board.sessions[0].pane_key = Some("other:%1".into()),
+                    "thread" => b.d.codex_bound.get_mut(&b.seat).unwrap().thread = "other".into(),
+                    "generation" => b.d.board.sessions[0].codex_generation = Some(8),
+                    "permission" => {
+                        b.d.board.crown_mode = mesimon_core::board::CrownMode::Supervised
+                    }
+                    _ => b.d.codex_bound.get_mut(&b.seat).unwrap().native_send = true,
+                };
+                if edge == "refusal" {
+                    alter(&mut b);
+                }
+                assert!(refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false));
+                idle(&mut b);
+                sample(&mut b, "› ");
+                if edge == "queued" {
+                    alter(&mut b);
+                }
+                b.d.drain_queue();
+                if edge == "save" {
+                    alter(&mut b);
+                    b.d.sessions_saved(Ok(()));
+                }
+                let view = b.d.crown_asked_view(b.worker).unwrap();
+                assert_eq!(view.ask, ask.to_string());
+                assert_eq!(
+                    (&*view.status, &*view.by),
+                    ("dropped", "board"),
+                    "{change} {edge} {view:?}"
+                );
+                assert!(b.d.owed.is_empty() && b.d.queued.is_empty());
+                assert!(!mailbox(&b).exists());
+                if change == "slot" {
+                    let slot = b.d.board.sessions[0].unsent.as_ref().unwrap();
+                    assert_eq!((&*slot.text, slot.brief), (" X\nβ ", true));
+                    assert!(view.why.contains("unsent prompt"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codex_retry_r2_typist_draft_dialog_and_stale_sample_wait_once() {
+        for hold in ["typing", "draft", "dialog", "stale"] {
+            for during_save in [false, true] {
+                let (mut b, ask, steer) = sent(&format!("r2h{}{}", &hold[..1], during_save as u8));
+                frame(&mut b);
+                refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
+                idle(&mut b);
+                sample(&mut b, "› ");
+                if during_save {
+                    assert!(b.d.drain_queue());
+                }
+                let sid = b.d.board.sessions[0].sid16();
+                let word = match hold {
+                    "typing" => {
+                        b.d.active_clients.insert(sid.clone(), crownwake::ClientHold::Recent);
+                        "typing"
+                    }
+                    "draft" => {
+                        sample(&mut b, "› my draft");
+                        b.d.screens.get_mut(&sid).unwrap().1.cursor = Some((10, 0));
+                        "draft"
+                    }
+                    "dialog" => {
+                        b.d.board.sessions[0].state =
+                            SessionState::RequiresAction { reason: Reason::Permission };
+                        "dialog"
+                    }
+                    _ => {
+                        b.d.attached_at = 0;
+                        "fresh"
+                    }
+                };
+                if during_save {
+                    b.d.sessions_saved(Ok(()));
+                }
+                b.d.drain_queue();
+                assert!(!mailbox(&b).exists(), "{hold} {during_save}");
+                let v = b.d.crown_asked_view(b.worker).unwrap();
+                assert_eq!(v.status, "queued", "{hold} {during_save} {v:?}");
+                assert!(v.why.contains(word), "{hold} {during_save} {v:?}");
+                b.d.active_clients.remove(&sid);
+                idle(&mut b);
+                sample(&mut b, "› ");
+                assert!(b.d.drain_queue(), "{hold} {during_save}");
+                let f = frame(&mut b);
+                assert!(matches!(f.action, Input::Start { .. }));
+                assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
+                assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
+                assert!(!b.d.drain_queue());
+            }
+        }
+    }
+
+    #[test]
+    fn codex_retry_r2_handover_and_ambiguous_start_never_replay() {
+        for phase in ["waiting", "started", "ambiguous", "unmatched"] {
+            let (mut b, ask, steer) = sent(&format!("r2u{}", &phase[..1]));
+            frame(&mut b);
+            refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
+            idle(&mut b);
+            sample(&mut b, "› ");
+            let delivery = if phase != "waiting" {
+                b.d.drain_queue();
+                Some(frame(&mut b).id)
+            } else {
+                None
+            };
+            let kept = b.d.kept_crown_asks();
+            assert!(!b.d.hand_over_owed());
+            b.d.queued.clear();
+            b.d.owed.clear();
+            if phase == "unmatched" {
+                b.d.board.sessions[0].codex_dispatch = None;
+            }
+            b.d.restore_crown_asks(kept);
+            match phase {
+                "waiting" => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped"),
+                "started" => {
+                    let id = delivery.unwrap();
+                    assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
+                    assert!(b.d.finish_codex_dispatch(
+                        b.seat,
+                        id,
+                        Outcome::Started { turn: "next".into(), client_message: id }
+                    ));
+                    assert!(b.d.settle_prompt(b.seat, None, true));
+                    assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "handed");
+                }
+                "ambiguous" => {
+                    assert!(refused(&mut b, delivery.unwrap(), None, false));
+                    assert!(!refused(&mut b, delivery.unwrap(), None, false));
+                    assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "unknown");
+                }
+                _ => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "unknown"),
+            }
+            if phase != "started" {
+                let before = b.d.crown_asked_view(b.worker).unwrap();
+                let wakes = b.d.crown_wakes.len();
+                let kept = b.d.kept_crown_asks();
+                b.d.crown_asks.clear();
+                b.d.restore_crown_asks(kept);
+                let after = b.d.crown_asked_view(b.worker).unwrap();
+                assert_eq!(
+                    (before.ask, before.status, before.why),
+                    (after.ask, after.status, after.why)
+                );
+                assert_eq!(b.d.crown_wakes.len(), wakes);
+            }
+            assert!(!b.d.drain_queue() && !mailbox(&b).exists());
+            assert!(b.d.board.sessions[0].unsent.is_none());
+        }
+    }
+
     #[test]
     fn codex_retry_r1_end_before_or_after_refusal_one_start_one_count() {
         for ended in [false, true] {

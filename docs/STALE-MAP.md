@@ -59236,3 +59236,17 @@ three-ask threshold also marked a normal plan, review and build within
 15 minutes. These observations motivated the time gate, landing boundary and
 work-column filter. The displayed count measures asks; an audit can receive
 more than one ask per verdict.
+## A refused bound Codex crown steer can reach the next idle (T-1700, 2026-12-02)
+
+The board used to offer manual resend after both a local turn mismatch and an
+RPC error. Only the relay can attest that the addressed turn ended before it
+returned a frame. For a crown's explicit send-now ask, that receipt queues
+the original words once under the same ask ID. A generic RPC error leaves
+delivery unknown. An occupied unsent slot or a changed recipient drops the
+automatic delivery. A recovered ask counts once across both dispatches.
+
+The real-process regression found that an unattached pane also needs the
+queue drained on the combined client and composer sample. A later facts-only
+sample invalidates that reading. The automatic path rechecks both the
+recipient and the person's input before publishing a bound Start. A board
+handover settles the volatile queue or follows the exact outstanding dispatch.

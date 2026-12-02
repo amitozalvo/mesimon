@@ -25464,7 +25464,8 @@ impl Daemon {
             && self.queued.iter().any(|q| match q.seat {
                 QueuedSeat::Pane(id) => self.board.sessions.iter().any(|r| {
                     r.id == id
-                        && self.attached.contains(&r.sid16())
+                        && (self.attached.contains(&r.sid16())
+                            || self.waiting_codex_retry(q.ticket).is_some())
                         && s.screens.contains_key(&r.sid16())
                 }),
                 _ => false,

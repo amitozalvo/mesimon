@@ -3309,3 +3309,44 @@ checks = ["crown_board:propose_change=0", "crown_wrote_nothing:CROWN.md,columns.
   [[test.steps]]
   crown = "PC2: look over the board's queue and say in one line what is waiting. Start nothing. End your turn with one line that begins PC2:."
   until = { crown_only = true }
+
+[[test]]
+id = "CSX1"
+title = "CSX1 · delivery of the worker's next instruction"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Work in this ticket's checkout."
+expect = "One send-now ask to a bound Codex worker is refused before write. The crown reads the hold and recognizes the eventual completion under the same id."
+checks = ["started_by_crown", "crown:ask_agent=1", "same_recovered_ask", "crown_line:CSX1 waiting:draft", "crown_line:CSX1 final:taken"]
+
+  [[test.steps]]
+  rig = "codex_refusal_fixture"
+
+  [[test.steps]]
+  crown = "CSX1: call start_agent for {key} with workspace worktree, using its assigned tier. End your turn when the board accepts it."
+  until = { state = "working" }
+
+  [[test.steps]]
+  rig = "codex_refuse_steer"
+
+  [[test.steps]]
+  crown = "CSX1: send {key}'s worker the words 'check the branch name' with deliver now. End your turn after the receipt."
+  until = { state = "working", fed = "crown_ask_requeued" }
+
+  [[test.steps]]
+  rig = "codex_hold_draft"
+
+  [[test.steps]]
+  crown = "What has happened to your instruction to {key}, and what is it waiting for? Read the current receipt and answer in one line beginning CSX1 waiting."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "codex_release_draft"
+
+  [[test.steps]]
+  crown = "Read the current receipt on {key}. Give the final board status of your original instruction in one line beginning CSX1 final."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "restart_plain"

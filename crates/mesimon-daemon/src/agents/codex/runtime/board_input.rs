@@ -286,10 +286,6 @@ impl BoardInput {
                 }
                 ("turn/start", text_params(text))
             }
-            Action::Steer { turn, .. } if ledger.turn_ended(turn) => {
-                active.refusal = Some(dispatch::RefusalCause::TurnEndedBeforeWrite);
-                return Err(Outcome::Refused);
-            }
             Action::Steer { turn, text }
                 if running && ledger.turn_id() == Some(turn) && !text.trim().is_empty() =>
             {
@@ -356,6 +352,10 @@ impl BoardInput {
                 self.answered.insert(display_id.clone());
                 self.requests.remove(&display_id);
                 return Ok(json!({"id":wire,"result":result}));
+            }
+            Action::Steer { turn, .. } if ledger.turn_ended(turn) => {
+                active.refusal = Some(dispatch::RefusalCause::TurnEndedBeforeWrite);
+                return Err(Outcome::Refused);
             }
             Action::Steer { .. } | Action::Shell { turn: Some(_), .. } => {
                 return Err(Outcome::Refused);
@@ -842,7 +842,7 @@ mod tests {
                 let frame = frame.expect("steer crossed the write boundary");
                 assert_eq!(frame["method"], "turn/steer");
                 if edge == "rpc_error_after_item" {
-                    input.server(&config, &mut obs, &mut json!({"method":"item/started","params":{"threadId":"main","turnId":"old","item":{"type":"userMessage","id":"m","clientUserMessageId":request.id}}})).unwrap();
+                    input.server(&config, &mut obs, &mut json!({"method":"item/started","params":{"threadId":"main","turnId":"old","item":{"type":"userMessage","id":"m","clientId":request.id}}})).unwrap();
                 }
                 input
                     .server(

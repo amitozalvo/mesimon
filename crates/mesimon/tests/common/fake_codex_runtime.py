@@ -103,13 +103,15 @@ while not stopping:
         elif isinstance(action,dict) and 'Shell' in action:
             outcome={'ShellCompleted':{'item':'shell-fixture'}}
         elif isinstance(action,dict) and 'Steer' in action:
-            outcome='Steered'
+            outcome='Refused' if instruction.get('miss_steer') else 'Steered'
         elif action=='Plan':
             outcome='Planning'
             mode='plan'
         else:
             outcome='Answered'
         receipt={'id':request['id'],'outcome':outcome}
+        if outcome=='Refused':
+            receipt['cause']='turn_ended_before_write'
     if instruction.get('publish',True):
         value={'session':config['session'],'generation':config['generation'],'sequence':sequence,
                'heartbeat_ms':time.time_ns()//1000000,'thread_id':thread,'turn_id':turn,'turn_number':turn_number,'launch_phase':'selected',

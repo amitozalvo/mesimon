@@ -1795,6 +1795,80 @@ fn a_bound_codex_crown_ask_settles_as_board_authored_and_keeps_the_hand() {
     assert_eq!(c.board().ticket(worker).unwrap().raised.as_ref(), Some(&raised));
 }
 
+/// The relay has closed the addressed turn while the daemon still projects
+/// Running. The control file is the barrier between refusal and committed idle.
+#[test]
+fn refused_bound_crown_steer_reaches_next_idle_once() {
+    let Some(h) = Fixture::boot("provider-refused-steer") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let crown = ticket(&mut c, "crown", None);
+    let coordinator = c.spawn_claude(crown);
+    h.codex_ready(&mut c, coordinator);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    h.control(coordinator, json!({"state":{"state":"running"},"turn_id":"coordinator"}));
+    c.await_state(coordinator, "crown running", |s| *s == SessionState::Running);
+    let worker = ticket(&mut c, "waiting for the crown", None);
+    assert!(matches!(c.crown_start(coordinator, "T-2", "worktree"), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "worker seat", || c.board().live_agent(worker).is_some());
+    let id = c.board().live_agent(worker).unwrap().id;
+    h.codex_ready(&mut c, id);
+    wait_until(Duration::from_secs(15), "brief submitted", || submits(&h, id) == 1);
+    let running = json!({"state":{"state":"running"},"turn_id":"old","bound_input":true,"consume_rpc":true,"miss_steer":true});
+    let idle = json!({"state":{"state":"idle","stop_reason":"end_turn"},"bound_input":true,"consume_rpc":true});
+    h.control(id, running.clone());
+    c.await_state(id, "running before refusal", |s| *s == SessionState::Running);
+    assert!(matches!(
+        c.send(
+            Principal::Agent { session: id },
+            Command::AgentRaiseHand { reason: "Which branch?".into() }
+        ),
+        Response::AgentRaised { .. }
+    ));
+    let raised = c.board().ticket(worker).unwrap().raised.clone();
+    let before = input(&h, id);
+    let words = "continue on the same branch";
+    let reply = c.crown_ask(coordinator, "T-2", words, Deliver::Now, None);
+    let Response::AgentAsked { asked: Some(sent), .. } = reply else { panic!("{reply:?}") };
+    wait_until(Duration::from_secs(20), "refused steer queued under original id", || {
+        c.agent_read(coordinator, "T-2").unwrap().asked.is_some_and(|a| {
+            a.ask == sent.ask && a.status == "queued" && a.why.contains("turn ended")
+        })
+    });
+    assert!(session(&mut c, id).unsent.is_none());
+    h.control(id, idle.clone());
+    wait_until(Duration::from_secs(25), "idle Start handed", || {
+        c.agent_read(coordinator, "T-2")
+            .unwrap()
+            .asked
+            .is_some_and(|a| a.ask == sent.ask && a.status == "handed")
+    });
+    let rec = session(&mut c, id);
+    let rpc = std::fs::read_to_string(h.owner.dir.join(format!("{id}.rpc"))).unwrap();
+    let requests: Vec<Value> = rpc.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["action"]["Steer"]["text"], words);
+    assert_eq!(requests[1]["action"]["Start"]["text"], words);
+    assert_eq!(requests[0]["thread"], requests[1]["thread"]);
+    assert_eq!(requests[1]["thread"], rec.codex_thread_id.unwrap());
+    assert_eq!(c.board().ticket(worker).unwrap().raised, raised);
+    assert_eq!(c.board().ticket(worker).unwrap().asks_sent, 1);
+    assert_eq!(input(&h, id), before, "no fallback keys");
+    h.control(id,json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":rec.codex_turn_id,"bound_input":true,"consume_rpc":true}));
+    wait_until(Duration::from_secs(20), "original ask taken", || {
+        c.agent_read(coordinator, "T-2")
+            .unwrap()
+            .asked
+            .is_some_and(|a| a.ask == sent.ask && a.status == "taken")
+    });
+    h.control(id, running);
+    c.await_state(id, "another running turn", |s| *s == SessionState::Running);
+    assert!(matches!(c.prompt(worker, "a person's own steer"), Response::Ok));
+    wait_until(Duration::from_secs(15), "person's refused steer stays unsent", || {
+        session(&mut c, id).unsent.is_some_and(|u| u.text == "a person's own steer")
+    });
+}
+
 /// A Codex worker whose turn ended `failed` (T-1625: a refusal banner over a
 /// composer that waits) takes the crown's `deliver: idle` ask, typed on the
 /// paste road and as a bound `turn/start`, and `sleep_agent` parks it. Before,
