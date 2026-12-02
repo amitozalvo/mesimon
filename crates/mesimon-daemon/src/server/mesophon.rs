@@ -7608,6 +7608,14 @@ impl Daemon {
         text: &str,
     ) -> Reply {
         let ((grant, device, command), (ticket, id)) = (by, target);
+        // A phone's words wait while the seat holds Remote Control (T-1669,
+        // Carbon R3): no key, and the road keeps its entry. Read here, on
+        // the phone's road (T-1679, Carbon B1-R2b), never at a board paste.
+        if self.control_delivery_held(id) {
+            self.refused_for_person = Some(id);
+            self.control.pending.remove(&id);
+            return Reply::Rejected { message: super::REMOTE_CONTROL_HELD.into() };
+        }
         let before = self.owed.get(&id).map(|o| o.receipt_id);
         match self.paste_to_ticket(ticket, text, Ack::PROMPT) {
             Ok(()) => {
@@ -7871,6 +7879,48 @@ impl Daemon {
     /// pending there (T-1679, Carbon B1).
     pub(super) fn control_owns(&self, id: uuid::Uuid) -> bool {
         self.owed.get(&id).is_some_and(|o| self.control_rides(id, o.receipt_id))
+    }
+    /// The phone's delivery pending on `id` still waits in the queue (T-1679,
+    /// Carbon B1-R2): no owed entry carries it yet, or agy's launch worker
+    /// holds it staged with its queued entry. Only then may what drops or
+    /// replaces that queued entry settle it.
+    pub(super) fn control_owns_queued(&self, id: uuid::Uuid) -> bool {
+        self.control.pending.get(&id).is_some_and(|p| {
+            p.owed.is_none()
+                || self.queued.iter().any(|q| {
+                    matches!(q.seat, QueuedSeat::Pane(s) if s == id) && q.staged_at.is_some()
+                })
+        })
+    }
+    /// The seat's hold, read at the owed entry's own keys (T-1679, Carbon
+    /// B1-R2b): only a phone's delivery that entry carries waits on it.
+    pub(super) fn owed_held(&self, id: uuid::Uuid) -> bool {
+        self.control_owns(id) && self.control_delivery_held(id)
+    }
+    /// `control_delivery_allowed`, read at the owed entry's own keys: a
+    /// delivery the entry does not carry neither stops them nor is cancelled.
+    pub(super) fn owed_allowed(&mut self, id: uuid::Uuid) -> bool {
+        !self.control_owns(id) || self.control_delivery_allowed(id)
+    }
+    /// The phone's principal for the owed entry's keys, when it carries one.
+    pub(super) fn owed_principal(&self, id: uuid::Uuid) -> Option<Principal> {
+        self.control_owns(id).then(|| self.control_delivery_principal(id)).flatten()
+    }
+    /// Words staged from the queue (agy's launch worker) carry the phone's
+    /// delivery waiting with them, under `receipt` (T-1679, Carbon B1-R2a).
+    pub(super) fn control_bind_queued(&mut self, id: uuid::Uuid, receipt: ulid::Ulid) {
+        if self.control_owns_queued(id) {
+            if let Some(p) = self.control.pending.get_mut(&id) {
+                p.owed = Some(receipt);
+            }
+        }
+    }
+    /// The entry `receipt` is gone and its words back in the queue: the
+    /// delivery it carried waits there again.
+    pub(super) fn control_unbind(&mut self, id: uuid::Uuid, receipt: ulid::Ulid) {
+        if let Some(p) = self.control.pending.get_mut(&id).filter(|p| p.owed == Some(receipt)) {
+            p.owed = None;
+        }
     }
     /// The phone's delivery pending on `id` went into the owed entry its own
     /// road just made (T-1679, Carbon B1): an entry other than `before`.
@@ -22258,10 +22308,15 @@ mod seat_control_tests {
         assert_eq!(message, super::super::REMOTE_CONTROL_HELD);
         assert!(b.d.took_person_refusal(Some(id)), "the road keeps its entry");
         assert!(b.d.control.pending.contains_key(&id), "not cancelled");
-        // A steer into a working Codex turn waits the same way.
-        let steered = b.d.codex_steer(id, ticket, "words", super::super::Ack::QUEUED, 0);
-        assert_eq!(steered, Err(super::super::REMOTE_CONTROL_HELD.to_string()));
+        // A phone's steer waits the same way, refused on its own road
+        // (T-1679, Carbon B1-R2b) before any key.
+        let kept = b.d.control.pending.get(&id).cloned().expect("pending");
+        let steered = b.d.control_steer((b.grant, b.phone.id(), 8), (ticket, id), "words");
+        assert!(
+            matches!(&steered, Reply::Rejected { message } if message == super::super::REMOTE_CONTROL_HELD)
+        );
         assert!(b.d.took_person_refusal(Some(id)));
+        b.d.control.pending.insert(id, kept);
         // Staged, the send refuses the same way and keeps it all.
         b.d.queued[0].staged_at = Some(1);
         let Response::Err { message } = b.d.send_queued_ask(ticket) else { panic!("staged") };
@@ -22568,7 +22623,9 @@ mod seat_control_tests {
             sent_at: None,
             ..pasted
         };
+        let receipt = owed.receipt_id;
         b.d.owed.insert(id, owed);
+        b.d.control.pending.get_mut(&id).expect("pending").owed = Some(receipt);
         let steer = crate::agents::codex::dispatch::Action::Steer {
             turn: "turn".into(),
             text: "words".into(),
@@ -23901,6 +23958,266 @@ mod seat_control_tests {
         }
     }
 
+    /// A phone's Queue for the bed's session, parked behind its running
+    /// turn, its delivery carried by no entry yet (T-1679, Carbon B1-R2).
+    fn queued_phone_words(b: &mut Bed, command: u64) -> (uuid::Uuid, ulid::Ulid) {
+        b.d.queued.clear();
+        b.d.owed.clear();
+        b.d.control.pending.clear();
+        let id = b.d.board.sessions[0].id;
+        let ticket = b.d.board.sessions[0].ticket;
+        if b.d.board.ticket(ticket).is_none() {
+            let worker = super::super::queued_person_push_tests::worker_ticket;
+            b.d.board.tickets.push(worker(ticket, "TODO", "a"));
+        }
+        b.d.board.sessions[0].state = SessionState::Running;
+        let pending = Pending {
+            grant: b.grant,
+            device: b.phone.id(),
+            command,
+            ticket,
+            pasted: false,
+            send_now_receipt: None,
+            mail: false,
+            owed: None,
+        };
+        b.d.control.pending.insert(id, pending);
+        let reply = b.d.control_queue_prompt(b.grant, command, (ticket, id), "phone words".into());
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "queued"),
+            "{reply:?}"
+        );
+        assert!(b.d.control.pending[&id].owed.is_none());
+        (id, ticket)
+    }
+
+    /// Carbon B1-R2a: a phone's queued words riding a tier switch are
+    /// carried by the entry the relaunch makes: a Claude seat's at once, a
+    /// Codex seat's once its wake goes, never `submitted` before; held, the
+    /// switch waits; acked, the phone hears `submitted`; withdrawn, taken
+    /// back.
+    #[test]
+    fn a_phones_words_riding_a_tier_switch_are_its_entrys() {
+        for (codex, end) in [
+            (false, "ack"),
+            (false, "held"),
+            (false, "withdrawn"),
+            (true, "ack"),
+            (true, "held"),
+            (true, "withdrawn"),
+        ] {
+            let case = format!("codex {codex}, {end}");
+            let desk = DeviceKeys::generate();
+            let mut b = bed(&[&desk]);
+            assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+            answer_until_live(&mut b);
+            if codex {
+                codex_phone_seat(&mut b);
+            }
+            let (id, ticket) = queued_phone_words(&mut b, 31);
+            let rec = &mut b.d.board.sessions[0];
+            rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            rec.tier_owed = true;
+            if end == "held" {
+                b.d.control.effective = None; // a new epoch, unanswered: held
+                b.d.drain_queue();
+                assert_eq!(b.d.queued.len(), 1, "{case}: the switch waits");
+                assert!(b.d.board.sessions[0].state.has_pane(), "{case}: not parked");
+                assert!(b.d.control.pending.contains_key(&id), "{case}: kept");
+                continue;
+            }
+            b.d.drain_queue();
+            assert_eq!(heard(&b, b.grant, 31), None, "{case}: nothing settled at the relaunch");
+            if codex {
+                // Parked for its runtime's stop: the words wait as its wake,
+                // and the delivery with them, carried by no entry yet.
+                assert!(b.d.board.sessions[0].tier_wake, "{case}");
+                assert!(
+                    matches!(b.d.queued.as_slice(), [q] if matches!(q.seat, QueuedSeat::Wake(w) if w == id)),
+                    "{case}"
+                );
+                assert!(b.d.control.pending[&id].owed.is_none(), "{case}");
+                if end == "withdrawn" {
+                    b.d.control.withheld.insert(b.phone.id());
+                    b.d.control_tick();
+                    assert!(!b.d.control.pending.contains_key(&id), "{case}: withdrawn");
+                    continue;
+                }
+                // Its runtime confirmed the stop.
+                b.d.board.sessions[0].codex_stopping = false;
+                let entry = b.d.queued.remove(0);
+                let response = b.d.deliver_queued_ask(
+                    ticket,
+                    entry.seat,
+                    entry.text,
+                    super::super::Ack::PROMPT,
+                    false,
+                    false,
+                );
+                assert!(!matches!(response, Response::Err { .. }), "{case}: {response:?}");
+            }
+            let receipt = b.d.owed.get(&id).map(|o| o.receipt_id);
+            assert!(receipt.is_some(), "{case}: the relaunch's entry");
+            assert_eq!(b.d.control.pending[&id].owed, receipt, "{case}: carried by it");
+            assert_eq!(heard(&b, b.grant, 31), None, "{case}: owed its ack");
+            if end == "withdrawn" {
+                b.d.control.withheld.insert(b.phone.id());
+                b.d.control_tick();
+                assert!(!b.d.control.pending.contains_key(&id), "{case}: withdrawn");
+                continue;
+            }
+            b.d.ack_owed(id, Some("phone words"));
+            assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("submitted"), "{case}");
+        }
+    }
+
+    /// Carbon B1-R2a: words staged for agy's original pane carry the phone's
+    /// delivery queued with them from their dispatch; held at the worker's
+    /// look they are queued again and the delivery waits there; taken back,
+    /// their entry goes with the delivery.
+    #[test]
+    fn staged_agy_words_carry_the_phones_delivery() {
+        for end in ["held", "take back"] {
+            let mut b = bed(&[]);
+            let (id, ticket) = queued_phone_words(&mut b, 33);
+            let rec = &mut b.d.board.sessions[0];
+            rec.kind = SessionKind::Agy;
+            rec.launched_at = Some(7);
+            rec.pane_key = Some("123:%2".into());
+            rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            b.d.queued[0].staged_at = Some(7);
+            let response = b.d.send_queued_ask(ticket);
+            assert!(matches!(response, Response::Ok), "{end}: {response:?}");
+            let op = b.d.owed.get(&id).map(|o| o.receipt_id).expect("staged entry");
+            assert_eq!(b.d.control.pending[&id].owed, Some(op), "{end}: carried by it");
+            assert!(b.d.control_owns_queued(id), "{end}: the queue's to drop still");
+            if end == "held" {
+                let held = Err(super::super::REMOTE_CONTROL_HELD.to_string());
+                let _ = b.d.staged_queue_sent(id, op, held);
+                assert!(!b.d.owed.contains_key(&id), "{end}: entry dropped");
+                let p = b.d.control.pending.get(&id).expect("kept");
+                assert!(p.owed.is_none(), "{end}: waiting in the queue again");
+                assert_eq!(b.d.queued.len(), 1, "{end}");
+            } else {
+                assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok), "{end}");
+                assert!(!b.d.control.pending.contains_key(&id), "{end}: taken back");
+                assert!(!b.d.owed.contains_key(&id), "{end}: its entry with it");
+            }
+        }
+    }
+
+    /// Carbon B1-R2b: a board paste into a working Codex turn, while a
+    /// phone's words wait queued behind it, is neither held by the seat nor
+    /// settles them: steered or refused at its paste, the phone's delivery
+    /// stays as it was, and is held or withdrawn at the turn's end.
+    #[test]
+    fn a_board_steer_into_codex_leaves_a_queued_phones_words() {
+        for end in ["steered", "paste failed"] {
+            let desk = DeviceKeys::generate();
+            let mut b = bed(&[&desk]);
+            let desk_board = BoardId::random();
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            let id = codex_phone_seat(&mut b);
+            let (_, ticket) = queued_phone_words(&mut b, 35);
+            b.d.board.sessions[0].codex_turn_id = Some("turn".into());
+            let news = "mesimon-probe board news";
+            let ack = super::super::Ack::BACKGROUND_TASK;
+            let live = b.d.control.effective.clone();
+            b.d.control.effective = None; // the seat holds
+            assert!(b.d.control_delivery_held(id));
+            let steered = b.d.codex_steer(id, ticket, news, ack, 0);
+            assert_eq!(steered, Ok(()), "{end}: a board steer is the seat's own");
+            let receipt = b.d.owed[&id].receipt_id;
+            assert!(!b.d.control_rides(id, receipt));
+            b.d.control.effective.clone_from(&live);
+            if end == "steered" {
+                let steer = crate::agents::codex::dispatch::Action::Steer {
+                    turn: "turn".into(),
+                    text: news.into(),
+                };
+                b.d.owed.get_mut(&id).unwrap().sent_at = Some(now_ms());
+                assert!(b.d.dispatch_codex(id, steer));
+                let delivery = b.d.board.sessions[0].codex_dispatch.expect("dispatched");
+                b.d.finish_codex_dispatch(
+                    id,
+                    delivery,
+                    crate::agents::codex::dispatch::Outcome::Steered,
+                );
+            } else {
+                let attempt = super::super::steer::Attempt::for_test(id, receipt);
+                b.d.steer_pasted(attempt, Err("could not deliver: no pane".into()));
+                assert!(!b.d.owed.contains_key(&id), "{end}: the board's entry gone");
+            }
+            let p = b.d.control.pending.get(&id).expect("the phone's delivery kept");
+            assert!(!p.pasted && p.owed.is_none(), "{end}");
+            assert_eq!(heard(&b, b.grant, 35), None, "{end}: nothing settled");
+            assert_eq!(b.d.queued.len(), 1, "{end}: its words queued still");
+            b.d.control.effective = None;
+            b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            b.d.owed.clear();
+            b.d.drain_queue();
+            assert_eq!(b.d.queued.len(), 1, "{end}: held at the turn's end");
+            b.d.control.effective = live;
+            b.d.control.withheld.insert(b.phone.id());
+            b.d.control_tick();
+            assert!(!b.d.control.pending.contains_key(&id), "{end}: withdrawn");
+            assert!(b.d.queued.is_empty(), "{end}: its words taken back");
+        }
+    }
+
+    /// Carbon B1-R2b: dropping or replacing a desk's queued ask, while a
+    /// phone's earlier words are in flight on their own entry, takes none of
+    /// that delivery or its entry.
+    #[test]
+    fn dropping_a_desk_ask_spares_a_phones_delivery_in_flight() {
+        for drop in ["forget", "take back", "replace"] {
+            let mut b = bed(&[]);
+            b.d.queued.clear();
+            b.d.owed.clear();
+            b.d.control.pending.clear();
+            let id = b.d.board.sessions[0].id;
+            let ticket = b.d.board.sessions[0].ticket;
+            if b.d.board.ticket(ticket).is_none() {
+                let worker = super::super::queued_person_push_tests::worker_ticket;
+                b.d.board.tickets.push(worker(ticket, "TODO", "a"));
+            }
+            b.d.board.sessions[0].state = SessionState::Running;
+            let o1 = super::super::Owed::pasted(ticket, super::super::Ack::PROMPT, now_ms());
+            let r1 = o1.receipt_id;
+            b.d.owed.insert(id, o1);
+            let p1 = Pending {
+                grant: b.grant,
+                device: b.phone.id(),
+                command: 37,
+                ticket,
+                pasted: true,
+                send_now_receipt: None,
+                mail: false,
+                owed: None,
+            };
+            b.d.control.pending.insert(id, p1);
+            phone_owns(&mut b, id);
+            let park = |b: &mut Bed, words: &str| {
+                let asker = super::super::Asker::Person;
+                b.d.park_ask(ticket, QueuedSeat::Pane(id), words.into(), asker, false, false)
+            };
+            assert_eq!(park(&mut b, "desk words"), Ok(()));
+            match drop {
+                "forget" => {
+                    assert!(b.d.forget_queued(ticket, "queued_ask_replaced", "board", "person"));
+                }
+                "take back" => {
+                    assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok), "{drop}");
+                }
+                _ => assert_eq!(park(&mut b, "other desk words"), Ok(()), "{drop}"),
+            }
+            assert_eq!(b.d.control.pending.get(&id).and_then(|p| p.owed), Some(r1), "{drop}");
+            assert_eq!(b.d.owed.get(&id).map(|o| o.receipt_id), Some(r1), "{drop}");
+            assert_eq!(heard(&b, b.grant, 37), None, "{drop}: nothing settled");
+        }
+    }
+
     /// Carbon m1: a board prompt's receipt waits for its frame to be handed
     /// out; a prompt heard before that, in the same words, takes none.
     #[test]
@@ -24221,6 +24538,7 @@ mod seat_control_tests {
         owed.steer = Some(1);
         let receipt = owed.receipt_id;
         b.d.owed.insert(id, owed);
+        b.d.control.pending.get_mut(&id).expect("pending").owed = Some(receipt);
         b.d.board.sessions[0].pending_submit = false;
         assert_eq!(b.d.steer_allowed(id, receipt), Err(super::super::REMOTE_CONTROL_HELD.into()));
         b.d.steer_pasted(

@@ -258,6 +258,9 @@ impl Daemon {
             };
         }
         self.owed.insert(id, owed);
+        // The staged words carry a phone's delivery queued with them
+        // (T-1679, Carbon B1-R2a).
+        self.control_bind_queued(id, receipt);
         let tm = self.backend.clone();
         let tx = self.tx.clone();
         let (result, wait) = channel();
@@ -355,8 +358,12 @@ impl Daemon {
         sent: Result<(), String>,
     ) -> Result<(), String> {
         let current = self.owed.get(&id).is_some_and(|o| o.receipt_id == op);
+        let rides = self.control_rides(id, op);
         if sent.is_err() && current {
             self.drop_owed(id);
+            // Back in the queue, the delivery waits there again (T-1679,
+            // Carbon B1-R2a).
+            self.control_unbind(id, op);
         }
         let held = sent.as_ref().is_err_and(|e| e == super::REMOTE_CONTROL_HELD);
         let (mut after_paste, mut refused) = (false, false);
@@ -387,7 +394,7 @@ impl Daemon {
                 self.save_queue().map_err(|e| e.to_string())?;
             }
         }
-        if after_paste {
+        if after_paste && rides {
             self.control_pasted(id);
             self.control_cancel(id);
         }
@@ -649,6 +656,9 @@ impl Daemon {
         if receipt.is_some_and(|r| self.owed.get(&id).is_none_or(|o| o.receipt_id != r)) {
             return;
         }
+        // Only the launch input carrying a phone's words settles them
+        // (T-1679, Carbon B1-R2b).
+        let phone = receipt.is_some_and(|r| self.control_rides(id, r));
         let Some(rec) =
             self.board.sessions.iter_mut().find(|r| r.id == id && r.agy_startup == Some(token))
         else {
@@ -670,7 +680,9 @@ impl Daemon {
             // Pasted and entered: a phone's delivery is `submitted`, as on
             // the paste road (T-1672, Carbon N2), whenever agy's prompt hook
             // comes.
-            self.control_submitted(id);
+            if phone {
+                self.control_submitted(id);
+            }
         } else if held == Some(HeldAt::BeforePaste) {
             // Nothing went in (T-1672, Carbon R4): the words are parked
             // again, with their clocks, and the agy road sends them once the
@@ -697,10 +709,10 @@ impl Daemon {
             // Enter goes, the words may be in the box, and the phone hears
             // `unknown`. Stopped before the paste, nothing went in: it hears
             // `rejected`, and its keys are free again.
-            if after_paste || held == Some(HeldAt::BeforeEnter) {
+            if phone && (after_paste || held == Some(HeldAt::BeforeEnter)) {
                 self.control_pasted(id);
                 self.control_cancel(id);
-            } else {
+            } else if phone {
                 self.control_unsent(id);
             }
             self.drop_owed(id);

@@ -49,9 +49,12 @@ impl Daemon {
         clear_dispatch(&mut self.board.sessions[at]);
         // A person's typed answer is the outbox's: unknown, never unsent words.
         self.fail_parked_answer(id);
+        let owned = self.control_owns(id);
         self.owed.remove(&id);
         self.codex_input_due.remove(&id);
-        self.control_cancel(id);
+        if owned {
+            self.control_cancel(id);
+        }
         self.control_codex_answer_result(id, false);
         true
     }
@@ -142,7 +145,7 @@ impl Daemon {
             }
             // A phone's words the seat holds now (T-1669, Carbon R3) wait in
             // the parked entry, nothing having crossed: deferred, not refused.
-            if !matches!(action, Input::Answer { .. }) && d.control_delivery_held(id) {
+            if !matches!(action, Input::Answer { .. }) && d.owed_held(id) {
                 d.finish_codex_dispatch(id, delivery, Outcome::Deferred);
                 d.persist_and_notify();
                 return;
@@ -150,7 +153,7 @@ impl Daemon {
             let allowed = if let Input::Answer { request, .. } = action {
                 d.control_codex_answer_allowed(id, request)
             } else {
-                d.control_delivery_allowed(id) && d.owed.get(&id).map(|o| o.receipt_id) == receipt
+                d.owed_allowed(id) && d.owed.get(&id).map(|o| o.receipt_id) == receipt
             };
             let result = result.and_then(|()| {
                 if !allowed {
@@ -194,13 +197,15 @@ impl Daemon {
         false
     }
 
-    fn finish_codex_dispatch(
+    pub(super) fn finish_codex_dispatch(
         &mut self,
         id: uuid::Uuid,
         delivery: uuid::Uuid,
         outcome: Outcome,
     ) -> bool {
         let card_answer = self.control_has_codex_answer(id);
+        // Only the entry carrying a phone's words settles them (T-1679, B1-R2b).
+        let owned = self.control_owns(id);
         let board_authored = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
         let Some(rec) = self
             .board
@@ -225,10 +230,14 @@ impl Daemon {
                 if self.crown_wake_owed(id) {
                     self.wake_entered(id);
                 }
-                self.control_submitted(id);
+                if owned {
+                    self.control_submitted(id);
+                }
             }
             Outcome::Steered => {
-                self.control_submitted(id);
+                if owned {
+                    self.control_submitted(id);
+                }
                 self.feed.board("daemon", "codex_steered", Some(ticket));
                 let board_prompt = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
                 self.settle_prompt(id, None, board_prompt);
@@ -241,7 +250,9 @@ impl Daemon {
                 rec.pending_prefill = false;
                 rec.pending_submit = false;
                 self.drop_owed(id);
-                self.control_submitted(id);
+                if owned {
+                    self.control_submitted(id);
+                }
                 self.lower_hand_on(ticket);
                 self.forget_told_hand(ticket);
                 self.feed.board("daemon", "shell_sent", Some(ticket));
@@ -253,7 +264,9 @@ impl Daemon {
             }
             Outcome::Planning => {
                 self.drop_owed(id);
-                self.control_submitted(id);
+                if owned {
+                    self.control_submitted(id);
+                }
                 self.feed.board("daemon", "command_sent", Some(ticket));
             }
             Outcome::Answered => self.control_codex_answer_result(id, true),
@@ -323,10 +336,14 @@ impl Daemon {
                 if matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred) {
                     self.mark_unsent(id, owed.and_then(|o| o.parked.or(o.sent)));
                     self.wake_not_entered(id);
-                    self.control_unsent(id);
+                    if owned {
+                        self.control_unsent(id);
+                    }
                 } else {
                     // A possible write never turns into a second send.
-                    self.control_cancel(id);
+                    if owned {
+                        self.control_cancel(id);
+                    }
                     if self.crown_wake_entering.as_ref().is_some_and(|e| e.session == id) {
                         self.crown_wake_entering.take();
                     }

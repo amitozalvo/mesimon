@@ -6917,13 +6917,13 @@ impl Daemon {
             }
             // A phone's words wait while the seat holds Remote Control
             // (T-1669, Carbon R3), parked as they are.
-            if self.control_delivery_held(id) {
+            if self.owed_held(id) {
                 continue;
             }
-            if !self.control_delivery_allowed(id) {
+            if !self.owed_allowed(id) {
                 continue;
             }
-            let paired = self.control_delivery_principal(id);
+            let paired = self.owed_principal(id);
             let action = if paired.is_some() { Action::PromptExisting } else { Action::Mutate };
             let principal =
                 paired.unwrap_or(Principal::Automation { rule: "agent_prompt_delivery".into() });
@@ -7054,7 +7054,9 @@ impl Daemon {
                                 continue;
                             }
                             self.codex_input_due.remove(&id);
-                            self.control_cancel(id);
+                            if self.control_owns(id) {
+                                self.control_cancel(id);
+                            }
                             self.drop_owed(id);
                             if wake {
                                 self.wake_not_entered(id);
@@ -7086,7 +7088,9 @@ impl Daemon {
                     if wake {
                         self.wake_entered(id);
                     }
-                    self.control_submitted(id);
+                    if self.control_owns(id) {
+                        self.control_submitted(id);
+                    }
                     if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                         rec.codex_submit_sent = true;
                         rec.codex_board_submit =
@@ -7245,7 +7249,9 @@ impl Daemon {
                     e.person_came = true;
                 }
             }
-            self.control_pasted(id);
+            if self.control_owns(id) {
+                self.control_pasted(id);
+            }
             // The words are in; the entry stays for its ack (the new-turn
             // edge), so a queued ask's word still lands on the feed. Words
             // left unsubmitted (a `/plan` never seen to take) owe nothing.
@@ -7361,7 +7367,9 @@ impl Daemon {
     /// crown's ask on them is unknown, never `sent` for good.
     fn release_codex_paste(&mut self, id: uuid::Uuid, ticket: ulid::Ulid) {
         self.codex_input_due.remove(&id);
-        self.control_cancel(id);
+        if self.control_owns(id) {
+            self.control_cancel(id);
+        }
         let ask = self.owed.get(&id).and_then(|o| o.ask);
         let entered = self.owed.get(&id).is_some_and(|o| o.codex_new);
         if self.crown_wake_owed(id) {
@@ -8734,11 +8742,12 @@ impl Daemon {
         }
         // A phone's words wait while the seat holds Remote Control (T-1669,
         // Carbon B2): `settle_owed` sends them once it serves, and a grant
-        // withdrawn meanwhile takes them back.
-        if self.control_delivery_held(id) {
+        // withdrawn meanwhile takes them back. Words of another's the phone
+        // queued behind are neither (T-1679, Carbon B1-R2b).
+        if self.owed_held(id) {
             return false;
         }
-        if !self.control_delivery_allowed(id) {
+        if !self.owed_allowed(id) {
             return true;
         }
         let Some(mut owed) = self.owed.remove(&id) else { return false };
@@ -9916,7 +9925,9 @@ impl Daemon {
                 } else if entry.ready_by.is_some_and(|by| now >= by) {
                     // Nothing went in: a phone's delivery hears so (T-1672,
                     // Carbon B1), and its keys are free again.
-                    self.control_unsent(id);
+                    if self.control_owns(id) {
+                        self.control_unsent(id);
+                    }
                     self.drop_owed(id);
                     changed = true;
                 }
@@ -10029,6 +10040,7 @@ impl Daemon {
                     Some(_) if ready_by <= now => {
                         let words = owed.parked.take();
                         let wake = owed.ack.is_crown_wake();
+                        let owned = self.control_owns(id);
                         self.drop_owed(id);
                         // A crown wake is owed again instead (T-936,
                         // `lose_entering`), never kept as a second copy.
@@ -10037,7 +10049,9 @@ impl Daemon {
                         }
                         // A phone waiting on these words gets its last word
                         // (T-961): they never went in.
-                        self.control_unsent(id);
+                        if owned {
+                            self.control_unsent(id);
+                        }
                         self.feed.board("daemon", "prompt_submit_not_ready", Some(ticket));
                         changed = true;
                         continue;
@@ -10079,7 +10093,9 @@ impl Daemon {
                     let text = self.launch_words(ticket, &parked);
                     // A phone's words are in from this key on (T-1674): a
                     // grant withdrawn before their Enter reads `unknown`.
-                    self.control_pasted(id);
+                    if self.control_owns(id) {
+                        self.control_pasted(id);
+                    }
                     let pasted = if text.is_empty() {
                         self.backend.send_enter(&sid16).is_ok()
                     } else {
@@ -18767,7 +18783,7 @@ impl Daemon {
     fn press_steer(&mut self, id: uuid::Uuid, now: u64) -> bool {
         // A phone's pasted words wait in the box while the seat holds Remote
         // Control (T-1672, Astra round 7 H4): no Enter, and no press spent.
-        if self.control_delivery_held(id) {
+        if self.owed_held(id) {
             if let Some(owed) = self.owed.get_mut(&id) {
                 owed.next_press = Some(now + SUBMIT_RETRY_MS);
             }
@@ -18839,7 +18855,9 @@ impl Daemon {
             return false;
         }
         let ticket = owed.ticket;
-        self.control_cancel(id);
+        if self.control_owns(id) {
+            self.control_cancel(id);
+        }
         self.drop_owed(id);
         self.feed.board("daemon", "prompt_submit_gave_up", Some(ticket));
         true
@@ -20236,7 +20254,11 @@ impl Daemon {
                     _ => None,
                 })
             {
-                self.control_cancel(id);
+                // Only a delivery still waiting in that queued entry
+                // (T-1679, Carbon B1-R2b), never one already in flight.
+                if self.control_owns_queued(id) {
+                    self.control_cancel(id);
+                }
             }
         }
         let now = now_ms();
@@ -20824,8 +20846,11 @@ impl Daemon {
             // the SAME ticket stay behind its held head in FIFO order.
             // A phone's words wait while the seat holds Remote Control
             // (T-1669), and so does what is queued behind them.
+            // A Codex seat's tier switch carries them as its wake (T-1679,
+            // Carbon B1-R2a).
             let phone_held = matches!(self.queued[i].seat,
-                QueuedSeat::Pane(id) if self.control_delivery_held(id));
+                QueuedSeat::Pane(id) | QueuedSeat::Wake(id)
+                    if self.control_owns_queued(id) && self.control_delivery_held(id));
             if self.board.pane_target(ticket).is_some_and(|s| s.agy_review_count > 0)
                 || self.queued[i].held_for_person()
                 || phone_held
@@ -20905,20 +20930,28 @@ impl Daemon {
                         }
                     }
                 }
-                seat => match self.deliver(ticket, seat, text, launch_ack, plan, false) {
-                    resp @ Response::Err { .. } => {
-                        self.crown_ask_failed(ticket, by, &resp);
-                        let Response::Err { message } = resp else { unreachable!() };
-                        eprintln!("mesimon: queued {word} failed: {message}");
-                        self.feed.board(
-                            "automation",
-                            &format!("queued_{word}_failed"),
-                            Some(ticket),
-                        );
-                        false
+                // A relaunch carries a phone's words too (T-1679, Carbon
+                // B1-R2a): `deliver_queued_ask` binds them to its entry.
+                seat => {
+                    match self.deliver_queued_ask(ticket, seat, text, launch_ack, plan, false) {
+                        _ if self.took_person_refusal(seat_id) => {
+                            self.queue_kept(i, kept);
+                            false
+                        }
+                        resp @ Response::Err { .. } => {
+                            self.crown_ask_failed(ticket, by, &resp);
+                            let Response::Err { message } = resp else { unreachable!() };
+                            eprintln!("mesimon: queued {word} failed: {message}");
+                            self.feed.board(
+                                "automation",
+                                &format!("queued_{word}_failed"),
+                                Some(ticket),
+                            );
+                            false
+                        }
+                        _ => true,
                     }
-                    _ => true,
-                },
+                }
             };
             if !sent {
                 continue;
@@ -21073,7 +21106,12 @@ impl Daemon {
             };
             self.crown_ask_dropped(ticket, None, dropped_by, why);
         }
-        let first_seat = self.queued[i].seat.clone();
+        // Read before the entries leave: a staged entry is the queue's slot
+        // (T-1679, Carbon B1-R2), and a delivery in flight is none of it.
+        let first_seat = match self.queued[i].seat {
+            QueuedSeat::Pane(id) if self.control_owns_queued(id) => Some(id),
+            _ => None,
+        };
         let mut entries = Vec::new();
         let mut idx = 0;
         while idx < self.queued.len() {
@@ -21083,10 +21121,7 @@ impl Daemon {
                 idx += 1;
             }
         }
-        let control = match first_seat {
-            QueuedSeat::Pane(id) => self.control_cancel_kept(id),
-            _ => None,
-        };
+        let control = first_seat.and_then(|id| self.control_cancel_kept(id));
         Some(Forgotten { entries, ask, control })
     }
 
@@ -21105,7 +21140,12 @@ impl Daemon {
             };
             self.crown_ask_dropped(ticket, None, dropped_by, why);
         }
-        let first_seat = self.queued[i].seat.clone();
+        // Read before the entries leave: a staged entry is the queue's slot
+        // (T-1679, Carbon B1-R2), and a delivery in flight is none of it.
+        let first_seat = match self.queued[i].seat {
+            QueuedSeat::Pane(id) if self.control_owns_queued(id) => Some(id),
+            _ => None,
+        };
         let mut entries = Vec::new();
         let mut idx = 0;
         while idx < self.queued.len() {
@@ -21115,10 +21155,7 @@ impl Daemon {
                 idx += 1;
             }
         }
-        let control = match first_seat {
-            QueuedSeat::Pane(id) => self.control_cancel_kept(id),
-            _ => None,
-        };
+        let control = first_seat.and_then(|id| self.control_cancel_kept(id));
         Some(Forgotten { entries, ask, control })
     }
 
@@ -21186,14 +21223,19 @@ impl Daemon {
     }
 
     fn authorize_queued_delivery(&mut self, id: uuid::Uuid) -> Result<(), &'static str> {
-        if !self.control_delivery_allowed(id) {
+        // A phone's delivery in flight on another entry is not these words'
+        // (T-1679, Carbon B1-R2b): they go on the board's own authority.
+        let phone = self.control_owns_queued(id);
+        if phone && !self.control_delivery_allowed(id) {
             return Err("prompt authorization expired");
         }
-        let paired = self.control_delivery_principal(id);
+        let paired = phone.then(|| self.control_delivery_principal(id)).flatten();
         let action = if paired.is_some() { Action::PromptExisting } else { Action::Mutate };
         let principal = paired.unwrap_or(Principal::Automation { rule: "queued_ask".into() });
         if authorize(&principal, &action, &Resource::Session { id }).denied() {
-            self.control_cancel(id);
+            if phone {
+                self.control_cancel(id);
+            }
             return Err("prompt not authorized");
         }
         Ok(())
@@ -21211,13 +21253,16 @@ impl Daemon {
         // Only this dispatch's refusal answers its caller (T-958).
         self.refused_for_person = None;
         let id = match seat {
-            QueuedSeat::Pane(id) => Some(id),
+            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => Some(id),
             _ => None,
         };
+        // Whether these queued words are the phone's (T-1679, Carbon B1-R2):
+        // a delivery already in flight on its own entry is none of theirs.
+        let phone = id.is_some_and(|id| self.control_owns_queued(id));
         if let Some(id) = id {
             // Held (T-1669): no key, and the caller puts the entry back as
             // it was, the phone's receipt waiting with it.
-            if self.control_delivery_held(id) {
+            if phone && self.control_delivery_held(id) {
                 self.refused_for_person = Some(id);
                 return Response::Err { message: REMOTE_CONTROL_HELD.into() };
             }
@@ -21227,7 +21272,7 @@ impl Daemon {
         }
         let before = id.and_then(|id| self.owed.get(&id).map(|o| o.receipt_id));
         let response = self.deliver(ticket, seat, text, ack, plan, immediately);
-        if let Some(id) = id {
+        if let Some(id) = id.filter(|_| phone) {
             // The queued words' own entry carries the phone's delivery from
             // here (T-1679, Carbon B1), and only that one.
             self.control_own_new(id, before);
@@ -21244,9 +21289,14 @@ impl Daemon {
                 if self.refused_for_person != Some(id) {
                     self.control_cancel(id);
                 }
-            } else if !self.parked(id) && !self.mod_words_owed(id) {
+            } else if !self.parked(id)
+                && !self.mod_words_owed(id)
+                && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(s) if s == id))
+            {
                 // Words down the mod wait for its bridge to take them
                 // (T-1674): `mod_taken` or the fill's report settles them.
+                // A Codex tier switch (T-1679, Carbon B1-R2a) queues them
+                // again as its wake, whose own entry carries them.
                 self.control_submitted(id);
             }
         }
@@ -21582,7 +21632,7 @@ impl Daemon {
         }
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
             if self.queued[i].staged_at.is_some() {
-                if self.control_delivery_held(id) {
+                if self.control_owns_queued(id) && self.control_delivery_held(id) {
                     return Response::Err { message: REMOTE_CONTROL_HELD.into() };
                 }
                 if let Err(message) = self.authorize_queued_delivery(id) {

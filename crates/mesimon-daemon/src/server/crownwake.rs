@@ -4209,7 +4209,9 @@ impl Daemon {
             entering.filter(|id| self.owed.get(id).is_some_and(|o| o.ack.is_crown_wake()))
         {
             self.codex_input_due.remove(&id);
-            self.control_cancel(id);
+            if self.control_owns(id) {
+                self.control_cancel(id);
+            }
             self.drop_owed(id);
         }
         // Taken wakes (T-990) were told this crown; they are kept for no

@@ -99,7 +99,7 @@ impl Daemon {
         }
         // The worker's last look found the seat held (T-1672, Astra round 7
         // H4): no Enter went in, and none is spent; it is pressed once live.
-        if self.control_delivery_held(id) {
+        if self.owed_held(id) {
             if let Some(owed) = self.owed.get_mut(&id) {
                 owed.next_press = Some(now_ms() + super::SUBMIT_RETRY_MS);
             }
@@ -253,12 +253,6 @@ impl Daemon {
         ack: Ack,
         from: u64,
     ) -> Result<(), String> {
-        // A phone's words wait while the seat holds Remote Control (T-1669,
-        // Carbon R3): no steer is spawned, and the road keeps its entry.
-        if self.control_delivery_held(id) {
-            self.refused_for_person = Some(id);
-            return Err(super::REMOTE_CONTROL_HELD.into());
-        }
         let rec = self
             .board
             .session(id)
@@ -387,11 +381,15 @@ impl Daemon {
         look: Look,
     ) -> Result<(), String> {
         if look == Look::After && self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) {
-            self.control_pasted(id);
+            if self.control_owns(id) {
+                self.control_pasted(id);
+            }
         }
         let allowed = self.steer_allowed(id, receipt);
         if look == Look::Paste && allowed.is_ok() {
-            self.control_pasted(id);
+            if self.control_owns(id) {
+                self.control_pasted(id);
+            }
         }
         allowed
     }
@@ -403,14 +401,10 @@ impl Daemon {
     ) -> Result<(), String> {
         // A worker's last look before a key (T-1672, Astra round 7 H4): a
         // hold that began after it started stops it here, the words kept.
-        if self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt)
-            && self.control_delivery_held(id)
-        {
+        if self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) && self.owed_held(id) {
             return Err(super::REMOTE_CONTROL_HELD.into());
         }
-        if !self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt)
-            || !self.control_delivery_allowed(id)
-        {
+        if !self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) || !self.owed_allowed(id) {
             return Err("the prompt is no longer pending for this pane".into());
         }
         let rec = self
@@ -471,7 +465,9 @@ impl Daemon {
             owed.next_press = None;
             if !self.dispatch_codex(id, bound) {
                 result = Err("Codex input is already pending or its seat changed".into());
-                self.control_unsent(id);
+                if self.control_owns(id) {
+                    self.control_unsent(id);
+                }
                 self.drop_owed(id);
             }
             for apply in effects {
@@ -487,7 +483,9 @@ impl Daemon {
                 owed.sent_at = Some(now);
                 owed.screen_after = now;
                 owed.next_press = Some(now + SUBMIT_RETRY_MS);
-                self.control_pasted(id);
+                if self.control_owns(id) {
+                    self.control_pasted(id);
+                }
             }
             // Held before the paste (both of the worker's looks come first,
             // T-1672, Astra round 7 H4): nothing went in. The words are
@@ -512,7 +510,9 @@ impl Daemon {
                 if let Some(ask) = owed.ask {
                     self.crown_ask_lost(ticket, Some(ask), message);
                 }
-                self.control_unsent(id);
+                if self.control_owns(id) {
+                    self.control_unsent(id);
+                }
                 self.drop_owed(id);
                 self.feed.board_outcome("daemon", "prompt_not_sent", Some(ticket), message);
             }

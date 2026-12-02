@@ -58954,3 +58954,48 @@ been handed the crown's frame, which a real bridge cannot do. They now poll firs
   - `cargo ut --no-fail-fast`: 4,778 passed, 0 failed.
   - `mod_turns_e2e` on both roads, 11 + 11.
   - All green, no reruns. The full workspace suite is still owed after merge.
+
+### Round 3: Carbon's second hold (B1-R2a, B1-R2b)
+
+- **The partition.** A phone's `Pending` sits in one of two slots on its session.
+  - The queue slot (`control_owns_queued`): no owed entry carries it yet, or agy's launch
+    worker holds it staged with its queued entry. Only what drops, replaces or sends that
+    queued entry may settle it: `park_ask`, `take_queued` and `take_queued_non_peer` (both
+    read the slot before the entries leave), `authorize_queued_delivery`,
+    `deliver_queued_ask`, `drain_queue`'s hold and the staged send.
+  - The owed slot (`control_owns`/`control_rides`): only that entry's keys and settles touch
+    it. The helpers are `owed_held`, `owed_allowed` and `owed_principal`.
+- **B1-R2a, the missing writers.**
+  - `drain_queue` sends a relaunch (a tier switch, Claude's plan mode) through
+    `deliver_queued_ask`, which binds the relaunch's entry. A held refusal puts the entry back.
+  - A Codex tier switch queues the words again as its `Wake`. `deliver_queued_ask` then
+    settles nothing until that wake goes and its own entry carries them, and `drain_queue`
+    holds that `Wake` like a `Pane`.
+  - agy's `dispatch_staged_queue` binds its staged entry (`control_bind_queued`).
+    `staged_queue_sent` unbinds it (`control_unbind`) when it drops that entry back to the
+    queue.
+- **B1-R2b, the gates.** These sites now gate on the owed slot:
+  - Codex: `abandon_codex_dispatch`, the dispatch worker's hold and allowance,
+    `finish_codex_dispatch` (captured before its `drop_owed`), `drive_codex_inputs`, the wake
+    box's take, `release_codex_paste`, the paste's mark, `press_steer` and
+    `finish_steer_press`.
+  - Steer: `steer_pressed`, `steer_check`, `steer_allowed` and `steer_pasted`.
+  - The crown wake's release.
+  - The parked composer: `mod_deliver_parked`, and `settle_owed`'s agy launch and Claude
+    parked paths.
+  - `agy_launch_input_done`.
+- **The steer hold moved.** `codex_steer` no longer reads the seat's hold, which wrongly held
+  board steers too. `control_steer` reads it on the phone's road before any key, so a board
+  paste into a Codex turn neither waits on a phone's queued words nor settles them.
+- **Tests.**
+  - Changed: `a_phone_ask_waits_while_held_and_is_kept` asserts the phone steer's refusal on
+    `control_steer`. Two Codex steer fixtures bind their entry to the delivery, as the roads
+    do.
+  - New:
+    - `a_phones_words_riding_a_tier_switch_are_its_entrys`: Claude and Codex, through ack,
+      hold and withdrawal.
+    - `staged_agy_words_carry_the_phones_delivery`: a hold, then a take-back.
+    - `a_board_steer_into_codex_leaves_a_queued_phones_words`: steered, then a failed paste,
+      then a hold and a withdrawal at the turn's end.
+    - `dropping_a_desk_ask_spares_a_phones_delivery_in_flight`: a forget, a take-back and a
+      replacement.
