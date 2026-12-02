@@ -9,13 +9,13 @@
  ▎ ! claude raised a hand  >1y ∙ applied 6 of 7                          u again undoes    ! Set up a QA lane~ applied
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.                   SESSIONS                  1
-
-   ↳ You applied it  >1y                                                                  ⠋ ✻ claude               >1y
-     Applied 6 of 7.
+ ╰─▸ You applied it  >1y
+     Applied 6 of 7.                                                                      ⠋ ✻ claude               >1y
      applied: column QA after REVIEW; QA description work a second agent checks before
-     DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier (board); board         NOTES                     0
-     crown instructions
-     skipped: REVIEW free_worktree on                                                      ♛ global CROWN.md  none yet
+     DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier (board); board
+     crown instructions                                                                    NOTES                     0
+     skipped: REVIEW free_worktree on
+                                                                                           ♛ global CROWN.md  none yet
                                                                                            ♛ board CROWN.md   none yet
                                                                                            N new note
 

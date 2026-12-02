@@ -59104,3 +59104,16 @@ treated modified arrows and Backspace as single-character keys and swallowed
 the Alt+B/F spelling of Option+Arrow. The regression tests drive all three
 fields through the ticket page and check punctuation, whitespace, UTF-8 text,
 both buffer edges, and the deletion shortcuts.
+## A raised hand joins its reply in the gutter (T-1681, 2026-12-02)
+
+The standalone preview and the asker's conversation put `╰─▸` on the row directly
+below the ask. The selected elbow starts in the bar's current ink, including the
+faded ink when the hand waits on its agent. Its middle cell mixes that ink halfway
+to the theme's base foreground in truecolor. An unselected exchange has a quiet
+`│` stem and elbow. Mono uses `|` and `+->`. Wrapped replies and notes keep their
+text column at both 80×24 and 120×30.
+
+The approved frames supersede T-1633's blank separator. The label and indentation
+identify the person's reply, and the recovered row can show another line of text.
+T-1660's clipping check now keeps even a lone visible answer header. In mono the
+open sheet distinguishes the selected bar from the quiet pipe by its bold style.

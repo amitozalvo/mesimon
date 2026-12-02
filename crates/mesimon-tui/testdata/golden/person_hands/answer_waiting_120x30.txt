@@ -9,13 +9,13 @@
  ▎ ! agy raised a hand  >1y ∙ waiting for agy                                              ! Which paper for ~ waiting
  ▎ Which paper for the winter catalogue?                                                   ! How many copies should w~
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
-                                                                                           SESSIONS                  1
-   ↳ Your question for agy  >1y
-     Is the silk heavier?                                                                 ✓ ᐱ agy                  >1y
-
+ ╰─▸ Your question for agy  >1y                                                            SESSIONS                  1
+     Is the silk heavier?
+                                                                                          ✓ ᐱ agy                  >1y
    ! agy raised a hand  >1y
    How many copies should we print?
    A short run costs 5 cents more a copy.
+
 
 
 

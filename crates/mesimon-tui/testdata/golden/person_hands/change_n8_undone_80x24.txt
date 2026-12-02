@@ -13,10 +13,10 @@
  ▎ ! claude raised a hand  >1y ∙ undone 5 of 5
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
-
-   ↳ You undid it  >1y
+ ╰─▸ You undid it  >1y
      Undone 5 of 5.
      undone: column QA removed
+
 
 
 

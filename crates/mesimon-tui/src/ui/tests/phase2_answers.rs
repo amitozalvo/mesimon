@@ -1401,7 +1401,7 @@ fn a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_
         // person's (T-1633), and again as the prompt the agent got.
         let asked = rows.iter().rposition(|r| r.contains(ASKED)).unwrap();
         let (first, back, latest) = (row_of(&rows, PAPER), asked, row_of(&rows, RENEWED));
-        let mine = row_of(&rows, "↳ Your question for agy");
+        let mine = row_of(&rows, "▸ Your question for agy");
         assert!(first < mine && mine < back, "flushed {flushed}: {rows:#?}");
         assert!(first < back && back < latest, "flushed {flushed}: {rows:#?}");
         let link = row_of(&rows, "→ latest ask");
@@ -1555,7 +1555,7 @@ fn a_withdrawn_renewal_never_repeats_the_question_back_of_the_raise_before() {
     select_first_session(&mut p.app);
     let rows = zone(&p);
     let mine: Vec<usize> =
-        (0..rows.len()).filter(|&i| rows[i].contains("↳ Your question for agy")).collect();
+        (0..rows.len()).filter(|&i| rows[i].contains("▸ Your question for agy")).collect();
     assert_eq!(mine.len(), 1, "once, under the raise it asked about: {rows:#?}");
     let first = row_of(&rows, PAPER);
     let renewed = row_of(&rows, RENEWED);
@@ -1580,8 +1580,8 @@ fn the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes() {
     let jsonl = format!("{}\n", agy_call(0, T1, PAPER));
     let path = write_transcript("lit-answer", &jsonl);
     for (hand, label, words, ink) in [
-        (waiting, "↳ Your question for agy", ASKED, "base"),
-        (answered, "↳ Your answer", "Note: The client wants it premium.", "dim1"),
+        (waiting, "▸ Your question for agy", ASKED, "base"),
+        (answered, "▸ Your answer", "Note: The client wants it premium.", "dim1"),
     ] {
         for conversation in [false, true] {
             let mut b = snapshot(vec![hand.clone(), run()]);
@@ -1603,6 +1603,14 @@ fn the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes() {
             let (lx, ly) = spot_of(&lines, label);
             let (wx, wy) = spot_of(&lines, words);
             let (ox, oy) = spot_of(&lines, RUN);
+            // The elbow turns from the last ask row into the reply label.
+            let bar = &f[(lx - 2, ly - 1)];
+            assert_eq!(bar.symbol(), "▎", "{place}: {lines:#?}");
+            assert_eq!(f[(lx - 2, ly)].symbol(), "╰");
+            assert_eq!(f[(lx - 2, ly)].fg, bar.fg);
+            assert_eq!(f[(lx - 1, ly)].symbol(), "─");
+            assert_eq!(f[(lx - 1, ly)].fg, crate::theme::mix(bar.fg, theme.rest.base, 0.5));
+            assert_eq!(f[(lx, ly)].fg, theme.rest.base);
             // The label past its arrow, and the person's own words.
             assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{place}: {lines:#?}");
             let ink = if ink == "base" { theme.rest.base } else { theme.rest.dim1 };
@@ -1610,6 +1618,40 @@ fn the_lit_hands_own_answer_keeps_its_ink_while_the_page_recedes() {
             // The other ask, unrelated to it, still recedes.
             assert_eq!(f[(ox, oy)].fg, theme.recede(theme.attn), "{place}: {lines:#?}");
         }
+    }
+}
+
+#[test]
+fn an_answered_stem_stays_quiet_when_the_next_hand_opens() {
+    let (sent, _) = answered(paper(), json!({"kind":"answer","text":MATTE}));
+    for profile in
+        [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
+    {
+        let mut p = Page::themed(snapshot(vec![sent.clone(), run()]), (120, 30), profile);
+        let ascii = profile == Profile::Mono;
+        let elbow = if ascii { "+-> Your answer" } else { "╰─▸ Your answer" };
+        let f = p.frame();
+        let (x, y) = spot_of(&lines_of(&f), elbow);
+        let theme = &p.app.theme;
+        let bar = &f[(x, y - 1)];
+        assert_eq!(f[(x, y)].fg, bar.fg);
+        assert_eq!(f[(x + 1, y)].fg, crate::theme::mix(bar.fg, theme.rest.base, 0.5));
+        assert_eq!(f[(x + 2, y)].fg, theme.rest.base);
+
+        p.press(KeyCode::Char('j'));
+        p.enter();
+        let f = p.frame();
+        let lines = lines_of(&f);
+        let (x, y) = spot_of(&lines, elbow);
+        assert_eq!(f[(x, y - 1)].symbol(), if ascii { "|" } else { "│" });
+        let quiet = p.app.theme.recede(p.app.theme.rest.dim2);
+        for dx in 0..3 {
+            assert_eq!(f[(x + dx, y)].fg, quiet, "{profile:?}");
+        }
+        assert_eq!(f[(x, y - 1)].fg, quiet);
+        // In mono both stems use a pipe. The choices still open under RUN.
+        let ask = row_of(&lines, RUN);
+        assert!(usize::from(y) < ask && ask < row_of(&lines, FOUR), "{profile:?}: {lines:#?}");
     }
 }
 
@@ -1635,8 +1677,8 @@ fn a_lit_answer_cut_by_the_window_keeps_nothing_under_it() {
     let theme = &p.app.theme;
     let f = p.frame();
     let lines = lines_of(&f);
-    let (lx, ly) = spot_of(&lines, "↳ Your answer");
-    assert_ne!(f[(lx - 2, ly)].symbol(), "▎", "the answer stays out of the bar: {lines:#?}");
+    let (lx, ly) = spot_of(&lines, "▸ Your answer");
+    assert_eq!(f[(lx - 2, ly)].symbol(), "╰", "the connector starts at the gutter: {lines:#?}");
     assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{lines:#?}");
     let (rx, ry) = spot_of(&lines, "Reason 12 for the silk.");
     assert_eq!(f[(rx, ry)].fg, theme.rest.base, "drawn, it keeps its ink: {lines:#?}");
@@ -1695,7 +1737,7 @@ fn an_ask_answered_this_visit_is_lit_under_the_cursor() {
         assert!(!lines.iter().any(|l| l.contains("waiting for")), "{place}: {lines:#?}");
         let (px, py) = spot_of(&lines, PAPER);
         assert_eq!(f[(px - 2, py)].symbol(), "▎", "{place}: its words in the bar: {lines:#?}");
-        let (lx, ly) = spot_of(&lines, "↳ Your answer");
+        let (lx, ly) = spot_of(&lines, "▸ Your answer");
         assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{place}: {lines:#?}");
         let (wx, wy) = spot_of(&lines, "Note: The client wants it premium.");
         assert_eq!(f[(wx, wy)].fg, theme.rest.dim1, "{place}: the answer keeps its ink");
@@ -1728,7 +1770,7 @@ fn answered(mut h: Value, response: Value) -> (Value, Value) {
 }
 
 /// The walk's row 3 at 80×24 (T-1666): a selected answered ask shows its
-/// head, its question and the person's `↳` rows together, in its asker's
+/// head, its question and the person's reply rows together, in its asker's
 /// conversation and alone, whichever of the three kinds it is.
 #[test]
 fn a_selected_answered_ask_keeps_its_answer_in_view() {
@@ -1736,19 +1778,19 @@ fn a_selected_answered_ask_keeps_its_answer_in_view() {
     let hands = [
         (
             question(),
-            "↳ Your answer",
+            "▸ Your answer",
             vec!["Opening hours"],
             json!({"kind":"answer","text":"Opening hours"}),
         ),
         (
             paper(),
-            "↳ Your answer",
+            "▸ Your answer",
             vec![MATTE, "Note: Cheaper."],
             json!({"kind":"answer","text":MATTE,"note":"Cheaper."}),
         ),
         (
             step(),
-            "↳ Your report",
+            "▸ Your report",
             vec!["I’ve done it", "Note: Approved at 10:40"],
             json!({"kind":"done","text":"I’ve done it","note":"Approved at 10:40"}),
         ),

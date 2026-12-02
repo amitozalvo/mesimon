@@ -240,6 +240,33 @@ pub(super) fn lit_body(app: &App, h: &OpenHand, rows: &mut [Line<'static>]) {
     }
 }
 
+/// The elbow occupies the two ask-gutter cells and the old arrow cell.
+pub(super) fn connector(
+    app: &App,
+    h: &OpenHand,
+    ask: &mut [Line<'static>],
+    lit: bool,
+) -> [Span<'static>; 3] {
+    let theme = &app.theme;
+    let ascii = theme.glyph_tier() == crate::glyphs::Tier::Ascii;
+    let glyphs = if ascii { ["+", "-", "> "] } else { ["╰", "─", "▸ "] };
+    let quiet = theme.dim2();
+    let styles = if lit {
+        let bar = bar_style(theme, needs(app, h));
+        let middle = crate::theme::mix(bar.fg.unwrap_or(theme.rest.base), theme.rest.base, 0.5);
+        [bar, Style::default().fg(middle), theme.base()]
+    } else {
+        let stem = Span::styled(if ascii { "| " } else { "│ " }, quiet);
+        for row in ask {
+            if let Some(gutter) = row.spans.first_mut() {
+                *gutter = stem.clone();
+            }
+        }
+        [quiet; 3]
+    };
+    std::array::from_fn(|i| Span::styled(glyphs[i], styles[i]))
+}
+
 /// What a page row's lit hand stamp depends on: its open hand, its state.
 pub(super) fn lit_stamp(app: &App, id: Option<&str>) -> u64 {
     let Some(id) = id else { return 0 };
@@ -345,7 +372,7 @@ pub(super) fn tail_words(rows: &[Line<'static>]) -> std::rc::Rc<Vec<String>> {
 /// person's answer is drawn under the bar, outside it, and reads with the
 /// hand, not with the page that recedes. Only the rows the document drew
 /// under the run: each row on from `end` is kept while it reads as the
-/// answer's next row (its blank, its `↳` or `->` row, its words), so a
+/// answer's next row (its connector and label, then its words), so a
 /// window cut inside the answer keeps nothing of what is drawn under it,
 /// the pane's rows or the working row.
 fn answer_end(f: &mut Frame, app: &App, area: Rect, x: u16, end: u16) -> u16 {
@@ -358,10 +385,6 @@ fn answer_end(f: &mut Frame, app: &App, area: Rect, x: u16, end: u16) -> u16 {
             break;
         }
         kept = y + 1;
-    }
-    // The blank alone is no answer.
-    if kept < end + 2 {
-        return end;
     }
     kept
 }
@@ -983,7 +1006,11 @@ pub(super) fn splice(
     let (s, h) = app.sheet_hand()?;
     let theme = &app.theme;
     let glyph = format!("{} ", bar_char(theme));
-    let is_bar = |l: &Line<'static>| l.spans.first().is_some_and(|sp| sp.content == glyph);
+    let is_bar = |l: &Line<'static>| {
+        l.spans
+            .first()
+            .is_some_and(|sp| sp.content == glyph && sp.style.add_modifier.contains(Modifier::BOLD))
+    };
     let head = rows.iter().position(&is_bar)?;
     let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
     let room = app.answers.room.get().max(4);
@@ -1150,34 +1177,29 @@ mod tests {
     /// The lit hand's answer is kept only as far as the document drew it
     /// (T-1660): a window cut inside it, or a run cut at its foot, keeps
     /// none of what is drawn under the document; in ASCII too, where the
-    /// arrow is `->` and a pane row may begin with `-`.
+    /// connector is `+->` and a pane row may begin with `+`.
     #[test]
     fn the_kept_answer_ends_where_the_document_drew_it() {
         for profile in [Profile::TrueColor, Profile::Mono] {
             let app = App::for_test(Default::default(), Theme::new(Flavor::Graphite, profile));
-            let arrow = if profile == Profile::Mono { "->" } else { "↳" };
-            let label = format!("{GUTTER}{arrow} Your answer  >1y");
+            let arrow = if profile == Profile::Mono { "+->" } else { "╰─▸" };
+            let label = format!("{arrow} Your answer  >1y");
             let row = |w: &str| Line::from(vec![Span::raw(GUTTER), Span::raw(w.to_string())]);
-            let answer = [
-                Line::default(),
-                Line::from(label.clone()),
-                row("  Silk"),
-                row("  Reason 1"),
-                row("  Reason 2"),
-            ];
+            let answer =
+                [Line::from(label.clone()), row("  Silk"), row("  Reason 1"), row("  Reason 2")];
             app.answers.tail.replace(tail_words(&answer));
             let area = Rect { x: 1, y: 1, width: 30, height: 10 };
             // What the screen holds under the run (it ends at row 4), and
             // the row the kept span ends at.
             let cases: [(&[&str], u16); 4] = [
                 // Drawn whole, the page's rows under it.
-                (&["", &label, "    Silk", "    Reason 1", "    Reason 2", "", "  - pane"], 9),
+                (&[&label, "    Silk", "    Reason 1", "    Reason 2", "", "+ pane"], 8),
                 // The window cut inside it: its cue row, then the pane.
-                (&["", &label, "    Silk", "    Reason 1~", "", "  - pane"], 7),
+                (&[&label, "    Silk", "    Reason 1~", "", "+ pane"], 6),
                 // The run cut at its foot: the pane's rows at once.
-                (&["", "  - pane", "    Silk"], 4),
-                // No blank under the run: nothing of it is the answer.
-                (&[&label, "    Silk"], 4),
+                (&["+ pane", "    Silk"], 4),
+                // Only the header fits. It still keeps its ink.
+                (&[&label], 5),
             ];
             for (under, want) in cases {
                 let mut terminal =

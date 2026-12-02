@@ -18,7 +18,7 @@
  ▎ ! agy raised a hand  >1y ∙ waiting for agy
  ▎ Which paper for the winter catalogue?
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
-
-   ↳ Your question for agy  >1y
+ ╰─▸ Your question for agy  >1y
      Is the silk heavier?
+
  jk select row ∙ r rename ∙ d delete                                     ? keys

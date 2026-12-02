@@ -13,12 +13,12 @@
  ▎ ! claude raised a hand  >1y ∙ applied 6 of 7                  u again undoes
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
-
-   ↳ You applied it  >1y
+ ╰─▸ You applied it  >1y
      Applied 6 of 7.
      applied: column QA after REVIEW; QA description work a second agent checks
      before DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier
      (board); board crown instructions
      skipped: REVIEW free_worktree on
+
 
  u again undoes what you applied ∙ any other key keeps it
