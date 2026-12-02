@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, ledgerOf, newerClaim, sameClaim, seatFrom, withClaims } from "./cluster.js";
+import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, ledgerOf, newerClaim, sameClaim, seatAt, seatFrom, seatOrder, withClaims } from "./cluster.js";
 // An agent whose process ended unasked and is still news (T-1208, T-1219):
 // a crash or a logout in the last day, on a ticket outside the board's last
 // column. A person's own kill, a quit or a clear is only idle, and so is an
@@ -171,13 +171,17 @@ export class BoardState {
       // later of the two the same claim was seen at.
       const [mine, theirs] = [claimAt(t, this.receivedAt || 0), claimAt(o, oAt)];
       // The same claim, the card held now from a computer without the seat:
-      // the holder's seat the other card shows stays.
+      // the holder's seat the other card shows stays. Two seats of it weigh
+      // by when each was seen (T-1678), which a later moment of the claim
+      // keeps, so the session shown is the same in any order.
       if (sameClaim(o, t)) {
-        const seen = theirs > mine ? { ...t, holder_at: theirs } : t;
+        const [mySeat, theirSeat] = [seatAt(t, this.receivedAt || 0), seatAt(o, oAt)];
+        const seen = theirs > mine ? { ...t, holder_at: theirs, ...(t.agent && mySeat !== theirs && { seat_at: mySeat }) } : t;
         if (seen !== t) kept = true;
-        if (t.agent || !(o.agent || o.stopped)) return seen;
+        if (seatOrder(o, theirSeat, t, mySeat) <= 0) return seen;
         kept = true;
-        return seatFrom(seen, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace });
+        return seatFrom(seen, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace,
+          ...(theirSeat !== claimAt(seen, this.receivedAt || 0) && { seat_at: theirSeat }) });
       }
       if (!newerClaim({ ticket: o, at: oAt }, { ticket: t, at: this.receivedAt || 0 })) return t;
       kept = true;
@@ -322,7 +326,7 @@ export class BoardState {
       ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
       tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created,
-        holder_device, holder_since_ms, holder_at }) => ({
+        holder_device, holder_since_ms, holder_at, seat_at }) => ({
         id,
         key,
         title,
@@ -333,6 +337,8 @@ export class BoardState {
         ...(Number.isFinite(holder_since_ms) && holder_since_ms > 0 && { holder_since_ms }),
         // When that claim was observed (T-1670), where another memory lent it.
         ...(Number.isFinite(holder_at) && holder_at > 0 && { holder_at }),
+        // When its seat was observed (T-1678), where not when its claim was.
+        ...((agent || workspace) && Number.isFinite(seat_at) && seat_at > 0 && { seat_at }),
         // Who wears the crown is a fact of the board (T-623); what it last
         // did is news, shown live and never kept.
         ...(crown === true && { crown }),
@@ -352,6 +358,7 @@ export class BoardState {
         holder_device: c.holder_device,
         ...(Number.isFinite(c.holder_since_ms) && c.holder_since_ms > 0 && { holder_since_ms: c.holder_since_ms }),
         ...(Number.isFinite(c.holder_at) && c.holder_at > 0 && { holder_at: c.holder_at }),
+        ...((c.agent || c.stopped || c.workspace) && Number.isFinite(c.seat_at) && c.seat_at > 0 && { seat_at: c.seat_at }),
         // In the seat's order (`SEAT`), as a claim is recorded.
         ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),
         ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),

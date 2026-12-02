@@ -3172,6 +3172,11 @@ export class Store {
       }
     if (changed) this.persist();
     const id = chosen.pin.board;
+    // A seat's board omits an empty list; a reply with no seat that omits it
+    // (an older host's, or a shelf it wrote) says nothing of the board's
+    // other computers (T-1678): it never stands for a board on one computer,
+    // so what was kept, or a read of it still to come, keeps them.
+    if (!Array.isArray(reply.peer_hosts) && !(typeof reply.team_board === "string" && reply.team_board)) return;
     const peers = peersOf(reply, chosen.pin.relay).filter((p) => !this.peerRevoked(p, id));
     const stable = (list) => JSON.stringify(list.map(({ device, name, pin }) => [device, name, pin || null]));
     const before = this.peerLists.get(id) || [];

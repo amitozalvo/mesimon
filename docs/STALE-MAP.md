@@ -58758,3 +58758,45 @@ not withhold it. That is the same class as B4, on the submit road.
   - On the mod road, 7 `crown_e2e` tests that drive a refusal, a re-send after Esc, a taken
     wake or a fill through the real bridge.
   - All green, no reruns. The full workspace suite is still owed after merge.
+
+## Mesophon: one holder's session is the seat seen last; a list a board omits is no word on its computers (T-1678, 2026-12-02)
+
+Astra round 9 H7 and H8 (T-1624 note `01M8V3QTVJ6J4J9XRPV746WADA`, main `ad00d55d`), `web/mesophon/` only.
+- **H7.** Studio holds u1 since 10 in four memories: s2 at 70, s1 at 75, u1 left out at 80, u1 with no
+  agent at 90. On the board on one computer (`BoardState.keepNewerHolders`, the store's
+  `takeShelved`), the same-claim branch kept whichever agent the card had while it moved
+  `holder_at` on, so some orders showed s2 and others s1. Each seat now has its own moment,
+  `seatAt`: `seat_at` where it differs from the claim's moment, otherwise `claimAt`. Two seats of the same claim
+  weigh by `seatOrder`: a session beats none, then the later moment, then the spelling. A card whose
+  claim moves later while it keeps its seat stamps that seat's moment. A lent seat carries the
+  lender's moment. `seatFrom` moves `seat_at` with the seat. `claimRecord`, the card and ledger
+  `snapshot`, and `mergeBoards` (where a claim another computer saw later sits over a card's seat)
+  keep it too.
+- **Not changed:** the shelf and cluster folds show the newest board whole. With u1 seatless at 90,
+  they show no session in all 24 orders, before and after this change. Only the
+  one-computer board lends a seat over a seatless card of the same claim (T-1663).
+- **H8.** After a rejected kept-computers read, a shelf from a host that omits `peer_hosts` ran
+  `learnHost`, which installed `[]`. The retry's restore keeps a list learned while it was out, so it
+  dropped the saved Studio: one computer, `peersKnown` true, `maySpan` false. The newer kept whole
+  board's card then sealed Studio's session to MacBook. Now a reply with no `team_board` that omits
+  `peer_hosts` changes no list (`learnHost`): an older host's word, or its shelf's, says nothing
+  about the board's other computers. A seat's board still omits only an empty list, so with
+  `team_board` an omitted list still empties it. A removal is still `revoked_hosts`.
+- **Refuted:** in the first draft of the H8 test, the shelf's own card showed Studio's session.
+  That card is MacBook's own word, so sealing to MacBook is right there. The test now uses
+  the finding's case: an older shelf under the newer kept whole board.
+- **Tests (11 new):** H7, all 24 orders in the shelf, cluster and board folds, each also kept
+  and read back between steps (24 orders, one result; the board shows s1, which spelling alone
+  would not pick). Also: a seat keeps its moment under a later seatless claim, live, kept and
+  in the ledger; a merged two-computer board keeps the seat's moment. H8, MacBook
+  named and no holder: Studio kept, may-span, nothing sealed, the write keeps Studio. An omitted list
+  empties a seat's board and leaves a board with no seat alone.
+- **Mutations**, each alone: 8, all red. They were: the snapshot dropping `seat_at`; `seatOrder`
+  ignoring the moment; no stamp when the claim moves later (survived the 24-order test, since one
+  computer's memories never reach it, so it got a direct test); a lent seat with no moment;
+  `mergeBoards` without its stamp; `claimRecord` without `seat_at`; the `learnHost` guard removed;
+  the guard without its `team_board` narrowing.
+- **Checks.** `node --test state.test.js assets.test.js`: 257 passed. The four hands test files: 17 passed.
+  Chromium `ux.test.js` matrix: tablet and desktop green. On phone, `scroll` timed out once
+  waiting for `#latest`, which this change does not touch. A rerun of it and the eleven phone
+  flows after it passed. `git diff --check` clean.

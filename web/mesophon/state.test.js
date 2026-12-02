@@ -5465,3 +5465,119 @@ test("B3: a stale read that succeeds after a forget lays nothing; the newer read
   await settled();
   assert.deepEqual([store.peersKnown(), store.cluster.size], [true, 1]);
 });
+
+// ---- T-1678 H7: one holder's memories carrying different sessions ---------
+// Studio holds u1 since 10 throughout. Its memories: s2 at 70, s1 at 75, u1
+// left out at 80, u1 shown with no agent at 90. Every order, kept and read
+// back between each, lands on the same holder and the same session: the
+// seat observed last, s1, which its spelling alone would not pick.
+const frame9 = (at, seat) => ({ kind: "board", at, board: boardOf([
+  ...(seat === "omit" ? [] : [card("u1", seat ? working(seat) : undefined, { ...takenOver(A7, 10), title: `u1@${at}` })]),
+  card("u2", null, { title: `u2@${at}` }),
+], { host_device: HEX("b") }) });
+const frames9 = () => [frame9(70, "s2"), frame9(75, "s1"), frame9(80, "omit"), frame9(90, null)];
+const name9 = (order) => order.map((f) => f.at).join(">");
+
+for (const [way, fold] of Object.entries(folds7)) for (const keep of [false, true]) {
+  test(`H7: ${way}${keep ? ", kept between each" : ""}: one holder's sessions converge on the seat seen last, in all 24 orders (T-1678)`, () => {
+    const ends = new Set();
+    for (const order of orders7(frames9())) {
+      const u1 = u1Of7(fold(order, keep));
+      assert.deepEqual([u1?.holder_device, u1?.holder_since_ms], [A7, 10], name9(order));
+      if (way === "board") assert.equal(u1?.agent?.session, "s1", name9(order));
+      ends.add(JSON.stringify([u1.holder_device, u1.holder_since_ms, u1.agent?.session]));
+    }
+    assert.equal(ends.size, 1, [...ends].join(" | "));
+  });
+}
+
+test("H7: a seat keeps the moment it was seen at when its claim is seen again later without one (T-1678)", () => {
+  const u1 = (seat) => card("u1", seat ? working(seat) : undefined, takenOver(A7, 10));
+  for (const keep of [false, true]) {
+    let b = new BoardState();
+    b.update(boardOf([u1("s2")], { host_device: HEX("b") }), { cached: true, at: 70 });
+    // A merged memory lends the same claim a later moment, with no seat.
+    b.keepNewerHolders([u1(null)], 90);
+    assert.deepEqual([b.tickets[0].holder_at, b.tickets[0].seat_at, b.tickets[0].agent?.session], [90, 70, "s2"]);
+    if (keep) {
+      const snapshot = b.snapshot();
+      b = new BoardState();
+      b.update(snapshot, { cached: true, at: 70 });
+    }
+    // s1, seen at 75, is newer than s2's 70, whatever the claim's moment.
+    b.keepNewerHolders([u1("s1")], 75);
+    assert.equal(b.tickets[0].agent?.session, "s1", keep ? "kept" : "live");
+  }
+  // A newer board leaving u1 out keeps its claim in the ledger with the
+  // seat's own moment, read back as kept.
+  const b = new BoardState();
+  b.update(boardOf([u1("s2")], { host_device: HEX("b") }), { cached: true, at: 70 });
+  b.keepNewerHolders([u1(null)], 90);
+  b.update(boardOf([], { host_device: HEX("b") }), { cached: true, at: 95 });
+  const rec = b.snapshot().holder_claims?.u1;
+  assert.deepEqual([rec?.holder_at, rec?.seat_at, rec?.agent?.session], [90, 70, "s2"]);
+});
+
+test("H7: a board merged from two computers keeps its seat's own moment under a claim another computer saw later (T-1678)", () => {
+  const c = new Cluster(() => ({ stop() {} }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+  // Studio (`B`) runs s2 on u1 as of 70; MacBook names the same claim at 90.
+  c.remembered("B", boardOf([card("u1", working("s2"), takenOver(A7, 10))], { host_device: HEX("b") }), 70);
+  c.remembered("A", boardOf([card("u1", null, takenOver(A7, 10))], { host_device: HEX("a") }), 90);
+  const merged = c.merged().reply;
+  const shown = merged.tickets.find((x) => x.id === "u1");
+  assert.deepEqual([shown.holder_at, shown.seat_at, shown.agent?.session], [90, 70, "s2"]);
+  const b = new BoardState();
+  b.update(merged, { cached: true, at: 90 });
+  // Studio's own memory of s1 at 75 is newer than s2's 70.
+  b.keepNewerHolders([card("u1", working("s1"), takenOver(A7, 10))], 75);
+  assert.equal(b.tickets.find((x) => x.id === "u1").agent?.session, "s1");
+});
+
+// ---- T-1678 H8: a legacy shelf naming no computers while the kept ones are read again ----
+// The read of what was kept rejects; the paired computer's own shelf, from a
+// host that names no seat (`peer_hosts` omitted), arrives and the read is
+// made again, now finding Studio and its session: Studio stays, the board
+// may span computers, and the newer whole board's card never seals Studio's
+// session under MacBook's pin.
+for (const holder of [HEX("a"), null]) {
+  test(`H8: a retried read of the kept computers keeps Studio behind a shelf that names none, ${holder ? "MacBook named" : "no holder"} (T-1678)`, async (t) => {
+    const { store, sealed, peers, saved } = await teamReload(t, { holder, team: null, peersLate: true });
+    peers.reject(new Error("aborted"));
+    await peers.promise.catch(() => {});
+    await settled();
+    assert.equal(store.peersKnown(), false);
+    const kept = { peers: [studioKept], seats: { "uuid-studio": HEX("c") } };
+    let reads = 0;
+    store.storage.readPeers = async () => (reads++, kept);
+    store.crypto.shelf = (_pin, item) => item;
+    // MacBook's own shelf, older than the whole board this page kept, runs
+    // no session on u1.
+    const own = boardOf([card("u1", null, holder ? takenOver(holder, 50) : {})], { host_device: HEX("a") });
+    store.onShelf([{ kind: "board", at: Date.now() - 120000, board: own }]);
+    await settled();
+    assert.equal(reads, 1, "read again on the shelf");
+    assert.equal(store.peersKnown(), true);
+    assert.deepEqual((store.peerLists.get("ctl-a") || []).map((p) => p.device), [HEX("b")], "Studio, as kept");
+    assert.equal(store.cluster.size, 2);
+    assert.equal(store.maySpan(), true);
+    sendIt(store);
+    assert.equal(store.board.tickets.find((x) => x.id === "u1")?.agent?.session, "uuid-studio", "the kept whole board's card");
+    assert.ok(!sealed.some(([pin, s]) => pin === "ctl-a" && s === "uuid-studio"), "never Studio's session under MacBook's pin");
+    assert.match(store.entry.delivery, /not seen this ticket's agent/);
+    store.persistPeers();
+    assert.deepEqual(saved.at(-1)?.[1]?.peers?.map((p) => p.device), [HEX("b")], "what is written keeps Studio");
+  });
+}
+
+test("H8: an answer that omits the seat's computers drops them on a seat's board, and keeps them on a board with no seat (T-1678)", (t) => {
+  for (const seat of [true, false]) {
+    const { store } = clusterStore(t);
+    store.onReply(boardOf([], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+    assert.equal(store.cluster.size, 2);
+    // A seat's board omits an empty list; a board with no seat says nothing.
+    store.onReply(boardOf([], { host_device: HEX("a"), ...(seat && { team_board: HEX("7") }) }));
+    assert.deepEqual((store.peerLists.get("ctl-a") || []).map((p) => p.device), seat ? [] : [HEX("b")], seat ? "seat" : "no seat");
+    assert.equal(store.cluster.size, seat ? 1 : 2);
+  }
+});
