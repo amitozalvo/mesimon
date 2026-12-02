@@ -1,0 +1,36 @@
+# ci/demo/testboard repeated-crown-asks --bin target/debug/mesimon
+title = "Repeated crown asks on a work card"
+start_here = [
+    "Watch Audit the release in IN PROGRESS for about 14 seconds. Three asks were sent before the board opened. At 90 minutes since the first send, the card gains “3 asks · 1h · ~$26”.",
+    "Printer proof raises “Approve the proof?” beside the audit. Only that hand needs your attention.",
+    "Select Audit the release. H moves it left to TODO, where the line disappears. L returns it to IN PROGRESS with the same three asks.",
+]
+
+[[ticket]]
+name = "Audit"
+title = "Audit the release"
+agent = false
+move_to = "IN PROGRESS"
+
+[ticket.ask_history]
+sent = 3
+first_send_seconds_ago = 5386  # 90 minutes minus 14 seconds
+model = "gpt-6.2-astra"
+input_tokens = 3250000
+
+[[ticket]]
+name = "Decision"
+title = "Printer proof"
+steps = [
+    { call = "raise_hand", args = { reason = "Approve the proof?" }, mark = "raised" },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Decision:raised"
+
+[[check]]
+expect = "the neighbouring card has its hand up"
+ticket = "Decision"
+hands = 1
+reasons = ["Approve the proof?"]

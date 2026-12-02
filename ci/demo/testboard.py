@@ -30,11 +30,14 @@ A scenario is one TOML file:
     start_here = ["…", …]                the person's steps, one to five, numbered on
                                          a "Start here" ticket atop the first column
     [[ticket]]  name, title, crown?, description?, column?, agent = false?
+      move_to = "<column>"               move after filing, including into work-only columns
       steps = [ … ]                      its scripted agent's part, played in the turn
                                          its launch words start, one kind per step:
         { call = "<tool>", args = {…}, show? }   a board tool; show prints the receipt
         { wait = <seconds> }  { say = "…" }      { turn = "end" }
         mark = "<name>" on any step       recorded for --check's `until`
+      [ticket.ask_history]               persisted history on the disposable ticket at startup:
+                                         sent, first_send_seconds_ago, model, input_tokens
     [[check]]   one of, in order:
         until = "<ticket>:<mark>"         wait for a mark reached since the last type
                                           (`turn-ended`, `prompt-N`, `steps-done` come free)
@@ -64,6 +67,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import os
+from pathlib import Path
 import re
 import select
 import shutil
@@ -177,6 +181,14 @@ def validate(sc):
         if t["name"] in names:
             raise ScenarioError(f"two tickets are named {t['name']}")
         names.add(t["name"])
+        if "ask_history" in t:
+            history = t["ask_history"]
+            counts = ("sent", "first_send_seconds_ago", "input_tokens")
+            if (not isinstance(history, dict)
+                    or not all(type(history.get(k)) is int and history[k] > 0 for k in counts)
+                    or not isinstance(history.get("model"), str) or not history["model"]):
+                raise ScenarioError(f"{t['name']}: ask_history needs positive sent, "
+                                    "first_send_seconds_ago, input_tokens and a model")
         for s in t.get("steps") or []:
             if sum(k in s for k in STEP_KEYS) != 1 and set(s) - {"mark"}:
                 raise ScenarioError(f"{t['name']}: a step is one of {', '.join(STEP_KEYS)}: {s}")
@@ -495,14 +507,43 @@ class TestBoard:
             # The first-focus practice, passed on the person's own boards.
             with open(os.path.join(self.paths.state_dir, "gate-passed"), "w") as f:
                 f.write("passed on the person's own board\n")
+        self.start_daemon()
+        with self.wire(connect_for=30) as w:
+            self.pid = w.hello.get("daemon_pid")
+            start, first = self.fill(w)
+        histories = [(t["name"], t["ask_history"]) for t in self.sc["ticket"] if "ask_history" in t]
+        if histories:
+            # Seed only fresh tickets, with the writer stopped and before any agent starts.
+            self._stop_daemon()
+            self._reap_daemon()
+            self.seed_ask_histories(histories)
+            self.start_daemon()
+        with self.wire(connect_for=30) as w:
+            self.pid = w.hello.get("daemon_pid")
+            self.start_tickets(w, start, first)
+
+    def start_daemon(self):
         with open(self.paths.daemon_log, "ab") as log, finish_starting():
             self.proc = subprocess.Popen([self.bin, "daemon", "--repo", self.repo],
                                          stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                          env=self.env, start_new_session=True, cwd=self.repo)
             self.groups.add(self.proc.pid)
-        with self.wire(connect_for=30) as w:
-            self.pid = w.hello.get("daemon_pid")
-            self.fill(w)
+
+    def seed_ask_histories(self, histories):
+        now = time.time_ns() // 1_000_000
+        path = Path(self.paths.state_dir, "costs.json")
+        ledger = json.loads(path.read_text()) if path.exists() else {"schema_version": 1, "tickets": {}}
+        for name, history in histories:
+            ticket = Path(self.repo, ".mesimon", "board", "tickets", self.keys[name], "ticket.toml")
+            first = now - 1000 * history["first_send_seconds_ago"]
+            ticket.write_text(f"asks_sent = {history['sent']}\nfirst_ask_ms = {first}\n"
+                              + ticket.read_text())
+            hour = str(now // 3_600_000)
+            ledger["tickets"][self.ids[name]] = {
+                "hours": {hour: {history["model"]: {"in": history["input_tokens"]}}},
+                "conversations": {},
+            }
+        path.write_text(json.dumps(ledger))
 
     def git(self, *args):
         out = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, text=True,
@@ -525,12 +566,18 @@ class TestBoard:
             self.ids[t["name"]] = tid
             if t.get("description"):
                 w.write_note(tid, t["description"])
+            if t.get("move_to"):
+                w.move(tid, t["move_to"])
         start = w.create_ticket(first, START_HERE_TITLE)
         board = w.board()
         for t in board["tickets"]:
             for name, tid in self.ids.items():
                 if t["id"] == tid:
                     self.keys[name] = t["short_key"]
+        return start, first
+
+    def start_tickets(self, w, start, first):
+        tickets = self.sc["ticket"]
         # The parts, by ticket key: what each pane's scripted agent plays.
         with open(os.path.join(self.tmp, "agents.json"), "w") as f:
             json.dump({"agents": {self.keys[t["name"]]: {"name": t["name"],
