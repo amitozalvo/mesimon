@@ -165,13 +165,34 @@ export function seatFrom(card, from) {
 }
 // How two seats of the same claim weigh (T-1678), each with its moment
 // (`seatAt`), as a total order: a session over none, then the one observed
-// later, then its spelling. A seat taken from either side by this order lands
-// on the same session whatever order the memories arrive in.
-const seatSpelling = (t) => JSON.stringify(((a) => a && [a.session ?? null, a.provider ?? null, a.state ?? null, a.since ?? null])(t?.agent || t?.stopped) ?? null);
+// later, then its spelling over every field a kept seat keeps. A seat taken
+// from either side by this order lands on the same session whatever order the
+// memories arrive in, kept or not.
+const seatSpelling = (t) => {
+  const a = t?.agent || t?.stopped;
+  const w = t?.workspace;
+  return JSON.stringify([
+    a ? [a.session ?? null, a.provider ?? null, a.state ?? null, a.since ?? null, a.exit?.reason ?? null, a.exit?.at ?? null] : null,
+    w ? [w.kind ?? null, w.branch || null, w.state || null, w.ahead || null] : null,
+  ]);
+};
 export function seatOrder(a, at, b, bt) {
-  const [sa, sb] = [seated(a), seated(b)];
-  if (!sa || !sb) return Number(sa) - Number(sb);
-  return at - bt || cmp(seatSpelling(a), seatSpelling(b));
+  return Number(seated(a)) - Number(seated(b)) || at - bt || cmp(seatSpelling(a), seatSpelling(b));
+}
+// Card `t` (as of `tAt`) joined with another observation `o` (as of `oAt`)
+// of the same claim (T-1678): the later of their moments, and the seat
+// `seatOrder` puts first with its own moment, its worktree else the other's.
+// The board's cards and its ledger join by this one rule, so they agree in
+// any order.
+export function joinSame(t, tAt, o, oAt) {
+  const when = Math.max(claimAt(t, tAt), claimAt(o, oAt));
+  const [mine, theirs] = [seatAt(t, tAt), seatAt(o, oAt)];
+  const [win, lose, seen] = seatOrder(o, theirs, t, mine) > 0 ? [o, t, theirs] : [t, o, mine];
+  const card = seatFrom({ ...t, ...(when > claimAt(t, tAt) && { holder_at: when }) },
+    { ...win, workspace: win.workspace || lose.workspace });
+  delete card.seat_at;
+  if (SEAT.some((k) => card[k]) && seen > 0 && seen !== claimAt(card, tAt)) card.seat_at = seen;
+  return card;
 }
 
 // `card` holding the claim `from` (a card) makes, observed at `when`
@@ -206,11 +227,15 @@ export function claimRecord(t, at = 0) {
 // Every claim `reply` (as of `at`, `live`: an awake answer) carries, its
 // cards' and its ledger's, joined into `into` (id -> the winning claim, as
 // `claimOrder` weighs them): a join of claims, so any order, any grouping.
-export function claimsOf(reply, at, live = false, into = new Map()) {
+// `same` true joins two observations of the same claim (`joinSame`) rather
+// than keeping one: the board's own ledger (T-1678).
+export function claimsOf(reply, at, live = false, into = new Map(), same = false) {
   const add = (id, claim) => {
     if (typeof id !== "string" || !claimsHolder(claim.ticket)) return;
     const held = into.get(id);
-    if (!held || claimOrder(claim, held) > 0) into.set(id, claim);
+    if (same && held && sameClaim(held.ticket, claim.ticket))
+      into.set(id, { ticket: claimRecord(joinSame(held.ticket, held.at, claim.ticket, claim.at), held.at), at: 0, live: !!(held.live || claim.live) });
+    else if (!held || claimOrder(claim, held) > 0) into.set(id, claim);
   };
   for (const [id, rec] of Object.entries(ledgerOf(reply))) if (rec && typeof rec === "object") add(id, { ticket: rec, at: 0, live: false });
   for (const t of Array.isArray(reply?.tickets) ? reply.tickets : []) if (t) add(t.id, { ticket: t, at, live });

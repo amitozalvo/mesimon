@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, ledgerOf, newerClaim, sameClaim, seatAt, seatFrom, seatOrder, withClaims } from "./cluster.js";
+import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, joinSame, ledgerOf, newerClaim, sameClaim, seatFrom, withClaims } from "./cluster.js";
 // An agent whose process ended unasked and is still news (T-1208, T-1219):
 // a crash or a logout in the last day, on a ticket outside the board's last
 // column. A person's own kill, a quit or a clear is only idle, and so is an
@@ -169,19 +169,16 @@ export class BoardState {
       if (!o) return t;
       // Each claim weighs as observed (T-1670), and the moment kept is the
       // later of the two the same claim was seen at.
-      const [mine, theirs] = [claimAt(t, this.receivedAt || 0), claimAt(o, oAt)];
+      const theirs = claimAt(o, oAt);
       // The same claim, the card held now from a computer without the seat:
       // the holder's seat the other card shows stays. Two seats of it weigh
       // by when each was seen (T-1678), which a later moment of the claim
       // keeps, so the session shown is the same in any order.
       if (sameClaim(o, t)) {
-        const [mySeat, theirSeat] = [seatAt(t, this.receivedAt || 0), seatAt(o, oAt)];
-        const seen = theirs > mine ? { ...t, holder_at: theirs, ...(t.agent && mySeat !== theirs && { seat_at: mySeat }) } : t;
-        if (seen !== t) kept = true;
-        if (seatOrder(o, theirSeat, t, mySeat) <= 0) return seen;
+        const joined = joinSame(t, this.receivedAt || 0, { ...o, agent: o.agent || o.stopped }, oAt);
+        if (JSON.stringify(joined) === JSON.stringify(t)) return t;
         kept = true;
-        return seatFrom(seen, { ...o, agent: o.agent || o.stopped, workspace: t.workspace || o.workspace,
-          ...(theirSeat !== claimAt(seen, this.receivedAt || 0) && { seat_at: theirSeat }) });
+        return joined;
       }
       if (!newerClaim({ ticket: o, at: oAt }, { ticket: t, at: this.receivedAt || 0 })) return t;
       kept = true;
@@ -195,7 +192,7 @@ export class BoardState {
   // ledger `claims` (T-1673), for the tickets this board does not show.
   // Whether it changed.
   keepClaims(tickets, at = 0, claims = {}) {
-    const joined = claimsOf({ tickets: tickets || [], [LEDGER]: claims }, at, false, claimsOf({ [LEDGER]: this.claims }, 0));
+    const joined = claimsOf({ tickets: tickets || [], [LEDGER]: claims }, at, false, claimsOf({ [LEDGER]: this.claims }, 0, false, new Map(), true), true);
     const next = ledgerOf(withClaims({ tickets: this.tickets, [LEDGER]: this.claims }, this.receivedAt || 0, joined, false));
     if (JSON.stringify(next) === JSON.stringify(this.claims)) return false;
     this.claims = next;

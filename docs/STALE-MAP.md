@@ -58800,3 +58800,31 @@ Astra round 9 H7 and H8 (T-1624 note `01M8V3QTVJ6J4J9XRPV746WADA`, main `ad00d55
   Chromium `ux.test.js` matrix: tablet and desktop green. On phone, `scroll` timed out once
   waiting for `#latest`, which this change does not touch. A rerun of it and the eleven phone
   flows after it passed. `git diff --check` clean.
+
+### T-1678 round 2: Carbon B1–B3 (note `01M8V60NWNMSKWRMNZ88MPKSW9`)
+- **B1.** `keepClaims` joined the board's ledger with `claimOrder` alone, so a seatless claim seen
+  later dropped a seat seen earlier. The 24 orders of 70 s2 / 75 s1 / 80 none / 90 omitted ended
+  three ways. One rule, `joinSame` (`cluster.js`), now joins two observations of the same claim:
+  the later moment, plus the seat `seatOrder` ranks first, keeping its own moment. Both
+  `keepNewerHolders`' same-claim branch and the board's ledger use it (`claimsOf(…, same = true)`
+  from `keepClaims`). The shelf and cluster ledgers keep the `claimOrder` join.
+- **B2.** The winning seat now brings its worktree, else the losing seat's. `seatSpelling` covers every
+  kept seat field (the agent's exit reason and moment, the worktree's kind, branch, state and
+  ahead), and `seatOrder` ranks two seatless sides by moment and spelling too.
+- **B3.** A seat's own shelf that names no computers now changes no peer list either
+  (`learnHost(…, { shelved: true })`). It can predate them, or arrive while the kept record is still
+  read. A seat's live answer still empties the list.
+- **Refuted:** joining a card with a ledger record of the same claim inside one memory. A memory
+  keeps a ledger record only for a ticket it does not show, so that branch is unreachable. The
+  mutation survived, and the branch was dropped.
+- **Residual:** two different claims with the same `holder_since_ms` still compare by `claimOrder`
+  in the ledger join, so a seat can depend on order there. Two devices claiming in the same
+  millisecond is not a real case.
+- **Tests (7 new):** B1 board fold, all 24 orders of the four memories and all 120 with 95 seatless
+  added, live and kept, with the ledger checked too. B1 ledger seat moment. B2 worktree in both
+  orders. B2 same-moment ties on worktree and on exit, live and kept. B3 bare seat shelf, read
+  pending and retried: Studio, its seat, its route and the written record kept.
+  `node --test state.test.js assets.test.js`: 265 passed. Hands files: 17 passed.
+- **Mutations**, each alone: 8 run, 7 red. They were: the ledger joined by order; the join keeping
+  the older moment; the loser's worktree; spelling without worktree; spelling without exit; no
+  shelf guard; the shelf unflagged. The eighth was the unreachable branch above.

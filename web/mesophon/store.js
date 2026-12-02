@@ -1797,7 +1797,7 @@ export class Store {
       for (const item of opened)
         if (item.kind === "board" && (this.cluster.size <= 1 ||
             (Array.isArray(item.board.peer_hosts) && item.board.peer_hosts.length && item.at > (this.cluster.host(key)?.at || 0))))
-          this.learnHost(this.active, item.board);
+          this.learnHost(this.active, item.board, { shelved: true });
     if (this.cluster.size <= 1) {
       for (const item of opened) {
         // Held for routing: its cards name where each session is held.
@@ -3163,7 +3163,7 @@ export class Store {
   }
   // What the paired computer says about itself and the seat's others. Its
   // list is the authoritative one: a computer it stops naming is dropped.
-  learnHost(chosen, reply) {
+  learnHost(chosen, reply, { shelved = false } = {}) {
     let changed = false;
     for (const [field, value] of [["team", reply.team_board], ["device", reply.host_device], ["hostName", reply.host_name]])
       if (typeof value === "string" && value && chosen[field] !== value) {
@@ -3172,11 +3172,14 @@ export class Store {
       }
     if (changed) this.persist();
     const id = chosen.pin.board;
-    // A seat's board omits an empty list; a reply with no seat that omits it
-    // (an older host's, or a shelf it wrote) says nothing of the board's
-    // other computers (T-1678): it never stands for a board on one computer,
-    // so what was kept, or a read of it still to come, keeps them.
-    if (!Array.isArray(reply.peer_hosts) && !(typeof reply.team_board === "string" && reply.team_board)) return;
+    // A seat's live answer omits an empty list; a reply with no seat that
+    // omits it (an older host's) says nothing of the board's other computers
+    // (T-1678), and neither does a shelf naming none, a seat's included: it
+    // may predate them, or the read of what was kept may still be out. Such
+    // a word never stands for a board on one computer, so what was kept, or
+    // a read of it still to come, keeps them.
+    if ((shelved && !reply.peer_hosts?.length) ||
+      (!Array.isArray(reply.peer_hosts) && !(typeof reply.team_board === "string" && reply.team_board))) return;
     const peers = peersOf(reply, chosen.pin.relay).filter((p) => !this.peerRevoked(p, id));
     const stable = (list) => JSON.stringify(list.map(({ device, name, pin }) => [device, name, pin || null]));
     const before = this.peerLists.get(id) || [];

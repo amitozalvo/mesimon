@@ -5581,3 +5581,119 @@ test("H8: an answer that omits the seat's computers drops them on a seat's board
     assert.equal(store.cluster.size, seat ? 1 : 2);
   }
 });
+
+// ---- T-1678 round 2 (Carbon B1-B3) ----------------------------------------
+// B1: the board's ledger joins the same claim as its cards do: the later
+// moment and the seat seen last, so a board whose newest memory leaves u1
+// out keeps the same session in its ledger in every order.
+const boardFold9 = (frames, keep) => {
+  let b = new BoardState();
+  for (const f of frames) {
+    if (b.receivedAt !== undefined && f.at <= b.receivedAt) b.keepNewerHolders(f.board.tickets, f.at, ledgerOf7(f.board));
+    else b.update(f.board, { cached: true, at: f.at, shelved: true });
+    if (keep) {
+      const at = b.receivedAt;
+      const snapshot = b.snapshot();
+      b = new BoardState();
+      b.update(snapshot, { cached: true, at });
+    }
+  }
+  return b;
+};
+const seatOf9 = (b) => {
+  const t = u1Of7(b) || b.claims.u1;
+  return t && [t.holder_device, t.holder_since_ms, (t.agent || t.stopped)?.session];
+};
+for (const keep of [false, true]) {
+  test(`B1: board${keep ? ", kept between each" : ""}: the ledger keeps the seat seen last for a ticket the newest memory leaves out, in every order (T-1678)`, () => {
+    const four = [frame9(70, "s2"), frame9(75, "s1"), frame9(80, null), frame9(90, "omit")];
+    for (const frames of [four, [...four, frame9(95, null)]]) {
+      const ends = new Set();
+      for (const order of orders7(frames)) {
+        const b = boardFold9(order, keep);
+        assert.deepEqual(seatOf9(b), [A7, 10, "s1"], name9(order));
+        ends.add(JSON.stringify([seatOf9(b), b.snapshot().holder_claims?.u1 ?? null]));
+      }
+      assert.equal(ends.size, 1, [...ends].join(" | "));
+    }
+  });
+}
+
+test("B1: a seat folded into a ledger claim weighs by the seat's own moment (T-1678)", () => {
+  const u1 = (seat) => card("u1", seat ? working(seat) : undefined, takenOver(A7, 10));
+  const b = new BoardState();
+  b.update(boardOf([u1("s2")], { host_device: HEX("b") }), { cached: true, at: 70 });
+  b.keepNewerHolders([u1(null)], 90);
+  b.update(boardOf([], { host_device: HEX("b") }), { cached: true, at: 95 });
+  assert.deepEqual([b.claims.u1.holder_at, b.claims.u1.seat_at, b.claims.u1.agent?.session], [90, 70, "s2"]);
+  b.keepNewerHolders([u1("s1")], 75);
+  assert.deepEqual([b.claims.u1.holder_at, b.claims.u1.seat_at, b.claims.u1.agent?.session], [90, 75, "s1"]);
+});
+
+// B2: the winning seat brings its own worktree, whichever arrives first.
+test("B2: the seat seen last brings its worktree over the older seat's, in both orders (T-1678)", () => {
+  const ws = (branch) => ({ kind: "worktree", branch, state: "clean" });
+  const older = card("u1", working("s1"), { ...takenOver(A7, 10), workspace: ws("old") });
+  const newer = card("u1", working("s2"), { ...takenOver(A7, 10), workspace: ws("new") });
+  for (const [first, firstAt, second, secondAt] of [[older, 70, newer, 75], [newer, 75, older, 70]]) {
+    const b = new BoardState();
+    b.update(boardOf([first], { host_device: HEX("b") }), { cached: true, at: firstAt });
+    b.keepNewerHolders([second], secondAt);
+    const u1 = b.tickets[0];
+    assert.deepEqual([u1.agent?.session, u1.workspace?.branch], ["s2", "new"], `${firstAt} first`);
+  }
+});
+
+// B3: a seat's own shelf that omits its computers (an older one, or one
+// written before they were named) arriving while the kept computers are
+// still being read, or read again after a failure, never empties them.
+for (const read of ["pending", "retried"]) {
+  test(`B3: a bare shelf of a seat's board while the kept computers are ${read} keeps Studio, its seats and its route (T-1678)`, async (t) => {
+    const { store, sealed, peers, saved } = await teamReload(t, { team: HEX("7"), holder: null, peersLate: true });
+    const kept = { peers: [studioKept], seats: { "uuid-studio": HEX("c") }, owners: { u1: HEX("c") } };
+    if (read === "retried") {
+      peers.reject(new Error("aborted"));
+      await peers.promise.catch(() => {});
+      await settled();
+      store.storage.readPeers = async () => kept;
+    }
+    store.crypto.shelf = (_pin, item) => item;
+    const own = boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a") });
+    store.onShelf([{ kind: "board", at: Date.now() - 120000, board: own }]);
+    if (read === "pending") peers.resolve(kept);
+    await settled();
+    await settled();
+    assert.equal(store.peersKnown(), true);
+    assert.deepEqual((store.peerLists.get("ctl-a") || []).map((p) => p.device), [HEX("b")], "Studio, as kept");
+    assert.equal(store.cluster.size, 2);
+    assert.equal(store.cluster.seats.get("uuid-studio"), HEX("c"), "its session's seat");
+    assert.equal(store.routeOf("u1")?.key, HEX("c"), "routed to Studio");
+    sendIt(store);
+    assert.ok(!sealed.some(([pin]) => pin === "ctl-a"), "never under MacBook's pin");
+    store.persistPeers();
+    assert.deepEqual(saved.at(-1)?.[1]?.peers?.map((p) => p.device), [HEX("b")], "what is written keeps Studio");
+  });
+}
+
+test("B2: two seats seen at the same moment, differing only in a kept field, land the same in both orders, kept or not (T-1678)", () => {
+  const ws = (branch) => ({ kind: "worktree", branch, state: "clean" });
+  const exited = (reason) => ({ ...working("s1", "exited"), exit: { reason, at: 60 } });
+  for (const [a, b] of [
+    [card("u1", working("s1"), { ...takenOver(A7, 10), workspace: ws("left") }), card("u1", working("s1"), { ...takenOver(A7, 10), workspace: ws("right") })],
+    [card("u1", exited("crashed"), takenOver(A7, 10)), card("u1", exited("logged_out"), takenOver(A7, 10))],
+  ]) {
+    const ends = new Set();
+    for (const keep of [false, true]) for (const [first, second] of [[a, b], [b, a]]) {
+      let s = new BoardState();
+      s.update(boardOf([first], { host_device: HEX("b") }), { cached: true, at: 70 });
+      if (keep) {
+        const snapshot = s.snapshot();
+        s = new BoardState();
+        s.update(snapshot, { cached: true, at: 70 });
+      }
+      s.keepNewerHolders([second], 70);
+      ends.add(JSON.stringify(s.snapshot().tickets[0]));
+    }
+    assert.equal(ends.size, 1, [...ends].join(" | "));
+  }
+});
