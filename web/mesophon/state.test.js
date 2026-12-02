@@ -1938,6 +1938,41 @@ function sentBeforePage(...texts) {
   return entry;
 }
 
+test("a submitted prompt lands in a new conversation after the page's stale cursor", () => {
+  const entry = sentBeforePage("Continue");
+  const asked = tailAsk(entry.chat);
+  entry.chat = mergePage(entry.chat, asked, { conversation: "c2", from: 0, end: 30, rows: [
+    { at: 0, kind: "prompt", text: "Worker finished" },
+    { at: 10, kind: "prompt", text: "Continue" },
+  ] });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+});
+
+// These are the phone rows emitted by the provider adapters, after decoding
+// their native records. Exercise the page merge that calls land in the store.
+for (const [form, sent, kind, text] of [
+  ["Claude command with arguments", "/effort   xhigh", "notice", "/effort xhigh"],
+  ["Claude expanded skill", "/review   the  plan", "notice", "/review the  plan"],
+  ["Claude mid-turn queued_command", "also, is there a way to prevent the jump?", "prompt", "also, is there a way to prevent the jump?"],
+  ["Codex user input_text", "fix the bug", "prompt", "fix the bug"],
+  ["agy USER_EXPLICIT input", "Answer the question on this ticket", "prompt", "Answer the question on this ticket"],
+]) {
+  test(`the ${form} row replaces only its send`, () => {
+    const entry = sentBeforePage("Other words", sent);
+    const append = (at, kind, text) => {
+      entry.chat = mergePage(entry.chat, tailAsk(entry.chat), {
+        conversation: "c", from: at, end: at + 10, rows: [{ at, kind, text }],
+      });
+      land(entry);
+    };
+    append(50, "tool", "Read plan.md");
+    assert.equal(ghostsOf(entry).length, 2);
+    append(60, kind, text);
+    assert.deepEqual(ghostsOf(entry).map(r => r.text), ["Other words"]);
+  });
+}
+
 test("a delayed wake or notice leaves the sent bubble until its prompt arrives", () => {
   const entry = sentBeforePage("Yes same as tui");
   entry.chat.rows.push({ at: 50, kind: "prompt", text: "Worker finished" }, { at: 60, kind: "notice", text: "interrupted" });
@@ -2711,10 +2746,13 @@ test("a prompt sent and a line said while a tail is held are placed after that t
   const entry = sessions.get("board", ticket("one", "session"));
   entry.chat = { conversation: "a", rows: [], end: 60 };
   entry.chatPendingTail = { conversation: "a", rows: [{ at: 900, kind: "prompt", text: "earlier" }], end: 910 };
-  sessions.sent(entry, 7, "incarnation");
+  sessions.sent(entry, 7, "incarnation", "prompt", "earlier");
   assert.equal(entry.receipt.from, 910, "the earlier prompt in the tail is not this one landing");
   land(entry);
   assert.ok(ghostOf(entry));
+  entry.chatPendingTail.rows.push({ at: 910, kind: "prompt", text: "earlier" });
+  land(entry);
+  assert.equal(ghostOf(entry), undefined);
   const store = Object.assign(Object.create(Store.prototype), {
     sessions, lines: new Map(), lineId: 0, boards: new Map([["board", { tickets: [ticket("one", "session")] }]]),
     active: { pin: { board: "board" } }, chatOnScreen: () => true, emit() {},
@@ -3246,6 +3284,40 @@ function twoAwake(t, opts) {
     undefined, undefined, HEX("c"));
   return { ...ctx, b };
 }
+
+test("a pictured prompt lands on the uploaded link sent to the agent", async t => {
+  const { store, base } = twoAwake(t);
+  base.answersUploads = true;
+  store.board.selected = "u1";
+  store.sync();
+  const entry = store.entry;
+  entry.chat = { conversation: "c", end: 50, rows: [] };
+  entry.draft = "Look at [Image #1]";
+  const pictures = [{ n: 1, bytes: new Uint8Array([1, 2, 3]) }];
+  entry.pictures = pictures;
+  await store.sendPicturedPrompt(entry, pictures, false);
+  const prompt = base.sent.find(r => r.op === "prompt");
+  assert.equal(prompt.text, `Look at [Image #1](mesimon-attachment:${prompt.uploads[0]})`);
+  store.onReply({ result: "delivery", status: "submitted" }, { body: prompt, context: entry.key }, entry.receipt.id);
+  assert.equal(ghostOf(entry).text, "Look at [Image #1]");
+  store.onReply({ result: "transcript", conversation: "c", from: 50, end: 60,
+    rows: [{ at: 50, kind: "prompt", text: prompt.text }] }, { body: { op: "transcript", after: 50 }, context: entry.key });
+  assert.equal(ghostOf(entry), undefined);
+});
+
+test("a single host's reply still settles a send when its incarnation is unknown", t => {
+  const { store, base } = clusterStore(t);
+  store.onReply(boardOf([card("u1", working("s1"))]));
+  store.board.selected = "u1";
+  store.sync();
+  const entry = store.entry;
+  entry.draft = "Continue";
+  store.submitPrompt();
+  const id = entry.receipt.id;
+  base.incarnation = undefined;
+  store.onReply({ result: "delivery", status: "submitted" }, base.pending.get(id), id);
+  assert.equal(entry.receipt.status, "submitted");
+});
 
 test("shelves arriving newest first, and in several frames, still make the whole board (T-1618 review 1)", (t) => {
   const { store, base, mail } = clusterStore(t);

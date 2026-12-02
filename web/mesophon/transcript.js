@@ -473,9 +473,12 @@ export function withActs(chat, rows) {
 function matchesSend(receipt, row, conversation) {
   const words = receipt.wireText;
   const cleared = words === "/clear" && row.kind === "notice" && row.text === "conversation cleared";
-  if (receipt.conversation && receipt.conversation !== conversation) return cleared;
-  if (row.at < receipt.from) return false;
-  if (row.kind === "notice") return cleared || (words.startsWith("/") && row.text === words);
+  // The byte offset belongs to one file. The host resets it when the file changes.
+  if (receipt.conversation === conversation && row.at < receipt.from) return false;
+  if (row.kind === "notice") {
+    // command_words joins the command name and its trimmed arguments with one space.
+    return cleared || (words.startsWith("/") && row.text === words.replace(/^(\S+)\s+/, "$1 "));
+  }
   return row.text === words || (words.startsWith("!") && row.text === `! ${words.slice(1).trimStart()}`);
 }
 

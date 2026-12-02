@@ -3756,7 +3756,7 @@ export class Store {
           : undefined;
       // A request id is one computer's: its receipt is the one sent there.
       const inc = (this.cluster.host(key)?.conn || this.base)?.incarnation;
-      if (command !== undefined && inc !== undefined && this.sessions.reply(session, reply, command, inc)) {
+      if (command !== undefined && (inc !== undefined || this.cluster.size <= 1) && this.sessions.reply(session, reply, command, inc)) {
         this.tell(session);
       } else if (reply.result === "rejected" && original?.body.op === "transcript" && session) {
         session.chatOlder = false;
