@@ -59372,3 +59372,9 @@ hint and egg. The old refusal test set the status before its first draw, so the
 refusal covered the erroneous Enter hint. The regression opens the page with
 empty status for both running and asleep holders, with and without a note,
 then checks that a refusal still wraps through its recovery sentence.
+
+A joined board without a checkout has no seat row. Cold review caught the
+remote row taking the first note's selection there. The no-checkout guard now
+runs first, and Enter opens that note's editor. On a checkout, the board and
+ticket keymaps also suppress Shift+Enter when it would start a remote-held
+ticket locally. A selected shell still offers capture output.

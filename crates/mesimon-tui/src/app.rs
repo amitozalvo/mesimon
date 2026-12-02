@@ -11590,6 +11590,7 @@ impl App {
             // The daemon's spawn gate, the same fact: `live_agent` counts a
             // parked one, which holds the seat.
             ticket_has_agent: subject.is_some_and(|t| self.board.live_agent(t).is_some()),
+            ticket_remote_held: subject.is_some_and(|t| self.remote_run(t).is_some()),
             // A pane, not merely a session: `is_live()` counts a parked one,
             // and a prompt needs somewhere to be typed. Mirrors the daemon's
             // `prompt_target`, which is what actually picks the session.
@@ -21864,14 +21865,17 @@ impl App {
     /// A local seat can start an agent even beside a resumable corpse. A remote
     /// seat keeps its own preview ahead of the notes without offering a start.
     pub(crate) fn agent_seat_row(&self, ticket: ulid::Ulid) -> Option<RailRow<'_>> {
-        if self.board.live_agent(ticket).is_some() || self.board.ticket(ticket)?.is_archived() {
+        if self.content_only()
+            || self.board.live_agent(ticket).is_some()
+            || self.board.ticket(ticket)?.is_archived()
+        {
             return None;
         }
-        if self.remote_run(ticket).is_some() {
-            Some(RailRow::RemoteSeat)
+        Some(if self.remote_run(ticket).is_some() {
+            RailRow::RemoteSeat
         } else {
-            (!self.content_only()).then_some(RailRow::NewAgent)
-        }
+            RailRow::NewAgent
+        })
     }
 
     pub fn new_agent_row(&self, ticket: ulid::Ulid) -> bool {
@@ -28763,6 +28767,26 @@ mod tests {
 
     fn sent_contains(sent: &std::cell::RefCell<Vec<String>>, needle: &str) -> bool {
         sent.borrow().iter().any(|c| c.contains(needle))
+    }
+
+    #[test]
+    fn a_remote_held_ticket_without_a_checkout_opens_on_its_editable_note() {
+        let (mut app, _) = app_with_note();
+        let ticket = ulid::Ulid(1);
+        app.team = shared_team_fixture();
+        let board = app.team.board.as_mut().unwrap();
+        board.repository = false;
+        board.remote_runs.push(mesimon_core::team::TeamRemoteRun {
+            ticket: ticket.to_string(),
+            host: "Studio".into(),
+            awake: true,
+            ..Default::default()
+        });
+
+        app.open_page(ticket);
+        assert_eq!(app.selected_note(), Some(ulid::Ulid(90)));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(matches!(&app.mode, Mode::Editor(ed) if !ed.reading));
     }
 
     /// The rail's `+ agent session` row (T-300). It is the FIRST row on a

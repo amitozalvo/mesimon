@@ -1427,6 +1427,8 @@ pub struct Ctx {
     pub ticket_has_hands: bool,
     /// The selected ticket has a live claude session.
     pub ticket_has_agent: bool,
+    /// Another computer holds this ticket's session or worktree.
+    pub ticket_remote_held: bool,
     /// One of those claude sessions holds a PANE — so there is a box a
     /// prompt can land in. Narrower than `ticket_has_agent`, which counts a
     /// `Sleeping` session: parked is live, but it has no process to type at.
@@ -2437,8 +2439,8 @@ fn copy_hint(c: &Ctx) -> &'static str {
 /// same field and the daemon wakes the agent on the way (user: "ask claude
 /// on sleeping agent auto wakes it for the user"); the hint says the extra
 /// thing it does. Live but paneless is exactly Sleeping.
-fn ask_hint(c: &Ctx) -> &'static str {
-    if c.ticket_unsent {
+fn ask_hint(c: &Ctx) -> Option<&'static str> {
+    Some(if c.ticket_unsent {
         // The launch's words never reached the agent (T-570): the press
         // sends them again rather than opening a field.
         "resend"
@@ -2463,6 +2465,8 @@ fn ask_hint(c: &Ctx) -> &'static str {
         // there (T-1119): the press resumes it with the words, as a wake
         // does, so the conversation the person was in goes on.
         "resume + ask agent"
+    } else if c.ticket_remote_held {
+        return None;
     } else {
         // An empty seat (T-379): the press opens the field, and the daemon
         // starts claude on the way — the words are its first prompt, a
@@ -2471,7 +2475,7 @@ fn ask_hint(c: &Ctx) -> &'static str {
         // checkout spawned on the title with no field (`ask the agent the
         // title`), and only a busy one (T-294) stopped to open it.
         "start + ask agent"
-    }
+    })
 }
 
 fn workspace_hint(c: &Ctx) -> &'static str {
@@ -2821,7 +2825,7 @@ static BOARD: &[Binding] = &[
                 // goes quiet.
                 return if c.col_plan_able { "accept plans + ask" } else { "ask every agent" };
             }
-            ask_hint(c)
+            ask_hint(c).unwrap_or_default()
         },
         // Every ticket, at every stage of its seat: empty (the title is the
         // prompt), parked (wake, then ask), paned (ask). ShiftEnter needs
@@ -2833,7 +2837,10 @@ static BOARD: &[Binding] = &[
         // on the atom: every seat in the column, at every stage of its own
         // (T-405) — so a column offers the key wherever it has a ticket,
         // and only a column with none offers nothing.
-        avail: |c| (c.has_ticket || (c.col_header && c.col_live > 0)) && c.shift_enter(),
+        avail: |c| {
+            c.shift_enter()
+                && ((c.has_ticket && ask_hint(c).is_some()) || (c.col_header && c.col_live > 0))
+        },
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -3743,7 +3750,7 @@ static TICKET: &[Binding] = &[
             } else if c.sel_shell {
                 "capture output"
             } else {
-                ask_hint(c)
+                ask_hint(c).unwrap_or_default()
             }
         },
         // The ShiftEnter clause, as on the board: where the terminal spells
@@ -3757,7 +3764,9 @@ static TICKET: &[Binding] = &[
             c.has_ticket
                 && !c.hand_focused
                 && c.shift_enter()
-                && (c.sel_shell || c.sel_terminal || !(c.ticket_launching || c.ticket_box_held))
+                && (c.sel_shell
+                    || c.sel_terminal
+                    || (!(c.ticket_launching || c.ticket_box_held) && ask_hint(c).is_some()))
         },
         class: Class::Plain,
         group: Group::Sessions,

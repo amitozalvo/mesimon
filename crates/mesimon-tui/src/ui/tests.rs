@@ -1700,6 +1700,29 @@ fn a_ticket_another_computer_holds_wears_its_host_badge() {
     golden("board_seat_runs_120x30", &lines);
 }
 
+#[test]
+fn a_remote_held_ticket_has_no_start_and_ask_binding() {
+    use mesimon_core::keymap::{hint_for, resolve, Key, Scope, Verb};
+
+    let mut app = app_seat_runs();
+    app.rich_keys = true;
+    app.cursor_col = 0;
+    app.cursor_row = Some(0);
+    assert_eq!(app.selected_ticket().unwrap().id, ulid_n(1));
+    assert_eq!(resolve(Scope::Board, Key::ShiftEnter, &app.ctx()), None);
+    assert_eq!(hint_for(Scope::Board, Verb::Prompt, &app.ctx()), None);
+    app.open_page(ulid_n(1));
+    assert_eq!(resolve(Scope::Ticket, Key::ShiftEnter, &app.ctx()), None);
+    assert_eq!(hint_for(Scope::Ticket, Verb::Prompt, &app.ctx()), None);
+
+    app.board_mut().sessions.push(session(90, ulid_n(1), SessionKind::Bash, SessionState::Running));
+    app.open_page(ulid_n(1));
+    assert_eq!(
+        hint_for(Scope::Ticket, Verb::Prompt, &app.ctx()),
+        Some(("shift+enter", "capture output"))
+    );
+}
+
 /// No empty-seat invitation under the remote badge. The daemon's refusal
 /// remains readable through its last word at the width of the live report.
 #[test]
