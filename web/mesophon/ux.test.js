@@ -416,7 +416,7 @@ function fixture() {
           }
         } else if (["pair", "connect"].includes(wire.kind)) {
           this.channel = true;
-          this.message({ kind: "welcome", welcome: { board: "board-a" } });
+          this.message({ kind: "welcome", welcome: { board: "board-a", grant: "fixture-grant" } });
         } else if (wire.kind === "peek") {
           this.mailbox = true;
           state.peeks++;
@@ -3204,11 +3204,25 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
     assert.equal(await rows.count(), 2);
     await shot("matched");
 
-    await page.evaluate(() => { fixture.disposition = "rejected"; });
+    // The bridge took this one. Only a later Status answer reports its drop.
     await page.locator("#prompt").fill("Try the other branch");
     await page.locator("#send").click();
-    await chat.getByText(/Rejected: Session is no longer promptable/).waitFor();
+    await until(page, () => document.querySelector("#prompt").value === "");
+    await chat.locator(".chat-ghost").getByText("Try the other branch").waitFor();
+    await page.evaluate(() => { fixture.receipt = "rejected"; });
+    await chat.getByText("Prompt rejected. Check the agent before trying again.").waitFor();
     assert.equal(await page.locator("#prompt").inputValue(), "Try the other branch");
+    assert.equal(await chat.locator(".chat-ghost").count(), 0);
+    await shot("late-drop");
+    await page.locator("#prompt").fill("Editing after the drop");
+    await page.evaluate(() => fixture.update());
+    assert.equal(await page.locator("#prompt").inputValue(), "Editing after the drop");
+    assert.equal(await chat.getByText("Prompt rejected. Check the agent before trying again.").count(), 1);
+    await page.evaluate(() => { fixture.disposition = "rejected"; });
+    await page.locator("#prompt").fill("Refused at send");
+    await page.locator("#send").click();
+    await chat.getByText(/Rejected: Session is no longer promptable/).waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "Refused at send");
     assert.equal(await chat.locator(".chat-ghost").count(), 0);
     await shot("rejected");
     assert.deepEqual(errors, []);

@@ -59326,3 +59326,40 @@ test threshold. After a minute of silence, `PaneQuiet` interrupted the
 simulated turn and the daemon delivered the wake. The named scenario now
 sets its own five-second threshold and allows five quiet minutes to read the
 card.
+
+## A sent bubble waits for its own conversation row (T-1703, 2026-12-02)
+
+A transcript read already in flight can return a worker wake after a person sends a
+prompt. Remote Control used to retire the bubble on any later prompt or notice. It now
+matches the words sent against a prompt or the corresponding command notice. Within the
+same conversation the row must follow the send's byte boundary. Overlapping pages and
+two identical sends can spend a given row only once. Leaving and reopening Chat keeps
+the pending bubble and its delivery ticks.
+
+Byte offsets belong to a single conversation. After a change of file an older row with
+identical words can still match. An input that the provider filters out, or whose displayed
+words are scrubbed or capped, can leave a bubble waiting. An unrelated wake supplies no
+evidence about the fate of that send.
+
+## A confirmed late Claude drop returns the original phone send (T-1708, 2026-12-03)
+
+The Claude mod bridge can take a submit and later report that Claude dropped it.
+Another delivery may already own the session when that report arrives. At the take,
+the daemon keeps the original grant and command slots with their session, pane, frame
+and delivery ID. This also covers the queued command and its Send now. A terminal
+refusal updates those receipts to `delivery/rejected` after the existing fallback
+decision. Parked input can still proceed. A successful paste, or a paste whose Enter
+failed after the write, gives the page no grounds to return the words.
+
+Remote Control checks each unmatched submitted Prompt or Send now on the original host,
+grant and incarnation, at most 30 times, at least ten seconds apart and one request at a
+time for that send. It pauses offline and while hidden. A confirmed drop uses the existing
+rejection line and returns the words once, preserving a newer draft and its pictures.
+A missing receipt, a refused lookup or the end of the budget leaves the bubble eligible
+for transcript matching. The daemon retains at most 128 tracked command slots per grant.
+A drop after eviction or after the page stops checking can go unseen. An older page stops
+checking at submission, and an older host can keep reporting submission after a drop.
+
+The paired daemon's separate cursor diagnostic returned the appended wake, reply and
+person's prompt when asked from the preceding page's end. The missing handset turn
+reported on T-1695 did not reproduce with those three records available.

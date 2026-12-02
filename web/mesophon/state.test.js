@@ -1923,6 +1923,45 @@ test("a closed column files into its nearest open neighbour", () => {
   assert.deepEqual(board.open(), ["TODO"], "an older host closes nothing");
 });
 
+test("a replayed submission never clears newly typed or returned words and pictures", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  entry.draft = "same words";
+  sessions.sent(entry, 1, "inc");
+  const submit = () => sessions.reply(entry, { result: "delivery", status: "submitted" }, 1, "inc");
+  submit();
+  entry.draft = "same words";
+  entry.pictures.push({ id: "new" });
+  submit();
+  assert.equal(entry.draft, "same words");
+  assert.equal(entry.pictures.length, 1);
+  entry.draft = "";
+  sessions.reply(entry, { result: "delivery", status: "rejected" }, 1, "inc");
+  submit();
+  assert.equal(entry.draft, "same words");
+  assert.equal(entry.receipt.status, "rejected");
+  assert.equal(entry.pictures.length, 1);
+});
+
+test("a confirmed late drop after a second send returns only the original words once", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  for (const [id, words] of [[1, "first"], [2, "second"]]) {
+    entry.draft = words;
+    sessions.sent(entry, id, "inc");
+    sessions.reply(entry, { result: "delivery", status: "submitted" }, id, "inc");
+  }
+  entry.draft = "third draft";
+  const reject = () => sessions.reply(entry, { result: "delivery", status: "rejected" }, 1, "inc");
+  reject();
+  assert.equal(entry.draft, "third draft");
+  assert.deepEqual(entry.returned, { text: "first", session: "session" });
+  entry.returned = undefined; // the person used or discarded the returned words
+  reject();
+  assert.equal(entry.returned, undefined);
+  assert.deepEqual(ghostsOf(entry).map(r => r.text), ["second"]);
+});
+
 // T-1476: a second prompt sent before the first is in the conversation
 // keeps the first one's ghost; each goes once its own row lands, in order.
 test("two quick prompts are two ghosts until each lands", () => {
@@ -1936,7 +1975,7 @@ test("two quick prompts are two ghosts until each lands", () => {
   // The earlier one's own answer still reaches it.
   sessions.reply(entry, { result: "delivery", status: "submitted" }, 2);
   sessions.reply(entry, { result: "delivery", status: "input_sent" }, 1);
-  assert.equal(ghostsOf(entry)[0].status, "input_sent");
+  assert.equal(ghostsOf(entry)[0].status, "submitted", "a stale reply cannot regress the first send");
   entry.chat.rows.push({ at: 60, kind: "reply", text: "working" });
   land(entry);
   assert.deepEqual(ghostsOf(entry).map((r) => r.text), ["first", "second"], "a reply lands no prompt");
@@ -3067,6 +3106,117 @@ function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true, 
   if (open) store.openCluster(entry);
   return { store, base, peers, entry, saved, dropped, mail, said };
 }
+// Drive the real Status request/reply entry points. A held reply stays in
+// the originating connection's pending map, exactly as on the wire.
+function lateStatusFixture(t, op = "prompt") {
+  const { store, base, entry: pairing } = clusterStore(t);
+  pairing.pin.grant = "original-grant";
+  base.entry = pairing;
+  const entry = store.sessions.get(pairing.pin.board, ticket("one", "session"));
+  const id = 98;
+  store.sessions.sent(entry, id, base.incarnation, op, "first", "first", pairing.pin);
+  store.sessions.reply(entry, { result: "delivery", status: "submitted" }, id, base.incarnation);
+  t.mock.method(store, "sync", () => {});
+  t.mock.method(store, "tell", () => {});
+  let now = Date.now();
+  const tick = (ms = 10_000) => store.receipts(now += ms);
+  const asks = () => base.sent.filter(body => body.op === "status" && body.command === id).length;
+  const answer = reply => {
+    const [key, request] = [...base.pending].find(([, p]) => p.body.command === id);
+    base.pending.delete(key);
+    store.onReply(reply, request, key, pairing.pin.board);
+  };
+  return { store, base, entry, tick, asks, answer };
+}
+
+test("unmatched submitted prompts poll slowly on their original grant with one request in flight", t => {
+  const { store, base, entry, tick, asks, answer } = lateStatusFixture(t);
+  store.sessions.sent(entry, 99, "another computer", "prompt", "second");
+  entry.draft = "newer draft";
+  document.hidden = true;
+  tick();
+  assert.equal(asks(), 0);
+  document.hidden = false;
+  base.online = false;
+  tick();
+  assert.equal(asks(), 0);
+  base.online = true;
+  store.online = false;
+  tick();
+  assert.equal(asks(), 0, "the phone lost its network before the socket closed");
+  store.online = true;
+  // The card now routes elsewhere. Only the first send's own computer can
+  // answer for it, even if the other computer uses the same request id.
+  t.mock.method(store, "via", () => fakeConnection("other", true));
+  tick();
+  assert.equal(asks(), 1);
+  tick();
+  assert.equal(asks(), 1, "status is still in flight");
+  answer({ result: "delivery", status: "submitted" });
+  tick();
+  assert.equal(asks(), 2);
+  answer({ result: "delivery", status: "submitted" });
+  tick(1);
+  assert.equal(asks(), 2, "slow even when the board is busy");
+  tick();
+  answer({ result: "delivery", status: "rejected" });
+  tick();
+  assert.equal(asks(), 3);
+  assert.equal(entry.draft, "newer draft");
+  assert.equal(entry.returned.text, "first");
+});
+
+test("a stale Status from a removed computer cannot reject the paired computer's same command", t => {
+  const { store, entry } = lateStatusFixture(t);
+  const original = { body: { op: "status", command: entry.receipt.id }, context: entry.key };
+  store.onReply({ result: "delivery", status: "rejected" }, original, 101, "removed-peer");
+  assert.equal(entry.receipt.status, "submitted");
+  assert.equal(entry.draft, "");
+});
+
+test("a duplicate submitted reply leaves the composer, view and connection alone", t => {
+  const { store, base, entry } = lateStatusFixture(t);
+  entry.draft = "first";
+  const sent = base.sent.length;
+  store.onReply({ result: "delivery", status: "submitted" },
+    { body: { op: "prompt" }, context: entry.key }, entry.receipt.id, entry.board);
+  assert.equal(entry.draft, "first");
+  assert.equal(store.tell.mock.callCount(), 0);
+  assert.equal(store.sync.mock.callCount(), 0);
+  assert.equal(base.sent.length, sent);
+});
+
+for (const stop of ["row", "incarnation", "grant", "revocation", "unknown", "refused status", "budget"]) {
+  test(`a submitted Send now stops its late Status checks on ${stop}`, t => {
+    const { store, base, entry, tick, asks, answer } = lateStatusFixture(t, "send_now");
+    tick();
+    assert.equal(asks(), 1);
+    if (stop === "row") {
+      entry.chat = { conversation: "same", rows: [{ kind: "prompt", text: "first", at: 0 }] };
+      land(entry);
+    }
+    if (stop === "incarnation") base.incarnation = "restarted";
+    if (stop === "grant") base.entry.pin.grant = "replacement";
+    if (stop === "revocation") store.cluster.revoke(entry.board, base);
+    const staleDrop = ["row", "grant", "incarnation", "revocation"].includes(stop);
+    answer(stop === "refused status" ? { result: "rejected", message: "stale request" } :
+      { result: "delivery", status: staleDrop ? "rejected" : stop === "unknown" ? "unknown" : "submitted" });
+    if (stop === "budget") {
+      for (let i = 1; i < 30; ++i) {
+        tick();
+        assert.equal(asks(), i + 1);
+        answer({ result: "delivery", status: "submitted" });
+      }
+    }
+    const stopped = asks();
+    tick();
+    assert.equal(asks(), stopped);
+    assert.equal(entry.receipt.status, "submitted");
+    assert.equal(entry.draft, "");
+    assert.equal(ghostsOf(entry).length, stop === "row" ? 0 : 1);
+  });
+}
+
 const studio = { device: HEX("b"), display_name: "Studio", control_board: HEX("c"), grant: HEX("e"), host_sign: HEX("a", 64), host_kex: HEX("f", 64) };
 const boardOf = (tickets, extra = {}) => ({ result: "board", title: "Repo", columns: ["TODO", "DONE"], tickets, ...extra });
 

@@ -8842,7 +8842,7 @@ impl Daemon {
         // its report (`on_mod_fill`).
         if submit && self.control_owns(id) {
             self.control_pasted(id);
-            self.control_submitted(id);
+            self.control_submit_taken(id, frame);
         }
         self.take_crown_wake(id, frame);
     }
@@ -8857,7 +8857,16 @@ impl Daemon {
     /// as a launch whose composer never painted does.
     pub(super) fn on_mod_submit(&mut self, id: uuid::Uuid, frame: &HookFrame) {
         let Some(fid) = frame.reason.as_deref() else { return };
+        let delivery =
+            self.owed.get(&id).filter(|o| o.frame.as_deref() == Some(fid)).map(|o| o.receipt_id);
+        let dropped = self.apply_mod_submit(id, fid, frame);
+        self.control_finish_submit(id, fid, delivery, dropped);
+    }
+
+    /// True only when the refusal is final and no fallback wrote any words.
+    fn apply_mod_submit(&mut self, id: uuid::Uuid, fid: &str, frame: &HookFrame) -> bool {
         let outcome = frame.payload["outcome"].as_str().unwrap_or("");
+        let refused = matches!(outcome, "dropped" | "rejected");
         if outcome == "entered" {
             // The turn a crown's expectation times (T-973), whoever owns the
             // frame: after a restart, the ask's own record is gone.
@@ -8939,7 +8948,7 @@ impl Daemon {
                     .journal
                     .line(&format!("mod submit {fid} for session {id}: entered, no owner")),
             }
-            return;
+            return false;
         }
         // The crown's wake refused (T-936): owed again, and the seat's next
         // wake goes by the guarded paste road (a person in the pane or a
@@ -8947,13 +8956,11 @@ impl Daemon {
         // its take nothing was told and no hand came down; after it (T-990)
         // the wakes told at the take are owed again, their hands as the
         // take left them.
-        if matches!(outcome, "dropped" | "rejected") {
+        if refused {
             self.cancel_board_prompt(id, fid);
         }
         let taken = self.taken_wake(id, fid);
-        if matches!(outcome, "dropped" | "rejected")
-            && (taken.is_some() || self.submitted_wake(id, fid))
-        {
+        if refused && (taken.is_some() || self.submitted_wake(id, fid)) {
             if self.owed.get(&id).is_some_and(|o| o.frame.as_deref() == Some(fid)) {
                 self.drop_owed(id);
             }
@@ -8969,7 +8976,7 @@ impl Daemon {
             let ticket = self.board.session(id).map(|s| s.ticket);
             self.feed.board_outcome("daemon", "crown_wake_refused", ticket, outcome);
             self.persist_and_notify();
-            return;
+            return false;
         }
         let said = frame.payload["error"].as_str().or(frame.payload["reason"].as_str());
         // A held submit Claude Code's queue lost at a person's interrupt
@@ -8996,7 +9003,7 @@ impl Daemon {
                 self.requeue_crown_ask(target, id, ask, text);
                 self.drain_queue();
                 self.persist_and_notify();
-                return;
+                return false;
             }
         }
         let ours = self.owed.get(&id).is_some_and(|o| o.frame.as_deref() == Some(fid));
@@ -9016,20 +9023,20 @@ impl Daemon {
             if changed {
                 self.persist_and_notify();
             }
-            return;
+            return refused;
         }
         self.journal.line(&format!(
             "mod submit {fid} for session {id}: {outcome}: {}",
             said.map(|s| mesimon_core::text::cap_bytes(s, 300)).unwrap_or("no reason given")
         ));
-        let Some(mut owed) = self.drop_owed(id) else { return };
+        let Some(mut owed) = self.drop_owed(id) else { return false };
         // A report can come before the bridge's ack (T-1674, Carbon N2): the
         // frame is never handed out again.
         self.mod_unqueue(id, fid);
         let ticket = owed.ticket;
         // Only a known refusal is a confirmed one (round 3): for the crown's
         // ask an absent or unread outcome is unknown, with no fallback keys.
-        let refused = matches!(outcome, "dropped" | "rejected");
+        let mut dropped = refused;
         // A phone's words (T-1674, Carbon N2), its receipt settled at the
         // take or still owed: no key follows for a browser withdrawn since,
         // and the words are not kept for a resend; the phone hears
@@ -9046,7 +9053,7 @@ impl Daemon {
             }
             self.feed.board_outcome("daemon", "prompt_submit_refused", Some(ticket), outcome);
             self.persist_and_notify();
-            return;
+            return refused;
         }
         // Claude Code holds a plugin's input after a person's Esc until the
         // person types (2.1.308, T-894: "the session was stopped and nobody
@@ -9085,7 +9092,7 @@ impl Daemon {
                     }
                     self.journal.line(&format!("session {id}: a phone's words wait, held"));
                     self.persist_and_notify();
-                    return;
+                    return false;
                 }
             }
             if !refused && owned {
@@ -9135,9 +9142,10 @@ impl Daemon {
                             "input held after a stop",
                         );
                         self.persist_and_notify();
-                        return;
+                        return false;
                     }
                     Err(e) => {
+                        dropped = false;
                         self.journal.line(&format!("session {id}: the paste failed: {e}"));
                         // `paste_text` is the paste and then its Enter: an
                         // error may follow words that went in. The crown's
@@ -9166,7 +9174,7 @@ impl Daemon {
         // never silently. A phone's receipt still owed settles here (T-1674,
         // Carbon N2): never left in flight.
         if owned {
-            self.control_settle_refused(id, refused);
+            self.control_settle_refused(id, dropped);
         }
         self.mark_unsent(id, owed.sent);
         if refused {
@@ -9176,6 +9184,7 @@ impl Daemon {
         }
         self.feed.board_outcome("daemon", "prompt_submit_refused", Some(ticket), outcome);
         self.persist_and_notify();
+        dropped
     }
 
     /// Take the entry back and drop the record's owed mark with it.

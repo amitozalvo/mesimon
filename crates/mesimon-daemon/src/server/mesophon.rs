@@ -473,6 +473,18 @@ impl Pending {
     }
 }
 
+/// A bridge take has settled these phone commands as submitted, but its
+/// engine report can still confirm that this particular delivery was lost.
+#[derive(Clone)]
+struct TakenSubmit {
+    session: uuid::Uuid,
+    pane: Option<String>,
+    frame: String,
+    delivery: ulid::Ulid,
+}
+
+const RECEIPTS_KEPT: usize = 128;
+
 pub(super) struct Control {
     pub(super) tx: Sender<Msg>,
     pub(super) jobs: Option<SyncSender<Wire>>,
@@ -494,6 +506,7 @@ pub(super) struct Control {
     welcomes_waiting: Vec<WaitingWelcome>,
     high: HashMap<BoardId, u64>,
     receipts: HashMap<BoardId, indexmap::IndexMap<u64, Reply>>,
+    taken_submits: HashMap<BoardId, indexmap::IndexMap<u64, TakenSubmit>>,
     pending: HashMap<uuid::Uuid, Pending>,
     /// Starts on their way, by ticket (T-498).
     starts: HashMap<ulid::Ulid, StartWait>,
@@ -703,6 +716,7 @@ impl Control {
             welcomes_waiting: Vec::new(),
             high: HashMap::new(),
             receipts: HashMap::new(),
+            taken_submits: HashMap::new(),
             pending: HashMap::new(),
             starts: HashMap::new(),
             permissions: HashMap::new(),
@@ -849,8 +863,12 @@ impl Control {
         // changes. The browser still needs to poll for the final receipt.
         receipts.shift_remove(&id);
         receipts.insert(id, reply);
-        while receipts.len() > 128 {
-            let Some(oldest) = receipts.keys().copied().find(|k| !held.contains(k)) else { break };
+        let taken = self.taken_submits.get(&grant);
+        // Keep the ordinary replay window as well as the bounded submits.
+        while receipts.len() > RECEIPTS_KEPT + taken.map_or(0, |slots| slots.len()) {
+            let Some(oldest) = receipts.keys().copied().find(|k| {
+                !held.contains(k) && !taken.is_some_and(|slots| slots.contains_key(k))
+            }) else { break };
             receipts.shift_remove(&oldest);
         }
     }
@@ -1100,6 +1118,7 @@ impl Daemon {
                 self.control.barred = false;
                 self.control.high.clear();
                 self.control.receipts.clear();
+                self.control.taken_submits.clear();
                 self.control.starts.clear();
                 self.control.error = None;
                 self.control.origin.clear();
@@ -7997,6 +8016,57 @@ impl Daemon {
             p.pasted = true;
         }
     }
+    pub(super) fn control_submit_taken(&mut self, id: uuid::Uuid, frame: &str) {
+        let pane = self.pane_of(id);
+        let Some(p) = self.control.pending.get(&id) else { return };
+        let Some(delivery) = p.owed else { return };
+        let taken = TakenSubmit { session: id, pane, frame: frame.into(), delivery };
+        for (grant, command) in p.slots() {
+            let slots = self.control.taken_submits.entry(grant).or_default();
+            slots.insert(command, taken.clone());
+            if slots.len() > RECEIPTS_KEPT {
+                slots.shift_remove_index(0);
+            }
+        }
+        self.control_submitted(id);
+    }
+
+    /// Consume a reported take once, after any fallback paste. A different
+    /// delivery can already own the seat. Only the original pane and frame
+    /// identify a displaced take; an unbound pane needs its live delivery.
+    pub(super) fn control_finish_submit(
+        &mut self,
+        id: uuid::Uuid,
+        frame: &str,
+        delivery: Option<ulid::Ulid>,
+        dropped: bool,
+    ) {
+        if self.control.taken_submits.is_empty() {
+            return;
+        }
+        let pane = self.pane_of(id);
+        let mut rejected = Vec::new();
+        self.control.taken_submits.retain(|grant, slots| {
+            slots.retain(|command, taken| {
+                if taken.session != id || taken.frame != frame || taken.pane != pane
+                    || !delivery.map_or(pane.is_some(), |d| d == taken.delivery)
+                {
+                    return true;
+                }
+                if dropped {
+                    rejected.push((*grant, *command));
+                }
+                false
+            });
+            !slots.is_empty()
+        });
+        for (grant, command) in rejected {
+            let stored = self.control.stored.as_ref().and_then(|s| s.grants.iter().find(|g| g.id == grant));
+            if stored.is_some_and(|g| self.control_delivery_grant(grant, g.device)) {
+                self.control.remember(grant, command, Reply::delivery("rejected"));
+            }
+        }
+    }
     pub(super) fn control_submitted(&mut self, id: uuid::Uuid) {
         if let Some(p) = self.control.pending.remove(&id) {
             for (grant, command) in p.slots() {
@@ -8125,6 +8195,7 @@ impl Daemon {
         self.control.pending.insert(c.id, c.pending);
     }
     fn control_revoke(&mut self, grant: BoardId) {
+        self.control.taken_submits.remove(&grant);
         // The agent started stays: it is the owner's, like one started at
         // the desk. Only the receipt goes.
         self.control.starts.retain(|_, w| w.grant != grant);
@@ -24886,6 +24957,128 @@ mod seat_control_tests {
     /// Claude Code's words for input it holds after a person's Esc.
     const AFTER_STOP: &str = "the session was stopped and nobody has sent input since";
 
+    #[test]
+    fn late_mod_drop_rejects_only_the_first_sends_slots_after_another_take() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, first) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+
+        b.d.board.sessions[0].pane_key = Some("42:%1".into());
+        let mut next = b.d.control.pending[&id].clone();
+        b.d.control.pending.get_mut(&id).unwrap().send_now_receipt =
+            Some((b.grant, b.phone.id(), 12));
+        assert_eq!(polled(&mut b, id), vec![first.clone()]);
+        polled_after(&mut b, id, Some(&first));
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
+        assert_eq!(heard(&b, b.grant, 12).as_deref(), Some("submitted"));
+
+        // The second phone reuses command 11. The seat now owes B's frame.
+        let second_phone = DeviceKeys::generate();
+        next.grant = BoardId::random();
+        next.device = second_phone.id();
+        let second_grant = next.grant;
+        let stored = b.d.control.stored.as_mut().unwrap();
+        stored.grants.push(Grant {
+            id: next.grant,
+            device: next.device,
+            public: second_phone.public(),
+            ..stored.grants[0].clone()
+        });
+        b.d.control.effective.as_mut().unwrap().insert(next.device);
+        let words = super::super::Parked { text: "second".into(), brief: false, title: false };
+        b.d.control.pending.insert(id, next);
+        let ticket = b.d.board.sessions[0].ticket;
+        assert!(b.d.mod_submit(id, ticket, words, super::super::Ack::PROMPT));
+        phone_owns(&mut b, id);
+        let second = b.d.owed[&id].frame.clone().unwrap();
+        assert_eq!(polled(&mut b, id), vec![second.clone()]);
+        polled_after(&mut b, id, Some(&second));
+        submit_report(&mut b, id, &first, "dropped", "blocked by a hook");
+        for command in [11, 12] {
+            assert_eq!(heard(&b, b.grant, command).as_deref(), Some("rejected"));
+        }
+        assert_eq!(heard(&b, second_grant, 11).as_deref(), Some("submitted"));
+        assert_eq!(b.d.owed[&id].frame.as_ref(), Some(&second));
+        assert!(b.d.board.sessions[0].unsent.is_none());
+    }
+
+    #[test]
+    fn late_mod_drop_tracking_expires_without_rejecting_and_keeps_only_live_slots() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, _) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        b.d.board.sessions[0].pane_key = Some("42:%1".into());
+        let mut pending = b.d.control.pending[&id].clone();
+        let delivery = pending.owed;
+        for command in 1..=129 {
+            pending.command = command;
+            b.d.control.pending.insert(id, pending.clone());
+            b.d.control_submit_taken(id, &format!("frame-{command}"));
+        }
+        assert_eq!(b.d.control.taken_submits[&b.grant].len(), 128);
+        b.d.control_finish_submit(id, "frame-1", delivery, true);
+        assert_eq!(heard(&b, b.grant, 1).as_deref(), Some("submitted"));
+        for command in 200..500 {
+            b.d.control.remember(b.grant, command, Reply::delivery("unknown"));
+        }
+        assert_eq!(heard(&b, b.grant, 2).as_deref(), Some("submitted"));
+        b.d.control_finish_submit(id, "frame-2", delivery, false);
+        b.d.control_finish_submit(id, "frame-2", delivery, true);
+        assert_eq!(heard(&b, b.grant, 2).as_deref(), Some("submitted"));
+        b.d.control_finish_submit(id, "frame-3", Some(ulid::Ulid::new()), true);
+        assert_eq!(heard(&b, b.grant, 3).as_deref(), Some("submitted"));
+        b.d.board.sessions[0].pane_key = Some("43:%1".into());
+        b.d.control_finish_submit(id, "frame-4", None, true);
+        assert_eq!(heard(&b, b.grant, 4).as_deref(), Some("submitted"));
+        b.d.control_revoke(b.grant);
+        assert!(!b.d.control.taken_submits.contains_key(&b.grant));
+    }
+
+    #[test]
+    fn late_mod_drop_after_a_stop_waits_for_the_paste_and_its_enter() {
+        use crate::agents::claude::composer::{self, Composer};
+        for fail_enter in [false, true] {
+            let desk = DeviceKeys::generate();
+            let (mut b, desk_board, id, frame) = phone_submit(&desk);
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            let sid = b.d.board.sessions[0].sid16();
+            // The shell draws Claude's empty composer then waits for its input.
+            let script = r"printf '──────────\n❯ \n──────────\033[2;3H'; exec sleep 30";
+            let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+            let pane = b.d.backend.spawn(&sid, b._dir.path(), &argv).unwrap();
+            b.d.board.sessions[0].pane_key = Some(pane);
+            let until = Instant::now() + Duration::from_secs(5);
+            while !b.d.backend
+                .capture_input_screen(&sid)
+                .is_ok_and(|s| composer::read(&s) == Composer::Empty)
+            {
+                assert!(Instant::now() < until, "composer did not paint");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if fail_enter {
+                // A real paste writes its bytes, then loses the pane before Enter.
+                let status = std::process::Command::new(mesimon_backend_tmux::tmux_bin())
+                    .arg("-S")
+                    .arg(b._dir.path().join("tmux.sock"))
+                    .args(["set-hook", "-g", "after-paste-buffer", "kill-session"])
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+            polled_after(&mut b, id, Some(&frame));
+            submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+            b.d.backend.kill_server().unwrap();
+            assert_eq!(b.d.board.sessions[0].unsent.is_some(), fail_enter);
+            assert_eq!(b.d.owed.contains_key(&id), !fail_enter);
+            assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
+            assert!(!b.d.control.taken_submits.contains_key(&b.grant));
+        }
+    }
+
     /// Carbon N2: a refusal of a phone's `submit` that comes before the
     /// bridge's ack settles the phone (`rejected`), its frame never handed
     /// again, nothing left in flight; and the late ack finds nothing.
@@ -24944,6 +25137,7 @@ mod seat_control_tests {
         submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
         assert!(!b.d.owed.contains_key(&id), "no paste owed");
         assert!(b.d.board.sessions[0].unsent.is_some());
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("rejected"));
 
         // Withdrawn, before and after the ack: no keys, nothing kept.
         for acked in [false, true] {

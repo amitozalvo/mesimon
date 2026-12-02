@@ -1,6 +1,9 @@
 // Drafts, receipts and reading positions never cross board/ticket/session keys.
 import { replacedWords } from "./queue.js";
 
+export const LATE_STATUS_MS = 10_000;
+const LATE_STATUS_LIMIT = 30;
+
 // A dialog's or a permission's answer keeps its own receipt beside the
 // prompt's (T-568): a prompt queued for the turn's end is not input on its
 // way, and the answer buttons wait only on an answer, or on a prompt that
@@ -156,11 +159,13 @@ export class Sessions {
       if (session !== entry.session) entry.review = true;
     } else entry.returned = { text, session };
   }
-  sent(entry, id, incarnation, op = "prompt", text = entry.draft, wireText = text) {
+  sent(entry, id, incarnation, op = "prompt", text = entry.draft, wireText = text, pin) {
     const chat = entry.chatPendingTail || entry.chat;
     const receipt = {
       id,
       incarnation,
+      host: pin?.board,
+      grant: pin?.grant,
       text,
       op,
       status: "awaiting_delivery",
@@ -181,11 +186,22 @@ export class Sessions {
   // The host's answer for the command `id`, the latest sent by default. A
   // receipt that is not the latest changes quietly: the line keeps saying
   // what was sent last.
-  reply(entry, reply, id = entry?.latest?.id, incarnation) {
+  reply(entry, reply, id = entry?.latest?.id, incarnation, pin) {
     const receipt = [entry?.receipt, entry?.answer, ...(entry?.ghosts || [])].find(
-      r => r && r.id === id && (incarnation === undefined || r.incarnation === incarnation),
+      r => r && r.id === id && (incarnation === undefined || r.incarnation === incarnation) &&
+        (!pin || !r.host || (r.host === pin.board && r.grant === pin.grant)),
     );
-    if (!receipt) return false;
+    if (!receipt || receipt.taken) return false;
+    const status = reply.result === "rejected" ? "rejected" : reply.status;
+    const prompt = receipt.op === "prompt" || receipt.op === "send_now";
+    // A submitted prompt has just one remaining delivery transition: its
+    // own confirmed drop before its row lands. Status can also miss the
+    // host's cache or be refused in its own right.
+    if (prompt && !receipt.unresolved) {
+      if (receipt.status !== "submitted" || receipt.landed ||
+        reply.result !== "delivery" || status !== "rejected") return false;
+      if (receipt.host && (!pin || incarnation !== receipt.incarnation)) return false;
+    }
     const said = receipt === entry.latest;
     if (reply.result === "taken_back") {
       receipt.waiting = receipt.unresolved = false;
@@ -196,19 +212,29 @@ export class Sessions {
       this.retain(current, reply.text, entry.session);
       return true;
     }
-    const status = reply.result === "rejected" ? "rejected" : reply.status;
+    // A queued prompt already cleared its composer when first accepted.
+    // The first confirmation after a disconnect can reclaim restored words.
+    const accepted = status === "queued" || status === "submitted";
+    const clearDraft = !receipt.accepted || receipt.restored;
     receipt.status = status;
+    if (prompt && status === "submitted" && receipt.host && receipt.grant && receipt.incarnation) {
+      receipt.nextCheck = Date.now() + LATE_STATUS_MS;
+      receipt.checksLeft = LATE_STATUS_LIMIT;
+    }
     receipt.waiting = ["queued", "awaiting_delivery"].includes(status);
     receipt.unresolved = receipt.waiting;
     if (reply.replaced) receipt.replaced = reply.replaced;
     if (said) entry.delivery = deliveryWords(status, reply, receipt);
     if (
-      ["queued", "submitted"].includes(status) &&
-      (receipt.op === "prompt" || receipt.restored) &&
+      accepted && clearDraft && (receipt.op === "prompt" || receipt.restored) &&
       entry.draft === receipt.text
     ) {
       entry.draft = "";
       dropPictures(entry);
+    }
+    if (accepted) {
+      receipt.accepted = true;
+      receipt.restored = false;
     }
     if (["unknown", "rejected"].includes(status))
       this.retain(entry, receipt.text);

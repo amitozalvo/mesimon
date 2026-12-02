@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { Sessions, answerBusy, answerWords, dropPictures, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, dropPictures, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox } from "./mailbox.js";
@@ -821,18 +821,54 @@ export class Store {
   refresh() {
     for (const c of this.connections) if (!c.has("snapshot")) c.request({ op: "snapshot" });
   }
-  receipts() {
+  // The mod may confirm a drop after the phone heard submitted. A Status
+  // miss or refusal is about the lookup; only delivery/rejected on this
+  // exact grant and command can give the words back.
+  pollSubmitted(session, receipt, now) {
+    if (!receipt.checksLeft || receipt.landed || now < receipt.nextCheck || !this.online || document.hidden) return;
+    const connection = () => this.cluster.host(receipt.host)?.conn ||
+      (receipt.host === this.active?.pin.board ? this.base : undefined);
+    const host = connection();
+    if (!host || this.goneHost(receipt.host)) {
+      receipt.checksLeft = 0;
+      return;
+    }
+    if (!host.online) return;
+    const pin = host.entry?.pin;
+    const original = () => host.entry?.pin?.board === receipt.host &&
+      host.entry.pin.grant === receipt.grant && host.incarnation === receipt.incarnation;
+    if (!original()) {
+      receipt.checksLeft = 0;
+      return;
+    }
+    if ([...host.pending.values()].some(p => p.body.op === "status" && p.body.command === receipt.id)) return;
+    const id = host.request({ op: "status", command: receipt.id }, reply => {
+      if (receipt.landed || receipt.status !== "submitted" || host !== connection() ||
+        this.goneHost(receipt.host) || !original()) return;
+      if (reply.result !== "delivery" || reply.status === "unknown") {
+        receipt.checksLeft = 0;
+      } else if (reply.status === "rejected" && this.sessions.reply(session, reply, receipt.id, receipt.incarnation, pin)) {
+        this.tell(session);
+        this.sync();
+      }
+    });
+    if (id !== undefined) {
+      receipt.checksLeft--;
+      receipt.nextCheck = now + LATE_STATUS_MS;
+    }
+  }
+  receipts(now = Date.now()) {
     const c = this.connection;
     if (!c) return;
     for (const session of this.sessions.entries.values()) {
       if (session.board !== this.active?.pin.board) continue;
       // Asked of the computer the words went to (T-1618), once it is awake.
       const c = this.via(session.ticket);
-      if ((c.nowhere || this.cluster.size > 1) && !c.online) continue;
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
       for (const receipt of [session.receipt, session.answer, ...(session.ghosts || [])]) {
-        if (!receipt?.unresolved) continue;
+        if (receipt?.status === "submitted") this.pollSubmitted(session, receipt, now);
+        if (!receipt?.unresolved || ((c.nowhere || this.cluster.size > 1) && !c.online)) continue;
         if (receipt.incarnation !== c.incarnation) {
           this.sessions.reply(session, { result: "delivery", status: "unknown" }, receipt.id, receipt.incarnation);
           this.tell(session);
@@ -3511,7 +3547,7 @@ export class Store {
         this.say(to ? "Not sent: it could not move to the computer running the agent. Your words are back in the box." : REMOVED_WORDS,
           undefined, undefined, this.aboutMail(item, true));
       } else {
-        this.sessions.sent(entry, id, c.incarnation, "prompt", item.text);
+        this.sessions.sent(entry, id, c.incarnation, "prompt", item.text, item.text, c.entry?.pin);
         this.say(`Sending to ${name}…`, "clock", undefined, this.aboutMail(item));
       }
       this.persistPrompts(item.board);
@@ -3756,8 +3792,11 @@ export class Store {
           ? original.body.command
           : undefined;
       // A request id is one computer's: its receipt is the one sent there.
-      const inc = (this.cluster.host(key)?.conn || this.base)?.incarnation;
-      if (command !== undefined && (inc !== undefined || this.cluster.size <= 1) && this.sessions.reply(session, reply, command, inc)) {
+      const source = this.cluster.host(key)?.conn || (key === this.active?.pin.board ? this.base : undefined);
+      const inc = source?.incarnation;
+      if (command !== undefined) {
+        if (!source || this.goneHost(key) || (inc === undefined && this.cluster.size > 1) ||
+          !this.sessions.reply(session, reply, command, inc, source.entry?.pin)) return;
         this.tell(session);
       } else if (reply.result === "rejected" && original?.body.op === "transcript" && session) {
         session.chatOlder = false;
@@ -4040,7 +4079,7 @@ export class Store {
       return;
     const c = this.via(entry.ticket);
     const id = c.request({ op, ticket: entry.ticket, session: entry.session }, entry.key);
-    if (id !== undefined) this.sessions.sent(entry, id, c.incarnation, op, current.queued);
+    if (id !== undefined) this.sessions.sent(entry, id, c.incarnation, op, current.queued, current.queued, c.entry?.pin);
     else return this.refuse(entry, "Delivery unknown. Check the agent before trying again.");
     this.sync();
   }
@@ -4148,7 +4187,7 @@ export class Store {
       entry.key,
     );
     if (id !== undefined) {
-      this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft, text);
+      this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft, text, c.entry?.pin);
       // The pick is the ticket's now; the next board says so.
       entry.tier = undefined;
     } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");
