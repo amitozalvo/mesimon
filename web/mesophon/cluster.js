@@ -167,24 +167,76 @@ export function heldFrom(card, from, when) {
     ...(holderSince(from) && { holder_since_ms: from.holder_since_ms }), ...(when > 0 && { holder_at: when }) }, from);
 }
 
+// The winning holder claim of each ticket a board does not show (T-1673),
+// by ticket id: a memory of a bounded board can leave a ticket out for a
+// while, and the claim an earlier memory named for it still weighs when a
+// later one names it again, whatever order they came in. Each is a claim as
+// a card makes it (`claimRecord`), with its moment always its own. It goes
+// with the memory that carries it: a computer revoked or forgotten.
+export const LEDGER = "holder_claims";
+export const ledgerOf = (reply) => {
+  const l = reply?.[LEDGER];
+  return l && typeof l === "object" && !Array.isArray(l) ? l : {};
+};
+// A card's claim, observed at `at`, as the ledger keeps it: the holder pair,
+// its moment and the claiming card's seat.
+export function claimRecord(t, at = 0) {
+  const when = claimAt(t, at);
+  const rec = { holder_device: t.holder_device, ...(holderSince(t) && { holder_since_ms: t.holder_since_ms }), ...(when > 0 && { holder_at: when }) };
+  for (const k of SEAT) if (t[k]) rec[k] = t[k];
+  return rec;
+}
+// Every claim `reply` (as of `at`, `live`: an awake answer) carries, its
+// cards' and its ledger's, joined into `into` (id -> the winning claim, as
+// `claimOrder` weighs them): a join of claims, so any order, any grouping.
+export function claimsOf(reply, at, live = false, into = new Map()) {
+  const add = (id, claim) => {
+    if (typeof id !== "string" || !claimsHolder(claim.ticket)) return;
+    const held = into.get(id);
+    if (!held || claimOrder(claim, held) > 0) into.set(id, claim);
+  };
+  for (const [id, rec] of Object.entries(ledgerOf(reply))) if (rec && typeof rec === "object") add(id, { ticket: rec, at: 0, live: false });
+  for (const t of Array.isArray(reply?.tickets) ? reply.tickets : []) if (t) add(t.id, { ticket: t, at, live });
+  return into;
+}
+// `reply` (as of `at`) holding the winning claims `claims` (T-1673): each
+// card it shows takes its ticket's winner where that outweighs the card's own
+// (with the winner's moment and seat, T-1670), and the winners of the tickets
+// it does not show ride as its ledger. The board's tickets stay its own: a
+// ticket it leaves out is not shown, whatever another memory showed.
+// `overlay` false keeps its cards as they are (an awake answer is the
+// daemon's word) and carries the ledger only. `reply` itself where nothing
+// changed.
+export function withClaims(reply, at, claims, overlay = true) {
+  if (!reply || typeof reply !== "object") return reply;
+  let took = false;
+  const tickets = (Array.isArray(reply.tickets) ? reply.tickets : []).map((t) => {
+    const c = overlay && t && claims.get(t.id);
+    if (!c || !newerClaim(c, { ticket: t, at })) return t;
+    took = true;
+    return heldFrom(t, c.ticket, claimAt(c.ticket, c.at));
+  });
+  const shown = new Set(tickets.map((t) => t?.id));
+  const ledger = {};
+  for (const id of [...claims.keys()].sort()) if (!shown.has(id)) ledger[id] = claimRecord(claims.get(id).ticket, claims.get(id).at);
+  const same = JSON.stringify(ledger) === JSON.stringify(ledgerOf(reply));
+  if (!took && same) return reply;
+  const out = { ...reply, ...(took && { tickets }) };
+  if (Object.keys(ledger).length) out[LEDGER] = ledger;
+  else delete out[LEDGER];
+  return out;
+}
+
 // A computer's board `reply` (as of `at`) with each ticket's newer holder
 // claim from `other`, another memory of the same computer's board as of
-// `otherAt` (`otherLive`: its awake answer) (T-1667): a board is whole by its
-// own moment, but a holder is the latest claim either names (`claimOrder`).
-// The winning claim moves with its own moment and its card's seat (T-1670),
-// so folding the same memories in any order lands on the same holder, moment
-// and seat. `reply` itself where no ticket took one.
-export function withNewerHolders(reply, at, other, otherAt, otherLive = false) {
-  const theirs = new Map((other?.tickets || []).map((t) => [t?.id, t]));
-  let took = false;
-  const tickets = (reply?.tickets || []).map((t) => {
-    const o = t && theirs.get(t.id);
-    const claim = o && { ticket: o, at: otherAt, live: otherLive };
-    if (!claim || !newerClaim(claim, { ticket: t, at })) return t;
-    took = true;
-    return heldFrom(t, o, claimAt(o, otherAt));
-  });
-  return took ? { ...reply, tickets } : reply;
+// `otherAt` (T-1667): a board is whole by its own moment, but a holder is the
+// latest claim either names (`claimOrder`), its card's or its ledger's
+// (T-1673), so a memory that left the ticket out between two that name it
+// loses neither's claim. The winning claim moves with its own moment and its
+// card's seat (T-1670), so folding the same memories in any order lands on
+// the same holder, moment and seat. `reply` itself where nothing changed.
+export function withNewerHolders(reply, at, other, otherAt) {
+  return withClaims(reply, at, claimsOf(other, otherAt, false, claimsOf(reply, at)));
 }
 
 // A card as computer `device` reported it (T-1667): one naming another
@@ -199,7 +251,16 @@ export function ownSeat(card, device) {
 export function ownSeats(reply, device) {
   if (!Array.isArray(reply?.tickets)) return reply;
   const tickets = reply.tickets.map((t) => ownSeat(t, device));
-  return tickets.some((t, i) => t !== reply.tickets[i]) ? { ...reply, tickets } : reply;
+  // Its ledger's claims too (T-1673): each was a card of this computer's.
+  const ledger = ledgerOf(reply);
+  let cut = false;
+  const own = {};
+  for (const [id, rec] of Object.entries(ledger)) {
+    own[id] = rec && typeof rec === "object" ? ownSeat(rec, device) : rec;
+    cut ||= own[id] !== rec;
+  }
+  if (!cut && !tickets.some((t, i) => t !== reply.tickets[i])) return reply;
+  return { ...reply, tickets, ...(cut && { [LEDGER]: own }) };
 }
 // The device a computer's board speaks for: the one it answered with, else
 // the one it was named by.
@@ -349,6 +410,10 @@ export function mergeBoards(hosts, primary) {
   };
   visit(lead);
   for (const h of hosts) if (h !== lead) visit(h);
+  // What each computer's memory kept of tickets its board left out
+  // (T-1673), each its reporter's own seat only.
+  const kept = new Map();
+  for (const h of hosts) claimsOf(ownSeats({ tickets: [], [LEDGER]: ledgerOf(h.reply) }, reporterOf(h)), 0, false, kept);
   const owners = new Map();
   const tickets = order.map((id) => {
     const versions = byId.get(id);
@@ -361,8 +426,10 @@ export function mergeBoards(hosts, primary) {
       (Number(b.ticket.rev) || 0) - (Number(a.ticket.rev) || 0) ||
       Number(b.host.live) - Number(a.host.live) ||
       (b.host.at || 0) - (a.host.at || 0))[0]).ticket;
-    // The newest holder any computer names stays on the card (T-1663).
-    let claim;
+    // The newest holder any computer names stays on the card (T-1663),
+    // a claim a computer's memory keeps for it while it left the ticket
+    // out included (T-1673).
+    let claim = kept.get(id);
     for (const v of versions) {
       const c = { ticket: v.ticket, live: v.host.live, at: v.host.at };
       if (newerClaim(c, claim)) claim = c;
@@ -377,7 +444,8 @@ export function mergeBoards(hosts, primary) {
     // one's, so only the claiming card's seat rides, where it has one.
     return sameHolder(claim.ticket, card) ? seatFrom(held, card) : held;
   });
-  return { reply: { ...lead.reply, tickets }, owners, lead: lead.key };
+  // The winners of tickets no computer shows ride on as the board's ledger.
+  return { reply: withClaims({ ...lead.reply, tickets }, 0, kept, false), owners, lead: lead.key };
 }
 
 // The computer a start goes to when several are awake: the one the person
@@ -427,11 +495,15 @@ export function mergeShelves(shelves) {
       }
     }
   // A computer's newest frame is its board, each ticket with the winning
-  // holder claim any of its frames names (T-1667), folded in one order
-  // whatever order the frames came in (T-1670).
+  // holder claim any of its frames names (T-1667), one join of every frame's
+  // claims, its cards' and its ledger's (T-1670, T-1673): the same whatever
+  // order the frames came in, and whether a frame between them left the
+  // ticket out. A ticket the newest frame leaves out is not on the board; its
+  // winner rides in the board's ledger.
   const boards = [...frames.values()].map((list) => {
     const [base, ...rest] = [...list].sort((a, b) => -laterItem(a, b) || Number(laterItem(b, a)));
-    return { ...base, board: rest.reduce((board, o) => withNewerHolders(board, base.at, o.board, o.at), base.board) };
+    const claims = rest.reduce((into, o) => claimsOf(o.board, o.at, false, into), claimsOf(base.board, base.at));
+    return { ...base, board: withClaims(base.board, base.at, claims) };
   });
   return [...boards.sort((a, b) => b.at - a.at || cmp(String(a.host), String(b.host))), ...notes.values(), ...pages.values()];
 }
@@ -451,7 +523,8 @@ function frameKey(reply) {
     for (const k of SEAT) delete rest[k];
     return rest;
   };
-  return JSON.stringify({ ...reply, tickets: Array.isArray(reply?.tickets) ? reply.tickets.map(bare) : reply?.tickets });
+  const { [LEDGER]: _ledger, ...board } = reply || {};
+  return JSON.stringify({ ...board, tickets: Array.isArray(reply?.tickets) ? reply.tickets.map(bare) : reply?.tickets });
 }
 
 // Away-mail that waits on a computer while another is awake to take it live
@@ -567,6 +640,9 @@ export class Cluster {
   took(key, reply, at = Date.now()) {
     const h = this.hosts.get(key);
     if (!h || h.revoked) return;
+    // Its cards are the daemon's word; what this page kept of tickets it
+    // leaves out stays in its ledger (T-1673).
+    if (h.reply) reply = withClaims(reply, at, claimsOf(h.reply, h.at, false, claimsOf(reply, at, true)), false);
     Object.assign(h, { reply, at, fresh: true });
     this.seen(key, reply);
     if (hex(reply.host_device)) h.device = reply.host_device;

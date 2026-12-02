@@ -16,7 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handSource, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
-import { Cluster, groupBoards, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
+import { Cluster, groupBoards, ledgerOf, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -424,7 +424,7 @@ export class Store {
       if (this.active === chosen) this.board = board;
     } else if (saved?.snapshot && held?.cached) {
       // An older saved board can still name a ticket's newer holder (T-1663).
-      holders = held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0);
+      holders = held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0, ledgerOf(saved.snapshot));
     }
     if (held?.shelved || holders || owed) this.rememberBoard(id, { holders: holders || owed });
     if (this.active === chosen && this.board?.cached) this.sync();
@@ -670,6 +670,7 @@ export class Store {
       this.peerLists.delete(at);
       this.peersLoaded.delete(at);
       this.peersRead.delete(at);
+      this.peersOwed?.delete(at);
       this.revokedPeers.delete(at);
       this.peerSigs?.delete(at);
       drops.push(this.forgetRemembered(at));
@@ -1832,7 +1833,7 @@ export class Store {
       if (this.board.shelved || at > (this.board.receivedAt || 0)) {
         this.board.update(whole.reply, { cached: true, at, shelved: true });
         this.rememberBoard();
-      } else if (this.board.cached && this.board.keepNewerHolders(whole.reply.tickets, at)) this.rememberBoard(undefined, { holders: true });
+      } else if (this.board.cached && this.board.keepNewerHolders(whole.reply.tickets, at, ledgerOf(whole.reply))) this.rememberBoard(undefined, { holders: true });
     }
     for (const item of merged.filter((i) => i.kind !== "board")) this.takeShelved(item);
     this.sync();
@@ -1845,7 +1846,7 @@ export class Store {
       // holder carries none of the paired computer's agent.
       const shelf = ownSeats(item.board, item.board.host_device || this.active.device);
       if (this.board && item.at <= (this.board.receivedAt || 0)) {
-        if (this.board.cached && this.board.keepNewerHolders(shelf.tickets, item.at)) this.rememberBoard(undefined, { holders: true });
+        if (this.board.cached && this.board.keepNewerHolders(shelf.tickets, item.at, ledgerOf(shelf))) this.rememberBoard(undefined, { holders: true });
         return;
       }
       if (!this.board) {
@@ -2917,6 +2918,7 @@ export class Store {
     this.peerLists.clear();
     this.peersLoaded.clear();
     this.peersRead.clear();
+    this.peersOwed?.clear();
     this.revokedPeers.clear();
     this.peerRetries?.clear();
     this.sessions.entries.clear();
@@ -3044,7 +3046,11 @@ export class Store {
     try {
       saved = await this.storage.readPeers(id);
     } catch {
-      if (this.peersLoaded.has(id)) this.peersRead.add(id);
+      // A read that failed says nothing (T-1673): what was kept of the
+      // board's computers stays unknown, so the board may still span
+      // computers and nothing is written over the unread record. The next
+      // open of the board, or its next answer, reads it again.
+      this.peersLoaded.delete(id);
       return;
     }
     // A forget while the read was out wins over what it found.
@@ -3056,6 +3062,8 @@ export class Store {
       this.peerLists.set(id, saved.peers.filter((p) => typeof p?.device === "string" && typeof p.name === "string" &&
         !this.peerRevoked(p, id)));
     if (this.active !== chosen) return;
+    // A write held while the record was unread is owed now, merged with it.
+    const owed = !!this.peersOwed?.delete(id);
     // The computers first: what follows is about them.
     this.joinPeers(chosen);
     if (this.strandIfAlone()) return;
@@ -3078,7 +3086,7 @@ export class Store {
       for (const [ticket, key] of Object.entries(saved.owners))
         if (typeof key === "string" && this.cluster.host(key) && !this.cluster.owners.has(ticket)) this.cluster.owners.set(ticket, key);
     // Written with the owners just read back, never without them.
-    if (merged) this.persistPeers(id);
+    if (merged || owed) this.persistPeers(id);
     // A mailbox up before this read synced and peeked the paired computer
     // only: the others now too.
     if (this.mailbox?.ready) this.mailReady();
@@ -3086,10 +3094,11 @@ export class Store {
   }
   // Whether the board on screen may be on several computers (T-1670): several
   // reached, a team board (a seat's others can be asleep, removed or not yet
-  // named), or the kept computers still being read. Only a board known to be
-  // on one computer alone seals a session no computer was seen running.
+  // named), or the kept computers not read back (still being read, or a read
+  // that failed, T-1673). Only a board known to be on one computer alone
+  // seals a session no computer was seen running.
   maySpan(board = this.active?.pin.board) {
-    return this.cluster.size > 1 || !!this.active?.team || (this.peersLoaded.has(board) && !this.peersRead.has(board));
+    return this.cluster.size > 1 || !!this.active?.team || !this.peersKnown(board);
   }
   // Whether what was kept of a board's computers is read back, so a write
   // keeps it rather than an empty list.
@@ -3098,6 +3107,12 @@ export class Store {
   }
   persistPeers(id = this.active?.pin.board) {
     if (!id || !this.storage?.savePeers) return;
+    // Never over a record not read back (T-1673): what it kept would be lost.
+    // The write is owed to the read that succeeds.
+    if (!this.peersKnown(id)) {
+      (this.peersOwed ||= new Set()).add(id);
+      return;
+    }
     const peers = (this.peerLists.get(id) || []).map(({ device, name, pin }) => ({ device, name, ...(pin ? { pin } : {}) }));
     const boards = {};
     for (const h of this.cluster.hosts.values())
@@ -3145,6 +3160,8 @@ export class Store {
     this.cluster.took(key, reply);
     this.peerRetries?.delete(key);
     if (key === chosen.pin.board) this.learnHost(chosen, reply);
+    // A kept record whose read failed (T-1673) is read again on an answer.
+    if (!this.peersKnown(chosen.pin.board) && !this.peersLoaded.has(chosen.pin.board)) this.restorePeers(chosen);
     const merged = this.cluster.merged();
     if (!merged) return undefined;
     this.leadKey = merged.lead;
@@ -3168,7 +3185,7 @@ export class Store {
     // names (T-1663).
     if (this.board) {
       const kept = mergeBoards(this.cluster.list(), this.cluster.primary);
-      if (kept && this.board.keepNewerHolders(kept.reply.tickets, at)) this.rememberBoard(undefined, { holders: true });
+      if (kept && this.board.keepNewerHolders(kept.reply.tickets, at, ledgerOf(kept.reply))) this.rememberBoard(undefined, { holders: true });
       return;
     }
     const merged = this.cluster.merged();

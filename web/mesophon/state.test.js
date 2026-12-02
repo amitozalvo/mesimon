@@ -2833,6 +2833,8 @@ function fakeConnection(name, online = false) {
     },
   };
 }
+// What a store's pending reads (its kept computers) settle to.
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 function clusterStore(t, { mailPrompts = false, kept = undefined, awake = true, open = true } = {}) {
   t.after(() => {
     delete globalThis.document;
@@ -2892,7 +2894,7 @@ test("a board on one computer is that computer's board, with no chips and no sec
   assert.equal(store.via("u1"), base);
 });
 
-test("a seat's other computer is reached with this browser's keys, kept, and its tickets join one board (T-1618)", (t) => {
+test("a seat's other computer is reached with this browser's keys, kept, and its tickets join one board (T-1618)", async (t) => {
   const { store, base, peers, saved } = clusterStore(t);
   const own = { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [{ ...studio, online: true, tickets: ["u2"] }] };
   store.onReply(boardOf([card("u1", working("s1")), card("u2", null), card("u3", null)], own));
@@ -2901,6 +2903,8 @@ test("a seat's other computer is reached with this browser's keys, kept, and its
   const b = peers.get(HEX("c"));
   assert(b, "the peer's connection was made");
   assert.deepEqual(b.connects[0].pin, { board: HEX("c"), grant: HEX("e"), host: { sign: HEX("a", 64), kex: HEX("f", 64) }, relay: "wss://relay" });
+  // Written once what was kept is read back (T-1673), never over it.
+  await settled();
   const kept = saved.at(-1);
   assert.equal(kept[0], "ctl-a");
   assert.deepEqual(kept[1].peers.map((p) => [p.device, p.name, p.pin.board]), [[HEX("b"), "Studio", HEX("c")]], "pins kept for a reload");
@@ -3086,6 +3090,7 @@ test("a computer that revokes this browser leaves the board; forgetting the boar
   store.onPeerLost(HEX("c"));
   store.onPeerState(HEX("c"), "revoked");
   assert.equal(store.cluster.host(HEX("c")), undefined);
+  await settled();
   assert.deepEqual(saved.at(-1)[1].peers, [], "the revoked pin is gone from storage");
   assert.deepEqual(saved.at(-1)[1].revoked, [HEX("c"), HEX("b")], "by control board and device (T-1628)");
   // The paired computer still names it: it is not reached again.
@@ -3386,7 +3391,7 @@ test("a seat's word that the paired computer was removed cuts it off, and the bo
   assert.equal(store.cluster.revoked("ctl-a"), true);
 });
 
-test("a seat's word that another computer was removed drops it and its pairing for good (T-1628 FABLE-M2)", (t) => {
+test("a seat's word that another computer was removed drops it and its pairing for good (T-1628 FABLE-M2)", async (t) => {
   const { store, b, saved } = seat(t);
   const pairing = { pin: { board: "ctl-s" }, team: HEX("7"), device: HEX("b"), title: "Repo" };
   store.identity.boards.push(pairing);
@@ -3396,6 +3401,7 @@ test("a seat's word that another computer was removed drops it and its pairing f
   assert.equal(store.cluster.host(HEX("c")), undefined, "Studio is dropped");
   assert.equal(b.online, false);
   assert.equal(pairing.revoked, true, "and the pairing made on it");
+  await settled();
   assert.deepEqual(saved.at(-1)[1].peers, []);
   assert(saved.at(-1)[1].revoked.includes(HEX("b")));
   assert.equal(store.via("u2"), store.connection, "u2 no longer routes to Studio");
@@ -5043,4 +5049,209 @@ test("B1: a board known to be on one computer alone seals its saved session as b
   assert.equal(store.maySpan(), false);
   sendIt(store);
   assert.deepEqual(sealed, [["ctl-a", "s1"]]);
+});
+
+// ---- T-1673 H7: a frame between two that leaves the ticket out ----------
+// Studio's memories of its bounded board: at 70 u1 is held by Mini (`B`)
+// since 50, at 80 u1 is left out, at 90 u1 is held by Studio (`A`) since 10.
+// Every order, folded one memory at a time and kept between each, lands on
+// Mini as of 70 on the newest board's card.
+import { ledgerOf as ledgerOf7 } from "./cluster.js";
+const B7 = HEX("d");
+const A7 = HEX("b");
+const frame7 = (at, holder) => ({ kind: "board", at, board: boardOf([
+  ...(holder ? [card("u1", null, { ...takenOver(...holder), title: `u1@${at}` })] : []),
+  card("u2", null, { title: `u2@${at}` }),
+], { host_device: HEX("b") }) });
+const orders7 = (xs) => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => orders7([...xs.slice(0, i), ...xs.slice(i + 1)]).map((r) => [x, ...r])));
+const keptAs7 = (reply) => {
+  const b = new BoardState();
+  b.update(reply);
+  return b.snapshot();
+};
+const u1Of7 = (reply) => reply?.tickets?.find((x) => x.id === "u1");
+const heldAs7 = (t) => t && [t.holder_device, t.holder_since_ms, t.holder_at, t.title];
+const name7 = (order) => order.map((f) => f.at + (u1Of7(f.board) ? "" : "-")).join(">");
+
+// The ways a memory reaches what the page holds of one computer's board.
+const folds7 = {
+  shelf: (frames, keep) => frames.reduce((held, f) => {
+    const [board] = mergeShelves([{ host: "B", items: held ? [held, f] : [f] }]);
+    return keep ? { ...board, board: keptAs7(board.board) } : board;
+  }, undefined)?.board,
+  cluster: (frames, keep) => {
+    const make = () => {
+      const c = new Cluster(() => ({ stop() {} }));
+      c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+      return c;
+    };
+    let c = make();
+    let kept;
+    for (const f of frames) {
+      if (keep) {
+        c = make();
+        if (kept) c.remembered("B", kept.snapshot, kept.at);
+      }
+      c.remembered("B", f.board, f.at);
+      kept = { snapshot: keptAs7(c.host("B").reply), at: c.host("B").at };
+    }
+    return c.host("B").reply;
+  },
+  // The paired computer's own board on one computer (the store's
+  // `takeShelved`): a newer memory is laid, an older one lends its holders;
+  // kept is read back as a saved board is.
+  board: (frames, keep) => {
+    let b = new BoardState();
+    for (const f of frames) {
+      if (b.receivedAt !== undefined && f.at <= b.receivedAt) b.keepNewerHolders(f.board.tickets, f.at, ledgerOf7(f.board));
+      else b.update(f.board, { cached: true, at: f.at, shelved: true });
+      if (keep) {
+        const at = b.receivedAt;
+        const snapshot = b.snapshot();
+        b = new BoardState();
+        b.update(snapshot, { cached: true, at });
+      }
+    }
+    return { tickets: b.tickets };
+  },
+};
+
+for (const [way, fold] of Object.entries(folds7)) for (const keep of [false, true]) {
+  test(`H7: ${way}${keep ? ", kept between each" : ""}: a memory that leaves the ticket out never drops the winning holder, in all six orders (T-1673)`, () => {
+    for (const order of orders7([frame7(70, [B7, 50]), frame7(80), frame7(90, [A7, 10])]))
+      assert.deepEqual(heldAs7(u1Of7(fold(order, keep))), [B7, 50, 70, "u1@90"], name7(order));
+  });
+  test(`H7: ${way}${keep ? ", kept between each" : ""}: the newest board leaving the ticket out shows it not; a later one naming it again keeps the winner (T-1673)`, () => {
+    for (const order of orders7([frame7(70, [B7, 50]), frame7(90)])) {
+      const board = fold(order, keep);
+      assert.equal(u1Of7(board), undefined, `${name7(order)}: the newest board's tickets`);
+      assert.deepEqual(board.tickets.map((x) => x.title), ["u2@90"], name7(order));
+    }
+    for (const order of orders7([frame7(70, [B7, 50]), frame7(90), frame7(100, [A7, 10])]))
+      assert.deepEqual(heldAs7(u1Of7(fold(order, keep))), [B7, 50, 70, "u1@100"], name7(order));
+  });
+}
+
+test("H7: one shelf of all three frames and the one-at-a-time folds agree; a later holder still wins (T-1673)", () => {
+  for (const order of orders7([frame7(70, [B7, 50]), frame7(80), frame7(90, [A7, 10])])) {
+    const [board] = mergeShelves([{ host: "B", items: order }]);
+    assert.deepEqual(heldAs7(u1Of7(board.board)), [B7, 50, 70, "u1@90"], name7(order));
+  }
+  // Studio since 60 at 90 is the later holder: it stays its own.
+  for (const order of orders7([frame7(70, [B7, 50]), frame7(80), frame7(90, [A7, 60])]))
+    for (const fold of Object.values(folds7))
+      assert.deepEqual(heldAs7(u1Of7(fold(order, true))).slice(0, 2), [A7, 60], name7(order));
+});
+
+test("H7: the board on screen keeps a claim a computer's memory holds for a ticket it left out (T-1673)", () => {
+  const c = new Cluster(() => ({ stop() {} }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+  // MacBook's board shows u1 held by Studio since 10; Studio's newest memory
+  // left u1 out, an older one named Mini since 50.
+  c.remembered("A", boardOf([card("u1", null, takenOver(A7, 10))], { host_device: HEX("a") }), 95);
+  c.remembered("B", frame7(70, [B7, 50]).board, 70);
+  c.remembered("B", frame7(90).board, 90);
+  const merged = c.merged().reply;
+  assert.deepEqual(heldAs7(u1Of7(merged)).slice(0, 3), [B7, 50, 70]);
+  assert.deepEqual(Object.keys(ledgerOf7(merged)), [], "shown, so no longer in the ledger");
+  // No computer shows u1: the board does not, and its ledger carries Mini.
+  c.remembered("A", boardOf([], { host_device: HEX("a") }), 99);
+  const gone = c.merged().reply;
+  assert.equal(u1Of7(gone), undefined);
+  assert.deepEqual(heldAs7({ ...ledgerOf7(gone).u1, title: "u1" }), [B7, 50, 70, "u1"]);
+});
+
+for (const order of orders7([frame7(70, [B7, 50]), frame7(80), frame7(90, [A7, 10])])) {
+  test(`H7: Studio's memories ${name7(order)}, written and read back between each, keep Mini on Studio's board and the board shown (T-1673)`, async (t) => {
+    let kept = { peers: [studioKept] };
+    const reload = async () => {
+      const made = clusterStore(t, { awake: false, kept });
+      await settled();
+      return made;
+    };
+    for (const f of order) {
+      const { store, saved } = await reload();
+      assert.equal(store.cluster.size, 2, "Studio is reached from what was kept");
+      store.cluster.remembered(HEX("c"), f.board, f.at);
+      store.persistPeers();
+      kept = saved.at(-1)[1];
+    }
+    const { store } = await reload();
+    assert.deepEqual(heldAs7(u1Of7(store.cluster.host(HEX("c")).reply)), [B7, 50, 70, "u1@90"]);
+    assert.deepEqual(heldAs7(u1Of7(store.board)), [B7, 50, 70, "u1@90"], "the board shown names Mini");
+  });
+}
+
+// ---- T-1673 H8: a kept-computers read that fails ---------------------------
+// A board with no team marker, its saved card naming MacBook or no holder
+// beside Studio's session, and the read of what was kept of its computers
+// rejects: the board's computers stay unknown.
+for (const holder of [HEX("a"), null]) {
+  test(`H8: a failed read of the kept computers keeps the board unknown, ${holder ? "MacBook named" : "no holder"}: nothing sealed, nothing written over it (T-1673)`, async (t) => {
+    const { store, sealed, peers, saved, base } = await teamReload(t, { holder, team: null, peersLate: true });
+    peers.reject(new Error("aborted"));
+    await peers.promise.catch(() => {});
+    await settled();
+    assert.equal(store.peersRead.has("ctl-a"), false);
+    assert.equal(store.peersKnown(), false);
+    assert.equal(store.maySpan(), true);
+    sendIt(store);
+    assert.deepEqual(sealed, [], "never Studio's session under MacBook's pin");
+    assert.match(store.entry.delivery, /not seen this ticket's agent/);
+    store.persistPeers();
+    assert.deepEqual(saved, [], "nothing written over the unread record");
+    // MacBook's own answer shows the session: its word, while the record
+    // stays unread (read again on the answer, failing again).
+    base.online = true;
+    store.onReply(boardOf([card("u1", working("uuid-studio"), holder ? takenOver(holder, 50) : {})], { host_device: HEX("a") }));
+    base.online = false;
+    store.onBaseLost();
+    await settled();
+    assert.equal(store.peersKnown(), false, "still unread");
+    assert.deepEqual(saved, [], "still nothing written");
+    store.entry.draft = "carry on";
+    sendIt(store);
+    assert.deepEqual(sealed, [["ctl-a", "uuid-studio"]], "sealed where its computer showed it");
+  });
+}
+
+test("H8: a failed read read again on a board that is on one computer alone seals as before, and the write held is made (T-1673)", async (t) => {
+  const { store, sealed, peers, saved, entry } = await teamReload(t, { team: null, holder: null, session: "s1", peersLate: true });
+  peers.reject(new Error("aborted"));
+  await peers.promise.catch(() => {});
+  await settled();
+  assert.equal(store.maySpan(), true);
+  sendIt(store);
+  assert.deepEqual(sealed, []);
+  store.persistPeers();
+  assert.deepEqual(saved, []);
+  // The next open reads it again, and this time it is read: no computers kept.
+  store.storage.readPeers = async () => ({});
+  store.openCluster(entry);
+  await settled();
+  assert.equal(store.peersKnown(), true);
+  assert.equal(store.maySpan(), false);
+  assert.equal(saved.length, 1, "the held write, once the record was read");
+  store.entry.draft = "carry on";
+  sendIt(store);
+  assert.deepEqual(sealed, [["ctl-a", "s1"]]);
+});
+
+test("H7: an awake answer between memories keeps what was kept of the tickets it leaves out; the same memory again changes nothing (T-1673)", () => {
+  const c = new Cluster(() => ({ stop() {}, online: true }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {}, online: true });
+  assert.equal(c.remembered("B", frame7(70, [B7, 50]).board, 70), true);
+  // Studio awake at 90, its bounded board leaving u1 out, then asleep.
+  c.took("B", frame7(90).board, 90);
+  assert.equal(u1Of7(c.host("B").reply), undefined);
+  c.lost("B");
+  assert.equal(c.remembered("B", frame7(100, [A7, 10]).board, 100), true);
+  assert.deepEqual(heldAs7(u1Of7(c.host("B").reply)), [B7, 50, 70, "u1@100"]);
+  // A memory already folded in, met again, is nothing new.
+  const d = new Cluster(() => ({ stop() {} }));
+  d.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+  d.remembered("B", frame7(70, [B7, 50]).board, 70);
+  d.remembered("B", frame7(90).board, 90);
+  assert.equal(d.remembered("B", frame7(90).board, 90), false, "the same board at the same moment");
+  assert.equal(d.remembered("B", frame7(70, [B7, 50]).board, 70), false, "an older memory already weighed");
 });

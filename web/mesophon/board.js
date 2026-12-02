@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { claimAt, holderSince, newerClaim, sameClaim, seatFrom } from "./cluster.js";
+import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, ledgerOf, newerClaim, sameClaim, seatFrom, withClaims } from "./cluster.js";
 // An agent whose process ended unasked and is still news (T-1208, T-1219):
 // a crash or a logout in the last day, on a ticket outside the board's last
 // column. A person's own kill, a quit or a clear is only idle, and so is an
@@ -59,6 +59,10 @@ export class BoardState {
     this.column = "";
     this.scroll = { agents: 0, board: 0, sent: 0, find: 0 };
     this.receivedAt = undefined;
+    // The winning holder claim of each ticket this board does not show
+    // (T-1673, `holder_claims`): kept from the memories laid over it, so a
+    // board that left a ticket out loses no claim on it.
+    this.claims = {};
     // True while the view comes from this browser's memory, not the host;
     // `shelved` when that memory is the relay's copy (T-698).
     this.cached = false;
@@ -100,7 +104,8 @@ export class BoardState {
     // A memory laid over what this page held, live or not, is whole by its
     // own moment, but each ticket keeps the newest holder either names
     // (T-1663): a newer shelf can still carry an older holder.
-    const prior = cached && this.receivedAt !== undefined ? { tickets: this.tickets, at: this.receivedAt } : undefined;
+    const before = this.receivedAt !== undefined ? { tickets: this.tickets, at: this.receivedAt, claims: this.claims } : undefined;
+    const prior = cached ? before : undefined;
     Object.assign(this, {
       title: reply.title,
       // A stopped agent rides `stopped` (T-1218), where no agent holds the
@@ -122,8 +127,12 @@ export class BoardState {
       cached,
       shelved,
       receivedAt: at,
+      claims: { ...ledgerOf(reply) },
     });
-    const kept = !!prior && this.keepNewerHolders(prior.tickets, prior.at);
+    const kept = !!prior && this.keepNewerHolders(prior.tickets, prior.at, prior.claims);
+    // A live answer's cards are the daemon's word; what was kept of the
+    // tickets it leaves out stays (T-1673).
+    if (!prior && before) this.keepClaims(before.tickets, before.at, before.claims);
     if (!this.columns.includes(this.column)) {
       const hasCards = (col) => this.tickets.some((t) => t.column === col);
       this.column =
@@ -144,8 +153,14 @@ export class BoardState {
   // holder's seat moves with it: its agent (a stopped one as the board reads
   // it), so a prompt is sealed to the session the holder runs, and its
   // worktree. Whether any ticket took the other's holder.
-  keepNewerHolders(tickets, at = 0) {
+  // `claims` is the other memory's ledger (T-1673): a claim it kept for a
+  // ticket it left out weighs as its card would.
+  keepNewerHolders(tickets, at = 0, claims = {}) {
     const other = new Map((tickets || []).map((t) => [t?.id, t]));
+    for (const [id, rec] of Object.entries(claims || {})) {
+      const o = other.get(id);
+      if (rec && claimsHolder(rec) && (!o || claimOrder({ ticket: rec, at: 0 }, { ticket: o, at }) > 0)) other.set(id, { ...rec, id });
+    }
     let kept = false;
     this.tickets = this.tickets.map((t) => {
       const o = other.get(t.id);
@@ -168,7 +183,17 @@ export class BoardState {
       return seatFrom({ ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }),
         ...(theirs > 0 && { holder_at: theirs }) }, { ...o, agent: o.agent || o.stopped });
     });
-    return kept;
+    return this.keepClaims(tickets, at, claims) || kept;
+  }
+  // This board's ledger joined with another memory's cards (as of `at`) and
+  // ledger `claims` (T-1673), for the tickets this board does not show.
+  // Whether it changed.
+  keepClaims(tickets, at = 0, claims = {}) {
+    const joined = claimsOf({ tickets: tickets || [], [LEDGER]: claims }, at, false, claimsOf({ [LEDGER]: this.claims }, 0));
+    const next = ledgerOf(withClaims({ tickets: this.tickets, [LEDGER]: this.claims }, this.receivedAt || 0, joined, false));
+    if (JSON.stringify(next) === JSON.stringify(this.claims)) return false;
+    this.claims = next;
+    return true;
   }
   // The board's own moment: a remembered board is measured at the moment
   // it describes, not now.
@@ -316,27 +341,39 @@ export class BoardState {
         noted: typeof noted === "string" ? noted : "",
         ...(Number.isFinite(created) && { created }),
         // Where its code lives (T-642), as the card marks it.
-        ...(workspace && {
-          workspace: {
-            kind: workspace.kind,
-            ...(workspace.branch && { branch: workspace.branch }),
-            ...(workspace.state && { state: workspace.state }),
-            ...(workspace.ahead && { ahead: workspace.ahead }),
-          },
-        }),
-        ...(agent && { agent: {
-          session: agent.session,
-          provider: agent.provider,
-          state: agent.state,
-          since: agent.since,
-          // Why it stopped (T-1208), so a cold start still offers the resume.
-          ...(agent.exit?.reason && { exit: { reason: agent.exit.reason, ...(Number.isFinite(agent.exit.at) && { at: agent.exit.at }) } }),
-          promptable: false,
-        } }),
+        ...(workspace && { workspace: keptWorkspace(workspace) }),
+        ...(agent && { agent: keptAgent(agent) }),
       })),
+      // The winning holder claim of each ticket the board leaves out
+      // (T-1673), each kept as a card's is.
+      ...(Object.keys(this.claims).length && { [LEDGER]: Object.fromEntries(Object.entries(this.claims).filter(([, c]) => claimsHolder(c)).map(([id, c]) => [id, {
+        holder_device: c.holder_device,
+        ...(Number.isFinite(c.holder_since_ms) && c.holder_since_ms > 0 && { holder_since_ms: c.holder_since_ms }),
+        ...(Number.isFinite(c.holder_at) && c.holder_at > 0 && { holder_at: c.holder_at }),
+        ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),
+        ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),
+      }])) }),
     };
   }
 }
+
+// Where a kept card's code lives (T-642), as the card marks it.
+const keptWorkspace = (workspace) => ({
+  kind: workspace.kind,
+  ...(workspace.branch && { branch: workspace.branch }),
+  ...(workspace.state && { state: workspace.state }),
+  ...(workspace.ahead && { ahead: workspace.ahead }),
+});
+// A kept card's agent: its session, provider, state and since.
+const keptAgent = (agent) => ({
+  session: agent.session,
+  provider: agent.provider,
+  state: agent.state,
+  since: agent.since,
+  // Why it stopped (T-1208), so a cold start still offers the resume.
+  ...(agent.exit?.reason && { exit: { reason: agent.exit.reason, ...(Number.isFinite(agent.exit.at) && { at: agent.exit.at }) } }),
+  promptable: false,
+});
 
 // The live ticket page can fill in details its board card left out. Keep
 // the current card's state and edits, and never borrow another seat's dialog.

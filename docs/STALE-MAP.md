@@ -58413,3 +58413,61 @@ a serving recheck I had added after the apply repeated one already there (`contr
   - New: `a_sibling_below_the_rules_lets_no_withdrawal_go`.
 - **Mutations:** 4, all red.
 - **Checks:** `cargo ut --no-fail-fast` green; `team_adversarial_e2e` 1 and `agy_e2e` 66 green under `ci/test-run.py`. The full workspace suite is still owed after merge.
+
+## Mesophon: a holder claim survives a memory that left its ticket out; a failed peers read keeps the board unknown (T-1673, 2026-12-02)
+
+Astra round 8 H7 and H8 (T-1612 R10-web, T-1624 note `01M8TVJA97R0E7H3W05KWSYGP7`), `web/mesophon/` only.
+- **H7.** Take one computer's frames: at 70, u1 held by B since 50; at 80, u1 left out (a bounded
+  board); at 90, u1 held by A since 10. Folded one at a time, the order 70/80/90 ended on A and the
+  other orders on B. The fold at 80 dropped the 70 claim with the card. Each memory now carries a
+  ledger, `holder_claims`: by ticket id, the winning claim (`claimRecord`: holder pair, own moment,
+  seat) of every ticket it does not show. `claimsOf` joins a board's cards and ledger by
+  `claimOrder`, a total order, so the join is commutative and associative. `withClaims` lays the join
+  on a board: the cards it shows take their winner, and the rest ride as its ledger. The board still
+  shows only the newest frame's tickets. `mergeShelves` makes one join over every frame.
+  `withNewerHolders` is `withClaims` over both boards, which covers `Cluster.remembered`. `Cluster.took`
+  keeps the ledger past an awake answer without overlaying the daemon's cards. `mergeBoards` weighs
+  each computer's ledger, ownSeats applied, and carries the joined one. `ownSeats` cuts the ledger's
+  seats too. `BoardState` keeps the ledger as `claims` in `update`, `keepNewerHolders` (which takes the
+  other memory's ledger) and `keepClaims`. `snapshot` saves it, stripped as a card is
+  (`keptAgent`/`keptWorkspace`), so the saved board and every board `persistPeers` writes keep it
+  across a reload. `frameKey` ignores the ledger.
+- **Refuted: pruning by age or by count.** It breaks commutativity. A claim pruned while its ticket
+  is out loses to a weaker claim that names the ticket again later, which a single batch never does.
+  The ledger only holds tickets that named a holder. It goes with its memory: a revoked computer's
+  board is dropped, and a forgotten board's storage with it.
+- **H8.** When `readPeers` rejected, the catch marked the board read. `maySpan` turned false and
+  `peersKnown` true, so `sealPrompt` sealed a sibling's session to the paired pin on a holderless or
+  paired-primary card, and `persistPeers` could write over the unread record. Now a failed read
+  leaves `peersLoaded` and `peersRead` without the board. `maySpan` is
+  `size > 1 || team || !peersKnown`, so the board stays may-span. `persistPeers` writes nothing while
+  the record is unread and owes the write (`peersOwed`) to the read that succeeds. The failed read is
+  retried on the next open (`openCluster`) or the next answer (`clusterBoard`). Other callers
+  checked: `strandIfAlone` waits on `peersRead`, unchanged. The two `peersKnown` guards (team shelf,
+  team answer) are now covered by the general one. `identity.js` already rejects on a transaction's
+  error and abort, so it was not changed.
+- **Changed by this decision:** three T-1618/T-1628 tests asserted a peers write made before the kept
+  record was read. They now await the read (`settled()`) before asserting, with the same assertions.
+  The write is held until then, never dropped.
+- **Tests (24 new).**
+  - H7: all six orders of 70/80/90, in four modes: incremental `mergeShelves`, incremental
+    `Cluster.remembered`, and the single-computer `BoardState` path, each also kept and read back
+    between steps. The fourth mode is the store's real `persistPeers`/`restorePeers` across a fresh
+    store per step, checking Studio's reply and the board shown. Each asserts B since 50, `holder_at`
+    70, on the 90 card.
+  - H7: 70/90-absent shows no u1, and all six orders with 100 re-including it keep B.
+  - H7: the batch shelf agrees; a later holder (A since 60) still wins; the merged board weighs a
+    computer's ledger; an awake answer in between keeps the ledger; the same memory again changes
+    nothing.
+  - H8: a rejected read with MacBook named, and with no holder. Each asserts may-span, unknown,
+    refused, nothing written, then sealed once MacBook's own answer showed the session. A solo board
+    whose re-read succeeds seals as before and makes the held write.
+- **Mutations**, each reverted alone: 13, all red. They were: the ledger ignored on read; no ledger
+  emitted; `mergeShelves` with the base only; `frameKey` keeping the ledger; `keepClaims` off;
+  `snapshot` dropping the ledger; `keepNewerHolders` ignoring the other's ledger; `mergeBoards`
+  ignoring the hosts' ledgers; `took` dropping the ledger; the failed read marked read; the old
+  `maySpan`; `persistPeers` unguarded; the owed write dropped. The `frameKey` and `took` mutations
+  survived the first set and got the awake-answer test.
+- **Checks.** `node --test` on state, assets, the three hands reads and person-hands: 255 green.
+  `ux.test.js` chromium `shelf`, `cluster` and `mail-prompt` at all three sizes: 9/9. The full
+  chromium matrix (three sizes): 68/68, no reruns. Webkit not run (the ticket names the `webkit phone scroll` flake on main).
