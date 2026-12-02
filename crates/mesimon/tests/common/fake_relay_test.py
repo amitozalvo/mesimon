@@ -393,7 +393,7 @@ class Collect(unittest.TestCase):
         self.assertFalse(take_discard(h, "m01", "laptop"), "another browser's envelope")
         self.assertEqual(h["mail"]["m01"]["stage"], "waiting")
         self.assertTrue(take_discard(h, "m01", "phone"))
-        self.assertEqual(h["mail"]["m01"]["stage"], "gone")
+        self.assertNotIn("m01", h["mail"])
 
     def test_a_collected_naming_another_browser_changes_nothing(self):
         h = self.record(1)
@@ -408,12 +408,18 @@ class Collect(unittest.TestCase):
         self.assertIs(take_collected(h, "phone", first), h["mail"]["m00"])
         self.assertIsNone(take_collected(h, "phone", {"id": "m00", "n": 2}))
         self.assertIs(h["mail"]["m00"]["receipt"], first)
-        self.assertFalse(take_discard(h, "m00", "phone"), "an answered envelope stays answered")
-        self.assertEqual(h["mail"]["m00"]["stage"], "answered")
+        self.assertTrue(take_discard(h, "m00", "phone"))
+        self.assertNotIn("m00", h["mail"])
         self.assertTrue(take_discard(h, "m01", "phone"))
         self.assertIsNone(take_collected(h, "phone", {"id": "m01"}), "a gone envelope stays gone")
-        self.assertEqual(h["mail"]["m01"]["stage"], "gone")
-        self.assertNotIn("receipt", h["mail"]["m01"])
+        self.assertNotIn("m01", h["mail"])
+        self.assertFalse(take_discard(h, "m01", "phone"))
+
+        h = self.record(1)
+        h["mail"]["m00"]["stage"] = "gone"
+        self.assertIsNone(take_collected(h, "phone", first))
+        self.assertEqual(h["mail"]["m00"]["stage"], "gone")
+        self.assertNotIn("receipt", h["mail"]["m00"])
 
     def test_a_held_boards_shelf_reads_empty_and_is_kept(self):
         h = self.record()

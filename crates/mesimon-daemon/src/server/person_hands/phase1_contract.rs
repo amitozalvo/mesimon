@@ -492,7 +492,7 @@ retains!(codex_accepts_a_persons_midturn_steer, |d, t, s| {
     rec.codex_turn_id = Some("continuous".into());
     let mut owed = Owed::pasted(t, Ack::PROMPT, now);
     owed.steer = Some(0);
-    owed.sent_at = Some(now);
+    owed.mark_sent(now);
     d.owed.insert(s, owed);
     let frame = serde_json::from_value(json!({"session":s,"generation":1,"sequence":2,
         "heartbeat_ms":now,"thread_id":"thread","turn_id":"continuous","turn_number":1,"steers":1,

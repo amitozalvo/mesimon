@@ -278,15 +278,13 @@ def take_collected(h, device, receipt):
 
 
 def take_discard(h, mail_id, device):
-    """A host's `discard` of one browser's envelope: gone, unless the host
-    is held (T-1674, as the relay), the envelope is another browser's, or it
-    was already answered or gone (T-1679). Returns whether it went."""
+    """Remove the matching browser's envelope when its host may discard it."""
     if h.get("held"):
         return False
     m = h["mail"].get(mail_id)
-    if m is None or m["device"] != device or m["stage"] not in MAIL_PENDING:
+    if m is None or m["device"] != device:
         return False
-    m["stage"] = "gone"
+    del h["mail"][mail_id]
     return True
 
 

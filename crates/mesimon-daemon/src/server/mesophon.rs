@@ -152,6 +152,8 @@ const RETIRED_FILE: &str = "mesophon-retired.json";
 /// Remote Control disabled while `mesophon.json` was barred. Until it goes,
 /// this computer is never said retired to the seat.
 const RETIRE_UNKNOWN_FILE: &str = "mesophon-retired-unknown";
+const RETIRE_UNKNOWN: &str =
+    "Remote Control is waiting for recovery of the previous board retirement";
 /// How many filed envelopes `Stored::filed` remembers.
 const FILED_KEEP: usize = 256;
 /// The ordinary reply cap, before the live channel's envelope and seal.
@@ -892,6 +894,12 @@ impl Daemon {
                 {
                     self.control.seat = s.seat.clone();
                     self.control.stored = Some(s);
+                    if self.control.retire_unknown {
+                        // A prior writer may already have saved a replacement board.
+                        // Keep its address for Disable, but never bind or project it.
+                        self.control.barred = true;
+                        self.control.error = Some(RETIRE_UNKNOWN.into());
+                    }
                 }
                 _ => {
                     self.control.barred = true;
@@ -977,6 +985,9 @@ impl Daemon {
     }
     pub(super) fn control_local(&mut self, action: LocalAction) -> Response {
         let fail = |m: &str| Response::Err { message: m.into() };
+        if self.control.retire_unknown && matches!(action, LocalAction::Enable) {
+            return fail(RETIRE_UNKNOWN);
+        }
         if self.control.barred && !matches!(action, LocalAction::Disable) {
             return Response::Mesophon { info: self.control_info() };
         }
@@ -1198,7 +1209,7 @@ impl Daemon {
         // Only on a connection the relay answers (T-1631): a frame queued
         // before `Online` would answer a later publish's binding. `Online`
         // publishes afresh.
-        if !self.control.online {
+        if !self.control.online || self.control.retire_unknown {
             return;
         }
         // One in flight at a time (T-1636, A-H6): a later publish waits for
@@ -7599,7 +7610,7 @@ impl Daemon {
     /// owed its count or Enter, a mod frame its bridge has not taken, or a
     /// fill its mod has not reported (T-1674, Carbon B4), whose key goes
     /// only while the phone may.
-    fn control_input_waits(&self, id: uuid::Uuid) -> bool {
+    pub(super) fn control_input_waits(&self, id: uuid::Uuid) -> bool {
         self.parked(id) || self.steering(id) || self.mod_words_owed(id)
     }
 
@@ -8217,6 +8228,9 @@ impl Daemon {
     /// enforces the seat's rules and the seat's copy names this control
     /// board (Carbon R2), so a sibling's unpair reaches it.
     pub(super) fn control_serving(&self) -> bool {
+        if self.control.retire_unknown && self.control.stored.is_some() {
+            return false;
+        }
         if self.control_seat_board().is_none() || self.seat_siblings().is_empty() {
             return true;
         }
@@ -8392,7 +8406,8 @@ impl Daemon {
             self.control.seat.peers.iter().filter(|p| p.revoked).cloned().collect();
         let public = self.control_host_public();
         let reader = mesimon_core::team::SEAT_CONTROL_READER;
-        if let (Some(s), Some(public)) = (&self.control.stored, public.as_ref()) {
+        let active = self.control.stored.as_ref().filter(|_| !self.control.retire_unknown);
+        if let (Some(s), Some(public)) = (active, public.as_ref()) {
             // The control board is the seat's to know only once the relay
             // took it bound to the team board (T-1631, A-H6): a sibling's
             // withdrawal from it is refused until then. Its browsers are
@@ -8474,7 +8489,7 @@ impl Daemon {
             let barred = self.control.barred;
             let unpruned = self.control.retired.filter(|r| r.host == public.id());
             let retiring = unpruned
-                .filter(|r| r.team_board == Some(team) && !barred)
+                .filter(|r| r.team_board == Some(team) && !barred && !self.control.retire_unknown)
                 .map(|r| r.board.to_hex());
             hosts.push(SharedControlHost {
                 host: public.id().to_hex(),
@@ -17584,6 +17599,7 @@ mod keys_resume_tests {
             cwd: String::new(),
             text: "queued words".into(),
             queued_at: now_ms(),
+            queued_order: crate::server::next_delivery_order(),
             by: None,
             sends: false,
             accept_plan: false,
@@ -22944,6 +22960,227 @@ mod seat_control_tests {
         assert_eq!(b.d.control.generation, generation);
     }
 
+    #[test]
+    fn unknown_retirement_keeps_the_siblings_withdrawal_address_on_enable() {
+        let (mut desk, mut studio) = seat_pair();
+        let prior = desk.d.control.stored.clone().unwrap();
+        assert!(take(&mut studio.d, &desk.d.control_seat_snapshot()));
+        desk.d.control_local(LocalAction::Disable);
+        std::fs::write(desk.d.paths.state_dir.join(RETIRED_FILE), "unreadable").unwrap();
+        desk.d.control_start();
+        assert!(matches!(desk.d.control_local(LocalAction::Enable), Response::Err { .. }));
+        assert!(desk.d.control.stored.is_none());
+        // An earlier writer might already have enabled and confirmed a replacement.
+        let mut replacement = prior.clone();
+        replacement.board = BoardId::random();
+        replacement.confirmed_team = Some(desk.team_board);
+        desk.d.control_save(&replacement).unwrap();
+        desk.d.control_start();
+        assert!(desk.d.control.barred);
+        assert!(!desk.d.control_serving());
+        desk.d.control.bound = Some((replacement.board, desk.team_board));
+        let own = own_entry(&desk.d, &desk.host.id().to_hex());
+        assert!(own.control_board.is_empty() && !own.retired);
+        assert!(take(&mut studio.d, &desk.d.control_seat_snapshot()));
+        let grant = studio.grant.to_hex();
+        assert!(matches!(
+            studio.d.control_local(LocalAction::Revoke { grant }),
+            Response::Mesophon { .. }
+        ));
+        assert!(studio
+            .d
+            .team_state()
+            .unwrap()
+            .owed_control_revokes
+            .contains(&(prior.board.to_hex(), studio.phone.id().to_hex())));
+    }
+
+    fn restart_queue(b: &mut Bed) {
+        let (entries, notices, barred) = crate::askqueue::load_or_recover(&b.d.paths);
+        assert!(!barred && notices.is_empty());
+        b.d.control.pending.clear();
+        b.d.queued = entries
+            .into_iter()
+            .filter_map(|e| super::super::QueuedAsk::restore(e, &b.d.board, &b.d.paths.repo_root))
+            .collect();
+    }
+
+    #[test]
+    fn browser_queue_recovery_holds_pane_and_wake_for_review() {
+        for wake in [false, true] {
+            let mut b = bed(&[]);
+            if wake {
+                codex_phone_seat(&mut b);
+            } else {
+                let rec = &mut b.d.board.sessions[0];
+                rec.kind = SessionKind::Agy;
+                rec.agy_startup = Some(uuid::Uuid::new_v4());
+                rec.launched_at = Some(7);
+            }
+            let (id, _) = queued_phone_words(&mut b, 31);
+            if wake {
+                let rec = &mut b.d.board.sessions[0];
+                rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+                rec.tier_owed = true;
+                b.d.drain_queue();
+                assert!(matches!(b.d.queued[0].seat, QueuedSeat::Wake(s) if s == id));
+                b.d.board.sessions[0].codex_stopping = false;
+            } else {
+                assert_eq!(b.d.queued[0].staged_at, Some(7));
+            }
+            if wake {
+                let (entries, _, _) = crate::askqueue::load_or_recover(&b.d.paths);
+                assert!(matches!(
+                    entries[0].seat,
+                    crate::askqueue::PersistedSeat::Wake { review: Some(true), .. }
+                ));
+                let mut legacy = entries[0].clone();
+                legacy.seat = crate::askqueue::PersistedSeat::Wake { session: id, review: None };
+                let restore = |e| {
+                    super::super::QueuedAsk::restore(e, &b.d.board, &b.d.paths.repo_root).unwrap()
+                };
+                assert!(restore(legacy.clone()).held_for_person());
+                legacy.board_relaunch = true;
+                assert!(!restore(legacy).held_for_person());
+            }
+            for _ in 0..2 {
+                restart_queue(&mut b);
+                assert!(b.d.queued[0].held_for_person());
+                b.d.drain_queue();
+                assert_eq!(b.d.queued.len(), 1);
+                assert!(!b.d.owed.contains_key(&id));
+                b.d.save_queue().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn codex_send_now_keeps_browser_ownership_until_the_worker_finishes() {
+        for bound in [false, true] {
+            let desk = DeviceKeys::generate();
+            let mut b = bed(&[&desk]);
+            assert!(take(&mut b.d, &current(&desk, BoardId::random())));
+            answer_until_live(&mut b);
+            let id = codex_phone_seat(&mut b);
+            let (_, ticket) = queued_phone_words(&mut b, 31);
+            if bound {
+                b.d.codex_bound.get_mut(&id).unwrap().turn = Some("running".into());
+                b.d.board.sessions[0].codex_turn_id = Some("running".into());
+            } else {
+                b.d.codex_bound.remove(&id);
+            }
+            b.d.codex_steers.insert(id, 0);
+            let reply = send_now(&mut b, ticket, id, 32);
+            assert!(
+                matches!(&reply, Reply::Delivery {status, ..} if status == "awaiting_delivery"),
+                "{reply:?}"
+            );
+            assert!(b.d.control_owns(id));
+            assert_eq!(heard(&b, b.grant, 31), None);
+            assert_eq!(heard(&b, b.grant, 32), None);
+            let receipt = b.d.owed[&id].receipt_id;
+            let effective = b.d.control.effective.take();
+            assert_eq!(
+                b.d.steer_allowed(id, receipt),
+                Err(super::super::REMOTE_CONTROL_HELD.into())
+            );
+            b.d.control.effective = effective;
+            b.d.control.withheld.insert(b.phone.id());
+            assert!(b.d.steer_allowed(id, receipt).is_err());
+            assert!(!b.d.control.pending.contains_key(&id));
+            assert_eq!(heard(&b, b.grant, 32).as_deref(), Some("rejected"));
+        }
+    }
+
+    #[test]
+    fn a_desk_paste_keeps_the_outstanding_phone_submit_and_its_owner() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        let ticket = b.d.board.session(id).unwrap().ticket;
+        for handed in [false, true] {
+            if handed {
+                assert!(take(&mut b.d, &current(&desk, desk_board)));
+                answer_until_live(&mut b);
+                assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+            }
+            assert!(b.d.paste_template(ticket, "note updated", super::super::Ack::PROMPT).is_err());
+            assert_eq!(b.d.owed[&id].frame.as_ref(), Some(&frame));
+            assert!(b.d.control_owns(id));
+            assert_eq!(heard(&b, b.grant, 11), None);
+        }
+        b.d.control.effective = None;
+        assert!(polled(&mut b, id).is_empty());
+    }
+
+    #[test]
+    fn reconnect_ping_acks_only_its_own_response() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_submit(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        let ping = b.d.mod_enqueue(id, super::super::ModCommand::Ping);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()], "lost reply");
+        let effective = b.d.control.effective.take();
+        assert_eq!(polled(&mut b, id), vec![ping.clone()]);
+        assert!(polled_after(&mut b, id, Some(&ping)).is_empty());
+        b.d.ack_owed(id, Some("local words"));
+        assert!(!b.d.owed[&id].taken && b.d.control_owns(id));
+        assert_eq!(heard(&b, b.grant, 11), None);
+        b.d.control.effective = effective;
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
+    }
+
+    #[test]
+    fn a_local_submit_cannot_settle_an_outstanding_fill() {
+        for acked in [false, true] {
+            let desk = DeviceKeys::generate();
+            let (mut b, desk_board, id, frame) = phone_fill(&desk);
+            assert!(take(&mut b.d, &current(&desk, desk_board)));
+            answer_until_live(&mut b);
+            assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+            if acked {
+                assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
+            }
+            let local = super::super::queued_person_push_tests::prompt_frame(
+                id,
+                mesimon_core::road::Road::Mod,
+                "local words",
+            );
+            b.d.on_hook(local);
+            assert_eq!(b.d.prompts_heard.get(&id), Some(&1));
+            assert!(b.d.fill_pending(id) && b.d.control_owns(id));
+            assert_eq!(heard(&b, b.grant, 11), None);
+            fill_report(&mut b, id, &frame, "unknown");
+            assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+        }
+    }
+
+    #[test]
+    fn a_legacy_refused_fill_with_error_is_unknown() {
+        let desk = DeviceKeys::generate();
+        let (mut b, desk_board, id, frame) = phone_fill(&desk);
+        assert!(take(&mut b.d, &current(&desk, desk_board)));
+        answer_until_live(&mut b);
+        assert_eq!(polled(&mut b, id), vec![frame.clone()]);
+        b.d.control.effective = None;
+        b.d.on_mod_fill(
+            id,
+            &super::super::HookFrame {
+                session: id.to_string(),
+                event: "ModFill".into(),
+                reason: Some(frame),
+                pane: None,
+                road: mesimon_core::road::Road::Mod,
+                payload: serde_json::json!({"outcome": "refused", "error": "composer unavailable"}),
+            },
+        );
+        assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("unknown"));
+        assert!(b.d.owed[&id].filled && b.d.owed[&id].parked.is_none());
+        assert!(polled(&mut b, id).is_empty());
+    }
+
     // ---------------------------------------------------- T-1679, Astra round 9
 
     /// H1: a retirement disabled offline whose file does not read at the
@@ -22977,9 +23214,10 @@ mod seat_control_tests {
         assert!(b.d.control.retire_unknown, "read error");
         assert!(dir.join(RETIRE_UNKNOWN_FILE).exists(), "marked on disk");
         std::fs::remove_dir(dir.join(RETIRED_FILE)).unwrap();
-        // A later retirement, pruned by the relay, leaves the unknown one.
-        let _ = b.d.control_local(LocalAction::Enable);
-        let _ = b.d.control_local(LocalAction::Disable);
+        assert!(matches!(b.d.control_local(LocalAction::Enable), Response::Err { .. }));
+        // A known retirement saved by an older writer can still be pruned.
+        let r = Retired { host: b.host.id(), board: BoardId::random(), team_board: None };
+        b.d.control_retire(Some(r)).unwrap();
         let generation = b.d.control.generation;
         b.d.on_control(generation, NetEvent::Frame(Wire::Published { devices: Some(Vec::new()) }));
         assert!(b.d.control.retired.is_none(), "pruned");
@@ -23867,10 +24105,9 @@ mod seat_control_tests {
         let frame = b.d.owed[&id].frame.clone().unwrap();
         assert!(polled_after(&mut b, id, Some(&frame)).is_empty());
         assert!(b.d.owed[&id].taken);
-        // The earlier words went in before the letter came, not in its
-        // millisecond: an ack takes a queued ask from no later than its words.
-        b.d.owed.get_mut(&id).unwrap().sent_at = Some(now_ms() - 1_000);
         let (id, _) = mailed_words(&mut b);
+        // Force identical wall clocks while preserving the writer's send/file order.
+        b.d.queued[0].queued_at = b.d.owed[&id].sent_at.unwrap();
         assert!(b.d.control.pending.get(&id).is_some_and(|p| p.mail));
         b.d.ack_owed(id, Some("earlier"));
         assert!(!b.d.owed.contains_key(&id), "the earlier submit acked");
@@ -23893,7 +24130,6 @@ mod seat_control_tests {
         assert!(b.d.mod_submit(id, ticket, words, super::super::Ack::PROMPT));
         let frame = b.d.owed[&id].frame.clone().unwrap();
         assert!(polled_after(b, id, Some(&frame)).is_empty());
-        b.d.owed.get_mut(&id).unwrap().sent_at = Some(now_ms() - 1_000);
         let (id, _) = mailed_words(b);
         let p = &b.d.control.pending[&id];
         assert!(p.mail && p.owed.is_none(), "queued, carried by no entry");

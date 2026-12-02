@@ -11,7 +11,7 @@
 //! Low confidence and the paste may land in a box mid-turn, so it dies with
 //! the process as before. A `Start` has no pane at all — the title and the
 //! words are the whole entry — and a `Wake` names a parked record that
-//! `sessions.json` carries across the same restart. Both replay exactly.
+//! `sessions.json` carries across the same restart. Browser-owned wakes wait for review after restart.
 //!
 //! The file follows the other state files' contract: its own
 //! `schema_version`, a newer build's bytes left untouched with writes
@@ -39,6 +39,7 @@ const QUEUE_SCHEMA_RECIPIENT: u32 = 5;
 // A v6 writer could confirm an ambiguous send from its next native step.
 // An older writer must leave a queue carrying these dispatches for review.
 const QUEUE_SCHEMA_STAGED: u32 = 7;
+const QUEUE_SCHEMA_REVIEW_WAKE: u32 = 8;
 
 /// The original recipient at the explicit send. A restarted writer can
 /// offer the words for review even if that pane or conversation is gone.
@@ -112,7 +113,13 @@ pub enum PersistedSeat {
         recipient: Option<Recipient>,
     },
     /// A parked claude to wake and ask (T-294).
-    Wake { session: uuid::Uuid },
+    Wake {
+        session: uuid::Uuid,
+        /// A browser grant lives only on the writer that accepted the words.
+        /// Older queues did not distinguish its tier-switch wake from a local one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<bool>,
+    },
     /// An empty seat to start on the ticket's title (T-294, T-379).
     Start { provider: AgentProvider },
 }
@@ -128,7 +135,7 @@ pub fn queue_file(paths: &Paths) -> PathBuf {
 pub fn load_or_recover(paths: &Paths) -> (Vec<QueuedEntry>, Vec<Notice>, bool) {
     let (file, notices, barred) = crate::store::load_versioned::<QueueFile>(
         &queue_file(paths),
-        QUEUE_SCHEMA_STAGED,
+        QUEUE_SCHEMA_REVIEW_WAKE,
         "queued asks",
         "",
     );
@@ -155,6 +162,7 @@ pub fn save(paths: &Paths, entries: &[QueuedEntry]) -> Result<()> {
             PersistedSeat::Start { provider } if crate::store::provider_is_agy(*provider) => {
                 QUEUE_SCHEMA_AGY
             }
+            PersistedSeat::Wake { review: Some(true), .. } => QUEUE_SCHEMA_REVIEW_WAKE,
             _ => QUEUE_SCHEMA,
         })
         .max()
@@ -189,7 +197,7 @@ mod tests {
             },
             QueuedEntry {
                 ticket: ulid::Ulid::new(),
-                seat: PersistedSeat::Wake { session: uuid::Uuid::new_v4() },
+                seat: PersistedSeat::Wake { session: uuid::Uuid::new_v4(), review: Some(false) },
                 text: String::new(),
                 queued_at: 8,
                 plan: false,
@@ -211,6 +219,18 @@ mod tests {
         assert!(text.contains(&format!("\"schema_version\": {QUEUE_SCHEMA}")), "{text}");
         assert!(text.contains("\"kind\": \"start\""), "{text}");
         assert!(text.contains("\"plan\": true"), "{text}");
+    }
+
+    #[test]
+    fn a_wake_requiring_review_bars_readers_that_would_replay_it() {
+        let (_d, paths) = paths();
+        let mut entries = entries();
+        entries[1].seat = PersistedSeat::Wake { session: uuid::Uuid::new_v4(), review: Some(true) };
+        save(&paths, &entries).unwrap();
+        let file: QueueFile =
+            serde_json::from_slice(&std::fs::read(queue_file(&paths)).unwrap()).unwrap();
+        assert!(file.schema_version > QUEUE_SCHEMA_STAGED);
+        assert_eq!(file.entries, entries);
     }
 
     /// A v1 file (T-418) has no `plan`: it reads as false, never as a
@@ -257,7 +277,8 @@ mod tests {
     #[test]
     fn a_newer_schema_is_left_untouched_and_bars_writes() {
         let (_d, p) = paths();
-        let text = format!("{{\"schema_version\": {}, \"entries\": []}}", QUEUE_SCHEMA_STAGED + 1);
+        let text =
+            format!("{{\"schema_version\": {}, \"entries\": []}}", QUEUE_SCHEMA_REVIEW_WAKE + 1);
         std::fs::write(queue_file(&p), &text).unwrap();
         let (back, notices, barred) = load_or_recover(&p);
         assert!(back.is_empty());

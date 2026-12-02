@@ -712,26 +712,21 @@ impl Daemon {
             .filter(|o| !o.taken && self.control_owns(session))
             .and_then(|o| o.frame.clone());
         let held = phone.is_some() && self.control_delivery_held(session);
-        let mut handed_phone = false;
-        let frames = self
-            .modroad
-            .outbox
-            .get_mut(&session)
-            .map(|q| {
-                q.iter_mut()
-                    .filter(|f| !(held && phone.as_deref() == Some(f.frame.id.as_str())))
-                    .filter_map(|f| {
-                        f.sent = true;
-                        handed_phone |= phone.as_deref() == Some(f.frame.id.as_str());
-                        serde_json::to_value(&f.frame).ok()
-                    })
-                    .collect()
+        // Each response has one receipt, the ID of its single frame. That
+        // receipt still identifies the response after a hold or a reconnect.
+        let Some(next) =
+            self.modroad.outbox.get_mut(&session).and_then(|q| {
+                q.iter_mut().find(|f| !(held && phone.as_ref() == Some(&f.frame.id)))
             })
-            .unwrap_or_default();
-        if handed_phone {
+        else {
+            return Vec::new();
+        };
+        let Ok(frame) = serde_json::to_value(&next.frame) else { return Vec::new() };
+        next.sent = true;
+        if phone.as_ref() == Some(&next.frame.id) {
             self.control_pasted(session);
         }
-        frames
+        vec![frame]
     }
 
     /// A bridge parked while a phone's frame was withheld (T-1674, Carbon
@@ -769,27 +764,14 @@ impl Daemon {
         }
     }
 
-    /// The bridge printed every frame it was handed up to `ack` (its
-    /// cumulative ack): those leave the queue, and their ids are returned.
-    /// A frame withheld from it meanwhile (T-1679, Astra round 9 H4a), a
-    /// phone's held ahead of a ping, was never handed, so stays queued and
-    /// untaken. An `ack` that names no handed frame drops nothing.
-    pub(super) fn mod_acked(&mut self, session: uuid::Uuid, ack: &str) -> Vec<String> {
-        let Some(queue) = self.modroad.outbox.get_mut(&session) else { return Vec::new() };
-        let Some(at) = queue.iter().position(|q| q.frame.id == ack && q.sent) else {
-            return Vec::new();
-        };
-        let mut taken = Vec::new();
-        let mut i = 0;
-        queue.retain(|q| {
-            let gone = i <= at && q.sent;
-            i += 1;
-            if gone {
-                taken.push(q.frame.id.clone());
-            }
-            !gone
-        });
-        taken
+    /// Each poll hands one frame to the bridge. Its ack identifies that
+    /// exact frame even if an earlier reply was lost during a disconnect.
+    fn mod_ack(&mut self, session: uuid::Uuid, ack: &str) {
+        let Some(queue) = self.modroad.outbox.get_mut(&session) else { return };
+        if let Some(at) = queue.iter().position(|q| q.frame.id == ack && q.sent) {
+            queue.remove(at);
+            self.mod_taken(session, ack);
+        }
     }
 
     /// The frames queued for `session` no bridge was handed yet.
@@ -829,7 +811,9 @@ impl Daemon {
                 return Response::Err { message: "not this session's pane".into() };
             }
         }
-        let taken = ack.map(|ack| self.mod_acked(session, &ack)).unwrap_or_default();
+        if let Some(ack) = ack {
+            self.mod_ack(session, &ack);
+        }
         // A newer poll takes the seat: the older one is told, and its bridge
         // (a straggler, or this bridge's own dead connection) goes.
         if let Some(old) = self.modroad.waiters.remove(&session) {
@@ -844,9 +828,6 @@ impl Daemon {
             self.modroad.bridges.get(&session).map_or_else(now_ms, |b| b.since)
         };
         self.modroad.bridges.insert(session, Bridge { pane, speaks, since });
-        for id in taken {
-            self.mod_taken(session, &id);
-        }
         if first {
             self.mod_bridge_up(session);
         }

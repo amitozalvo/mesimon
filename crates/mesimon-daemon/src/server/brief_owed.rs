@@ -62,7 +62,7 @@ fn at_start(road: Road, f: impl FnOnce(&mut Daemon, ulid::Ulid, uuid::Uuid)) {
 fn brief_goes_in(d: &mut Daemon, sid: uuid::Uuid) {
     let owed = d.owed.get_mut(&sid).unwrap();
     owed.sent = owed.parked.take();
-    owed.sent_at = Some(now_ms() + 1);
+    owed.mark_sent(now_ms() + 1);
     if owed.mod_road {
         owed.frame = Some("f1".into());
     }

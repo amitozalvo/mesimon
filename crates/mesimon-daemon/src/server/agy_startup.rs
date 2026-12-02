@@ -676,7 +676,7 @@ impl Daemon {
             }
         } else if sent {
             if let Some(owed) = self.owed.get_mut(&id) {
-                owed.sent_at = Some(now_ms());
+                owed.mark_sent(now_ms());
                 if owed.sent.as_ref().is_some_and(|p| p.brief) {
                     rec.ticket_read = true;
                 }

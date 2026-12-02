@@ -59014,3 +59014,31 @@ been handed the crown's frame, which a real bridge cannot do. They now poll firs
 - **Tests.** The tier-switch test asserts the wake words are taken back on withdrawal and are
   not delivered after the stop, and covers a take-back of a Codex wake. The in-flight test
   cancels the delivery and asserts the desk's ask stays.
+
+## Remote Control retirement, delivery ownership and bridge receipts (T-1683, 2026-12-02)
+
+Astra round 10 (T-1624). An unknown retirement blocks Enable. A replacement saved by an older
+daemon stays barred on restart, and the host projects an unknown board. A sibling therefore
+keeps its last withdrawal address through unpair. Pruning a different known board leaves the
+marker standing.
+
+Browser-owned Codex tier-switch wakes persist a review requirement in queue schema 8. Earlier
+readers bar the file. A legacy Codex wake with personal words and no recorded origin also waits
+for review. Staged pane asks retain their existing restart review. Send Now keeps the original
+and sending browsers' receipts with the Codex steer through its worker checks. Desk pastes and
+note notifications wait behind an outstanding mod submit. A writer sequence orders dispatches
+and queue edits even when their millisecond timestamps coincide.
+
+Each bridge reply carries one eligible frame. Its ID acknowledges precisely that frame across
+reconnects. A ping can pass held words. An earlier handoff alone provided no evidence that a
+disconnected bridge printed the submit. A fill waits for its own result or expiry through a
+local prompt. A legacy refusal carrying an error settles unknown. A new mod reports a failure
+before calling fill as a refusal with a reason, so only a confirmed refusal can send again.
+
+The fake relay removes a matching discarded envelope even after an answer. Collection still
+checks the sender and preserves terminal receipts.
+
+All 15 isolated mutations failed their regression checks. The final four-way unit run passed
+4,790 tests. Earlier concurrent runs hit the Codex runtime's descendant ESRCH and EPERM tests,
+each green alone. The default-road integration selection, the mod-road bridge, turns and Teams
+checks, the installed mod's refusal-shape test, and all 56 fake relay tests passed.

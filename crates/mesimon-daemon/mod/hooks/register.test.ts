@@ -342,7 +342,10 @@ test('a fill whose box cannot be read is refused, nothing filled (T-1679)', asyn
   await settle()
   expect(fills).toBe(0)
   const reports = runs.filter(r => r.argv.includes('ModFill'))
-  expect(JSON.parse(reports[0].stdin).outcome).toBe('refused')
+  const report = JSON.parse(reports[0].stdin)
+  expect(report.outcome).toBe('refused')
+  expect(typeof report.reason).toBe('string')
+  expect('error' in report).toBe(false)
 })
 
 const QUESTIONS = [{

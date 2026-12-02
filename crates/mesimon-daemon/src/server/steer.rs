@@ -227,7 +227,7 @@ impl Daemon {
         if let Some(owed) = self.owed.get_mut(&job.session).filter(|o| o.receipt_id == job.receipt)
         {
             if result.is_ok() {
-                owed.sent_at = Some(now_ms());
+                owed.mark_sent(now_ms());
             } else {
                 self.drop_owed(job.session);
             }
@@ -459,7 +459,7 @@ impl Daemon {
         };
         let mut result = result;
         if let (true, Some(bound)) = (result.is_ok(), job.bound) {
-            owed.sent_at = Some(now_ms());
+            owed.mark_sent(now_ms());
             // The exact receipt, not the general steer counter, settles this delivery.
             owed.steer = None;
             owed.next_press = None;
@@ -480,7 +480,7 @@ impl Daemon {
         match &result {
             Ok(()) => {
                 let now = now_ms();
-                owed.sent_at = Some(now);
+                owed.mark_sent(now);
                 owed.screen_after = now;
                 owed.next_press = Some(now + SUBMIT_RETRY_MS);
                 if self.control_owns(id) {

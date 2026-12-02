@@ -843,7 +843,7 @@ async function fillPrompt($: any, id: string, text: string) {
         : { outcome: 'refused', reason: String(r?.refusal ?? 'not_filled') }
     }
   } catch (err) {
-    report = { outcome: filling ? 'unknown' : 'refused', error: String(err) }
+    report = filling ? { outcome: 'unknown', error: String(err) } : { outcome: 'refused', reason: String(err) }
   }
   await relay($, 'ModFill', id, report, false)
 }

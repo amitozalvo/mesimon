@@ -1777,58 +1777,7 @@ pub fn run(paths: Paths) -> Result<()> {
     notices.extend(forge_notices);
     let queued: Vec<QueuedAsk> = queue_entries
         .into_iter()
-        .filter_map(|e| {
-            let staged_at = match e.seat {
-                crate::askqueue::PersistedSeat::Staged { launched_at, .. } => Some(launched_at),
-                _ => None,
-            };
-            let recipient = match &e.seat {
-                crate::askqueue::PersistedSeat::Staged { recipient, .. } => recipient.clone(),
-                _ => None,
-            };
-            let held = staged_at.map(|_| {
-                if recipient.is_some() {
-                    "review delivery after restart"
-                } else {
-                    "review after restart"
-                }
-            });
-            let (seat, cwd) = match e.seat {
-                crate::askqueue::PersistedSeat::Staged { session, launched_at, .. } => {
-                    let cwd = board
-                        .session(session)
-                        .filter(|r| r.ticket == e.ticket && r.launched_at == Some(launched_at))
-                        .map(|r| r.cwd.clone())
-                        .unwrap_or_default();
-                    (QueuedSeat::Pane(session), cwd)
-                }
-                crate::askqueue::PersistedSeat::Wake { session } => {
-                    let rec = board.session(session)?;
-                    (QueuedSeat::Wake(session), rec.cwd.clone())
-                }
-                crate::askqueue::PersistedSeat::Start { provider } => {
-                    (QueuedSeat::Start(provider), paths.repo_root.display().to_string())
-                }
-            };
-            Some(QueuedAsk {
-                recipient,
-                staged_at,
-                ticket: e.ticket,
-                seat,
-                cwd,
-                text: e.text,
-                queued_at: e.queued_at,
-                by: None,
-                sends: false,
-                accept_plan: false,
-                send_on_accept: false,
-                held,
-                plan: e.plan,
-                deliver: Deliver::Idle,
-                from_board: None,
-                board_relaunch: e.board_relaunch,
-            })
-        })
+        .filter_map(|e| QueuedAsk::restore(e, &board, &paths.repo_root))
         .collect();
     if !worktrees.is_empty() {
         let _ = worktree::sweep_stale_locks(&paths.repo_root);
@@ -3322,11 +3271,11 @@ struct Owed {
     /// the words go into.
     screen_after: u64,
     /// When the words went into the pane or down the mod — the paste, the
-    /// submit — and `None` while they are still parked. An ack forgets only
-    /// a queued ask from before this (T-894): a follow-up queued after the
-    /// words went in is not theirs to take, and one queued while they still
-    /// waited for the composer was there before them.
+    /// Wall time of the paste or mod dispatch, for screen samples and expiry.
+    /// Absent while the words are parked.
     sent_at: Option<u64>,
+    /// Writer order at that dispatch, meaningful only while sent_at is set.
+    sent_order: u64,
     /// The words are the box's own (`road::is_command`, T-876, T-894): a
     /// `!` shell line, which Claude Code runs in its bash mode, or a `/`
     /// command, which it runs itself; neither fires a `UserPromptSubmit`
@@ -3422,12 +3371,22 @@ fn input_held_after_stop(reason: &str) -> bool {
     r.contains("stopped") && r.contains("input")
 }
 
-/// Whether an ack of words that went in at `sent_at` takes a queued ask
-/// stamped `queued_at` with it (T-894): one from before the words, which
+/// Order of sends and queue edits on this writer. Wall time remains the clock
+/// for expiry and screen samples. Restored asks precede this writer's sends.
+fn next_delivery_order() -> u64 {
+    thread_local! { static ORDER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    ORDER.with(|order| {
+        let next = order.get().checked_add(1).expect("delivery order exhausted");
+        order.set(next);
+        next
+    })
+}
+
+/// Whether an ack takes an ask at this writer order with it (T-894): one from before the words, which
 /// they talked past; never one from after, a follow-up. Words never sent
 /// (`None`: a person typed in the pane while ours waited) take any.
-fn forgotten_by_ack(queued_at: u64, sent_at: Option<u64>) -> bool {
-    sent_at.is_none_or(|at| queued_at <= at)
+fn forgotten_by_ack(queued_order: u64, sent_order: Option<u64>) -> bool {
+    sent_order.is_none_or(|order| queued_order <= order)
 }
 
 /// The feed's word for a pasted line of the box's own (T-894): what kind.
@@ -3440,6 +3399,11 @@ fn sent_word(text: &str) -> &'static str {
 }
 
 impl Owed {
+    fn mark_sent(&mut self, now: u64) {
+        self.sent_at = Some(now);
+        self.sent_order = next_delivery_order();
+    }
+
     fn sent_shell(&self) -> Option<&str> {
         self.sent.as_ref().map(|s| s.text.as_str()).filter(|text| road::is_shell(text))
     }
@@ -3503,6 +3467,7 @@ impl Owed {
             steer: None,
             screen_after: now,
             sent_at: Some(now),
+            sent_order: next_delivery_order(),
             screen_acked: false,
             agy_command: None,
             agy_queued: false,
@@ -3562,6 +3527,7 @@ struct QueuedAsk {
     /// and brief — the composed spawn, waiting its turn.
     text: String,
     queued_at: u64,
+    queued_order: u64,
     /// The crown ticket whose agent queued these words (T-413). `Some` is a
     /// HELD ask unless `sends`: `drain_queue` never takes it, only a
     /// person's send (`SendQueuedAsk`) delivers it and a take-back returns
@@ -3729,7 +3695,72 @@ fn young_seat(state: &SessionState, launched_at: Option<u64>, now: u64, wait: u6
     ) && launched_at.is_some_and(|at| now.saturating_sub(at) < wait)
 }
 
+const REVIEW_WAKE: &str = "review wake after restart";
+
 impl QueuedAsk {
+    fn restore(
+        e: crate::askqueue::QueuedEntry,
+        board: &Board,
+        root: &std::path::Path,
+    ) -> Option<Self> {
+        let staged_at = match e.seat {
+            crate::askqueue::PersistedSeat::Staged { launched_at, .. } => Some(launched_at),
+            _ => None,
+        };
+        let recipient = match &e.seat {
+            crate::askqueue::PersistedSeat::Staged { recipient, .. } => recipient.clone(),
+            _ => None,
+        };
+        let mut held = staged_at.map(|_| {
+            if recipient.is_some() {
+                "review delivery after restart"
+            } else {
+                "review after restart"
+            }
+        });
+        let (seat, cwd) = match e.seat {
+            crate::askqueue::PersistedSeat::Staged { session, launched_at, .. } => {
+                let cwd = board
+                    .session(session)
+                    .filter(|r| r.ticket == e.ticket && r.launched_at == Some(launched_at))
+                    .map(|r| r.cwd.clone())
+                    .unwrap_or_default();
+                (QueuedSeat::Pane(session), cwd)
+            }
+            crate::askqueue::PersistedSeat::Wake { session, review } => {
+                let rec = board.session(session)?;
+                if review.unwrap_or(
+                    rec.kind == SessionKind::Codex && !e.board_relaunch && !e.text.is_empty(),
+                ) {
+                    held = Some(REVIEW_WAKE);
+                }
+                (QueuedSeat::Wake(session), rec.cwd.clone())
+            }
+            crate::askqueue::PersistedSeat::Start { provider } => {
+                (QueuedSeat::Start(provider), root.display().to_string())
+            }
+        };
+        Some(QueuedAsk {
+            recipient,
+            staged_at,
+            ticket: e.ticket,
+            seat,
+            cwd,
+            text: e.text,
+            queued_at: e.queued_at,
+            queued_order: crate::server::next_delivery_order(),
+            by: None,
+            sends: false,
+            accept_plan: false,
+            send_on_accept: false,
+            held,
+            plan: e.plan,
+            deliver: Deliver::Idle,
+            from_board: None,
+            board_relaunch: e.board_relaunch,
+        })
+    }
+
     fn ack(&self, feed: Ack) -> Ack {
         Ack { board_authored: self.board_relaunch, ..feed }
     }
@@ -7173,7 +7204,7 @@ impl Daemon {
                     continue;
                 }
                 if let Some(owed) = self.owed.get_mut(&id) {
-                    owed.sent_at = Some(now);
+                    owed.mark_sent(now);
                     owed.sent.clone_from(&owed.parked);
                 }
                 if brief {
@@ -7224,7 +7255,7 @@ impl Daemon {
             }
             let wake = self.crown_wake_owed(id);
             if let Some(owed) = self.owed.get_mut(&id) {
-                owed.sent_at = Some(now_ms());
+                owed.mark_sent(now_ms());
                 // What the box should hold before Enter (T-1574's guard on a
                 // bound seat), whoever's words they are (T-1623). A box that
                 // has not shown them by the composer's wait is given back.
@@ -8445,20 +8476,19 @@ impl Daemon {
 
     /// The mod's report on a `fill` (T-601), the frame's id as its reason.
     /// `filled`: the words stand in the composer, and the fill's key goes
-    /// in, the send-now or an Enter (T-1148). Refused (the person's draft in
-    /// the box, a dialog) or thrown: a person's words still go at once, by
+    /// in, the send-now or an Enter (T-1148). On a confirmed refusal
+    /// (a draft in the box, a dialog), a person's words still go at once by
     /// the plain `submit`, which the engine holds to the running turn's end,
     /// and the feed says why the level fell.
     pub(super) fn on_mod_fill(&mut self, id: uuid::Uuid, frame: &HookFrame) {
         let Some(fid) = frame.reason.as_deref() else { return };
-        let outcome = frame.payload["outcome"].as_str().unwrap_or("");
-        // The report is the mod's: it had the frame, and every frame handed
-        // before it (T-1679, Astra round 9 H4a). They leave the queue now,
-        // as the bridge's ack would, so a bridge polling again before that
-        // ack is never handed the fill a second time.
-        for taken in self.mod_acked(id, fid) {
-            self.mod_taken(id, &taken);
-        }
+        let outcome = match frame.payload["outcome"].as_str() {
+            // Older launch-time mods used this shape even after calling fill.
+            Some("refused") if frame.payload["error"].as_str().is_some_and(|e| !e.is_empty()) => {
+                "unknown"
+            }
+            other => other.unwrap_or(""),
+        };
         let Some(key) =
             self.owed.get(&id).filter(|o| o.frame.as_deref() == Some(fid)).and_then(|o| o.fill)
         else {
@@ -8482,12 +8512,16 @@ impl Daemon {
             }
             return;
         };
+        if self.owed[&id].filled {
+            return;
+        }
+        self.mod_unqueue(id, fid);
+        self.mod_taken(id, fid);
         let Some(rec) = self.board.session(id) else { return };
         let sid = rec.sid16();
         // The phone's own fill (T-1679, Carbon B1), never one queued behind.
         let phone = self.control_owns(id);
         if outcome == "filled" {
-            self.mod_taken(id, fid);
             let ticket = self.owed.get(&id).map(|o| o.ticket);
             if let Some(o) = self.owed.get_mut(&id) {
                 o.filled = true;
@@ -8820,6 +8854,7 @@ impl Daemon {
             };
             // A report no owner claims marks nothing taken either (round 3).
             if !matches!(owner, SubmitOwner::Nobody) {
+                self.mod_unqueue(id, fid);
                 self.mod_taken(id, fid);
             }
             match owner {
@@ -9219,14 +9254,16 @@ impl Daemon {
         // A mod frame no bridge was handed (T-1679, Astra round 9 H4a): its
         // words are not the agent's, so no prompt is their ack. The entry,
         // its frame and the phone's delivery stay the frame's to settle.
-        let unhanded = self
-            .owed
-            .get(&id)
-            .and_then(|o| o.frame.as_deref())
-            .is_some_and(|f| !self.mod_frame_handed(id, f));
-        // Only the phone's delivery this entry carries is settled by it
-        // (T-1679, Carbon B1).
         let owned = self.control_owns(id);
+        let waits_for_mod = self.fill_pending(id)
+            || self.owed.get(&id).is_some_and(|o| {
+                let Some(frame) = &o.frame else { return false };
+                // The bridge may have lost its reply. A local prompt with other
+                // words cannot confirm the phone's outstanding submit.
+                let same_words =
+                    words.is_some() && words == o.sent.as_ref().map(|p| p.text.as_str());
+                !self.mod_frame_handed(id, frame) || (owned && !o.taken && !same_words)
+            });
         // A `/` command or a `!` line acked off the screen (T-876, T-894)
         // is the box's own, not a prompt: words still unsent stay so, and
         // a queued ask stays queued.
@@ -9234,7 +9271,7 @@ impl Daemon {
         // When our own words went in: a queued ask from after them is a
         // follow-up the ack must not take with it (T-894 review: a person
         // queued words behind a `/compact`, and its ack deleted them).
-        let sent_at = self.owed.get(&id).and_then(|o| o.sent_at);
+        let sent_order = self.owed.get(&id).and_then(|o| o.sent_at.map(|_| o.sent_order));
         // A start's brief alone went in (T-1290): the board's own words,
         // not a person's, so they talk past no queued ask. One with a
         // person's words under it (T-294) is theirs, and does.
@@ -9288,7 +9325,7 @@ impl Daemon {
                     || ahead_of_launch
                     || ahead_of_steer
                     || ahead_of_codex_brief
-                    || unhanded,
+                    || waits_for_mod,
             );
             // A prompt begins a turn of its own: only the notice's ack,
             // below, marks it as the notice's (T-1247).
@@ -9328,7 +9365,7 @@ impl Daemon {
                 self.control_unsent(id);
             }
             changed = true;
-        } else if unhanded {
+        } else if waits_for_mod {
             // Neither settled nor dropped: a person's prompt ahead of it.
         } else if let Some(owed) = self.drop_owed(id) {
             acked_owed = true;
@@ -9367,6 +9404,9 @@ impl Daemon {
             // Only this entry's own (T-1679, Astra round 9 H4b): a letter
             // queued behind these words keeps its delivery for its turn.
             if self.control_rides(id, owed.receipt_id) {
+                if let Some(frame) = &owed.frame {
+                    self.mod_unqueue(id, frame);
+                }
                 self.control_submitted(id);
             }
             if let Some(ask) = owed.asked {
@@ -9395,7 +9435,7 @@ impl Daemon {
         changed
             | self.forget_queued_before(
                 ticket,
-                if acked_owed { sent_at } else { None },
+                if acked_owed { sent_order } else { None },
                 acked_owed,
                 "queued_ask_dropped_by_hand",
                 "local",
@@ -9916,7 +9956,7 @@ impl Daemon {
                     let owed = self.owed.get_mut(&id).expect("parked launch has an owed entry");
                     let parked = owed.parked.take().expect("parked launch");
                     owed.sent = Some(parked.clone());
-                    owed.sent_at = Some(now);
+                    owed.mark_sent(now);
                     owed.next_press = None;
                     owed.presses = 0;
                     owed.expires = Some(now + INFLIGHT_MS);
@@ -10112,7 +10152,7 @@ impl Daemon {
                     }
                     // The words go in now, not when they were parked.
                     if let Some(owed) = self.owed.get_mut(&id) {
-                        owed.sent_at = Some(now_ms());
+                        owed.mark_sent(now_ms());
                     }
                     // A crown wake (T-936) is handed back before it gets here
                     // (above), so no road pastes one from a launch. Should
@@ -13717,7 +13757,7 @@ impl Daemon {
         if !handed {
             owed.parked = None;
             owed.sent = Some(words);
-            owed.sent_at = Some(now);
+            owed.mark_sent(now);
             self.codex_input_due.insert(id, now + 500);
         }
         self.owed.insert(id, owed);
@@ -16486,7 +16526,7 @@ impl Daemon {
                 // crown's words never wait in a file for a restart to send,
                 // whether a person or the queue would send them (T-550).
                 if q.by.is_some()
-                    || (q.held.is_some() && q.staged_at.is_none())
+                    || (q.held.is_some() && q.held != Some(REVIEW_WAKE) && q.staged_at.is_none())
                     || q.from_board.is_some()
                 {
                     return None;
@@ -16497,7 +16537,12 @@ impl Daemon {
                         launched_at: q.staged_at?,
                         recipient: q.recipient.clone(),
                     },
-                    QueuedSeat::Wake(session) => crate::askqueue::PersistedSeat::Wake { session },
+                    QueuedSeat::Wake(session) => crate::askqueue::PersistedSeat::Wake {
+                        session,
+                        review: Some(
+                            q.held == Some(REVIEW_WAKE) || self.control_owns_queued(session),
+                        ),
+                    },
                     QueuedSeat::Start(provider) => {
                         crate::askqueue::PersistedSeat::Start { provider }
                     }
@@ -18370,7 +18415,7 @@ impl Daemon {
         // fill or a submit. Refused before any key, as for a person at the
         // pane: the words stay with whoever sent them, a queue road keeps its
         // entry, and the parked words keep theirs and their receipt.
-        if self.parked(id) || self.fill_pending(id) {
+        if self.parked(id) || self.mod_words_owed(id) {
             let why = if self.brief_parked(id) { BRIEF_WAITING } else { PROMPT_WAITING };
             self.refuse_before_keys(id, ticket, why);
             return Err(why.into());
@@ -20307,6 +20352,7 @@ impl Daemon {
         if let Some(pos) = existing_pos {
             let q = &mut self.queued[pos];
             q.text = text;
+            q.queued_order = next_delivery_order();
             q.staged_at = staged_at;
             q.recipient = None;
             // Editing queued words does not reinterpret the accepted start
@@ -20348,6 +20394,7 @@ impl Daemon {
                 cwd,
                 text,
                 queued_at: now,
+                queued_order: crate::server::next_delivery_order(),
                 by,
                 sends: false,
                 accept_plan,
@@ -20441,6 +20488,7 @@ impl Daemon {
             cwd,
             text,
             queued_at: now_ms(),
+            queued_order: crate::server::next_delivery_order(),
             by: Some(crown),
             sends,
             accept_plan: false,
@@ -21058,7 +21106,7 @@ impl Daemon {
         self.forget_queued_before(ticket, None, false, why, actor, dropped_by)
     }
 
-    /// `forget_queued`, sparing an ask queued after `cutoff` (epoch ms):
+    /// `forget_queued`, sparing an ask queued after writer order `cutoff`:
     /// an ack of words that went in earlier says nothing about it. When
     /// `acked_owed` is true, the prompt being acknowledged is one mesimon
     /// itself delivered, so peer asks (`from_board`) queued behind it stand.
@@ -21076,7 +21124,7 @@ impl Daemon {
         if !self.queued.iter().any(eligible) {
             return false;
         }
-        if self.queued.iter().any(|q| eligible(q) && !forgotten_by_ack(q.queued_at, cutoff)) {
+        if self.queued.iter().any(|q| eligible(q) && !forgotten_by_ack(q.queued_order, cutoff)) {
             return false;
         }
         let taken = if acked_owed {
@@ -21289,8 +21337,7 @@ impl Daemon {
                 if self.refused_for_person != Some(id) {
                     self.control_cancel(id);
                 }
-            } else if !self.parked(id)
-                && !self.mod_words_owed(id)
+            } else if !self.control_input_waits(id)
                 && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(s) if s == id))
             {
                 // Words down the mod wait for its bridge to take them
@@ -27830,6 +27877,7 @@ mod queued_person_push_tests {
             cwd,
             text: "mesimon-probe-966 words".into(),
             queued_at: now_ms(),
+            queued_order: crate::server::next_delivery_order(),
             by: None,
             sends: false,
             accept_plan: false,
@@ -29222,14 +29270,14 @@ mod ack_cutoff_tests {
         let mut launch = Owed::launch(ulid::Ulid::nil(), words, Ack::PROMPT);
         assert_eq!(launch.sent_at, None, "parked words have not gone in");
         // An ask queued between the entry's birth and the paste.
-        let between = launch.screen_after + 1_000;
-        launch.sent_at = Some(between + 1_000);
-        assert!(forgotten_by_ack(between, launch.sent_at), "it was there before the words");
-        assert!(!forgotten_by_ack(between + 2_000, launch.sent_at), "a follow-up stays");
+        let between = super::next_delivery_order();
+        launch.mark_sent(5_000);
+        assert!(forgotten_by_ack(between, Some(launch.sent_order)));
+        let follow_up = super::next_delivery_order();
+        assert!(!forgotten_by_ack(follow_up, Some(launch.sent_order)));
         let pasted = Owed::pasted(ulid::Ulid::nil(), Ack::PROMPT, 5_000);
-        assert_eq!(pasted.sent_at, Some(5_000), "a live paste is stamped as it goes in");
-        assert!(forgotten_by_ack(5_000, pasted.sent_at));
-        assert!(!forgotten_by_ack(5_001, pasted.sent_at));
+        assert_eq!(pasted.sent_at, launch.sent_at, "same millisecond");
+        assert!(forgotten_by_ack(follow_up, Some(pasted.sent_order)));
         assert!(forgotten_by_ack(u64::MAX, None), "a person's own prompt talks past any");
     }
 }
@@ -30432,6 +30480,7 @@ mod crown_checkout_tests {
             cwd: d.paths.repo_root.display().to_string(),
             text: "continue".into(),
             queued_at: now_ms(),
+            queued_order: crate::server::next_delivery_order(),
             by: Some(crown),
             sends: true,
             accept_plan: false,
@@ -31302,6 +31351,7 @@ mod crown_checkout_tests {
             cwd: d.paths.repo_root.display().to_string(),
             text: "continue the investigation".into(),
             queued_at: t0,
+            queued_order: crate::server::next_delivery_order(),
             by: Some(crown_t),
             sends: true,
             accept_plan: false,
