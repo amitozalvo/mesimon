@@ -2800,6 +2800,254 @@ fn an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes() {
     });
 }
 
+fn start_review_crown(bed: &Bed) -> (TestClient, ulid::Ulid, uuid::Uuid) {
+    let mut c = bed.h.client("agy-crown-review");
+    agy_board(&mut c);
+    for cmd in [
+        Command::SetMcpTools { on: true },
+        Command::SetCrownMode { mode: CrownMode::Autonomous },
+        Command::SetCrownBudget { budget: 2 },
+    ] {
+        assert!(matches!(c.request(cmd), Response::Ok));
+    }
+    let crown = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let Response::Spawned { id, .. } = start(&mut c, crown, true) else { panic!("agy crown") };
+    bed.await_prompt(0, "turn", "Coordinate");
+    c.await_state(id, "crown working", |s| *s == SessionState::Running);
+    (c, crown, id)
+}
+
+fn answer_print_hand(c: &mut TestClient, crown: ulid::Ulid, id: uuid::Uuid) {
+    let cmd = serde_json::from_value(serde_json::json!({
+        "cmd":"agent_hand", "operation":uuid::Uuid::new_v4(), "reason":"Which proof?",
+        "ask":{"kind":"question","why":"The print job needs a label."}
+    }))
+    .unwrap();
+    let Response::HandReceipt { receipt } = c.send(Principal::Agent { session: id }, cmd) else {
+        panic!("crown hand")
+    };
+    let cmd = serde_json::from_value(serde_json::json!({
+        "cmd":"send_hand_answers", "ticket":crown, "operation":uuid::Uuid::new_v4(),
+        "answers":[{"id":receipt.id,"revision":receipt.revision,"kind":"answer","text":"Proof 2"}]
+    }))
+    .unwrap();
+    let reply = c.request(cmd);
+    assert!(matches!(reply, Response::HandReceipt { .. }), "{reply:?}");
+}
+
+fn raise_print_worker(c: &mut TestClient, id: uuid::Uuid) -> String {
+    c.request(Command::SetAgentProvider { provider: AgentProvider::ClaudeCode });
+    let worker = ticket(c, "Print proof");
+    let key = c.key_of(worker);
+    let reply = c.crown_start(id, &key, "shared_checkout");
+    assert!(matches!(reply, Response::AgentStarted { .. }), "{reply:?}");
+    let wid = c.board().live_agent(worker).unwrap().id;
+    c.send(
+        Principal::Agent { session: wid },
+        Command::AgentRaiseHand { reason: "Proof ready".into() },
+    );
+    key
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CrownInput {
+    Wake,
+    Answer,
+}
+use CrownInput::{Answer as HandAnswer, Wake};
+
+/// Drive the two delivery roads against the same pane, in arrival order.
+fn crown_review_delivery(cue: &str, inputs: &[CrownInput]) {
+    let Some(bed) = Bed::boot("agy-crown-review-delivery", true) else { return };
+    let (mut c, crown, id) = start_review_crown(&bed);
+    let seat = c.record(id);
+    let answer = inputs.contains(&HandAnswer);
+    let wake = inputs.contains(&Wake);
+    let mut key = String::new();
+    for input in inputs {
+        match input {
+            HandAnswer => answer_print_hand(&mut c, crown, id),
+            Wake => {
+                key = raise_print_worker(&mut c, id);
+                wait_until(Duration::from_secs(15), "wake owed while crown works", || {
+                    feed_count(&bed.h, "crown_wake_held:busy", crown) > 0
+                });
+            }
+        }
+    }
+    let review = matches!(cue, "plan-before-title" | "lost-title");
+    bed.cue_with(if review { "plan-before-title" } else { cue }, "# Review the proof");
+    let skipped = || bed.jsonl::<serde_json::Value>("agy-survey.jsonl").len();
+    let mut first = 1;
+    if review {
+        wait_until(Duration::from_secs(10), "feedback write witnessed", || {
+            !bed.h.dir.join("agy-cue/plan-before-title").exists()
+        });
+        // Hold the title across multiple real queue drains, first with the box,
+        // then with the survey replacing it.
+        for screen in ["closed tray", "survey over the tray"] {
+            std::thread::sleep(Duration::from_secs(4));
+            assert_eq!(bed.prompts().len(), 1, "delivery entered the {screen} before Title");
+            assert_eq!(skipped(), 0);
+            if screen == "closed tray" {
+                bed.cue("survey");
+            }
+        }
+        if cue != "lost-title" {
+            bed.cue("review-title");
+        }
+        c.await_state(id, "genuine review surfaced", |s| {
+            *s == SessionState::RequiresAction { reason: Reason::Plan }
+        });
+        if cue == "lost-title" {
+            let rec = c.record(id);
+            assert!(rec.agy_pane_review());
+            assert_eq!(rec.agy_review_count, 0);
+            assert_eq!(rec.detail.as_deref(), Some("review in agy's pane"));
+        }
+        bed.cue("clear-survey");
+        wait_until(Duration::from_secs(3), "person cleared the survey", || {
+            !bed.h.dir.join("agy-cue/clear-survey").exists()
+        });
+        bed.keys(&seat, &["C-r", "y"]);
+        bed.await_prompt(1, "turn", "[Approved] implementation_plan.md");
+        first += 1;
+        bed.cue("stop");
+    } else if cue == "report-tray" {
+        // The informational tray permits both deliveries without a decision.
+    } else {
+        wait_until(Duration::from_secs(3), "survey cue read", || {
+            !bed.h.dir.join("agy-cue").join(cue).exists()
+        });
+        bed.cue("stop");
+        wait_until(Duration::from_secs(15), "guarded survey skip", || skipped() == 1);
+        if cue == "sticky-survey" {
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(skipped(), 1);
+            assert_eq!(bed.prompts().len(), 1);
+            bed.cue("clear-survey");
+        }
+    }
+    let count = usize::from(wake) + usize::from(answer);
+    for idx in first..first + count {
+        wait_until(Duration::from_secs(20), "pending input reached the crown", || {
+            bed.prompts().len() > idx
+        });
+        c.await_state(id, "crown received the input", |s| *s == SessionState::Running);
+        bed.cue("stop");
+    }
+    let prompts = bed.prompts();
+    let received = &prompts[first..];
+    assert_eq!(received.len(), count, "{received:?}");
+    assert_eq!(
+        received.iter().filter(|(road, s)| road == "turn" && s == "Proof 2").count(),
+        usize::from(answer)
+    );
+    if wake {
+        assert!(
+            received
+                .iter()
+                .any(|(road, s)| road == "turn" && s.contains(&key) && s.contains("Proof ready")),
+            "{received:?}"
+        );
+        wait_until(Duration::from_secs(5), "wake receipt flushed to feed", || {
+            feed_count(&bed.h, "crown_wake_delivered", crown) == 1
+        });
+    }
+    if answer {
+        assert!(c.board().ticket(crown).unwrap().open_hands.is_empty(), "answer receipt");
+    }
+    assert!(bed.jsonl::<String>("agy-wrong-view.jsonl").is_empty());
+    assert_eq!(skipped(), usize::from(cue.ends_with("survey")));
+}
+
+#[test]
+fn a_crown_review_holds_delivery_before_its_title() {
+    crown_review_delivery("plan-before-title", &[HandAnswer, Wake]);
+}
+
+#[test]
+fn a_lost_review_title_surfaces_the_crowns_pane_decision() {
+    crown_review_delivery("lost-title", &[HandAnswer, Wake]);
+}
+
+#[test]
+fn a_crown_survey_skips_for_a_worker_wake_alone() {
+    crown_review_delivery("survey", &[Wake]);
+}
+
+#[test]
+fn a_crown_survey_skips_for_a_hand_answer_alone() {
+    crown_review_delivery("survey", &[HandAnswer]);
+}
+
+#[test]
+fn a_crown_survey_skips_once_when_both_deliveries_wait() {
+    crown_review_delivery("sticky-survey", &[HandAnswer, Wake]);
+}
+
+#[test]
+fn a_public_crown_tray_takes_both_deliveries() {
+    crown_review_delivery("report-tray", &[HandAnswer, Wake]);
+}
+
+#[test]
+fn a_crown_survey_takes_separate_turns_when_the_worker_wakes_first() {
+    crown_review_delivery("sticky-survey", &[Wake, HandAnswer]);
+}
+
+fn wake_behind_sending_answer(received: bool) {
+    let Some(bed) = Bed::boot("agy-crown-sending-answer", true) else { return };
+    let (mut c, crown, id) = start_review_crown(&bed);
+    std::fs::write(bed.h.dir.join("ignore-next-submit"), "").unwrap();
+    answer_print_hand(&mut c, crown, id);
+    bed.cue("stop");
+    wait_until(Duration::from_secs(15), "answer dispatched, invocation withheld", || {
+        bed.jsonl::<String>("agy-ignored-submit.jsonl") == ["Proof 2"]
+    });
+    let key = raise_print_worker(&mut c, id);
+    wait_until(Duration::from_secs(5), "wake held for the hand receipt", || {
+        feed_count(&bed.h, "crown_wake_held:ack", crown) == 1
+    });
+    assert_eq!(bed.prompts().len(), 1);
+    if received {
+        bed.cue("release-delayed-submit");
+        bed.await_prompt(1, "turn", "Proof 2");
+        wait_until(Duration::from_secs(5), "hand closed on receipt", || {
+            c.board().ticket(crown).unwrap().open_hands.is_empty()
+        });
+        bed.cue("stop");
+    } else {
+        wait_until(Duration::from_secs(40), "unconfirmed hand send timed out", || {
+            c.board().ticket(crown).unwrap().open_hands[0].status == "delivery_unknown"
+        });
+    }
+    let index = if received { 2 } else { 1 };
+    wait_until(Duration::from_secs(10), "wake starts its own native turn", || {
+        bed.prompts().get(index).is_some_and(|(road, s)| {
+            road == "turn"
+                && s.contains(&key)
+                && s.contains("Proof ready")
+                && !s.contains("Proof 2")
+        })
+    });
+    wait_until(Duration::from_secs(5), "wake receipt", || {
+        feed_count(&bed.h, "crown_wake_delivered", crown) == 1
+    });
+    assert_eq!(bed.prompts().len(), index + 1);
+}
+
+#[test]
+fn an_agy_crown_wake_follows_the_hand_answer_receipt() {
+    wake_behind_sending_answer(true);
+}
+
+#[test]
+fn an_agy_crown_wake_follows_a_hand_answer_timeout() {
+    wake_behind_sending_answer(false);
+}
+
 /// A dialog dismissed behind an artifact that asks nothing (T-1640): agy
 /// 1.5.21 reports the Esc as `reviewing`, the lead idle at its composer,
 /// and the phone's card goes with the dialog.

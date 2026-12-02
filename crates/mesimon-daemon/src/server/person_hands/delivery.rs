@@ -133,6 +133,7 @@ impl Daemon {
     fn ready_for_answer(&self, b: &Batch) -> bool {
         let id = b.dest.session;
         self.asker_available(b)
+            && !self.crown_review_pending(id)
             && self.session_takes_words(id)
             && !self.owed.contains_key(&id)
             && self.board.session(id).is_some_and(|s| {
@@ -193,6 +194,9 @@ impl Daemon {
             let sid = rec.sid16();
             let key = rec.pane_key.clone();
             let kind = rec.kind;
+            let crown = (kind == SessionKind::Agy
+                && self.board.crown_holder().is_some_and(|t| t.id == b.ticket))
+            .then(|| rec.clone());
             let native = self.mod_speaks(rec.id, "submit");
             let tx = self.tx.clone();
             let backend = self.backend.clone();
@@ -206,13 +210,32 @@ impl Daemon {
                     Probe::Native
                 } else {
                     let pane = steer::target(&backend, &sid, key.as_deref()).ok();
-                    let clear = pane.filter(|pane| {
-                        backend.has_clients(&format!("={sid}")).ok() == Some(false)
-                            && backend
-                                .capture_input_screen(pane)
-                                .is_ok_and(|s| answer_box_empty(kind, &s))
-                    });
-                    clear.map_or(Probe::Busy, Probe::Pane)
+                    match pane {
+                        Some(pane)
+                            if backend.has_clients(&format!("={sid}")).ok() == Some(false) =>
+                        {
+                            match backend.capture_input_screen(&pane) {
+                                Ok(s)
+                                    if crown.is_some()
+                                        && crate::plan_dialog::survey_on_screen(
+                                            &s.lines.join("\n"),
+                                        ) =>
+                                {
+                                    Probe::Survey
+                                }
+                                Ok(s)
+                                    if answer_box_empty(kind, &s)
+                                        && !crown.as_ref().is_some_and(|r| {
+                                            crate::agents::agy::artifacts::holds_input(r, &s)
+                                        }) =>
+                                {
+                                    Probe::Pane(pane)
+                                }
+                                _ => Probe::Busy,
+                            }
+                        }
+                        _ => Probe::Busy,
+                    }
                 };
                 let _ = tx.send(Msg::AnswerProbed(b, key, result));
             });
@@ -227,6 +250,13 @@ impl Daemon {
         }
         match probe {
             Probe::Busy => return,
+            Probe::Survey => {
+                if self.board.crown_holder().is_some_and(|t| t.id == b.ticket) {
+                    self.skip_agy_survey(id);
+                }
+                return;
+            }
+            Probe::Pane(_) => self.agy_survey_gone(id),
             Probe::Stale => {
                 self.set_batch(&b, "queued", "stale", None);
                 return;
@@ -580,6 +610,7 @@ pub(in crate::server) fn check_targets(
     asks.iter().all(|check| check.bound() && crate::forge::verify_ask(repo, path, &check.ask))
 }
 pub(in crate::server) enum Probe {
+    Survey,
     Busy,
     Stale,
     Native,

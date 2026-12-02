@@ -212,6 +212,24 @@ pub(super) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
     !feedback_since(brain, lead, rec.agy_tray_since)
 }
 
+/// The live tray line immediately above a survey or composer. A count
+/// alone never authorizes delivery through the tray (T-1640).
+pub(crate) fn holds_input(rec: &SessionRecord, screen: &mesimon_backend_tmux::InputScreen) -> bool {
+    if rec.agy_artifact != AgyArtifact::Unseen
+        || rec.agy_review_count > 0
+        || rec.agy_parked_review.is_some()
+    {
+        return true;
+    }
+    let banner = "1 artifact · /artifact to review";
+    let above_box = crate::agents::claude::composer::agy_composer_bounds(screen)
+        .and_then(|(top, _)| top.checked_sub(1))
+        .and_then(|i| screen.lines.get(i))
+        .is_some_and(|s| s.trim() == banner);
+    (above_box || crate::plan_dialog::survey_has_review(&screen.lines.join("\n")))
+        && !tray_only(rec, &home().join("brain"))
+}
+
 /// Whether a sidecar in the lead's folder modified at or after `since_ms`
 /// asks for feedback. Only one read whole says so: a sidecar caught half
 /// written must not hold the seat on a plan until the next prompt, and the

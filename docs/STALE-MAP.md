@@ -59176,3 +59176,30 @@ The candidate starts at `5f92faf2`. Its release notes cover the range from
 the unstable.1 tag at `acfb18af`, including the intervening changes that
 still carried the unstable.1 workspace version. Pre-bump all-target Clippy
 passed without source edits.
+
+## Worker wakes and hand answers on a crowned agy seat (T-1697, 2026-12-02)
+
+The owner chose board hands for a crowned agy's decisions. The artifact remains readable with
+`UserFacing: true, RequestFeedback: false`. An uncrowned research seat can still request
+agy review. A genuine review still belongs to the person. The wake, hand-answer and survey-skip
+paths honor a witnessed request before the reviewing title arrives. If the title is lost, ten
+seconds of input readiness plus the next sweep expose the existing “review in agy's pane” Plan
+action. The native decision releases the inputs. The normal `Stop` still reports the turn's end.
+
+T-1609's ordinary paste already skipped agy's CLI survey. A wake stopped earlier at the
+ready-box check, and the hand-answer worker treated the survey as busy. Both can now reserve the
+same skip on the writer. The worker reads the physical pane again and tmux checks the selected
+pane, attachment, mode and skip choices at the key. A survey that persists gets one digit.
+
+A shared skip alone left another race. Fake agy recorded the wake sentence and `Proof 2` in
+one invocation after the composer reopened. The crowned agy wake now waits while that seat's hand
+answer is sending. Its receipt, failure or existing 30-second timeout releases the hold. Both
+arrival orders produced separate native invocations. General serialization belongs to T-1677,
+multiple outstanding reviews to T-1408 and the held-wake card indication to T-1696.
+
+The live agy rig on `gemini-4-neon-high` wrote a readable proposal with native feedback off
+and raised the finish choice as a hand. The fixture's daemon needs the same artifact directory
+as its provider to recognize that informational tray. The first run omitted the fixture link
+and surfaced Plan despite the public sidecar. The corrected run passed
+(`target/rig/agy/20261202T202452Z/verdicts.json`). The 103 agy and plan-accept e2es passed,
+including late and missing titles, both arrival orders, and receipt and timeout release.

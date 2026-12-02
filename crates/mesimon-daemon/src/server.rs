@@ -49,6 +49,11 @@ use crownwake::{CrownWake, ProbeWhy, TurnAsk, TurnProbe, WakeCause};
 /// and their bytes.
 type Images = Vec<(mesimon_core::attachment::Attachment, Vec<u8>)>;
 
+struct SurveySkip {
+    pane: String,
+    sent: bool,
+}
+
 /// What a ticket is minted with — the argument to `Daemon::mint_full`, the
 /// one builder every minting road shares (T-243).
 pub(crate) struct Mint {
@@ -572,6 +577,7 @@ struct WorktreeSample {
 
 enum Msg {
     AnswerLocated(ulid::Ulid, String, u64, mesimon_core::person_hand::Occurrence),
+    AgySurveySkipped(uuid::Uuid, String, bool),
     AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
     AnswerUnknown(person_hands::delivery::Batch),
     AnswerChecked(
@@ -1312,7 +1318,7 @@ pub struct Daemon {
     /// The pane an agy seat's feedback survey had its `0` pressed in
     /// (T-1609): once per survey, so a survey that stays is never pressed
     /// again; forgotten when a read shows no survey.
-    agy_survey_pressed: HashMap<uuid::Uuid, Option<String>>,
+    agy_survey_pressed: HashMap<uuid::Uuid, SurveySkip>,
     /// A Claude seat's failed turn, by when the board saw it fail (T-936):
     /// what a refined reason names, while the seat stays failed.
     failing: HashMap<uuid::Uuid, String>,
@@ -2075,6 +2081,7 @@ pub fn run(paths: Paths) -> Result<()> {
         );
         let what: std::borrow::Cow<'static, str> = match &msg {
             Msg::AnswerLocated(..)
+            | Msg::AgySurveySkipped(..)
             | Msg::AnswerProbed(..)
             | Msg::AnswerUnknown(..)
             | Msg::AnswerChecked(..) => "ticket answer".into(),
@@ -2143,6 +2150,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::AnswerLocated(ticket, id, ms, location) => {
                 d.record_answer_location(ticket, &id, ms, location)
             }
+            Msg::AgySurveySkipped(id, pane, sent) => d.agy_survey_skipped(id, pane, sent),
             Msg::AnswerProbed(batch, key, probe) => d.answer_probed(batch, key, probe),
             Msg::AnswerUnknown(batch) => d.answer_unknown(batch),
             Msg::AnswerChecked(env, specs, reply, stream, ok) => {
@@ -5101,6 +5109,7 @@ impl Daemon {
             changed |= stage!(self, "rescue_silent_mods", self.rescue_silent_mods(now));
             self.want_owed_screens(now);
             self.want_agy_thoughts();
+            changed |= self.surface_pending_crown_review(now);
             changed |= stage!(self, "settle_owed", self.settle_owed(now));
             changed |= stage!(self, "prefill_agy_titles", self.prefill_agy_titles(now));
             changed |= stage!(self, "settle_crown_asks", self.settle_crown_asks());
@@ -13196,7 +13205,27 @@ impl Daemon {
             return Some(WakeHold::Ack);
         }
         match self.seat_of(crown) {
-            QueuedSeat::Pane(id) if !self.session_takes_words(id) => Some(WakeHold::Busy),
+            // The hand road commits "sending" before it dispatches its paste.
+            // Its own receipt, failed send or timeout retires that reservation.
+            QueuedSeat::Pane(id)
+                if self.session_kind(id) == SessionKind::Agy
+                    && self.board.ticket(crown).is_some_and(|t| {
+                        t.open_hands.iter().any(|h| {
+                            h.status == "sending"
+                                && h.responses
+                                    .last()
+                                    .and_then(|r| r.recipient.as_ref())
+                                    .is_some_and(|dest| dest.session == id)
+                        })
+                    }) =>
+            {
+                Some(WakeHold::Ack)
+            }
+            QueuedSeat::Pane(id)
+                if self.crown_review_pending(id) || !self.session_takes_words(id) =>
+            {
+                Some(WakeHold::Busy)
+            }
             QueuedSeat::Pane(id) => self.person_hold(id).map(WakeHold::Person),
             QueuedSeat::Wake(_) => None,
             QueuedSeat::Start(_) => Some(WakeHold::NoSeat),
@@ -13529,6 +13558,12 @@ impl Daemon {
             QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => id,
             QueuedSeat::Start(_) => return false,
         };
+        let by = Principal::Automation { rule: "crown_wake".into() };
+        if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied() {
+            self.crown_wakes.clear();
+            self.feed.board("automation", "crown_wake_failed", Some(crown));
+            return true;
+        }
         // A pane is pasted into only on the sample that just landed, its
         // clients and the crown's box read together (`person_read_at`): the
         // stage's own pass asks for that sample, and its landing delivers,
@@ -13550,24 +13585,32 @@ impl Daemon {
             let kind = self.session_kind(id);
             if crate::agents::pastes(kind) {
                 use crate::agents::claude::composer::Composer;
-                let empty = self.screens.get(&sid).is_some_and(|(_, screen)| {
-                    if kind == SessionKind::Agy {
-                        crownwake::agy_wake_composer_ready(screen)
-                    } else {
-                        crate::agents::read_box(kind, screen) == Composer::Empty
+                let empty = if kind == SessionKind::Agy {
+                    let screen = self.screens.get(&sid).map(|(_, screen)| screen);
+                    let survey = screen
+                        .is_some_and(|s| crate::plan_dialog::survey_on_screen(&s.lines.join("\n")));
+                    let ready = screen.is_some_and(|s| {
+                        crownwake::agy_wake_composer_ready(s)
+                            && self.board.session(id).is_some_and(|rec| {
+                                !crate::agents::agy::artifacts::holds_input(rec, s)
+                            })
+                    });
+                    if survey {
+                        self.skip_agy_survey(id);
+                    } else if ready {
+                        self.agy_survey_gone(id);
                     }
-                });
+                    ready
+                } else {
+                    self.screens.get(&sid).is_some_and(|(_, screen)| {
+                        crate::agents::read_box(kind, screen) == Composer::Empty
+                    })
+                };
                 if !empty {
                     self.want_person(&sid);
                     return false;
                 }
             }
-        }
-        let by = Principal::Automation { rule: "crown_wake".into() };
-        if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied() {
-            self.crown_wakes.clear();
-            self.feed.board("automation", "crown_wake_failed", Some(crown));
-            return true;
         }
         let text = self.crown_wake_text();
         let telling = self.telling();
@@ -18343,26 +18386,108 @@ impl Daemon {
     fn agy_box_unready(
         &mut self,
         id: uuid::Uuid,
-        sid: &str,
-        ticket: ulid::Ulid,
         screen: Option<&mesimon_backend_tmux::InputScreen>,
     ) -> Option<&'static str> {
         let why = agy_screen_unready(screen?);
-        if why != Some(AGY_SURVEY_OPEN) {
-            self.agy_survey_pressed.remove(&id);
+        if why == Some(AGY_SURVEY_OPEN) {
+            self.skip_agy_survey(id);
         } else {
-            let pane = self.pane_of(id);
-            if self.agy_survey_pressed.get(&id) != Some(&pane)
-                && matches!(
-                    self.backend.press_review_key(sid, "0"),
-                    Ok(mesimon_backend_tmux::ReviewKey::Sent)
-                )
-            {
-                self.agy_survey_pressed.insert(id, pane);
-                self.feed.board("daemon", "agy_survey_skipped", Some(ticket));
-            }
+            self.agy_survey_gone(id);
         }
         why
+    }
+
+    /// The feedback write is known, but agy's title has not supplied the review.
+    /// The tray also carries the witness across a daemon handover.
+    fn crown_review_pending(&self, id: uuid::Uuid) -> bool {
+        let Some(rec) = self.board.crown_holder().and_then(|t| self.board.pane_target(t.id)) else {
+            return false;
+        };
+        rec.id == id
+            && rec.kind == SessionKind::Agy
+            && rec.agy_review_count == 0
+            && (rec.agy_artifact != mesimon_core::board::AgyArtifact::Unseen
+                || rec.agy_tray.iter().any(|entry| {
+                    entry.feedback
+                        && Some(entry.lead.as_str()) == rec.agy_conversation_id.as_deref()
+                }))
+    }
+
+    /// A missed title cannot leave an input-ready crown silently waiting.
+    /// Expose the existing pane-only decision without manufacturing the
+    /// count or file binding that only a real title can supply.
+    fn surface_pending_crown_review(&mut self, now: u64) -> bool {
+        let Some(rec) = self.board.crown_holder().and_then(|t| self.board.pane_target(t.id)) else {
+            return false;
+        };
+        let id = rec.id;
+        if !self.crown_review_pending(id)
+            || !self.session_takes_words(id)
+            || now.saturating_sub(rec.state_changed_at.unwrap_or(0)) < 10_000
+        {
+            return false;
+        }
+        let source = "agy_review_title_missing";
+        let signal = Signal::Attention { reason: Reason::Plan };
+        self.observe_signal(id, &signal, now, source).is_some_and(|change| {
+            self.apply_change(
+                id,
+                &change,
+                Some(crate::agents::agy::artifacts::IN_PANE.into()),
+                Some(source),
+            )
+        })
+    }
+
+    fn agy_survey_gone(&mut self, id: uuid::Uuid) {
+        if self.agy_survey_pressed.get(&id).is_some_and(|skip| skip.sent) {
+            self.agy_survey_pressed.remove(&id);
+        }
+    }
+
+    /// One reservation for a standing survey, shared by ordinary pastes,
+    /// worker wakes and hand answers. Only a fresh physical-pane read can
+    /// turn the observation into a key.
+    fn skip_agy_survey(&mut self, id: uuid::Uuid) {
+        let Some(rec) = self.board.session(id) else { return };
+        let Some(pane) = rec.pane_key.clone() else { return };
+        if self.crown_review_pending(id)
+            || rec.agy_review_count != 0
+            || rec.agy_parked_review.is_some()
+            || self.agy_survey_pressed.get(&id).is_some_and(|s| s.pane == pane)
+        {
+            return;
+        }
+        let crowned = self.board.crown_holder().is_some_and(|t| t.id == rec.ticket);
+        self.agy_survey_pressed.insert(id, SurveySkip { pane: pane.clone(), sent: false });
+        let rec = rec.clone();
+        let backend = self.backend.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let sent = pane.split_once(':').is_some_and(|(_, physical)| {
+                backend.capture_input_screen_with_mode(physical).is_ok_and(|(s, mode)| {
+                    !mode
+                        && crate::plan_dialog::survey_on_screen(&s.lines.join("\n"))
+                        && !(crowned && crate::agents::agy::artifacts::holds_input(&rec, &s))
+                        && backend.skip_agy_survey(&rec.sid16(), &pane).unwrap_or(false)
+                })
+            });
+            let _ = tx.send(Msg::AgySurveySkipped(id, pane, sent));
+        });
+    }
+
+    fn agy_survey_skipped(&mut self, id: uuid::Uuid, pane: String, sent: bool) {
+        let Some(skip) = self.agy_survey_pressed.get_mut(&id).filter(|s| s.pane == pane) else {
+            return;
+        };
+        if sent {
+            skip.sent = true;
+            if let Some(rec) = self.board.session(id) {
+                self.feed.board("daemon", "agy_survey_skipped", Some(rec.ticket));
+            }
+        } else {
+            self.agy_survey_pressed.remove(&id);
+        }
     }
 
     /// `refuse_before_keys` for an agy screen not ready (T-1609): the same
@@ -18575,7 +18700,7 @@ impl Daemon {
             // paste into any other screen can be eaten whole. Its survey
             // gets its `0` first.
             if kind == SessionKind::Agy && foreground_idle && !agy_reviewing {
-                if let Some(why) = self.agy_box_unready(id, &sid, ticket, screen.as_ref()) {
+                if let Some(why) = self.agy_box_unready(id, screen.as_ref()) {
                     self.refuse_agy_unready(id, ticket, why);
                     return Err(format!("{why}{NOT_SENT}"));
                 }

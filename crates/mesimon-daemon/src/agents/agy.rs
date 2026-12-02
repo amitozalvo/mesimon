@@ -1060,6 +1060,13 @@ impl Agy {
                     && named.is_some()
                     && record.agy_review_count == 0
                 {
+                    if record.agy_artifact != AgyArtifact::Unseen
+                        && (record.on_plan_dialog() || record.agy_stop == AgyStop::Completed)
+                    {
+                        artifacts::end_review(record);
+                        result.metadata_changed = true;
+                        result.signal = Some(Signal::TurnEnded { outcome: TurnOutcome::Completed });
+                    }
                     result.metadata_changed |= artifacts::clear_tray(record);
                 }
             }

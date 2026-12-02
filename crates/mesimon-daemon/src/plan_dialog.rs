@@ -163,6 +163,12 @@ pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView>
 /// the survey's two rows, and at most three status lines under them, none a
 /// rule, a panel, a busy footer or a mode that does not review. Read from
 /// the tail, so an older composer box in scrollback cannot stand in for it.
+pub(crate) fn survey_has_review(screen: &str) -> bool {
+    let rows: Vec<_> = screen.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
+    survey_at_tail(&rows)
+        .is_some_and(|i| i > 0 && rows[i - 1] == "1 artifact · /artifact to review")
+}
+
 fn survey_view(screen: &str) -> Option<ArtifactView> {
     let rows: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let at = survey_at_tail(&rows)?;

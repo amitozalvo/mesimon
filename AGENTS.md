@@ -19,6 +19,8 @@ for the places a change touches, `.claude/skills/release/SKILL.md` for a release
   decision. *Process* rules — what to run, how often, how much to verify — are different:
   reevaluate a burdensome one by its original failure, current evidence, cost and a smaller
   effective alternative, and say so.
+- A crowned agy session publishes readable artifacts with `UserFacing: true, RequestFeedback: false`
+  and asks the person for decisions through `raise_hand`. This applies on every ticket.
 - Search `docs/STALE-MAP.md` for the affected feature or ticket and read the matching blocks;
   do not load the whole record. **Append a block when you ship something**: what changed, what
   was refuted and why. That is how a decision survives; routine edits need no essay.
@@ -30,7 +32,8 @@ how this repository works, not something mesimon the product does.
 
 - **RESEARCH: read-only.** Research and answer; edit no file, commit nothing, append no
   STALE-MAP block (this overrides "commit when done"). When the research gives a proposal, write
-  it up (on Claude Code or agy, an Artifact where a page fits; on agy, set `RequestFeedback: true`)
+  it up (on Claude Code or agy, an Artifact where a page fits; on an uncrowned agy seat, set
+  `RequestFeedback: true`)
   and `tag_ticket` READY, which replaces
   RESEARCH. With no proposal yet, keep RESEARCH and say what input from the person is missing.
 - **READY: the proposal waits for the person.** Still read-only; revise the proposal if asked.

@@ -588,6 +588,7 @@ def main():
         ignore = os.path.join(HERE, "ignore-next-submit")
         if os.path.exists(ignore):
             os.unlink(ignore)
+            st["ignored_submit"] = words
             log("agy-ignored-submit.jsonl", words)
             return
         if words == "/mcp":
@@ -727,7 +728,7 @@ def main():
                                     "modal": st["sign_in"] or st["dialog"]})
         if st.get("survey"):
             if data == b"0":
-                st["survey"] = False
+                st["survey"] = st.get("sticky_survey", False)
                 log("agy-survey.jsonl", {"key": "0"})
             else:
                 log("agy-wrong-view.jsonl", data.hex())
@@ -970,10 +971,16 @@ def main():
                 if cue == "signed-in":
                     st["sign_in"] = False
                     paint()
-                elif cue == "survey":
-                    st["survey"] = True
+                elif cue in ("survey", "sticky-survey", "clear-survey"):
+                    st["survey"] = cue != "clear-survey"
+                    st["sticky_survey"] = cue == "sticky-survey"
                     paint()
-                elif cue in ("plan", "plan-pair"):
+                elif cue == "release-delayed-submit":
+                    begin(st.pop("ignored_submit"), "turn")
+                    paint()
+                elif cue == "review-title":
+                    report("reviewing")
+                elif cue in ("plan", "plan-pair", "plan-before-title"):
                     artifact_dir = os.path.realpath(os.path.join(HERE, "agy-home", "brain", st["conversation"]))
                     os.makedirs(artifact_dir, exist_ok=True)
                     st["artifacts"] = (["walkthrough.md"] if cue == "plan-pair" else []) + ["implementation_plan.md"]
@@ -991,7 +998,8 @@ def main():
                     st["working"] = False
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
                     paint()
-                    report("reviewing")
+                    if cue != "plan-before-title":
+                        report("reviewing")
                 elif cue in ("report", "report-plan"):
                     # T-1410: a walkthrough meant for the person and asking
                     # nothing (the body is its text), then the turn's Stop;

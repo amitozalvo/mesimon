@@ -32,6 +32,8 @@ Case `crown-unconfirmed` (T-1609) sends the live agy crown's ask to a fixture
 worker that never takes its paste. The tick settles the ask `unknown`, and the
 case checks the crown's native wake naming the ask and why, and its reply.
 
+Case `crown-proposal` checks a readable proposal and the standing hand for its decision.
+
 Case `sign-in` launches agy with a disposable HOME, reads the board and
 get_ticket at the login chooser, and sends no keys.
 
@@ -64,7 +66,7 @@ COMMAND_CASES = {
     "crown-clear-background": ("/clear", ("background",)),
 }
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "crown-wake", "crown-quota", "crown-unconfirmed", "crown-tools", *COMMAND_CASES, "october", "november")
+         "background-ask", "crown-wake", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -269,6 +271,8 @@ class Case:
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, timeout=5)
         (self.repo / "README.md").write_text("Disposable agy acceptance fixture.\n")
+        if result["case"] == "crown-proposal":
+            shutil.copyfile(ROOT / "AGENTS.md", self.repo / "AGENTS.md")
         subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True, timeout=5)
         subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=rig", "-c", "user.email=rig@localhost",
                         "commit", "-qm", "fixture"], check=True, timeout=5)
@@ -282,7 +286,7 @@ class Case:
         # settings are written here; agy keeps its own home and sign-in.
         trust = guard.root / "agy-trust"
         trust.mkdir(mode=0o700)
-        if result["case"] in (*PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "october", "november"):
+        if result["case"] in (*PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "crown-proposal", "october", "november"):
             (trust / "brain").symlink_to(agy_home() / "brain", target_is_directory=True)
         if result["case"] in COMMAND_CASES:
             (trust / "conversations").symlink_to(
@@ -380,20 +384,26 @@ class Case:
         if self.result["case"] in ("crown-wake", "crown-quota", "crown-unconfirmed"):
             self.check_crown_wake()
             return
+        proposal = self.result["case"] == "crown-proposal"
         crown_tools = self.result["case"] == "crown-tools"
         background = self.result["case"] == "background-ask"
         command_ask = COMMAND_CASES.get(self.result["case"])
         title = ("Run the background task described on this ticket" if background else
+                 "Prepare the label proposal on this ticket" if proposal else
                  CROWN_TOOLS_TITLE if crown_tools else TITLE if self.args.live else "/mcp")
         ticket = self.request("create_ticket", column="TODO", title=title,
                               workspace="shared_checkout")["id"]
-        if crown_tools:
+        if crown_tools or proposal:
             self.request("set_crown_mode", mode="autonomous")
             self.request("crown_ticket", id=ticket)
         first_word = self.nonce if self.result["case"] == "brief" or crown_tools else "READY"
         note = (
             f"# Question\n\nReply with the word {first_word} and nothing else. "
             "Run no command and change no file.")
+        if proposal:
+            note = ("Read the repository's AGENTS.md. As crown, write a short, readable agy artifact "
+                    "named label-options.md comparing matte and gloss for a print run. "
+                    "Ask me to choose the finish before any implementation.")
         if background or self.result["case"] == "crown-clear-background":
             release = shlex.quote(str(self.repo / "release-task"))
             note = (
@@ -474,6 +484,20 @@ class Case:
         self.result["model"] = ", ".join(models)
         if crown_tools:
             self.mark("agy used the selected model", models == [self.args.model], self.result["model"])
+        if proposal:
+            self.mark("agy used the selected crown tier", models == [self.args.model], self.result["model"])
+            artifact = agy_home() / "brain" / conversation / "label-options.md"
+            sidecar = artifact.with_name(artifact.name + ".metadata.json")
+            metadata = json.loads(sidecar.read_text()) if sidecar.is_file() else {}
+            body = artifact.read_text().lower() if artifact.is_file() else ""
+            self.mark("readable artifact compares both finishes", "matte" in body and "gloss" in body)
+            self.mark("public artifact asks for no native review",
+                      metadata.get("userFacing") is True and not metadata.get("requestFeedback"))
+            ticket_row = next(t for t in self.client.board()["tickets"] if t["id"] == ticket)
+            hands = [h for h in ticket_row.get("open_hands", []) if h.get("by") == "agent:" + self.sid]
+            self.mark("crown raised a hand for the finish", any(
+                "matte" in json.dumps(h).lower() and "gloss" in json.dumps(h).lower() for h in hands))
+            return
         if self.result["case"] == "file":
             replied = any(self.nonce in row.get("content", "") for row in rows if row.get("type") == "PLANNER_RESPONSE")
             self.mark("agy replies with the word held only in the file", replied)
@@ -1142,8 +1166,8 @@ def run(repo, args, parser):
     print(f"agy rig: {', '.join(cases)}; {'live' if args.live else 'no model call'}", flush=True)
     if args.lay:
         return 0
-    if "crown-tools" in cases and (not args.live or not args.model):
-        parser.error("crown-tools requires --live and --model to verify the first turn")
+    if {"crown-tools", "crown-proposal"}.intersection(cases) and (not args.live or not args.model):
+        parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
                   "crown-wake", "crown-quota", "crown-unconfirmed", "october",
                   "november"}.intersection(cases)

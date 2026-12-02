@@ -660,6 +660,36 @@ impl TmuxBackend {
         }
     }
 
+    /// The survey worker has just read this physical pane. At the key edge
+    /// the session must still select it, unattached, out of mode, and still
+    /// showing the skip choices. A new active split is a different target.
+    pub fn skip_agy_survey(&self, sid: &str, key: &str) -> Result<bool> {
+        let (pid, pane) = key.split_once(':').context("missing pane key")?;
+        anyhow::ensure!(
+            sid.len() == 16
+                && sid.bytes().all(|b| b.is_ascii_hexdigit())
+                && pid.parse::<u32>().is_ok()
+                && pane
+                    .strip_prefix('%')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+            "invalid survey target"
+        );
+        let original = format!("#{{==:{},{key}}}", conf::PANE_KEY);
+        let free = "#{&&:#{==:#{session_attached},0},#{==:#{pane_in_mode},0}}";
+        let choices = "#{C/r:^[[:space:]]*\\[1\\] Good[[:space:]]+\\[2\\] Fine[[:space:]]+\\[3\\] Bad[[:space:]]+\\[0\\] Skip[[:space:]]*$}";
+        let guard = format!("#{{&&:{original},#{{&&:{free},{choices}}}}}");
+        let result = self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            &format!("={sid}:"),
+            &guard,
+            &format!("send-keys -t {pane} 0"),
+            "display-message -p held",
+        ])?;
+        Ok(result.trim().is_empty())
+    }
+
     pub fn dialog_key(&self, sid16: &str, key: DialogKey) -> Result<()> {
         let key = match key {
             DialogKey::Up => "Up",
@@ -1643,6 +1673,58 @@ mod tests {
         for key in ["C-r", "y", "n"] {
             assert!(matches!(be.press_review_key(sid, key).unwrap(), ReviewKey::InMode));
         }
+        be.kill_server().unwrap();
+    }
+
+    #[test]
+    fn survey_skip_checks_the_target_and_visible_choices_at_dispatch() {
+        use std::process::Stdio;
+        let f = fixture("survey-key", "t.sock");
+        let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let sid = "abc1234567890123";
+        let program = r#"import os, tty
+tty.setraw(0)
+os.write(1, b'[1] Good  [2] Fine  [3] Bad  [0] Skip')
+while True:
+    key = os.read(0, 1)
+    os.write(1, b'\x1b[2J\x1b[H> ' + key)
+"#;
+        let argv = ["python3".into(), "-c".into(), program.into()];
+        let original = be.spawn(sid, &f.dir, &argv).unwrap();
+        let wait_for = |word: &str| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !be.capture_input_screen(sid).unwrap().lines.iter().any(|s| s.contains(word)) {
+                assert!(std::time::Instant::now() < until, "missing {word}");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        };
+        wait_for("[0] Skip");
+        be.run(&["copy-mode", "-t", sid]).unwrap();
+        assert!(!be.skip_agy_survey(sid, &original).unwrap());
+        be.run(&["send-keys", "-t", sid, "-X", "cancel"]).unwrap();
+        let mut client = be
+            .tmux()
+            .args(["-C", "attach", "-t", sid])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while !be.has_clients(sid).unwrap() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(!be.skip_agy_survey(sid, &original).unwrap());
+        drop(client.stdin.take());
+        client.wait().unwrap();
+        assert!(be.skip_agy_survey(sid, &original).unwrap());
+        wait_for("> 0");
+        assert!(!be.skip_agy_survey(sid, &original).unwrap(), "composer restored");
+        be.kill_session(sid).unwrap();
+        let replacement = be.spawn(sid, &f.dir, &argv).unwrap();
+        wait_for("[0] Skip");
+        assert!(!be.skip_agy_survey(sid, &original).unwrap(), "same session name, new pane");
+        assert!(be.skip_agy_survey(sid, &replacement).unwrap());
         be.kill_server().unwrap();
     }
 
