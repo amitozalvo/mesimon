@@ -3231,6 +3231,15 @@ fn a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed() {
     let h = &bed.h;
     let mut c = TestClient::connect(&h.paths.orch_sock());
     let (_sid, crown, key) = idle_agy_worker(&bed, &mut c);
+    let crown_ticket = c.board().session(crown).unwrap().ticket;
+    if test_road() == "mod" {
+        // The mod takes the worker's first finish even at the sleep stub.
+        // Its prompt hook releases the shared checkout for the idle ask.
+        wait_until(Duration::from_secs(10), "the first finish reached the crown", || {
+            feed_count(h, "crown_wake_delivered", crown_ticket) == 1
+        });
+        h.one_turn(&mut c, crown);
+    }
     std::fs::write(h.dir.join("ignore-next-submit"), "").unwrap();
     let words = "Reply with mango.";
     let Response::AgentAsked { asked: Some(ask), .. } =
@@ -3241,6 +3250,8 @@ fn a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed() {
     wait_until(Duration::from_secs(10), "agy took the keys and ran nothing", || {
         bed.jsonl::<String>("agy-ignored-submit.jsonl") == [words]
     });
+    // Hold the crown in a turn so its pending wake can be inspected on either road.
+    h.prompt_turn(&mut c, crown);
     let named = format!("\"ask\":\"{} unknown\"", ask.ask);
     let owed = || {
         h.feed()
@@ -3250,22 +3261,25 @@ fn a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed() {
     };
     // agy's words wait 30 s for their invocation (T-1588), then the tick.
     wait_until(Duration::from_secs(50), "the crown is owed the lost ask", || owed() == 1);
-    let read = c.agent_read(crown, &key).unwrap().asked.unwrap();
-    assert_eq!((&read.ask, read.status.as_str()), (&ask.ask, "unknown"));
-    // The stand-in crown never confirms a wake, so the sentence stands on
-    // its card: the lost ask, its id and why.
     let lost = format!(
         "{key} \"Start here\" did not confirm your ask (ask {}: unknown — delivery is no longer \
          tracked; the agent's receipt was not confirmed)",
         ask.ask
     );
-    let crown_ticket = c.board().session(crown).unwrap().ticket;
     wait_until(Duration::from_secs(30), "the crown's line names the lost ask", || {
         pending_of(&mut c, Some(crown_ticket)).iter().any(|p| {
             p.action == PendingAction::CrownWake
                 && p.text.as_deref().is_some_and(|t| t.contains(&lost))
         })
     });
+    if test_road() == "mod" {
+        h.end_turn(&mut c, crown);
+        wait_until(Duration::from_secs(10), "the lost ask reached the crown", || {
+            feed_count(h, "crown_wake_delivered", crown_ticket) == 2
+        });
+    }
+    let read = c.agent_read(crown, &key).unwrap().asked.unwrap();
+    assert_eq!((&read.ask, read.status.as_str()), (&ask.ask, "unknown"));
     assert_eq!(bed.prompts().len(), 1, "the words were never pasted again");
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(owed(), 1, "owed once");

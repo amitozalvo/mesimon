@@ -5842,22 +5842,25 @@ impl AskWorker {
         Some(worker)
     }
 
-    fn take_wake(&mut self) {
+    fn take_wake(&mut self) -> String {
         let head = format!("{} \"mesimon-probe-938 worker\"", self.kw);
+        let mut wake = None;
         wait_until(
             std::time::Duration::from_secs(10),
             "a new worker wake in the crown's pane",
             || {
-                std::fs::read_to_string(&self.crown_log)
+                wake = std::fs::read_to_string(&self.crown_log)
                     .unwrap_or_default()
                     .lines()
                     .filter(|line| line.contains(&head))
-                    .count()
-                    > self.wakes_taken
+                    .nth(self.wakes_taken)
+                    .map(str::to_owned);
+                wake.is_some()
             },
         );
         self.wakes_taken += 1;
         self.h.one_turn(&mut self.c, self.sa);
+        wake.unwrap()
     }
 
     fn start(&mut self) {
@@ -6223,15 +6226,23 @@ fn a_crown_ask_tracks_the_pane_and_the_paste_after_a_refused_submit() {
         Response::Spawned { .. } => {}
         other => panic!("the wake: {other:?}"),
     }
-    worker.turn();
-    worker.take_wake();
+    // Take the lost-ask notification before starting the successor's turn.
+    let lost = worker.take_wake();
     let gone = worker.asked();
     assert_eq!((gone.status.as_str(), gone.ask.as_str()), ("unknown", handed.ask.as_str()));
     assert!(gone.why.contains("replaced"), "{gone:?}");
     assert!(
-        !worker.h.got().contains(&format!("ask {}", handed.ask)),
-        "the successor's turn carries none of it: {}",
-        worker.h.got()
+        lost.contains(&format!(
+            "did not confirm your ask (ask {}: unknown — {})",
+            gone.ask, gone.why
+        )),
+        "{lost}"
+    );
+    worker.turn();
+    let finished = worker.take_wake();
+    assert!(
+        finished.contains("finished its turn") && !finished.contains(&handed.ask),
+        "the successor's turn carries none of the old ask: {finished}"
     );
     let next = ask_receipt(worker.ask("mesimon-probe-9394 after", Deliver::Idle));
     assert_ne!(next.ask, handed.ask, "no permanent block");

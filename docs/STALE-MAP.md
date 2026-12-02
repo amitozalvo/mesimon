@@ -59082,3 +59082,16 @@ passed all 4,800 active tests after the parallel run failed
 two timed out in the batch and passed when rerun one at a time:
 `a_codex_expectation_outlives_a_restart_by_its_turn_id` and
 `a_mod_launch_takes_its_whole_prompt_with_no_composer_and_a_live_prompt_likewise`.
+
+## Mod-road crown wakes in the pane replacement and lost agy ask tests (T-1689, 2026-12-02)
+
+Both failures reproduced on `3659c942`. After pane replacement, the crown received the
+T-1609 loss notification with the old ask ID. The test rejected that ID anywhere in the
+combined pane log. It now checks the loss and its reason at the crown, then runs the
+successor's turn and checks that its own finish omits the ID.
+
+The agy worker's first finish reached the sleep-stub Claude crown through its mod.
+The stub emitted no prompt hook, so the shared checkout held the idle ask past the
+test's ten-second wait for agy's keys. The fixture now completes that first crown turn
+on mod. Once agy ignores the ask, a busy crown keeps the exact lost-ask sentence on
+its card for inspection on both roads. Ending that turn on mod also verifies delivery.
