@@ -20,12 +20,12 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
-EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
+EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
             "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
-         "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
+         "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
@@ -1790,6 +1790,8 @@ def adapter(base):
                           session["state"] == {"state": "idle", "stop_reason": "interrupted"}
                           and ticket["column"] == "IN PROGRESS")
                 return
+            if self.args.case == "attached-resend":
+                return self.attached_resend()
             if self.args.case == "steer":
                 return self.steer()
             if self.args.case == "shell":
@@ -1891,6 +1893,59 @@ def adapter(base):
                       and s.get("codex_turn_id") not in (None, turn)
                       and s["state"] != {"state": "requires_action", "reason": "plan"}
                       and "Implement this plan?" not in p, timeout=90)
+
+        def attached_resend(self):
+            # The native relay sees turn/completed before the board commits idle.
+            # Address a normal prompt to that closing turn. Require the actual
+            # refusal receipt before exercising the person's resend command.
+            sid = self.start("Run sleep 8 once, then reply READY. Do not change files.")
+            session, _, _ = self.wait(sid, "opening turn is running",
+                                      lambda s, t, p: s["state"]["state"] == "running"
+                                      and s.get("codex_turn_id") and not s.get("pending_submit"))
+            ticket, turn = session["ticket"], session["codex_turn_id"]
+            relay = self.runtime / ("cdx-" + sid.replace("-", "")[:16] + ".json")
+            png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8Dw"
+                   "HwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
+            upload = self.request("upload_attachment", offset=0, data=png, complete=True)["upload"]
+            token = "RESEND_" + uuid.uuid4().hex[:12]
+            words = f"Layout feedback\n  [Image #1](mesimon-attachment:{upload})\nReply exactly {token}."
+            self.reserve_turn()
+            end = time.monotonic() + 60
+            while time.monotonic() < end:
+                snap = json.loads(relay.read_text())
+                if snap.get("turn_id") == turn and snap["state"]["state"] == "idle":
+                    break
+                time.sleep(0.01)
+            else:
+                raise Inconclusive("closing native turn was not observed")
+            self.calls += 1
+            self.request("prompt_session", ticket=ticket, text=words, uploads=[upload], queued=False)
+            self.wait(sid, "closing-turn steer refused and original offer saved", lambda s, t, p:
+                      (s.get("unsent") or {}).get("text") == words and s["state"]["state"] == "idle"
+                      and not s.get("pending_submit") and not s.get("observation_hold"), timeout=15)
+            refused = json.loads(relay.read_text())["receipt"]
+            if refused["outcome"] != "Refused" or refused.get("cause") != "turn_ended_before_write":
+                raise AssertionError(f"missing definite pre-write Steer refusal: {refused}")
+            self.mark(action="attached_steer_refused", receipt=refused, turn=turn, attachment=upload)
+            self.reserve_turn()
+            self.calls += 1
+            self.request("prompt_session", ticket=ticket, text="", queued=False, resend=True)
+            final, _, _ = self.completed(sid, token)
+            # The old ten 500-ms retries could land late. Inspect both the
+            # provider rollout and persisted seat after a full quiet interval.
+            time.sleep(10)
+            saved = next(s for s in json.loads((self.state / "sessions.json").read_text())["sessions"]
+                         if s["id"] == sid)
+            receipt = json.loads(relay.read_text())["receipt"]
+            start = receipt["outcome"].get("Started", {}) if isinstance(receipt["outcome"], dict) else {}
+            copies = [text for _, text in user_turns(self.history(final)) if token in text]
+            if (copies != [words] or saved.get("unsent") or saved.get("pending_submit")
+                    or saved.get("codex_dispatch") or start.get("client_message") != receipt["id"]
+                    or receipt["id"] == refused["id"] or start.get("turn") != final["codex_turn_id"]
+                    or start.get("turn") == turn):
+                raise AssertionError(f"resend did not settle exactly once: copies={len(copies)}, receipt={receipt}")
+            self.mark(assertion="one attached Start in the rollout and no saved offer after ten seconds",
+                      passed=True, receipt=receipt, rollout_copies=len(copies), attachment=upload)
 
         def steer(self):
             """Words sent to a running Codex turn go into that turn (T-845): the

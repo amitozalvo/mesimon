@@ -154,6 +154,7 @@ Extended cases are opt-in:
 
 ```sh
 python3 -B ci/rig.py --provider codex --live --only guard,plan,plan-launch,interrupt,steer
+python3 -B ci/rig.py --provider codex --live --only attached-resend --model gpt-6.2-astra --effort high
 python3 -B ci/rig.py --provider codex --live --only child,stop,compact,identity,question
 python3 -B ci/rig.py --provider codex --live --only delegate
 python3 -B ci/rig.py --provider codex --live --only forge
@@ -171,6 +172,10 @@ The plan-launch case starts a ticket in plan mode the way `^p` does and checks t
 accept moved the same thread on. The steer case sends words into a running turn the way the board and Remote
 Control's Steer do, and checks that the same turn replies to them; its manifest
 records when the model read them against the running command's end.
+The `attached-resend` case submits multiline feedback with an uploaded PNG as
+the native turn closes. It requires a pre-write Steer refusal and saved offer
+before requesting one explicit idle resend. Ten seconds after the reply it
+checks the Start receipt, the exact user message count and the saved seat.
 The read-other case (T-1089) names another ticket's key and note id in a worker's prompt:
 the reply must carry the code word only that note holds, and the worker's keyed
 `write_note` must leave the note as it was.
