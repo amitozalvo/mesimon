@@ -30,7 +30,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "confidence": "high"
       }
     },
@@ -59,7 +59,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "confidence": "high"
       }
     },
@@ -73,7 +73,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "confidence": "high"
       }
     },
@@ -87,7 +87,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "confidence": "high"
       }
     }

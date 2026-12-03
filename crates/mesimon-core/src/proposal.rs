@@ -393,7 +393,7 @@ pub const SETTINGS: &[SettingSpec] = &[
     spec_of("blocked_tags", "Block entry with tags", "COMING IN"),
     spec_of("requires_ticked", "Needs boxes ticked", "COMING IN"),
     spec_of("on_working", "Agent starts working", "GOING OUT"),
-    spec_of("on_done", "Agent ends a turn", "GOING OUT"),
+    spec_of("on_done", "Turn end or plan", "GOING OUT"),
     spec_of("on_merged", "Branch merged", "GOING OUT"),
     spec_of("free_worktree", "Free worktree", "FINISHED TICKETS"),
     spec_of("reclaim", "Offer", "FINISHED TICKETS"),

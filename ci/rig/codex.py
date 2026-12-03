@@ -1868,6 +1868,7 @@ def adapter(base):
             feed = self.state / "activity.jsonl"
             session, _, _ = self.wait(sid, "the planned launch stops on its native plan dialog",
                                       lambda s, t, p: s["state"] == {"state": "requires_action", "reason": "plan"}
+                                      and t["column"] == "REVIEW"
                                       and s.get("plan_note") and s.get("codex_plan_dialog_seen")
                                       and "Implement this plan?" in p, timeout=180)
             if '"cmd":"codex_plan_mode"' not in (feed.read_text() if feed.is_file() else ""):
@@ -1892,6 +1893,7 @@ def adapter(base):
                       lambda s, t, p: s.get("codex_thread_id") == thread
                       and s.get("codex_turn_id") not in (None, turn)
                       and s["state"] != {"state": "requires_action", "reason": "plan"}
+                      and t["column"] == "IN PROGRESS"
                       and "Implement this plan?" not in p, timeout=90)
 
         def attached_resend(self):

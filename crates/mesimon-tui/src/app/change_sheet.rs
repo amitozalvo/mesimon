@@ -802,7 +802,7 @@ pub(crate) fn impact_words(
         (Op::Target { col: c, key, to }, Impact::ActsByItself) => {
             let when = match key.as_str() {
                 "on_working" => "its agent starts working",
-                "on_done" => "its agent ends a turn",
+                "on_done" => "a turn ends or a plan opens",
                 _ => "its branch merges",
             };
             let to = to.as_ref().map_or("stays".to_string(), col);

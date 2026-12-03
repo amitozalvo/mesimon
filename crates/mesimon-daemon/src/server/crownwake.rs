@@ -9477,6 +9477,40 @@ pub(in crate::server) mod tests {
         b.d.apply_change(seat, &edge(from, to), None, None);
     }
 
+    #[test]
+    fn a_plan_first_seen_after_restart_wakes_from_its_source_column() {
+        for (source, expected) in [("TODO", Some(WakeCause::Planned)), ("DONE", None)] {
+            let mut b =
+                crate::server::crownask::ledger_tests::bed(&format!("restart-plan-{source}"));
+            b.d.board.sessions[0].started_by = Some(b.crown);
+            b.d.board.ticket_mut(b.worker).unwrap().column = source.into();
+            b.d.board.column_mut("TODO").unwrap().settings.on_done = Some("DONE".into());
+            let seat = b.seat;
+            at(&mut b, seat, SessionState::Unknown { reason: UnknownReason::DaemonRestarted });
+            move_seat(&mut b, SessionState::RequiresAction { reason: Reason::Plan });
+            assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "DONE");
+            assert_eq!(owed_for(&b.d, b.worker).map(|w| w.cause), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn stronger_evidence_moves_a_plan_only_when_it_first_qualifies() {
+        let mut b = crate::server::crownask::ledger_tests::bed("plan-confidence");
+        b.d.board.column_mut("TODO").unwrap().settings.on_done = Some("IN PROGRESS".into());
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        let mut change = edge(SessionState::Running, plan.clone());
+        for (confidence, column) in [
+            (Confidence::Low, "TODO"),
+            (Confidence::Medium, "IN PROGRESS"),
+            (Confidence::High, "IN PROGRESS"),
+        ] {
+            change.confidence = confidence;
+            b.d.apply_change(b.seat, &change, None, None);
+            assert_eq!(b.d.board.ticket(b.worker).unwrap().column, column);
+            change.from = plan.clone();
+        }
+    }
+
     fn says_overrun(d: &crate::server::Daemon, worker: ulid::Ulid) -> bool {
         d.crown_wakes.iter().any(|w| w.worker == worker && w.has_overrun())
     }

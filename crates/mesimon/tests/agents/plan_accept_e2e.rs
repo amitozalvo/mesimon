@@ -74,13 +74,33 @@ fn the_board_accepts_a_plan_with_one_enter_and_the_words_ride_the_approval() {
     };
     // Let the stub paint before anything reads the screen.
     std::thread::sleep(Duration::from_millis(800));
+    // A second on_done hop makes a repeated plan signal observable.
+    let mut review = c.board().column("REVIEW").unwrap().settings.clone();
+    review.on_done = Some("TODO".into());
+    assert!(matches!(
+        c.request(Command::SetColumnSettings { name: "REVIEW".into(), settings: review }),
+        Response::Ok
+    ));
+    let column = |c: &mut TestClient| c.board().ticket(ticket).unwrap().column.clone();
     start(&mut c);
-    stop(&mut c);
+    assert_eq!(column(&mut c), "IN PROGRESS");
+    let question =
+        Bed::frame("AskUserQuestion", Some("toolu_question"), &Bed::input("AskUserQuestion"));
+    hook_send(&hooks, &session, "PreToolUse", &question);
+    c.await_state(sid, "question open", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Question }
+    });
+    assert_eq!(column(&mut c), "IN PROGRESS");
+    hook_send(&hooks, &session, "PostToolUse", &question);
+    c.await_state(sid, "working before plan", |s| *s == SessionState::Running);
 
     // (1) The `≡` is up: a blank accept is one Enter, and the entry leaves
     // the queue with it — nothing was asked. The harness confirms it
     // through its own hook, and the feed names the press.
     plan_ready(&mut c);
+    assert_eq!(column(&mut c), "REVIEW", "the plan is still open");
+    plan_ready(&mut c);
+    assert_eq!(column(&mut c), "REVIEW", "one move per plan edge");
     assert!(matches!(
         c.request(Command::PromptSession {
             ticket,
@@ -101,11 +121,15 @@ fn the_board_accepts_a_plan_with_one_enter_and_the_words_ride_the_approval() {
         pending_of(&mut c, Some(ticket)).is_empty()
     });
     assert_eq!(text(), "got:planned \n", "one Enter and nothing else went: {:?}", text());
+    assert_eq!(column(&mut c), "REVIEW", "Enter alone does not resume work");
     approved(&mut c);
+    assert_eq!(column(&mut c), "IN PROGRESS");
     wait_until(Duration::from_secs(5), "the feed line", || {
         feed().contains(r#""cmd":"plan_accepted""#)
     });
     stop(&mut c);
+
+    assert_eq!(column(&mut c), "REVIEW", "the implementation turn ended");
 
     // (2) Queued while the agent still works, with the flag: nothing goes
     // until the plan is ready; then the Enter, and the words the moment

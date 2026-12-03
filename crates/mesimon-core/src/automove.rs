@@ -14,7 +14,7 @@
 //! moves a ticket — the observe tier may misread a transcript, and a wrong
 //! card position is a lie the user has to undo by hand.
 
-use crate::board::{Board, ColumnSettings, Confidence, SessionState, StopReason};
+use crate::board::{Board, ColumnSettings, Confidence, Reason, SessionState, StopReason};
 
 /// The destination column a session-state transition drags the ticket to,
 /// read off the settings of the column it sits in now. `None` = stay put.
@@ -45,7 +45,8 @@ pub fn explain<'a>(
         SessionState::Running | SessionState::Idle { stop_reason: StopReason::Background } => {
             column.on_working.as_deref()
         }
-        SessionState::Idle { stop_reason: StopReason::EndTurn } => column.on_done.as_deref(),
+        SessionState::Idle { stop_reason: StopReason::EndTurn }
+        | SessionState::RequiresAction { reason: Reason::Plan } => column.on_done.as_deref(),
         _ => return MoveDecision { outcome: "state_does_not_trigger_move", destination: None },
     };
     MoveDecision {
@@ -67,7 +68,9 @@ pub fn delivers_in<'a>(board: &'a Board, column: &'a str, state: &SessionState) 
     match state {
         // A stop on a limit (T-808) ended its turn: nothing in flight.
         s if s.stopped_on_limit() => column,
-        SessionState::Spawning => rule(rule(column, |s| &s.on_working), |s| &s.on_done),
+        SessionState::Spawning | SessionState::RequiresAction { reason: Reason::Plan } => {
+            rule(rule(column, |s| &s.on_working), |s| &s.on_done)
+        }
         SessionState::Running
         | SessionState::RequiresAction { .. }
         | SessionState::Idle { stop_reason: StopReason::Background } => {
@@ -120,6 +123,30 @@ mod tests {
         let s = ColumnSettings { on_done: Some("QA".into()), ..Default::default() };
         assert_eq!(automove(&s, &done(), Confidence::High), Some("QA"));
         assert_eq!(automove(&s, &running(), Confidence::High), None);
+    }
+
+    #[test]
+    fn a_plan_follows_the_done_rule_at_medium_or_better() {
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        let settings = ColumnSettings { on_done: Some("QA".into()), ..Default::default() };
+        for (confidence, dest) in [
+            (Confidence::Stale, None),
+            (Confidence::Low, None),
+            (Confidence::Medium, Some("QA")),
+            (Confidence::High, Some("QA")),
+        ] {
+            assert_eq!(automove(&settings, &plan, confidence), dest);
+        }
+        assert_eq!(automove(&ColumnSettings::default(), &plan, Confidence::High), None);
+    }
+
+    #[test]
+    fn a_plan_delivers_after_resuming_work_in_the_review_columns_working_destination() {
+        let mut board = Board::with_default_columns();
+        board.column_mut("REVIEW").unwrap().settings.on_done = Some("TODO".into());
+        board.column_mut("IN PROGRESS").unwrap().settings.on_done = Some("DONE".into());
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        assert_eq!(delivers_in(&board, "REVIEW", &plan), "DONE");
     }
 
     #[test]

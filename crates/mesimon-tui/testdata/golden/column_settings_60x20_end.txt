@@ -6,7 +6,7 @@
   │                                                      │
   │ GOING OUT                                            │
   │  Agent starts working    stays                       │
-  │  Agent ends a turn       stays                       │
+  │  Turn end or plan        stays                       │
   │  Branch merged           stays                       │
   │                                                      │
   │ FINISHED TICKETS                                     │

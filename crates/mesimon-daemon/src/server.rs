@@ -10612,6 +10612,11 @@ impl Daemon {
         if !change.to.has_pane() {
             rec.compacting = false;
         }
+        // A stronger observation can republish the same plan. Only its first
+        // eligible observation should route it, even on chained on_done rules.
+        let plan_already_routed = change.from == change.to
+            && matches!(change.to, SessionState::RequiresAction { reason: Reason::Plan })
+            && matches!(rec.confidence, Confidence::High | Confidence::Medium);
         rec.confidence = change.confidence;
         let stop_words = detail.is_some();
         if change.from != change.to {
@@ -10727,7 +10732,9 @@ impl Daemon {
                 self.forget_told_hand(snapshot.ticket);
             }
         }
-        if !held_stop {
+        // The restart filter judges the column where the plan was observed.
+        let stop_cause = self.crown_stop_edge(&snapshot, change);
+        if !held_stop && !plan_already_routed {
             self.auto_move(snapshot.ticket, id, &change.to, change.confidence);
         }
         if change.from == (SessionState::RequiresAction { reason: Reason::Plan })
@@ -10846,7 +10853,7 @@ impl Daemon {
         // crown (T-569, T-582) where the board lets it answer; off, the
         // person is the one to wake, and the card's needs-you already does.
         // A secret, a form or a permission is never the crown's.
-        if let Some(cause) = self.crown_stop_edge(&snapshot, change) {
+        if let Some(cause) = stop_cause {
             self.note_crown_wake(snapshot.ticket, cause, None, None);
         }
         // A worker stopped on a usage limit wakes the crown that started or

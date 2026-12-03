@@ -26,7 +26,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS"
+        "column": "REVIEW"
       }
     },
     {
@@ -43,7 +43,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS"
+        "column": "REVIEW"
       }
     },
     {
@@ -60,7 +60,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "pending": true
       }
     },

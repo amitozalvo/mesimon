@@ -60005,3 +60005,18 @@ an open hand needing the person, then the first counted session on the rail.
 Across tickets it follows the board's column and card order and skips archives.
 A selected hand also recedes the projecting Shoreline tooth with the adjacent
 pane fill. The seam samples the stationary wave through the last fill cell.
+
+## T-1732 · Move a card while its plan awaits approval
+
+T-1705's feed recorded Running moving the ticket into IN PROGRESS. Opening its plan left
+it there before any park or acceptance. The owner chose the source column's existing
+`on_done` destination for this edge. The plan stays answerable there. Running takes
+`on_working` when implementation resumes, and its actual EndTurn takes `on_done` again.
+Delivery projection follows both remaining moves from the column holding the open plan.
+The restart wake checks the source column before placement so that entering a merge-gated
+destination with a new plan still tells the crown.
+
+The former acceptance fixture sent Stop before opening the plan. That could put the card
+in REVIEW before the assertion. Starting in IN PROGRESS with an ordinary question first
+made the old code fail specifically at plan presentation. A chained rule exposes a second
+move from repeated evidence, and the stub's Enter is observed separately from resumed work.

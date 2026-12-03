@@ -7769,8 +7769,8 @@ static COLUMN_ITEMS: &[MenuItem] = &[
     },
     MenuItem {
         verb: Verb::ColumnOnDone,
-        label: |_| "Agent ends a turn".into(),
-        detail: |_| "the card moves there on its own".into(),
+        label: |_| "Turn end or plan".into(),
+        detail: |_| "when a turn ends or a plan awaits approval".into(),
         avail: |c| !c.col_new,
         key: "",
     },

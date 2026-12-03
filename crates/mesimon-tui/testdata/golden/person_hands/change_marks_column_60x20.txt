@@ -6,7 +6,7 @@
   │                                                      │
   │ GOING OUT                                            │
   │  Agent starts working    moves to IN PROGRESS        │
-  │  Agent ends a turn       stays                       │
+  │  Turn end or plan        stays                       │
   │  Branch merged           moves to DONE     proposed  │
   │                                                      │
   │ FINISHED TICKETS                                     │

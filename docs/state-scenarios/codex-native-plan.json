@@ -137,7 +137,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "observation_hold": true,
         "pending": false
       }
@@ -152,7 +152,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "observation_hold": true,
         "pending": false
       }
@@ -177,7 +177,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "observation_hold": true,
         "pending": false
       }
@@ -204,7 +204,7 @@
           "state": "requires_action",
           "reason": "plan"
         },
-        "column": "IN PROGRESS",
+        "column": "REVIEW",
         "observation_hold": false,
         "pending": true
       }

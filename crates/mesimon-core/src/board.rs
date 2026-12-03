@@ -2050,8 +2050,8 @@ pub struct ColumnSettings {
     /// (`Running` at Medium or better). `None` = stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_working: Option<String>,
-    /// The column a ticket moves to when its claude ends a turn
-    /// (`Idle{EndTurn}` at Medium or better). `None` = stay.
+    /// The column a ticket moves to when its agent ends a turn or presents a plan
+    /// for approval (at Medium or better). `None` = stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_done: Option<String>,
     /// The column a ticket moves to when a merge mesimon makes lands its

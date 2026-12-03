@@ -1079,8 +1079,8 @@ launch window is visible".)
 means only shells or Monitor watches remain and reads `monitoring`. Both avoid
 `Running`, whose quiet-pane probe would misread an intentionally parked lead as
 interrupted. Background agent work triggers `on_working` and holds quiet gates;
-monitoring does neither. Only `EndTurn` triggers `on_done`. Both retain Idle's
-rank 13. Task liveness is transient, reclassified at each transition, and empty
+monitoring does neither. Both retain Idle's rank 13. A normal turn end or a plan awaiting approval triggers
+`on_done` at Medium or higher confidence. Task liveness is transient, reclassified at each transition, and empty
 after restart; fresh Stop evidence can reclassify the persisted state. **A command
 the lead's Bash tool backgrounded is agent work (T-483)**: its `backgroundTaskId`
 arms it as `background_command`, and a task a tool armed keeps its tool's class
