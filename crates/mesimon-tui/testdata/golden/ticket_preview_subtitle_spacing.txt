@@ -1,0 +1,20 @@
+Wide · 120×30
+3  IN PROGRESS for >1y ∙ created >1y ago
+4
+5   PREVIEW                                                                                  SESSIONS                  2
+
+Narrow · 80×24
+3  IN PROGRESS for >1y ∙ created >1y ago
+4
+5   SESSIONS                                                                   2
+6
+7  z ✻ claude                                                                >1y
+8  ◦ $ bash                                                                  >1y
+9
+10   PREVIEW
+
+Wide with worktree · 120×30
+3  IN PROGRESS for >1y ∙ created >1y ago
+4  ⎇ msmn/T-3-tab-to-open-description-editing-like-ticket-composer-drop-ta ∙ 2 to merge ∙ m merge
+5
+6   PREVIEW                                                                                  SESSIONS                  2

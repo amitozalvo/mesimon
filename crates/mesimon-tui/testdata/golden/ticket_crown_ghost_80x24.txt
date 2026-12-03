@@ -2,7 +2,6 @@
 
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
-
   SESSIONS                                                                   0
 
   + agent session                                                    on claude
@@ -13,6 +12,7 @@
   ♛ global CROWN.md                                                   none yet
   ♛ board CROWN.md                                                    none yet
   N new note
+
 
 
 

@@ -3,7 +3,6 @@
  TODO for >1y ∙ created >1y ago
  ⎇ msmn/T-2-keymap-validator ∙ provisioning ∙ init script running
 
-
   PREVIEW                                                                                  SESSIONS                  0
 
     starting the agent                                                                     + agent session
@@ -12,6 +11,7 @@
     ⠋ running the init script                                                        0 s
     · claude starts
     · your words go when it is ready
+
 
 
 

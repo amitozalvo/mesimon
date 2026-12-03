@@ -6,11 +6,11 @@
    ◴ PR #42 open ∙ pipeline running
    held: pipeline running — before REVIEW ∙ 2m ago
 
-
   PREVIEW                                                                                  SESSIONS                  1
 
     done                                                                                  ✓ ✻ claude               >1y
     it left no transcript                                                                  x sleep
+
 
 
 

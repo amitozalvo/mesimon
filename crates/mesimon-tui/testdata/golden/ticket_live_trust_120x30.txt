@@ -3,13 +3,13 @@
  IN PROGRESS for >1y ∙ created >1y ago
  trust folder? ∙ w confirm
 
-
   PREVIEW                                                              { } page preview    SESSIONS                  2
-
-                                                                                          ! ✻ claude               >1y
-   claude                                                                                     Claude Code asks to trus~
-   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured     ◦ $ bash                 >1y
-   facts so far: every agent pane is on tmux's alternate screen, an unattached pane        x sleep
+   you
+ ❯ Go on; measure the pane sizes too.                                                     ! ✻ claude               >1y
+                                                                                              Claude Code asks to trus~
+   claude                                                                                 ◦ $ bash                 >1y
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured      x sleep
+   facts so far: every agent pane is on tmux's alternate screen, an unattached pane
    sits at 80×24 while an attached one is 187×52.
 
  ──────────────────────────────────────────────────────────────────────────────

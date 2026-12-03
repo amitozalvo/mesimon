@@ -1275,6 +1275,8 @@ fn pr_tip_keeps_mixed_marks_exact_in_conversation_and_dialog() {
     app.pointer.set(None);
     render(&app, 120, 30);
     prev_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().copied().1, "https://mesimon.dev/research");
+    prev_link(&mut app);
     let text = render(&app, 120, 30).join("\n");
     assert!(text.contains("│ Fix retry ordering"), "{text}");
     assert_eq!(

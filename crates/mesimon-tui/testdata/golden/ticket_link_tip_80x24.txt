@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   SESSIONS                                                                   2
 
  ⠋ ✻ claude                                                                >1y
@@ -10,7 +9,8 @@
   x sleep
 
   PREVIEW
-
+   you
+ ❯ And the key?
 
    claude
    The walk came from T-1, and the bottom-up order came later, as the notes

@@ -2,12 +2,12 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
-   The research is at https://mesimon.dev/research for the long version.                  ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
-   you                                                                                     x sleep
+   claude                                                                                 ⠋ ✻ claude               >1y
+   The research is at https://mesimon.dev/research for the long version.                  ◦ $ bash                 >1y
+                                                                                           x sleep
+   you
  ❯ And the key?
 
    claude

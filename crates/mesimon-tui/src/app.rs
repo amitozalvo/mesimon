@@ -1395,6 +1395,7 @@ pub struct Pager {
     pub request: Cell<Option<(u64, usize)>>,
     /// What the last draw measured (see `View`).
     pub view: Cell<View>,
+    drawn: Cell<Option<DrawnWindow>>,
     /// The page turn in motion, if one is (see `Glide`). Armed by the
     /// press, read and retired by the draw.
     pub glide: Cell<Option<Glide>>,
@@ -1403,6 +1404,25 @@ pub struct Pager {
     /// a brace that cannot move (the window at its edge) is no move; an
     /// explicit jump always is.
     pub moved: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct DrawnWindow {
+    key: u64,
+    first: usize,
+    end: usize,
+    budget: usize,
+    reclaim_gap: bool,
+}
+
+fn window_max(total: usize, budget: usize, reclaim_gap: bool) -> usize {
+    if reclaim_gap && total > budget {
+        // Even when the extra row would fit everything, the top still
+        // has the gap and one step is needed to reach the last row.
+        total.saturating_sub(budget + 1).max(1)
+    } else {
+        total.saturating_sub(budget)
+    }
 }
 
 pub(crate) struct HandPin {
@@ -1471,6 +1491,7 @@ impl Pager {
     pub fn reset(&self) {
         self.request.set(None);
         self.view.set(View::default());
+        self.drawn.set(None);
         self.glide.set(None);
     }
 
@@ -1494,7 +1515,28 @@ impl Pager {
         budget: usize,
         follows_tail: bool,
     ) -> usize {
-        let max = total.saturating_sub(budget);
+        self.measure(key, total, budget, follows_tail, false).0
+    }
+
+    pub(crate) fn transcript_window(
+        &self,
+        key: u64,
+        total: usize,
+        budget: usize,
+        reclaim_gap: bool,
+    ) -> (usize, usize) {
+        self.measure(Some(key), total, budget, true, reclaim_gap)
+    }
+
+    fn measure(
+        &self,
+        key: Option<u64>,
+        total: usize,
+        budget: usize,
+        follows_tail: bool,
+        reclaim_gap: bool,
+    ) -> (usize, usize) {
+        let max = window_max(total, budget, reclaim_gap);
         let asked = match (self.request.get(), key) {
             (Some((k, n)), Some(key)) if k == key => Some(n),
             _ => None,
@@ -1509,21 +1551,30 @@ impl Pager {
             let back = if follows_tail && offset >= max { None } else { key.map(|k| (k, offset)) };
             self.request.set(back);
         }
-        self.view.set(View {
-            key,
-            offset,
-            max,
-            page: budget.saturating_sub(1).max(1),
-            follows_tail,
-        });
-        match self.glide.get() {
+        let first = match self.glide.get() {
             Some(g) if Some(g.key) == key && g.progress().is_some() => g.offset(offset).min(max),
             Some(_) => {
                 self.glide.set(None);
                 offset
             }
             None => offset,
-        }
+        };
+        let capacity = budget + usize::from(reclaim_gap && first > 0);
+        let end = total.min(first + capacity);
+        self.drawn.set(key.map(|key| DrawnWindow { key, first, end, budget, reclaim_gap }));
+        self.view.set(View {
+            key,
+            offset,
+            max,
+            page: capacity.saturating_sub(1).max(1),
+            follows_tail,
+        });
+        (first, end)
+    }
+
+    pub(crate) fn drawn_rows(&self, key: u64) -> Option<std::ops::Range<usize>> {
+        let view = self.view.get();
+        self.drawn.get().filter(|w| view.key == Some(key) && w.key == key).map(|w| w.first..w.end)
     }
 
     /// Where the window is THIS frame: the glide's row while one is on
@@ -6491,8 +6542,11 @@ impl App {
         let Some((key, total)) = self.page_arrive.borrow_mut().land() else { return };
         let v = self.preview.view.get();
         if v.key == Some(key) && v.offset >= v.max {
-            let max = total.saturating_sub(v.page + 1);
-            self.preview.view.set(View { offset: max, max, ..v });
+            let Some(w) = self.preview.drawn.get().filter(|w| w.key == key) else { return };
+            let max = window_max(total, w.budget, w.reclaim_gap);
+            let capacity = w.budget + usize::from(w.reclaim_gap && max > 0);
+            let page = capacity.saturating_sub(1).max(1);
+            self.preview.view.set(View { offset: max, max, page, ..v });
         }
     }
 
@@ -8689,8 +8743,8 @@ impl App {
         let v = self.preview.view.get();
         let doc = self.page_doc.borrow();
         let doc = doc.as_ref().filter(|d| Some(d.key) == v.key)?;
-        let last = v.offset + v.page;
-        let shown = |l: &PageLink| l.row >= v.offset && l.row <= last;
+        let rows = self.preview.drawn_rows(doc.key)?;
+        let shown = |l: &PageLink| rows.contains(&l.row);
         // A selected hand's links are the walk while one is on screen; the
         // muted conversation around it is walked only where it has none.
         let focused = walk && doc.links.iter().any(|l| shown(l) && !l.muted);

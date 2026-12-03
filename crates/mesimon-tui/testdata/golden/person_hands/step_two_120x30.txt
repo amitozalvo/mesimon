@@ -2,16 +2,16 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-
   PREVIEW                                                              { } page preview    NEEDS YOU                 3
-
-   • Header sample 22: invoice, date, net, tax.                                            ! Step 1: Confirm the CSV ~
-   • Header sample 23: invoice, date, net, tax.                                            ! Step 2: Confirm integer ~
-   • Header sample 24: invoice, date, net, tax.                                            ! Step 3: Confirm removal ~
-   • Header sample 25: invoice, date, net, tax.
-   • Header sample 26: invoice, date, net, tax.                                            SESSIONS                  1
-
- › ! agy raised a hand  >1y  X lower                                                      ✓ ᐱ agy                  >1y
+   • Header sample 20: invoice, date, net, tax.
+   • Header sample 21: invoice, date, net, tax.                                            ! Step 1: Confirm the CSV ~
+   • Header sample 22: invoice, date, net, tax.                                            ! Step 2: Confirm integer ~
+   • Header sample 23: invoice, date, net, tax.                                            ! Step 3: Confirm removal ~
+   • Header sample 24: invoice, date, net, tax.
+   • Header sample 25: invoice, date, net, tax.                                            SESSIONS                  1
+   • Header sample 26: invoice, date, net, tax.
+                                                                                          ✓ ᐱ agy                  >1y
+ › ! agy raised a hand  >1y  X lower
    Step 2: Confirm integer cents or two-place decimals?
 
    agy  >1y
@@ -25,6 +25,6 @@
    • Invoice 1007: unit price 9.85, net 39.40, tax 6.70.                                    ▄▀▀▀▄▄▄▄▄▀▀▄
    • Invoice 1008: unit price 9.85, net 39.40, tax 6.70.                                    ████████████
    • Invoice 1009: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
-   • Invoice 1010: unit price 9.85, net 39.40, tax 6.70.~                                   ▀▀▀▀▀▀▀▀▀▀▀▀
+   • Invoice 1010: unit price 9.85, net 39.40, tax 6.70.                                    ▀▀▀▀▀▀▀▀▀▀▀▀
 
  X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  1
 
   ! Set up a QA lane before DONE                                     7 changes
@@ -10,7 +9,8 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 3 more rows
+ ▎   ↑ 2 more rows
+ ▎
  ▎   [x] 1  New column QA ∙ after REVIEW ∙ 2 settings
  ▎   [~] 2  REVIEW ∙ 1 of 2 settings                            acts by itself
  ▎       GOING OUT

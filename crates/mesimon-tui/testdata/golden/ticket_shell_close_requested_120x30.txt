@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                                                  SESSIONS                  2
 
     ● working                                                                             ⠋ ✻ claude               >1y
@@ -15,6 +14,7 @@
                                                                                            ♛ global CROWN.md  none yet
                                                                                            ♛ board CROWN.md   none yet
                                                                                            N new note
+
 
 
 

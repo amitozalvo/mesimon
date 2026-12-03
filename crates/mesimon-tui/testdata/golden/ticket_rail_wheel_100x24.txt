@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-
   SESSIONS                                                                                       3
 
  ⠋ ✻ claude                                                                                    >1y
@@ -11,7 +10,8 @@
 
 
   NOTES                                                                                        165
-  ↑ 78 above
+  ↑ 77 above
+  ≡ run log 77                                                                           agent >1y
   ≡ run log 78                                                                           agent >1y
   ≡ run log 79                                                                           agent >1y
   ≡ run log 80                                                                           agent >1y

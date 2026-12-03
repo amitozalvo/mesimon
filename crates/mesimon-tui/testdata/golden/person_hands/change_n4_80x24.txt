@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  1
 
   ! Set up a QA lane before DONE                                     7 changes
@@ -20,5 +19,6 @@
  ▎       ↳       script
  ▎            5  - **Workflow & conventions:**
  ▎       does    this board's crown reads it, from its next turn
- ▎   ↓ 6 more rows
+ ▎       claude  “The playbook should say what QA is for.”
+ ▎   ↓ 5 more rows
  CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ e edit it yourself         ? keys

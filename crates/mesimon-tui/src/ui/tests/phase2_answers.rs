@@ -1163,6 +1163,39 @@ fn the_lit_ask_alone_keeps_its_ink_and_its_ground_is_the_pages() {
 }
 
 #[test]
+fn a_focused_hand_at_the_transcript_top_edge_keeps_its_ink() {
+    let before = (1..=10).map(|n| format!("- Earlier row {n}.")).collect::<Vec<_>>();
+    let after = (1..=25).map(|n| format!("- Later row {n}.")).collect::<Vec<_>>();
+    let path = write_transcript(
+        "focused-hand-at-transcript-edge",
+        &format!(
+            "{}\n{}\n{}\n",
+            agy_reply(0, T1 - 2000, &before.join("\n")),
+            agy_call(1, T1, PAPER),
+            agy_reply(2, T1 + 2000, &after.join("\n"))
+        ),
+    );
+    for size in [(120, 30), (80, 24)] {
+        let p = Page::new(follow_board(vec![paper()], &path), size);
+        p.frame();
+        let (key, head) = {
+            let layouts = p.app.page_composed.borrow();
+            let conversation = &layouts[&uuid_n(51)];
+            (conversation.doc.key, conversation.heads[0].1.start)
+        };
+        p.app.preview.jump(head);
+        let frame = p.frame();
+        let lines = lines_of(&frame);
+        let title = spot_of(&lines, "PREVIEW").1;
+        let (x, y) = spot_of(&lines, "▎ ! agy raised a hand");
+        assert_eq!(p.app.preview.drawn_rows(key).unwrap().start, head);
+        assert_eq!(y, title + 1, "the hand starts directly under PREVIEW");
+        assert_eq!(frame[(x, y)].fg, p.app.theme.attn);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn the_open_hand_is_one_structure_under_its_head_and_the_rail_stays() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     let before = p.frame();
@@ -1956,6 +1989,10 @@ fn a_lit_answer_cut_by_the_window_keeps_nothing_under_it() {
     assert_eq!(f[(lx + 2, ly)].fg, theme.rest.dim1, "{lines:#?}");
     let (rx, ry) = spot_of(&lines, "Reason 12 for the silk.");
     assert_eq!(f[(rx, ry)].fg, theme.rest.base, "drawn, it keeps its ink: {lines:#?}");
+    let tip = p.app.tip_area.borrow();
+    let bottom = tip.as_ref().unwrap().rect.bottom() - 1;
+    assert!(lines[bottom as usize].contains("for the silk."));
+    assert_eq!(f[(rx, bottom)].fg, theme.rest.base, "the answer keeps its ink at the cut");
     assert!(!lines.iter().any(|l| l.contains("Reason 30")), "the window cuts it: {lines:#?}");
     let (wx, wy) = spot_of(&lines, "working");
     assert_eq!(f[(wx, wy)].fg, theme.recede(theme.rest.dim2), "the working row recedes");

@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  1
 
   ! Set up a QA lane before DONE                                     7 changes
@@ -15,6 +14,7 @@
   NOTES                                                                      0
 
   ♛ global CROWN.md                                                   none yet
+  ↓ 1 below
 
   PREVIEW
  ▎ ! claude raised a hand  >1y ∙ 7 changes to this board's setup   enter review

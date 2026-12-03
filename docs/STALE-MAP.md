@@ -60153,3 +60153,22 @@ the `m` on the next section's ground. When the breadcrumb only fits flush,
 it stays visible. The status marks follow the actual rendered width. The
 long rail snapshot holds the mascot's first frame so the note walk can
 cross an animation tick under parallel tests without changing the picture.
+
+## Ticket transcript fades at the scroll edges (T-1745)
+
+The ticket transcript uses the first row under PREVIEW once earlier transcript
+rows are offscreen. The gap returns at the actual top. The edges use the
+foreground ink against each row's own ground. A selected hand and its answer
+keep their ink. Message blanks stay in the transcript, and the renderer keeps
+link marks intact where the old cut could have shortened the last line.
+
+Computing the scroll limit from the drawing's current height made the one-row
+overflow ambiguous. The ordinary window decides whether scrolling exists, and
+the expanded window decides its lower limit once it exists. The pager records
+the exact visible range through a glide for link walking and answer placement.
+
+The ticket body's first row now follows one blank row after the last subtitle.
+At 120×30 the ordinary subtitle is on row 3 and PREVIEW shares row 5 with
+SESSIONS. An extra worktree row puts them on row 6. At 80×24 SESSIONS starts on
+row 5 and PREVIEW follows the rail. The fallback queued-ask status shares the
+subtitle or worktree row, keeping the pane fit steady through partial redraws.

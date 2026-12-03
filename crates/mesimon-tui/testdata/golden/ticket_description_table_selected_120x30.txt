@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-
   DESCRIPTION                                                                              SESSIONS                  2
 
    Tables render in columns now.                                                          ⠋ ✻ claude               >1y
@@ -15,6 +14,7 @@
    ticket.rs      0  the band already calls render_on                                      ≡ Repro steps     agent >1y
                                                                                            N new note
    tests.rs      31  this one
+
 
 
 

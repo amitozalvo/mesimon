@@ -2,7 +2,6 @@
 
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
-
   GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md                    { } page preview    SESSIONS                  0
 
    No global playbook yet.                                                                 + agent session   on claude
@@ -21,10 +20,11 @@
      coordinate here; delegate focused work to its own
      ticket so sessions stay clean and parallel.
    • Write self-contained briefs: workers don't see
-     this chat — put the goal, context, constraints, and                                       ▄▀▀▀▀▄
-     what "done" looks like in each ticket description.                                       ██▀███▀█
-   • Keep the board clean: use clear titles, keep cards                                      ██████████
-     in the right columns, park finished workers, and                                        ▀█████▀███
-     avoid ticket clutter so the board stays tidy.                                            ▀▀▀█▀▀▀▀
-   • Staff smartly: pick workspace and tier from~
+     this chat — put the goal, context, constraints, and
+     what "done" looks like in each ticket description.                                        ▄▀▀▀▀▄
+   • Keep the board clean: use clear titles, keep cards                                       ██▀███▀█
+     in the right columns, park finished workers, and                                        ██████████
+     avoid ticket clutter so the board stays tidy.                                           ▀█████▀███
+   • Staff smartly: pick workspace and tier from                                              ▀▀▀█▀▀▀▀
+     list_board to match the task (sleep_agent frees~
  jk select row ∙ enter add starter ∙ shift+enter start + ask agent ∙ shift+tab own worktree ∙ r rename           ? keys

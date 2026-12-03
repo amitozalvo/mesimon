@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  1
 
   ! Set up a QA lane before DONE                                     7 changes
@@ -20,5 +19,6 @@
  ▎
  ▎   Apply 7 changes                                      opens CROWN.md first
  ▎   Reject
- ▎   ↓ 2 more rows
+ ▎
+ ▎   Clarify…  ask claude a question first                         shift+enter
  CHANGE  ↑↓ move ∙ enter open ∙ space skip ∙ shift+enter ask agent       ? keys

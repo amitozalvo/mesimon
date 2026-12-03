@@ -2,18 +2,18 @@
                            ╭─ ♛ CROWN PLAYBOOK ─────────────────────────────────────────────╮
   BUG   STAGING  ∙ IN PROGR│                                                                │
                            │   # Crown playbook                                             │
-                           │                                                                │
-  PREVIEW                  │   - **Own the outcome:** you are in charge of project          │SSIONS                  2
-                           │     quality so the person can stay hands-off. Plan and         │
-    ● working              │     coordinate here; delegate focused work to its own          │ claude               >1y
-    nothing said yet ∙ the │     ticket so sessions stay clean and parallel.                │ bash                 >1y
-                           │   - **Write self-contained briefs:** workers don't see         │sleep
-                           │     this chat — put the goal, context, constraints, and        │
-                           │     what "done" looks like in each ticket description.         │TES                     0
-                           │   - **Keep the board clean:** use clear titles, keep cards     │
-                           │     in the right columns, park finished workers, and           │global CROWN.md  none yet
-                           │     avoid ticket clutter so the board stays tidy.              │board CROWN.md   none yet
-                           │   - **Staff smartly:** pick workspace and tier from            │new note
+  PREVIEW                  │                                                                │SSIONS                  2
+                           │   - **Own the outcome:** you are in charge of project          │
+    ● working              │     quality so the person can stay hands-off. Plan and         │ claude               >1y
+    nothing said yet ∙ the │     coordinate here; delegate focused work to its own          │ bash                 >1y
+                           │     ticket so sessions stay clean and parallel.                │sleep
+                           │   - **Write self-contained briefs:** workers don't see         │
+                           │     this chat — put the goal, context, constraints, and        │TES                     0
+                           │     what "done" looks like in each ticket description.         │
+                           │   - **Keep the board clean:** use clear titles, keep cards     │global CROWN.md  none yet
+                           │     in the right columns, park finished workers, and           │board CROWN.md   none yet
+                           │     avoid ticket clutter so the board stays tidy.              │new note
+                           │   - **Staff smartly:** pick workspace and tier from            │
                            │     `list_board` to match the task (`sleep_agent` frees        │
                            │     seats when idle).                                          │
                            │   - **Track state & let wakes work:** keep multi-ticket        │

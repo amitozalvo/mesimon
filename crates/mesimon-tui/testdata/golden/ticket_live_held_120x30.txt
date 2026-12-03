@@ -2,12 +2,12 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                              { } page preview    SESSIONS                  2
-
-   • step 4 of the plan                                                                   ⠋ ✻ claude               >1y
-   • step 5 of the plan                                                                   ◦ $ bash                 >1y
-   • step 6 of the plan                                                                    x sleep
+   • step 2 of the plan
+   • step 3 of the plan                                                                   ⠋ ✻ claude               >1y
+   • step 4 of the plan                                                                   ◦ $ bash                 >1y
+   • step 5 of the plan                                                                    x sleep
+   • step 6 of the plan
    • step 7 of the plan
    • step 8 of the plan
    • step 9 of the plan

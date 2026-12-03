@@ -2,11 +2,11 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                                                  SESSIONS                  2
 
     ● working                                                                             ⠋ ✻ claude               >1y
-    nothing said ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮             >1y
+    nothing said yet ∙ the first words land when the turn does                            ◦ $ bash                 >1y
+                 ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮
                  │ MOVE AROUND                   TICKETS                 SESSIONS                    │
                  │   jk        select session      c         copy id       enter     focus           │
                  │   q         board               C         collect       !         terminal        │

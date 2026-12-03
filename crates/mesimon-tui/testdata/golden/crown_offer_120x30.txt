@@ -2,18 +2,18 @@
 
   BUG   STAGING  ∙ IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                                                  SESSIONS                  2
 
-    ● working              ╭─ ♛ CROWN ──────────────────────────────────────────────────────╮ claude               >1y
-    nothing said yet ∙ the │                                                                │ bash                 >1y
-                           │ This ticket can now coordinate other tickets across            │sleep
-                           │ the board as you.                                              │
-                           │                                                                │TES                     0
-                           │ Add a starter playbook so it delegates, reviews,               │
-                           │ and escalates well.                                            │global CROWN.md  none yet
-                           │                                                                │board CROWN.md   none yet
-                           │ › Add default CROWN.md (recommended)               all boards  │new note
+    ● working                                                                             ⠋ ✻ claude               >1y
+    nothing said yet ∙ the ╭─ ♛ CROWN ──────────────────────────────────────────────────────╮ bash                 >1y
+                           │                                                                │sleep
+                           │ This ticket can now coordinate other tickets across            │
+                           │ the board as you.                                              │TES                     0
+                           │                                                                │
+                           │ Add a starter playbook so it delegates, reviews,               │global CROWN.md  none yet
+                           │ and escalates well.                                            │board CROWN.md   none yet
+                           │                                                                │new note
+                           │ › Add default CROWN.md (recommended)               all boards  │
                            │   View or edit playbook…                        inspect first  │
                            │   Skip for now                               basic rules only  │
                            │   Don't ask again                            basic rules only  │

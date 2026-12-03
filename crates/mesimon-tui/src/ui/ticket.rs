@@ -516,7 +516,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // (T-1189), and not here as well.
     let row = app.rail_rows(ticket_id).get(rail_idx).copied();
     let placement = queued_ask_placement(app, ticket.id, area.width >= TWO_ZONE_MIN_W, row);
-    let mut header_pad = Line::default();
     let ask_boxed = match &placement {
         QueuedAskPlacement::Box(ask) => Some(ask),
         _ => None,
@@ -524,16 +523,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // A wake the top-right corner already counts is not said again here
     // (T-1589, `App::page_owed_row`).
     if let Some((row, keys)) = app.page_owed_row(ticket.id).filter(|_| ask_boxed.is_none()) {
-        let text = if wt_spans.is_empty() { format!(" {row}") } else { format!(" ∙ {row}") };
         // A partial pane redraw can lose the composer for one capture. With no
-        // workspace row, borrow the band's padding: adding a row would refit
-        // the pane, provoke another redraw and repeat while the same ask waits.
-        let spans = if wt_spans.is_empty() && matches!(placement, QueuedAskPlacement::HeaderPad) {
-            &mut header_pad.spans
-        } else {
-            &mut wt_spans
-        };
-        spans.push(Span::styled(text, d2));
+        // workspace row, use the subtitle so the pane keeps its dimensions.
+        let in_subtitle = wt_spans.is_empty() && matches!(placement, QueuedAskPlacement::Subtitle);
+        let lead = if wt_spans.is_empty() && !in_subtitle { " " } else { " ∙ " };
+        let mut spans = vec![Span::styled(format!("{lead}{row}"), d2)];
         // The send and the take-back beside the words, in the keymap's own
         // — `^y send` for a held ask (T-551), `send now` for one the queue
         // would deliver anyway — and only while the keys are live here and
@@ -541,6 +535,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let ctx = app.frame_ctx();
         for b in super::ask_keys(app, &ctx).into_iter().filter(|_| keys) {
             spans.push(Span::styled(format!(" ∙ {} {}", b.show, (b.hint)(&ctx)), d2));
+        }
+        if in_subtitle {
+            let room = usize::from(area.width).saturating_sub(super::spans_width(&spans));
+            clip_plain_spans(&mut ident_spans, room);
+            ident_spans.extend(spans);
+        } else {
+            wt_spans.extend(spans);
         }
     }
     // Tags, spelled out and in FRONT (T-346): the ticket page is where you
@@ -690,13 +691,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     rows.extend(workspace);
     rows.extend(pr_rows);
     rows.extend(held);
-    rows.push(header_pad);
     f.render_widget(
         Paragraph::new(rows),
-        Rect { y: area.y + 1, height: (3 + wt_row).min(area.height.saturating_sub(1)), ..area },
+        Rect { y: area.y + 1, height: (2 + wt_row).min(area.height.saturating_sub(1)), ..area },
     );
-    let body_y = area.y + 5 + wt_row;
-    let body_h = area.height.saturating_sub(6 + wt_row);
+    // One row between the last subtitle and the body, then the footer.
+    let body_y = area.y + 4 + wt_row;
+    let body_h = area.height.saturating_sub(5 + wt_row);
     let rail_y = body_y;
     let mut rail_h = body_h;
     // The ask field (T-476): the board card's Shift+Enter field, on the page
@@ -1188,10 +1189,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }
         }
         if asked.is_some() || reading.is_some() {
-            let rows = match (&asked, reading) {
+            let (rows, heading_rows) = match (&asked, reading) {
                 (Some(hand), _) => narrow_hand_preview(app, ticket_id, hand, width, room),
                 (None, Some(rec)) => narrow_reading_preview(app, rec, width, room),
-                (None, None) => Vec::new(),
+                (None, None) => (Vec::new(), 0),
             };
             if !rows.is_empty() {
                 let rect = Rect {
@@ -1204,7 +1205,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 f.render_widget(Paragraph::new(rows), rect);
                 preview_area = Some(rect);
                 // Key tips hang over the transcript, below the preview heading.
-                let first = top + if room >= 6 { 2 } else { 1 };
+                let first = top + heading_rows as u16;
                 let words = Rect { y: first, height: rect.bottom().saturating_sub(first), ..rect };
                 app.tip_area.replace(Some(crate::ui::TipArea::of(
                     words,
@@ -1586,7 +1587,9 @@ fn draw_preview(
         // The rows an open hand may take (T-1633): the zone, at most; the
         // pane's rows under it are laid out from the document, after.
         app.answers.room.set(zone_h);
-        let doc = match conversation(app, rec, width) {
+        let conversation = conversation(app, rec, width);
+        let has_conversation = conversation.is_some();
+        let doc = match conversation {
             Some((key, rows)) => Some((key, rows, true)),
             // No conversation to place them in (phase 1): the session's
             // hands for the person are its rows over the pane, so the page
@@ -1737,12 +1740,14 @@ fn draw_preview(
         // reads into the pane rather than hanging under the heading; two
         // rows or fewer is a heading over nothing.
         if top_n >= 2 {
+            let transcript_end = lines.len() + top_n;
             let hand_window = if let Some((key, rows, true)) = &doc {
                 let span = picked.clone();
                 let viewport = span.is_none().then_some(HandViewport {
                     total: rows.len(),
                     height: zone_h,
                     bottom_aligned: true,
+                    heading_gap: has_conversation,
                 });
                 reveal_hand(app, rec.ticket, *key, top_n, false, viewport, |id| {
                     hand_run(app, rec.id, id).or(span)
@@ -1751,6 +1756,7 @@ fn draw_preview(
                 None
             };
             let mut revealing = false;
+            let mut reclaimed = false;
             let (shown, gutter) = match &doc {
                 Some((key, rows, true)) if picked.is_some() => {
                     let rows = Rc::new(in_view(rows.to_vec(), picked.clone(), top_n, true));
@@ -1769,14 +1775,12 @@ fn draw_preview(
                     let vis = arriving(app, *key, rows.len(), width + GUTTER.len());
                     revealing = vis < rows.len();
                     let budget = hand_window.map_or(top_n, |w| w.budget);
-                    let (mut shown, at) = window_at(
-                        app,
-                        Some(*key),
-                        &rows[..vis],
-                        budget,
-                        width + GUTTER.len(),
-                        true,
-                    );
+                    let (mut shown, at) = if has_conversation {
+                        transcript_window(app, rec, *key, &rows[..vis], budget, true, &mut lines)
+                    } else {
+                        window_at(app, Some(*key), &rows[..vis], budget, width + GUTTER.len(), true)
+                    };
+                    reclaimed = has_conversation && at > 0;
                     if !revealing && at + shown.len() == rows.len() {
                         if let Some(last) = shown.last_mut() {
                             block_words(app, rec.id, *key, rows.len(), last);
@@ -1789,6 +1793,8 @@ fn draw_preview(
                 }
                 None => (Vec::new(), true),
             };
+            let pad = hand_window
+                .map_or_else(|| if reclaimed { 0 } else { top_n - shown.len() }, |w| w.pad);
             // The conversation's rows are where a ticket key's tip hangs
             // (T-1576): the window, over the pane's rows, under the heading.
             // Not while rows are still coming in: the frame after has them.
@@ -1796,7 +1802,8 @@ fn draw_preview(
                 // No tip hangs from rows still coming in.
             } else if gutter && doc.is_some() {
                 let y = area.y + lines.len() as u16;
-                let rect = Rect { x: area.x, y, width: area.width, height: top_n as u16 };
+                let height = (transcript_end - lines.len()) as u16;
+                let rect = Rect { x: area.x, y, width: area.width, height };
                 app.tip_area.replace(Some(crate::ui::TipArea::of(
                     rect,
                     Some(rec.ticket),
@@ -1807,18 +1814,17 @@ fn draw_preview(
                 // the same room.
                 doc_tip_area(app, area, lines.len(), top_n, rendered_keys(app));
             }
-            let end = lines.len() + top_n;
-            let pad = hand_window.map_or(top_n - shown.len(), |w| w.pad);
             lines.resize(lines.len() + pad, Line::default());
             if gutter {
                 lines.extend(shown);
             } else {
                 lines.extend(margin(shown));
             }
-            lines.resize(end, Line::default());
-            if let Some((key, _, true)) = &doc {
+            lines.resize(transcript_end, Line::default());
+            if let Some((key, rows, true)) = doc.as_ref().filter(|_| !revealing) {
                 let y = area.y + lines.len() as u16 - 1;
-                pill = foot_pill(app, rec.id, *key, area.width as usize).map(|p| (y, p));
+                pill = foot_pill(app, rec.id, *key, rows.len(), area.width as usize)
+                    .map(|p| (y, p));
             }
         }
         if let Some(w) = word {
@@ -1826,7 +1832,12 @@ fn draw_preview(
         }
         f.render_widget(Paragraph::new(lines), area);
         if let Some((y, p)) = pill.take().filter(|_| app.rail_hand().is_none()) {
-            draw_foot_pill(f, app, area, y, p);
+            // Keep the pill above the pane. When that would cover the
+            // faded row's words, the centre of PREVIEW has room for it.
+            let rect = foot_pill_rect(area, y, &p);
+            let covers_words = has_conversation
+                && (rect.x..rect.right()).any(|x| f.buffer_mut()[(x, y)].symbol() != " ");
+            draw_foot_pill(f, app, area, if covers_words { area.y } else { y }, p);
         }
         let foot_y = area.bottom() - drawn_n as u16;
         let window_rows = zone_h - top_n;
@@ -1977,35 +1988,35 @@ fn draw_preview(
                     (key, rows, false)
                 }
             };
-            if tail {
-                let hand_window = key.zip(record).and_then(|(key, rec)| {
-                    let viewport = HandViewport {
-                        total: rows.len(),
-                        height: area.height as usize,
-                        bottom_aligned: false,
-                    };
+            if let (true, Some(key), Some(rec)) = (tail, key, record) {
+                let viewport = HandViewport {
+                    total: rows.len(),
+                    height: area.height as usize,
+                    bottom_aligned: false,
+                    heading_gap: budget > 0,
+                };
+                let hand_window =
                     reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |id| {
                         hand_run(app, rec.id, id)
-                    })
-                });
+                    });
+                let heading_gap = budget > 0;
                 let budget = hand_window.map_or(budget, |w| w.budget);
-                let first_y = area.y + lines.len() as u16;
                 // New rows come in line by line under the ones above
                 // (T-1601).
-                let vis =
-                    key.map_or(rows.len(), |k| arriving(app, k, rows.len(), width + GUTTER.len()));
+                let vis = arriving(app, key, rows.len(), width + GUTTER.len());
                 let revealing = vis < rows.len();
                 let (mut shown, at) =
-                    window_at(app, key, &rows[..vis], budget, width + GUTTER.len(), true);
-                if let (Some(k), Some(rec), false) = (key, record, revealing) {
+                    transcript_window(app, rec, key, &rows[..vis], budget, heading_gap, &mut lines);
+                let first_y = area.y + lines.len() as u16;
+                if !revealing {
                     if at + shown.len() == rows.len() {
                         if let Some(last) = shown.last_mut() {
-                            block_words(app, rec.id, k, rows.len(), last);
+                            block_words(app, rec.id, key, rows.len(), last);
                         }
                     }
                 }
                 let drawn = !shown.is_empty();
-                if let (Some(rec), true, false) = (record, drawn, revealing) {
+                if drawn && !revealing {
                     let height = shown.len() as u16;
                     let rect = Rect { x: area.x, y: first_y, width: area.width, height };
                     app.tip_area.replace(Some(crate::ui::TipArea::of(
@@ -2015,12 +2026,11 @@ fn draw_preview(
                     )));
                 }
                 lines.extend(shown);
-                let y = area.y + lines.len() as u16 - 1;
-                pill = key
-                    .zip(record)
-                    .filter(|_| drawn)
-                    .and_then(|(key, rec)| foot_pill(app, rec.id, key, area.width as usize))
-                    .map(|p| (y, p));
+                let y = area.y + lines.len() as u16;
+                if drawn && !revealing {
+                    pill = foot_pill(app, rec.id, key, rows.len(), area.width as usize)
+                        .map(|p| (y, p));
+                }
             } else {
                 let shown = window(app, key, &rows, budget, width, false);
                 let keys = match key {
@@ -2874,7 +2884,7 @@ fn cap_spans(
 
 enum QueuedAskPlacement<'a> {
     Box((&'a str, String)),
-    HeaderPad,
+    Subtitle,
     Workspace,
 }
 
@@ -2902,8 +2912,8 @@ fn queued_ask_placement<'a>(
         {
             match app.live_shot(s.id) {
                 Some(shot) if app.live_page(&shot, false).0.page_box().is_some() => Box(ask),
-                Some(_) => HeaderPad,
-                None if app.live_pending(s) => HeaderPad,
+                Some(_) => Subtitle,
+                None if app.live_pending(s) => Subtitle,
                 None => Workspace,
             }
         }
@@ -3835,9 +3845,9 @@ fn narrow_hand_preview(
     hand: &crate::app::VisitHand,
     width: usize,
     room: usize,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize) {
     if room < 3 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let theme = &app.theme;
     // The heading and the blank under it.
@@ -3849,23 +3859,30 @@ fn narrow_hand_preview(
     let budget = room - out.len();
     app.answers.room.set(budget);
     let asker = app.hand_asker(ticket, hand);
-    match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
+    let shown = match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
         Some((rec, (key, rows))) => {
-            let viewport = HandViewport { total: rows.len(), height: room, bottom_aligned: false };
+            let viewport = HandViewport {
+                total: rows.len(),
+                height: room,
+                bottom_aligned: false,
+                heading_gap: room >= 6,
+            };
             let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |id| {
                 hand_run(app, rec.id, id)
             });
             let budget = hand_window.map_or(budget, |w| w.budget);
-            out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), true));
+            transcript_window(app, rec, key, &rows, budget, room >= 6, &mut out).0
         }
         None => {
             let key = crate::text::hash64((ticket, "hand", &hand.id));
             let rows = alone_rows(app, ticket, hand, asker, width, key);
             reveal_hand(app, ticket, key, budget, true, None, |_| Some(0..rows.len()));
-            out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), false));
+            window(app, Some(key), &rows, budget, width + GUTTER.len(), false)
         }
-    }
-    out
+    };
+    let heading = out.len();
+    out.extend(shown);
+    (out, heading)
 }
 
 /// The narrow page's reading of a session reached by scrolling an ask's
@@ -3877,9 +3894,9 @@ fn narrow_reading_preview(
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
     room: usize,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, usize) {
     if room < 3 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let theme = &app.theme;
     let mut out =
@@ -3888,9 +3905,13 @@ fn narrow_reading_preview(
         out.push(Line::default());
     }
     let budget = room - out.len();
-    let Some((key, rows)) = conversation(app, rec, width) else { return out };
-    out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), true));
-    out
+    let Some((key, rows)) = conversation(app, rec, width) else {
+        return (out, room - budget);
+    };
+    let (shown, _) = transcript_window(app, rec, key, &rows, budget, room >= 6, &mut out);
+    let heading = out.len();
+    out.extend(shown);
+    (out, heading)
 }
 
 /// A hand with no conversation of its asker's to place it in (phase 1):
@@ -4218,6 +4239,7 @@ struct HandViewport {
     /// Room before a live capture takes its share of the preview.
     height: usize,
     bottom_aligned: bool,
+    heading_gap: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -4298,6 +4320,9 @@ fn reveal_hand(
         return None;
     };
     let run = end - head;
+    let gap = usize::from(viewport.heading_gap);
+    // Express the pin relative to the heading, so taking its gap back
+    // can show an extra earlier row without moving the hand.
     let (preferred_row, row) = match &pin.placement {
         Some(p)
             if p.width == width
@@ -4313,11 +4338,19 @@ fn reveal_hand(
             let offset = start.min(viewport.total.saturating_sub(budget));
             let pad =
                 if viewport.bottom_aligned { budget.saturating_sub(viewport.total) } else { 0 };
-            let row = pad + head.saturating_sub(offset);
+            let row = gap + pad + head.saturating_sub(offset);
             (row, row)
         }
     };
-    let row = row.min(budget.saturating_sub(run));
+    let row = row.min((budget + gap).saturating_sub(run));
+    let start = if gap > 0 && head > 0 && row <= head {
+        head.saturating_sub(row).max(1)
+    } else {
+        head.saturating_sub(row.saturating_sub(gap))
+    };
+    let reclaimed = usize::from(gap > 0 && start > 0);
+    let pad = if viewport.bottom_aligned { row.saturating_sub(head + gap) } else { 0 };
+    let row = gap - reclaimed + pad + head.saturating_sub(start);
     pin.placement = Some(HandPlacement {
         preferred_row,
         row,
@@ -4326,13 +4359,11 @@ fn reveal_hand(
         height: viewport.height,
         bottom_aligned: viewport.bottom_aligned,
     });
-    let start = head.saturating_sub(row);
-    let pad = if viewport.bottom_aligned { row.saturating_sub(head) } else { 0 };
-    let mut budget = budget - pad;
+    let mut budget = budget.saturating_sub(pad);
     // If new history arrived above the hand, the anchored window may end
     // with blank rows. Keep those out of the pager's clamp.
     if start > 0 {
-        budget = budget.min(viewport.total.saturating_sub(start));
+        budget = budget.min(viewport.total.saturating_sub(start + reclaimed));
     }
     app.preview.request.set(Some((key, start)));
     Some(HandWindow { pad, budget })
@@ -4894,21 +4925,7 @@ pub(super) fn window_at(
     let total = rows.len();
     let at = app.preview.window(key, total, budget, follows_tail);
     app.preview_measured();
-    let mut shown: Vec<Line<'static>> = rows.iter().skip(at).take(budget).cloned().collect();
-    // The page's conversation: the rows shown, and only they, gathered into
-    // one table of the keys their ticket marks name (T-1576), held for the
-    // tip with the document's key (`page_keys`).
-    if let Some(doc) =
-        app.page_doc.borrow().as_ref().filter(|d| Some(d.key) == key && d.row_table.len() == total)
-    {
-        let mut gathered = crate::rich::Gathered::default();
-        for (i, line) in shown.iter_mut().enumerate() {
-            let table = doc.row_table.get(at + i).copied().unwrap_or(NO_TABLE);
-            let keys = doc.tables.get(table as usize).map_or(&[][..], |t| t.as_slice());
-            gathered.remap(line, table as usize, keys);
-        }
-        *app.page_shown_keys.borrow_mut() = Some((doc.key, Rc::new(gathered.keys)));
-    }
+    let mut shown = shown_rows(app, key, rows, at..total.min(at + budget));
     if at + shown.len() < total {
         crate::rich::mark_cut(&mut shown, width, &app.theme);
         // The cut mark stays in the text column. A painted turn also owns
@@ -4918,6 +4935,90 @@ pub(super) fn window_at(
         }
     }
     (shown, at)
+}
+
+fn shown_rows(
+    app: &App,
+    key: Option<u64>,
+    rows: &[Line<'static>],
+    visible: std::ops::Range<usize>,
+) -> Vec<Line<'static>> {
+    let at = visible.start;
+    let mut shown = rows[visible].to_vec();
+    // The page's conversation: the rows shown, and only they, gathered into
+    // one table of the keys their ticket marks name (T-1576), held for the
+    // tip with the document's key (`page_keys`).
+    if let Some(doc) = app
+        .page_doc
+        .borrow()
+        .as_ref()
+        .filter(|d| Some(d.key) == key && d.row_table.len() >= rows.len())
+    {
+        let mut gathered = crate::rich::Gathered::default();
+        for (i, line) in shown.iter_mut().enumerate() {
+            let table = doc.row_table.get(at + i).copied().unwrap_or(NO_TABLE);
+            let keys = doc.tables.get(table as usize).map_or(&[][..], |t| t.as_slice());
+            gathered.remap(line, table as usize, keys);
+        }
+        *app.page_shown_keys.borrow_mut() = Some((doc.key, Rc::new(gathered.keys)));
+    }
+    shown
+}
+
+fn transcript_window(
+    app: &App,
+    rec: &mesimon_core::board::SessionRecord,
+    key: u64,
+    rows: &[Line<'static>],
+    budget: usize,
+    heading_gap: bool,
+    heading: &mut Vec<Line<'static>>,
+) -> (Vec<Line<'static>>, usize) {
+    let (first, end) = app.preview.transcript_window(key, rows.len(), budget, heading_gap);
+    app.preview_measured();
+    if heading_gap && first > 0 {
+        heading.pop();
+    }
+    let mut shown = shown_rows(app, Some(key), rows, first..end);
+    let protected = app
+        .reading_hand(rec.ticket)
+        .or_else(|| app.lit_hand().map(|h| h.id.clone()))
+        .and_then(|id| hand_run(app, rec.id, &id))
+        .map(|mut run| {
+            if let Some(sp) = app.answers.spliced.get().filter(|sp| sp.key == key) {
+                run.end = run.end.max(sp.head + sp.run);
+            }
+            run
+        });
+    let can_fade = |row| protected.as_ref().is_none_or(|run| !run.contains(&row));
+    if first > 0 && can_fade(first) {
+        if let Some(row) = shown.first_mut() {
+            fade_transcript_row(&app.theme, row);
+        }
+    }
+    if end < rows.len() && can_fade(end.saturating_sub(1)) && (first == 0 || end > first + 1) {
+        if let Some(row) = shown.last_mut() {
+            fade_transcript_row(&app.theme, row);
+        }
+    }
+    (shown, first)
+}
+
+fn fade_transcript_row(theme: &crate::theme::Theme, row: &mut Line<'static>) {
+    let ink = row.style.fg.unwrap_or(theme.rest.base);
+    let ground = row.style.bg.or(theme.bg);
+    // Keep grounds and underline marks intact so a painted prompt keeps
+    // its surface and links keep their exact cells.
+    for span in &mut row.spans {
+        if span.content.trim().is_empty() {
+            continue;
+        }
+        let fg = span.style.fg.unwrap_or(ink);
+        span.style.fg = Some(match (fg, span.style.bg.or(ground)) {
+            (Color::Rgb(..), Some(bg @ Color::Rgb(..))) => crate::theme::mix(fg, bg, 0.55),
+            _ => theme.toward_ground(fg, 0.45),
+        });
+    }
 }
 
 /// How many of the conversation's `total` rows to draw this frame (T-1601):
@@ -5003,10 +5104,15 @@ pub(super) fn block_words(
 /// messages the agent has written since the reader left the foot (`App::
 /// page_unseen`), or `Jump to bottom` while none, with the keyboard shortcut.
 /// A narrow zone drops the key, then the arrow. Back at the foot, the mark goes.
-fn foot_pill(app: &App, rec_id: uuid::Uuid, key: u64, width: usize) -> Option<Line<'static>> {
-    let v = app.preview.view.get();
+fn foot_pill(
+    app: &App,
+    rec_id: uuid::Uuid,
+    key: u64,
+    total: usize,
+    width: usize,
+) -> Option<Line<'static>> {
     let messages = app.page_transcripts.get(&rec_id)?.messages();
-    if v.key != Some(key) || v.offset >= v.max {
+    if app.preview.drawn_rows(key).is_none_or(|rows| rows.end >= total) {
         if app.page_unseen.get().is_some_and(|(k, _)| k == key) {
             app.page_unseen.set(None);
         }
@@ -5062,10 +5168,14 @@ fn unseen(messages: &[crate::transcript::Message], mark: (u64, usize)) -> usize 
 /// Draws `pill` centred on row `y` of `area`, over what the zone drew
 /// there, and makes it the `end` key for the mouse. Under the pointer its
 /// ground lightens, as Claude Code's does (`Theme::pill`).
+fn foot_pill_rect(area: Rect, y: u16, pill: &Line<'static>) -> Rect {
+    let width = (super::spans_width(&pill.spans) as u16).min(area.width);
+    let x = area.x + (area.width - width) / 2;
+    Rect { x, y, width, height: 1 }
+}
+
 fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'static>) {
-    let w = super::spans_width(&pill.spans) as u16;
-    let x = area.x + area.width.saturating_sub(w) / 2;
-    let rect = Rect { x, y, width: w, height: 1 };
+    let rect = foot_pill_rect(area, y, &pill);
     let hovered = app.prefs.mouse
         && app
             .pointer

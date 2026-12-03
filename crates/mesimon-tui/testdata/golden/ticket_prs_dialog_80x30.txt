@@ -7,11 +7,11 @@
    ◆ MR !7 merged ∙ infra/deploy-api ∙ pipeline passed ∙ in staging, production
     ∙ +1 more
        ╭─ PULL REQUESTS ∙ T-5 ∙ 4 ──────────────────────────────────────╮
-       │ ✗ #43  The board reads the pager's colour once, before raw     │
-  SESSI│        mode                                                    │    1
-       │        amitozalvo/mesimon ∙ open, conflicts ∙ pipeline failed: │
- ✓ ✻ cl│        test-linux ∙ review changes requested ∙ updated 2m ago  │  >1y
-  x sle│ ◴ #42  Cards wrap Hebrew titles at the grapheme                │
+  SESSI│ ✗ #43  The board reads the pager's colour once, before raw     │    1
+       │        mode                                                    │
+ ✓ ✻ cl│        amitozalvo/mesimon ∙ open, conflicts ∙ pipeline failed: │  >1y
+  x sle│        test-linux ∙ review changes requested ∙ updated 2m ago  │
+       │ ◴ #42  Cards wrap Hebrew titles at the grapheme                │
        │        amitozalvo/mesimon ∙ open ∙ pipeline running: build     │
        │        (macos-14) ∙ updated 62m ago                            │
        │ ◆ !7   Deploy the api behind the new gateway                   │

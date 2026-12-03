@@ -359,7 +359,9 @@ fn a_tip_is_not_hung_from_rows_still_coming_in() {
     frame_at(&mut app, 1_000);
     assert_ne!(words(&app), Some(rest), "not from the conversation while rows come in");
     frame_at(&mut app, 1_000 + LINE_MS * MAX_STEPS as u64);
-    assert_eq!(words(&app), Some(rest), "the frame after has them");
+    let drawn = words(&app).expect("the frame after has them");
+    assert_eq!(drawn.y + 1, rest.y, "overflow uses the space under PREVIEW");
+    assert_eq!(drawn.bottom(), rest.bottom());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

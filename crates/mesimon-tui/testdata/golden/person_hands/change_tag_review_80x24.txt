@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  1
 
   ! Add a QA tag                                                      1 change
@@ -21,4 +20,5 @@
  ▎   Reject
  ▎
  ▎   Clarify…  ask claude a question first                         shift+enter
+
  CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent      ? keys

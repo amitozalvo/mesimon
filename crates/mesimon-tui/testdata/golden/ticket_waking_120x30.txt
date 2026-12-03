@@ -2,13 +2,13 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
     waking the agent                                                                      ⠋ ✻ claude               >1y
                                                                                           ◦ $ bash                 >1y
     ⠋ starting claude                                                                0 s   x sleep
 
+   • step 6 of the plan
    • step 7 of the plan
    • step 8 of the plan
    • step 9 of the plan

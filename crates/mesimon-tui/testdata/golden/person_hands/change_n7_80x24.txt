@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  1
 
   ! Set up a QA lane before DONE                                     7 changes
@@ -17,6 +16,7 @@
  ▎
  ▎   claude gets this with all 7 changes quoted. Nothing is applied and your
  ▎   skips are kept.
+
 
 
 

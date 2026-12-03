@@ -2,22 +2,22 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                                                  NEEDS YOU                 2
 
- ▎ ! claude raised a hand  >1y                                                   2 of 2    ! Set up a QA lane before ~
- ▎ Have me read risky diffs before they merge                                              ! Have me read risky diffs~
- ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ▎                                                                                         SESSIONS                  1
- ▎ ❯ [x] 1  Global CROWN.md ∙ 141 → 248 B           crown rules ∙ every board ∙ unread
- ▎       ~/.local/state/mesimon/CROWN.md                                                  ⠋ ✻ claude               >1y
+                                                                                           ! Set up a QA lane before ~
+ ▎ ! claude raised a hand  >1y                                                   2 of 2    ! Have me read risky diffs~
+ ▎ Have me read risky diffs before they merge
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.                   SESSIONS                  1
+ ▎
+ ▎ ❯ [x] 1  Global CROWN.md ∙ 141 → 248 B           crown rules ∙ every board ∙ unread    ⠋ ✻ claude               >1y
+ ▎       ~/.local/state/mesimon/CROWN.md
  ▎       @@ Verify quality
- ▎            1  - **Verify quality:** confirm results match the brief
- ▎       -    2    and hold up before closing a ticket.                                    NOTES                     0
- ▎       +    2    and hold up before closing a ticket. Hold every ticket that touches
- ▎       ↳       ci/                                                                       ♛ global CROWN.md  proposed
- ▎       +    3    or a release script and raise a hand for the person to read its         ♛ board CROWN.md   none yet
- ▎       ↳       diff.                                                                     N new note
+ ▎            1  - **Verify quality:** confirm results match the brief                     NOTES                     0
+ ▎       -    2    and hold up before closing a ticket.
+ ▎       +    2    and hold up before closing a ticket. Hold every ticket that touches     ♛ global CROWN.md  proposed
+ ▎       ↳       ci/                                                                       ♛ board CROWN.md   none yet
+ ▎       +    3    or a release script and raise a hand for the person to read its         N new note
+ ▎       ↳       diff.
  ▎            4  - **Keep the person hands-off:** handle routine
  ▎       does    every crown on this machine reads it, on every board, from its next
  ▎               turn

@@ -2,13 +2,13 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                                                  SESSIONS                  2
 
     $ git status                                                                          ⠋ ✻ claude               >1y
     On branch main                                                                        ◦ $ bash                 >1y
     $                                                                                     ⠋ $ cargo
                                                                                               enter again adopts
+
 
 
 

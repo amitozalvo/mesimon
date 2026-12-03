@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-
   NOTE                                                                                     SESSIONS                  2
 
    Repro steps                                                                            ⠋ ✻ claude               >1y
@@ -14,6 +13,7 @@
    now  shift+tab                                                                          ≡ description       you >1y
                                                                                            ≡ Repro steps     agent >1y
                                                                                            N new note
+
 
 
 

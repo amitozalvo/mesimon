@@ -4,9 +4,9 @@
   │                                                      │
   │   # Crown playbook                                   │
   │                                                      │
-  │   - **Own the outcome:** you are in charge of        │
- ⠋│     project quality so the person can stay           │
- ◦│     hands-off. Plan and coordinate here; delegate    │
+ ⠋│   - **Own the outcome:** you are in charge of        │
+ ◦│     project quality so the person can stay           │
+  │     hands-off. Plan and coordinate here; delegate    │
   │     focused work to its own ticket so sessions stay  │
   │     clean and parallel.                              │
   │   - **Write self-contained briefs:** workers don't   │

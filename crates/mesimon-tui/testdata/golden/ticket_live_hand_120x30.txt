@@ -2,16 +2,16 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   PREVIEW                                                              { } page preview    NEEDS YOU                 1
+   • step 9 of the plan
+   • step 10 of the plan                                                                   ! The proposal is up. Ship~
+   • step 11 of the plan
+   • step 12 of the plan                                                                   SESSIONS                  2
 
-   • step 11 of the plan                                                                   ! The proposal is up. Ship~
-   • step 12 of the plan
-                                                                                           SESSIONS                  2
-   you
- ❯ Go on; measure the pane sizes too.                                                     ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
-   claude                                                                                  x sleep
+   you                                                                                    ⠋ ✻ claude               >1y
+ ❯ Go on; measure the pane sizes too.                                                     ◦ $ bash                 >1y
+                                                                                           x sleep
+   claude
    Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured
    facts so far: every agent pane is on tmux's alternate screen, an unattached pane
    sits at 80×24 while an attached one is 187×52.

@@ -3,12 +3,12 @@
  TODO for >1y ∙ created >1y ago
  trust folder? ∙ w confirm
 
-
   PREVIEW                                                                                  SESSIONS                  1
 
     Claude Code asks to trust this folder                                                 ! ✻ claude
     it cannot start until the folder is trusted ∙ accept it here or in its pane               Claude Code asks to trus~
                                                                                            x sleep
+
 
 
 

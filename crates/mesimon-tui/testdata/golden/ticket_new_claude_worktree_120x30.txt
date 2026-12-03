@@ -3,7 +3,6 @@
  TODO for >1y ∙ created >1y ago
  ⎇ worktree
 
-
   PREVIEW                                                                                  SESSIONS                  0
 
     no agent yet                                                                           + agent session   on claude
@@ -11,6 +10,7 @@
     enter start agent  ∙ the title waits in its box, unsent
 
     starts in a worktree of its own ∙ plan mode ∙ read tools
+
 
 
 

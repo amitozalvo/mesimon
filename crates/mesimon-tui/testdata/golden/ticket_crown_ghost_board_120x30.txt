@@ -2,7 +2,6 @@
 
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
-
   BOARD CROWN.MD ∙ .mesimon/CROWN.md                                                       SESSIONS                  0
 
    No board playbook yet.                                                                  + agent session   on claude
@@ -17,6 +16,7 @@
 
    • Workflow & conventions:
    • Review & merge preferences:
+
 
 
 

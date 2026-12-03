@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-
   DESCRIPTION                                                                              SESSIONS                  2
 
    What changed                                                                           ⠋ ✻ claude               >1y
@@ -16,6 +15,7 @@
      cargo test -p mesimon-tui                                                             N new note
 
    Still open: the --color=never path is untested covered now.
+
 
 
 

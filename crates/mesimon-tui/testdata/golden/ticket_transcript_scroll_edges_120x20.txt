@@ -1,0 +1,110 @@
+Top
+  PREVIEW
+
+   you
+ ❯ 01 Review T-101
+   02 Review T-102
+
+   04 Review T-104
+   05 Review T-105
+   06 Review T-106
+   07 Review T-107
+   08 Review T-108
+   09 Review T-109
+   10 Review T-110
+   11 Review T-111   [faded]
+
+First scroll step
+  PREVIEW
+ ❯ 01 Review T-101   [faded]
+   02 Review T-102
+
+   04 Review T-104
+   05 Review T-105
+   06 Review T-106
+   07 Review T-107
+   08 Review T-108
+   09 Review T-109
+   10 Review T-110
+   11 Review T-111
+   12 Review T-112
+   13 Review T-113   [faded]
+
+Middle
+  PREVIEW
+   06 Review T-106   [faded]
+   07 Review T-107
+   08 Review T-108
+   09 Review T-109
+   10 Review T-110
+   11 Review T-111
+   12 Review T-112
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115
+   16 Review T-116
+   17 Review T-117
+   18 Review T-118   [faded]
+
+Bottom
+  PREVIEW
+   12 Review T-112   [faded]
+   13 Review T-113
+   14 Review T-114
+   15 Review T-115
+   16 Review T-116
+   17 Review T-117
+   18 Review T-118
+   19 Review T-119
+   20 Review T-120
+   21 Review T-121
+   22 Review T-122
+   23 Review T-123
+   24 Review T-124
+
+Short transcript fits
+  PREVIEW
+
+   you
+ ❯ 01 Review T-101
+   02 Review T-102
+
+   04 Review T-104
+   05 Review T-105
+   06 Review T-106
+   07 Review T-107
+   08 Review T-108
+   09 Review T-109
+   10 Review T-110
+   11 Review T-111
+
+One row too long · top
+  PREVIEW
+
+   you
+ ❯ 01 Review T-101
+   02 Review T-102
+
+   04 Review T-104
+   05 Review T-105
+   06 Review T-106
+   07 Review T-107
+   08 Review T-108
+   09 Review T-109
+   10 Review T-110
+   11 Review T-111   [faded]
+
+One row too long · first step
+  PREVIEW
+ ❯ 01 Review T-101   [faded]
+   02 Review T-102
+
+   04 Review T-104
+   05 Review T-105
+   06 Review T-106
+   07 Review T-107
+   08 Review T-108
+   09 Review T-109
+   10 Review T-110
+   11 Review T-111
+   12 Review T-112

@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-
   NEEDS YOU                                                                  0
 
   ! Set up a QA lane before DONE                                     elsewhere
@@ -15,6 +14,7 @@
   NOTES                                                                      0
 
   ♛ global CROWN.md                                                   none yet
+  ↓ 1 below
 
   PREVIEW
  ▎ ! claude raised a hand  >1y ∙ a setup proposal on another computer

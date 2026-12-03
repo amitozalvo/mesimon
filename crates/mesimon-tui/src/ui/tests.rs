@@ -9947,9 +9947,9 @@ fn app_noted_at(rail_idx: usize) -> App {
 /// or note, and the footer under it is untouched.
 #[test]
 fn ticket_prompt_field_sticks_to_the_zone_foot() {
-    let app = ticket_prompting(2, "rebase onto main");
-    // The layout floor is 20 rows; the description runs ~11 rows and the
-    // zone has 13, so the field's two rows push it over.
+    let mut app = ticket_prompting(2, "rebase onto main");
+    app.remember_note(ulid_n(90), 1, Some(format!("{RICH_REPLY}\n\nAnother paragraph.")));
+    // The description overflows at the layout floor with the field open.
     let h = 20u16;
     let lines = render(&app, 120, h);
     let field_y = lines
@@ -10459,10 +10459,10 @@ fn description_uses_the_content_surface_only_when_selected() {
         let reading = lines_of(&buf);
         assert_eq!(reading.iter().any(|l| l.contains("What changed")), width >= 107);
         assert!(reading[0].contains("Fix OSC-11 detection"));
-        assert!(reading[5].contains("SESSIONS"));
+        assert!(reading[4].contains("SESSIONS"));
         if width >= 107 {
-            assert_eq!(Some(buf[(3, 5)].bg), app.theme.bg);
-            assert_eq!(buf[(width - 2, 5)].bg, buf[(3, 2)].bg);
+            assert_eq!(Some(buf[(3, 4)].bg), app.theme.bg);
+            assert_eq!(buf[(width - 2, 4)].bg, buf[(3, 2)].bg);
         }
     }
 }
@@ -17461,6 +17461,195 @@ fn a_parked_conversation_keeps_a_row_over_the_hints() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+fn scroll_transcript(name: &str, words: &str) -> (App, std::path::PathBuf) {
+    let record = serde_json::json!({
+        "uuid": "prompt", "type": "user", "message": {"role": "user", "content": words}
+    });
+    let path = write_transcript(name, &format!("{record}\n"));
+    let mut board = fixture(false);
+    for n in 101..=124 {
+        board.tickets.push(ticket(n, &format!("T-{n}"), "Review source", "todo", "z"));
+    }
+    attach_transcript(&mut board, &path);
+    board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().state = SessionState::Sleeping;
+    let mut app = app_graphite(board);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app.seed_pref(|prefs| {
+        prefs.card_moves = false;
+        prefs.mouse = true;
+    });
+    assert!(app.poll_page_transcript());
+    (app, path)
+}
+
+#[test]
+fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
+    let (mut app, path) = scroll_transcript("ticket-preview-spacing", "Check the spacing.");
+    let mut frames = Vec::new();
+    for (name, width, height, workspace) in [
+        ("Wide · 120×30", 120, 30, false),
+        ("Narrow · 80×24", 80, 24, false),
+        ("Wide with worktree · 120×30", 120, 30, true),
+    ] {
+        app.worktrees = if workspace { vec![tagged_worktree()] } else { Vec::new() };
+        app.page_reading.set(Some(uuid_n(31)));
+        let lines = render(&app, width, height);
+        let last_subtitle = if workspace { 3 } else { 2 };
+        assert!(lines[2].contains("IN PROGRESS"));
+        if workspace {
+            assert!(lines[last_subtitle].contains("msmn/T-3"));
+        }
+        assert!(lines[last_subtitle + 1].is_empty());
+        assert!(lines[last_subtitle + 2].contains("SESSIONS"));
+        let preview = lines.iter().position(|line| line.contains("PREVIEW")).unwrap();
+        if width == 120 {
+            assert_eq!(preview, last_subtitle + 2);
+        } else {
+            assert!(preview > last_subtitle + 2, "narrow PREVIEW follows the rail");
+        }
+        frames.push(name.to_string());
+        frames.extend(lines[2..=preview].iter().enumerate().map(|(row, line)| {
+            if line.is_empty() { (row + 3).to_string() } else { format!("{} {line}", row + 3) }
+        }));
+        frames.push(String::new());
+    }
+    frames.pop();
+    golden("ticket_preview_subtitle_spacing", &frames);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn transcript_scroll_edges_follow_the_rows_on_screen() {
+    use unicode_width::UnicodeWidthStr;
+
+    const SIZE: (u16, u16) = (120, 20);
+    let numbered: Vec<_> = (1..=24)
+        .map(|n| if n == 3 { String::new() } else { format!("{n:02} Review T-{}", 100 + n) })
+        .collect();
+    let shot = |app: &App| cells(app, SIZE.0, SIZE.1);
+    let (mut app, path) = scroll_transcript("transcript-scroll-edges", &numbered.join("\n"));
+    let opening = shot(&app);
+    assert!(app.preview.view.get().key.is_some(), "{:#?}", lines_of(&opening));
+    app.preview.jump(0);
+
+    let mut frames = Vec::new();
+    let mut capture =
+        |name: &str, app: &App, buffer: &ratatui::buffer::Buffer, first, end, total| {
+            let lines = lines_of(buffer);
+            let head = lines.iter().position(|l| l.trim_start().starts_with("PREVIEW")).unwrap();
+            let key = app.preview.view.get().key.unwrap();
+            let visible = app.preview.drawn_rows(key).unwrap();
+            assert_eq!(visible, first..end);
+            let start = head + if first == 0 { 2 } else { 1 };
+            let preview_text = |row: usize| lines[row].chars().take(70).collect::<String>();
+            frames.push(name.to_owned());
+            frames.push(preview_text(head).trim_end().to_owned());
+            if first == 0 {
+                assert!(preview_text(head + 1).trim().is_empty());
+                frames.push(String::new());
+            }
+            let layouts = app.page_composed.borrow();
+            let document = &layouts[&uuid_n(31)].rows;
+            for (dy, row) in visible.enumerate() {
+                let y = start + dy;
+                let mut text = preview_text(y).trim_end().to_owned();
+                if row == 0 {
+                    assert_eq!(text.trim(), "you");
+                } else {
+                    assert!(text.ends_with(&numbered[row - 1]), "{name}: {text:?}");
+                    let expected_fade =
+                        (row == first && first > 0) || (row + 1 == end && end < total);
+                    if numbered[row - 1].is_empty() {
+                        assert!(text.is_empty(), "retain the message's blank row");
+                    } else {
+                        let words = &numbered[row - 1];
+                        let byte = text.find(words).unwrap();
+                        let x = text[..byte].width() as u16;
+                        let original = &document[row];
+                        let span =
+                            original.spans.iter().find(|s| s.content.starts_with(&words[..2]));
+                        let ink = span.and_then(|s| s.style.fg).or(original.style.fg).unwrap();
+                        let cell = &buffer[(x, y as u16)];
+                        let expected =
+                            if expected_fade { crate::theme::mix(ink, cell.bg, 0.55) } else { ink };
+                        assert_eq!(cell.fg, expected, "{name}: {text}");
+                        if expected_fade {
+                            text.push_str("   [faded]");
+                        }
+                    }
+                }
+                frames.push(text);
+            }
+            frames.push(String::new());
+            (lines, start)
+        };
+
+    let top = shot(&app);
+    let budget = app.preview.view.get().page + 1;
+    let total = numbered.len() + 1;
+    capture("Top", &app, &top, 0, budget, total);
+    app.preview.page(1, false);
+    let glide = app.preview.glide.get().unwrap();
+    app.preview.glide.set(Some(crate::app::Glide {
+        at: std::time::Instant::now() + crate::app::GLIDE,
+        ..glide
+    }));
+    let in_flight = shot(&app);
+    assert!(app.preview.view.get().offset > 0);
+    assert_eq!(lines_of(&in_flight), lines_of(&top), "the glide still draws from the top");
+    assert_eq!(app.page_visible(true, |links| links.last().unwrap().1.row), Some(budget - 1));
+    app.preview.jump(0);
+    app.preview.scroll(1);
+    capture("First scroll step", &app, &shot(&app), 1, budget + 2, total);
+    app.preview.jump(6);
+    let (lines, first_y) = capture("Middle", &app, &shot(&app), 6, 6 + budget + 1, total);
+
+    let links = app.page_visible(true, |links| links.map(|(_, l)| l.row).collect::<Vec<_>>());
+    assert_eq!(links.unwrap(), (6..6 + budget + 1).collect::<Vec<_>>());
+    let x = lines[first_y][..lines[first_y].find("T-1").unwrap()].width() as u16;
+    app.pointer.set(Some((x + 4, first_y as u16)));
+    shot(&app);
+    let (y, x0, x1, _) = app.tip_pointed.borrow().clone().expect("the reclaimed row has a hitbox");
+    assert_eq!((y, x0, x1), (first_y as u16, x, x + 4));
+    app.pointer.set(Some((x + 4, first_y as u16 - 1)));
+    shot(&app);
+    assert!(app.tip_pointed.borrow().is_none(), "the heading has no transcript link");
+    app.pointer.set(None);
+    let last = app.page_visible(true, |links| links.last().unwrap().1.at).unwrap();
+    next_link(&mut app);
+    assert_eq!(app.page_link.borrow().unwrap().1, last);
+    app.page_link.borrow_mut().take();
+
+    app.preview.jump(usize::MAX);
+    capture("Bottom", &app, &shot(&app), total - budget - 1, total, total);
+    app.preview.jump(0);
+    assert_eq!(lines_of(&shot(&app)), lines_of(&top), "top restores the heading gap");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+    let (app, path) =
+        scroll_transcript("transcript-scroll-fits", &numbered[..budget - 1].join("\n"));
+    capture("Short transcript fits", &app, &shot(&app), 0, budget, budget);
+    assert_eq!(app.preview.view.get().max, 0);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+    let (app, path) = scroll_transcript("transcript-scroll-one", &numbered[..budget].join("\n"));
+    shot(&app);
+    app.preview.jump(0);
+    let top = shot(&app);
+    capture("One row too long · top", &app, &top, 0, budget, budget + 1);
+    assert_eq!(app.preview.view.get().max, 1);
+    app.preview.scroll(1);
+    let bottom = shot(&app);
+    capture("One row too long · first step", &app, &bottom, 1, budget + 1, budget + 1);
+    assert_eq!(app.preview.view.get().max, 1);
+    assert_eq!(lines_of(&shot(&app)), lines_of(&bottom), "the bottom holds on redraw");
+    app.preview.scroll(-1);
+    assert_eq!(lines_of(&shot(&app)), lines_of(&top), "one step restores the gap");
+    frames.pop();
+    golden("ticket_transcript_scroll_edges_120x20", &frames);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 /// Scrolled up from the conversation's foot, the zone wears Claude Code's
 /// jump pill (T-1174) on its last conversation row, centred: `Jump to
 /// bottom` while nothing new has landed, the agent's new messages counted
@@ -19544,7 +19733,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let (width, height) = size;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| super::draw(f, app)).unwrap();
-        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 9));
+        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 8));
         assert_eq!(app.live_size.get(), pane_size);
         assert_eq!(app.live.as_ref().unwrap().wished(), pane_size);
         let backend = terminal.backend();
@@ -19684,7 +19873,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         assert!(lines[words + 1].contains("queued ∙ after T-2"));
         let status_row: String = lines[words + 2].chars().take(126).collect();
         assert_eq!(status_row.trim(), footer);
-        assert_eq!(app.live_size.get(), Some((125, 28)));
+        assert_eq!(app.live_size.get(), Some((125, 29)));
     }
 
     // A real pane draft takes the box back, including an indented continuation
@@ -21059,6 +21248,7 @@ fn crown_ghost_without_room_for_the_starter_opens_the_editor() {
     // Wide enough for the zone, too short for the starter's first rows.
     app.board_mut().ticket_mut(ulid_n(1)).unwrap().workspace =
         Some(mesimon_core::board::WorkspaceStrategy::Worktree);
+    app.take_prs(vec![pr_on(ulid_n(1))]);
     let frame = render(&app, 120, 20);
     assert!(frame.iter().any(|l| l.contains("No global playbook yet.")), "{frame:#?}");
     assert!(

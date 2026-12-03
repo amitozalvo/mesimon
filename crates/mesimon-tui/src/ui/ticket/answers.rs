@@ -425,12 +425,10 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone
     // Where the lit run's first drawn row stands in the document: the
     // window's top where it cuts the run, else the head; a document drawn
     // under no pager is the run's end on screen.
-    let v = app.preview.view.get();
-    let first = if v.key == Some(sp.key) {
-        v.offset.max(sp.head)
-    } else {
-        (sp.head + sp.run).saturating_sub((rows.end - rows.start) as usize)
-    };
+    let first = app.preview.drawn_rows(sp.key).map_or_else(
+        || (sp.head + sp.run).saturating_sub((rows.end - rows.start) as usize),
+        |window| window.start.max(sp.head),
+    );
     let y_of = |doc: usize| -> Option<u16> {
         let y = rows.start as usize + doc.checked_sub(first)?;
         (y < rows.end as usize).then_some(y as u16)

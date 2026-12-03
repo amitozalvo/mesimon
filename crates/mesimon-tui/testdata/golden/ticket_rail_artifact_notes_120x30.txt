@@ -2,7 +2,6 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-
   NOTE                                                                                     SESSIONS                  2
 
    Proposal page                                                                          ⠋ ✻ claude               >1y
@@ -16,6 +15,7 @@
                                                                                            ▤ Walkthrough     agent >1y
                                                                                            ≡ Summary         agent >1y
                                                                                            N new note
+
 
 
 

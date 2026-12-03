@@ -2,13 +2,13 @@
 
  TODO for >1y ∙ created >1y ago
 
-
   PREVIEW                                                                                  SESSIONS                  1
 
     starting the agent                                                                    ⠋ ✻ claude               >1y
                                                                                            x sleep
     ⠋ starting claude                                                                0 s
     · your words go when it is ready
+
 
 
 
