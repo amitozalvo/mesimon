@@ -6703,7 +6703,7 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         label: |_| "Proposes setup".into(),
         detail: |c| {
             if c.crown_proposes {
-                "crown rules, tiers and columns, written only by your Apply".into()
+                "crown rules, tiers, columns and new tags, written only by your Apply".into()
             } else {
                 "it proposes no change to this board's setup".into()
             }

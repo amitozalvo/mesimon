@@ -181,3 +181,62 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
         assert!(last.text.starts_with("Applied 2 of 3."), "{}", last.text);
     }
 }
+
+#[test]
+fn a_tag_only_apply_survives_restart_and_opens_the_existing_tag_tool() {
+    let Some(h) = Harness::boot_with_env(
+        "proposal_tag",
+        Some(SILENT_STUB),
+        &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_NOTIFY", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("proposal_tag");
+    c.open_to_new("TODO");
+    let crown = c.create_ticket("coordinate");
+    let sid = c.spawn_claude(crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let mut s = shim(&h, sid);
+    let tag = json!({"name":"QA","group":2});
+    let registry =
+        |s: &mut Shim| s.call_ok("get_ticket", json!({"full":true}))["allowed_tags"].clone();
+    let setup = s.call_ok("list_board", json!({}))["setup"].clone();
+    let proposal = json!({"reason":"Add a QA tag","seen":setup,"changes":[{"tag":tag}]});
+    let id = s.call_ok("propose_change", proposal.clone())["id"].as_str().unwrap().to_owned();
+    assert!(!registry(&mut s).as_array().unwrap().contains(&tag));
+    assert!(s.call_err("tag_ticket", tag.clone()).contains("board has no tags yet"));
+    assert!(matches!(
+        c.request(Command::RejectProposal {
+            ticket: crown,
+            hand: id,
+            revision: 1,
+            note: None,
+            operation: uuid::Uuid::new_v4()
+        }),
+        Response::HandReceipt { .. }
+    ));
+    assert!(c.board().tags.is_empty());
+    let id = s.call_ok("propose_change", proposal)["id"].as_str().unwrap().to_owned();
+    let p = read(&mut c, crown, &id);
+    let apply = Command::ApplyProposal {
+        ticket: crown,
+        hand: id.clone(),
+        revision: 1,
+        digest: p.digest(),
+        keep: p.keys(),
+        note: None,
+        operation: uuid::Uuid::new_v4(),
+    };
+    assert!(matches!(c.request(apply.clone()), Response::HandReceipt { .. }));
+    assert!(matches!(c.request(apply), Response::HandReceipt { .. }));
+    assert_eq!(c.board().tags.len(), 1);
+    drop(s);
+    drop(c);
+    h.restart();
+    let mut c = h.client("after_tag");
+    assert_eq!(c.board().tag_def(2, "QA").unwrap().proposal, Some(id.parse().unwrap()));
+    let mut s = shim(&h, sid);
+    assert!(registry(&mut s).as_array().unwrap().contains(&tag));
+    s.call_ok("tag_ticket", tag);
+    assert!(c.board().ticket(crown).unwrap().wears(2, "QA"));
+}

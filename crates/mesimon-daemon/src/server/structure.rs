@@ -446,7 +446,12 @@ mod tests {
         let (mut d, _id, _rx) = bed(dir.path());
         d.board.merge_into = MergeInto::Branch("gone".into());
         let mut b = supervised();
-        b.tags.push(mesimon_core::board::Tag { name: "P1".into(), group: 2, color: None });
+        b.tags.push(mesimon_core::board::Tag {
+            name: "P1".into(),
+            group: 2,
+            color: None,
+            proposal: None,
+        });
         let src = source(dir.path(), &b);
         let tags = Parts { columns: false, tags: true, settings: false };
         let (digest, got) = read_parts(&d, &src, tags);
@@ -481,7 +486,12 @@ mod tests {
         let (_, got) = read(&d, &src);
         assert!(matches!(d.import_board(tags, &shown, got), Response::Ok), "settings unselected");
         let (shown, _) = read_parts(&d, &src, tags);
-        b.tags.push(mesimon_core::board::Tag { name: "P9".into(), group: 2, color: None });
+        b.tags.push(mesimon_core::board::Tag {
+            name: "P9".into(),
+            group: 2,
+            color: None,
+            proposal: None,
+        });
         source(dir.path(), &b);
         let (_, got) = read(&d, &src);
         assert!(matches!(d.import_board(tags, &shown, got), Response::Err { .. }), "tags selected");

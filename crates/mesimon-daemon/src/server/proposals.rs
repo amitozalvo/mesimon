@@ -76,17 +76,18 @@ fn same_proposal(a: &Proposal, b: &Proposal) -> bool {
             .eq(b.changes.iter().map(|c| (&c.base, &c.why)))
 }
 
-/// Whether change `op` touches the board's columns.
-fn column_op(op: &Op) -> bool {
-    matches!(
-        op,
+/// Setup vocabulary shared from the board owner's computer.
+fn shared_vocabulary(op: &Op) -> Option<&'static str> {
+    match op {
+        Op::NewTag { .. } | Op::UndoTag { .. } => Some("tags"),
         Op::NewColumn { .. }
-            | Op::RenameColumn { .. }
-            | Op::PlaceColumn { .. }
-            | Op::Setting { .. }
-            | Op::Target { .. }
-            | Op::RemoveColumn { .. }
-    )
+        | Op::RenameColumn { .. }
+        | Op::PlaceColumn { .. }
+        | Op::Setting { .. }
+        | Op::Target { .. }
+        | Op::RemoveColumn { .. } => Some("columns"),
+        _ => None,
+    }
 }
 
 fn stamp_of(rev: Option<u64>) -> String {
@@ -115,7 +116,7 @@ impl Daemon {
     /// its settings and tiers, and the machine's tiers. A `propose_change`
     /// names it, and one read before any of them moved is refused (E3).
     pub(super) fn setup_stamp(&self) -> String {
-        let parts = Parts { columns: true, tags: false, settings: true };
+        let parts = Parts::default();
         let board = mesimon_core::structure::digest(&self.board, parts);
         let machine = serde_json::to_string(&self.machine_tiers.value).unwrap_or_default();
         let bytes = board.bytes().chain([0u8]).chain(machine.bytes());
@@ -244,8 +245,8 @@ impl Daemon {
             Err(message) => return error(message),
         };
         let mut body = built.proposal;
-        if body.changes.iter().any(|c| column_op(&c.op)) {
-            if let Err(message) = self.team_column_proposal() {
+        if let Some(noun) = body.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
+            if let Err(message) = self.team_setup_proposal(noun) {
                 return error(message);
             }
         }
@@ -691,10 +692,12 @@ impl Daemon {
         let kept: Vec<bool> = keys.iter().map(|k| keep.contains(k)).collect();
         self.refresh_setup();
         let world = self.proposal_world();
-        let plan = proposal::plan(&p, &kept, &world);
+        let mut plan = proposal::plan(&p, &kept, &world);
         if !plan.stands() {
             return error(held_words(&p, &plan));
         }
+        let Ok(hand_id) = hand.parse() else { return error("not a proposal id") };
+        plan.mark_new_tags(&p, hand_id);
         let applying =
             |i: usize| matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo));
         let pre: Vec<PreImage> = (0..p.changes.len())
@@ -716,13 +719,23 @@ impl Daemon {
         let only = |want: fn(&Verdict) -> bool| -> Vec<usize> {
             (0..p.changes.len()).filter(|&i| plan.verdicts.get(i).is_some_and(want)).collect()
         };
+        // A prior Apply may have committed the registry before a later write failed.
+        // Its retry still owns that addition, while a person's identical tag stays theirs.
+        let mut written = only(|v| matches!(v, Verdict::Apply));
+        for i in only(|v| matches!(v, Verdict::AlreadySo)) {
+            if let Op::NewTag { group, name } = &p.changes[i].op {
+                if self.board.tag_def(*group, name).and_then(|t| t.proposal) == Some(hand_id) {
+                    written.push(i);
+                }
+            }
+        }
         file.pre = pre;
         file.outcome = Some(Outcome {
             kind: "applied".into(),
             at_ms: now_ms(),
             revision,
             applied: only(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo)),
-            written: Some(only(|v| matches!(v, Verdict::Apply))),
+            written: Some(written),
             text: text.clone(),
         });
         if let Err(e) = files::write(&self.paths, &file) {
@@ -788,7 +801,8 @@ impl Daemon {
             file.pre.iter().map(|p| (p.change, p.before.clone())).collect();
         self.refresh_setup();
         let world = self.proposal_world();
-        let undo = proposal::undo(&file.proposal, &written, &pre, &world);
+        let Ok(hand_id) = hand.parse() else { return error("not a proposal id") };
+        let undo = proposal::undo(hand_id, &file.proposal, &written, &pre, &world);
         let keep = proposal::undo_keep(&undo.proposal, &world);
         let plan = proposal::plan(&undo.proposal, &keep, &world);
         if !plan.stands() {
@@ -839,7 +853,7 @@ impl Daemon {
     /// Everything that could refuse a plan's writes, asked before the first
     /// write, so a refusal writes nothing at all (S2's review fix 4).
     fn preflight(&self, p: &Proposal, plan: &Plan) -> Result<(bool, bool), String> {
-        let parts = Parts { columns: true, tags: false, settings: true };
+        let parts = Parts::default();
         let board_moves = mesimon_core::structure::digest(&plan.board, parts)
             != mesimon_core::structure::digest(&self.board, parts);
         let machine_moves = plan.machine != self.machine_tiers.value;
@@ -865,8 +879,15 @@ impl Daemon {
                     ));
                 }
             }
-            if column_op(&c.op) {
-                self.team_column_proposal().map_err(|m| format!("change {}: {m}", i + 1))?;
+            if let Op::UndoTag { name, group, .. } = &c.op {
+                if self.grace.values().any(|g| g.ticket.wears(*group, name)) {
+                    return Err(format!(
+                        "a ticket wearing {name} can still come back ∙ wait for the undo band"
+                    ));
+                }
+            }
+            if let Some(noun) = shared_vocabulary(&c.op) {
+                self.team_setup_proposal(noun).map_err(|m| format!("change {}: {m}", i + 1))?;
             }
         }
         Ok((board_moves, machine_moves))
@@ -1125,6 +1146,7 @@ fn group_head(p: &Proposal, first: usize, w: &World<'_>) -> String {
             format!("Tier {name} ∙ {}", scope_word(*scope))
         }
         Op::DefaultTier { scope, .. } => format!("Default tier ∙ {}", scope_word(*scope)),
+        Op::NewTag { name, group } => format!("New tag {name} ∙ group {group}"),
         Op::NewColumn { .. } => format!("New column {}", proposal::shown(p, &ColRef::Made(first))),
         _ => match proposal::target(p, first) {
             Some(proposal::Target::Column(r)) => proposal::shown(p, &r),
@@ -1151,7 +1173,7 @@ impl Daemon {
         let revision = hands.open_hands[idx].revision;
         // A joined board this computer does not own still shows its
         // proposal; its column changes are refused at Apply, not here.
-        let shared = self.team_column_proposal().unwrap_or(false);
+        let shared = self.team_setup_proposal("columns").unwrap_or(false);
         let p = &file.proposal;
         let w = self.proposal_world();
         let mut groups: Vec<SheetGroup> = Vec::new();

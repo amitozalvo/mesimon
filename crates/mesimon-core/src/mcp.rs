@@ -373,6 +373,8 @@ pub const CHANGE_SHAPES: &str = concat!(
     "\n",
     r#"{"default_tier":"<id, or a new tier's name>|null","scope":"board|machine"}"#,
     "\n",
+    r#"{"tag":{"name":"QA","group":2}}"#,
+    "\n",
     r#"{"column":"QA","add":{"after":"Review"},"set":{"on_merged":"Done"}}"#,
     "\n",
     r#"{"column":"Review","set":{"on_merged":"QA","train":"merge"}}"#,
@@ -911,8 +913,7 @@ pub fn tools() -> Vec<Value> {
             "description": "Puts one of the board's existing tags on this session's ticket, \
                             or with key another ticket (crown only), or takes one off. A \
                             ticket wears one tag per group, so a tag replaces its groupmate. \
-                            Names accepted are get_ticket's allowed_tags; new tags are made \
-                            on the board.",
+                            get_ticket lists allowed_tags. A crown can propose a new tag.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1352,12 +1353,10 @@ pub fn tools() -> Vec<Value> {
         // `get_ticket full` and in `help` (`CHANGE_SHAPES`), not here.
         json!({
             "name": "propose_change",
-            "description": "Shows the person changes to this board's setup (crown only, if the \
-                            board lets it: Crown proposes setup): crown instructions, agent tiers, columns and their settings. \
+            "description": "Proposes setup (crown only, if the \
+                            board lets it: Crown proposes setup): crown instructions, tiers, columns and their settings, or a new tag (name and group). \
                             Opens a hand on this session's ticket and writes nothing: only a \
-                            person's Apply on the board changes them, each theirs to skip. One \
-                            whose target changed since is held. The answer names what was \
-                            applied, skipped or held.",
+                            person's Apply on the board changes them, each theirs to skip. A changed target is held. The answer lists applied, skipped and held changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

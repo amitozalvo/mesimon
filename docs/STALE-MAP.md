@@ -59609,3 +59609,14 @@ The counts were private to the TUI. Only the mouse targets read the saved neares
 The ask walk and NEEDS YOU use the rail, and Remote Control reads neither count. No pager
 change was needed. Captures at 80×24 and 120×30 with two asks on either side differed on just
 the two overlay rows. The three existing goldens changed only on those rows.
+## A crown can propose a board tag (T-1718)
+
+`propose_change` accepts a tag name and group. The local person's Apply adds
+the entry through the existing registry. A tag-only change needs the registry
+in both the setup stamp and the comparison that decides whether to write.
+The name and group alone cannot identify what Undo owns. A person can recreate
+the same pair between Apply and Undo. The local entry records the creating
+hand so a retry can recover its own write and Undo preserves a replacement,
+an edited entry, or a tag worn by an active, archived or restorable ticket.
+The shared preview follows the receiving board's existing group limit and
+the first 64 entries in the owner's record. Group 10 works on the local board.

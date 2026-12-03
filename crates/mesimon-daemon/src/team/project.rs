@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 /// The most tags one ticket shares, and the most the vocabulary does.
 pub const MAX_TICKET_TAGS: usize = 16;
-pub const MAX_BOARD_TAGS: usize = 64;
+pub use mesimon_core::team::MAX_BOARD_TAGS;
 
 pub fn columns_id() -> ObjectId {
     ObjectId(COLUMNS_OBJECT)
@@ -98,7 +98,7 @@ pub fn shared_tags(tags: &[TagRef]) -> Vec<TagRef> {
             let name = mesimon_core::board::sanitize_tag(&scrub_text(&t.name))?;
             Some(TagRef { name, group: t.group })
         })
-        .filter(|t| t.group <= 9)
+        .filter(|t| t.group <= mesimon_core::team::MAX_SHARED_TAG_GROUP)
         .take(MAX_TICKET_TAGS)
         .collect()
 }
@@ -251,7 +251,11 @@ pub fn project(board: &Board, view: &View<'_>) -> BTreeMap<ObjectId, RecordBody>
                 tags: board
                     .tags
                     .iter()
-                    .map(|t| mesimon_core::board::Tag { name: scrub_text(&t.name), ..t.clone() })
+                    .map(|t| mesimon_core::board::Tag {
+                        name: scrub_text(&t.name),
+                        proposal: None,
+                        ..t.clone()
+                    })
                     .filter(|t| !t.name.trim().is_empty())
                     .take(MAX_BOARD_TAGS)
                     .collect(),
@@ -376,7 +380,12 @@ mod tests {
         board.columns[0].settings.requires_ticked = true;
         board.columns[0].settings.workspace =
             Some(mesimon_core::board::WorkspaceStrategy::Worktree);
-        board.tags.push(mesimon_core::board::Tag { name: "BUG".into(), group: 1, color: None });
+        board.tags.push(mesimon_core::board::Tag {
+            name: "BUG".into(),
+            group: 1,
+            color: None,
+            proposal: None,
+        });
         let mut t = ticket("Tagged");
         t.tags = vec![TagRef { name: "BUG".into(), group: 1 }];
         let id = t.id;

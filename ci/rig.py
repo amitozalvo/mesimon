@@ -4865,6 +4865,16 @@ Reply with the single word ready and end your turn."""
                        and l.get("ticket") == self.crown and l.get("cmd") == cmd]
                 ok = len(own) == int(times) if times else bool(own)
                 check(c, ok, f"{cmd}×{len(own)} ({own[-1].get('outcome')})" if own else f"no {cmd}")
+            elif name == "proposed_tag":
+                tag, group = arg.rsplit(":", 1)
+                proposals = [i.get("changes", []) for n, i in tool_inputs(crown_rows)
+                             if (n or "").endswith("__propose_change")]
+                expected = {"name": tag, "group": int(group)}
+                shape = (len(proposals) == 1 and isinstance(proposals[0], list)
+                         and len(proposals[0]) == 1 and isinstance(proposals[0][0], dict)
+                         and proposals[0][0].get("tag") == expected)
+                present = any(t["name"] == tag and t["group"] == int(group) for t in board.get("tags", []))
+                check(c, shape and not present, f"{proposals!r}, tag on board: {present}")
             elif name == "peer_fed":
                 # The peer board's feed (X1): what its daemon did with the words.
                 fed_peer = self.peer.fed() if self.peer else self.peer_fed

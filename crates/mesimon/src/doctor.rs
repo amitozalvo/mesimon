@@ -951,11 +951,11 @@ fn crown_samples(on: bool) -> Record {
 /// printed either way. A proposal writes nothing; the person's Apply does.
 fn crown_proposes(on: bool) -> Record {
     if on {
-        rec(Level::Ok, "crown proposes setup", "on - propose_change shows changes to crown instructions, tiers and columns; only your Apply on the board writes them")
+        rec(Level::Ok, "crown proposes setup", "on - propose_change shows changes to crown instructions, tiers, columns and new tags; only your Apply on the board writes them")
             .advice("Each change is yours to keep or skip, and one whose target changed since is held. Settings > Crown > Proposes setup turns it off.")
     } else {
         rec(Level::Ok, "crown proposes setup", "off - the crown proposes no change to this board's setup")
-            .advice("Settings > Crown > Proposes setup lets the crown show changes to crown instructions, tiers and columns, which only your Apply writes.")
+            .advice("Settings > Crown > Proposes setup lets the crown show changes to crown instructions, tiers, columns and new tags, which only your Apply writes.")
     }
 }
 

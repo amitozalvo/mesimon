@@ -1,0 +1,23 @@
+title = "Crown proposes a QA tag"
+start_here = [
+    "Space on the crown opens its ticket. Up to the NEEDS YOU row, then Enter unfolds the proposal. Enter on New tag QA expands its row.",
+    "Choose Apply and press Enter. The receipt names the new tag and group. Esc returns to the board.",
+]
+
+[[ticket]]
+name = "Crown"
+title = "Coordinate ticket reviews"
+crown = true
+steps = [
+    { call = "list_board", args = {} },
+    { call = "propose_change", show = true, mark = "proposed", args = { reason = "Add a QA tag", why = "Mark tickets that need a check.", seen = "$setup", changes = [{ tag = { name = "QA", group = 2 } }] } },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Crown:proposed"
+
+[[check]]
+expect = "the crown has a proposal waiting for the local person"
+ticket = "Crown"
+kinds = ["change"]

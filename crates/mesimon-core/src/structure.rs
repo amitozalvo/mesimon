@@ -191,7 +191,12 @@ fn clean_tags(src: &Board) -> Vec<Tag> {
         {
             continue;
         }
-        out.push(Tag { name, group: t.group, color: t.color.filter(|c| *c < TAG_COLOR_STEPS) });
+        out.push(Tag {
+            name,
+            group: t.group,
+            color: t.color.filter(|c| *c < TAG_COLOR_STEPS),
+            proposal: None,
+        });
     }
     out
 }
@@ -468,7 +473,7 @@ mod tests {
     use crate::board::{Column, CrownMode, Tag, Template, Ticket, WorkspaceStrategy};
 
     fn tag(name: &str, group: u8, color: u8) -> Tag {
-        Tag { name: name.into(), group, color: Some(color) }
+        Tag { name: name.into(), group, color: Some(color), proposal: None }
     }
 
     /// mesimon's own board, as near as a test needs it: seven columns with

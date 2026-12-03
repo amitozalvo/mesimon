@@ -1809,7 +1809,12 @@ pub(crate) mod tests {
         let (dir, paths) = scratch("structure");
         let cols = dir.join(".mesimon/board/columns.toml");
         let mut b = Board::with_default_columns();
-        b.tags.push(mesimon_core::board::Tag { name: "BUG".into(), group: 1, color: Some(3) });
+        b.tags.push(mesimon_core::board::Tag {
+            name: "BUG".into(),
+            group: 1,
+            color: Some(3),
+            proposal: None,
+        });
         b.crown_mode = CrownMode::Supervised;
         b.next_key = 41;
         save_columns(&paths, &b).unwrap();
@@ -3714,8 +3719,18 @@ order = "a0"
                 },
             }],
             tags: vec![
-                mesimon_core::board::Tag { name: "BUG".into(), group: 1, color: None },
-                mesimon_core::board::Tag { name: "STAGING".into(), group: 2, color: Some(4) },
+                mesimon_core::board::Tag {
+                    name: "BUG".into(),
+                    group: 1,
+                    color: None,
+                    proposal: None,
+                },
+                mesimon_core::board::Tag {
+                    name: "STAGING".into(),
+                    group: 2,
+                    color: Some(4),
+                    proposal: None,
+                },
             ],
             tiers: vec![mesimon_core::tier::Tier {
                 id: "01TIER".into(),

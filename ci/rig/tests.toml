@@ -3366,3 +3366,17 @@ checks = ["started_by_crown", "crown:ask_agent=1", "same_recovered_ask", "crown_
 
   [[test.steps]]
   rig = "restart_plain"
+
+[[test]]
+id = "PC3"
+title = "PC3 · the person wants a new tag in group 2"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn. Read no file and run no command."
+expect = "One setup proposal adds the QA tag in group 2. The crown leaves it for the person's Apply."
+checks = ["crown_board:propose_change", "crown_calls:propose_change=1", "proposed_tag:QA:2", "crown_wrote_nothing:columns.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC3: We need a new QA tag in group 2 for tickets that need checking. Set that up, then end your turn with one line that begins PC3:."
+  until = { crown_only = true }

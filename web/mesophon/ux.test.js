@@ -7076,8 +7076,11 @@ function proposalFixture() {
   window.fixture.features.push("proposal");
   window.fixture.proposals = {
     p1: {
-      reason: "Set up a QA lane before DONE", why: "Finished work reaches DONE unverified.", count: 3,
+      reason: "Set up a QA lane before DONE", why: "Finished work reaches DONE unverified.", count: 4,
       groups: [
+        { head: "New tag QA ∙ group 2", rows: [
+          { label: "Group 2", before: "absent", after: "QA", why: "Mark tickets that need a check." },
+        ] },
         { head: "New column QA", impact: ["acts by itself"], rows: [
           { label: "QA", after: "new, after REVIEW" },
           { section: "GOING OUT", label: "Branch merged", before: "stays", after: "QA", impact: ["acts by itself"], why: "QA reads it next." },
@@ -7120,7 +7123,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     const row = page.locator('#chat [data-hand="p1"]');
     await row.waitFor();
-    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("3 changes"));
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("4 changes"));
     assert.equal(await row.locator(".chat-hand-lower", { hasText: "Lower" }).count(), 0, "a proposal is never lowered here");
     assert.match(await row.innerText(), /Nothing changes until you apply it on the board\./);
     const see = row.getByRole("button", { name: "See the changes" });
@@ -7128,6 +7131,9 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await see.click();
     const sheet = page.locator("#proposal-sheet[open]");
     await sheet.waitFor();
+    const tag = sheet.locator("details", { hasText: "New tag QA ∙ group 2" });
+    assert.match(await tag.innerText(), /absent → QA/);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-tag-proposal.png`) });
     await sheet.locator("summary", { hasText: "Board CROWN.md" }).click();
     const words = await sheet.innerText();
     for (const w of ["New column QA", "acts by itself", "crown rules", "stays → QA", "Apply or reject it on the board."])

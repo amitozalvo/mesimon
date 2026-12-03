@@ -14818,7 +14818,12 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
     #[test]
     fn a_projected_ticket_carries_its_tags_and_a_phone_s_pickup() {
         let mut board = Board::with_default_columns();
-        board.tags.push(mesimon_core::board::Tag { name: "BUG".into(), group: 1, color: Some(4) });
+        board.tags.push(mesimon_core::board::Tag {
+            name: "BUG".into(),
+            group: 1,
+            color: Some(4),
+            proposal: None,
+        });
         let mut t = Ticket {
             id: ulid::Ulid(1),
             short_key: "T-1".into(),
@@ -16986,7 +16991,8 @@ mod board_fit_tests {
         d.control.dialogs.clear();
         let template = d.board.sessions[0].clone();
         d.board.sessions.clear();
-        d.board.tags = vec![Tag { group: 1, name: "IMPROVEMENT".into(), color: Some(2) }];
+        d.board.tags =
+            vec![Tag { group: 1, name: "IMPROVEMENT".into(), color: Some(2), proposal: None }];
         let mut fill_card = |t: &mut Ticket| {
             let n = t.id.0;
             t.workspace = Some(WorkspaceStrategy::Worktree);

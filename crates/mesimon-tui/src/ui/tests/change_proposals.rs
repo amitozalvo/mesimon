@@ -1417,3 +1417,45 @@ fn an_undo_carrying_the_unheard_apply_says_undone() {
     assert!(head.contains("undone 5 of 5"), "{}", page.text());
     assert!(!page.text().contains("undone Applied"), "{}", page.text());
 }
+
+#[test]
+fn tag_proposal_review_and_receipt_frames() {
+    let mut b = crowned();
+    let reason = "Add a QA tag";
+    let mut p = built(&b, "", &[json!({"tag":{"name":"QA","group":2}})], reason);
+    p.why = "Mark tickets that need a check.".into();
+    let mut hand = change_hand(HAND, reason, 1);
+    hand["ask"]["why"] = json!(p.why);
+    let mut page = Page::served(
+        with_hands(b.clone(), vec![hand.clone()]),
+        (80, 24),
+        Profile::TrueColor,
+        serving(Some(&p), ""),
+    );
+    page.enter();
+    cursor_to(&mut page, "New tag QA");
+    page.enter();
+    assert!(page.text().contains("absent → QA"), "{}", page.text());
+    golden_of("tag_review", &page);
+    cursor_to(&mut page, "Apply");
+    page.enter();
+    assert_eq!(sent_of(&page, "apply_proposal").len(), 1);
+
+    let machine = mesimon_core::tier::MachineTiers::default();
+    let world =
+        proposal::World { board: &b, machine: &machine, global: doc_of(""), doc: doc_of("") };
+    let plan = proposal::plan(&p, &[true], &world);
+    let receipt = proposal::outcome(&p, &plan);
+    b = plan.board;
+    hand["revision"] = json!(2);
+    hand["status"] = json!("queued");
+    hand["responses"] = json!([{"kind":"applied","revision":1,"operation":uuid_n(9),"position":0,
+        "queued_ms":1730973700000u64,"text":receipt}]);
+    let page = Page::served(
+        with_hands(b, vec![hand]),
+        (80, 24),
+        Profile::TrueColor,
+        serving(Some(&p), ""),
+    );
+    golden_of("tag_receipt", &page);
+}

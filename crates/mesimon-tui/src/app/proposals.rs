@@ -433,9 +433,7 @@ impl App {
         }
     }
 
-    /// Whether this board's columns reach other people: the daemon's
-    /// `team_column_proposal` for the owner, the one computer that may
-    /// propose a column change on a shared board.
+    /// Whether proposed changes to the owner's columns or tags can reach other people.
     pub(crate) fn proposal_shared(&self) -> bool {
         self.teams && self.team.board.as_ref().is_some_and(|b| b.role == "owner")
     }

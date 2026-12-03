@@ -146,8 +146,12 @@ pub(crate) fn sample_sources() -> Vec<Source> {
     use mesimon_core::board::{
         template_settings, Board, Column, MergeInto, Tag, Template, WorkspaceStrategy,
     };
-    let tag =
-        |name: &str, group: u8, color: u8| Tag { name: name.into(), group, color: Some(color) };
+    let tag = |name: &str, group: u8, color: u8| Tag {
+        name: name.into(),
+        group,
+        color: Some(color),
+        proposal: None,
+    };
     let mut mesimon = Board::default();
     for (name, order) in [
         ("RAISE HAND V2", "P"),

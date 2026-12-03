@@ -3696,15 +3696,12 @@ impl Daemon {
     /// where this computer may not change the board's columns at all (a
     /// joined board it does not own, whose owner's next record would undo a
     /// local edit), else whether a column change here is shared.
-    pub(super) fn team_column_proposal(&self) -> Result<bool, String> {
+    pub(super) fn team_setup_proposal(&self, noun: &str) -> Result<bool, String> {
         let Some(state) = self.team.state.as_ref() else { return Ok(false) };
         if self.team_local_owner() {
             return Ok(self.team_sharing());
         }
-        Err(format!(
-            "this board's columns are {}'s: a proposal here changes no column",
-            state.owner_name
-        ))
+        Err(format!("this board's {noun} are {}'s", state.owner_name))
     }
 
     /// Whether board sharing is enabled for this daemon.
@@ -4423,12 +4420,12 @@ impl Daemon {
         let mut changed = false;
         for tag in shared.tags.into_iter().take(project::MAX_BOARD_TAGS) {
             let Some(name) = mesimon_core::board::sanitize_tag(&tag.name) else { continue };
-            if tag.group > 9 {
+            if tag.group > mesimon_core::team::MAX_SHARED_TAG_GROUP {
                 continue;
             }
-            let tag = mesimon_core::board::Tag { name, ..tag };
+            let tag = mesimon_core::board::Tag { name, proposal: None, ..tag };
             match self.board.tags.iter_mut().find(|t| t.name == tag.name && t.group == tag.group) {
-                Some(t) if *t == tag => {}
+                Some(t) if t.color == tag.color => {}
                 Some(t) => {
                     *t = tag;
                     changed = true;

@@ -74,7 +74,7 @@ fn proposal_passage() -> Passage {
         from: "Crown › proposing a setup change".into(),
         text: format!(
             "The crown may propose changes to this board's setup with propose_change: crown \
-             instructions (CROWN.md), agent tiers, columns and their settings. Only a person's \
+             instructions (CROWN.md), agent tiers, columns and their settings, and new tags. Only a person's \
              Apply on the board writes them (Settings › Crown › Proposes setup).\n{}",
             crate::mcp::CHANGE_SHAPES
         ),

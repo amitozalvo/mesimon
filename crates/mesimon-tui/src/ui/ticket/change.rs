@@ -172,6 +172,7 @@ fn summary(app: &App, c: &ChangeSheet, g: usize, open: bool, short: bool) -> Str
                 format!("{label} ∙ +{add} −{gone} lines")
             }
         }
+        (Op::NewTag { name, group }, _) => format!("New tag {name} ∙ group {group}"),
         (Op::NewColumn { name, after }, _) => {
             let place = match after {
                 Some(r) => format!("after {}", proposal::shown(p, r)),
@@ -409,6 +410,8 @@ fn does(app: &App, c: &ChangeSheet, i: usize) -> String {
             let ctx = mesimon_core::keymap::column_ctx(&app.frame_ctx(), &name, &left, &cs);
             mesimon_core::keymap::column_setting_detail(key, &ctx)
         }
+        Op::NewTag { .. } => "offered where a ticket picks its tags".into(),
+        Op::UndoTag { .. } => "the unused tag leaves the board".into(),
         Op::NewColumn { .. } => "a new column, empty until a ticket moves in".into(),
         Op::RenameColumn { col, .. } => {
             let from = match col {

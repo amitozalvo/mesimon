@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  0
+
+  ! Add a QA tag                                                applied 1 of 1
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y ∙ applied 1 of 1                          u undo
+ ▎ Add a QA tag
+ ▎ Mark tickets that need a check.
+ ╰─▸ You applied it  >1y
+     Applied 1 of 1.
+     applied: tag QA in group 2
+
+
+
+
+
+ jk select row ∙ u undo setup ∙ r rename ∙ d delete                      ? keys

@@ -1,7 +1,7 @@
 //! A crown's proposed setup changes (T-1573, slice S1): the pure half.
 //!
 //! The crown may show the person changes to `CROWN.md` (global or board),
-//! agent tiers, and columns and their settings; only the person's Apply
+//! agent tiers, columns and their settings, and new tags; only the person's Apply
 //! writes them. This module holds what a proposal *is* and everything that
 //! can be decided without touching disk: reading the crown's shapes into
 //! atomic changes ([`build`]), the status of each change against the board
@@ -160,6 +160,19 @@ pub enum Op {
         id: Option<String>,
         #[serde(default)]
         name: String,
+    },
+    NewTag {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        group: u8,
+    },
+    /// Built in memory by the person's Undo, never accepted from a proposal file.
+    #[serde(skip_deserializing)]
+    UndoTag {
+        name: String,
+        group: u8,
+        hand: ulid::Ulid,
     },
     NewColumn {
         name: String,
@@ -770,6 +783,28 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
                 Status::Held("the default changed".into())
             }
         }
+        Op::NewTag { name, group } => {
+            if !(1..=10).contains(group) || crate::board::sanitize_tag(name).as_ref() != Some(name)
+            {
+                Status::Held("invalid tag name or group".into())
+            } else if b.tag_def(*group, name).is_some() {
+                Status::AlreadySo
+            } else if b.group_entries(*group).len() >= crate::board::MAX_TAGS_PER_GROUP {
+                Status::Held(format!("group {group} is full"))
+            } else {
+                Status::Open
+            }
+        }
+        Op::UndoTag { name, group, hand } => match b.tag_def(*group, name) {
+            None => Status::AlreadySo,
+            Some(_) if b.tickets.iter().any(|t| t.wears(*group, name)) => {
+                Status::Held(format!("a ticket wears {name}"))
+            }
+            Some(tag) if tag.proposal != Some(*hand) || tag.color.is_some() => {
+                Status::Held(format!("{name} was edited"))
+            }
+            Some(_) => Status::Open,
+        },
         Op::NewColumn { name, .. } => {
             if live(p, &ColRef::Made(i), b).is_some() {
                 Status::AlreadySo
@@ -931,6 +966,20 @@ impl Plan {
         self.verdicts.iter().filter(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo)).count()
     }
 
+    /// Mark only the entries this Apply is about to create. A replaced tag can
+    /// have the same name, group, position and tint as the entry it replaced.
+    pub fn mark_new_tags(&mut self, p: &Proposal, hand: ulid::Ulid) {
+        for (change, verdict) in p.changes.iter().zip(&self.verdicts) {
+            if let (Op::NewTag { group, name }, Verdict::Apply) = (&change.op, verdict) {
+                if let Some(tag) =
+                    self.board.tags.iter_mut().find(|t| t.group == *group && t.name == *name)
+                {
+                    tag.proposal = Some(hand);
+                }
+            }
+        }
+    }
+
     pub fn writes_machine(&self, w: &World<'_>) -> bool {
         self.machine != *w.machine
     }
@@ -1063,6 +1112,10 @@ fn lay(
                         named.map_or(AgentProvider::ClaudeCode, |t| t.provider);
                 }
             }
+        }
+        Op::NewTag { name, group } => out.board.register_tag(*group, name)?,
+        Op::UndoTag { name, group, .. } => {
+            out.board.forget_tag(*group, name);
         }
         Op::NewColumn { name, after } => {
             let after = match after {
@@ -1248,6 +1301,7 @@ fn column_name(raw: &str) -> Result<String, String> {
 /// Two changes that would write the same thing.
 fn same_slot(a: &Op, b: &Op) -> bool {
     match (a, b) {
+        (Op::NewTag { .. }, Op::NewTag { .. }) => a == b,
         (Op::CrownDoc { scope: x, .. }, Op::CrownDoc { scope: y, .. }) => x == y,
         (Op::DefaultTier { scope: x, .. }, Op::DefaultTier { scope: y, .. }) => x == y,
         (
@@ -1320,7 +1374,9 @@ impl Builder<'_, '_> {
                     .map(|c| c.name.clone());
                 Base::Value { value: next.map_or(Value::Null, Value::String) }
             }
-            Op::NewTier { .. }
+            Op::NewTag { .. }
+            | Op::UndoTag { .. }
+            | Op::NewTier { .. }
             | Op::NewColumn { .. }
             | Op::RenameColumn { .. }
             | Op::RemoveColumn { .. } => Base::None,
@@ -1390,11 +1446,26 @@ impl Builder<'_, '_> {
             fields(m, &["tier", "scope", "set", "remove", "why"])?;
             return self.tier(m, &why);
         }
+        if let Some(tag) = m.get("tag") {
+            fields(m, &["tag", "why"])?;
+            let tag = tag.as_object().ok_or("tag needs a name and group")?;
+            fields(tag, &["name", "group"])?;
+            let raw = text_of(tag, "name")?.unwrap_or("").trim_matches(' ');
+            let name = crate::board::sanitize_tag(raw)
+                .filter(|n| n == raw)
+                .ok_or("a tag name is one line of at most 24 bytes")?;
+            let group = tag
+                .get("group")
+                .and_then(Value::as_u64)
+                .filter(|g| (1..=10).contains(g))
+                .ok_or("tag group must be 1-10")? as u8;
+            return self.push(Op::NewTag { name, group }, &why);
+        }
         if m.contains_key("column") {
             fields(m, &["column", "add", "set", "rename", "before", "remove", "why"])?;
             return self.column(m, &why);
         }
-        Err("names no crown_doc, tier, default_tier or column".into())
+        Err("names no crown_doc, tier, default_tier, column or tag".into())
     }
 
     fn doc(&mut self, m: &Map<String, Value>, why: &str) -> Result<(), String> {
@@ -1775,6 +1846,28 @@ pub fn impact(p: &Proposal, i: usize, w: &World<'_>, shared: bool) -> Vec<Impact
             out.push(Impact::NewDefault);
             out.extend(every(scope));
         }
+        Op::NewTag { name, group } if shared && *group <= crate::team::MAX_SHARED_TAG_GROUP => {
+            // An owner's board may hold more tags than its shared record carries.
+            // Count only earlier additions that still need a slot and are kept.
+            let tags = &w.board.tags;
+            let slot = tags
+                .iter()
+                .position(|t| t.group == *group && t.name == *name)
+                .unwrap_or_else(|| {
+                    tags.len()
+                        + (0..i)
+                            .filter(|&k| {
+                                matches!(p.changes[k].op, Op::NewTag { .. })
+                                    && !p.is_skipped(k)
+                                    && status(p, k, w) == Status::Open
+                            })
+                            .count()
+                });
+            if slot < crate::team::MAX_BOARD_TAGS {
+                out.push(Impact::Shared);
+            }
+        }
+        Op::NewTag { .. } | Op::UndoTag { .. } => {}
         Op::RemoveColumn { .. } => out.push(Impact::Removes),
         Op::Setting { key, value, .. } => {
             let base = match &c.base {
@@ -1832,6 +1925,7 @@ pub enum Target {
     Tier(TierScope, String),
     DefaultTier(TierScope),
     Column(ColRef),
+    Tag(u8, String),
 }
 
 pub fn target(p: &Proposal, i: usize) -> Option<Target> {
@@ -1842,6 +1936,9 @@ pub fn target(p: &Proposal, i: usize) -> Option<Target> {
             Target::Tier(*scope, id.clone())
         }
         Op::DefaultTier { scope, .. } => Target::DefaultTier(*scope),
+        Op::NewTag { group, name } | Op::UndoTag { group, name, .. } => {
+            Target::Tag(*group, name.clone())
+        }
         Op::NewColumn { .. } => Target::Column(ColRef::Made(i)),
         op => Target::Column(col_of(op)?.clone()),
     })
@@ -1928,6 +2025,12 @@ pub fn row(p: &Proposal, i: usize, w: &World<'_>) -> Row {
             label: "Default tier".into(),
             before: tier_name(&default_id(b, m, *scope)),
             after: tier_name(id),
+            ..Row::default()
+        },
+        Op::NewTag { name, group } | Op::UndoTag { name, group, .. } => Row {
+            label: format!("Group {group}"),
+            before: b.tag_def(*group, name).map_or_else(|| "absent".into(), |t| t.name.clone()),
+            after: if matches!(c.op, Op::NewTag { .. }) { name.clone() } else { "absent".into() },
             ..Row::default()
         },
         Op::NewColumn { name, after } => Row {
@@ -2191,6 +2294,8 @@ pub fn line(p: &Proposal, i: usize) -> String {
         Op::DefaultTier { scope, name, .. } => {
             format!("default tier ({}) {name}", scope_word(*scope))
         }
+        Op::NewTag { name, group } => format!("tag {name} in group {group}"),
+        Op::UndoTag { name, group, .. } => format!("tag {name} in group {group} removed"),
         Op::NewColumn { name, after } => match after {
             Some(r) => format!("column {name} after {}", shown(p, r)),
             None => format!("column {name} last"),

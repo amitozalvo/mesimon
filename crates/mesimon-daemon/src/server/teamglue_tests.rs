@@ -2615,7 +2615,12 @@ fn column_settings_tags_and_ticket_tags_arrive_from_the_owner() {
     assert_eq!(s.on_merged, None, "a column this board lacks");
     assert!(!s.description.as_deref().unwrap().contains('\u{1b}'));
     let tags = RecordBody::new(SharedObject::Tags(SharedTags {
-        tags: vec![mesimon_core::board::Tag { name: "SHARED".into(), group: 2, color: Some(3) }],
+        tags: vec![mesimon_core::board::Tag {
+            name: "SHARED".into(),
+            group: 2,
+            color: Some(3),
+            proposal: None,
+        }],
     }));
     b.apply(b.record_by(&b.author, project::tags_id(), 1, 0, tags));
     assert!(b.d.board.tags.iter().any(|t| t.name == "SHARED" && t.group == 2));
@@ -5058,7 +5063,7 @@ impl Bed {
 #[test]
 fn an_applied_column_change_publishes_the_columns_once_e26() {
     let mut b = Bed::owner().sharing();
-    assert_eq!(b.d.team_column_proposal(), Ok(true), "a column change here is shared");
+    assert_eq!(b.d.team_setup_proposal("columns"), Ok(true), "a column change here is shared");
     let crown = ulid::Ulid::new();
     let id = b.proposal_on(crown, serde_json::json!([{ "column": "QA", "add": {} }]));
     b.d.team.state.as_mut().unwrap().outbox.clear();
@@ -5078,7 +5083,7 @@ fn an_applied_column_change_publishes_the_columns_once_e26() {
 #[test]
 fn a_joined_board_refuses_a_proposed_column_change_e27() {
     let mut b = Bed::new();
-    let refused = b.d.team_column_proposal().unwrap_err();
+    let refused = b.d.team_setup_proposal("columns").unwrap_err();
     assert!(refused.contains("columns are"), "{refused}");
     let crown = ulid::Ulid::new();
     let id = b.proposal_on(crown, serde_json::json!([{ "column": "QA", "add": {} }]));
@@ -5564,4 +5569,28 @@ fn whole_hand_tests_sibling_sync_preserves_the_private_tail() {
     assert!(!std::fs::read_to_string(b.d.paths.activity_log())
         .unwrap()
         .contains("private recommendation"));
+}
+
+#[test]
+fn only_the_owner_applies_a_proposed_shared_tag() {
+    for (mut b, owner) in [(Bed::owner().sharing(), true), (Bed::new(), false)] {
+        let crown = ulid::Ulid::new();
+        let id = b.proposal_on(crown, serde_json::json!([{"tag":{"name":"QA","group":2}}]));
+        match b.apply_all(crown, &id) {
+            Response::HandReceipt { .. } if owner => {
+                b.d.team_after_broadcast();
+                let SharedObject::Tags(tags) = b.outbound(project::tags_id()).unwrap().object
+                else {
+                    panic!("tags")
+                };
+                let tag = tags.tags.iter().find(|t| t.name == "QA" && t.group == 2).unwrap();
+                assert_eq!(tag.proposal, None, "local undo ownership never leaves the board");
+            }
+            Response::Err { message } if !owner => {
+                assert!(message.contains("tags are"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(b.d.board.tag_def(2, "QA").is_some(), owner);
+    }
 }

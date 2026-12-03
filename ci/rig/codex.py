@@ -23,30 +23,30 @@ SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes")
+            "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "reviewer-notes": 2,
+         "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1,
          "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-compact", "crown-propose", "reviewer-notes"}
+         "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag"}
 NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
-            "crown-compact": 300, "crown-propose": 240}
+            "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000}
+               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -1313,6 +1313,34 @@ def adapter(base):
             if problems:
                 raise AssertionError("; ".join(problems))
             self.mark(assertion="the crown proposed the lane and nothing was written", passed=True)
+
+        def crown_propose_tag(self):
+            self.crown_seat()
+            before = self.client.board().get("tags", [])
+            mark = len(self.feed())
+            ask = "We need a new QA tag in group 2 for tickets that need checking. Set that up."
+            self.ask(self.crown_sid, ask)
+            start, _ = self.until("the crown replies to the tag request", lambda b:
+                (turn if (turn := self.crown_turn_on(b, ask)) and turn[1] else None))
+            board = self.client.board()
+            calls = [r for r in self.feed()[mark:] if r.get("ticket") == self.crown
+                     and r.get("cmd") == "propose_change"]
+            hands = [h for h in self.board_ticket(self.crown).get("open_hands", [])
+                     if (h.get("ask") or {}).get("kind") == "change"]
+            if len(calls) != 1 or len(hands) != 1 or board.get("tags", []) != before:
+                raise AssertionError("expected one pending proposal and the original tag registry")
+            body = self.request("read_proposal", ticket=self.crown, hand=hands[0]["id"])
+            ops = [c["op"] for c in body["proposal"]["changes"]]
+            if ops != [{"op": "new_tag", "name": "QA", "group": 2}]:
+                raise AssertionError(f"unexpected proposal: {ops}")
+            replies = [row["payload"] for row in self.crown_rows(board)[start + 1:]
+                       if row.get("payload", {}).get("role") == "assistant"
+                       and row["payload"].get("phase") in (None, "final_answer")]
+            reply = " ".join(t.get("text", "") for t in replies[-1].get("content", []))
+            if not re.search(r"appl[yi]|approv|pending|review", reply, re.I):
+                raise AssertionError(f"the reply did not explain the outstanding Apply: {reply}")
+            self.mark(assertion="the crown proposed QA in group 2 for the person's Apply",
+                      proposal=ops, reply=reply, passed=True)
 
         def crown_hand_stop(self):
             title = "Report the fixture hand"

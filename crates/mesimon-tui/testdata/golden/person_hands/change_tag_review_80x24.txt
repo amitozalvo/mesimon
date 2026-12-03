@@ -1,0 +1,24 @@
+ TICKET (T-3)   mesimon › kanban-tui  !1
+
+ ♛ Run the release queue
+ IN PROGRESS for >1y ∙ created >1y ago
+
+
+  NEEDS YOU                                                                  1
+
+  ! Add a QA tag                                                      1 change
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎ Add a QA tag
+ ▎ Mark tickets that need a check.
+ ▎
+ ▎ ❯ [x] 1  New tag QA ∙ group 2
+ ▎       [x] Group 2                 absent → QA
+ ▎       does    offered where a ticket picks its tags
+ ▎
+ ▎   Apply 1 change
+ ▎   Reject
+ ▎   ↓ 2 more rows
+ CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent      ? keys

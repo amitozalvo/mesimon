@@ -1108,3 +1108,58 @@ fn an_undo_with_nothing_left_to_put_back_is_refused() {
     assert_eq!(b.hand(&id).responses.len(), responses);
     assert!(b.file(&id).undone.is_none());
 }
+
+#[test]
+fn tag_proposal_stamp_sheet_and_grace_wearer() {
+    let mut b = bed();
+    let seen = b.d.setup_stamp();
+    b.d.board.register_tag(2, "FIRST").unwrap();
+    let changes = json!([{"tag":{"name":"QA","group":2}}]);
+    err(&b.propose_seen(changes.clone(), Some(seen), None), "setup changed");
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    let (_, sheet, _) = sheet_of(&mut b, &id);
+    assert_eq!(sheet.groups[0].head, "New tag QA ∙ group 2");
+    let row = &sheet.groups[0].rows[0];
+    assert_eq!(
+        (row.label.as_str(), row.before.as_str(), row.after.as_str()),
+        ("Group 2", "absent", "QA")
+    );
+    assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+    let mut gone = worker_ticket(Ulid::new(), "TODO", "z");
+    gone.set_tag(2, Some("QA".into()));
+    b.d.grace.insert(
+        gone.id,
+        GraceEntry {
+            ticket: gone,
+            sessions: vec![],
+            expires: Instant::now() + Duration::from_secs(60),
+            discard_worktree: false,
+            notes: vec![],
+            attachments: vec![],
+        },
+    );
+    err(&b.undo(&id), "undo band");
+    assert!(b.d.board.tag_def(2, "QA").is_some());
+}
+
+#[test]
+fn retried_apply_can_undo_only_the_tag_its_earlier_write_created() {
+    let mut b = bed();
+    let id = b
+        .propose(json!([{"tag":{"name":"OWN","group":2}}, {"tag":{"name":"OTHER","group":2}}]))
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The registry write landed before the hand's receipt. The person made
+    // the other entry in the meantime; only OWN bears this hand's marker.
+    b.d.board.register_tag(2, "OWN").unwrap();
+    b.d.board.tags.last_mut().unwrap().proposal = Some(id.parse().unwrap());
+    b.d.board.register_tag(2, "OTHER").unwrap();
+    assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+    assert_eq!(b.file(&id).outcome.unwrap().written, Some(vec![0]));
+    b.answer_delivered(&id);
+    assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+    assert!(b.d.board.tag_def(2, "OWN").is_none());
+    assert!(b.d.board.tag_def(2, "OTHER").is_some());
+}

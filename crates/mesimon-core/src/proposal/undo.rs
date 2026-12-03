@@ -65,7 +65,9 @@ pub fn pre_image(p: &Proposal, i: usize, w: &World<'_>) -> Value {
             },
             "provider": b.agent_provider,
         }),
-        Op::NewTier { .. } | Op::NewColumn { .. } => Value::Null,
+        Op::NewTag { .. } | Op::UndoTag { .. } | Op::NewTier { .. } | Op::NewColumn { .. } => {
+            Value::Null
+        }
         Op::RenameColumn { col, .. }
         | Op::PlaceColumn { col, .. }
         | Op::Setting { col, .. }
@@ -77,7 +79,13 @@ pub fn pre_image(p: &Proposal, i: usize, w: &World<'_>) -> Value {
 /// The inverse of the changes of `p` that Apply wrote (`written`, 0-based),
 /// against `w`, the board as it is now. `pre` is each change's pre-image as
 /// Apply saved it.
-pub fn undo(p: &Proposal, written: &[usize], pre: &[(usize, Value)], w: &World<'_>) -> Undo {
+pub fn undo(
+    hand: ulid::Ulid,
+    p: &Proposal,
+    written: &[usize],
+    pre: &[(usize, Value)],
+    w: &World<'_>,
+) -> Undo {
     let wrote = |i: usize| written.contains(&i);
     let pre_of = |i: usize| pre.iter().find(|(c, _)| *c == i).map(|(_, v)| v);
     // The name a handle has after Apply: through the renames Apply wrote.
@@ -319,6 +327,10 @@ pub fn undo(p: &Proposal, written: &[usize], pre: &[(usize, Value)], w: &World<'
                     Base::Value { value: wrote_id.map_or(Value::Null, Value::String) },
                 ))
             }
+            Op::NewTag { name, group } => {
+                Some((Op::UndoTag { name: name.clone(), group: *group, hand }, Base::None))
+            }
+            Op::UndoTag { .. } => None,
             Op::NewColumn { .. } => after(&ColRef::Made(i))
                 .map(|n| (Op::RemoveColumn { col: ColRef::Name(n) }, Base::None)),
             // What Apply did to a column it made goes with that column.

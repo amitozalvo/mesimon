@@ -221,8 +221,8 @@ mod tests {
         for (i, name) in ["TODO", "IN PROGRESS", "DONE"].iter().enumerate() {
             b.columns.push(mesimon_core::board::Column::new(*name, i.to_string()));
         }
-        b.tags.push(Tag { name: "FEATURE".into(), group: 1, color: None });
-        b.tags.push(Tag { name: "QUESTION".into(), group: 2, color: None });
+        b.tags.push(Tag { name: "FEATURE".into(), group: 1, color: None, proposal: None });
+        b.tags.push(Tag { name: "QUESTION".into(), group: 2, color: None, proposal: None });
         b
     }
 

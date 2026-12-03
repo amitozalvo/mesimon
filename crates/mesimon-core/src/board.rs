@@ -2633,6 +2633,9 @@ pub struct Tag {
     /// colour from the moment it exists without anyone having to pick one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
+    /// The local proposal that created this entry, while it is still the person's to undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ulid::Ulid>,
 }
 
 /// How many tints the tag ramp offers. Mirrors `mesimon-tui`'s `theme::PIPS`;
@@ -3510,7 +3513,7 @@ pub struct Board {
     #[serde(default = "yes")]
     pub crown_samples: bool,
     /// The crown proposes setup changes (T-1573): `propose_change`, a hand
-    /// of changes to `CROWN.md`, tiers and columns that only the person's
+    /// of changes to `CROWN.md`, tiers, columns and tags that only the person's
     /// Apply writes, refused while this is off. ON by default (D3): the
     /// proposal itself changes nothing. An absent key reads on.
     #[serde(default = "yes")]
@@ -4535,6 +4538,7 @@ impl Board {
                     name: name.to_string(),
                     group: STARTER_GROUP,
                     color: Some(color),
+                    proposal: None,
                 });
             }
         }
@@ -4551,7 +4555,7 @@ impl Board {
         if self.group_entries(group).len() >= MAX_TAGS_PER_GROUP {
             return Err(format!("group {group} is full ({MAX_TAGS_PER_GROUP} tags)"));
         }
-        self.tags.push(Tag { name: name.to_string(), group, color: None });
+        self.tags.push(Tag { name: name.to_string(), group, color: None, proposal: None });
         Ok(())
     }
 
@@ -4570,7 +4574,8 @@ impl Board {
             return Err(format!("{to} is already in group {group}"));
         }
         for t in self.tags.iter_mut() {
-            if t.group == group && t.name == from {
+            if t.group == group && t.name == from && from != to {
+                t.proposal = None;
                 t.name = to.to_string();
             }
         }
@@ -4638,6 +4643,7 @@ impl Board {
                 return Err(format!("{blocked} {noun} already wear a tag on axis {to_group}"));
             }
         }
+        let old_index = self.tags[..at].iter().filter(|t| t.group == group).count();
         let mut entry = self.tags.remove(at);
         entry.group = to_group;
         // A row is its group's entries in the order the flat registry holds
@@ -4652,6 +4658,9 @@ impl Board {
             .filter(|(_, t)| t.group == to_group)
             .map(|(i, _)| i)
             .collect();
+        if group != to_group || old_index != to_index.min(slots.len()) {
+            entry.proposal = None;
+        }
         let at = match slots.get(to_index) {
             Some(i) => *i,
             None => slots.last().map(|i| i + 1).unwrap_or(self.tags.len()),
@@ -4682,6 +4691,7 @@ impl Board {
     pub fn set_tag_color(&mut self, group: u8, name: &str, color: u8) -> Result<(), String> {
         match self.tags.iter_mut().find(|t| t.group == group && t.name == name) {
             Some(t) => {
+                t.proposal = None;
                 t.color = Some(color % TAG_COLOR_STEPS);
                 Ok(())
             }

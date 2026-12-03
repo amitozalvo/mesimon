@@ -609,7 +609,7 @@ fn what_the_crown_wrote_wrong_is_refused_naming_the_item() {
     );
     assert_eq!(
         refused(json!({ "wip": 3 })),
-        "change 2: names no crown_doc, tier, default_tier or column"
+        "change 2: names no crown_doc, tier, default_tier, column or tag"
     );
     assert_eq!(refused(json!("TODO")), "change 2: a change is an object");
     assert!(refused(json!({ "column": "DONE", "set": { "train": "always" } }))
@@ -1897,7 +1897,7 @@ fn apply_recording(fx: &mut Fx, p: &Proposal) -> (Vec<usize>, Vec<(usize, Value)
 
 /// The undo of what `apply_recording` wrote, planned against the board now.
 fn undo_plan(fx: &Fx, p: &Proposal, written: &[usize], pre: &[(usize, Value)]) -> (Undo, Plan) {
-    let u = undo(p, written, pre, &fx.world());
+    let u = undo(ulid::Ulid::nil(), p, written, pre, &fx.world());
     let keep = undo_keep(&u.proposal, &fx.world());
     let plan = super::plan(&u.proposal, &keep, &fx.world());
     (u, plan)
@@ -2166,4 +2166,113 @@ fn a_board_copy_edited_on_another_field_or_left_alone_is_held_whole() {
     assert!(!plan.verdicts.contains(&Verdict::Apply), "{:?}", plan.verdicts);
     fx.land(&plan);
     assert!(fx.board.tiers.iter().any(|t| t.id == CODER), "the only coder left stays");
+}
+
+fn tag_item(name: &str, group: u8) -> Value {
+    json!({"tag":{"name":name,"group":group}})
+}
+
+#[test]
+fn tag_proposal_e2_identifies_the_group_and_exact_name() {
+    let mut fx = Fx::new();
+    let qa = tag_item("QA", 2);
+    fx.board.register_tag(3, "QA").unwrap();
+    assert!(fx.refusal(json!([qa, qa])).contains("repeats"));
+    let p = fx.proposal(json!([qa]));
+    assert!(fx.all(&p).board.tag_def(2, "QA").is_some());
+    fx.board.register_tag(2, "QA").unwrap();
+    assert_eq!(fx.refusal(json!([qa])), NOTHING);
+}
+
+#[test]
+fn tag_proposal_e3_rejects_invalid_input_and_overbooking() {
+    let mut fx = Fx::new();
+    for invalid in [
+        tag_item(" ", 1),
+        tag_item("1234567890123456789012345", 1),
+        tag_item(&"é".repeat(13), 1),
+        tag_item("Q\u{202e}A", 1),
+        tag_item("QA", 0),
+        tag_item("QA", 11),
+        json!({"tag":{"name":"QA","group":2,"remove":true}}),
+    ] {
+        assert!(fx.build(json!([invalid])).is_err());
+    }
+    for n in 1..10 {
+        fx.board.register_tag(2, &n.to_string()).unwrap();
+    }
+    assert!(fx.refusal(json!([tag_item("QA", 2), tag_item("QB", 2)])).contains("full"));
+    let p = fx.proposal(json!([tag_item(" QA ", 2)]));
+    assert!(fx.all(&p).board.tag_def(2, "QA").is_some());
+    let limit = "é".repeat(12);
+    let p = fx.proposal(json!([tag_item(&format!(" {limit} "), 10)]));
+    assert!(fx.all(&p).board.tag_def(10, &limit).is_some());
+}
+
+#[test]
+fn tag_proposal_e4_rechecks_the_current_registry() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([tag_item("QA", 2)]));
+    fx.board.register_tag(1, "OTHER").unwrap();
+    assert!(fx.all(&p).board.tag_def(1, "OTHER").is_some());
+    for n in 0..10 {
+        fx.board.register_tag(2, &n.to_string()).unwrap();
+    }
+    assert!(!fx.all(&p).stands());
+    fx.board.forget_tag(2, "0");
+    fx.board.register_tag(2, "QA").unwrap();
+    assert_eq!(fx.statuses(&p), vec![Status::AlreadySo]);
+}
+
+#[test]
+fn tag_proposal_e5_only_a_kept_addition_lands() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([tag_item("QA", 2), tag_item("LATER", 1)]));
+    let persisted = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+    let candidate = plan(&persisted, &[true, false], &fx.world());
+    assert!(candidate.board.tag_def(2, "QA").is_some());
+    assert!(candidate.board.tag_def(1, "LATER").is_none());
+    assert!(fx.board.tags.is_empty());
+}
+
+#[test]
+fn tag_proposal_e6_undo_preserves_edits_and_wearers() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([tag_item("QA", 2)]));
+    let hand = ulid::Ulid::new();
+    let mut plan = fx.all(&p);
+    plan.mark_new_tags(&p, hand);
+    fx.land(&plan);
+    let u = undo(hand, &p, &[0], &[], &fx.world()).proposal;
+    assert!(fx.all(&u).board.tags.is_empty());
+    let mut t = ticket("T-1", "TODO");
+    t.set_tag(2, Some("QA".into()));
+    fx.board.tickets.push(t);
+    assert!(matches!(status(&u, 0, &fx.world()), Status::Held(_)));
+    fx.board.tickets[0].archived = serde_json::from_value(json!({"at":"@0"})).unwrap();
+    assert!(matches!(status(&u, 0, &fx.world()), Status::Held(_)));
+    fx.board.tickets.clear();
+    fx.board.set_tag_color(2, "QA", 3).unwrap();
+    assert!(matches!(status(&u, 0, &fx.world()), Status::Held(_)));
+    fx.board.forget_tag(2, "QA");
+    fx.board.register_tag(2, "QA").unwrap();
+    assert!(
+        matches!(status(&u, 0, &fx.world()), Status::Held(_)),
+        "the person's replacement can be identical to the original"
+    );
+}
+
+#[test]
+fn shared_tag_impact_follows_the_owner_record_boundary_and_skips() {
+    let mut fx = Fx::new();
+    let local_only = fx.proposal(json!([tag_item("LOCAL", 10)]));
+    assert!(impact(&local_only, 0, &fx.world(), true).is_empty());
+    for n in 0..crate::team::MAX_BOARD_TAGS - 1 {
+        fx.board.register_tag((n / 10 + 1) as u8, &n.to_string()).unwrap();
+    }
+    let mut p = fx.proposal(json!([tag_item("FIRST", 9), tag_item("NEXT", 9)]));
+    assert_eq!(impact(&p, 0, &fx.world(), true), [Impact::Shared]);
+    assert!(impact(&p, 1, &fx.world(), true).is_empty());
+    p.set_skipped(0, true);
+    assert_eq!(impact(&p, 1, &fx.world(), true), [Impact::Shared]);
 }

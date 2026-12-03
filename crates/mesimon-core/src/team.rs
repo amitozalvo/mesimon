@@ -725,6 +725,10 @@ pub const PLANE_SEAT: u8 = 0x03;
 
 /// The board's tag vocabulary.
 pub const TAGS_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+/// The owner's shared vocabulary is the first 64 entries in registry order.
+pub const MAX_BOARD_TAGS: usize = 64;
+/// Highest tag group applied from an owner's shared record.
+pub const MAX_SHARED_TAG_GROUP: u8 = 9;
 /// The seat keys, wrapped to each co-owner, under the board key.
 pub const SEAT_VAULT_OBJECT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 1];
 /// The seat's `CROWN.md`.
@@ -1141,7 +1145,12 @@ mod tests {
                 revocations: vec![SharedSeatRevocation { version: 2, ..Default::default() }],
             }),
             SharedObject::Tags(SharedTags {
-                tags: vec![crate::board::Tag { name: "BUG".into(), group: 1, color: Some(2) }],
+                tags: vec![crate::board::Tag {
+                    name: "BUG".into(),
+                    group: 1,
+                    color: Some(2),
+                    proposal: None,
+                }],
             }),
             SharedObject::AttachmentChunk(SharedAttachmentChunk {
                 manifest: "ab".repeat(32),
