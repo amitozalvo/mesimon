@@ -988,9 +988,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 // the lines past the first (T-1191), into the rows the zone
                 // was laid out short of, and the lines take theirs.
                 if grow > 0 {
-                    if let Some(screen) = &mut surface {
-                        screen.insert_rows(field_y + 1, grow);
-                    }
                     let cols = zone.x - 1..zone.right();
                     let buf = f.buffer_mut();
                     for y in (field_y + 1..zone.y + zone.height).rev() {
@@ -998,15 +995,21 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                             buf[(x, y + grow)] = buf[(x, y)].clone();
                         }
                     }
-                    // The new lines inherit the surface, which is painted once
-                    // the field has reached its final height.
+                    // The inserted rows inherit the ground at their column.
                     for y in field_y + 1..=field_y + grow {
                         for x in cols.clone() {
                             let cell = &mut buf[(x, y)];
                             cell.reset();
-                            if let Some(bg) = theme.bg.filter(|_| surface.is_none()) {
-                                cell.set_bg(bg);
-                            }
+                            let bg = surface
+                                .as_ref()
+                                .filter(|screen| {
+                                    y >= screen.pane.y
+                                        && (screen.pane.x..screen.pane.right()).contains(&x)
+                                })
+                                .map_or(theme.bg.unwrap_or(Color::Reset), |screen| {
+                                    screen.background
+                                });
+                            cell.set_bg(bg);
                         }
                     }
                     if let Some(r) = app.live_rect.get() {
@@ -1022,9 +1025,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let x = if c.bare || buf.as_str().starts_with('!') { c.x } else { c.words_x };
                 let n = rows.len() as u16;
                 let rect = Rect { x, y: field_y, width: c.right - x, height: n };
-                if let Some(screen) = &mut surface {
-                    screen.clear_page_inks(rect);
-                }
                 f.render_widget(Paragraph::new(rows), rect);
                 let at = (x + cx.min(rect.width.saturating_sub(1)), field_y + cy);
                 f.set_cursor_position(at);
@@ -1053,16 +1053,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     let line =
                         delivery_row(theme, c, word, tier_word.as_deref(), cycles, lit, shell);
                     let rect = Rect { x: c.x, y: under, width: c.right - c.x, height: 1 };
-                    if let Some(screen) = &mut surface {
-                        screen.clear_page_inks(rect);
-                    }
                     f.render_widget(Paragraph::new(line), rect);
                 }
             }
             _ => draw_field(f, area.x + 1, field_y),
         }
         if let Some(surface) = surface {
-            surface.paint(f.buffer_mut(), grow, theme);
+            surface.paint_edge(f.buffer_mut(), grow);
         }
         if let Some((stage, x, y)) = shin {
             stage.paint(f.buffer_mut(), x, y, rail);
@@ -1565,8 +1562,8 @@ fn draw_preview(
         let pane_width = area.width - u16::from(ground::has_tide(theme, &app.prefs));
         let zone_h = (area.height as usize).saturating_sub(lines.len() + gap);
         // The screen as the page draws it (`Shot::view`): to its last row
-        // with words, a blank run as one row. `at` is where the seam falls
-        // in it; the live rows are from there down, the zone's height at
+        // with words or paint, an unpainted blank run as one row. The live
+        // rows start at the seam and go down, the zone's height at
         // most, keeping the bottom: a dialog taller than the zone loses its
         // top, never its options.
         let anchor = trust_anchor.unwrap_or_else(|| shot.anchor());
@@ -1615,11 +1612,7 @@ fn draw_preview(
         // The rule at the rows' drawn width: a capture from before a
         // resize is wider or narrower than the zone until the next.
         let box_w = shot.cols.min(pane_width) as usize;
-        let deep = ground::deep_colour(theme, &app.prefs);
-        let rule_ink = match deep {
-            Some(bg @ Color::Rgb(..)) => ground::mix(theme.rest.dim3, bg, 0.7),
-            _ => page_rule_ink(theme),
-        };
+        let rule_ink = page_rule_ink(theme);
         // The conversation's rows carry their gutter; a bare reply's get it
         // here. `tail` says which, as only the conversation follows its foot.
         // The fade is the pane's rows the conversation does not hold yet:
@@ -1647,7 +1640,7 @@ fn draw_preview(
         // The zone's rows for the screen's rows `view`: the live window
         // from the seam down, the fade over it, the conversation's room.
         let prompt_row = shot.prompt_row();
-        let lay = |view: &[usize], zone_h: usize, seam: bool, rule_ink: Color| {
+        let lay = |view: &[usize]| {
             // A queued ask (T-1189): the closed box is its rule, the ask's
             // words and the row that says when they go, in the open field's
             // rows, so one row of words opens without a row moving. Only
@@ -1675,7 +1668,7 @@ fn draw_preview(
             // Without a visible prompt the open ask sits above the dialog.
             // Keep its words and delivery row below the decorative seam, even
             // when the dialog fills the pane or has no preceding fade rows.
-            let (live_n, bare_rows) = if seam
+            let (live_n, bare_rows) = if gap > 0
                 && !closed
                 && !prompt_row.is_some_and(|p| view[view.len() - live_n..].contains(&p))
             {
@@ -1690,7 +1683,7 @@ fn draw_preview(
             // blank between them: Claude Code keeps its composer at the foot
             // of an empty screen, and four blank rows going out are a gap.
             let mut above = live_from;
-            if above > 0 && shot.rows[view[above - 1]].blank() {
+            if above > 0 && shot.rows[view[above - 1]].unpainted_blank() {
                 above -= 1;
             }
             let room = live::FADE_ROWS.min(zone_h - drawn_n);
@@ -1719,13 +1712,13 @@ fn draw_preview(
         let trimmed = spinner.as_ref().map(|(rows, _)| {
             let mut view = view.clone();
             view.retain(|i| !(rows.start + 1..rows.end).contains(i));
-            let laid = lay(&view, zone_h, gap > 0, rule_ink);
+            let laid = lay(&view);
             (view, laid)
         });
         let (spinner, view, layout) = match trimmed {
             Some((trimmed, laid)) if laid.top_n >= 2 => (spinner, trimmed, laid),
             _ => {
-                let laid = lay(&view, zone_h, gap > 0, rule_ink);
+                let laid = lay(&view);
                 (None, view, laid)
             }
         };
@@ -1830,89 +1823,53 @@ fn draw_preview(
         let window_rows = zone_h - top_n;
         let fade_pad = window_rows - drawn_n - fade_n;
         if window_rows > 0 {
-            let rect = Rect {
+            let pane = Rect {
                 x: area.x,
                 y: area.bottom() - window_rows as u16,
-                width: area.width,
+                width: pane_width,
                 height: window_rows as u16,
             };
-            // The paint extends one cell into the divider. Only the styled
-            // screen takes the left margin and seam. The pane's text and
-            // input keep the same width and origin in either case.
-            let window = if gap > 0 {
-                Rect::new(rect.x - 1, rect.y - 1, rect.width + 1, rect.height + 1)
-            } else {
-                rect
-            };
-            *surface =
-                ScreenGround::new(theme, &app.prefs, deep, window, (fade_pad + fade_n) as u16);
-            if let Some(surface) = surface {
-                surface.clear(f.buffer_mut());
+            let bg = if theme.has_colour() { shot.bg } else { Color::Reset };
+            let ground = ScreenGround::new(theme, &app.prefs, pane, bg);
+            ground.fill(f.buffer_mut());
+            *surface = Some(ground);
+
+            let mut raw = Vec::with_capacity(window_rows);
+            raw.resize(fade_pad, Line::default());
+            for r in 0..fade_n {
+                let row = &shot.rows[view[layout.above - fade_n + r]];
+                raw.push(pane_line(theme, shot, row, live::fade_keep(r, fade_n)));
             }
-            let pane_lines = |screen: Option<&ScreenGround>, ink_layout: &Lay, rule_ink| {
-                let ink_ground = if screen.is_some() { deep } else { theme.bg };
-                let mut raw = Vec::with_capacity(window_rows);
-                raw.resize(fade_pad, Line::default());
-                // Keep the source row aligned even when None fits more of the
-                // fade, the live dialog, or the queued ask above its footer.
-                let fade_start = ink_layout.above - ink_layout.fade_n;
-                for r in 0..fade_n {
-                    let source = layout.above - fade_n + r;
-                    let row = &shot.rows[view[source]];
-                    if source >= ink_layout.live_from {
-                        raw.push(live_line(theme, row, ink_ground));
-                        continue;
-                    }
-                    let keep = if (fade_start..ink_layout.above).contains(&source) {
-                        live::fade_keep(source - fade_start, ink_layout.fade_n)
+            // The closed box takes one rule or the queue. The open box
+            // draws the pane's rows around the local editor.
+            for &i in &view[live_from..] {
+                if trust_keys == Some(i) {
+                    raw.push(trust_rule(app, box_w, rule_ink));
+                } else if let Some((_, row)) = spinner.as_ref().filter(|(rows, _)| rows.start == i)
+                {
+                    raw.push(pane_line(theme, shot, row, 1.0));
+                } else if closed && boxed.is_some_and(|(top, ..)| i == top) {
+                    if let Some(queued) = &layout.queued {
+                        raw.extend(queued.iter().cloned());
                     } else {
-                        live::fade_keep(r, fade_n)
-                    };
-                    let ground = screen.map_or(ground::FadeGround::Flat(theme.bg), |g| {
-                        g.fade_ground((fade_pad + r) as u16)
-                    });
-                    raw.push(faded_line(theme, row, keep, ground));
-                }
-                // The box, closed (T-1156): one rule in the box's place, with
-                // the key that opens it — no field to be typed in, and no
-                // state or facts, which the agent's own footer under it shows
-                // (T-1175) — and the pane's rows over and under it as they
-                // are. Open, the pane's own rules frame the field as before.
-                raw.extend(view[live_from..].iter().flat_map(|&i| {
-                    let row = &shot.rows[i];
-                    match boxed {
-                        _ if trust_keys == Some(i) => vec![trust_rule(app, box_w, rule_ink)],
-                        _ if spinner.as_ref().is_some_and(|(rows, _)| rows.start == i) => spinner
-                            .as_ref()
-                            .map(|(_, row)| live_line(theme, row, ink_ground))
-                            .into_iter()
-                            .collect(),
-                        Some((top, ..)) if closed && i == top => layout
-                            .queued
-                            .as_ref()
-                            .and(ink_layout.queued.as_ref())
-                            .cloned()
-                            .unwrap_or_else(|| vec![closed_rule(app, 0, box_w, rule_ink)]),
-                        Some((top, _, bottom)) if closed && (top..=bottom).contains(&i) => {
-                            Vec::new()
-                        }
-                        _ => vec![live_line(theme, row, ink_ground)],
+                        raw.push(closed_rule(app, 0, box_w, rule_ink));
                     }
-                }));
-                raw
-            };
-            let raw = pane_lines(surface.as_ref(), &layout, rule_ink);
-            if let Some(screen) = surface {
-                // None can fit an extra fade row on a short screen. Compare
-                // the actual ink of the same pane row in each layout.
-                let page_rule = page_rule_ink(theme);
-                let page_layout = lay(&view, zone_h + gap, false, page_rule);
-                let plain = pane_lines(None, &page_layout, page_rule);
-                screen.remember_page_inks(&raw, &plain);
+                } else if !closed
+                    || boxed.is_none_or(|(top, _, bottom)| !(top..=bottom).contains(&i))
+                {
+                    raw.push(pane_line(theme, shot, &shot.rows[i], 1.0));
+                }
             }
-            f.render_widget(Paragraph::new(raw), Rect { width: pane_width, ..rect });
+            f.render_widget(Paragraph::new(raw), pane);
+            // Only the decorative edge reaches into the margin and divider.
             let tide = u16::from(ground::has_tide(theme, &app.prefs));
-            app.live_rect.set(Some(Rect { width: window.width + tide, ..window }));
+            let seam = u16::from(gap > 0);
+            app.live_rect.set(Some(Rect::new(
+                pane.x - seam,
+                pane.y - seam,
+                pane.width + seam + 2 * tide,
+                pane.height + seam,
+            )));
             // No cursor in the pane's picture: the terminal's cursor blinks,
             // and a blinking cursor says "type here", which is true only
             // once the ask field is open. The pane's cursor is read for the
@@ -4664,81 +4621,49 @@ fn row_of(rows: &[Line<'static>], text: &str) -> usize {
     find(text).or_else(|| find(&needle)).unwrap_or(0)
 }
 
-/// A pane row as it is: its own inks, the page's base ink where it named
-/// none, and no colour at all on a mono profile. An ink the page's ground
-/// swallows (T-1198, the author: "the text sometimes isn't readable") is
-/// the base ink too: the agent chose it for the ground it believes it is
-/// on — Claude Code's light theme writes its words in black — and the
-/// page draws on its own. Only a fixed ink on the page's ground is
-/// weighed: a run with a ground of its own carries its contrast with it.
-fn live_style(theme: &crate::theme::Theme, s: Style, ground: Option<Color>) -> Style {
-    let mut s = s;
-    if !theme.has_colour() {
-        s.fg = None;
-        s.bg = None;
-    }
-    let lit = s.bg.is_some() || s.add_modifier.contains(Modifier::REVERSED);
-    if !lit {
-        s.fg = s.fg.map(|ink| readable_ink(theme, ink, ground));
-    }
-    if s.fg.is_none() {
-        s.fg = Some(theme.rest.base);
-    }
-    s
-}
-
-fn readable_ink(theme: &crate::theme::Theme, ink: Color, ground: Option<Color>) -> Color {
-    if let Some((ink_rgb, ground)) = live::fixed_rgb(ink).zip(ground.and_then(live::fixed_rgb)) {
-        if live::contrast(ink_rgb, ground) < LIVE_CONTRAST {
-            return theme.rest.base;
-        }
-    }
-    ink
-}
-
-/// The least contrast a pane ink keeps against the page's ground (T-1198).
-/// Black on a navy ground is 1.4 and white on a paper ground 1.1; Claude
-/// Code's faintest ink on the ground it was made for (`Thought for 2s`,
-/// 80 grey on black) is 2.2, and stays faint.
-const LIVE_CONTRAST: f32 = 1.5;
-
-fn live_line(theme: &crate::theme::Theme, row: &live::Row, ground: Option<Color>) -> Line<'static> {
-    // A rule the page drew (Codex's frame, T-1156) has no runs of its own.
+/// Draw the application's colours on the pane's defaults. In the context
+/// rows above the composer, only unbacked text fades.
+fn pane_line(
+    theme: &crate::theme::Theme,
+    shot: &live::Shot,
+    row: &live::Row,
+    keep: f64,
+) -> Line<'static> {
     if live::is_page_rule(row) {
         return Line::from(Span::styled(row.text.clone(), theme.dim2()));
     }
-    Line::from(
-        row.runs
-            .iter()
-            .map(|(t, s)| Span::styled(t.clone(), live_style(theme, *s, ground)))
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// A pane row going out: its inks mixed toward the page ground by `keep`,
-/// its weight and any reverse video gone. Below TrueColor the mix is a
-/// step (`Theme::toward_ground`), which is the fade the profile can draw.
-fn faded_line(
-    theme: &crate::theme::Theme,
-    row: &live::Row,
-    keep: f64,
-    ground: ground::FadeGround,
-) -> Line<'static> {
-    let rgb = |c: ratatui::style::Color| match c {
-        ratatui::style::Color::Indexed(n) if theme.profile == crate::theme::Profile::TrueColor => {
-            live::indexed_rgb(n)
-        }
-        c => c,
-    };
     let spans = row
         .runs
         .iter()
-        .map(|(t, s)| {
-            let mut s = live_style(theme, *s, ground.colour());
-            s.fg = s.fg.map(|c| ground.ink(theme, rgb(c), keep));
-            s.bg = s.bg.map(|c| ground.ink(theme, rgb(c), keep));
-            s = s.remove_modifier(Modifier::BOLD | Modifier::REVERSED);
-            Span::styled(t.clone(), s)
+        .map(|(text, style)| {
+            let mut style = *style;
+            if !theme.has_colour() {
+                style.fg = Some(Color::Reset);
+                style.bg = None;
+            } else {
+                let fg = style.fg.unwrap_or(shot.fg);
+                style.fg = Some(fg);
+                if keep < 1.0
+                    && style.bg.is_none()
+                    && !style.add_modifier.contains(Modifier::REVERSED)
+                {
+                    style = style.remove_modifier(Modifier::BOLD);
+                    if theme.profile == crate::theme::Profile::TrueColor {
+                        if let Some(((r, g, b), (br, bg, bb))) =
+                            live::fixed_rgb(fg).zip(live::fixed_rgb(shot.bg))
+                        {
+                            style.fg = Some(ground::mix(
+                                Color::Rgb(r, g, b),
+                                Color::Rgb(br, bg, bb),
+                                keep,
+                            ));
+                            return Span::styled(text.clone(), style);
+                        }
+                    }
+                    style = style.add_modifier(Modifier::DIM);
+                }
+            }
+            Span::styled(text.clone(), style)
         })
         .collect::<Vec<_>>();
     Line::from(spans)

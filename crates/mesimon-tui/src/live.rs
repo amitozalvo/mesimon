@@ -7,8 +7,8 @@
 //! The pane is read by the client itself, on a thread of its own, through
 //! the private server's socket the attach already uses: `capture-pane -e`
 //! gives the screen with its SGR attributes and `display-message` in the
-//! same command queue gives the cursor, the road the daemon's composer check
-//! reads the screen by. No daemon round-trip and no fork on its writer
+//! same command queue gives the cursor and the pane's effective colours.
+//! No daemon round-trip and no fork on its writer
 //! (T-857); a capture that reads the same as the last sends nothing.
 //!
 //! While the window shows a pane, the pane is asked to be the zone's size
@@ -84,6 +84,13 @@ impl Row {
     pub(crate) fn blank(&self) -> bool {
         self.text.trim().is_empty()
     }
+
+    pub(crate) fn unpainted_blank(&self) -> bool {
+        self.blank()
+            && self.runs.iter().all(|(_, s)| {
+                s.bg.is_none() && !s.add_modifier.contains(Modifier::REVERSED)
+            })
+    }
 }
 
 impl AsRef<str> for Row {
@@ -98,6 +105,8 @@ pub(crate) struct Shot {
     pub rows: Vec<Row>,
     pub cols: u16,
     pub cursor: Option<(u16, u16)>,
+    pub fg: Color,
+    pub bg: Color,
 }
 
 /// A capture as the ticket page draws it (`App::live_page`): the capture
@@ -142,7 +151,7 @@ impl Shot {
         if let Some(m) = (0..n).rev().find(|&i| is_marker(&self.rows[i].text)) {
             return self.dialog_top(m);
         }
-        let end = self.rows.iter().rposition(|r| !r.blank()).map_or(n, |e| e + 1);
+        let end = self.rows.iter().rposition(|r| !r.unpainted_blank()).map_or(n, |e| e + 1);
         end.saturating_sub(FALLBACK_ROWS)
     }
 
@@ -308,7 +317,7 @@ impl Shot {
                     under_frame |= self.rows[i].text.trim_start().starts_with('╰');
                 }
             }
-            return Shot { rows, cols: self.cols, cursor: self.cursor };
+            return Shot { rows, ..*self };
         };
         for row in rows.iter_mut().take(top) {
             *row = strip_hints(row);
@@ -373,15 +382,15 @@ impl Shot {
         // taken for one.
         if top == bottom {
             let rule = page_rule(self.cols);
-            if top > 0 && rows[top - 1].blank() {
+            if top > 0 && rows[top - 1].unpainted_blank() {
                 rows[top - 1] = rule.clone();
             }
             match rows.get_mut(top + 1) {
-                Some(under) if under.blank() => *under = rule,
+                Some(under) if under.unpainted_blank() => *under = rule,
                 _ => rows.insert(top + 1, rule),
             }
         }
-        Shot { rows, cols: self.cols, cursor: self.cursor }
+        Shot { rows, ..*self }
     }
 
     /// The rule directly under agy's `ActiveItemsModel` status rows (timers,
@@ -442,7 +451,7 @@ impl Shot {
                 && self.rows[p].text.starts_with('>')
                 && self.rows.get(anchor).is_some_and(|r| is_agy_spinner(&r.text))
             {
-                view.retain(|&row| !(anchor < row && row < top && self.rows[row].blank()));
+                view.retain(|&row| !(anchor < row && row < top && self.rows[row].unpainted_blank()));
             }
         }
         let at = view.partition_point(|&row| row < anchor);
@@ -485,7 +494,7 @@ impl Shot {
             rows.push(rule);
             last + 2
         };
-        (Shot { rows, cols: self.cols, cursor: self.cursor }, Some(keys))
+        (Shot { rows, ..*self }, Some(keys))
     }
 
     /// The box on a screen `for_page` made (T-1156): its top rule, its
@@ -562,15 +571,17 @@ impl Shot {
     }
 
     /// The rows the page draws, top to bottom, by their index on the
-    /// screen: down to the last row with words (a dialog drawn at the
-    /// screen's top leaves the rest blank), a run of blank rows drawn as
-    /// one (a plan approval pads ten between its plan and its question).
+    /// screen: down to the last row with words or a painted background.
+    /// A run of unpainted blank rows is drawn as one.
     pub(crate) fn view(&self) -> Vec<usize> {
-        let Some(end) = self.rows.iter().rposition(|r| !r.blank()) else { return Vec::new() };
+        let Some(end) = self.rows.iter().rposition(|r| !r.unpainted_blank()) else {
+            return Vec::new();
+        };
         let mut out: Vec<usize> = Vec::with_capacity(end + 1);
         for i in 0..=end {
-            let blank = self.rows[i].blank();
-            if blank && out.last().is_some_and(|&p| self.rows[p].blank()) {
+            if self.rows[i].unpainted_blank()
+                && out.last().is_some_and(|&p| self.rows[p].unpainted_blank())
+            {
                 continue;
             }
             out.push(i);
@@ -636,6 +647,7 @@ pub(crate) fn fixed_rgb(c: Color) -> Option<(u8, u8, u8)> {
 }
 
 /// WCAG's contrast ratio of two colours, 1 (the same) to 21.
+#[cfg(test)]
 pub(crate) fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
     let lum = |(r, g, b): (u8, u8, u8)| {
         let lin = |v: u8| {
@@ -694,6 +706,9 @@ pub(crate) fn strip_hints(row: &Row) -> Row {
 /// outside any parentheses too (the rows under the box). A row left with
 /// nothing is blank.
 fn cut_hints(row: &Row, bare: bool) -> Row {
+    if row.blank() {
+        return row.clone();
+    }
     let chars: Vec<char> = row.text.chars().collect();
     let mut cut: Vec<std::ops::Range<usize>> = Vec::new();
     let hint = |&(a, b): &(usize, usize)| is_hint(&chars[a..b].iter().collect::<String>());
@@ -978,12 +993,19 @@ pub(crate) fn fade_keep(r: usize, f: usize) -> f64 {
 /// tmux's capture, one row per line, its SGR sequences folded into runs.
 /// Every other escape is dropped; the words cross `scrub_text`.
 pub(crate) fn parse(raw: &str) -> Vec<Row> {
-    raw.lines().map(parse_row).collect()
+    // tmux emits a change of attributes only when the grid style changes,
+    // even across a row boundary.
+    let mut style = Style::default();
+    raw.lines().map(|line| parse_styled_row(line, &mut style)).collect()
 }
 
+#[cfg(test)]
 fn parse_row(line: &str) -> Row {
+    parse_styled_row(line, &mut Style::default())
+}
+
+fn parse_styled_row(line: &str, style: &mut Style) -> Row {
     let mut row = Row::default();
-    let mut style = Style::default();
     let mut run = String::new();
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
@@ -1003,8 +1025,8 @@ fn parse_row(line: &str) -> Row {
                     params.push(c);
                 }
                 if fin == Some('m') {
-                    flush(&mut row, &mut run, style);
-                    style = sgr(style, &params);
+                    flush(&mut row, &mut run, *style);
+                    *style = sgr(*style, &params);
                 }
             }
             Some(']') => {
@@ -1019,7 +1041,7 @@ fn parse_row(line: &str) -> Row {
             _ => {}
         }
     }
-    flush(&mut row, &mut run, style);
+    flush(&mut row, &mut run, *style);
     row
 }
 
@@ -1122,6 +1144,24 @@ fn ansi(n: u16, bright: bool) -> Color {
         (6, true) => Color::LightCyan,
         _ => Color::White,
     }
+}
+
+/// tmux's `colour_tostring` spelling. Default, terminal and a missing
+/// format on older tmux all use the outer terminal's default.
+fn pane_colour(value: &str) -> Color {
+    if let Some(hex) = value.strip_prefix('#').filter(|h| h.len() == 6) {
+        if let Ok(rgb) = u32::from_str_radix(hex, 16) {
+            return Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+        }
+    }
+    if let Some(index) = value.strip_prefix("colour").and_then(|n| n.parse::<u8>().ok()) {
+        return Color::Indexed(index);
+    }
+    let (name, bright) = value.strip_prefix("bright").map_or((value, false), |name| (name, true));
+    ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+        .iter()
+        .position(|&c| c == name)
+        .map_or(Color::Reset, |i| ansi(i as u16, bright))
 }
 
 /// An xterm-256 index as the RGB xterm draws it, so a fade can mix it
@@ -1531,14 +1571,15 @@ fn capture_output(sock: &Path, args: &[&str], cancelled: &AtomicBool) -> Option<
     None
 }
 
-/// The screen and the cursor in one command queue, and a hash of the raw
-/// answer so an unchanged screen is not sent again.
+/// One queue for the styled grid (including painted spaces), cursor and
+/// default colours. Hash the whole response so a style-only change lands.
 fn capture(sock: &Path, sid16: &str, cancelled: &AtomicBool) -> Option<(u64, Shot)> {
     let out = capture_output(
         sock,
         &[
             "capture-pane",
             "-e",
+            "-N",
             "-p",
             "-t",
             sid16,
@@ -1547,28 +1588,30 @@ fn capture(sock: &Path, sid16: &str, cancelled: &AtomicBool) -> Option<(u64, Sho
             "-p",
             "-t",
             sid16,
-            "#{pane_width}|#{pane_height}|#{cursor_flag}|#{cursor_x}|#{cursor_y}",
+            "#{pane_width}|#{pane_height}|#{cursor_flag}|#{cursor_x}|#{cursor_y}|#{pane_fg}|#{pane_bg}",
         ],
         cancelled,
     )?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     out.hash(&mut hasher);
-    let hash = hasher.finish();
+    Some((hasher.finish(), parse_capture(&out)?))
+}
+
+fn parse_capture(out: &str) -> Option<Shot> {
     let out = out.trim_end_matches('\n');
     let (body, meta) = out.rsplit_once('\n').unwrap_or(("", out));
     let parts: Vec<&str> = meta.split('|').collect();
-    if parts.len() != 5 {
+    let [cols, lines, flag, x, y, fg, bg] = parts.as_slice() else {
         return None;
-    }
-    let cols: u16 = parts[0].trim().parse().ok()?;
-    let lines: usize = parts[1].trim().parse().ok()?;
-    let cursor =
-        (parts[2] == "1").then(|| Some((parts[3].parse().ok()?, parts[4].parse().ok()?))).flatten();
+    };
+    let cols = cols.parse().ok()?;
+    let lines = lines.parse().ok()?;
+    let cursor = (*flag == "1").then(|| Some((x.parse().ok()?, y.parse().ok()?))).flatten();
     let mut rows = parse(body);
     if rows.len() < lines {
         rows.resize(lines, Row::default());
     }
-    Some((hash, Shot { rows, cols, cursor }))
+    Some(Shot { rows, cols, cursor, fg: pane_colour(fg), bg: pane_colour(bg) })
 }
 
 /// Size the pane's window to the zone — never while a client is attached
@@ -1598,7 +1641,7 @@ mod tests {
     const RULE: &str = "────────────────────────────────────────";
 
     fn shot(lines: &[&str]) -> Shot {
-        Shot { rows: parse(&lines.join("\n")), cols: 80, cursor: None }
+        Shot { rows: parse(&lines.join("\n")), cols: 80, cursor: None, ..Default::default() }
     }
 
     /// Codex 0.166.0's screen as captured on 2026-11-06: no rule on either
@@ -2106,8 +2149,12 @@ mod tests {
     /// has not redrawn for the fit yet), until the size wait runs out.
     #[test]
     fn a_capture_of_another_size_waits_for_the_fit() {
-        let screen =
-            |cols: u16, rows: usize| Shot { rows: vec![Row::default(); rows], cols, cursor: None };
+        let screen = |cols: u16, rows: usize| Shot {
+            rows: vec![Row::default(); rows],
+            cols,
+            cursor: None,
+            ..Default::default()
+        };
         let mut f = Fitting {
             want: Some((107, 32)),
             since: Instant::now(),
@@ -2128,8 +2175,12 @@ mod tests {
     /// `SIZE_WAIT` at most, and never with no size asked.
     #[test]
     fn a_pane_that_lost_its_fit_is_fitted_again() {
-        let screen =
-            |cols: u16, rows: usize| Shot { rows: vec![Row::default(); rows], cols, cursor: None };
+        let screen = |cols: u16, rows: usize| Shot {
+            rows: vec![Row::default(); rows],
+            cols,
+            cursor: None,
+            ..Default::default()
+        };
         let mut f = Fitting {
             want: Some((107, 32)),
             since: Instant::now() - SIZE_WAIT,
@@ -2150,8 +2201,12 @@ mod tests {
     /// capture at the attached size goes once the size wait is out.
     #[test]
     fn a_refused_refit_still_sends_the_capture() {
-        let screen =
-            |cols: u16, rows: usize| Shot { rows: vec![Row::default(); rows], cols, cursor: None };
+        let screen = |cols: u16, rows: usize| Shot {
+            rows: vec![Row::default(); rows],
+            cols,
+            cursor: None,
+            ..Default::default()
+        };
         let mut f = Fitting {
             want: Some((107, 32)),
             since: Instant::now() - SIZE_WAIT,
@@ -2299,6 +2354,32 @@ mod tests {
     }
 
     #[test]
+    fn capture_keeps_pane_defaults_and_background_runs_across_rows() {
+        let body = "plain\n\x1b[41mselected  \n    \n\x1b[49mend\n";
+        for (wire, bg) in [
+            ("#273849", Color::Rgb(39, 56, 73)),
+            ("colour31", Color::Indexed(31)),
+            ("brightblue", Color::LightBlue),
+            ("white", Color::Gray),
+            ("default", Color::Reset),
+            ("terminal", Color::Reset),
+            ("", Color::Reset),
+        ] {
+            let shot = parse_capture(&format!("{body}12|5|1|3|2|brightwhite|{wire}\n")).unwrap();
+            let page = shot.for_page();
+            assert_eq!((page.fg, page.bg, page.cursor), (Color::White, bg, Some((3, 2))));
+            assert_eq!(page.rows[0].runs[0].1.bg, None);
+            assert_eq!(
+                page.rows[1].runs,
+                vec![("selected  ".into(), Style::default().bg(Color::Red))]
+            );
+            assert_eq!(page.rows[2].runs, vec![("    ".into(), Style::default().bg(Color::Red))]);
+            assert_eq!(page.rows[3].runs[0].1.bg, None);
+            assert_eq!(page.rows.len(), 5);
+        }
+    }
+
+    #[test]
     fn other_escapes_and_controls_are_dropped() {
         let row = parse_row("a\x1b]8;;http://x\x07link\x1b]8;;\x1b\\b\x1b[2Kc\u{200b}d ─│");
         assert_eq!(row.text, "alinkbcd ─│");
@@ -2417,7 +2498,12 @@ mod tests {
             RULE,
             "~ | Gemini 4 Carbon (Medium) | 48%",
         ];
-        let raw = Shot { rows: parse(&lines.join("\n")), cols: 80, cursor: Some((2, 4)) };
+        let raw = Shot {
+            rows: parse(&lines.join("\n")),
+            cols: 80,
+            cursor: Some((2, 4)),
+            ..Default::default()
+        };
         assert_eq!(raw.anchor(), 1, "raw anchor skips agy's tip row to reach the braille spinner");
 
         let page = raw.for_page();
@@ -2451,6 +2537,7 @@ mod tests {
             ),
             cols: 80,
             cursor: Some((2, 5)),
+            ..Default::default()
         };
         assert_eq!(raw_space_wrap.anchor(), 1);
         let page_space_wrap = raw_space_wrap.for_page();
@@ -2475,6 +2562,7 @@ mod tests {
             ),
             cols: 80,
             cursor: Some((2, 3)),
+            ..Default::default()
         };
         assert_eq!(ge_wrap.anchor(), 0);
         assert_eq!(ge_wrap.for_page().anchor(), 0);
@@ -2495,6 +2583,7 @@ mod tests {
             ),
             cols: 80,
             cursor: Some((2, 4)),
+            ..Default::default()
         };
         let separated_page = separated.for_page();
         assert_eq!(
@@ -2511,6 +2600,7 @@ mod tests {
             rows: parse(&["└ Tip: retain this receipt", RULE, "> ", RULE].join("\n")),
             cols: 80,
             cursor: Some((2, 2)),
+            ..Default::default()
         };
         assert_eq!(idle_agy_prose.for_page().rows[0].text, "└ Tip: retain this receipt");
 
@@ -2518,6 +2608,7 @@ mod tests {
             rows: parse(&["└ Tip: retain this receipt", RULE, "❯ ", RULE].join("\n")),
             cols: 80,
             cursor: Some((2, 2)),
+            ..Default::default()
         };
         assert_eq!(
             claude_prose.for_page().rows[0].text,
@@ -2529,6 +2620,7 @@ mod tests {
             rows: parse(&["└ Tip: retain this receipt", "", "› "].join("\n")),
             cols: 80,
             cursor: Some((2, 2)),
+            ..Default::default()
         };
         assert_eq!(codex_prose.for_page().rows[0].text, "└ Tip: retain this receipt");
 
@@ -2538,6 +2630,7 @@ mod tests {
             rows: parse(&["⠋ Thinking... (esc to cancel)", RULE, "> ", RULE].join("\n")),
             cols: 80,
             cursor: Some((2, 2)),
+            ..Default::default()
         };
         assert_eq!(agy_hint.for_page().rows[0].text, "⠋ Thinking...");
     }
@@ -2608,7 +2701,7 @@ mod tests {
             "  \x1b[38;5;220m⏵⏵ auto mode on\x1b[38;5;246m (shift+tab to cycle) · \x1b[38;5;174m⧉\x1b[39m \x1b[38;5;246m2\x1b[39m".into(),
         ];
         let rows = parse(&lines.join("\n"));
-        Shot { rows, cols: 60, cursor: Some((2, 6)) }
+        Shot { rows, cols: 60, cursor: Some((2, 6)), ..Default::default() }
     }
 
     /// The page cuts everything under the box and takes the agent's key
@@ -2649,7 +2742,12 @@ mod tests {
             "  \x1b[38;5;220m⏵⏵ auto mode on\x1b[38;5;246m (shift+tab to cycle)\x1b[39m"
                 .to_string(),
         ];
-        let shot = Shot { rows: parse(&lines.join("\n")), cols: 60, cursor: Some((2, 3)) };
+        let shot = Shot {
+            rows: parse(&lines.join("\n")),
+            cols: 60,
+            cursor: Some((2, 3)),
+            ..Default::default()
+        };
         assert_eq!(shot.box_rows(), Some((2, 4)), "the box, from its named rule");
         assert_eq!(shot.box_holds(), Some(false), "the placeholder is no words");
         let page = shot.for_page();
@@ -2676,6 +2774,7 @@ mod tests {
                 rows: screen.iter().map(|t| parse_row(t)).collect(),
                 cols: 60,
                 cursor: Some((2, if over { 5 } else { 3 })),
+                ..Default::default()
             };
             let page = shot.for_page();
             let (q, k) = if over { (0, 1) } else { (5, 6) };
@@ -2745,7 +2844,12 @@ mod tests {
             let mut lines = vec![RULE, prompt];
             lines.extend(wrapped);
             lines.push(RULE);
-            Shot { rows: parse(&lines.join("\n")), cols: 80, cursor: Some(cursor) }
+            Shot {
+                rows: parse(&lines.join("\n")),
+                cols: 80,
+                cursor: Some(cursor),
+                ..Default::default()
+            }
         };
         assert_eq!(boxed("❯\u{a0}", None, (2, 1)).box_holds(), Some(false), "empty");
         assert_eq!(
@@ -2775,7 +2879,12 @@ mod tests {
         let mut lines: Vec<&str> = vec!["\x1b[1m•\x1b[0m done"];
         lines.extend(["", "", "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"]);
         lines.extend(["", "  GPT high · Context 2% used", "  ? for shortcuts"]);
-        let shot = Shot { rows: parse(&lines.join("\n")), cols: 40, cursor: Some((2, 3)) };
+        let shot = Shot {
+            rows: parse(&lines.join("\n")),
+            cols: 40,
+            cursor: Some((2, 3)),
+            ..Default::default()
+        };
         assert_eq!(shot.box_rows(), Some((3, 3)));
         assert_eq!(shot.box_holds(), Some(false), "its placeholder");
         let page = shot.for_page();
@@ -2789,7 +2898,12 @@ mod tests {
         // page's rule is the one with no runs.
         let mut lines: Vec<&str> = vec!["\x1b[1m•\x1b[0m done", "----------"];
         lines.extend(["\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m", ""]);
-        let shot = Shot { rows: parse(&lines.join("\n")), cols: 40, cursor: Some((2, 2)) };
+        let shot = Shot {
+            rows: parse(&lines.join("\n")),
+            cols: 40,
+            cursor: Some((2, 2)),
+            ..Default::default()
+        };
         let page = shot.for_page();
         assert_eq!(page.rows[1].text, "----------", "the agent's row stays");
         assert_eq!(page.page_box(), Some((2, 2, 3)), "no page rule over the prompt");
@@ -2815,7 +2929,12 @@ mod tests {
             let raw = std::fs::read_to_string(&path).expect("a capture");
             let at = std::fs::read_to_string(path.with_extension("cursor")).expect("its cursor");
             let n: Vec<u16> = at.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-            let shot = Shot { rows: parse(&raw), cols: n[2], cursor: Some((n[0], n[1])) };
+            let shot = Shot {
+                rows: parse(&raw),
+                cols: n[2],
+                cursor: Some((n[0], n[1])),
+                ..Default::default()
+            };
             seen += 1;
             if name.starts_with("permission") {
                 assert_eq!(shot.box_rows(), None, "{name}: a dialog is not a box");

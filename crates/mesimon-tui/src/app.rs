@@ -25227,6 +25227,7 @@ mod tests {
             cols: 80,
             rows: crate::live::parse("preview still here"),
             cursor: None,
+            ..Default::default()
         }));
         app.live = Some(live);
         let hold = hold_background(&mut app);

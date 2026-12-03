@@ -55,7 +55,12 @@ fn page_on(name: &str, jsonl: &str, kind: SessionKind, pane: bool) -> (App, std:
         let screen = format!("{rule}\n>\n{rule}\nauto · Sonnet");
         app.live = Some(crate::live::Live::fixed(
             uuid_n(31),
-            crate::live::Shot { rows: crate::live::parse(&screen), cols: 78, cursor: Some((1, 1)) },
+            crate::live::Shot {
+                rows: crate::live::parse(&screen),
+                cols: 78,
+                cursor: Some((1, 1)),
+                ..Default::default()
+            },
         ));
     }
     (app, path)

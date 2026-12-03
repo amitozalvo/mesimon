@@ -359,9 +359,15 @@ fn recede(f: &mut Frame, app: &App, area: Rect, keep: std::ops::Range<u16>) {
             }
         }
         if projecting_pane.is_some_and(|r| y > r.y && y < r.bottom()) {
-            // The Shoreline tooth uses the adjacent fill as ink on the frame.
+            // The Shoreline tooth matches a painted fill. With a terminal
+            // default fill it uses its own edge ink.
             let fill = buf[(area.right() - 1, y)].bg;
-            buf[(area.right(), y)].set_fg(fill);
+            let tooth = &mut buf[(area.right(), y)];
+            if fill == ratatui::style::Color::Reset {
+                tooth.set_fg(theme.recede_ground(tooth.fg));
+            } else {
+                tooth.set_fg(fill);
+            }
         }
     }
 }

@@ -15,6 +15,6 @@
   │  Fade reach               none                       │
   │  Depth                    100                        │
   │                                                      │
-  │ how far the ground shifts from the page colour       │
+  │ how far the edge shifts from the page colour         │
   ╰──────────── jk select ∙ enter change ∙ b this board ─╯
  SETTINGS                                            ? keys

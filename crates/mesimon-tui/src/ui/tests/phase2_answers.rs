@@ -1121,7 +1121,9 @@ fn selected_hand_recedes_the_shoreline_tooth_with_the_pane() {
     let mut p = Page::new(snapshot(vec![paper()]), (189, 60));
     p.app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
     p.app.seed_pref(|prefs| prefs.screen.style = crate::prefs::AgentScreen::Shoreline);
-    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+    let mut shot = live_shot(false);
+    shot.bg = Color::Rgb(39, 56, 73);
+    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), shot));
     select_first_session(&mut p.app);
     let rest = p.frame();
     select_hand_from_top(&mut p.app, 0);
@@ -1381,7 +1383,7 @@ fn follow_pane(output: &str) -> crate::live::Shot {
     let rule = "─".repeat(78);
     let rows = crate::live::parse(&format!("{output}\n\n{rule}\n❯ \n{rule}"));
     let cursor = Some((2, (rows.len() - 2) as u16));
-    crate::live::Shot { rows, cols: 80, cursor }
+    crate::live::Shot { rows, cols: 80, cursor, ..Default::default() }
 }
 
 #[test]

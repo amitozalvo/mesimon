@@ -16324,7 +16324,12 @@ fn live_shot(dialog: bool) -> crate::live::Shot {
         rows.insert(0, String::new());
     }
     let cursor = rows.iter().position(|r| r.starts_with("\x1b[38;5;246m❯")).map(|y| (2, y as u16));
-    crate::live::Shot { rows: crate::live::parse(&rows.join("\n")), cols: 80, cursor }
+    crate::live::Shot {
+        rows: crate::live::parse(&rows.join("\n")),
+        cols: 80,
+        cursor,
+        ..Default::default()
+    }
 }
 
 /// A conversation for the live window's zone (T-1143): two turns, a link
@@ -16425,8 +16430,12 @@ fn app_live_trust(name: &str) -> (App, std::path::PathBuf) {
         " \x1b[38;5;246mEnter to confirm · Esc to cancel\x1b[39m".into(),
     ];
     rows.resize(24, String::new());
-    let shot =
-        crate::live::Shot { rows: crate::live::parse(&rows.join("\n")), cols: 80, cursor: None };
+    let shot = crate::live::Shot {
+        rows: crate::live::parse(&rows.join("\n")),
+        cols: 80,
+        cursor: None,
+        ..Default::default()
+    };
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).expect("the seat");
     rec.state = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust };
@@ -16478,6 +16487,7 @@ fn golden_ticket_live_codex_trust_120() {
         rows: crate::live::parse(&rows.join("\n")),
         cols: 80,
         cursor: Some((1, 23)),
+        ..Default::default()
     };
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).expect("the seat");
@@ -17066,7 +17076,14 @@ fn golden_ticket_live_question_120() {
         rows.insert(0, String::new());
     }
     let cursor = rows.iter().position(|r| r.contains("❯ 1.")).map(|y| (0, y as u16));
-    let shot = crate::live::Shot { rows: crate::live::parse(&rows.join("\n")), cols: 80, cursor };
+    let ground = Color::Rgb(247, 244, 233);
+    let shot = crate::live::Shot {
+        rows: crate::live::parse(&rows.join("\n")),
+        cols: 80,
+        cursor,
+        bg: ground,
+        ..Default::default()
+    };
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     let lines = render(&app, 120, 30);
     let text = lines.join("\n");
@@ -17080,12 +17097,12 @@ fn golden_ticket_live_question_120() {
     assert!(lines.last().is_some_and(|l| l.contains("enter focus")), "{lines:#?}");
     let chat = lines.iter().position(|l| l.contains("4. Chat about this")).expect("the row");
     assert_eq!(chat, lines.len() - 2, "the dialog ends over the footer:\n{text}");
-    // The question's black is under the page's floor against its ground.
+    // The question keeps the black ink it uses on the pane's light ground.
     let buf = cells(&app, 120, 30);
     let row = lines.iter().position(|l| l.contains("The full suite takes")).expect("the row");
     let col = lines[row].find("The full").expect("the words") as u16;
-    assert!(matches!(app.theme.bg, Some(ratatui::style::Color::Rgb(..))), "a painted ground");
-    assert_eq!(buf[(col, row as u16)].fg, app.theme.rest.base, "readable on the page's ground");
+    assert_eq!(buf[(col, row as u16)].fg, Color::Rgb(0, 0, 0));
+    assert_eq!(buf[(col, row as u16)].bg, ground);
     for x in 0..40u16 {
         let cell = &buf[(x, row as u16 - 2)];
         assert!(!cell.modifier.contains(Modifier::REVERSED), "no lit tab: column {x}");
@@ -17325,12 +17342,12 @@ fn an_ask_of_lines_grows_the_box_and_moves_the_zone_up() {
     assert!(lines[at + 2].contains("and push"), "{lines:#?}");
     assert!(lines[at + 3].contains("now  shift+tab"), "the delivery row under: {lines:#?}");
     assert_eq!(lines[at + 4..], one[first + 2..], "the status line as it was: {lines:#?}");
-    // The expanded composer and the margin under it share the pane ground.
+    // The expanded composer inherits the terminal default inside the edge.
     let buf = cells(&app, 120, 30);
-    let ground = Color::Rgb(6, 6, 7);
     for y in [at, at + 1, at + 2, at + 4] {
-        for x in [0u16, 4, 60] {
-            assert_eq!(buf[(x, y as u16)].bg, ground, "({x}, {y}) on the pane ground");
+        assert_eq!(buf[(0, y as u16)].bg, Color::Rgb(6, 6, 7), "edge y={y}");
+        for x in [4, 60] {
+            assert_eq!(buf[(x, y as u16)].bg, Color::Reset, "({x}, {y}) on the pane ground");
         }
     }
     let zone = one.iter().position(|l| l.contains("PREVIEW")).expect("the heading") + 1;
@@ -17379,6 +17396,7 @@ fn pane_after_reply(fresh: Option<&str>) -> crate::live::Shot {
         rows: crate::live::parse(&rows.join("\n")),
         cols: 80,
         cursor: Some((2, prompt)),
+        ..Default::default()
     }
 }
 
@@ -17782,6 +17800,7 @@ fn on_a_codex_pane_the_field_is_typed_on_its_prompt_row() {
         rows: crate::live::parse(&rows.join("\n")),
         cols: 80,
         cursor: Some((2, prompt)),
+        ..Default::default()
     };
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     let lines = render(&app, 120, 30);
@@ -17832,13 +17851,13 @@ fn golden_ticket_live_ask_120() {
         lines.iter().position(|l| l.starts_with(" ❯  later then")).expect("a space, then typed");
     let y16 = y as u16;
     assert_eq!(terminal.backend().cursor_position(), (14u16, y16).into(), "after the words");
-    assert_eq!(buf[(4, y16)].bg, buf[(0, y16)].bg, "the words sit on the page ground");
+    assert_eq!(buf[(4, y16)].bg, Color::Reset, "the words sit on the pane ground");
     assert!(lines[y - 1].contains(&"─".repeat(78)), "the top rule is whole: {:?}", lines[y - 1]);
     // The delivery row is the box's bottom rule with the words set into it,
     // level with the typed ones (T-1156): nothing painted.
     assert!(lines[y + 1].starts_with(" ── queued  shift+tab ───"), "{:?}", lines[y + 1]);
     assert!(lines[y + 1].contains(&"─".repeat(50)), "the rule goes on: {:?}", lines[y + 1]);
-    assert_eq!(buf[(4, y16 + 1)].bg, buf[(0, y16 + 1)].bg, "on the page ground");
+    assert_eq!(buf[(4, y16 + 1)].bg, Color::Reset, "on the pane ground");
     golden("ticket_live_ask_120x30", &lines);
     // Over a dialog: the seam row, with a mark of the page's own.
     let (mut dialog, dialog_path) = app_live("tlive-ask-dialog", true);
@@ -18359,7 +18378,12 @@ fn agy_spinner_and_six_checklist_steps_stay_live_above_the_ask_field() {
         let pane = format!("Earlier output\n{steps}\n{rule}\n>\n{rule}\nauto · Gemini 4 Carbon");
         app.live = Some(crate::live::Live::fixed(
             uuid_n(31),
-            crate::live::Shot { rows: crate::live::parse(&pane), cols: 78, cursor: None },
+            crate::live::Shot {
+                rows: crate::live::parse(&pane),
+                cols: 78,
+                cursor: None,
+                ..Default::default()
+            },
         ));
     };
     // Fade rows lose bold even if their text is still visible.
@@ -18836,7 +18860,10 @@ fn agy_spinner_pane_over(spinner: &str, steps: usize) -> crate::live::Live {
     );
     let rows = crate::live::parse(&pane);
     let cursor = Some((2, (rows.len() - 3) as u16));
-    crate::live::Live::fixed(uuid_n(31), crate::live::Shot { rows, cols: 78, cursor })
+    crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows, cols: 78, cursor, ..Default::default() },
+    )
 }
 
 /// The row over the closed ask field, in the pane's columns (out of the
@@ -19004,7 +19031,12 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     );
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
-        crate::live::Shot { rows: crate::live::parse(&pane), cols: 78, cursor: Some((2, 4)) },
+        crate::live::Shot {
+            rows: crate::live::parse(&pane),
+            cols: 78,
+            cursor: Some((2, 4)),
+            ..Default::default()
+        },
     ));
 
     let buf = cells(&app, 120, 30);
@@ -19058,7 +19090,12 @@ fn agy_intermediate_thoughts_and_live_spinner_show_while_working_and_collapse_on
     let idle_pane = format!("{rule}\n>\n{rule}\nauto · Gemini 4 Carbon");
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
-        crate::live::Shot { rows: crate::live::parse(&idle_pane), cols: 78, cursor: Some((2, 1)) },
+        crate::live::Shot {
+            rows: crate::live::parse(&idle_pane),
+            cols: 78,
+            cursor: Some((2, 1)),
+            ..Default::default()
+        },
     ));
     // The reply comes in line by line (T-1601); a press has it all there.
     let _ = cells(&app, 120, 30);
@@ -19164,7 +19201,12 @@ fn agy_subagents_stay_outside_the_ask_field() {
     );
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
-        crate::live::Shot { rows: crate::live::parse(&pane), cols: 78, cursor: Some((2, 1)) },
+        crate::live::Shot {
+            rows: crate::live::parse(&pane),
+            cols: 78,
+            cursor: Some((2, 1)),
+            ..Default::default()
+        },
     ));
     let check = |lines: Vec<String>, control: &str, words: Option<&str>| {
         let last = lines.iter().position(|l| l.contains("Agent(research: UI)")).unwrap();
@@ -19222,7 +19264,12 @@ fn agy_timers_keep_the_ask_field_live_and_open_menus_hold_it() {
     );
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
-        crate::live::Shot { rows: crate::live::parse(&timer_pane), cols: 78, cursor: None },
+        crate::live::Shot {
+            rows: crate::live::parse(&timer_pane),
+            cols: 78,
+            cursor: None,
+            ..Default::default()
+        },
     ));
     let lines = render(&app, 120, 30);
     assert!(!app.ctx().ticket_box_held, "timer + placeholder is not a draft");
@@ -19238,7 +19285,12 @@ fn agy_timers_keep_the_ask_field_live_and_open_menus_hold_it() {
     );
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
-        crate::live::Shot { rows: crate::live::parse(&artifact_menu), cols: 78, cursor: None },
+        crate::live::Shot {
+            rows: crate::live::parse(&artifact_menu),
+            cols: 78,
+            cursor: None,
+            ..Default::default()
+        },
     ));
     let menu_lines = render(&app, 120, 30);
     assert!(app.ctx().ticket_box_held, "inline artifact menu holds input");
@@ -19254,7 +19306,12 @@ fn agy_timers_keep_the_ask_field_live_and_open_menus_hold_it() {
     let detail_pane = "proposal.md\n\n# Proposal\n\n↑/↓ Scroll · esc Back";
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
-        crate::live::Shot { rows: crate::live::parse(detail_pane), cols: 78, cursor: None },
+        crate::live::Shot {
+            rows: crate::live::parse(detail_pane),
+            cols: 78,
+            cursor: None,
+            ..Default::default()
+        },
     ));
     let _ = render(&app, 120, 30);
     assert!(app.ctx().ticket_box_held, "full-screen artifact preview holds input");
@@ -19284,6 +19341,7 @@ fn a_draft_in_the_box_holds_shift_enter_and_the_title_does_not() {
             rows: crate::live::parse(&rows.join("\n")),
             cols: 80,
             cursor: Some((cursor, prompt)),
+            ..Default::default()
         }
     };
     let draft = "half a thought about the retry";
@@ -19464,6 +19522,7 @@ fn agy_capture(app: &mut App, pane: &str, cursor: Option<(u16, u16)>) {
         rows: crate::live::parse(pane),
         cols: 125,
         cursor,
+        ..Default::default()
     });
 }
 
@@ -21908,7 +21967,10 @@ fn agy_tools_pane(thought: &str, cut: usize, clip: &str) -> crate::live::Live {
     );
     let rows = crate::live::parse(&pane);
     let cursor = Some((2, (rows.len() - 3) as u16));
-    crate::live::Live::fixed(uuid_n(31), crate::live::Shot { rows, cols: 78, cursor })
+    crate::live::Live::fixed(
+        uuid_n(31),
+        crate::live::Shot { rows, cols: 78, cursor, ..Default::default() },
+    )
 }
 
 /// agy's row of the thought over its running tools is the thinking block's

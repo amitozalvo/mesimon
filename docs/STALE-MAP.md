@@ -60099,3 +60099,23 @@ finished. Mesophon removes the top awareness snackbar for agent updates and rais
 hands. Awareness messages still refresh the board. Needs You, the ticket's hand bar
 and optional system notifications still surface requests for attention. Action feedback
 continues to use the bottom toast or a conversation line.
+## The live preview takes the pane's background (T-1743)
+
+The ticket page reads `pane_bg` alongside the cursor in its existing tmux
+capture. Default cells, including the space after the last captured run,
+use that colour. With an inherited default they ask the outer terminal
+for its default. The pane's foreground default follows the same path.
+Horizon and Shoreline paint the seam and margins. Shoreline still carries
+one full cell past the pane before its projecting glyph.
+
+A tmux 3.8 probe showed why filling only the captured text was insufficient.
+`capture-pane -ep` dropped the spaces painted by an erase to end of line.
+`-N` retained them, and tmux reused SGR state across row boundaries. The
+reader keeps both. The colour goldens show the terminal default across the
+interior and the same T-1729 Shoreline glyph coordinates.
+
+On a disposable 189-column Chalk board, the preview and a direct tmux
+attachment were read through the same truecolour terminal profile. All
+three edge settings matched for `#273849` and the terminal default, for
+the blank tail of a plain row, and for both a highlighted row and a full
+row of highlighted spaces. The default was measured as a terminal reset.
