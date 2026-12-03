@@ -197,6 +197,8 @@ impl Daemon {
             // the lift's withheld edge is the new turn's begin (T-1200), or
             // its end, with a commit on a checkout, never wakes the crown.
             Signal::UserPromptSubmit
+            | Signal::PreToolUse { .. }
+            | Signal::PostToolUse { .. }
             | Signal::ToolStarted { nested: false }
             | Signal::ToolCompleted { nested: false } => {
                 lifted = self.async_hooks.pending.remove(&id).and_then(|p| p.lifted_from);
@@ -579,6 +581,35 @@ mod tests {
         assert!(!d.async_stop_pending(id), "the lead's completion is a turn of its own");
         drop(d);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_lead_plan_after_a_held_stop_routes_and_survives_the_scan() {
+        use mesimon_core::board::Reason;
+        let mut b = crate::server::crownask::ledger_tests::bed("held-stop-plan");
+        b.d.board.ticket_mut(b.worker).unwrap().column = "IN PROGRESS".into();
+        b.d.machines.insert(b.seat, Machine::new(SessionState::Running, 1_000));
+        let frame = |event: &str, payload| HookFrame {
+            session: b.seat.to_string(),
+            event: event.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload,
+        };
+        b.d.on_hook(frame("Stop", serde_json::json!({})));
+        assert!(b.d.async_stop_pending(b.seat));
+        b.d.on_hook(frame(
+            "PreToolUse",
+            serde_json::json!({"tool_name":"ExitPlanMode","tool_input":{"plan":"Do the work"}}),
+        ));
+        assert!(!b.d.async_stop_pending(b.seat));
+        b.d.sample_async_stops(None, Err(()), now_ms() + SCAN_MS);
+        assert_eq!(
+            b.d.board.sessions[0].state,
+            SessionState::RequiresAction { reason: Reason::Plan }
+        );
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW");
     }
 
     // T-1200, crown_e2e's lost wake in order: a `/clear` leaves the seat at

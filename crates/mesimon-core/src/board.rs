@@ -662,6 +662,10 @@ pub struct SessionRecord {
     /// Ephemeral liveness evidence: restart deliberately starts empty.
     #[serde(skip)]
     pub background_tasks: crate::background::Registry,
+    /// Whether automove evaluated the open plan at sufficient confidence.
+    /// None on older records, resolved before restart reconciliation.
+    #[serde(default)]
+    pub plan_routed: Option<bool>,
     /// The note this session's approved plan lives in (2026-09-03). Every
     /// `ExitPlanMode` the user approves writes its plan here, replacing the
     /// last, so a session has ONE plan note the way it has one plan file
@@ -1002,6 +1006,7 @@ impl SessionRecord {
             child_dialog: false,
             park_fallback: None,
             background_tasks: Default::default(),
+            plan_routed: Some(false),
             plan_note: None,
             dialog_call: None,
             dialog_print: None,
@@ -1087,6 +1092,21 @@ impl SessionRecord {
         ) {
             self.dialog_call = None;
             self.dialog_print = None;
+        }
+        // Losing sight of an unanswered plan does not present it again. A
+        // bound agy review also survives the park and its wake's ready frame.
+        let keeps_plan = matches!(
+            state,
+            SessionState::RequiresAction { reason: Reason::Plan } | SessionState::Unknown { .. }
+        ) || (self.agy_parked_review.is_some()
+            && matches!(
+                state,
+                SessionState::Sleeping
+                    | SessionState::Spawning
+                    | SessionState::Idle { stop_reason: StopReason::Unknown }
+            ));
+        if !keeps_plan {
+            self.plan_routed = Some(false);
         }
         self.lost_during_turn = self.kind.is_agent()
             && matches!(state, SessionState::Unknown { .. })

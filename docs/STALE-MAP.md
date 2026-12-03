@@ -60020,3 +60020,16 @@ The former acceptance fixture sent Stop before opening the plan. That could put 
 in REVIEW before the assertion. Starting in IN PROGRESS with an ordinary question first
 made the old code fail specifically at plan presentation. A chained rule exposes a second
 move from repeated evidence, and the stub's Enter is observed separately from resumed work.
+
+## T-1732 round 2 · Recover an unanswered plan without moving it twice
+
+Carbon found that the first patch remembered a move only while the state label
+stayed Plan. A lost observation, a child-dialog restart, or an agy park and wake
+could expose the same plan from another state and take the next column's rule.
+
+The session now remembers that its open plan consumed the configured rule.
+The mark survives observation loss, handover and a bound agy review's wake.
+Resumed work clears it. A different Codex turn observed after a gap can present
+its own plan. A lead interaction tool also releases a pending async Stop before
+the daemon handles its plan or question. Otherwise the held Stop could suppress
+the move and overwrite the dialog when its scan finished.

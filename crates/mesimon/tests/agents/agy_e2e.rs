@@ -1903,6 +1903,13 @@ fn a_person_can_park_an_agy_plan_and_resume_the_conversation() {
     let Some(mut f) = ReviewFixture::start("review-park") else { return };
     let plan = f.open_panel_request();
     assert!(plan.on_plan_dialog());
+    assert_eq!(f.client.board().ticket(f.ticket).unwrap().column, "REVIEW");
+    let mut review = f.client.board().column("REVIEW").unwrap().settings.clone();
+    review.on_done = Some("TODO".into());
+    assert!(matches!(
+        f.client.request(Command::SetColumnSettings { name: "REVIEW".into(), settings: review }),
+        Response::Ok
+    ));
     let former_request = plan.agy_plan_request.unwrap();
     assert!(matches!(f.client.request(Command::SleepSession { id: f.session }), Response::Ok));
     let titles = || f.bed.h.feed().matches("\"event\":\"AgyTitle\"").count();
@@ -1924,6 +1931,11 @@ fn a_person_can_park_an_agy_plan_and_resume_the_conversation() {
     wait_until(Duration::from_secs(10), "agy resumes the parked conversation", || {
         f.bed.launches().last().is_some_and(|argv| pair(argv, "--conversation") == [MINTED])
     });
+    f.reviewing();
+    f.client.await_state(f.session, "parked plan is open again", |s| {
+        *s == SessionState::RequiresAction { reason: Reason::Plan }
+    });
+    assert_eq!(f.client.board().ticket(f.ticket).unwrap().column, "REVIEW");
 }
 
 #[test]

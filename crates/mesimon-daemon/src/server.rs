@@ -6554,6 +6554,11 @@ impl Daemon {
             }
             let turn = snapshot.turn_id.clone().unwrap_or_default();
             let observed = snapshot.state.clone();
+            if switched || (new_turn && rec.codex_turn_id.is_some()) {
+                // A different turn can present its plan during a gap with no
+                // observed Running edge between the two plans.
+                rec.plan_routed = Some(false);
+            }
             if let Some(turn) = snapshot.turn_id {
                 rec.codex_turn_id = Some(turn);
             }
@@ -10580,6 +10585,7 @@ impl Daemon {
             matches!(change.to, SessionState::Idle { stop_reason: StopReason::Background });
         let park_fallback =
             parked.then(|| self.machines.get(&id).map(Machine::park_fallback)).flatten();
+        let held_stop = self.async_stop_pending(id);
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
@@ -10612,11 +10618,6 @@ impl Daemon {
         if !change.to.has_pane() {
             rec.compacting = false;
         }
-        // A stronger observation can republish the same plan. Only its first
-        // eligible observation should route it, even on chained on_done rules.
-        let plan_already_routed = change.from == change.to
-            && matches!(change.to, SessionState::RequiresAction { reason: Reason::Plan })
-            && matches!(rec.confidence, Confidence::High | Confidence::Medium);
         rec.confidence = change.confidence;
         let stop_words = detail.is_some();
         if change.from != change.to {
@@ -10654,6 +10655,13 @@ impl Daemon {
             } else {
                 self.crown_answer_lines.remove(&id);
             }
+        }
+        let route = !held_stop && !(rec.on_plan_dialog() && rec.plan_routed == Some(true));
+        if route
+            && rec.on_plan_dialog()
+            && matches!(change.confidence, Confidence::High | Confidence::Medium)
+        {
+            rec.plan_routed = Some(true);
         }
         let snapshot = rec.clone();
         if snapshot.child_dialog && !was_child_dialog {
@@ -10714,7 +10722,6 @@ impl Daemon {
             self.frame_words.as_deref().is_some_and(mesimon_core::adopt::is_task_notification);
         let turn_began = !notified
             && matches!(change.from, SessionState::Idle { stop_reason: StopReason::EndTurn });
-        let held_stop = self.async_stop_pending(id);
         if !held_stop
             && change.confidence == Confidence::High
             && (turn_began || (dialog_left && snapshot.kind.is_agent()))
@@ -10734,7 +10741,7 @@ impl Daemon {
         }
         // The restart filter judges the column where the plan was observed.
         let stop_cause = self.crown_stop_edge(&snapshot, change);
-        if !held_stop && !plan_already_routed {
+        if route {
             self.auto_move(snapshot.ticket, id, &change.to, change.confidence);
         }
         if change.from == (SessionState::RequiresAction { reason: Reason::Plan })
@@ -29057,6 +29064,29 @@ mod queued_person_push_tests {
             d.feed.flush().unwrap();
             let log = std::fs::read_to_string(d.paths.activity_log()).unwrap_or_default();
             assert!(log.contains("prompt_submit_not_ready"), "{log}");
+        }
+    }
+
+    #[test]
+    fn a_codex_snapshot_after_a_gap_routes_only_a_different_turns_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, id, ticket, _rx) = codex_review_seat(dir.path());
+        d.board.column_mut("REVIEW").unwrap().settings.on_done = Some("TODO".into());
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        d.on_codex_snapshots(codex_snap(id, 2, &SessionState::Running, serde_json::json!({})));
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "IN PROGRESS");
+        d.on_codex_snapshots(codex_snap(id, 3, &plan, serde_json::json!({})));
+        assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
+
+        for (seq, turn, column) in [(4, "turn", "REVIEW"), (5, "new", "TODO")] {
+            d.on_codex_snapshots(vec![(id, None)]);
+            assert_eq!(
+                d.board.sessions[0].state,
+                SessionState::Unknown { reason: UnknownReason::ObservationLost }
+            );
+            d.on_codex_snapshots(codex_snap(id, seq, &plan, serde_json::json!({"turn_id": turn})));
+            assert_eq!(d.board.sessions[0].state, plan);
+            assert_eq!(d.board.ticket(ticket).unwrap().column, column);
         }
     }
 

@@ -901,6 +901,20 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     }
 
     let (mut sessions, sessions_write_barred) = load_sessions(&paths.sessions_file(), &mut notices);
+    for seat in &mut sessions {
+        use mesimon_core::board::{Confidence, SessionState};
+        if seat.plan_routed.is_none() {
+            // Before this bit, a qualified plan had already consumed its edge.
+            seat.plan_routed = Some(
+                (seat.on_plan_dialog()
+                    && matches!(seat.confidence, Confidence::High | Confidence::Medium))
+                    || seat.agy_parked_review.is_some()
+                    || (seat.kind == SessionKind::Agy
+                        && seat.agy_review_count > 0
+                        && matches!(seat.state, SessionState::Unknown { .. })),
+            );
+        }
+    }
     for seat in sessions.iter_mut().filter(|s| s.kind == SessionKind::Agy) {
         // A parked review waits for its own wake alone (T-1593).
         use mesimon_core::board::SessionState;
@@ -2619,6 +2633,40 @@ pub(crate) mod tests {
         assert!(l.sessions_write_barred);
         assert_eq!(l.notices.iter().filter(|n| n.kind == "future_version").count(), 2);
         assert!(l.notices[0].text.contains("99"), "{}", l.notices[0].text);
+        cleanup(&dir, &paths);
+    }
+
+    #[test]
+    fn older_session_records_seed_only_an_already_qualified_plan() {
+        use mesimon_core::board::{Confidence, Reason, SessionState};
+        let (dir, paths) = scratch("plan-routing-upgrade");
+        let mut records = Vec::new();
+        for (confidence, routed) in
+            [(Confidence::High, None), (Confidence::Low, None), (Confidence::High, Some(false))]
+        {
+            let mut seat = SessionRecord::new(
+                uuid::Uuid::new_v4(),
+                SessionKind::Claude,
+                ulid::Ulid::new(),
+                vec![],
+                dir.display().to_string(),
+                SessionState::RequiresAction { reason: Reason::Plan },
+            );
+            seat.confidence = confidence;
+            let mut record = serde_json::to_value(seat).unwrap();
+            if let Some(routed) = routed {
+                record["plan_routed"] = routed.into();
+            } else {
+                record.as_object_mut().unwrap().remove("plan_routed");
+            }
+            records.push(record);
+        }
+        write(&paths.sessions_file(), &serde_json::to_string(&records).unwrap());
+        let loaded = load_with(&paths, false).unwrap();
+        assert_eq!(
+            loaded.board.sessions.iter().map(|s| s.plan_routed).collect::<Vec<_>>(),
+            [Some(true), Some(false), Some(false)]
+        );
         cleanup(&dir, &paths);
     }
 

@@ -9511,6 +9511,36 @@ pub(in crate::server) mod tests {
         }
     }
 
+    #[test]
+    fn an_unanswered_plan_keeps_its_move_through_restart_reconciliation() {
+        use mesimon_core::reconcile::{restored_state, Link};
+
+        let mut b = crate::server::crownask::ledger_tests::bed("plan-gap");
+        b.d.board.column_mut("REVIEW").unwrap().settings.on_done = Some("DONE".into());
+        b.d.board.ticket_mut(b.worker).unwrap().column = "IN PROGRESS".into();
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        move_seat(&mut b, plan.clone());
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW");
+        b.d.board.sessions[0].child_dialog = true;
+        let saved = serde_json::to_vec(&b.d.board.sessions[0]).unwrap();
+        let mut restored: SessionRecord = serde_json::from_slice(&saved).unwrap();
+        restored.set_state(restored_state(
+            &Link::Live { session_name: restored.sid16(), pane_pid: 1 },
+            &restored,
+        ));
+        assert_eq!(
+            restored.state,
+            SessionState::Unknown { reason: UnknownReason::DaemonRestarted }
+        );
+        b.d.board.sessions[0] = restored;
+        move_seat(&mut b, plan.clone());
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW", "after restart");
+        move_seat(&mut b, SessionState::Running);
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "IN PROGRESS");
+        move_seat(&mut b, plan);
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW", "a new plan");
+    }
+
     fn says_overrun(d: &crate::server::Daemon, worker: ulid::Ulid) -> bool {
         d.crown_wakes.iter().any(|w| w.worker == worker && w.has_overrun())
     }
