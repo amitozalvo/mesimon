@@ -52,7 +52,8 @@ fn hand_up(d: &Daemon, ticket: ulid::Ulid) -> bool {
 #[test]
 fn a_notification_inside_a_turn_is_nobody_s_prompt() {
     with_seat("mid", SessionState::Running, |d, ticket, sid| {
-        d.crown_hands.insert(ticket, ToldHand { reason: "Ship is yours".into(), told_ms: 1 });
+        d.crown_hands
+            .insert(ticket, ToldHand { id: None, reason: "Ship is yours".into(), told_ms: 1 });
         d.notice_turns.insert(sid);
         d.on_hook(prompt_frame(sid, Road::Hooks, NOTIFICATION));
         assert_eq!(d.board.session(sid).unwrap().state, SessionState::Running);
@@ -136,7 +137,8 @@ fn a_notification_on_the_crown_s_seat_is_no_cause() {
 fn a_person_s_shell_line_from_the_board_answers_the_hand() {
     let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
     with_seat("shell", idle, |d, ticket, sid| {
-        d.crown_hands.insert(ticket, ToldHand { reason: "Ship is yours".into(), told_ms: 1 });
+        d.crown_hands
+            .insert(ticket, ToldHand { id: None, reason: "Ship is yours".into(), told_ms: 1 });
         let sid16 = d.board.sessions[0].sid16();
         let t0 = now_ms();
         let mut owed = Owed::pasted(ticket, Ack::PROMPT, t0);

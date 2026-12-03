@@ -1260,6 +1260,8 @@ pub struct Daemon {
     /// restart between the wake and the read keeps it. A new crown starts
     /// with it empty.
     crown_hands: Tracked<HashMap<ulid::Ulid, crownwake::ToldHand>>,
+    open_crown_hands: Tracked<HashMap<ulid::Ulid, crownwake::HandOccurrence>>,
+    preparing_hand: Tracked<Option<(ulid::Ulid, crownwake::HandOccurrence)>>,
     /// Workers the restored ledger names, owed one look after the restart
     /// (T-602, `hear_restored`), with the turn the last daemon did not
     /// judge; let go at `crown_recheck_until`.
@@ -2730,6 +2732,8 @@ impl Daemon {
             hand_turns: HashMap::new(),
             hand_read: None,
             crown_hands: Default::default(),
+            open_crown_hands: Default::default(),
+            preparing_hand: Default::default(),
             crown_recheck: HashMap::new(),
             crown_recheck_until: 0,
             crown_barred,
@@ -5147,6 +5151,7 @@ impl Daemon {
             changed |= stage!(self, "settle_looks", self.settle_looks());
             changed |= stage!(self, "drain_crown_wakes", self.drain_crown_wakes(None));
             stage!(self, "persist_crown", self.persist_crown());
+            changed |= self.finish_hand_clears();
             changed |= stage!(self, "drive_usage", self.drive_usage(now));
             if let Err(e) = self.cost_saves.poll(
                 &self.paths,
@@ -12773,6 +12778,9 @@ impl Daemon {
             ("its raised hand", {
                 one(&|h| {
                     t.raised.as_ref().map(|r| r.reason.as_str()).hash(h);
+                    if let Some(hand) = self.current_crown_hand(id) {
+                        hand.id.hash(h);
+                    }
                     for hand in &t.open_hands {
                         (hand.id.as_str(), hand.reason.as_str()).hash(h);
                     }
@@ -12790,6 +12798,9 @@ impl Daemon {
                 "the hand the crown was told of",
                 one(&|h| {
                     if let Some(told) = self.crown_hands.get(&id) {
+                        if let Some(id) = told.id {
+                            id.hash(h);
+                        }
                         told.reason.hash(h);
                         told.told_ms.hash(h);
                     }
@@ -13187,6 +13198,7 @@ impl Daemon {
     /// (T-919): the hold is the person's from here. A worker leaving takes
     /// the hand the crown was told of (T-922): no read will ask for it.
     fn drop_crown_if(&mut self, id: ulid::Ulid) {
+        self.retire_open_hand(id);
         self.forget_told_hand(id);
         if self.crown_watched.remove(&id) {
             self.hold_unwatched_sends(id);
@@ -13557,6 +13569,12 @@ impl Daemon {
             return lost;
         }
         if self.crown_wake_entering.as_ref().is_some_and(|e| e.frame.is_some()) {
+            return lost;
+        }
+        if self.open_crown_hands.is_dirty()
+            && !self.open_crown_hands.is_empty()
+            && !self.save_hand_ledger()
+        {
             return lost;
         }
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else {
@@ -13935,14 +13953,14 @@ impl Daemon {
         }
         let Some(e) = self.crown_wake_entering.take() else { return };
         self.journal.line(&format!("crown wake {frame} in session {id}: taken"));
-        self.told(e.crown, e.telling.clone(), &e.wakes);
         // Kept until its `entered`, its refusal, its seat or pane gone or a
         // crown change, however many are out (T-990, round 2): one evicted
         // could no longer be owed again by its refusal.
         for wake in &e.wakes {
             wake.clear_hold_age();
         }
-        self.crown_wakes_taken.push(e);
+        self.crown_wakes_taken.push(e.clone());
+        self.told(e.crown, e.telling, &e.wakes);
     }
 
     /// The taken wake this mod report is for (T-990), fenced as an untaken
@@ -14267,7 +14285,7 @@ impl Daemon {
     /// learns more about what it is stuck on says the newer thing, and a
     /// second card is not what it asked for. Nothing is written and nothing
     /// is broadcast when the words did not change.
-    fn agent_raise_hand(&mut self, by: &Principal, ticket: ulid::Ulid, reason: &str) -> Response {
+    fn agent_raise_hand(&mut self, by: &Principal, ticket: ulid::Ulid, raw: &str) -> Response {
         if let Decision::Deny { reason } =
             authorize(by, &Action::Mutate, &Resource::Ticket { id: ticket })
         {
@@ -14285,24 +14303,24 @@ impl Daemon {
                     .into(),
             };
         }
-        let Some(reason) = mesimon_core::board::sanitize_reason(reason) else {
-            return Response::Err { message: "reason is empty once sanitized".into() };
+        let Principal::Agent { session } = by else {
+            return Response::Err { message: "a hand is an agent's".into() };
         };
-        // The same words already open for the person by this asker are that
-        // hand, on this older road too: deduplication comes first.
-        if let Principal::Agent { session } = by {
-            let by = mesimon_core::person_hand::author(*session);
-            if t.open_hands.iter().any(|h| h.by == by && h.reason == reason) {
-                return Response::AgentRaised { reason, board_version: self.board_version };
+        let preview = mesimon_core::board::sanitize_reason(raw);
+        let empty = || Response::Err { message: "reason is empty once sanitized".into() };
+        // Replays of a person's open hand precede crown routing on this older
+        // receipt road too. Keep the person's existing bound and receipt.
+        if let Some(reason) = &preview {
+            let author = mesimon_core::person_hand::author(*session);
+            if t.open_hands.iter().any(|h| h.by == author && h.reason == *reason) {
+                return Response::AgentRaised {
+                    reason: reason.clone(),
+                    board_version: self.board_version,
+                };
             }
         }
-        // A hand for the person (phase 1) unless the crown claims this
-        // worker: then main's single, transient mark and its wake. The older
-        // receipt shape, for a reader that sends this command.
         if !self.hand_is_the_crowns(ticket) {
-            let Principal::Agent { session } = by else {
-                return Response::Err { message: "a hand is an agent's".into() };
-            };
+            let Some(reason) = preview else { return empty() };
             return match self.raise_person_hand(by, *session, ticket, &reason, now_ms()) {
                 Response::AgentHandReceipt { reason, board_version, .. } => {
                     Response::AgentRaised { reason, board_version }
@@ -14310,7 +14328,29 @@ impl Daemon {
                 other => other,
             };
         }
-        if t.raised.as_ref().is_some_and(|r| r.reason == reason) {
+        const MAX_CROWN_REASON_BYTES: usize = 4096;
+        let scrubbed = mesimon_core::text::scrub_cells(raw, false);
+        let whole = scrubbed.trim();
+        if whole.len() > MAX_CROWN_REASON_BYTES {
+            return Response::Err {
+                message: format!(
+                    "crown hand reason is {} UTF-8 bytes; maximum is {MAX_CROWN_REASON_BYTES}",
+                    whole.len()
+                ),
+            };
+        }
+        let Some(reason) = preview else { return empty() };
+        let current = self.current_crown_hand(ticket);
+        let stored = current
+            .map(|h| h.reason.as_str())
+            .or_else(|| t.raised.as_ref().map(|r| r.reason.as_str()));
+        if stored == Some(whole)
+            && !current.is_some_and(|h| h.clearing)
+            && !self.crown_hands.contains_key(&ticket)
+        {
+            if current.is_some() && !self.save_hand_ledger() {
+                return Response::Err { message: "the crown hand could not be saved".into() };
+            }
             return Response::AgentRaised { reason, board_version: self.board_version };
         }
         let raised = mesimon_core::board::Raised {
@@ -14319,21 +14359,24 @@ impl Daemon {
             by: by.note_author(),
             reason: reason.clone(),
         };
-        if let err @ Response::Err { .. } =
-            self.with_ticket(ticket, |t| t.raised = Some(raised.clone()))
-        {
-            return err;
+        let occurrence = crownwake::HandOccurrence::new(&raised, whole);
+        *self.preparing_hand = Some((ticket, occurrence.clone()));
+        if !self.save_hand_ledger() {
+            self.preparing_hand.take();
+            return Response::Err { message: "the crown hand could not be saved".into() };
         }
-        // A new hand overtakes the one the crown was told of (T-922): its
-        // reason is `state.raised` now, and the next telling keeps it.
-        self.forget_told_hand(ticket);
+        if let Err(message) = self.save_ticket_change(ticket, |t| t.raised = Some(raised)) {
+            self.preparing_hand.take();
+            self.persist_crown();
+            return Response::Err { message };
+        }
         self.feed.board(by.actor(), "raise_hand", Some(ticket));
-        // A hand on an agent the crown started wakes the crown (T-414),
-        // with its reason in the sentence (T-1266, the person's decision
-        // over T-414's "never the reason").
-        if let Principal::Agent { session } = by {
-            self.hear_hand(ticket, *session, &reason);
+        self.commit_prepared_hand(ticket, occurrence);
+        if !self.save_hand_ledger() {
+            return Response::Err { message: "the crown hand could not be saved".into() };
         }
+        self.drain_crown_wakes(None);
+        self.broadcast();
         Response::AgentRaised { reason, board_version: self.board_version }
     }
 
@@ -22375,6 +22418,7 @@ impl Daemon {
             // an earlier archive's restore is an ordinary one, with no open
             // hand. A snooze refused keeps the archive's offer.
             self.archive_undo = None;
+            self.retire_open_hand(id);
         }
         self.archive_cache = self.archive_figures();
         resp
@@ -22421,10 +22465,18 @@ impl Daemon {
     fn lower_hand(&mut self, id: ulid::Ulid) -> Response {
         // Phase 1: an older client's idless departure lowers no hand for
         // the person; only the crown's transient worker mark comes off.
-        match self.board.ticket(id) {
-            Some(t) if !t.raised.as_ref().is_some_and(|r| r.for_crown) => Response::Ok,
-            _ => self.with_ticket(id, |t| t.raised = None),
+        let Some(t) = self.board.ticket(id) else { return no_such_ticket() };
+        if !t.raised.as_ref().is_some_and(|r| r.for_crown) {
+            return Response::Ok;
         }
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
+        if !self.lower_hand_on(id) {
+            return Response::Err { message: "the raised hand could not be saved".into() };
+        }
+        self.broadcast();
+        Response::Ok
     }
 
     /// The other road down: a turn reached the ticket's agent, so whatever it
@@ -22458,15 +22510,19 @@ impl Daemon {
         // Phase 1: these roads take down only the crown's transient worker
         // mark. A hand for the person, a legacy one held in memory before its
         // first save included, stays until the person or its asker closes it.
+        if !self.prepare_hand_clear(ticket) {
+            return false;
+        }
         let Some(t) = self.board.ticket_mut(ticket) else { return false };
         if !t.raised.as_ref().is_some_and(|r| r.for_crown) {
             return false;
         }
-        if t.raised.take().is_none() {
+        let mark = t.raised.take();
+        if store::save_ticket(&self.paths, t).is_err() {
+            t.raised = mark;
             return false;
         }
-        let t = t.clone();
-        let _ = store::save_ticket(&self.paths, &t);
+        self.retire_open_hand(ticket);
         true
     }
 

@@ -59527,3 +59527,18 @@ on Solarized 256. Returning body ink at the cap could also tint a neutral
 or replace a dark red in truecolour. The ground correction now approaches
 the target in the original hue. Between two shades it respects the body
 cap, and an indexed ink with no suitable same-hue rung keeps its index.
+
+## The crown's copy of a worker's hand (T-1715)
+
+The worker's shared ticket, Teams projection, card and wake carry the existing
+400-byte preview. The daemon keeps the full scrubbed reason (up to 4,096 UTF-8
+bytes) and a fresh raise ID in private `crown.json`. The delivery carries that
+ID through a delayed acknowledgement and a restart. Two raises by the same
+worker in the same second can have identical public marks and different answers.
+
+The private ledger records a replacement before the ticket save and keeps the
+previous occurrence until the new projection commits. At telling it records
+the words and the pending clear together before lowering the public mark. An
+explicit lower records only the pending clear. The interrupted-write and sibling
+writeback cases reproduce why the shared ticket cannot own the tail and why a
+preview comparison cannot identify the raise a delivery acknowledged.

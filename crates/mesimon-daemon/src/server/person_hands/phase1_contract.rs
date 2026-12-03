@@ -363,9 +363,9 @@ fn acknowledging_a_watched_worker_leaves_its_earlier_person_hand_open() {
         assert!(!matches!(result, Response::Err { .. }), "{result:?}");
         assert!(d.crown_wakes.iter().any(|w| w.worker == t
             && serde_json::to_value(w).unwrap()["hand"] == "Something for the crown"));
-        let telling =
-            serde_json::from_value(json!({"raised":[t],"news":"worker raised its hand"})).unwrap();
-        d.told(crown, telling, &[]);
+        let telling = d.telling();
+        let wakes = std::mem::take(&mut *d.crown_wakes);
+        d.told(crown, telling, &wakes);
         assert_eq!(d.crown_hands.get(&t).unwrap().reason, "Something for the crown");
         stayed(d, t);
         assert_eq!(d.agent_state_view(t).unwrap().raised.as_deref(), Some("Pick a date"));

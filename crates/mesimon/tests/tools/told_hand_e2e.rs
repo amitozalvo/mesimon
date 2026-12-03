@@ -76,17 +76,26 @@ fn the_crown_reads_the_reason_of_a_hand_it_was_told_of() {
     let raised = format!("{kw} \"mesimon-probe-81 worker\" raised its hand");
 
     // ---- 1. told: the hand is down, the reason is the crown's to read ----
-    let first = "mesimon-secret-81 which sandbox key, staging or prod?";
+    let preview = "mesimon-secret-81 ".repeat(23);
+    let preview = &preview[..400];
+    let suffix = " Recommend staging.";
+    let paragraph = format!("{preview}{}{suffix}", "x".repeat(600 - suffix.len()));
+    let first = paragraph.as_str();
     raise(&mut c, ws, first);
     wait_until(std::time::Duration::from_secs(10), "the hand's wake to land", || {
         lines_with(&raised) == 1
     });
-    assert_eq!(lines_with(&format!("{raised}: \"{first}\"")), 1, "the sentence says why (T-1266)");
+    assert_eq!(
+        lines_with(&format!("{raised}: \"{preview}\"")),
+        1,
+        "the sentence says why (T-1266)"
+    );
     wait_until(std::time::Duration::from_secs(5), "the told hand to come down", || {
         !c.board().ticket(w).unwrap().hand_raised()
     });
     let view = c.agent_read(sa, &kw).unwrap();
     assert_eq!(view.told_hand.as_ref().map(|h| h.reason.as_str()), Some(first), "{view:?}");
+    assert_eq!(lines_with(suffix), 0, "the recommendation past byte 400 stays off the wake");
     assert!(view.told_hand.as_ref().unwrap().told_secs.is_some());
     let state = view.state.expect("the worker's state");
     assert_eq!(state.state, "working", "a hand is raised mid-turn");

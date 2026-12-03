@@ -99,6 +99,10 @@ pub(super) struct Ledger {
     /// drops the field loses the reasons, and narrows nothing else.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     hands: BTreeMap<ulid::Ulid, ToldHand>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    open_hands: BTreeMap<ulid::Ulid, crownwake::HandOccurrence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preparing_hand: Option<(ulid::Ulid, crownwake::HandOccurrence)>,
     /// `Daemon::crown_wake_entering` (T-918): the wake a Codex crown's box
     /// holds unentered, so the next daemon owns those words and does not
     /// read them as a person's draft. Same schema, no bump: the wakes it
@@ -209,6 +213,8 @@ impl Daemon {
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
         held: crown_held => self.crown_held.iter().copied().collect(),
         hands: crown_hands => self.crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
+        open_hands: open_crown_hands => self.open_crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
+        preparing_hand: preparing_hand => (*self.preparing_hand).clone(),
         entering: crown_wake_entering => (*self.crown_wake_entering).clone(),
         taken: crown_wakes_taken => self.crown_wakes_taken.to_vec(),
         agy_wakes: crown_agy_wakes => self.crown_agy_wakes.to_vec(),
@@ -315,6 +321,13 @@ impl Daemon {
         };
         self.crown_hands =
             ledger.hands.into_iter().filter(|(w, hand)| showing(w) && !answered(w, hand)).collect();
+        self.open_crown_hands = ledger
+            .open_hands
+            .into_iter()
+            .filter(|(w, hand)| {
+                showing(w) && hand.matches(self.board.ticket(*w).and_then(|t| t.raised.as_ref()))
+            })
+            .collect();
         self.crown_wake_entering = ledger
             .entering
             .filter(|e| e.crown == crown)
@@ -409,6 +422,23 @@ impl Daemon {
         // An overrun owed before the restart whose turn did not come back
         // with its expectation is over (T-1639).
         self.drop_stale_overruns();
+        // A checked ticket write commits the prepared raise. Until then the ledger
+        // still contains the previous hand and wake. Identical projections already
+        // satisfy the new intent, including two replacements in the same second.
+        if let Some((worker, hand)) = ledger.preparing_hand {
+            if self
+                .board
+                .ticket(worker)
+                .is_some_and(|t| !t.is_archived() && hand.matches(t.raised.as_ref()))
+            {
+                self.commit_prepared_hand(worker, hand);
+            }
+            self.persist_crown();
+        }
+        if self.open_crown_hands.values().any(|hand| hand.clearing) {
+            self.persist_crown();
+            self.finish_hand_clears();
+        }
     }
 }
 
@@ -471,6 +501,8 @@ mod tests {
             crown_watched,
             crown_held,
             crown_hands,
+            open_crown_hands,
+            preparing_hand,
             crown_wake_entering,
             crown_wakes_taken,
             crown_agy_wakes,
@@ -541,7 +573,7 @@ mod tests {
         ledger.asks.insert(w, TurnAsk::Crown(ulid::Ulid::from_parts(1, 1)));
         ledger.watched.insert(ulid::Ulid::from_parts(1, 9));
         ledger.held.insert(ulid::Ulid::from_parts(1, 11));
-        ledger.hands.insert(w, ToldHand { reason: "which key?".into(), told_ms: 7 });
+        ledger.hands.insert(w, ToldHand { id: None, reason: "which key?".into(), told_ms: 7 });
         ledger.entering = Some(Entering {
             crown: ulid::Ulid::from_parts(1, 1),
             session: uuid::Uuid::from_u128(5),

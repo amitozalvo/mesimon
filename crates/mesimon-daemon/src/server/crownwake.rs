@@ -512,6 +512,9 @@ pub(super) struct CrownWake {
     /// sentence went still says why it was raised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hand: Option<String>,
+    /// Private identity of this raise, retained by each queued or in-flight copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hand_id: Option<ulid::Ulid>,
     /// Matches the in-memory turn baseline for the hand this wake carries.
     #[serde(skip)]
     hand_turn: Option<ulid::Ulid>,
@@ -1194,6 +1197,7 @@ impl CrownWake {
             merge,
             promotion: None,
             hand: None,
+            hand_id: None,
             hand_turn: None,
             tasks,
             unconfirmed: None,
@@ -1809,17 +1813,48 @@ pub(super) struct Heard {
     parked: bool,
 }
 
-/// A raised hand the crown was told of, kept for its reason (T-922). The
-/// telling lowers the hand (T-861), and the wake's sentence names the hand
-/// and never its words (T-414), so without this the crown that was woken to
-/// read the reason found none. Not a mark: nothing counts it and nothing
-/// lights for it.
+/// A hand acknowledged by the crown. Its card comes down at telling;
+/// the keyed crown read keeps the accepted words across a restart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ToldHand {
-    /// `Raised::reason`, as the worker gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) id: Option<ulid::Ulid>,
+    /// The whole accepted reason, or a preview from an older raise.
     pub(super) reason: String,
     /// When the wake that named it reached the crown.
     pub(super) told_ms: u64,
+}
+
+/// The private half of a worker's raised mark. The public projection also
+/// identifies a sibling writing back the same mark alongside a person hand.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct HandOccurrence {
+    #[serde(default)]
+    pub(super) id: ulid::Ulid,
+    #[serde(default)]
+    pub(super) reason: String,
+    /// Absent in a partial record, which cannot match a live mark.
+    #[serde(default)]
+    mark: Option<mesimon_core::board::Raised>,
+    /// Clear the shared projection on recovery. Only an acknowledged delivery
+    /// also creates a told record. An explicit lower publishes no words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) clearing: bool,
+}
+
+impl HandOccurrence {
+    pub(super) fn new(mark: &mesimon_core::board::Raised, reason: &str) -> Self {
+        Self {
+            id: ulid::Ulid::new(),
+            reason: reason.into(),
+            mark: Some(mark.clone()),
+            clearing: false,
+        }
+    }
+
+    pub(super) fn matches(&self, mark: Option<&mesimon_core::board::Raised>) -> bool {
+        mark.is_some() && self.mark.as_ref() == mark
+    }
 }
 
 /// A turn's end the crown's ledger has not judged yet (T-602): what its
@@ -3194,18 +3229,85 @@ impl Daemon {
         }
     }
 
-    /// A worker raised its hand (T-414): the crown that claims it is woken
-    /// with the reason on the wake (T-1266), the latest hand's where two
-    /// went up before the sentence did.
-    pub(super) fn hear_hand(&mut self, worker: ulid::Ulid, session: uuid::Uuid, reason: &str) {
+    pub(super) fn current_crown_hand(&self, worker: ulid::Ulid) -> Option<&HandOccurrence> {
+        let mark = self.board.ticket(worker)?.raised.as_ref();
+        self.open_crown_hands.get(&worker).filter(|hand| hand.matches(mark))
+    }
+
+    pub(super) fn save_hand_ledger(&mut self) -> bool {
+        self.persist_crown();
+        self.crown_saved()
+    }
+
+    pub(super) fn commit_prepared_hand(&mut self, worker: ulid::Ulid, hand: HandOccurrence) {
+        self.preparing_hand.take();
+        let Some(mark) = hand.mark.as_ref() else { return };
+        let Some(session) = mark.by.strip_prefix("agent:").and_then(|id| id.parse().ok()) else {
+            return;
+        };
+        self.forget_told_hand(worker);
+        self.hear_hand(worker, session, &mark.reason, Some(hand.id));
+        self.open_crown_hands.insert(worker, hand);
+    }
+
+    pub(super) fn retire_open_hand(&mut self, worker: ulid::Ulid) {
+        if self.open_crown_hands.contains_key(&worker) {
+            self.open_crown_hands.remove(&worker);
+        }
+    }
+
+    /// Save an explicit lower before dropping the shared mark. A sibling can
+    /// echo that preview after the clear; it must never revive its private tail.
+    pub(super) fn prepare_hand_clear(&mut self, worker: ulid::Ulid) -> bool {
+        let Some(hand) = self.current_crown_hand(worker) else { return true };
+        if hand.clearing {
+            return self.save_hand_ledger();
+        }
+        self.open_crown_hands.get_mut(&worker).expect("current hand").clearing = true;
+        if self.save_hand_ledger() {
+            return true;
+        }
+        self.open_crown_hands.get_mut(&worker).expect("current hand").clearing = false;
+        false
+    }
+
+    /// Finish both a telling and an explicit lower after their private write.
+    pub(super) fn finish_hand_clears(&mut self) -> bool {
+        if !self.crown_saved() {
+            return false;
+        }
+        let due: Vec<_> = self
+            .open_crown_hands
+            .iter()
+            .filter_map(|(w, hand)| hand.clearing.then_some(*w))
+            .collect();
+        let mut changed = false;
+        for worker in due {
+            if self.current_crown_hand(worker).is_some() {
+                changed |= self.lower_hand_on(worker);
+            } else {
+                self.retire_open_hand(worker);
+            }
+        }
+        changed
+    }
+
+    /// Queue the preview for an already claimed raise. The decision was made
+    /// at intake, including when restore finishes its durable intent.
+    fn hear_hand(
+        &mut self,
+        worker: ulid::Ulid,
+        session: uuid::Uuid,
+        reason: &str,
+        id: Option<ulid::Ulid>,
+    ) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
-        if self.crown_claims(worker, crown, WakeCause::Raised) {
-            let hand_turn = self.follow_hand(worker, session);
-            let reason = reason.to_string();
-            self.owe_said(crown, worker, WakeCause::Raised, |w| {
-                w.hand = Some(reason);
-                w.hand_turn = hand_turn;
-            });
+        let hand_turn = self.follow_hand(worker, session);
+        self.enter_wake(crown, worker, WakeCause::Raised, None, None, Owed::default());
+        if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
+            w.hand = Some(reason.into());
+            w.hand_id = id;
+            w.hand_turn = hand_turn;
         }
     }
 
@@ -3796,12 +3898,36 @@ impl Daemon {
             }
         }
         let now = now_ms();
+        let mut needs_clear = false;
         for worker in raised {
-            let reason = self.board.ticket(worker).and_then(|t| t.raised.as_ref());
-            if let Some(reason) = reason.map(|r| r.reason.clone()) {
-                self.crown_hands.insert(worker, ToldHand { reason, told_ms: now });
+            let delivered = wakes
+                .iter()
+                .find(|w| w.worker == worker && w.cause == WakeCause::Raised)
+                .and_then(|w| w.hand_id);
+            let mark = self.board.ticket(worker).and_then(|t| t.raised.as_ref());
+            let Some(mark) = mark.filter(|r| r.for_crown) else { continue };
+            let current =
+                self.open_crown_hands.get(&worker).filter(|hand| hand.matches(Some(mark)));
+            if delivered != current.map(|h| h.id) {
+                continue;
             }
-            self.lower_hand_on(worker);
+            if current.is_none() {
+                // Give the legacy preview the same recoverable clear as a new
+                // hand. An idless delivery can reach only an idless mark.
+                self.open_crown_hands.insert(worker, HandOccurrence::new(mark, &mark.reason));
+            }
+            let hand = self.open_crown_hands.get_mut(&worker).expect("current hand");
+            if !hand.clearing {
+                hand.clearing = true;
+                self.crown_hands.insert(
+                    worker,
+                    ToldHand { id: Some(hand.id), reason: hand.reason.clone(), told_ms: now },
+                );
+            }
+            needs_clear = true;
+        }
+        if needs_clear && self.save_hand_ledger() {
+            self.finish_hand_clears();
         }
         news
     }
@@ -4209,6 +4335,8 @@ impl Daemon {
         self.crown_recheck.clear();
         self.crown_watched.clear();
         self.crown_hands.clear();
+        self.open_crown_hands.clear();
+        self.preparing_hand.take();
         // The outgoing crown's expectations (T-973, round 1): a turn it
         // timed wakes no other crown, and is kept in no other's ledger.
         if !self.crown_expects.is_empty() {
@@ -4380,6 +4508,7 @@ fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
             first.unconfirmed = w.unconfirmed.or(first.unconfirmed.take());
             if w.hand.is_some() {
                 first.hand = w.hand;
+                first.hand_id = w.hand_id;
                 first.hand_turn = w.hand_turn;
             }
         } else {
@@ -6382,7 +6511,7 @@ pub(in crate::server) mod tests {
             let branch = matches!(case, "branch already ahead at raise" | "new branch commit");
             let tip = if branch { "ahead" } else { "base" };
             if case != "no hand" {
-                b.d.hear_hand(w, seat, "Review this");
+                b.d.hear_hand(w, seat, "Review this", None);
                 let read = b.d.hand_read.take().expect("the hand requests a git read");
                 b.d.hand_tip_read(HandTip { worker: w, id: read.id, tip: Some(tip.into()) });
                 let telling = b.d.telling();
@@ -6446,7 +6575,7 @@ pub(in crate::server) mod tests {
             let mut b = watched_bed(cause.word(), None);
             let (w, crown, seat) = (b.worker, b.crown, b.seat);
             b.d.turns_open.insert(w);
-            b.d.hear_hand(w, seat, "Review this");
+            b.d.hear_hand(w, seat, "Review this", None);
             let read = b.d.hand_read.take().unwrap();
             b.d.hand_tip_read(HandTip { worker: w, id: read.id, tip: Some("base".into()) });
             let telling = b.d.telling();
@@ -9515,3 +9644,6 @@ pub(in crate::server) mod tests {
         assert!(over.plain());
     }
 }
+
+#[cfg(test)]
+mod whole_hand_tests;

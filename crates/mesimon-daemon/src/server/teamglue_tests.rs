@@ -5507,3 +5507,61 @@ fn an_oversize_seat_control_copy_is_never_offered() {
     assert!(b.outbound(ObjectId(SEAT_CONTROL_OBJECT)).is_none());
     assert!(b.d.team.error.is_some());
 }
+
+#[test]
+fn whole_hand_tests_sibling_sync_preserves_the_private_tail() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    let crown = ulid::Ulid::new();
+    for (id, title) in [(t, "worker"), (crown, "crown")] {
+        b.apply(b.record_by(&studio, ObjectId::from(id), 1, 0, ticket(title)));
+    }
+    b.d.board.crown = Some(crown);
+    b.d.crown_watched.insert(t);
+    let by = Principal::Agent { session: uuid::Uuid::new_v4() };
+    let reason = format!("{}private recommendation", "x".repeat(400));
+    let result = b.d.agent_raise_hand(&by, t, &reason);
+    assert!(matches!(result, Response::AgentRaised { reason, .. } if reason == "x".repeat(400)));
+    let id = b.d.seat_hands_object(t).unwrap();
+    let Some(RecordBody { object: SharedObject::SeatHands(mut shared), .. }) = b.outbound(id)
+    else {
+        panic!("the preview is shared")
+    };
+    assert!(!serde_json::to_string(&shared).unwrap().contains("private recommendation"));
+    shared.hands.open_hands.push(mesimon_core::person_hand::OpenHand {
+        id: "01J0000000000000000000000A".into(),
+        reason: "Pick a day".into(),
+        by: "legacy".into(),
+        ..Default::default()
+    });
+    let r = b.seat_record(&studio, &seat, id, 1, SharedObject::SeatHands(shared));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let worker = b.d.board.ticket(t).unwrap();
+    assert_eq!(worker.open_hands.len(), 1);
+    let file = store::ticket_path(&b.d.paths, &worker.short_key);
+    assert!(!std::fs::read_to_string(file).unwrap().contains("private recommendation"));
+    let ledger = b.d.paths.crown_file();
+    assert_eq!(ledger.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(ledger).unwrap().contains("private recommendation"));
+    assert_eq!(worker.raised.as_ref().unwrap().reason, "x".repeat(400));
+    for projection in [
+        serde_json::to_string(&b.d.snapshot()).unwrap(),
+        serde_json::to_string(&b.d.control_board().0).unwrap(),
+    ] {
+        assert!(!projection.contains("private recommendation"));
+    }
+    assert!(!b.d.crown_wake_text().contains("private recommendation"));
+    let telling = b.d.telling();
+    let wakes = std::mem::take(&mut *b.d.crown_wakes);
+    b.d.told(crown, telling, &wakes);
+    assert_eq!(b.d.told_hand_view(crown, t).unwrap().reason, reason);
+    b.d.feed.flush().unwrap();
+    assert!(!std::fs::read_to_string(b.d.paths.daemon_log())
+        .unwrap()
+        .contains("private recommendation"));
+    assert!(!std::fs::read_to_string(b.d.paths.activity_log())
+        .unwrap()
+        .contains("private recommendation"));
+}

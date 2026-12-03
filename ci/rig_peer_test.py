@@ -3,6 +3,7 @@
 Build mesimon first, then: python3 -B ci/test-run.py -- python3 -B ci/rig_peer_test.py
 Two shell stubs, an isolated HOME, and registered fixture resources; no login.
 """
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -37,7 +38,8 @@ class PeerFixtureTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("timed out waiting for the stub's state or actual input")
 
-    def test_peer_receives_an_ask_and_delivers_its_reply(self):
+    @contextmanager
+    def crowned_board(self):
         binary = str(ROOT / "target/debug/mesimon")
         self.assertTrue(Path(binary).is_file(), "cargo build -p mesimon first")
         tmux = str(ROOT / "target/debug/mesimon-tmux")
@@ -45,7 +47,7 @@ class PeerFixtureTests(unittest.TestCase):
             tmux = shutil.which("tmux")
         self.assertTrue(tmux, "tmux is required")
         guard = Guard(90, tmux)
-        peer = wire = None
+        wire = None
         try:
             home = guard.root / "home"
             home.mkdir()
@@ -82,6 +84,19 @@ class PeerFixtureTests(unittest.TestCase):
                     self.wait_for(lambda: any(s["id"] == session and rig.word_of(s["state"]) == state
                                              for s in wire.board()["sessions"]))
                 wire.crown(ticket)
+                yield binary, repo, out, tmux, guard, wire, session
+        finally:
+            if wire:
+                wire.close()
+            try:
+                self.assertTrue(guard.close(), "fixture cleanup failed")
+            finally:
+                guard.process.stdout.close()
+
+    def test_peer_receives_an_ask_and_delivers_its_reply(self):
+        with self.crowned_board() as (binary, repo, out, tmux, guard, wire, session):
+            peer = None
+            try:
                 peer_repo = out / rig.PEER_NAME
                 peer_repo.mkdir()
                 pp = rig.board_paths(str(peer_repo))
@@ -102,17 +117,39 @@ class PeerFixtureTests(unittest.TestCase):
                 got = repo / "got.txt"
                 self.wait_for(lambda: got.exists() and reply in got.read_text())
                 self.assertIn("The crown of the rig-peer board replied: " + reply, got.read_text())
-        finally:
-            try:
+            finally:
                 if peer:
                     peer.stop()
-                if wire:
-                    wire.close()
-            finally:
-                try:
-                    self.assertTrue(guard.close(), "fixture cleanup failed")
-                finally:
-                    guard.process.stdout.close()
+
+    def test_crown_reads_the_1000_byte_worker_hand_on_the_wire(self):
+        with self.crowned_board() as (binary, repo, _, _, _, wire, crown):
+            def call(seat, tool, **args):
+                result = subprocess.run(
+                    [binary, "mcp", "--sock", rig.board_paths(str(repo)).orch_sock,
+                     "--session", seat, "--call", tool], input=json.dumps(args),
+                    text=True, capture_output=True, timeout=20, check=True)
+                return json.loads(result.stdout)
+
+            worker = wire.create_ticket("TODO", "Worker hand", "shared_checkout")
+            session = wire.spawn(worker, "claude", submit_prompt=False)["id"]
+            key = next(t["short_key"] for t in wire.board()["tickets"] if t["id"] == worker)
+            wire.set_crown_watches(True)
+            view = json.loads(call(crown, "get_ticket", key=key)["content"][0]["text"])
+            watch = call(crown, "watch_ticket", key=key, seen=view["seen"])
+            self.assertFalse(watch.get("isError"), watch)
+            suffix = " The recommendation is indigo."
+            reason = "x" * (1000 - len(suffix)) + suffix
+            receipt = call(session, "raise_hand", reason=reason)
+            self.assertFalse(receipt.get("isError"), receipt)
+            self.assertNotIn(suffix, json.dumps(receipt))
+            got = repo / "got.txt"
+            self.wait_for(lambda: got.exists() and "raised its hand" in got.read_text())
+            self.assertIn('"' + reason[:400] + '"', got.read_text())
+            self.assertNotIn(suffix, got.read_text())
+            view = json.loads(call(crown, "get_ticket", key=key)["content"][0]["text"])
+            self.assertEqual(view["told_hand"]["reason"], reason)
+            refusal = call(session, "raise_hand", reason="x" * 4097)
+            self.assertTrue(refusal["isError"], refusal)
 
 
 if __name__ == "__main__":
