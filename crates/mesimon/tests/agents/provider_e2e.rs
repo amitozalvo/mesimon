@@ -2653,6 +2653,11 @@ fn a_codex_tier_switch_parks_waits_for_the_stop_and_wakes_on_the_new_tier() {
         let rec = session(&mut c, id);
         !rec.tier_wake && rec.tier == "01REVIEW" && rec.state != SessionState::Sleeping
     });
+    assert_eq!(
+        c.board().ticket(t).unwrap().last_agent_wake_at,
+        None,
+        "the tier switch kept the age"
+    );
     let rec = session(&mut c, id);
     assert_eq!(rec.codex_thread_id, thread, "the same thread");
     let config = std::fs::read_to_string(h.paths.hooks_dir().join(format!("{id}.codex.json")))

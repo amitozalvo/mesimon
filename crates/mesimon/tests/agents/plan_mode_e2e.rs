@@ -135,6 +135,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
         let rec = c.board().sessions.into_iter().find(|s| s.id == s1).unwrap();
         rec.pane_key != pane_before && rec.state == SessionState::Spawning
     });
+    assert_eq!(c.board().ticket(t1).unwrap().last_agent_wake_at, None, "a relaunch keeps the age");
     let rec = c.board().sessions.into_iter().find(|s| s.id == s1).unwrap();
     assert_eq!(mode_of(&mut c, s1).as_deref(), Some("plan"), "{:?}", rec.argv);
     assert!(rec.pending_submit, "the words are parked for the pane");

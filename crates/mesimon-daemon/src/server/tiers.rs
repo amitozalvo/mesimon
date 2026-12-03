@@ -537,7 +537,7 @@ impl Daemon {
                 rec.tier_wake = false;
             }
             changed = true;
-            match self.resume_session_in(id, false, false) {
+            match self.resume_session_for(id, false, false, ResumeCause::Relaunch) {
                 Response::Err { message } => {
                     eprintln!("mesimon: tier switch wake failed: {message}");
                     self.feed.board("automation", "tier_switch_failed", ticket);
@@ -677,8 +677,10 @@ impl Daemon {
             return Response::Ok;
         }
         match words {
-            Some(words) => self.wake_with(ticket, words, plan, ack),
-            None => self.resume_session_in(id, false, plan),
+            Some(words) => {
+                self.resume_with_words(ticket, id, words, plan, ack, ResumeCause::Relaunch)
+            }
+            None => self.resume_session_for(id, false, plan, ResumeCause::Relaunch),
         }
     }
 }

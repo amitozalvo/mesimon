@@ -59636,3 +59636,11 @@ deferred launch has no wake to record yet. Reusing `entered_at` would have reord
 arrival sorts and shortened completed column stays. Teams keeps the wake time local.
 An older daemon reads the file and drops the scalar if it rewrites it. Remote Control
 continues to show agent-state age, so a later state change can give the phone a younger age.
+
+## A replacement pane keeps the ticket's age (T-1721 cold review, 2026-12-03)
+
+A transport fallback and a live plan or tier switch temporarily put the seat in `Sleeping`.
+Both regressions produced a persisted wake time on tickets nobody had woken. The daemon
+now carries the reason for the launch through reaping and worktree provisioning. A queued
+ask completing a postponed Codex switch uses the seat's persisted `tier_wake` marker.
+Only a successful launch requested for an already parked agent stamps the ticket.

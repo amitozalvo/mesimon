@@ -241,6 +241,11 @@ fn a_mod_launch_that_never_reports_is_relaunched_on_the_hook_set() {
         let rec = c.record(sid);
         rec.road == Road::Hooks && rec.argv.iter().any(|a| a == "--settings")
     });
+    assert_eq!(
+        c.board().ticket(ticket).unwrap().last_agent_wake_at,
+        None,
+        "a relaunch keeps the age"
+    );
     let rec = c.record(sid);
     assert!(!rec.argv.iter().any(|a| a == "--plugin-dir"), "{:?}", rec.argv);
     assert!(rec.argv.iter().any(|a| a == "--mcp-config"), "{:?}", rec.argv);

@@ -541,6 +541,7 @@ mod tests {
             }
             if guard == "pending resume" {
                 d.pending_resumes.push(PendingResume {
+                    cause: ResumeCause::ParkedWake,
                     ticket: id,
                     session,
                     confirm: false,

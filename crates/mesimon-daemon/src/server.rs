@@ -441,10 +441,18 @@ enum TeardownWhy {
     Archived,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResumeCause {
+    ParkedWake,
+    Relaunch,
+    Resume,
+}
+
 /// A wake parked behind a worktree being rebuilt (T-278): the record's cwd
 /// went with an archived worktree, and `on_provisioned` replays the resume.
 /// `prompt` is a Shift+Enter's words on a sleeping claude, parked with it.
 struct PendingResume {
+    cause: ResumeCause,
     ticket: ulid::Ulid,
     session: uuid::Uuid,
     confirm: bool,
@@ -4948,6 +4956,7 @@ impl Daemon {
                     confirm,
                     env.principal.is_human(),
                     false,
+                    self.resume_cause(id),
                 );
                 if env.principal.is_human() {
                     self.person_woke(Some(id), &resp);
@@ -22144,7 +22153,19 @@ impl Daemon {
                 message: "no live agent session on this ticket — start or wake one first".into(),
             };
         };
-        let resp = self.resume_session_in(id, false, plan);
+        self.resume_with_words(ticket, id, words, plan, ack, self.resume_cause(id))
+    }
+
+    fn resume_with_words(
+        &mut self,
+        ticket: ulid::Ulid,
+        id: uuid::Uuid,
+        words: Parked,
+        plan: bool,
+        ack: Ack,
+        cause: ResumeCause,
+    ) -> Response {
+        let resp = self.resume_session_for(id, false, plan, cause);
         match &resp {
             Response::Spawned { .. } => self.park(id, ticket, words, ack),
             // The worktree is being rebuilt under the wake (T-278): the
@@ -23995,7 +24016,7 @@ impl Daemon {
             let ticket = r.ticket;
             let phone = r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid));
             let before = self.owed.get(&r.session).map(|o| o.receipt_id);
-            match self.resume_session_in(r.session, r.confirm, r.plan) {
+            match self.resume_session_for(r.session, r.confirm, r.plan, r.cause) {
                 Response::Spawned { .. } => {
                     if let Some(text) = r.prompt {
                         let words = Parked { text, brief: r.brief, title: r.brief };
@@ -26249,9 +26270,19 @@ impl Daemon {
         Ok((generation, target))
     }
 
+    /// Classify a requested launch before it can wait on a reaper or worktree.
+    /// A queued ask can complete the park a Codex tier switch already started.
+    fn resume_cause(&self, id: uuid::Uuid) -> ResumeCause {
+        match self.board.session(id) {
+            Some(s) if s.tier_wake => ResumeCause::Relaunch,
+            Some(s) if s.state == SessionState::Sleeping => ResumeCause::ParkedWake,
+            _ => ResumeCause::Resume,
+        }
+    }
+
     /// Takeover / wake: spawn `claude --resume` under this record's sid16.
     fn resume_session(&mut self, id: uuid::Uuid, confirm: bool) -> Response {
-        self.resume_session_with_cleanup_ack(id, confirm, false, false)
+        self.resume_session_with_cleanup_ack(id, confirm, false, false, self.resume_cause(id))
     }
 
     /// A wake in plan mode (T-434): `--permission-mode plan` on this launch,
@@ -26261,7 +26292,17 @@ impl Daemon {
     /// A resume on a road no person's second press can follow — a wake, a
     /// prompt, the crown, a replay — where a typed offer is a plain refusal.
     fn resume_session_in(&mut self, id: uuid::Uuid, confirm: bool, plan: bool) -> Response {
-        match self.resume_session_with_cleanup_ack(id, confirm, false, plan) {
+        self.resume_session_for(id, confirm, plan, self.resume_cause(id))
+    }
+
+    fn resume_session_for(
+        &mut self,
+        id: uuid::Uuid,
+        confirm: bool,
+        plan: bool,
+        cause: ResumeCause,
+    ) -> Response {
+        match self.resume_session_with_cleanup_ack(id, confirm, false, plan, cause) {
             Response::NeedsConfirm { message } => Response::Err { message },
             resp => resp,
         }
@@ -26273,6 +26314,7 @@ impl Daemon {
         confirm: bool,
         human_resume: bool,
         plan: bool,
+        cause: ResumeCause,
     ) -> Response {
         let Some(mut rec) = self.board.session(id).cloned() else {
             return Response::Err { message: "no such session".into() };
@@ -26332,6 +26374,7 @@ impl Daemon {
         if self.responsive.reaping.contains_key(&rec.sid16()) {
             self.responsive.resumes.insert(id);
             self.pending_resumes.push(PendingResume {
+                cause,
                 ticket: rec.ticket,
                 session: id,
                 confirm,
@@ -26388,6 +26431,7 @@ impl Daemon {
                 Ok(None) => {
                     if !self.pending_resumes.iter().any(|r| r.session == id) {
                         self.pending_resumes.push(PendingResume {
+                            cause,
                             ticket,
                             session: id,
                             confirm,
@@ -26518,7 +26562,7 @@ impl Daemon {
             }
         };
         let now = now_ms();
-        if rec.state == SessionState::Sleeping {
+        if cause == ResumeCause::ParkedWake {
             if let Some(t) = self.board.ticket_mut(ticket) {
                 t.last_agent_wake_at = Some(now);
                 if let Err(e) = store::save_ticket(&self.paths, t) {
@@ -28333,6 +28377,28 @@ mod queued_person_push_tests {
             }),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn deferred_launch_keeps_its_original_wake_or_tier_switch_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _) = daemon(dir.path());
+        park_codex_before_first_turn(&mut d);
+        let id = d.board.sessions[0].id;
+        d.responsive.reaping.insert(sid, Instant::now());
+
+        for (switch, expected) in [(true, ResumeCause::Relaunch), (false, ResumeCause::ParkedWake)]
+        {
+            d.board.sessions[0].tier_wake = switch;
+            assert!(matches!(d.resume_session_in(id, false, false), Response::Provisioning));
+            let pending = std::mem::take(&mut d.pending_resumes);
+            assert_eq!(pending[0].cause, expected);
+            // Replay while the reaper is still busy. Even if the switch marker
+            // changed, the same launch is still waiting for its pane.
+            d.board.sessions[0].tier_wake = !switch;
+            d.replay_resumes(pending);
+            assert_eq!(d.pending_resumes.remove(0).cause, expected);
+        }
     }
 
     #[test]

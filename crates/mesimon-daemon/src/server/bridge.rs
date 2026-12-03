@@ -557,7 +557,7 @@ impl Daemon {
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.set_state(SessionState::Sleeping);
         }
-        match self.resume_session_in(id, true, plan) {
+        match self.resume_session_for(id, true, plan, super::ResumeCause::Relaunch) {
             Response::Spawned { fresh, .. } => {
                 match owed {
                     Some(mut owed) => {
