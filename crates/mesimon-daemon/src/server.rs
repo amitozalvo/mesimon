@@ -2003,6 +2003,9 @@ pub fn run(paths: Paths) -> Result<()> {
     for id in owed_handed {
         parked |= d.resend_after_restart(id);
     }
+    for rec in &mut d.board.sessions {
+        parked |= std::mem::take(&mut rec.unsent_handed_over);
+    }
     if parked {
         // The reconcile above already saved the corpse; write the park over
         // it, so a daemon that dies in its first second does not lose it.
@@ -3234,6 +3237,8 @@ struct Owed {
     hand_answer: Option<(uuid::Uuid, String)>,
     /// Identity of this delivery across its launch-to-mod conversion (T-1042).
     receipt_id: ulid::Ulid,
+    /// The bound Codex request made for this entry.
+    codex_dispatch: Option<uuid::Uuid>,
     ticket: ulid::Ulid,
     /// Not yet pasted: `Some` on the launch roads (the composed spawn, the
     /// wake-and-ask, a Codex pane's paste, which `drive_codex_inputs` makes
@@ -3262,6 +3267,9 @@ struct Owed {
     /// What was pasted, kept until the ack so a give-up can say what never
     /// reached the agent (`SessionRecord.unsent`).
     sent: Option<Parked>,
+    /// The rendered input of an explicit resend, for a hook that names its words.
+    resend_words: Option<String>,
+    resend_hook_seen: bool,
     /// A resend (T-570): one Ctrl+C into a composer holding stray text
     /// before the paste, never a second — two exit Claude.
     clear_first: bool,
@@ -3435,6 +3443,11 @@ fn sent_word(text: &str) -> &'static str {
 }
 
 impl Owed {
+    fn resends(&self, slot: &mesimon_core::board::Unsent) -> bool {
+        self.resend_words.is_some()
+            && self.sent.as_ref().or(self.parked.as_ref()).is_some_and(|p| p.text == slot.text && p.brief == slot.brief)
+    }
+
     fn mark_sent(&mut self, now: u64) {
         self.sent_at = Some(now);
         self.sent_order = next_delivery_order();
@@ -3479,6 +3492,7 @@ impl Owed {
         Owed {
             phone_grants: Vec::new(),
             receipt_id: ulid::Ulid::new(),
+            codex_dispatch: None,
             staged_queue: None,
             hand_answer: None,
             reply_to: None,
@@ -3489,6 +3503,8 @@ impl Owed {
             expires: Some(now + INFLIGHT_MS),
             ready_by: None,
             sent: None,
+            resend_words: None,
+            resend_hook_seen: false,
             clear_first: false,
             mod_road: false,
             bridge_by: None,
@@ -7318,6 +7334,7 @@ impl Daemon {
                 if let Some((op, _)) = &owed.hand_answer {
                     self.awaiting_hand_input.remove(op);
                 }
+                owed.codex_dispatch = None;
                 owed.mark_sent(now_ms());
                 // What the box should hold before Enter (T-1574's guard on a
                 // bound seat), whoever's words they are (T-1623). A box that
@@ -8180,16 +8197,14 @@ impl Daemon {
     /// Codex seat's since T-849), for the card, the crown and the seat's
     /// Shift+Enter (`resend_unsent`). A seat with no pane has nothing to
     /// resend into and says so in its own state.
-    fn mark_unsent(&mut self, id: uuid::Uuid, words: Option<Parked>) -> bool {
-        let Some(Parked { text, brief, .. }) = words else { return false };
-        let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else {
-            return false;
-        };
-        if !rec.state.has_pane() {
-            return false;
+    fn mark_unsent(&mut self, id: uuid::Uuid, words: Option<Parked>) -> Option<&mut SessionRecord> {
+        let Parked { text, brief, .. } = words?;
+        let rec = self.board.sessions.iter_mut().find(|s| s.id == id)?;
+        if !rec.state.has_pane() || rec.unsent.is_some() {
+            return None;
         }
         rec.unsent = Some(mesimon_core::board::Unsent { text, brief });
-        true
+        Some(rec)
     }
 
     /// The owed ledger is memory, and a shutdown takes it (T-722): a launch's
@@ -8219,7 +8234,10 @@ impl Daemon {
             .collect();
         let mut changed = false;
         for (id, words) in owed {
-            changed |= self.mark_unsent(id, Some(words));
+            if let Some(rec) = self.mark_unsent(id, Some(words)) {
+                rec.unsent_handed_over = true;
+                changed = true;
+            }
         }
         changed
     }
@@ -8233,6 +8251,10 @@ impl Daemon {
     /// keeps the card's mark and the seat's resend, as a failed start does.
     fn resend_after_restart(&mut self, id: uuid::Uuid) -> bool {
         let Some(rec) = self.board.session(id) else { return false };
+        // Legacy nonempty words lack delivery provenance and remain available for explicit resend.
+        if !rec.unsent_handed_over && rec.unsent.as_ref().is_some_and(|u| !u.text.is_empty()) {
+            return false;
+        }
         if rec.kind == SessionKind::Codex {
             return self.repark_codex_after_restart(id);
         }
@@ -8323,18 +8345,23 @@ impl Daemon {
             };
         }
         let parked = Parked { text: unsent.text, brief: unsent.brief, title: unsent.brief };
+        let words = self.launch_words(ticket, &parked);
         if let Some(token) = rec.agy_startup {
             // One explicit attempt, with the unsent checkpoint kept until
             // native receipt. A refusal on the panel never arms a later key.
-            let words = self.launch_words(ticket, &parked);
             let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+            owed.resend_words = Some(words.clone());
             owed.sent = Some(parked);
             self.owed.insert(id, owed);
             self.agy_launch_input(id, token, words, None);
             self.feed.board("local", "prompt_resent", Some(ticket));
             return Response::Ok;
         }
-        self.send_launch_words(id, ticket, parked, "prompt_resent")
+        let response = self.send_launch_words(id, ticket, parked, "prompt_resent");
+        if let Some(owed) = self.owed.get_mut(&id) {
+            owed.resend_words = Some(words);
+        }
+        response
     }
 
     /// Launch words for a seat whose pane is long past `SessionStart`: a
@@ -8782,6 +8809,7 @@ impl Daemon {
             o.asked = from.asked;
             o.ask = from.ask;
             o.receipt_id = from.receipt_id;
+            o.resend_words.clone_from(&from.resend_words);
             for g in &from.phone_grants {
                 if !o.phone_grants.contains(g) {
                     o.phone_grants.push(*g);
@@ -8945,25 +8973,16 @@ impl Daemon {
                 // The words the card called unsent went in: the seat's unsent
                 // words are cleared only where they are this delivery's own.
                 SubmitOwner::Delivery => {
-                    let carried = self
-                        .owed
-                        .get(&id)
-                        .and_then(|o| o.sent.as_ref())
-                        .map(|p| (p.text.clone(), p.brief));
-                    let delivered = self
-                        .board
-                        .sessions
-                        .iter_mut()
-                        .find(|s| s.id == id)
-                        .filter(|rec| {
-                            rec.unsent.as_ref().is_some_and(|u| {
-                                carried.as_ref() == Some(&(u.text.clone(), u.brief))
-                            })
-                        })
-                        .is_some_and(|rec| rec.unsent.take().is_some());
+                    let owed = &self.owed[&id];
+                    let hook_seen = owed.resend_hook_seen;
+                    let delivered = self.board.sessions.iter_mut().find(|s| s.id == id)
+                        .is_some_and(|rec| rec.unsent.take_if(|u| owed.resends(u)).is_some());
                     // A crown ask's delivery hands its ask (fenced again by
                     // seat, frame and pane), whatever the seat's unsent.
                     let handed = self.crown_ask_entered(id, fid);
+                    if delivered && hook_seen {
+                        self.settle_prompt(id, None, false);
+                    }
                     if delivered || handed {
                         self.persist_and_notify();
                     }
@@ -9156,6 +9175,7 @@ impl Daemon {
                     Ok(()) => {
                         self.paste_entered(id, ticket, &text, owed.ack, Some(words), true);
                         if let Some(o) = self.owed.get_mut(&id) {
+                            o.resend_words = owed.resend_words;
                             o.phone_grants = owed.phone_grants.clone();
                         }
                         if let Some(o) = self.owed.get_mut(&id) {
@@ -9329,7 +9349,12 @@ impl Daemon {
         // words are not the agent's, so no prompt is their ack. The entry,
         // its frame and the phone's delivery stay the frame's to settle.
         let owned = self.control_owns(id);
-        let waits_for_mod = self.fill_pending(id)
+        let awaiting_resend_frame = self.owed.get(&id).is_some_and(|o| o.frame.is_some()
+            && self.board.session(id).and_then(|r| r.unsent.as_ref()).is_some_and(|u| o.resends(u)));
+        if let Some(o) = self.owed.get_mut(&id).filter(|_| awaiting_resend_frame) {
+            o.resend_hook_seen |= words.is_some() && words == o.resend_words.as_deref();
+        }
+        let waits_for_mod = awaiting_resend_frame || self.fill_pending(id)
             || self.owed.get(&id).is_some_and(|o| {
                 let Some(frame) = &o.frame else { return false };
                 // The bridge may have lost its reply. A local prompt with other
@@ -9372,9 +9397,14 @@ impl Daemon {
             .get(&id)
             .filter(|o| ahead_of_steer || (crate::agents::pastes(rec.kind) && o.parked.is_some()))
             .and_then(|o| o.ask);
-        // Words a launch could not deliver (T-570) are moot once the agent
-        // takes a prompt, whoever typed it.
-        let mut changed = !board_prompt && !command && rec.unsent.take().is_some();
+        // A bare launch brief is superseded by a person's prompt. A person's
+        // saved input belongs to its resend, even if a different send repeats it.
+        let confirmed = self.owed.get(&id).filter(|o| !waits_for_mod && o.sent_at.is_some()
+            && if rec.kind == SessionKind::Codex { o.codex_dispatch.is_none() && !codex_submit_unconfirmed }
+               else { (command && words.is_none()) || words == o.resend_words.as_deref() });
+        let mut changed = !board_prompt && rec.unsent.take_if(|u| {
+            (!command && u.brief && u.text.is_empty()) || confirmed.is_some_and(|o| o.resends(u))
+        }).is_some();
         // A launch's words still parked on a Claude seat whose pane said its
         // `SessionStart` (the entry is armed), and that are not a crown ask's
         // (those took T-984's branch) nor a crown wake's (owed again below,
@@ -10225,6 +10255,9 @@ impl Daemon {
                     // The words go in now, not when they were parked.
                     if let Some(owed) = self.owed.get_mut(&id) {
                         owed.mark_sent(now_ms());
+                        if owed.resend_words.is_some() {
+                            owed.resend_words = pasted.then(|| text.clone());
+                        }
                     }
                     // A crown wake (T-936) is handed back before it gets here
                     // (above), so no road pastes one from a launch. Should
@@ -13845,7 +13878,7 @@ impl Daemon {
             .map(|s| (s.state.has_pane(), s.pane_key.clone()));
         if let Some((paned, pane)) = claude {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                if rec.unsent.as_ref().is_some_and(|u| u.text == text) {
+                if rec.unsent_handed_over && rec.unsent.as_ref().is_some_and(|u| u.text == text) {
                     rec.unsent = None;
                 }
             }
@@ -13876,7 +13909,7 @@ impl Daemon {
         if seat.is_some_and(|s| s.codex_dispatch.is_some()) {
             return;
         }
-        let handed = seat.and_then(|s| s.unsent.as_ref()).is_some_and(|u| u.text == text);
+        let handed = seat.filter(|s| s.unsent_handed_over).and_then(|s| s.unsent.as_ref()).is_some_and(|u| u.text == text);
         let now = now_ms();
         let words = Parked { text, brief: false, title: false };
         let mut owed = Owed::launch(crown, words.clone(), Ack::CROWN_WAKE);

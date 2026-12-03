@@ -59644,3 +59644,23 @@ Both regressions produced a persisted wake time on tickets nobody had woken. The
 now carries the reason for the launch through reaping and worktree provisioning. A queued
 ask completing a postponed Codex switch uses the seat's persisted `tier_wake` marker.
 Only a successful launch requested for an already parked agent stamps the ticket.
+## A manual send keeps the person's saved prompt (T-1706, 2026-12-03)
+
+On `088d61ec`, sending a queued crown ask with ^Y or Send Now lost an
+earlier refused prompt on both Claude and Codex. An acknowledgement emptied
+the slot and a refusal replaced its contents. T-570's assumption that any
+new prompt supersedes the saved words failed even when both inputs had
+identical text.
+
+The first refusal owns the terminal's existing resend offer. An explicit
+resend carries that ownership through delivery. A Claude mod receipt names
+its frame, a paste hook names the submitted words, and Codex confirms its
+dispatch or observed submission. The crown can read a definite refusal of
+its manually sent Codex ask as `dropped` with a reason. A phone that sent it
+receives `rejected`.
+
+T-722 and T-849 recover words parked by a clean handover. The session now
+records when handover itself filled the slot. A pending delivery beside
+previously refused words supplies no evidence for replaying them. On upgrade,
+ambiguous nonempty words from an older state file stay available for manual
+resend. The generated empty brief retains its existing recovery rule.

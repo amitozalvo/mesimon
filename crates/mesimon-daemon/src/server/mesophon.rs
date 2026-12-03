@@ -25729,6 +25729,410 @@ mod seat_control_tests {
         b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), send)
     }
 
+    const PERSON_X: &str = "first line β\n  keep these two spaces";
+    const CROWN_Y: &str = "the crown's different input";
+
+    // The worker reads the private tmux pane. Stand in for the relay only
+    // after the daemon has published the bound steer in its real mailbox.
+    fn published_steer(b: &mut Bed, id: uuid::Uuid, words: &str) -> uuid::Uuid {
+        use crate::agents::codex::{dispatch, snapshot_path};
+        loop {
+            match b.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::SteerCheck(session, receipt, look, reply) => {
+                    reply.send(b.d.steer_check(session, receipt, look)).unwrap();
+                }
+                Msg::SteerPasted(job, result) => {
+                    result.as_ref().expect("worker admitted the bound steer");
+                    b.d.steer_pasted(job, result);
+                    break;
+                }
+                Msg::SessionsSaved(result) => b.d.sessions_saved(result),
+                _ => {}
+            }
+        }
+        land_saves(b);
+        let path = dispatch::mailbox(&snapshot_path(&b.d.paths, id), 1);
+        let request: dispatch::Request =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(
+            matches!(&request.action, dispatch::Action::Steer { turn, text } if turn == "active" && text == words)
+        );
+        assert_eq!(Some(request.id), b.d.board.session(id).unwrap().codex_dispatch);
+        request.id
+    }
+
+    fn manual_ask_codex_receipt(b: &mut Bed, id: uuid::Uuid, words: &str, accepted: bool) {
+        use crate::agents::codex::dispatch;
+        let receipt = dispatch::Receipt {
+            id: published_steer(b, id, words),
+            outcome: if accepted { dispatch::Outcome::Steered } else { dispatch::Outcome::Refused },
+            cause: (!accepted).then_some(dispatch::RefusalCause::RejectedBeforeWrite),
+        };
+        assert!(apply_steer_receipt(b, id, receipt));
+    }
+
+    fn apply_steer_receipt(
+        b: &mut Bed,
+        id: uuid::Uuid,
+        receipt: crate::agents::codex::dispatch::Receipt,
+    ) -> bool {
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "session": id, "generation": 1, "sequence": 2, "heartbeat_ms": now_ms(),
+            "thread_id": "main", "turn_id": "active", "state": SessionState::Running,
+            "observation_hold": true, "receipt": receipt
+        }))
+        .unwrap();
+        b.d.codex_receipt(id, &snapshot)
+    }
+
+    fn manual_ask_claude_receipt(b: &mut Bed, id: uuid::Uuid, words: &str, accepted: bool) {
+        assert_eq!(b.d.owed[&id].sent.as_ref().unwrap().text, words);
+        let frame = b.d.owed[&id].frame.clone().unwrap();
+        assert_eq!(polled(b, id), [frame.clone()]);
+        polled_after(b, id, Some(&frame));
+        if accepted {
+            let before = b.d.board.sessions[0].unsent.clone();
+            submit_report(b, id, &frame, "entered", "");
+            assert_eq!(b.d.board.sessions[0].unsent, before, "entered for Y touched X");
+            b.d.on_hook(super::super::queued_person_push_tests::prompt_frame(
+                id,
+                mesimon_core::road::Road::Mod,
+                words,
+            ));
+        } else {
+            submit_report(b, id, &frame, "dropped", "blocked by a hook");
+        }
+    }
+
+    fn manual_ask_fixture(kind: SessionKind) -> (Bed, uuid::Uuid, ulid::Ulid, uuid::Uuid) {
+        use super::super::queued_person_push_tests::worker_ticket;
+        let mut b = bed(&[]);
+        b.d.queued.clear();
+        let rec = &mut b.d.board.sessions[0];
+        let (id, ticket) = (rec.id, rec.ticket);
+        rec.pane_key = Some("42:%1".into());
+        let crown = ulid::Ulid::new();
+        rec.started_by = Some(crown);
+        b.d.board.crown = Some(crown);
+        b.d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
+        let mut t = worker_ticket(crown, "TODO", "b");
+        t.short_key = "T-2".into();
+        b.d.board.tickets.push(t);
+        let mut crown_rec = b.d.board.sessions[0].clone();
+        crown_rec.id = uuid::Uuid::new_v4();
+        crown_rec.ticket = crown;
+        let reader = crown_rec.id;
+        b.d.board.sessions.push(crown_rec);
+        if kind == SessionKind::Codex {
+            codex_phone_seat(&mut b);
+            let sid = b.d.board.sessions[0].sid16();
+            let argv = ["/bin/sleep".into(), "30".into()];
+            let pane = b.d.backend.spawn(&sid, b._dir.path(), &argv).unwrap();
+            b.d.board.sessions[0].pane_key = Some(pane);
+            b.d.board.sessions[0].state = SessionState::Running;
+            b.d.board.sessions[0].codex_turn_id = Some("active".into());
+            b.d.codex_bound.get_mut(&id).unwrap().turn = Some("active".into());
+            b.d.codex_steers.insert(id, 0);
+        } else {
+            b.d.board.sessions[0].road = mesimon_core::road::Road::Mod;
+            b.d.modroad.seat_bridge(id, &["submit"]);
+        }
+        (b, id, ticket, reader)
+    }
+
+    fn manual_receipt(b: &mut Bed, id: uuid::Uuid, words: &str, accepted: bool) {
+        match b.d.board.session(id).unwrap().kind {
+            SessionKind::Claude => manual_ask_claude_receipt(b, id, words, accepted),
+            SessionKind::Codex => manual_ask_codex_receipt(b, id, words, accepted),
+            kind => panic!("unsupported manual send fixture: {kind:?}"),
+        }
+    }
+
+    fn with_refused_x(kind: SessionKind) -> (Bed, uuid::Uuid, ulid::Ulid, uuid::Uuid) {
+        let (mut b, id, ticket, reader) = manual_ask_fixture(kind);
+        let r = b.d.prompt_session(ticket, PERSON_X.into(), false, false, false, false, None);
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        manual_receipt(&mut b, id, PERSON_X, false);
+        let saved = b.d.board.session(id).unwrap().unsent_words().unwrap();
+        assert_eq!(saved.text, PERSON_X, "{kind:?} refused X");
+        assert!(!saved.brief);
+        (b, id, ticket, reader)
+    }
+
+    fn park_manual_ask(b: &mut Bed, id: uuid::Uuid, ticket: ulid::Ulid, y: &str) {
+        use super::super::{Asker, QueuedSeat};
+        let crown = b.d.board.crown.unwrap();
+        b.d.park_ask(ticket, QueuedSeat::Pane(id), y.into(), Asker::Agent(crown), false, false)
+            .unwrap();
+        assert!(b.d.queued[0].held_for_person());
+    }
+
+    fn manual_ask_preserves_unsent(accepted: bool, y: &str) {
+        use mesimon_core::board::Unsent;
+        let expected = Some(Unsent { text: PERSON_X.into(), brief: false });
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            for phone in [false, true] {
+                let (mut b, id, ticket, reader) = with_refused_x(kind);
+                park_manual_ask(&mut b, id, ticket, y);
+                if phone {
+                    let reply = send_now(&mut b, ticket, id, 32);
+                    assert!(matches!(reply, Reply::Delivery { .. }), "{reply:?}");
+                } else {
+                    let reply = b.d.send_queued_ask(ticket);
+                    assert!(matches!(reply, Response::Ok), "{reply:?}");
+                }
+                let ask = b.d.owed[&id].ask.unwrap().to_string();
+                assert!(b.d.queued.is_empty());
+                assert_eq!(b.d.board.sessions[0].unsent, expected, "{kind:?} before Y receipt");
+                manual_receipt(&mut b, id, y, accepted);
+                if kind == SessionKind::Codex {
+                    b.d.backend.kill_server().unwrap();
+                }
+                assert_eq!(
+                    b.d.board.sessions[0].unsent, expected,
+                    "{kind:?} phone={phone} Y accepted={accepted}"
+                );
+                if phone {
+                    assert_eq!(
+                        heard(&b, b.grant, 32).as_deref(),
+                        Some(if accepted { "submitted" } else { "rejected" })
+                    );
+                }
+                if !accepted {
+                    b.d.board.sessions[0].state =
+                        SessionState::Idle { stop_reason: StopReason::EndTurn };
+                    b.d.crown_ask_turn_ended(ticket, None);
+                    b.d.settle_crown_asks();
+                }
+                let response = b.d.handle_agent(
+                    reader,
+                    Command::AgentReadTicket { key: "T-1".into(), full: false, plan: false },
+                );
+                let Response::AgentTicket { ticket: view } = response else {
+                    panic!("{response:?}");
+                };
+                let asked = view.asked.unwrap();
+                assert_eq!(asked.ask, ask);
+                if accepted {
+                    assert_eq!(asked.status, "handed");
+                } else {
+                    assert_eq!(asked.status, "dropped", "{kind:?}: {asked:?}");
+                    assert!(!asked.why.is_empty(), "{kind:?}: {asked:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manual_ask_ack_keeps_the_persons_unsent_prompt() {
+        manual_ask_preserves_unsent(true, CROWN_Y);
+    }
+
+    #[test]
+    fn manual_ask_refusal_keeps_the_persons_unsent_prompt() {
+        manual_ask_preserves_unsent(false, CROWN_Y);
+    }
+
+    #[test]
+    fn manual_ask_refusal_fills_an_empty_slot() {
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            let (mut b, id, ticket, _) = manual_ask_fixture(kind);
+            assert!(b.d.board.session(id).unwrap().unsent.is_none());
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+            manual_receipt(&mut b, id, CROWN_Y, false);
+            if kind == SessionKind::Codex {
+                b.d.backend.kill_server().unwrap();
+            }
+            let saved = b.d.board.session(id).unwrap().unsent_words().unwrap();
+            assert_eq!(saved.text, CROWN_Y);
+            assert!(!saved.brief);
+        }
+    }
+
+    #[test]
+    fn manual_ask_with_the_saved_words_is_still_a_different_delivery() {
+        manual_ask_preserves_unsent(true, PERSON_X);
+    }
+
+    #[test]
+    fn manual_ask_drop_and_phone_take_back_touch_only_the_queue() {
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            let (mut b, id, ticket, _) = with_refused_x(kind);
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok));
+            assert!(b.d.queued.is_empty());
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+            assert!(
+                matches!(b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), None), Reply::TakenBack { text } if text == CROWN_Y)
+            );
+            assert!(b.d.queued.is_empty());
+            assert_eq!(b.d.board.sessions[0].unsent.as_ref().unwrap().text, PERSON_X);
+            if kind == SessionKind::Codex {
+                b.d.backend.kill_server().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn manual_ask_claude_only_the_current_resend_can_consume_x() {
+        let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
+        assert!(matches!(
+            b.d.prompt_session(ticket, PERSON_X.into(), false, false, false, false, None),
+            Response::Ok
+        ));
+        let original = b.d.owed[&id].frame.clone().unwrap();
+        manual_ask_claude_receipt(&mut b, id, PERSON_X, false);
+        assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+        manual_ask_claude_receipt(&mut b, id, PERSON_X, false);
+        assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+        let resend = b.d.owed[&id].frame.clone().unwrap();
+        assert_eq!(polled(&mut b, id), [resend.clone()]);
+        polled_after(&mut b, id, Some(&resend));
+        submit_report(&mut b, id, &original, "entered", "");
+        b.d.on_hook(super::super::queued_person_push_tests::prompt_frame(
+            id,
+            mesimon_core::road::Road::Mod,
+            "typed in the pane",
+        ));
+        assert_eq!(b.d.board.sessions[0].unsent.as_ref().unwrap().text, PERSON_X);
+        b.d.on_hook(super::super::queued_person_push_tests::prompt_frame(
+            id,
+            mesimon_core::road::Road::Mod,
+            PERSON_X,
+        ));
+        assert_eq!(
+            b.d.board.sessions[0].unsent.as_ref().unwrap().text,
+            PERSON_X,
+            "matching words can precede a refusal"
+        );
+        submit_report(&mut b, id, &resend, "entered", "");
+        assert!(b.d.board.sessions[0].unsent.is_none());
+        assert!(!b.d.owed.contains_key(&id), "both reports settled the resend");
+    }
+
+    #[test]
+    fn manual_ask_codex_only_the_confirmed_resend_turn_consumes_x() {
+        use crate::agents::codex::dispatch::{Outcome, Receipt};
+        for observed_turn in ["resent", "a-later-turn"] {
+            let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
+            b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+            let sid = b.d.board.sessions[0].sid16();
+            b.d.screens.get_mut(&sid).unwrap().0 = now_ms();
+            assert!(b.d.drive_codex_inputs(now_ms()));
+            land_saves(&mut b);
+            let request = b.d.board.sessions[0].codex_dispatch.unwrap();
+            let receipt = Receipt {
+                id: request,
+                outcome: Outcome::Started { turn: "resent".into(), client_message: request },
+                cause: None,
+            };
+            let snapshot = |sequence: u64, turn: &str, receipt: Option<Receipt>| {
+                serde_json::from_value(serde_json::json!({
+                    "session": id, "generation": 1, "sequence": sequence, "heartbeat_ms": now_ms(),
+                    "thread_id": "main", "turn_id": turn, "bound_input": true,
+                    "turn_number": 2, "state": SessionState::Running, "observation_hold": true, "receipt": receipt
+                })).unwrap()
+            };
+            b.d.on_codex_snapshots(vec![(id, Some(snapshot(3, "someone-else", None)))]);
+            assert_eq!(b.d.board.session(id).unwrap().unsent_words().unwrap().text, PERSON_X);
+            b.d.on_codex_snapshots(vec![(id, Some(snapshot(4, observed_turn, Some(receipt))))]);
+            b.d.backend.kill_server().unwrap();
+            assert!(b.d.board.session(id).unwrap().unsent.is_none(), "{observed_turn}");
+        }
+    }
+
+    fn restore_seats(b: &mut Bed) -> Bed {
+        b.d.persist_sessions();
+        if !b.d.session_saves.idle() {
+            land_saves(b);
+        }
+        let mut restored = bed(&[]);
+        restored.d.board.sessions = crate::store::load(&b.d.paths).unwrap().board.sessions;
+        restored
+    }
+
+    #[test]
+    fn manual_ask_late_reports_after_publication_never_replay_x() {
+        use crate::agents::codex::dispatch::{Outcome, Receipt};
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            let (mut b, id, ticket, _) = with_refused_x(kind);
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+            let mut restored = if kind == SessionKind::Codex {
+                let delivery = published_steer(&mut b, id, CROWN_Y);
+                b.d.backend.kill_server().unwrap();
+                b.d.hand_over_owed();
+                let mut restored = restore_seats(&mut b);
+                assert!(!restored.d.resend_after_restart(id));
+                let unknown = Receipt { id: delivery, outcome: Outcome::Unknown, cause: None };
+                assert!(apply_steer_receipt(&mut restored, id, unknown.clone()));
+                assert!(!apply_steer_receipt(&mut restored, id, unknown));
+                restored
+            } else {
+                let frame = b.d.owed[&id].frame.clone().unwrap();
+                assert_eq!(polled(&mut b, id), [frame.clone()]);
+                polled_after(&mut b, id, Some(&frame));
+                b.d.hand_over_owed();
+                let mut restored = restore_seats(&mut b);
+                assert!(!restored.d.resend_after_restart(id));
+                submit_report(&mut restored, id, &frame, "entered", "");
+                restored.d.on_hook(super::super::queued_person_push_tests::prompt_frame(
+                    id,
+                    mesimon_core::road::Road::Mod,
+                    CROWN_Y,
+                ));
+                assert!(polled(&mut restored, id).is_empty());
+                restored
+            };
+            assert!(!restored.d.owed.contains_key(&id));
+            assert!(!restored.d.drive_codex_inputs(now_ms()));
+            let seat = restored.d.board.session(id).unwrap();
+            assert!(seat.codex_dispatch.is_none());
+            assert_eq!(seat.unsent_words().unwrap().text, PERSON_X);
+        }
+    }
+
+    #[test]
+    fn manual_ask_handover_keeps_saved_x_out_of_ys_recovery() {
+        use super::super::{Ack, Parked};
+        for kind in [SessionKind::Codex, SessionKind::Claude] {
+            for occupied in [true, false] {
+                let (mut b, id, ticket, _) = manual_ask_fixture(kind);
+                let words = |text: &str| Parked { text: text.into(), brief: false, title: false };
+                if occupied {
+                    assert!(b.d.mark_unsent(id, Some(words(PERSON_X))).is_some());
+                }
+                b.d.park(id, ticket, words(CROWN_Y), Ack::QUEUED);
+                assert!(b.d.board.sessions[0].pending_submit);
+                assert_eq!(b.d.hand_over_owed(), !occupied);
+                let mut restored = restore_seats(&mut b);
+                let slot = &restored.d.board.session(id).unwrap().unsent;
+                assert_eq!(slot.as_ref().unwrap().text, if occupied { PERSON_X } else { CROWN_Y });
+                restored.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap().pending_submit =
+                    false; // startup reconciliation
+                let recovered = restored.d.resend_after_restart(id);
+                if !occupied && kind == SessionKind::Codex {
+                    assert!(recovered);
+                    assert_eq!(restored.d.owed[&id].parked.as_ref().unwrap().text, CROWN_Y);
+                } else {
+                    assert!(!recovered);
+                    assert!(!restored.d.owed.contains_key(&id));
+                    restored.d.ack_owed(id, Some(CROWN_Y)); // Y's late hook after handover
+                    assert_eq!(
+                        restored.d.board.session(id).unwrap().unsent.as_ref().unwrap().text,
+                        if occupied { PERSON_X } else { CROWN_Y }
+                    );
+                }
+                if kind == SessionKind::Codex {
+                    b.d.backend.kill_server().unwrap();
+                }
+            }
+        }
+    }
+
     /// B2: a phone's Send now on an ask staged for agy's original pane
     /// waits for the worker's look, never `submitted` before it; refused
     /// at once (the seat held), the delivery it began goes.

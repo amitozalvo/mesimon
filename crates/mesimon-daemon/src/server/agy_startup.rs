@@ -771,6 +771,7 @@ impl Daemon {
                             let parked = Parked { text, brief: true, title: true };
                             let words = self.launch_words(ticket, &parked);
                             let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+                            owed.resend_words = Some(words.clone());
                             owed.sent = Some(parked);
                             self.owed.insert(id, owed);
                             self.agy_launch_input(id, token, words, None);
@@ -778,7 +779,9 @@ impl Daemon {
                         Some(prompt) if submit => {
                             let parked =
                                 Parked { text: prompt.text.clone(), brief: true, title: true };
+                            let words = self.launch_words(ticket, &parked);
                             self.park(id, ticket, parked, Ack::PROMPT);
+                            self.owed.get_mut(&id).unwrap().resend_words = Some(words);
                         }
                         Some(_) => {
                             if let Some(t) = self.board.ticket(ticket) {

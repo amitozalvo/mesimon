@@ -349,14 +349,24 @@ fn an_old_entered_clears_no_newer_delivery_s_unsent_words() {
     wait_until(Duration::from_secs(5), "the brief marked unsent", || {
         c.record(sid).unsent.is_some()
     });
+    // Confirm the brief's own resend to free the slot for the second refusal.
+    std::fs::remove_file(h.dir.join("mod-drop-submit")).unwrap();
+    assert!(matches!(prompt(&mut c, ticket, "", true), Response::Ok));
+    wait_until(Duration::from_secs(5), "the resend entered", || c.record(sid).unsent.is_none());
+    let resent = frames(&h, sid, "submit")[1].clone();
+    let payload = serde_json::json!({ "prompt": resent["text"] }).to_string();
+    hook_send(&hook_sock, &sid.to_string(), "UserPromptSubmit", &payload);
+    wait_until(Duration::from_secs(5), "the resend settled", || !c.record(sid).pending_submit);
+    hook_send(&hook_sock, &sid.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
+    c.await_state(sid, "idle for the next submit", |s| matches!(s, SessionState::Idle { .. }));
+    std::fs::write(h.dir.join("mod-drop-submit"), "").unwrap();
     // A newer delivery, the person's own words, refused too.
     assert!(matches!(prompt(&mut c, ticket, "mesimon-stale-2 newer words", false), Response::Ok));
     wait_until(Duration::from_secs(5), "the newer words unsent", || {
         c.record(sid).unsent.is_some_and(|u| u.text.contains("mesimon-stale-2"))
     });
     let submits = frames(&h, sid, "submit");
-    assert_eq!(submits.len(), 2, "{submits:?}");
-    let (old, new) = (submits[0]["id"].as_str().unwrap(), submits[1]["id"].as_str().unwrap());
+    assert_eq!(submits.len(), 3, "{submits:?}");
     let entered = |fid: &str| {
         hook_send_road(
             &hook_sock,
@@ -368,7 +378,8 @@ fn an_old_entered_clears_no_newer_delivery_s_unsent_words() {
             Some("mod"),
         )
     };
-    entered(old);
+    entered(submits[0]["id"].as_str().unwrap());
+    entered(resent["id"].as_str().unwrap());
     std::thread::sleep(Duration::from_millis(800));
     let rec = c.record(sid);
     assert!(
@@ -376,7 +387,6 @@ fn an_old_entered_clears_no_newer_delivery_s_unsent_words() {
         "an earlier delivery's report keeps the newer words: {:?}",
         rec.unsent
     );
-    let _ = new;
     let _ = c.request(Command::KillSession { id: sid });
 }
 

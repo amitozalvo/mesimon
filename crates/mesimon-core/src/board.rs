@@ -727,12 +727,16 @@ pub struct SessionRecord {
     /// painted inside the wait, or the Enters ran out before the agent took
     /// them, or a startup modal stopped the pressing. The card wears the
     /// needs-you mark for it, the crown reads `unsent`, and the seat's
-    /// Shift+Enter resends (`PromptSession.resend`). Cleared by the
-    /// agent's next prompt, whoever typed it. Persisted, so a restart still
+    /// Shift+Enter resends (`PromptSession.resend`). A person's words stay
+    /// until their own resend is confirmed. Persisted, so a restart still
     /// says the brief never went; an older build drops it and goes back to
     /// saying nothing, which widens nothing, so no schema bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsent: Option<Unsent>,
+    /// Clean shutdown parked this input for startup recovery. A pending delivery
+    /// can otherwise coexist with an unrelated, manually retryable prompt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unsent_handed_over: bool,
     /// How many background tasks an agent idle at its composer has running
     /// (`SessionState::on_tasks`, T-599, T-944): the card says `idle ∙ 3
     /// tasks ∙ 2h`. The daemon fills it into the SNAPSHOT only, as it does
@@ -994,6 +998,7 @@ impl SessionRecord {
             active_tier: None,
             tier_wake: false,
             unsent: None,
+            unsent_handed_over: false,
             tasks_running: None,
             tasks_since: None,
             tasks_need_you: false,

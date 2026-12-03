@@ -148,6 +148,9 @@ impl Daemon {
         let answer = matches!(action, Input::Answer { .. });
         let dismissed_plan = rec.codex_plan_dismissed_turn.clone();
         rec.codex_dispatch = Some(delivery);
+        if let Some(o) = self.owed.get_mut(&id) {
+            o.codex_dispatch = Some(delivery);
+        }
         rec.codex_dispatch_start = matches!(action, Input::Start { .. });
         if rec.codex_dispatch_start {
             // The relay can correlate this start to the crown's exact ask.
@@ -266,6 +269,19 @@ impl Daemon {
             {
                 return true;
             }
+            if matches!(r.outcome, Outcome::Refused | Outcome::Unknown) {
+                use dispatch::RefusalCause::{RejectedBeforeWrite, TurnEndedBeforeWrite};
+                if let Some((ticket, ask)) = self.owed.get(&id)
+                    .filter(|o| o.codex_dispatch == Some(outstanding))
+                    .and_then(|o| o.ask.map(|ask| (o.ticket, ask)))
+                {
+                    if matches!(r.cause, Some(TurnEndedBeforeWrite | RejectedBeforeWrite)) {
+                        self.crown_ask_dropped(ticket, Some(ask), "agent", "Codex refused the input before delivery");
+                    } else {
+                        self.crown_ask_unknown(ticket, Some(ask), "Codex did not confirm whether it received the words");
+                    }
+                }
+            }
             return self.finish_codex_dispatch(id, outstanding, r.outcome.clone());
         }
         let runtime_has_it = s.receipt.as_ref().is_some_and(|r| r.id == outstanding);
@@ -306,6 +322,14 @@ impl Daemon {
         rec.codex_dispatch = None;
         rec.codex_dispatch_start = false;
         rec.codex_dispatch_since = 0;
+        let confirmed = matches!(outcome, Outcome::Steered | Outcome::ShellCompleted { .. })
+            || matches!(&outcome, Outcome::Started { client_message, .. } if start && *client_message == delivery)
+            || (outcome == Outcome::Planning && !plan);
+        if confirmed {
+            if let Some(owed) = self.owed.get(&id).filter(|o| o.codex_dispatch == Some(delivery)) {
+                rec.unsent.take_if(|u| owed.resends(u));
+            }
+        }
         match outcome {
             Outcome::Started { turn, client_message } if client_message == delivery && start => {
                 rec.codex_dispatch_turn = Some(turn);

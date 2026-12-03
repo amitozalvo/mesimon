@@ -884,7 +884,10 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
             sid,
             &transcript,
             |l| l["event"] == "UserPromptSubmit",
-            |p| p["prompt_id"] = serde_json::json!(uuid::Uuid::new_v4().to_string()),
+            |p| {
+                p["prompt_id"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+                p["prompt"] = serde_json::json!(read().trim_end_matches('\n'));
+            },
         );
         wait_until(Duration::from_secs(5), "the prompt's ack", || {
             feed_count(&h, "prompt_submitted", ticket) == n
