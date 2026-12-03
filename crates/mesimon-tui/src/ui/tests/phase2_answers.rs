@@ -513,7 +513,6 @@ fn an_answered_ask_reads_answered_and_never_waits_on_its_agent() {
         p.enter();
         p.enter();
         p.refresh(snapshot(vec![sent("queued"), run()]));
-        p.press(KeyCode::Char('k'));
         assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
         assert!(p.text().contains("sending to agy"), "{}", p.text());
         p.refresh(snapshot(vec![sent("delivered"), run()]));
@@ -526,8 +525,11 @@ fn an_answered_ask_reads_answered_and_never_waits_on_its_agent() {
         b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
             serde_json::from_value(json!([closed])).unwrap();
         p.refresh(b);
+        assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("paper"));
+        assert_eq!(p.app.lit_hand().map(|h| h.id.as_str()), Some("paper"));
         let text = p.text();
         assert!(text.contains("answered") && !text.contains("waiting for"), "{text}");
+        assert!(text.contains(MATTE), "the selected hand shows the answer: {text}");
         assert!(!text.contains("lowered"), "nobody lowered it: {text}");
         assert_eq!(p.app.board.ticket(ulid_n(5)).unwrap().open_hands.len(), 1, "run alone");
     }
@@ -591,15 +593,16 @@ fn nine_choices_keep_the_head_and_scroll_to_the_cursor() {
 #[test]
 fn enter_opens_and_enter_sends_the_choice_at_once() {
     for size in SIZES {
-        let mut p = Page::new(snapshot(vec![paper(), run()]), size);
-        p.enter();
-        p.untouched();
-        assert!(!p.text().contains("not sent yet"), "no confirm step");
-        p.enter();
-        p.sent(json!([answer("paper", "answer", MATTE)]));
-        assert!(p.app.answers.sheet.is_none(), "the hand folds");
-        // The cursor moves on to the next hand that waits on the person.
-        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("run"));
+        for hands in [vec![paper()], vec![paper(), run(), question()]] {
+            let mut p = Page::new(snapshot(hands), size);
+            p.enter();
+            p.untouched();
+            assert!(!p.text().contains("not sent yet"), "no confirm step");
+            p.enter();
+            p.sent(json!([answer("paper", "answer", MATTE)]));
+            assert!(p.app.answers.sheet.is_none(), "the hand folds");
+            assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("paper"));
+        }
     }
 }
 

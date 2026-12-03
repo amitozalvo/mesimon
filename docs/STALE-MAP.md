@@ -59891,3 +59891,14 @@ in Chat and on tickets without an agent. The Chat tab still counts waiting hands
 while Terminal is open. The browser regression switches to Terminal with active
 hands, checks that the preview is visible and the cards are absent, then returns
 to Chat and finds both a current hand and a hand from an earlier session.
+
+## Keep the answered hand selected on the ticket page (T-1730, 2026-12-03)
+
+Sending a hand reply folds its editor and clears its draft. The existing
+visit row keeps the hand selected through the delivery receipt. Down selects
+the next hand when the person is ready. This supersedes T-1633's automatic
+advance and its fallback to the session row when only one hand was open.
+The old binary advanced to the print-run hand after delivering the paper
+answer on `answerable-asks`. Walk 11 on the fixed binary showed the paper
+ask and its answer until Down. The screen tests cover one and several hands
+at 80×24 and 120×30, including the queued and closed snapshots.

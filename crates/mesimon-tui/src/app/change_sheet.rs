@@ -454,7 +454,7 @@ impl App {
                     operation: s.operation,
                 });
                 if sent {
-                    self.after_send(s.ticket, &h.id, h);
+                    self.after_send(s.ticket, &h.id);
                 }
             }
             Some(Item::Clarify) => self.open_clarify(h, super::hand_answers::Back::Choose),
@@ -597,7 +597,7 @@ impl App {
             operation: s.operation,
         });
         if sent {
-            self.after_send(s.ticket, &h.id, h);
+            self.after_send(s.ticket, &h.id);
         } else if let Some(sh) = self.answers.sheet.as_mut() {
             sh.armed = false;
         }

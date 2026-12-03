@@ -31,6 +31,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
 | 9 | Focus the crown on the `crown-wake-held` board while its worker finishes. | One frame shows the header’s `!1`, a visible `!` beside the crown title, and “Wake held · turn in progress” directly below the crown glyph. In colour, the reason uses the badge’s background colour against a contrasting background. In monochrome the badge is reversed and the reason is bold. |
 | 10 | Apply part of a setup proposal with a neighboring ask open. After delivery, press `X dismiss (ends undo)`, then leave and reopen. On a fresh partial Apply, press `u` twice instead. | Dismissal keeps the applied and skipped receipt in history and the neighbor answerable. Undo restores the written changes and its delivered receipt closes. |
+| 11 | On `answerable-asks`, answer the catalogue’s paper ask while the print-run ask is still open. Wait for delivery, then press Down. | The paper ask stays selected through delivery and shows its answer. Down selects the print-run ask. |
 
 Row 8, at both widths:
 
@@ -46,7 +47,7 @@ Row 8, at both widths:
 
 **TUI.** Lay a board and drive its client in a separate tmux server, reading frames with
 `capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80×24 unless a row specifies a size.
-Rows 4 and 6 use 120×30 so the ticket page has room for the session rail and its live preview.
+Rows 4, 6 and 11 use 120×30 so the ticket page has room for the session rail and preview.
 
 ```sh
 ci/demo/testboard <scenario> --bin <mesimon> --exec <driver command>
@@ -61,7 +62,7 @@ tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SO
 The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
 starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
 
-**Offline rows 4, 5, 6, 8 and 9.** From the checkout root, use a fresh output directory for each
+**Offline rows 4, 5, 6, 8, 9 and 11.** From the checkout root, use a fresh output directory for each
 handover. The driver saves colour-bearing tmux frames (`.ansi`), readable copies (`.txt`), and
 browser screenshots outside the disposable board.
 
@@ -76,6 +77,7 @@ walk walk-forge 4
 walk walk-background 5
 walk walk-agy 6
 walk crown-wake-held 9
+walk answerable-asks 11
 ```
 
 - **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first

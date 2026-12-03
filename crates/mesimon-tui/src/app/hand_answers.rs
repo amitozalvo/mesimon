@@ -654,14 +654,6 @@ impl App {
         }
     }
 
-    /// The rail row of the session that raised `h`, if the rail holds it.
-    pub(crate) fn asking_session_row(&self, ticket: Ulid, h: &OpenHand) -> Option<usize> {
-        let sid = h.by.strip_prefix("agent:")?.parse::<uuid::Uuid>().ok()?;
-        self.rail_rows(ticket)
-            .iter()
-            .position(|row| matches!(row, RailRow::Session(s) if s.id == sid))
-    }
-
     /// Moves the rail's cursor to `id`'s NEEDS YOU row.
     pub(crate) fn focus_answer(&mut self, id: &str) {
         let Some(ticket) = self.ticket_page() else { return };
@@ -679,18 +671,6 @@ impl App {
         }
     }
 
-    /// The next open hand after `id` that waits on the person, raise
-    /// order, wrapping; none when no other one waits.
-    fn next_open_ask(&self, id: &str) -> Option<String> {
-        let ticket = self.ticket_page()?;
-        let hands = self.visit_hands(ticket);
-        let at = hands.iter().position(|h| h.id == id).unwrap_or(0);
-        (1..hands.len())
-            .map(|k| &hands[(at + k) % hands.len()])
-            .find(|v| self.open_hand(&v.id).is_some_and(|h| self.hand_needs_you(h) && h.id != id))
-            .map(|v| v.id.clone())
-    }
-
     pub(super) fn answer_write(&mut self, cmd: Command) -> bool {
         match self.req(cmd) {
             Response::Err { message } => {
@@ -704,41 +684,27 @@ impl App {
         }
     }
 
-    /// Sends one answer at once (T-1633). On success the hand folds, its
-    /// draft goes, and the cursor moves to the next hand that waits on the
-    /// person, or, with none left, back to the asker's conversation.
+    /// Sends one answer at once (T-1633).
     fn send_answer(&mut self, answer: AnswerInput) {
-        let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else { return };
-        let ticket = s.ticket;
+        let Some((s, _)) = self.sheet_hand() else { return };
+        let (ticket, operation) = (s.ticket, s.operation);
         let id = answer.id.clone();
         let sent = self.answer_write(Command::SendHandAnswers {
             ticket,
-            operation: s.operation,
+            operation,
             answers: vec![answer],
         });
-        if !sent {
-            return;
+        if sent {
+            self.after_send(ticket, &id);
         }
-        self.after_send(ticket, &id, &h);
     }
 
-    /// A send landed: the hand folds, its draft goes, and the cursor moves
-    /// to the next hand that waits on the person, or, with none left, back
-    /// to the asker's conversation.
-    pub(super) fn after_send(&mut self, ticket: Ulid, id: &str, h: &OpenHand) {
+    /// Fold the editor and keep the cursor on the hand. Its rail row stays
+    /// for this visit, including after delivery closes the hand.
+    pub(super) fn after_send(&mut self, ticket: Ulid, id: &str) {
         self.answers.sheet = None;
         self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == id));
-        match self.next_open_ask(id) {
-            Some(next) => self.focus_answer(&next),
-            None => {
-                // Back to the conversation the hand came from (T-1633): the
-                // page restores where its reader was (`return_to`).
-                if let Some(at) = self.asking_session_row(ticket, h) {
-                    self.screen = Screen::Ticket { ticket, rail_idx: at };
-                    self.ctx_dirty();
-                }
-            }
-        }
+        self.ctx_dirty();
     }
 
     /// The answer a row's choice sends, the note with it where one goes.

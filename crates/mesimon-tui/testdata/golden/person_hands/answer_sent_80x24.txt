@@ -10,15 +10,15 @@
   ! How many copies should we print?
   ! What should the back cover say?
 
-  SESSIONS                                                                   1
-
- ✓ ᐱ agy                                                                   >1y
-
   PREVIEW
 
- ▎ ! agy raised a hand  >1y ∙ 2 choices                            enter answer
- ▎ How many copies should we print?
- ▎ A short run costs 5 cents more a copy.
+ ▎ ! agy raised a hand  >1y ∙ sending to agy
+ ▎ Which paper for the winter catalogue?
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
+ ╰─▸ Your answer  >1y
+     Recycled matte
+     Note: The client wants it premium.
 
 
- enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys
+
+ jk select row ∙ r rename ∙ d delete                                     ? keys

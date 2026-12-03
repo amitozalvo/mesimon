@@ -301,8 +301,34 @@ def held_wake(output):
     check_held_wake(page.keep("9-held", "!1", "Coordinate the release", HELD_REASON))
 
 
+def answer_selection(output):
+    key = "T-1"
+    paper = "Which paper for the winter catalogue?"
+    print_run = "How many copies should we print?"
+
+    def open_hands():
+        ticket = next(t for t in board()["tickets"] if t["short_key"] == key)
+        return [h["reason"] for h in ticket.get("open_hands", [])]
+
+    wait(open_hands, lambda hands: hands == [paper, print_run], "both catalogue asks")
+    page = Page(output, 120, 30)
+    page.select(key)
+    page.see("NEEDS YOU")
+    page.keys("Up", "Up", "Enter")
+    page.keep("11-choices", f"▎ {paper}", "1  Recycled matte", "2  Silk")
+    time.sleep(0.35)  # Clear the held-key guard on terminals without repeat events.
+    page.keys("1")
+    receipt = wait(lambda: delivered(key), bool, "the paper answer delivered to the asker")[0]
+    assert receipt["reason"] == paper and receipt["responses"][0]["text"] == "Recycled matte"
+    assert open_hands() == [print_run]
+    page.keep("11-answered", f"▎ {paper}", "answered", "Your answer", "Recycled matte")
+    page.keys("Down")
+    page.keep("11-next", f"▎ {print_run}")
+
+
 if __name__ == "__main__":
-    rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake}
+    rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake,
+            "11": answer_selection}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
     parser.add_argument("output", type=Path, help="directory outside the disposable board")
