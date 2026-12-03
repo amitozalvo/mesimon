@@ -10195,6 +10195,10 @@ fn golden_ticket_rail_scrolls_as_a_list_120() {
     use ratatui::crossterm::event::MouseEventKind;
     let mut app = app_long_rail();
     let lines = render(&app, 120, 30);
+    // Keep the mascot's first frame through the long walk, even under load.
+    let (key, _) = app.creature_clock.get().expect("the rail mascot has a frame");
+    app.creature_clock
+        .set(Some((key, std::time::Instant::now() + std::time::Duration::from_secs(3600))));
     assert!(lines.iter().any(|l| l.contains("↓ ") && l.contains(" below")), "{lines:#?}");
     assert!(!lines.iter().any(|l| l.contains(" above")), "{lines:#?}");
     golden("ticket_rail_session_120x30", &lines);

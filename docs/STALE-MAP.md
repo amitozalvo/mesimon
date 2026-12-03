@@ -60150,4 +60150,6 @@ On Blue the first correction brought the breadcrumb's `m` flush to the
 colour change. The owner wanted one blank on the title's ground and one on
 the next section's ground. The rendered frame checks both blank cells and
 the `m` on the next section's ground. When the breadcrumb only fits flush,
-it stays visible. The status marks follow the actual rendered width.
+it stays visible. The status marks follow the actual rendered width. The
+long rail snapshot holds the mascot's first frame so the note walk can
+cross an animation tick under parallel tests without changing the picture.
