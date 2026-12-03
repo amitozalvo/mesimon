@@ -25,6 +25,9 @@ worker to run the named command and check its receipt and crown wake.
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
 
+Case `crown-wake-clarify` queues a clarify behind the same menu, then verifies
+two separate native inputs and renewal of the original hand.
+
 Case `crown-quota` replays agy's quota Stop for a watched worker and checks
 the live crown's wake and the reset detail in its ticket read.
 
@@ -66,7 +69,7 @@ COMMAND_CASES = {
     "crown-clear-background": ("/clear", ("background",)),
 }
 CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
-         "background-ask", "crown-wake", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
+         "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -299,7 +302,7 @@ class Case:
                    MESIMON_AGY_BIN=binary,
                    # A rig's board makes no sound and posts no banner.
                    MESIMON_NOTIFY="off", MESIMON_SOUND="off")
-        if result["case"] in ("ask-receipt", "crown-wake", "crown-unconfirmed", *COMMAND_CASES):
+        if result["case"] in ("ask-receipt", "crown-wake", "crown-wake-clarify", "crown-unconfirmed", *COMMAND_CASES):
             # The receiving seat is live. The other seat supplies the wire event.
             fixture = guard.root / "fixture-claude"
             fixture.write_text("#!/bin/sh\nexec sleep 600\n")
@@ -381,7 +384,7 @@ class Case:
         if self.result["case"] in ("october", "november"):
             self.check_upload(self.result["case"])
             return
-        if self.result["case"] in ("crown-wake", "crown-quota", "crown-unconfirmed"):
+        if self.result["case"] in ("crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed"):
             self.check_crown_wake()
             return
         proposal = self.result["case"] == "crown-proposal"
@@ -762,7 +765,8 @@ class Case:
         self.pane = None
         # This case checks prompt transport. agy 1.5.18's Gemini endpoint
         # rejects the board's answer_agent schema (answers has no items).
-        self.request("set_mcp_tools", on=False)
+        clarify = self.result["case"] == "crown-wake-clarify"
+        self.request("set_mcp_tools", on=clarify)
         self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
         title = ("Reply READY. On a later worker stop, summarize its cause in one sentence."
@@ -770,6 +774,10 @@ class Case:
                  "Reply READY with no tools. When the board later says a ticket did not confirm "
                  "an ask, reply with one line: LOST, then that ask's id, using no tools."
                  if self.result["case"] == "crown-unconfirmed" else "Reply READY with no tools.")
+        if clarify:
+            title = ("Ask the person which paper stock to order using a question hand. "
+                     "When they name the printer, renew that same hand with paper choices for it. "
+                     "A worker wake only needs a brief acknowledgement.")
         crown = self.request("create_ticket", column="TODO", title=title,
                              workspace="shared_checkout")["id"]
         if self.args.model:
@@ -825,6 +833,16 @@ class Case:
             for r in read_transcript(self.state / "activity.jsonl")), 30)
         time.sleep(2)  # More than a fresh composer sample.
         self.mark("model menu holds the wake", menu_open() and not events("crown_wake_sent"))
+        if clarify:
+            def crown_ticket():
+                return next(t for t in self.client.board()["tickets"] if t["id"] == crown)
+
+            hand, = [h for h in crown_ticket()["open_hands"] if h.get("ask", {}).get("kind") == "question"]
+            words = "The printer is a Zebra ZD421. Which stock fits?"
+            expected = (words + "\n" + "\n".join("> " + line for line in hand["reason"].splitlines())
+                        + "\nUpdate this ask or withdraw it if resolved.")
+            self.request("send_hand_answers", ticket=crown, operation=str(uuid.uuid4()),
+                         answers=[dict(id=hand["id"], revision=hand["revision"], kind="clarify", text=words)])
         self.tm("send-keys", "-t", self.pane, "Escape")
         try:
             self.wait("crown wake acknowledged", lambda: events("crown_wake_delivered"), 30)
@@ -837,6 +855,18 @@ class Case:
         native = [r for r in rows if r.get("type") == "USER_INPUT" and self.nonce in r.get("content", "")]
         self.mark("one native wake and one receipt", len(native) == 1
                   and len(events("crown_wake_sent")) == len(events("crown_wake_delivered")) == 1)
+        if clarify:
+            renewed = self.wait("same hand renewed after both sends", lambda: next(
+                (h for h in crown_ticket()["open_hands"] if h["id"] == hand["id"]
+                 and h["revision"] > hand["revision"] and h["status"] == "open"), None),
+                self.args.timeout)
+            rows = read_transcript(path)
+            inputs = [text for _, text in user_inputs(rows)]
+            woke = [text for text in inputs if self.nonce in text]
+            self.mark("separate wake and complete clarify in the original conversation",
+                      inputs.count(expected) == 1 and len(woke) == 1 and words not in woke[0],
+                      {"inputs": inputs, "renewed": renewed["id"]})
+            self.mark("selected crown model", {r["model"] for r in rows if r.get("model")} == {self.args.model})
         self.result["model"] = ", ".join(sorted({r["model"] for r in rows if r.get("model")}))
 
     def check_unconfirmed_wake(self, crown, path):
@@ -1166,10 +1196,10 @@ def run(repo, args, parser):
     print(f"agy rig: {', '.join(cases)}; {'live' if args.live else 'no model call'}", flush=True)
     if args.lay:
         return 0
-    if {"crown-tools", "crown-proposal"}.intersection(cases) and (not args.live or not args.model):
+    if {"crown-tools", "crown-proposal", "crown-wake-clarify"}.intersection(cases) and (not args.live or not args.model):
         parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
-                  "crown-wake", "crown-quota", "crown-unconfirmed", "october",
+                  "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "october",
                   "november"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")

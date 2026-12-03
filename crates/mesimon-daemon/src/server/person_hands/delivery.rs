@@ -15,6 +15,33 @@ pub(in crate::server) struct Batch {
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
 }
+/// Only the writer transfers a live seat between these input stages.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::server) enum HandWorker {
+    Probe(Uuid),
+    Paste(Uuid),
+}
+
+/// Every background input job reports its terminal outcome, including during unwind.
+struct AnswerReport(Sender<Msg>, Option<Msg>);
+
+impl Drop for AnswerReport {
+    fn drop(&mut self) {
+        if let Some(message) = self.1.take() {
+            let _ = self.0.send(message);
+        }
+    }
+}
+
+fn answer_worker(tx: Sender<Msg>, failure: Msg, run: impl FnOnce() -> Msg + Send + 'static) {
+    let mut report = AnswerReport(tx, Some(failure));
+    let _ = std::thread::Builder::new().spawn(move || {
+        let message = run();
+        report.1 = Some(message);
+        drop(report);
+    });
+}
+
 impl Daemon {
     pub(in crate::server) fn batch(&self, ticket: Ulid, operation: Uuid) -> Option<Batch> {
         let mut members: Vec<_> = self
@@ -162,9 +189,14 @@ impl Daemon {
             self.awaiting_hand_input.remove(&b.operation);
         }
     }
+    fn answer_in_window(&self, op: Uuid) -> bool {
+        self.answer_attempts.get(&op).is_some_and(|when| when.elapsed() < Duration::from_secs(30))
+    }
+
     pub(in crate::server) fn hand_input_allowed(&self, ticket: Ulid, op: Uuid) -> bool {
         let Some(b) = self.batch(ticket, op) else { return false };
-        if self.control_dialog_request(b.dest.session).is_some()
+        if !self.answer_in_window(op)
+            || self.control_dialog_request(b.dest.session).is_some()
             || self.fill_pending(b.dest.session)
         {
             return false;
@@ -214,6 +246,21 @@ impl Daemon {
             && self.hand_recipient(b.dest.session).as_ref() == Some(&b.dest)
     }
 
+    /// The worker can outlive its receipt or timeout. Conversely, a successful
+    /// worker can finish before the provider confirms the words it received.
+    pub(in crate::server) fn hand_input_reserved(&self, id: Uuid) -> bool {
+        self.hand_workers.contains_key(&id)
+            || self.board.session(id).and_then(|s| self.board.ticket(s.ticket)).is_some_and(|t| {
+                t.open_hands.iter().any(|h| {
+                    h.status == "sending"
+                        && h.responses.last().is_some_and(|r| {
+                            r.recipient.as_ref().is_some_and(|dest| dest.session == id)
+                                && self.answer_attempts.contains_key(&r.operation)
+                        })
+                })
+            })
+    }
+
     /// The asker takes these words now, by the wider test a queued ask and
     /// the crown's wake read (`session_takes_words`, T-599): idle at its
     /// composer while background tasks run counts (T-1659), a limit does
@@ -221,6 +268,8 @@ impl Daemon {
     fn ready_for_answer(&self, b: &Batch) -> bool {
         let id = b.dest.session;
         self.asker_available(b)
+            && !self.hand_input_reserved(id)
+            && !(self.wake_sample == Some(id) && !self.crown_wakes.is_empty())
             && !self.crown_review_pending(id)
             && self.session_takes_words(id)
             && !self.owed.contains_key(&id)
@@ -242,17 +291,18 @@ impl Daemon {
         let mut occupied = std::collections::HashSet::new();
         for (t, op, _) in self.answer_operations("sending") {
             let Some(b) = self.batch(t, op) else { continue };
-            let expired = self
-                .answer_attempts
-                .get(&op)
-                .is_none_or(|when| when.elapsed() >= Duration::from_secs(30));
+            let expired = !self.answer_in_window(op);
             use super::super::mesophon::decisions::HandAuthority;
             let authority = self.batch_authority(&b);
-            if authority == HandAuthority::Elsewhere {
-                continue;
-            }
-            if authority == HandAuthority::Held {
-                occupied.insert(b.dest.session);
+            if matches!(authority, HandAuthority::Elsewhere | HandAuthority::Held) {
+                // A held remote operation keeps its durable status. Once the
+                // permit expires it can no longer send on this host.
+                if expired {
+                    self.answer_attempts.remove(&op);
+                }
+                if authority == HandAuthority::Held {
+                    occupied.insert(b.dest.session);
+                }
                 continue;
             }
             if authority == HandAuthority::Revoked {
@@ -311,7 +361,7 @@ impl Daemon {
             }
             if !occupied.insert(b.dest.session)
                 || !self.ready_for_answer(&b)
-                || self.answer_probes.contains(&op)
+                || self.answer_forge_reads.contains(&(b.dest.session, op))
             {
                 continue;
             }
@@ -319,60 +369,111 @@ impl Daemon {
                 self.set_batch(&b, "queued", "unsafe_input", None);
                 continue;
             }
-            let rec = self.board.session(b.dest.session).expect("ready answer has a session");
-            let sid = rec.sid16();
-            let key = rec.pane_key.clone();
-            let kind = rec.kind;
-            let crown = (kind == SessionKind::Agy
-                && self.board.crown_holder().is_some_and(|t| t.id == b.ticket))
-            .then(|| rec.clone());
-            let native = self.mod_speaks(rec.id, "submit");
-            let tx = self.tx.clone();
-            let backend = self.backend.clone();
-            let repo = self.paths.repo_root.clone();
-            let cli_path = self.shell_env.path.clone();
-            self.answer_probes.insert(op);
-            std::thread::spawn(move || {
-                let result = if !check_targets(&repo, cli_path.as_deref(), &b.checks) {
-                    Probe::Stale
-                } else if native {
-                    Probe::Native
-                } else {
-                    let pane = steer::target(&backend, &sid, key.as_deref()).ok();
-                    match pane {
-                        Some(pane)
-                            if backend.has_clients(&format!("={sid}")).ok() == Some(false) =>
-                        {
-                            match backend.capture_input_screen(&pane) {
-                                Ok(s)
-                                    if crown.is_some()
-                                        && crate::plan_dialog::survey_on_screen(
-                                            &s.lines.join("\n"),
-                                        ) =>
-                                {
-                                    Probe::Survey
-                                }
-                                Ok(s)
-                                    if answer_box_empty(kind, &s)
-                                        && !crown.as_ref().is_some_and(|r| {
-                                            crate::agents::agy::artifacts::holds_input(r, &s)
-                                        }) =>
-                                {
-                                    Probe::Pane(pane)
-                                }
-                                _ => Probe::Busy,
+            if b.checks.is_empty() {
+                self.probe_answer(b);
+            } else {
+                let repo = self.paths.repo_root.clone();
+                let path = self.shell_env.path.clone();
+                self.answer_forge_reads.insert((b.dest.session, op));
+                answer_worker(
+                    self.tx.clone(),
+                    Msg::AnswerTargetsRead(b.clone(), false),
+                    move || {
+                        let ok = check_targets(&repo, path.as_deref(), &b.checks);
+                        Msg::AnswerTargetsRead(b, ok)
+                    },
+                );
+            }
+        }
+    }
+
+    pub(in crate::server) fn answer_targets_read(&mut self, b: Batch, ok: bool) {
+        self.answer_forge_reads.remove(&(b.dest.session, b.operation));
+        if !self.ready_for_answer(&b)
+            || !self.board.ticket(b.ticket).is_some_and(|t| {
+                t.open_hands.iter().any(|h| {
+                    h.status == "queued"
+                        && h.responses.last().is_some_and(|r| r.operation == b.operation)
+                })
+            })
+            || self.batch_authority(&b) != super::super::mesophon::decisions::HandAuthority::Allowed
+        {
+            return;
+        }
+        if ok {
+            self.probe_answer(b);
+        } else {
+            self.set_batch(&b, "queued", "stale", None);
+        }
+    }
+
+    fn probe_answer(&mut self, b: Batch) {
+        let rec = self.board.session(b.dest.session).expect("ready answer has a session");
+        let sid = rec.sid16();
+        let key = rec.pane_key.clone();
+        let kind = rec.kind;
+        let crown = (kind == SessionKind::Agy
+            && self.board.crown_holder().is_some_and(|t| t.id == b.ticket))
+        .then(|| rec.clone());
+        let native = self.submits_here(rec.id);
+        let tx = self.tx.clone();
+        let backend = self.backend.clone();
+        self.hand_workers.insert(b.dest.session, HandWorker::Probe(b.operation));
+        answer_worker(tx, Msg::AnswerProbed(b.clone(), key.clone(), Probe::Busy), move || {
+            let result = if native {
+                Probe::Native
+            } else {
+                let pane = steer::target(&backend, &sid, key.as_deref()).ok();
+                match pane {
+                    Some(pane) if backend.has_clients(&format!("={sid}")).ok() == Some(false) => {
+                        match backend.capture_input_screen(&pane) {
+                            Ok(s)
+                                if crown.is_some()
+                                    && crate::plan_dialog::survey_on_screen(
+                                        &s.lines.join("\n"),
+                                    ) =>
+                            {
+                                Probe::Survey
                             }
+                            Ok(s)
+                                if answer_box_empty(kind, &s)
+                                    && !crown.as_ref().is_some_and(|r| {
+                                        crate::agents::agy::artifacts::holds_input(r, &s)
+                                    }) =>
+                            {
+                                Probe::Pane(pane)
+                            }
+                            _ => Probe::Busy,
                         }
-                        _ => Probe::Busy,
                     }
-                };
-                let _ = tx.send(Msg::AnswerProbed(b, key, result));
-            });
+                    _ => Probe::Busy,
+                }
+            };
+            Msg::AnswerProbed(b, key, result)
+        });
+    }
+
+    pub(in crate::server) fn finish_answer_probe(
+        &mut self,
+        b: Batch,
+        key: Option<String>,
+        probe: Probe,
+    ) {
+        let id = b.dest.session;
+        if self.hand_workers.get(&id) != Some(&HandWorker::Probe(b.operation)) {
+            return;
+        }
+        self.hand_workers.remove(&id);
+        // A bridge can appear, refuse Submit or be interrupted while probing.
+        if matches!(probe, Probe::Native) == self.submits_here(id) {
+            self.answer_probed(b, key, probe);
+        }
+        if !self.crown_wakes.is_empty() && !self.hand_input_reserved(id) {
+            self.drain_crown_wakes(None);
         }
     }
 
     pub(in crate::server) fn answer_probed(&mut self, b: Batch, key: Option<String>, probe: Probe) {
-        self.answer_probes.remove(&b.operation);
         if !self.board.ticket(b.ticket).is_some_and(|t| {
             t.open_hands.iter().any(|h| {
                 h.status == "queued"
@@ -403,10 +504,6 @@ impl Daemon {
                 return;
             }
             Probe::Pane(_) => self.agy_survey_gone(id),
-            Probe::Stale => {
-                self.set_batch(&b, "queued", "stale", None);
-                return;
-            }
             _ => {}
         }
         let mut hands =
@@ -456,7 +553,8 @@ impl Daemon {
             let guarded = b.origin.is_some();
             let sid = rec.sid16();
             let kind = rec.kind;
-            std::thread::spawn(move || {
+            self.hand_workers.insert(id, HandWorker::Paste(b.operation));
+            answer_worker(tx.clone(), Msg::AnswerPasted(b.clone(), false), move || {
                 let result = if guarded {
                     key.as_deref()
                         .ok_or_else(|| anyhow::anyhow!("original pane unavailable"))
@@ -480,10 +578,20 @@ impl Daemon {
                 } else {
                     backend.paste_text(&pane, &b.words)
                 };
-                if result.is_err() {
-                    let _ = tx.send(Msg::AnswerUnknown(b));
-                }
+                Msg::AnswerPasted(b, result.is_ok())
             });
+        }
+    }
+
+    pub(in crate::server) fn answer_pasted(&mut self, b: Batch, sent: bool) {
+        if self.hand_workers.get(&b.dest.session) == Some(&HandWorker::Paste(b.operation)) {
+            self.hand_workers.remove(&b.dest.session);
+            if self.board.crown == Some(b.ticket) {
+                self.crown_hand_sample = Some((b.dest.session, self.pane_gen));
+            }
+            if !sent {
+                self.answer_unknown(b);
+            }
         }
     }
 
@@ -530,10 +638,7 @@ impl Daemon {
         if authority == HandAuthority::Allowed
             && self.asker_available(&b)
             && self.board.session(id).is_some_and(|s| s.pane_key == b.pane)
-            && self
-                .answer_attempts
-                .get(&op)
-                .is_some_and(|when| when.elapsed() < Duration::from_secs(30))
+            && self.answer_in_window(op)
         {
             return true;
         }
@@ -824,7 +929,6 @@ pub(in crate::server) fn check_targets(
 pub(in crate::server) enum Probe {
     Survey,
     Busy,
-    Stale,
     Native,
     Pane(String),
 }

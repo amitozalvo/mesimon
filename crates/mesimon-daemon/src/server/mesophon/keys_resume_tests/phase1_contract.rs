@@ -257,7 +257,7 @@ fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores
     assert_eq!(restored.status, "open");
     assert!(restored.revision > saved.revision);
     assert_eq!(restored.operations.last().unwrap().receipt.status, "not_sent");
-    assert!(d.answer_probes.is_empty());
+    assert!(d.hand_workers.is_empty());
     let again = store::load(&d.paths).unwrap().board.ticket(t).unwrap().open_hands[0].clone();
     assert_eq!(*restored, again);
 }
@@ -464,12 +464,18 @@ fn paired_hand_dispatch_rechecks_the_original_grant_at_each_input_edge() {
         let codex =
             matches!(edge, "codex parked" | "runtime mailbox" | "runtime allowed" | "after paste");
         let s = &mut d.board.sessions[0];
+        if !codex {
+            s.road = Road::Mod;
+        }
         if codex {
             s.kind = SessionKind::Codex;
             s.codex_thread_id = Some("original".into());
         }
         s.confidence = mesimon_core::board::Confidence::High;
         s.pane_key = Some("%1".into());
+        if !codex {
+            d.mod_next(sid, None, Some("%1".into()), vec!["submit".into()]);
+        }
         let conversation = d.hand_recipient(sid).unwrap().conversation;
         seed(
             &mut d,
@@ -581,7 +587,7 @@ fn hand_v2_parked_original_can_hold_words_but_a_replacement_never_takes_them() {
     let op = serde_json::from_value(req["operation"].clone()).unwrap();
     assert_eq!(phone.send(&mut d, req)["summary"]["status"], "queued");
     d.drain_hand_answers();
-    assert!(d.answer_probes.is_empty());
+    assert!(d.hand_workers.is_empty());
     assert!(!d.hand_input_allowed(t, op));
     d.answer_probed(
         d.batch(t, op).unwrap(),
@@ -687,6 +693,8 @@ fn hand_v2_original_conversation_receives_each_reply_once() {
     ] {
         let (_dir, mut d, _rx, t, sid) = bed(true);
         d.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+        d.board.sessions[0].road = Road::Mod;
+        d.mod_next(sid, None, None, vec!["submit".into()]);
         let mut h = ordinary_hand(&d, sid, "h", kind);
         if kind == "plain" {
             h.as_object_mut().unwrap().remove("ask");
@@ -748,6 +756,8 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
     for outcome in ["deliver", "revoked", "sending"] {
         let (_dir, mut before, _rx, t, sid) = bed(true);
         before.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+        before.board.sessions[0].road = Road::Mod;
+        before.mod_next(sid, None, None, vec!["submit".into()]);
         let hand = ordinary_hand(&before, sid, "q", "question");
         seed(&mut before, t, json!([hand]));
         let mut phone = Phone::connect(&mut before);
@@ -771,6 +781,7 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
         }
         d.control.identity = before.control.identity.take();
         if outcome == "deliver" {
+            d.mod_next(sid, None, None, vec!["submit".into()]);
             d.answer_probed(d.batch(t, op).unwrap(), None, Probe::Native);
             let Response::ModFrames { frames } = d.mod_next(sid, None, None, vec!["submit".into()])
             else {
@@ -791,7 +802,7 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
             }
         }
         d.drain_hand_answers();
-        assert!(d.answer_probes.is_empty());
+        assert!(d.hand_workers.is_empty());
         assert!(d.mod_unhanded(sid).is_empty());
     }
 }

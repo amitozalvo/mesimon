@@ -149,6 +149,7 @@ impl Daemon {
             || rec.agy_review_count > 0
             || rec.agy_parked_review.is_some()
             || self.owed.contains_key(&id)
+            || self.hand_input_reserved(id)
             || self.queued.iter().any(|q| q.ticket == ticket)
             || self.fill_pending(id)
             || self.control_dialog_request(id).is_some()

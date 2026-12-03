@@ -593,7 +593,8 @@ enum Msg {
     AnswerLocated(ulid::Ulid, String, u64, mesimon_core::person_hand::Occurrence),
     AgySurveySkipped(uuid::Uuid, String, bool),
     AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
-    AnswerUnknown(person_hands::delivery::Batch),
+    AnswerTargetsRead(person_hands::delivery::Batch, bool),
+    AnswerPasted(person_hands::delivery::Batch, bool),
     HandInputPermit(ulid::Ulid, uuid::Uuid, std::sync::mpsc::SyncSender<bool>),
     AnswerChecked(
         Envelope,
@@ -1237,14 +1238,19 @@ pub struct Daemon {
     /// is idle. Kept in `crown.json` (T-602), so a restart loses none.
     /// Uncrowning drops them.
     crown_wakes: Tracked<Vec<CrownWake>>,
-    /// The wake a Codex crown's box holds and has not entered (T-918,
-    /// `crownwake::Entering`): told at its Enter, owed again if the box
-    /// never sends it. Kept in `crown.json`.
-    answer_probes: std::collections::HashSet<uuid::Uuid>,
+    hand_workers: HashMap<uuid::Uuid, person_hands::delivery::HandWorker>,
+    answer_forge_reads: std::collections::HashSet<(uuid::Uuid, uuid::Uuid)>,
+    /// While an eligible physical wake waits for a fresh sample, a hand cannot start a probe.
+    wake_sample: Option<uuid::Uuid>,
+    /// A sample begun before the crown's hand worker finished can still show an empty box.
+    crown_hand_sample: Option<(uuid::Uuid, u64)>,
     answer_attempts: HashMap<uuid::Uuid, Instant>,
     /// Paired operations which have not crossed a provider input edge this boot.
     awaiting_hand_input: std::collections::HashSet<uuid::Uuid>,
     verified_answers: Vec<person_hands::delivery::ForgeCheck>,
+    /// The wake a Codex crown's box holds and has not entered (T-918,
+    /// `crownwake::Entering`): told at its Enter, owed again if the box
+    /// never sends it. Kept in `crown.json`.
     crown_wake_entering: Tracked<Option<crownwake::Entering>>,
     /// The crown's wakes whose `submit` frame its bridge took (T-990): told
     /// at the take, as a paste is at the paste, and kept by frame only for
@@ -2107,7 +2113,8 @@ pub fn run(paths: Paths) -> Result<()> {
             | Msg::AgySurveySkipped(..)
             | Msg::AnswerProbed(..)
             | Msg::HandInputPermit(..)
-            | Msg::AnswerUnknown(..)
+            | Msg::AnswerPasted(..)
+            | Msg::AnswerTargetsRead(..)
             | Msg::AnswerChecked(..) => "ticket answer".into(),
             Msg::AskerReplied(..) => "reply to asking session".into(),
             Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
@@ -2175,11 +2182,12 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.record_answer_location(ticket, &id, ms, location)
             }
             Msg::AgySurveySkipped(id, pane, sent) => d.agy_survey_skipped(id, pane, sent),
-            Msg::AnswerProbed(batch, key, probe) => d.answer_probed(batch, key, probe),
+            Msg::AnswerProbed(batch, key, probe) => d.finish_answer_probe(batch, key, probe),
             Msg::HandInputPermit(t, op, reply) => {
                 let _ = reply.send(d.permit_hand_input(t, op));
             }
-            Msg::AnswerUnknown(batch) => d.answer_unknown(batch),
+            Msg::AnswerPasted(batch, sent) => d.answer_pasted(batch, sent),
+            Msg::AnswerTargetsRead(batch, ok) => d.answer_targets_read(batch, ok),
             Msg::AnswerChecked(env, specs, reply, stream, ok) => {
                 let resp = if ok {
                     d.verified_answers = specs;
@@ -2732,7 +2740,10 @@ impl Daemon {
             peer_seq: 0,
             peer_wait: None,
             crown_wakes: Default::default(),
-            answer_probes: Default::default(),
+            hand_workers: Default::default(),
+            answer_forge_reads: Default::default(),
+            wake_sample: None,
+            crown_hand_sample: None,
             answer_attempts: Default::default(),
             awaiting_hand_input: Default::default(),
             verified_answers: Vec::new(),
@@ -8383,7 +8394,7 @@ impl Daemon {
             };
         }
         let id = rec.id;
-        if self.owed.contains_key(&id) {
+        if self.owed.contains_key(&id) || self.hand_input_reserved(id) {
             return Response::Err {
                 message: "a prompt is already waiting for this session".into(),
             };
@@ -13361,22 +13372,7 @@ impl Daemon {
             return Some(WakeHold::Ack);
         }
         match self.seat_of(crown) {
-            // The hand road commits "sending" before it dispatches its paste.
-            // Its own receipt, failed send or timeout retires that reservation.
-            QueuedSeat::Pane(id)
-                if self.session_kind(id) == SessionKind::Agy
-                    && self.board.ticket(crown).is_some_and(|t| {
-                        t.open_hands.iter().any(|h| {
-                            h.status == "sending"
-                                && h.responses
-                                    .last()
-                                    .and_then(|r| r.recipient.as_ref())
-                                    .is_some_and(|dest| dest.session == id)
-                        })
-                    }) =>
-            {
-                Some(WakeHold::Ack)
-            }
+            QueuedSeat::Pane(id) if self.hand_input_reserved(id) => Some(WakeHold::Ack),
             QueuedSeat::Pane(id)
                 if self.crown_review_pending(id) || !self.session_takes_words(id) =>
             {
@@ -13655,6 +13651,7 @@ impl Daemon {
     /// overrun whose turn is over (`drop_stale_overruns`, T-1639). Each
     /// drop runs whatever the other found.
     fn drain_crown_wakes(&mut self, landed: Option<u64>) -> bool {
+        self.wake_sample = None;
         let lost = self.lose_entering();
         let dropped = self.drop_archived_forge();
         let stale = self.drop_stale_overruns();
@@ -13736,7 +13733,10 @@ impl Daemon {
             let Some(sid) = self.board.session(id).map(|s| s.sid16()) else {
                 return false;
             };
-            if landed.is_none() || self.person_read_at(&sid) != landed {
+            if landed.is_none() || self.person_read_at(&sid) != landed
+                || self.crown_hand_sample == Some((id, self.pane_gen))
+            {
+                self.wake_sample = Some(id);
                 self.want_person(&sid);
                 return false;
             }
@@ -18731,6 +18731,10 @@ impl Daemon {
         let Some(rec) = self.board.pane_target(ticket) else {
             return Err("no live agent session on this ticket — start or wake one first".into());
         };
+        if self.hand_input_reserved(rec.id) {
+            self.refuse_before_keys(rec.id, ticket, PROMPT_WAITING);
+            return Err(PROMPT_WAITING.into());
+        }
         let agy_reviewing = rec.kind == SessionKind::Agy && rec.agy_review_count > 0;
         if rec.observe_only() {
             return Err("external session — resume it to take over before sending a prompt".into());
@@ -19127,7 +19131,11 @@ impl Daemon {
         if text.strip_prefix('!').is_some_and(|body| body.trim().is_empty()) {
             return Err("enter a shell command after `!`".into());
         }
-        if rec.pending_submit || self.owed.contains_key(&id) {
+        // The hand already committed its own sending state on this writer turn.
+        if rec.pending_submit
+            || self.owed.contains_key(&id)
+            || (ack.word != Ack::HAND_ANSWER.word && self.hand_input_reserved(id))
+        {
             let why = if self.brief_parked(id) { BRIEF_WAITING } else { PROMPT_WAITING };
             self.refuse_before_keys(id, ticket, why);
             return Err("a prompt is already waiting for this session".into());
@@ -20048,6 +20056,9 @@ impl Daemon {
             (None, QueuedSeat::Pane(_)) if accept_plan => String::new(),
             // A seat that never took a prompt (T-603): blank is its brief.
             (None, QueuedSeat::Pane(id) | QueuedSeat::Wake(id)) if self.unprompted(*id) => {
+                if self.hand_input_reserved(*id) {
+                    return Response::Err { message: PROMPT_WAITING.into() };
+                }
                 self.forget_queued(ticket, "queued_ask_dropped", "local", "person");
                 return self.send_brief(ticket, seat, plan);
             }
@@ -20325,6 +20336,12 @@ impl Daemon {
         plan: bool,
         immediately: bool,
     ) -> Response {
+        if let QueuedSeat::Pane(id) = seat {
+            if self.hand_input_reserved(id) {
+                self.refuse_before_keys(id, ticket, PROMPT_WAITING);
+                return Response::Err { message: PROMPT_WAITING.into() };
+            }
+        }
         match seat {
             // Plan mode on a Codex pane (T-847) is `/plan` typed ahead of
             // the words, in the pane it is: no relaunch, unless a tier
@@ -21016,6 +21033,9 @@ impl Daemon {
     /// for a whole drain pass (`drain_queued` reads nothing it changes).
     fn queued_target_ready_in(&self, q: &QueuedAsk, reaping: &[ulid::Ulid]) -> bool {
         if let QueuedSeat::Pane(id) = q.seat {
+            if self.hand_input_reserved(id) {
+                return false;
+            }
             if self.board.session(id).is_some_and(SessionRecord::agy_starting) {
                 return false;
             }
@@ -22018,6 +22038,9 @@ impl Daemon {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
+            if self.hand_input_reserved(id) {
+                return Response::Err { message: format!("{PROMPT_WAITING} ∙ the words stay queued") };
+            }
             if self.board.session(id).is_some_and(SessionRecord::agy_starting) {
                 return Response::Err {
                     message: "agy is starting ∙ the words stay queued".into()

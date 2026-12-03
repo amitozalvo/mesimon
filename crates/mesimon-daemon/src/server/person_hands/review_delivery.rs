@@ -804,10 +804,10 @@ fn an_answer_reaches_an_asker_idle_on_background_tasks_but_not_one_stopped_on_a_
     d.board.sessions[0].set_state(SessionState::Throttled);
     assert!(!d.ready_for_answer(&b), "a limit holds the words");
     d.drain_hand_answers();
-    assert!(!d.answer_probes.contains(&op));
+    assert!(!d.hand_workers.contains_key(&sid));
     d.board.sessions[0].set_state(SessionState::Idle { stop_reason: StopReason::Background });
     d.drain_hand_answers();
-    assert!(d.answer_probes.contains(&op), "the dispatch probe went out");
+    assert_eq!(d.hand_workers.get(&sid), Some(&HandWorker::Probe(op)));
     assert_eq!(member_stamps(&d, ticket, op)[0].2, "queued");
 }
 
@@ -830,4 +830,185 @@ fn hand_v2_expired_local_submit_leaves_only_the_confirmed_resend() {
     assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
     d.answer_probed(d.batch(ticket, again).unwrap(), Some("%1".into()), Probe::Native);
     assert_eq!(d.mod_unhanded(sid).len(), 1);
+}
+
+#[test]
+fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
+    for road in ["hooks", "mod", "interrupted mod", "refused mod", "codex", "agy"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, _, rx) = daemon(dir.path());
+        let queued = d.queued.pop().unwrap();
+        let rec = &mut d.board.sessions[0];
+        let (ticket, sid) = (rec.ticket, rec.id);
+        let key = Some("100:%1".to_owned());
+        rec.pane_key = key.clone();
+        rec.confidence = Confidence::High;
+        rec.claude_session_id = Some(Uuid::new_v4());
+        if road == "codex" {
+            rec.kind = SessionKind::Codex;
+            rec.codex_thread_id = Some("original".into());
+        } else if road == "agy" {
+            rec.kind = SessionKind::Agy;
+            rec.agy_conversation_id = Some("original".into());
+        } else if road.ends_with("mod") {
+            rec.road = Road::Mod;
+            if road == "interrupted mod" {
+                rec.set_state(SessionState::Idle { stop_reason: StopReason::Interrupted });
+            }
+            d.mod_next(sid, None, key.clone(), vec!["submit".into()]);
+            if road == "refused mod" {
+                d.crown_submit_refused.insert(sid);
+            }
+        }
+        d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+        d.board.crown = Some(ticket);
+        let mut batches = Vec::new();
+        for reason in ["Which stock?", "Which printer?"] {
+            let id =
+                open_ask(&mut d, sid, ticket, reason, json!({"kind":"question","why":"Quote."}));
+            let op = Uuid::new_v4();
+            d.send_hand_answers(
+                ticket,
+                op,
+                vec![answer(&id, "clarify", "For the label run?", None)],
+            );
+            batches.push(d.batch(ticket, op).unwrap());
+        }
+        let first = &batches[0];
+        let second = &batches[1];
+        d.drain_hand_answers();
+        assert_eq!(d.hand_workers.get(&sid), Some(&HandWorker::Probe(first.operation)), "{road}");
+        let Msg::AnswerProbed(batch, pane, probe) =
+            rx.recv_timeout(Duration::from_secs(3)).unwrap()
+        else {
+            panic!("expected the probe for {road}");
+        };
+        assert_eq!(matches!(probe, Probe::Native), road == "mod", "{road}");
+        assert_eq!(d.crown_wake_blocked(ticket), Some(crownwake::WakeHold::Ack));
+        assert!(!d.ready_for_answer(second));
+        assert!(d.paste_template(ticket, "merged", Ack::PROMPT).is_err());
+        assert!(d.codex_park(sid, ticket, "prompt", Ack::PROMPT, false).is_err());
+        assert!(matches!(
+            d.prompt_asking_session(ticket, &first.dest, "reply"),
+            Response::Err { .. }
+        ));
+        d.queued.push(queued.clone());
+        assert!(!d.queued_target_ready(&queued));
+        assert!(matches!(d.send_queued_ask(ticket), Response::Err { .. }));
+        assert_eq!(d.queued.pop().unwrap().queued_order, queued.queued_order);
+        // Complete the probe with a physical target without relying on a race
+        // between two tmux clients. Its worker completion stays in the mailbox.
+        let native = road == "mod";
+        d.finish_answer_probe(batch, pane, if native { probe } else { Probe::Pane("%1".into()) });
+        assert_eq!(member_stamps(&d, ticket, first.operation)[0].2, "sending", "{road}");
+        assert!(d.hand_input_reserved(sid));
+        d.answer_evidence(sid, Some("wakeFor the label run?"), None, false);
+        assert!(d.hand_input_reserved(sid));
+        let physical = !native && road != "codex";
+        if road == "codex" {
+            assert_eq!(d.owed[&sid].hand_answer.as_ref().unwrap().0, first.operation);
+        }
+        if native {
+            d.crown_submit_refused.insert(sid);
+            assert!(!matches!(d.mod_next(sid, None, key.clone(), vec!["submit".into()]),
+                Response::ModFrames { frames } if !frames.is_empty()));
+            d.crown_submit_refused.remove(&sid);
+            assert!(matches!(d.mod_next(sid, None, key, vec!["submit".into()]),
+                Response::ModFrames { frames } if frames.len() == 1));
+        }
+        d.answer_evidence(sid, Some(&first.words), None, false);
+        assert_eq!(member_stamps(&d, ticket, first.operation)[0].2, "waiting");
+        if physical {
+            assert!(d.hand_input_reserved(sid), "receipt before worker return on {road}");
+            let Msg::AnswerPasted(b, sent) = rx.recv_timeout(Duration::from_secs(3)).unwrap()
+            else {
+                panic!("missing physical completion");
+            };
+            d.answer_pasted(b, sent);
+        } else if road == "codex" {
+            d.cancel_codex_answer(first);
+        }
+        assert!(!d.hand_input_reserved(sid), "{road}");
+        assert!(d.ready_for_answer(second), "{road}");
+    }
+}
+
+#[test]
+fn unwinding_input_jobs_release_the_seat_and_an_old_completion_cannot_release_its_successor() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, rx) = codex_seat(dir.path());
+    let id =
+        open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"Quote."}));
+    let op = Uuid::new_v4();
+    d.send_hand_answers(ticket, op, vec![answer(&id, "clarify", "Which printer?", None)]);
+    let b = d.batch(ticket, op).unwrap();
+    d.hand_workers.insert(sid, HandWorker::Probe(op));
+    answer_worker(d.tx.clone(), Msg::AnswerProbed(b.clone(), b.pane.clone(), Probe::Busy), || {
+        panic!("failed probe")
+    });
+    let Msg::AnswerProbed(batch, key, probe) = rx.recv_timeout(Duration::from_secs(3)).unwrap()
+    else {
+        panic!("probe")
+    };
+    d.finish_answer_probe(batch, key, probe);
+    assert!(d.ready_for_answer(&b));
+    d.hand_workers.insert(sid, HandWorker::Paste(op));
+    answer_worker(d.tx.clone(), Msg::AnswerPasted(b.clone(), false), || panic!("failed paste"));
+    let Msg::AnswerPasted(batch, sent) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else {
+        panic!("paste")
+    };
+    assert!(!sent);
+    assert!(d.set_batch(&b, "queued", "sending", None));
+    d.answer_attempts.insert(op, Instant::now() - Duration::from_secs(31));
+    d.drain_hand_answers();
+    assert_eq!(member_stamps(&d, ticket, op)[0].2, "delivery_unknown");
+    assert!(d.hand_input_reserved(sid), "timeout while the paste worker is still out");
+    assert!(!d.hand_input_reserved(Uuid::new_v4()), "only the target seat is held");
+    d.answer_pasted(batch, sent);
+    assert!(d.ready_for_answer(&b));
+    let next = Uuid::new_v4();
+    d.hand_workers.insert(sid, HandWorker::Probe(next));
+    d.answer_pasted(b.clone(), true);
+    d.finish_answer_probe(b, None, Probe::Busy);
+    assert_eq!(d.hand_workers[&sid], HandWorker::Probe(next));
+}
+
+#[test]
+fn a_crown_wake_uses_the_landing_sample_and_excludes_the_hand_until_its_own_receipt() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, crown, sid, _rx) = codex_seat(dir.path());
+    d.board.crown = Some(crown);
+    let worker = Ulid::new();
+    d.board.tickets.push(worker_ticket(worker, "REVIEW", "b"));
+    let id =
+        open_ask(&mut d, sid, crown, "Which stock?", json!({"kind":"question","why":"Quote."}));
+    let op = Uuid::new_v4();
+    d.send_hand_answers(crown, op, vec![answer(&id, "clarify", "Which printer?", None)]);
+    d.owe_wake(crown, worker, WakeCause::Finished, None, None, Default::default());
+    assert_eq!(d.wake_sample, Some(sid));
+    d.drain_hand_answers();
+    assert!(d.hand_workers.is_empty());
+    let at = now_ms();
+    let name = d.board.session(sid).unwrap().sid16();
+    d.attached_at = at;
+    d.screens.insert(
+        name,
+        (
+            at,
+            mesimon_backend_tmux::InputScreen {
+                lines: vec!["› Ask Codex to do anything".into()],
+                cursor: Some((2, 0)),
+            },
+        ),
+    );
+    // A physical worker may finish before the sample that was already in flight.
+    d.crown_hand_sample = Some((sid, d.pane_gen));
+    assert!(!d.drain_crown_wakes(Some(at)));
+    assert!(!d.crown_wake_owed(sid));
+    d.pane_gen += 1;
+    assert!(d.drain_crown_wakes(Some(at)));
+    assert!(d.crown_wake_owed(sid), "the fresh sample dispatches the wake on this pass");
+    d.drain_hand_answers();
+    assert!(d.hand_workers.is_empty());
+    assert_eq!(member_stamps(&d, crown, op)[0].2, "queued");
 }

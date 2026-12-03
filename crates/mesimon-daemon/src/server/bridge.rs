@@ -726,7 +726,9 @@ impl Daemon {
         let at = self.modroad.outbox.get(&session).and_then(|q| {
             q.iter().position(|f| {
                 !(held && phone.as_ref() == Some(&f.frame.id))
-                    && f.hand.is_none_or(|(ticket, op)| self.hand_input_allowed(ticket, op))
+                    && f.hand.is_none_or(|(ticket, op)| {
+                        self.submits_here(session) && self.hand_input_allowed(ticket, op)
+                    })
             })
         });
         let Some(next) = at.and_then(|i| self.modroad.outbox.get_mut(&session)?.get_mut(i)) else {

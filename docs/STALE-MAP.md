@@ -59751,3 +59751,23 @@ was introduced and removed between releases, so it has no separate release
 note. Pre-bump all-target Clippy found unchecked unwraps and cloned strings
 in assertions. The lint edits preserve delivery, screen colours and the
 assertions; the warm-tree lint pass then cleared.
+
+## Reserve the original session while delivering hand answers (T-1677, 2026-12-03)
+
+A hand reserves its session on the daemon writer before its pane probe. A second
+hand, crown wake, queued ask, direct send, merge template or original-asker reply
+cannot take it. Forge checks run before reservation. Probe and paste workers report
+completion on success, failure and unwind. An early receipt or a 30-second timeout
+can settle the hand while its worker is still out. Only the worker's own completion
+releases that part of the reservation. Codex parks the owner's answer through its
+existing dispatch. Claude picks the same Submit or composer road as a wake, with
+the operation and authority checked at the guarded mod handoff. A wake waiting for
+a sample holds the probe. A fresh landing dispatches immediately, and a sample begun
+before the crown's previous hand paste finished requires another read.
+
+T-1697 already held a sending agy answer against a wake. The probe, hooks worker,
+other senders and a second hand still needed exclusion. Matching words inside a
+combined prompt would credit a delivery the provider never confirmed as its own.
+Exact hand evidence, the explicit duplicate-confirmed resend and the six sender
+pairs without a hand keep their existing contracts. The agy rig's
+`crown-wake-clarify` case checks separate native inputs and same-hand renewal.
