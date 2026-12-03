@@ -342,26 +342,26 @@ fn latest_hits(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// Recedes every cell of `area` but those of `keep` (a row range across
-/// `keep_x`).
-fn recede(
-    f: &mut Frame,
-    app: &App,
-    area: Rect,
-    keep: Option<(std::ops::Range<u16>, std::ops::Range<u16>)>,
-) {
+/// Recede the preview outside the selected hand and its answer.
+fn recede(f: &mut Frame, app: &App, area: Rect, keep: std::ops::Range<u16>) {
     let theme = &app.theme;
     let buf = f.buffer_mut();
+    let projecting_pane = app.live_rect.get().filter(|r| r.right() > area.right());
     for y in area.y..area.bottom() {
+        if keep.contains(&y) {
+            continue;
+        }
         for x in area.x..area.right() {
-            if keep.as_ref().is_some_and(|(rows, xs)| rows.contains(&y) && xs.contains(&x)) {
-                continue;
-            }
             let cell = &mut buf[(x, y)];
             cell.fg = theme.recede(cell.fg);
             if cell.bg != ratatui::style::Color::Reset && Some(cell.bg) != theme.bg {
                 cell.bg = theme.recede_ground(cell.bg);
             }
+        }
+        if projecting_pane.is_some_and(|r| y > r.y && y < r.bottom()) {
+            // The Shoreline tooth uses the adjacent fill as ink on the frame.
+            let fill = buf[(area.right() - 1, y)].bg;
+            buf[(area.right(), y)].set_fg(fill);
         }
     }
 }
@@ -410,7 +410,7 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone
             let keep = rows.start..answer_end(f, app, preview, x, rows.end);
             let left = preview.x.saturating_sub(1);
             let ground = Rect::new(left, preview.y, preview.right() - left, preview.height);
-            recede(f, app, ground, Some((keep, left..preview.right())));
+            recede(f, app, ground, keep);
         }
     }
     let Some((x, rows)) = lit else { return };

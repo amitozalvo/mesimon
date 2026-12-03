@@ -1,4 +1,4 @@
-graphite   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂  |
+graphite   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
  21  121316    131416        131417      |▍| 131417 272b31
  22  101013    121215        131417      |▊| 131417 272b31
@@ -8,7 +8,7 @@ row  left      5 from edge   last fill   edge (glyph, ink, background)
  26  060607    0d0e10        131417      |▍| 131417 272b31
  27  060607    0d0e10        131417      |▍| 131417 272b31
  28  060607    0d0e10        131417      |▍| 131417 272b31
-chalk   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂  |
+chalk   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
  21  f8f5f1    f9f7f3        faf8f4      |▍| faf8f4 e7e3da
  22  f1efea    f6f4f0        faf8f4      |▊| faf8f4 e7e3da
@@ -18,7 +18,7 @@ row  left      5 from edge   last fill   edge (glyph, ink, background)
  26  d9d5cd    ece9e3        f9f7f3      |▍| f9f7f3 e7e3da
  27  d9d5cd    ece9e3        f9f7f3      |▍| f9f7f3 e7e3da
  28  d9d5cd    ece9e3        f9f7f3      |▍| f9f7f3 e7e3da
-void   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂  |
+void   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
  21  020202    010101        000000      |▍| 000000 1c1d20
  22  060607    030303        000000      |▊| 000000 1c1d20

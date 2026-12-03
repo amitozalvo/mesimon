@@ -10379,6 +10379,69 @@ fn ticket_status_marks_follow_the_breadcrumb_and_open_their_destinations() {
 }
 
 #[test]
+fn needs_you_click_follows_visible_board_order_and_the_session_that_counts() {
+    use crate::app::RailRow;
+    use mesimon_core::board::{ShellCloseRequest, Unsent};
+    let id = ulid_n(2);
+    for reason in ["permission", "unsent", "tasks", "close"] {
+        let mut b = fixture_archived();
+        let waiting = SessionState::RequiresAction { reason: Reason::Permission };
+        // Raw order begins with the archive, then REVIEW, then T-1. On the
+        // board, TODO comes first and T-2 sorts before T-1 within TODO.
+        b.tickets.reverse();
+        let n = b.tickets.len();
+        b.tickets.swap(n - 1, n - 2);
+        b.ticket_mut(id).unwrap().order = "0".into();
+        b.columns.reverse();
+        for n in [7, 5, 1] {
+            b.sessions.push(session(100 + n, ulid_n(n), SessionKind::Claude, waiting.clone()));
+        }
+        b.sessions.push(session(21, id, SessionKind::Claude, SessionState::Sleeping));
+        let mut second = session(22, id, SessionKind::Codex, SessionState::Running);
+        match reason {
+            "permission" => second.state = waiting,
+            "unsent" => second.unsent = Some(Unsent::default()),
+            "tasks" => {
+                second.state = SessionState::Idle { stop_reason: StopReason::Background };
+                second.tasks_need_you = true;
+            }
+            "close" => {
+                b.crown = Some(ulid_n(5));
+                second.kind = SessionKind::Bash;
+                second.shell_close_request = Some(ShellCloseRequest {
+                    id: uuid_n(1),
+                    crown: ulid_n(5),
+                    pane: "%2".into(),
+                    expires_ms: u64::MAX,
+                });
+            }
+            _ => unreachable!(),
+        }
+        b.sessions.push(second);
+        let mut app = app_graphite(b);
+        for start in [ulid_n(6), id, ulid_n(7)] {
+            app.open_page(start);
+            let rows = render(&app, 120, 30);
+            click(&mut app, spot_of(&rows, "!"));
+            assert_eq!(app.ticket_page(), Some(id), "{reason} from {start}");
+            assert!(
+                matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(22)),
+                "{reason} must select the second session"
+            );
+        }
+        app.board_mut().ticket_mut(id).unwrap().open_hands.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"paper", "by":format!("agent:{}", uuid_n(21)), "at_ms":1, "reason":"Paper?"
+            }))
+            .unwrap(),
+        );
+        let rows = render(&app, 120, 30);
+        click(&mut app, spot_of(&rows, "!"));
+        assert_eq!(app.selected_hand(id), Some("paper"));
+    }
+}
+
+#[test]
 fn description_uses_the_content_surface_only_when_selected() {
     for width in [106, 107, 120] {
         let mut app = app_noted();

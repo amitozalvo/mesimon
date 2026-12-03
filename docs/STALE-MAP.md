@@ -59996,3 +59996,12 @@ the rest of the bar uses preview ground around the status marks.
 The extra tmux column in e2f1fcee belongs to Shoreline's tide. None and Horizon
 use the extents from 67cb5c18. At 189 columns their pane ends at x=152, while
 Shoreline draws its side glyph at x=153. The rail and pane text stay in place.
+
+## A ticket's Needs You badge follows the counted rail row (T-1729)
+
+On a ticket with a sleeping first session, the badge used to select that
+session even when a later session needed the person. The click now prefers
+an open hand needing the person, then the first counted session on the rail.
+Across tickets it follows the board's column and card order and skips archives.
+A selected hand also recedes the projecting Shoreline tooth with the adjacent
+pane fill. The seam samples the stationary wave through the last fill cell.

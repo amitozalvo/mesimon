@@ -172,13 +172,13 @@ impl ScreenGround {
             buf[(x, gap)].set_bg(self.page);
         }
         if self.tide {
-            for x in 0..width {
+            for x in 0..=width {
                 let level = 0.6 * coast(f64::from(x)) + 0.6 * noise(x.into(), gap.into());
                 let h = ((level - 0.25).clamp(0.0, 1.0) * 4.0).round() as usize;
                 if h > 0 {
                     buf[(self.area.x + x, gap)]
                         .set_char(['▁', '▂', '▃', '▄'][h - 1])
-                        .set_fg(self.shade(x, 0));
+                        .set_fg(self.shade(x.min(width - 1), 0));
                 }
             }
         }
@@ -418,6 +418,23 @@ fn coast(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shoreline_seam_reaches_the_last_fill_cell() {
+        let theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+        let mut prefs = Prefs::default();
+        prefs.screen.style = AgentScreen::Shoreline;
+        prefs.screen.reach = 5;
+        let area = Rect::new(0, 51, 153, 3);
+        let ground =
+            ScreenGround::new(&theme, &prefs, deep_colour(&theme, &prefs), area, 0).unwrap();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 189, 60));
+        ground.paint(&mut buf, 0, &theme);
+        let last = area.right() - 1;
+        assert_eq!(buf[(last, area.y)].symbol(), "▁");
+        assert_eq!(buf[(last, area.y)].fg, buf[(last, area.y + 1)].bg);
+        assert_eq!(buf[(last + 1, area.y)].symbol(), " ");
+    }
 
     #[test]
     fn all_depths_follow_the_prototypes_dark_light_and_true_black_targets() {

@@ -7460,12 +7460,20 @@ impl App {
         if self.scope() != Scope::Ticket {
             return Ok(false);
         }
-        let needs =
-            self.board.needs_you_tickets_by(mesimon_core::clock::now_ms(), self.needs_here());
+        let now = mesimon_core::clock::now_ms();
+        let needs = self.board.needs_you_tickets_by(now, self.needs_here());
         let id = self
             .ticket_page()
-            .filter(|id| needs.contains(id))
-            .or_else(|| self.board.tickets.iter().find(|t| needs.contains(&t.id)).map(|t| t.id));
+            .filter(|id| {
+                needs.contains(id) && self.board.ticket(*id).is_some_and(|t| !t.is_archived())
+            })
+            .or_else(|| {
+                self.columns()
+                    .iter()
+                    .flat_map(|column| self.board.column_tickets(column))
+                    .find(|t| needs.contains(&t.id))
+                    .map(|t| t.id)
+            });
         let Some(id) = id else { return Ok(false) };
         let before = self.rail_before();
         let done = self.person(|app| {
@@ -7479,6 +7487,16 @@ impl App {
                 .position(|h| {
                     app.board.ticket(id).is_some_and(|t| {
                         t.open_hands.iter().any(|open| open.id == h.id && app.hand_needs_you(open))
+                    })
+                })
+                .or_else(|| {
+                    let waiting = mesimon_core::attention::attention_queue(&app.board);
+                    app.rail_rows(id).iter().position(|row| {
+                        let RailRow::Session(s) = row else { return false };
+                        waiting.iter().any(|w| w.id == s.id)
+                            || s.unsent_words().is_some()
+                            || (s.tasks_need_you && s.state.on_tasks())
+                            || s.close_asked(now).is_some_and(|q| app.board.is_crowned(q.crown))
                     })
                 })
                 .unwrap_or_else(|| app.rail_home(id));

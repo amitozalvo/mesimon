@@ -1112,6 +1112,34 @@ fn a_click_on_a_choice_sends_it_and_one_on_ask_first_asks() {
 // ---- ink and placement -----------------------------------------------------
 
 #[test]
+fn selected_hand_recedes_the_shoreline_tooth_with_the_pane() {
+    let mut p = Page::new(snapshot(vec![paper()]), (189, 60));
+    p.app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+    p.app.seed_pref(|prefs| prefs.screen.style = crate::prefs::AgentScreen::Shoreline);
+    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+    select_first_session(&mut p.app);
+    let rest = p.frame();
+    select_hand_from_top(&mut p.app, 0);
+    for editing in [false, true] {
+        if editing {
+            p.enter();
+        }
+        let frame = p.frame();
+        assert!(lines_of(&frame).iter().any(|s| s.contains("▎ ! agy raised a hand")));
+        let pane = p.app.live_rect.get().unwrap();
+        let x = pane.right() - 1;
+        for y in pane.y + 1..pane.bottom() {
+            let tooth = &frame[(x, y)];
+            let fill = frame[(x - 1, y)].bg;
+            assert_ne!(tooth.symbol(), " ");
+            assert_eq!(Some(tooth.bg), p.app.theme.selected_bg);
+            assert_ne!(fill, rest[(x - 1, y)].bg);
+            assert_eq!(tooth.fg, fill, "y={y} editing={editing}");
+        }
+    }
+}
+
+#[test]
 fn the_lit_ask_alone_keeps_its_ink_and_its_ground_is_the_pages() {
     let p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     let lit = p.frame();
