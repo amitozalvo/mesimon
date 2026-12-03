@@ -1124,6 +1124,7 @@ fn the_pages_document_previews_hang_tips() {
         t.notes.push(note_meta(91, "Later", "local"));
     }
     let docs = vec![CrownDocMeta {
+        read_clipped: false,
         inline_truncated: false,
         scope: CrownScope::Board,
         rev: 1,

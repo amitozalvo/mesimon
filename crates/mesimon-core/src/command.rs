@@ -180,6 +180,9 @@ impl CrownScope {
 pub struct CrownDocMeta {
     #[serde(default)]
     pub inline_truncated: bool,
+    /// The bounded read is suitable only for preview.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_clipped: bool,
     pub scope: CrownScope,
     #[serde(default)]
     pub rev: u64,

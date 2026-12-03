@@ -234,6 +234,7 @@ fn every_kind_of_change_plans_to_the_board_a_persons_own_commands_make() {
     assert_eq!(
         plan.docs,
         vec![DocWrite {
+            verbatim: false,
             scope: CrownScope::Board,
             text: "# Board\n- verify before DONE\n".into(),
             expected: None
@@ -749,6 +750,7 @@ fn a_crown_doc_is_bound_to_the_file_as_read_and_to_the_byte_limits_d8() {
     assert_eq!(
         fx.all(&gone).docs,
         vec![DocWrite {
+            verbatim: false,
             scope: CrownScope::Board,
             text: String::new(),
             expected: doc_of(&fx.doc).rev

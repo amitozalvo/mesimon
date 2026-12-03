@@ -254,11 +254,8 @@ impl Daemon {
         let mut body = built.proposal;
         for change in &body.changes {
             if let Op::CrownDoc { scope, .. } = change.op {
-                if !self.crown_docs.proposal_readable(scope) {
-                    return error(format!(
-                        "{} cannot be fully reviewed and restored; edit it directly on disk",
-                        scope.rail_label()
-                    ));
+                if let Err(message) = self.crown_docs.check_pre_image(scope) {
+                    return error(message);
                 }
             }
         }
@@ -858,6 +855,9 @@ impl Daemon {
                 held_words(&undo.proposal, &plan).replace("nothing applied", "nothing undone"),
             );
         }
+        if undo.proposal.changes.is_empty() && !undo.lost.is_empty() {
+            return error(format!("nothing to undo ∙ {}", undo.lost.join("; ")));
+        }
         if !plan.verdicts.iter().any(|v| matches!(v, Verdict::Apply)) {
             return error("nothing to undo ∙ every change was edited since or is already back");
         }
@@ -920,6 +920,10 @@ impl Daemon {
         for (i, c) in p.changes.iter().enumerate() {
             if !matches!(plan.verdicts.get(i), Some(Verdict::Apply)) {
                 continue;
+            }
+            // Pending proposals may have been saved by an older daemon.
+            if let Op::CrownDoc { scope, .. } = c.op {
+                self.crown_docs.check_pre_image(scope)?;
             }
             if let Op::RemoveColumn { col: ColRef::Name(name) } = &c.op {
                 if self.grace.values().any(|g| g.ticket.column == *name) {
@@ -986,6 +990,9 @@ impl Daemon {
         let mut landed: Vec<&str> = Vec::new();
         for (d, (scope, before, bytes)) in docs.into_iter().zip(docs_before) {
             let (resp, r) = match d.expected {
+                expected if d.verbatim => {
+                    self.crown_docs.restore(&self.paths, d.scope, d.text, expected)
+                }
                 Some(rev) => self.crown_docs.write(&self.paths, d.scope, d.text, Some(rev)),
                 None => self.crown_docs.create(&self.paths, d.scope, d.text),
             };

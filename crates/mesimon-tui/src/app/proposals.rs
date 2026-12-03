@@ -624,6 +624,14 @@ impl App {
                 continue;
             }
             let read = match self.client.request(Command::ReadCrownDoc { scope }) {
+                Ok(Response::CrownDoc { meta, .. }) if meta.read_clipped => DocRead {
+                    error: Some(format!(
+                        "{} exceeds 32 KiB ∙ edit it directly on disk",
+                        scope.rail_label()
+                    )),
+                    under: Some(under),
+                    ..Default::default()
+                },
                 Ok(Response::CrownDoc { meta, text }) => {
                     DocRead { rev: Some(meta.rev), text, error: None, under: Some(under) }
                 }

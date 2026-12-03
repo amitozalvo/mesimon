@@ -220,14 +220,29 @@ pub fn undo(
                     out.lost.push(format!("{} (no copy was kept)", scope.rail_label()));
                     continue;
                 };
-                let absent = v.get("rev").and_then(Value::as_str) == Some("absent");
-                let was =
-                    if absent { "" } else { v.get("text").and_then(Value::as_str).unwrap_or("") };
                 let rev = (!text.trim().is_empty()).then(|| written_rev(text));
-                Some((
-                    Op::CrownDoc { scope: *scope, text: was.to_string() },
-                    Base::Doc { rev, bytes: text.len() as u64 },
-                ))
+                if v.get("rev").and_then(Value::as_str) == Some("absent") {
+                    Some((
+                        Op::CrownDoc { scope: *scope, text: String::new() },
+                        Base::Doc { rev, bytes: text.len() as u64 },
+                    ))
+                } else {
+                    let mut original =
+                        v.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+                    // Older records dropped one trailing newline. Recover it only
+                    // when the recorded size and full-file revision agree.
+                    if v.get("bytes").and_then(Value::as_u64) == Some(original.len() as u64 + 1) {
+                        original.push('\n');
+                    }
+                    let hash =
+                        crate::crowndoc::disk_rev(original.as_bytes(), original.len() as u64);
+                    if v.get("rev").and_then(Value::as_str).and_then(parse_rev) != Some(hash) {
+                        out.lost
+                            .push(format!("{} (original bytes unavailable)", scope.rail_label()));
+                        continue;
+                    }
+                    Some((Op::CrownDoc { scope: *scope, text: original }, Base::RestoreDoc { rev }))
+                }
             }
             Op::NewTier { scope, tier } => Some((
                 Op::RemoveTier { scope: *scope, id: tier.id.clone(), name: tier.name.clone() },

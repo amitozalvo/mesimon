@@ -78,11 +78,11 @@ true here and nowhere else.";
 pub const BOARD_NO_GLOBAL: &str = "With no global playbook yet, the starter below is the full one.";
 
 /// The file the daemon writes for a non-blank, already sanitized body:
-/// one final newline added unless it ends in one (T-1557). Trailing spaces
+/// a final newline added when it fits and is missing (T-1557). Trailing spaces
 /// and extra blank lines are the file's.
 pub fn with_final_newline(text: &str) -> String {
     let mut disk = text.to_string();
-    if !disk.is_empty() && !disk.ends_with('\n') {
+    if !disk.is_empty() && disk.len() < crate::board::NOTE_MAX_BYTES && !disk.ends_with('\n') {
         disk.push('\n');
     }
     disk

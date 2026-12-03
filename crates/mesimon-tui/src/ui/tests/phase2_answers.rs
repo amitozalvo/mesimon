@@ -100,12 +100,17 @@ impl Daemon {
                             mesimon_core::crowndoc::disk_rev(disk.as_bytes(), disk.len() as u64);
                         Response::CrownDoc {
                             meta: mesimon_core::command::CrownDocMeta {
+                                read_clipped: text.len() > mesimon_core::board::NOTE_MAX_BYTES,
                                 inline_truncated: mesimon_core::mcp::crown_doc_truncated(text),
                                 scope: *scope,
                                 rev,
                                 modified_ms: None,
                             },
-                            text: text.clone(),
+                            text: mesimon_core::text::cap_bytes(
+                                text,
+                                mesimon_core::board::NOTE_MAX_BYTES,
+                            )
+                            .to_owned(),
                         }
                     }
                     None => Response::Err { message: format!("{} is absent", scope.rail_label()) },
@@ -138,6 +143,7 @@ impl Daemon {
                     scope: *scope,
                     deleted: false,
                     meta: Some(mesimon_core::command::CrownDocMeta {
+                        read_clipped: false,
                         inline_truncated: mesimon_core::mcp::crown_doc_truncated(text),
                         scope: *scope,
                         rev,

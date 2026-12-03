@@ -283,3 +283,109 @@ fn a_tag_only_apply_survives_restart_and_opens_the_existing_tag_tool() {
     assert_eq!(&closed.hand, applied);
     assert!(ticket.wears(2, "QA"));
 }
+
+#[test]
+fn undo_restores_the_original_playbook_bytes_and_file_presence() {
+    use mesimon_core::board::NOTE_MAX_BYTES;
+    use mesimon_core::command::CrownScope;
+    let Some(h) = Harness::boot_with_env(
+        "proposal-doc-bytes",
+        Some(SILENT_STUB),
+        &[("MESIMON_NOTIFY", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("proposal-doc-bytes");
+    c.open_to_new("TODO");
+    let crown = c.create_ticket("coordinate");
+    let sid = c.spawn_claude(crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let mut s = shim(&h, sid);
+    let seen = s.call_ok("list_board", json!({}))["setup"].clone();
+    let path = h.paths.board_crown_file();
+    let scope = CrownScope::Board;
+    let cases = [
+        ("small blank line", "rule\n".repeat(1900) + "\n", true, "short\n"),
+        ("long blank line", "rule\n".repeat(3600) + "\n", true, ""),
+        ("no final newline", "rule ".repeat(3600) + "end", false, "short\n"),
+        ("blank file", "   \n".into(), false, ""),
+        ("empty file", String::new(), false, "short\n"),
+        ("exact ceiling", "x".repeat(NOTE_MAX_BYTES), true, "short\n"),
+    ];
+    for (label, original, editor_save, proposed) in cases {
+        if editor_save {
+            let saved = c.request(Command::WriteCrownDoc {
+                scope,
+                text: original.clone(),
+                expected_rev: None,
+                ticket: Some(crown),
+            });
+            assert!(matches!(saved, Response::CrownDocWritten { .. }), "{label}: {saved:?}");
+        } else {
+            std::fs::write(&path, &original).unwrap();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes(), "{label} save");
+        let Response::CrownDoc { meta, text } = c.request(Command::ReadCrownDoc { scope }) else {
+            panic!("{label} read")
+        };
+        assert!(!meta.read_clipped);
+        if original.len() == NOTE_MAX_BYTES {
+            assert_eq!(text, original);
+            let saved = c.request(Command::WriteCrownDoc {
+                scope,
+                text,
+                expected_rev: Some(meta.rev),
+                ticket: Some(crown),
+            });
+            assert!(matches!(saved, Response::CrownDocWritten { .. }), "reopened save: {saved:?}");
+        }
+        let base = mesimon_core::proposal::rev_stamp(meta.rev);
+        let hand = s.call_ok(
+            "propose_change",
+            json!({"reason":label, "seen":seen,
+            "changes":[{"crown_doc":"board","base":base,"text":proposed}]}),
+        );
+        let id = hand["id"].as_str().unwrap().to_owned();
+        let p = read(&mut c, crown, &id);
+        let applied = c.request(Command::ApplyProposal {
+            ticket: crown,
+            hand: id.clone(),
+            revision: 1,
+            digest: p.digest(),
+            keep: p.keys(),
+            note: None,
+            operation: uuid::Uuid::new_v4(),
+        });
+        assert!(matches!(applied, Response::HandReceipt { .. }), "{label}: {applied:?}");
+        if proposed.is_empty() {
+            assert!(!path.exists(), "{label} removed");
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), proposed.as_bytes());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while c
+            .board()
+            .ticket(crown)
+            .unwrap()
+            .open_hands
+            .iter()
+            .any(|h| h.id == id && h.status == "sending")
+        {
+            assert!(std::time::Instant::now() < deadline, "dispatch timed out");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let undone = c.request(Command::UndoProposal {
+            ticket: crown,
+            hand: id,
+            operation: uuid::Uuid::new_v4(),
+        });
+        assert!(matches!(undone, Response::HandReceipt { .. }), "{label}: {undone:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes(), "{label} undo");
+    }
+    std::fs::write(&path, "x".repeat(40 * 1024)).unwrap();
+    let Response::CrownDoc { meta, text } = c.request(Command::ReadCrownDoc { scope }) else {
+        panic!("bounded preview")
+    };
+    assert!(meta.read_clipped);
+    assert_eq!(text.len(), NOTE_MAX_BYTES);
+}

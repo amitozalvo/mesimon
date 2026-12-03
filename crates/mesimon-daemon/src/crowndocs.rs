@@ -38,7 +38,42 @@ struct LoadedDoc {
     empty: bool,
 }
 
+/// The editor treats a blank save as removal. Undo can also restore a
+/// present empty file and must preserve its exact final newline.
+enum DocumentText {
+    Edit(String),
+    Restore(String),
+}
+
+impl DocumentText {
+    fn disk(self) -> Result<Option<String>, String> {
+        let text = match &self {
+            Self::Edit(s) | Self::Restore(s) => s,
+        };
+        if let Some(message) = note_size_error(text) {
+            return Err(message);
+        }
+        match self {
+            Self::Edit(text) => {
+                let clean = sanitize_note(&text);
+                Ok((!clean.trim().is_empty())
+                    .then(|| mesimon_core::crowndoc::with_final_newline(&clean)))
+            }
+            Self::Restore(text) if sanitize_note(&text) == text => Ok(Some(text)),
+            Self::Restore(_) => Err("original playbook cannot be restored verbatim".into()),
+        }
+    }
+}
+
 impl LoadedDoc {
+    fn body(&self) -> &str {
+        if self.empty {
+            ""
+        } else {
+            self.text.strip_suffix('\n').unwrap_or(&self.text)
+        }
+    }
+
     fn exceeds_editor_limit(&self) -> bool {
         self.disk_bytes > NOTE_MAX_BYTES as u64 || self.text.len() > NOTE_MAX_BYTES
     }
@@ -256,27 +291,25 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
             && std::str::from_utf8(&bytes).is_ok_and(|s| s.trim().is_empty()));
     let raw = String::from_utf8_lossy(&bytes);
     let sanitized = sanitize_note(&raw);
-    let stripped = sanitized.strip_suffix('\n').unwrap_or(&sanitized);
-    let text = if empty { String::new() } else { stripped.to_string() };
     // The descriptor's own bytes (T-1557): hashed before the lossy decode,
     // which reads `EF BF BD` and an invalid `F0 9F 92` as the same U+FFFD.
     let rev = disk_rev(&bytes, disk_bytes);
     let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
-    let meta =
-        CrownDocMeta { scope, rev, modified_ms, inline_truncated: mcp::crown_doc_truncated(&text) };
-    // Undo uses the ordinary document writer. A truncated original must
-    // round-trip through its final-newline and blank-file conventions.
-    let complete_pre_image = raw.len() <= NOTE_MAX_BYTES
-        && std::str::from_utf8(&bytes).is_ok()
-        && raw.as_ref() == sanitized
-        && (disk_bytes <= mcp::CROWN_DOC_MAX_BYTES as u64
-            || (!text.trim().is_empty() && mesimon_core::crowndoc::written_rev(&text) == rev));
+    let meta = CrownDocMeta {
+        scope,
+        rev,
+        modified_ms,
+        inline_truncated: mcp::crown_doc_truncated(&sanitized),
+        read_clipped: disk_bytes > NOTE_MAX_BYTES as u64 || raw.len() > NOTE_MAX_BYTES,
+    };
+    let complete_pre_image =
+        !meta.read_clipped && disk_bytes == bytes.len() as u64 && bytes == sanitized.as_bytes();
     (
         stamp,
         Some(LoadedDoc {
             meta,
             path: path.display().to_string(),
-            text,
+            text: sanitized,
             disk_bytes,
             complete_pre_image,
             empty,
@@ -338,10 +371,14 @@ impl Sampler {
         self.docs[idx(scope)].as_ref().map(|d| (d.meta.rev, d.disk_bytes, d.text.as_str()))
     }
 
-    pub fn proposal_readable(&self, scope: CrownScope) -> bool {
-        self.docs[idx(scope)]
-            .as_ref()
-            .is_none_or(|d| !d.exceeds_editor_limit() && d.complete_pre_image)
+    pub fn check_pre_image(&self, scope: CrownScope) -> Result<(), String> {
+        if self.docs[idx(scope)].as_ref().is_some_and(|d| !d.complete_pre_image) {
+            return Err(format!(
+                "{} cannot be fully reviewed and restored; edit it directly on disk",
+                scope.rail_label()
+            ));
+        }
+        Ok(())
     }
 
     pub fn has_docs(&self) -> bool {
@@ -358,7 +395,7 @@ impl Sampler {
     }
 
     pub fn body(&self, scope: CrownScope) -> Option<(&CrownDocMeta, &str)> {
-        self.docs[idx(scope)].as_ref().filter(|d| !d.empty).map(|d| (&d.meta, d.text.as_str()))
+        self.docs[idx(scope)].as_ref().filter(|d| !d.empty).map(|d| (&d.meta, d.body()))
     }
 
     /// Composed `crown_view()` including any non-empty global and board
@@ -368,7 +405,7 @@ impl Sampler {
             self.docs[slot]
                 .as_ref()
                 .filter(|d| !d.empty)
-                .map(|d| CrownDocInput { path: &d.path, text: &d.text })
+                .map(|d| CrownDocInput { path: &d.path, text: d.body() })
         };
         mcp::crown_view_with_sizes(
             input(0),
@@ -405,7 +442,7 @@ impl Sampler {
                     doc.path
                 ),
             },
-            Some(doc) => Response::CrownDoc { meta: doc.meta.clone(), text: doc.text.clone() },
+            Some(doc) => Response::CrownDoc { meta: doc.meta.clone(), text: doc.body().to_owned() },
             // `is absent` is the one answer a client may create on, so it is
             // reserved for a path that is not there (T-1557): a regular file
             // the daemon cannot open (mode 000, a read error) is refused.
@@ -446,6 +483,15 @@ impl Sampler {
         scope: CrownScope,
         text: String,
     ) -> (Response, Refresh) {
+        self.create_inner(paths, scope, DocumentText::Edit(text))
+    }
+
+    fn create_inner(
+        &mut self,
+        paths: &Paths,
+        scope: CrownScope,
+        text: DocumentText,
+    ) -> (Response, Refresh) {
         let pre = self.refresh(paths);
         let Some(path) = paths.crown_file_for(scope) else {
             return (Response::Err { message: "global state directory unavailable".into() }, pre);
@@ -454,13 +500,11 @@ impl Sampler {
             let message = format!("could not write {}: {e}", scope.rail_label());
             return (Response::Err { message }, pre);
         }
-        if let Some(message) = note_size_error(&text) {
-            return (Response::Err { message }, pre);
-        }
-        let sanitized = sanitize_note(&text);
-        if sanitized.trim().is_empty() {
-            return (Response::Err { message: "nothing to save".into() }, pre);
-        }
+        let disk = match text.disk() {
+            Ok(Some(disk)) => disk,
+            Ok(None) => return (Response::Err { message: "nothing to save".into() }, pre),
+            Err(message) => return (Response::Err { message }, pre),
+        };
         if self.docs[idx(scope)].is_some() {
             return (
                 Response::Err {
@@ -472,7 +516,7 @@ impl Sampler {
                 pre,
             );
         }
-        match create_file_no_replace(scope, &path, &sanitized) {
+        match create_file_no_replace(scope, &path, &disk) {
             Ok(written_rev) => self.written(paths, scope, written_rev, pre),
             Err(CreateErr::AlreadyExists) => {
                 let post = self.refresh_inner(paths, Some(scope));
@@ -512,6 +556,31 @@ impl Sampler {
         paths: &Paths,
         scope: CrownScope,
         text: String,
+        expected_rev: Option<u64>,
+    ) -> (Response, Refresh) {
+        self.write_inner(paths, scope, DocumentText::Edit(text), expected_rev)
+    }
+
+    /// Restore a verified pre-image, including a present zero-byte file.
+    pub fn restore(
+        &mut self,
+        paths: &Paths,
+        scope: CrownScope,
+        text: String,
+        expected_rev: Option<u64>,
+    ) -> (Response, Refresh) {
+        if expected_rev.is_some() {
+            self.write_inner(paths, scope, DocumentText::Restore(text), expected_rev)
+        } else {
+            self.create_inner(paths, scope, DocumentText::Restore(text))
+        }
+    }
+
+    fn write_inner(
+        &mut self,
+        paths: &Paths,
+        scope: CrownScope,
+        text: DocumentText,
         expected_rev: Option<u64>,
     ) -> (Response, Refresh) {
         // A revision check reads the file afresh (T-1557): an in-place edit
@@ -574,11 +643,11 @@ impl Sampler {
                 );
             }
         }
-        if let Some(message) = note_size_error(&text) {
-            return (Response::Err { message }, pre);
-        }
-        let sanitized = sanitize_note(&text);
-        if sanitized.trim().is_empty() {
+        let disk = match text.disk() {
+            Ok(disk) => disk,
+            Err(message) => return (Response::Err { message }, pre),
+        };
+        let Some(disk) = disk else {
             if let Err(e) = remove_if_present(scope, &path) {
                 return (
                     Response::Err {
@@ -592,8 +661,8 @@ impl Sampler {
                 Response::CrownDocWritten { scope, deleted: true, meta: None },
                 merge_refresh(pre, post),
             );
-        }
-        let written_rev = match write_file(scope, &path, &sanitized) {
+        };
+        let written_rev = match write_file(scope, &path, &disk) {
             Ok(rev) => rev,
             Err(e) => {
                 return (
@@ -621,6 +690,7 @@ impl Sampler {
             scope,
             rev: written_rev,
             modified_ms,
+            read_clipped: self.meta(scope).is_some_and(|m| m.read_clipped),
             inline_truncated: self.meta(scope).is_some_and(|m| m.inline_truncated),
         });
         (Response::CrownDocWritten { scope, deleted: false, meta }, merge_refresh(pre, post))
@@ -675,7 +745,7 @@ impl From<anyhow::Error> for CreateErr {
     }
 }
 
-/// Writes `text`, newline-terminated, to a fresh temporary file in the
+/// Writes the supplied disk bytes to a fresh temporary file in the
 /// scope's directory, in the scope's mode, synced: the directory, the
 /// temporary's name and the rev it will read as. `None` when `path` exists
 /// and is not a regular file.
@@ -689,8 +759,7 @@ fn stage(
     if dir.kind()?.is_some_and(|k| k != FileType::RegularFile) {
         return Ok(None);
     }
-    let disk = mesimon_core::crowndoc::with_final_newline(text);
-    let written_rev = disk_rev(disk.as_bytes(), disk.len() as u64);
+    let written_rev = disk_rev(text.as_bytes(), text.len() as u64);
     let mode = match scope {
         CrownScope::Global => store::PRIVATE,
         CrownScope::Board => store::SHARED,
@@ -706,7 +775,7 @@ fn stage(
         )?;
         let mut file = std::fs::File::from(fd);
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        file.write_all(disk.as_bytes())?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()
     })();
     if let Err(e) = staged {

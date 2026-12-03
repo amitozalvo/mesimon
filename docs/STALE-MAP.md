@@ -59838,3 +59838,12 @@ A 64 KiB serialized budget could fill with two escaped replacements alone.
 The proposal has 128 KiB, and the stored record including pre-images and outcomes
 has 512 KiB. Apply and Undo serialize their complete record before the first
 target write. Both documents and their tails round-trip through the writer.
+
+**Cold review round 1.** The editor readback strips one final newline and presents
+blank files as empty text. Using that view for Undo changed the old revision
+or deleted a present blank file. Apply now records the complete reviewable disk
+text, and Undo restores it through the revision-checked writer, including for
+a zero-byte file. Older records can recover a stripped newline by size and hash.
+An unrecoverable old pre-image leaves the file alone. At exactly 32 KiB a save
+keeps the draft's bytes without adding a newline. Bounded reads still serve
+previews and mark clipping so a changed file cannot open a partial diff or editor.

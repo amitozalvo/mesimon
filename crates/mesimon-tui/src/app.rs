@@ -19644,7 +19644,10 @@ impl App {
             if matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Empty)) {
                 match self.req(Command::ReadCrownDoc { scope }) {
                     Response::CrownDoc { meta, text } => {
-                        if !read_only && text.len() > mesimon_core::board::NOTE_MAX_BYTES {
+                        if !read_only
+                            && (meta.read_clipped
+                                || text.len() > mesimon_core::board::NOTE_MAX_BYTES)
+                        {
                             self.status = format!(
                                 "{} exceeds 32 KiB ∙ edit it directly on disk",
                                 scope.rail_label()
@@ -19703,7 +19706,9 @@ impl App {
                         scope,
                         NoteText { rev: meta.rev, text: Some(clean), tried: Instant::now() },
                     );
-                    if !read_only && text.len() > mesimon_core::board::NOTE_MAX_BYTES {
+                    if !read_only
+                        && (meta.read_clipped || text.len() > mesimon_core::board::NOTE_MAX_BYTES)
+                    {
                         self.status = format!(
                             "{} exceeds 32 KiB ∙ edit it directly on disk",
                             scope.rail_label()
@@ -23075,6 +23080,7 @@ pub(crate) mod test_support {
                         }
                         (None, Some(raw)) if raw.trim().is_empty() => Response::CrownDoc {
                             meta: mesimon_core::command::CrownDocMeta {
+                                read_clipped: false,
                                 inline_truncated: false,
                                 scope,
                                 rev: mesimon_core::text::fnv1a(raw.bytes()).max(1),
@@ -23092,6 +23098,7 @@ pub(crate) mod test_support {
                             theirs.len() as u64,
                         );
                         self.crown_docs.push(mesimon_core::command::CrownDocMeta {
+                            read_clipped: false,
                             inline_truncated: false,
                             scope,
                             rev,
@@ -23117,6 +23124,7 @@ pub(crate) mod test_support {
                             };
                         }
                         let meta = mesimon_core::command::CrownDocMeta {
+                            read_clipped: false,
                             inline_truncated: false,
                             scope,
                             rev: mesimon_core::crowndoc::written_rev(&text),
@@ -23186,6 +23194,7 @@ pub(crate) mod test_support {
                         }
                         None => {
                             let m = mesimon_core::command::CrownDocMeta {
+                                read_clipped: false,
                                 inline_truncated: false,
                                 scope,
                                 rev: 1,
@@ -24418,6 +24427,7 @@ mod tests {
         use mesimon_core::command::{CrownDocMeta, CrownScope};
         let (mut app, sent) = App::for_test_with(board_three_columns(), theme(), |fake| {
             fake.crown_docs.push(CrownDocMeta {
+                read_clipped: false,
                 inline_truncated: false,
                 scope: CrownScope::Global,
                 rev: 9,

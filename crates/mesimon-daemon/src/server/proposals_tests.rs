@@ -1308,3 +1308,26 @@ fn a_tail_revision_and_a_lossy_pre_image_are_refused_before_any_write() {
     err(&b.propose(change(rev(&invalid))), "cannot be fully reviewed");
     assert_eq!(std::fs::read(&path).unwrap(), invalid);
 }
+
+#[test]
+fn legacy_doc_undo_uses_the_saved_revision_to_recover_a_missing_final_newline() {
+    for (original, old_read, recoverable) in [("rule\n\n", "rule\n", true), ("   \n", "", false)] {
+        let mut b = bed();
+        std::fs::write(b.d.paths.board_crown_file(), original).unwrap();
+        let rev = mesimon_core::crowndoc::disk_rev(original.as_bytes(), original.len() as u64);
+        let id =
+            b.applied(json!([{"crown_doc":"board","base":proposal::rev_stamp(rev),"text":"new"}]));
+        let mut f = b.file(&id);
+        f.pre[0].before["text"] = json!(old_read);
+        files::write(&b.d.paths, &f).unwrap();
+        let result = b.undo(&id);
+        if recoverable {
+            assert_eq!(result["resp"], "hand_receipt", "{result}");
+            assert_eq!(board_doc(&b).as_deref(), Some(original));
+        } else {
+            err(&result, "original bytes unavailable");
+            assert_eq!(board_doc(&b).as_deref(), Some("new\n"));
+            assert!(b.file(&id).undone.is_none());
+        }
+    }
+}

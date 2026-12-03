@@ -19886,12 +19886,14 @@ fn crowned_ticket_notes_show_crown_docs_in_crown_tint_and_edit_cleanly() {
     }
     let docs = vec![
         CrownDocMeta {
+            read_clipped: false,
             inline_truncated: false,
             scope: CrownScope::Global,
             rev: 1,
             modified_ms: Some(1_000_000),
         },
         CrownDocMeta {
+            read_clipped: false,
             inline_truncated: false,
             scope: CrownScope::Board,
             rev: 1,
@@ -20401,6 +20403,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         accept_app.crown_docs,
         // The fake reports the daemon's revision of the staged bytes (T-1557).
         vec![CrownDocMeta {
+            read_clipped: false,
             inline_truncated: false,
             scope: CrownScope::Global,
             rev: mesimon_core::crowndoc::written_rev(STARTER_TEXT),
@@ -20455,6 +20458,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
     let (mut stale_app, _) =
         App::for_test_with(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), |fake| {
             fake.crown_docs = vec![CrownDocMeta {
+                read_clipped: false,
                 inline_truncated: false,
                 scope: CrownScope::Global,
                 rev: 1,
@@ -20476,6 +20480,7 @@ fn crowning_without_crown_md_offers_starter_and_respects_scopes_and_decline() {
         })
         .unwrap();
     stale_app.crown_docs = vec![CrownDocMeta {
+        read_clipped: false,
         inline_truncated: false,
         scope: CrownScope::Global,
         rev: 2,
@@ -20668,6 +20673,7 @@ fn crown_ghost_app(
     let (mut app, sent) = App::for_test_with(b, theme, move |fake| {
         for (scope, text) in docs {
             fake.crown_docs.push(CrownDocMeta {
+                read_clipped: false,
                 inline_truncated: false,
                 scope,
                 rev: 1,

@@ -223,6 +223,11 @@ pub enum Base {
         #[serde(default)]
         bytes: u64,
     },
+    /// An in-memory Undo of a present file. Even empty text creates a file.
+    #[serde(skip)]
+    RestoreDoc {
+        rev: Option<u64>,
+    },
     Value {
         #[serde(default)]
         value: Value,
@@ -320,7 +325,8 @@ impl Proposal {
 }
 
 /// One `CROWN.md` as the daemon last read it: `rev` is `None` where the
-/// file is absent, `text` is its body with the final newline off.
+/// file is absent. The writer supplies the complete reviewable disk text
+/// for undo, and a preview client may supply its editor readback.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Doc<'a> {
     pub rev: Option<u64>,
@@ -726,9 +732,13 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
     match &c.op {
         Op::CrownDoc { scope, text } => {
             let now = w.doc(*scope).rev;
-            let proposed = (!text.trim().is_empty()).then(|| written_rev(text));
+            let proposed = if matches!(c.base, Base::RestoreDoc { .. }) {
+                Some(crate::crowndoc::disk_rev(text.as_bytes(), text.len() as u64))
+            } else {
+                (!text.trim().is_empty()).then(|| written_rev(text))
+            };
             let base = match &c.base {
-                Base::Doc { rev, .. } => *rev,
+                Base::Doc { rev, .. } | Base::RestoreDoc { rev } => *rev,
                 _ => None,
             };
             if now == proposed {
@@ -933,10 +943,12 @@ pub enum Verdict {
     Apply,
 }
 
-/// One `CROWN.md` to write. `text` is the sanitized body, empty to remove
-/// the file; `expected` is the rev the file must still have.
+/// One revision-checked playbook write. A verbatim Undo restores a present
+/// file, including its exact final newline or a zero-byte body. An ordinary
+/// empty replacement removes the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocWrite {
+    pub verbatim: bool,
     pub scope: CrownScope,
     pub text: String,
     pub expected: Option<u64>,
@@ -1046,6 +1058,7 @@ fn lay(
     match &c.op {
         Op::CrownDoc { scope, text } => {
             out.docs.push(DocWrite {
+                verbatim: matches!(c.base, Base::RestoreDoc { .. }),
                 scope: *scope,
                 text: text.clone(),
                 expected: w.doc(*scope).rev,
@@ -2278,7 +2291,11 @@ pub fn line(p: &Proposal, i: usize) -> String {
     let Some(c) = p.changes.get(i) else { return String::new() };
     match &c.op {
         Op::CrownDoc { scope, text } => {
-            let gone = if text.is_empty() { " removed" } else { "" };
+            let gone = if text.is_empty() && !matches!(c.base, Base::RestoreDoc { .. }) {
+                " removed"
+            } else {
+                ""
+            };
             format!("{} crown instructions{gone}", scope.word())
         }
         Op::NewTier { scope, tier } => format!("tier {} ({})", tier.name, scope_word(*scope)),

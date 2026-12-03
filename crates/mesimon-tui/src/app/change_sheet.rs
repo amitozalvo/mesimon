@@ -511,7 +511,7 @@ impl App {
         }
         let (opened_rev, current) = match self.req(Command::ReadCrownDoc { scope }) {
             Response::CrownDoc { meta, text } => {
-                if text.len() > mesimon_core::board::NOTE_MAX_BYTES {
+                if meta.read_clipped || text.len() > mesimon_core::board::NOTE_MAX_BYTES {
                     self.status =
                         format!("{} exceeds 32 KiB ∙ edit it directly on disk", scope.rail_label());
                     return Ok(());

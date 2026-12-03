@@ -1540,3 +1540,25 @@ fn narrow_review_shows_removed_tail_and_edit_opens_the_current_file() {
         original.replace(tail, "Updated rollback.")
     );
 }
+
+#[test]
+fn edit_rereads_and_refuses_a_playbook_that_outgrew_the_editor() {
+    let original = "rule\n".repeat(3600);
+    let b = crowned();
+    let prop = built(&b, &original, &qa_changes(&original), REASON);
+    let daemon = serving(Some(&prop), &original);
+    let docs = daemon.docs.clone();
+    let mut p = Page::served(
+        with_hands(b, vec![change_hand(HAND, REASON, 1)]),
+        (80, 24),
+        Profile::TrueColor,
+        daemon,
+    );
+    p.enter();
+    cursor_to(&mut p, "Board CROWN.md");
+    docs.borrow_mut()[0].1 = "rule\n".repeat(8200);
+    p.press(KeyCode::Char('e'));
+    assert!(!matches!(p.app.mode, crate::app::Mode::Editor(_)));
+    assert!(p.app.status.contains("exceeds 32 KiB"), "{}", p.app.status);
+    assert!(sent_of(&p, "write_crown_doc").is_empty());
+}
