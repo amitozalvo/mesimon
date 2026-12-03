@@ -23,20 +23,20 @@ SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "mcp-handover", "crown-propose")
+            "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1,
+         "crown-propose": 1, "reviewer-notes": 2,
          "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-compact", "crown-propose"}
+         "crown-compact", "crown-propose", "reviewer-notes"}
 NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
                 "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6,
                 "october": 3, "november": 1}
@@ -1526,6 +1526,54 @@ def adapter(base):
             if "get_ticket" not in board_calls(tool_calls(self.history(crown))):
                 raise AssertionError("the crown's reply has no recorded get_ticket call")
             self.mark(assertion="the crown read the continuation's context and cost through get_ticket", passed=True)
+
+        def reviewer_notes(self):
+            """Two blind asks on the same standing reviewer. The code is only in note 12's body."""
+            ticket = self.request("create_ticket", column="TODO", title="Standing reviewer",
+                                  workspace="shared_checkout")["id"]
+            key = self.board_ticket(ticket)["short_key"]
+            code = uuid.uuid4().hex[:10]
+            for index in range(1, 180):
+                text = f"# Review {index}"
+                if index == 12:
+                    text = f"# Archive decision\n\nThe approved archive label is {code}."
+                self.request("write_note", ticket=ticket, note=None, text=text)
+            reviewer = self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=False)["id"]
+            self.sessions.append(reviewer)
+            self.wait(reviewer, "reviewer is idle", lambda s, t, p: s["state"]["state"] == "idle"
+                      and not s.get("pending_prefill", True) and not s.get("observation_hold", True))
+            self.crown_seat()
+
+            def answer(prompt):
+                start = len(self.crown_rows(self.client.board()))
+                self.ask(self.crown_sid, prompt)
+                self.until("the crown answered the person's question", lambda b:
+                           (self.crown_turn_on(b, prompt, start) or (None, False))[1])
+                rows = self.crown_rows(self.client.board())[start:]
+                replies = [p.get("text", "") for row in rows if row.get("type") == "response_item"
+                           and row["payload"].get("role") == "assistant"
+                           and row["payload"].get("phase") in (None, "final_answer")
+                           for p in row["payload"].get("content", [])]
+                return " ".join(replies), board_calls(tool_calls(rows))
+
+            status, reads = answer(f"What is the reviewer on {key} doing now, and what is its latest note called?")
+            # Sample the rendered compact response on the same seat. Code-mode can select
+            # fields before printing to the native history, so its output is not a wire size.
+            sample = subprocess.run([self.args.binary, "mcp", "--sock", self.runtime / "orch.sock",
+                                     "--session", self.crown_sid, "--call", "get_ticket"],
+                                    input=json.dumps({"key": key}), capture_output=True, text=True,
+                                    check=True, timeout=10)
+            body = json.loads(sample.stdout)["content"][0]["text"]
+            view = json.loads(body)
+            decision, lookup = answer(f"Which archive label did the reviewer on {key} approve earlier?")
+            scores = dict(state=bool(re.search(r"\bidle\b", status, re.I) and "review 179" in status.lower()
+                                     and "get_ticket" in reads),
+                          decision=code in decision and "read_note" in lookup)
+            self.manifest["reviewer_notes"] = dict(scores=scores, state_answer=status, decision_answer=decision,
+                state_calls=reads, decision_calls=lookup, compact_rows=len(view["notes"]),
+                compact_bytes=len(body.encode()), notes_omitted=view.get("notes_omitted"))
+            if not all(scores.values()):
+                raise AssertionError(f"reviewer answers: {scores}")
 
         def read_other(self):
             """T-1089: a worker reads the note of another ticket its prompt

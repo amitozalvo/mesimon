@@ -2029,6 +2029,39 @@ pub(in crate::server) mod ledger_tests {
     }
 
     #[test]
+    fn a_short_note_index_keeps_the_working_state_outstanding_ask_and_told_hand() {
+        let mut b = bed("short-note-index");
+        let mut crown = b.d.board.session(b.seat).unwrap().clone();
+        crown.id = uuid::Uuid::new_v4();
+        crown.ticket = b.crown;
+        let sid = crown.id;
+        b.d.board.sessions.push(crown);
+        for n in 1..=6 {
+            assert!(matches!(
+                b.d.write_note(b.worker, None, format!("Review {n}"), None, &Principal::Local),
+                Response::NoteWritten { .. }
+            ));
+        }
+        let ask = b.ask(Stage::Sent, true);
+        b.d.crown_hands.insert(
+            b.worker,
+            crownwake::ToldHand { reason: "Publish the review?".into(), told_ms: now_ms() },
+        );
+        for full in [false, true] {
+            let read = Command::AgentReadTicket { key: "T-2".into(), plan: false, full };
+            let Response::AgentTicket { ticket } = b.d.handle_agent(sid, read) else {
+                panic!("crown keyed read")
+            };
+            assert_eq!(ticket.notes_omitted, (!full).then_some(1));
+            assert_eq!(ticket.state.unwrap().state, "working");
+            let asked = ticket.asked.unwrap();
+            assert_eq!(asked.status, "sent");
+            assert_eq!(asked.ask, ask.to_string());
+            assert_eq!(ticket.told_hand.unwrap().reason, "Publish the review?");
+        }
+    }
+
+    #[test]
     fn a_workers_own_tag_stays_out_of_the_next_crown_move() {
         let mut b = bed("own-tag");
         b.d.board.register_tag(2, "READY").unwrap();

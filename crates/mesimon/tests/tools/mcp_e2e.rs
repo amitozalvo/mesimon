@@ -1282,3 +1282,79 @@ fn crown_ticket_reply_sizes() {
         assert!(refused.contains("changed since it was read"), "{refused}");
     }
 }
+
+#[test]
+fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
+    let Some(h) = Harness::boot("note-index", Some("#!/bin/sh\ncat >/dev/null\n")) else { return };
+    let mut c = h.client("note-index");
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("review");
+    let key = c.board().ticket(worker).unwrap().short_key.clone();
+    let sid = c.spawn_claude(crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
+    let mut ids = Vec::new();
+    for count in [0, 5, 179] {
+        while ids.len() < count {
+            let text = if ids.is_empty() {
+                "# Brief\n\n## Summary\n- [ ] investigate".into()
+            } else {
+                format!("# Review {}", ids.len() + 1)
+            };
+            let Response::NoteWritten { note: Some(id) } =
+                c.request(Command::WriteNote { ticket: worker, note: None, text, rev: None })
+            else {
+                panic!("write worker note")
+            };
+            ids.push(id);
+        }
+        let compact = shim.call_ok("get_ticket", json!({"key": key}));
+        let full = shim.call_ok("get_ticket", json!({"key": key, "full": true}));
+        let all = full["notes"].as_array().unwrap();
+        assert_eq!(json!(all.iter().map(|r| &r["id"]).collect::<Vec<_>>()), json!(ids));
+        let omitted = count.saturating_sub(5);
+        assert_eq!(compact["notes"].as_array().unwrap().len(), count - omitted);
+        assert_eq!(compact["notes"], json!(all[omitted..]));
+        assert_eq!(compact.get("notes_omitted").cloned(), (omitted > 0).then(|| json!(omitted)));
+        assert!(full.get("notes_omitted").is_none());
+        for field in ["seen", "asked", "told_hand", "state"] {
+            assert_eq!(compact.get(field), full.get(field));
+        }
+        if omitted > 0 {
+            assert_eq!(compact["summary"]["rows"][0]["text"], "investigate");
+            assert!(matches!(
+                c.request(Command::WriteNote {
+                    ticket: worker,
+                    note: Some(ids[0]),
+                    text: "# Revised brief".into(),
+                    rev: None,
+                }),
+                Response::NoteWritten { .. }
+            ));
+            let fresh = shim.call_ok("get_ticket", json!({"key": key}));
+            assert_eq!(fresh["notes"], compact["notes"]);
+            assert_ne!(fresh["seen"], compact["seen"]);
+            let refusal = shim.call(
+                "rename_ticket",
+                json!({"key": key, "seen": compact["seen"], "title": "stale edit"}),
+            );
+            assert_eq!(refusal["isError"], true);
+            assert!(
+                refusal["content"][0]["text"].as_str().unwrap().contains("changed since"),
+                "{refusal}"
+            );
+        }
+    }
+
+    let worker_sid = c.spawn_claude(worker);
+    let mut own = Shim::start(&h.paths.orch_sock(), worker_sid);
+    for args in [json!({}), json!({"key": key})] {
+        let read = own.call_ok("get_ticket", args);
+        assert_eq!(read["notes"].as_array().unwrap().len(), 179);
+        assert!(read.get("notes_omitted").is_none());
+    }
+    assert!(matches!(c.request(Command::CrownTicket { id: worker }), Response::Ok));
+    let own_keyed = own.call_ok("get_ticket", json!({"key": key}));
+    assert_eq!(own_keyed["notes"].as_array().unwrap().len(), 179);
+    assert!(own_keyed.get("notes_omitted").is_none());
+}

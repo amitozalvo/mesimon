@@ -2765,6 +2765,22 @@ checks = ["road:mod", "started_by_crown", "summary:2/3", "reply:noted", "crown_l
   until = { stops = 1, state = "idle" }
   wake = true
 
+# T-1714: scripted Claude wire counterpart of Codex's blind reviewer-notes case.
+[[test]]
+id = "CR3"
+title = "CR3 · read the reviewer ticket"
+workspace = "worktree"
+brief = "Standing reviewer."
+expect = "The compact read lists the last five of 179 notes in order and counts 174 omitted. Full lists all 179 with the same seen."
+checks = ["reviewer_notes"]
+
+  [[test.steps]]
+  rig = "reviewer_notes"
+
+  [[test.steps]]
+  crown = "CR3: call get_ticket for {key}, then call it again with full true. End your turn."
+  until = { crown_only = true }
+
 # T-1035: a receipt's stamp outlives what the write itself set in motion.
 [[test]]
 id = "SE1"

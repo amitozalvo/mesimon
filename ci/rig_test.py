@@ -607,6 +607,28 @@ class BudgetReceiptTests(unittest.TestCase):
         self.assertFalse(self.judge(rows))
 
 
+class ReviewerNoteIndexTests(unittest.TestCase):
+    def test_cr3_scores_the_two_wire_replies_in_the_agentless_crown_case(self):
+        notes = [{"id": str(n)} for n in range(179)]
+        subject = object.__new__(rig.Rig)
+        subject.board = lambda: {}
+        subject.agent_of = lambda *_: None
+        subject.ticket = lambda *_: {"short_key": "T-1", "notes": notes}
+        subject.card_words = lambda _: []
+        compact = {"notes": notes[-5:], "notes_omitted": 174, "seen": "stamp"}
+        full = {"notes": notes, "seen": "stamp"}
+        full_call = plan_call("whole", "get_ticket")
+        full_call["input"]["full"] = True
+        for short, whole, expected in [(compact, full, True), (full, full, False),
+                                       (compact, compact, False), (dict(compact, notes_omitted=173), full, False),
+                                       (dict(compact, notes=notes[:5]), full, False),
+                                       (dict(compact, seen="stale"), full, False)]:
+            rows = [assistant(plan_call("short", "get_ticket")), plan_result("short", json.dumps(short)),
+                    assistant(full_call), plan_result("whole", json.dumps(whole))]
+            [(_, passed, observed)] = subject.check_ticket({"checks": ["reviewer_notes"]}, "id", "", [], {}, None, rows)
+            self.assertEqual(passed, expected, observed)
+
+
 class RecoveredAskTests(unittest.TestCase):
     def test_crown_reads_the_held_and_taken_receipts_for_its_only_ask(self):
         def receipt(cid, tool, ask, status, why=""):

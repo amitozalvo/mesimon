@@ -703,7 +703,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "Returns this session's brief. With key (crown only): title, column, workspace, branch, who merges (merge), PRs, notes, the summary, state, asks_sent (crown asks sent), launch tier (name, model, effort), context and cost (crown only: Crown reads context / cost), and seen. This session's own open hands include id, reason and age. With key, full adds the description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. Full on the crown's ticket repeats its rules. The prompt may be just the title. The first note is the description.",
+            "description": "This session's brief. With key (crown only): title, column, workspace, branch, who merges (merge), PRs, the summary, state, asks_sent, tier (name, model, effort), context and cost (crown only: Crown reads context / cost), seen. Another ticket: last five notes, notes_omitted counts the rest. Full adds the whole index, description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. This session's own open hands include id, reason and age. Full on the crown's ticket repeats its rules. The prompt may be the title. The full index starts with the description.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -781,8 +781,7 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "read_note",
             "description": "Returns the full markdown text of one note on this session's \
-                            ticket, or with key another ticket's (crown only). Note ids are \
-                            listed by get_ticket.",
+                            ticket, or with key another ticket's (crown only). A full get_ticket lists every note id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

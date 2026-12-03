@@ -3285,9 +3285,12 @@ pub struct AgentTicketView {
     /// cut said nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_cut: Option<String>,
-    /// Every note, in order, so `read_note`/`write_note` have an id to name.
+    /// Note metadata in index order. A compact crown read of another ticket keeps the last five.
     #[serde(default)]
     pub notes: Vec<AgentNoteView>,
+    /// Number of earlier index rows dropped from this answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_omitted: Option<usize>,
     /// The ticket's summary as the board shows it (T-710): the rows under
     /// every note's `Summary` heading, derived by `core::summary::extract`
     /// over the bodies on every read, and the one line saying what the
@@ -5376,6 +5379,7 @@ mod tests {
             description: None,
             description_cut: None,
             notes: vec![],
+            notes_omitted: None,
             summary: None,
             crowned: None,
             watched: false,

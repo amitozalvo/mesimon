@@ -59554,3 +59554,18 @@ footer's ink and surface in truecolour. Held keeps its explanatory words
 and regular weight. Colour profiles with a terminal-owned ink on a painted
 chip get an explicit neutral pair. Where the terminal supplies both
 colours, the key keeps the footer's contrast through weight and reversal.
+## A crown reads the last five note rows on another ticket (T-1714, 2026-12-03)
+
+The standing reviewer on T-1543 had 179 notes. A keyed compact `get_ticket` now returns rows
+175–179 in index order and `notes_omitted: 174`. At five or fewer the count is absent.
+`full: true` returns the complete ordered index, including the first note's ID and title.
+Compact reads already omitted the description body. Summary boxes come from all note bodies
+and PRs from the forge projection. The cut happens after the daemon computes the strict stamp.
+Editing the first note still invalidates an action based on the old compact read.
+
+The blind Codex `reviewer-notes` case on gpt-6.2-astra/high measured 17,269 → 860 UTF-8
+bytes for the routine MCP reply. Baseline samples 1 and 3 identified the idle reviewer, its latest
+note and the earlier archive decision. Sample 2 timed out before its state answer. All three
+final candidate crowns answered both questions and found the older decision via a full read
+followed by `read_note`. The first compact reply in each completed conversation also carried
+the usual rules delivery and measured 30,149 → 13,740 bytes.

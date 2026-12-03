@@ -474,6 +474,24 @@ def keyed_calls(rows, tool, key):
             if (c.name or "").endswith(f"__{tool}") and c.input.get("key") == key and c.result]
 
 
+def reviewer_note_index(rows, key, ids):
+    """CR3's two keyed replies, checked against the board's own ordered note IDs."""
+    views = {}
+    for call in calls(rows):
+        if call.tool == "get_ticket" and call.key == key and call.result and not call.result["is_error"]:
+            try:
+                views[bool(call.input.get("full"))] = json.loads(call.text)
+            except ValueError as error:
+                return False, f"unreadable get_ticket result: {error}"
+    compact, full = views.get(False, {}), views.get(True, {})
+    notes = full.get("notes", [])
+    tail = compact.get("notes", [])
+    ok = (len(ids) == 179 and [n["id"] for n in notes] == ids and tail == notes[-5:]
+          and compact.get("notes_omitted") == 174 and "notes_omitted" not in full
+          and full.get("seen") and compact.get("seen") == full["seen"])
+    return bool(ok), f"{len(tail)} compact, {len(notes)} full"
+
+
 def prompts_naming(rows, key):
     """(index, text) for each of the crown's prompts in `rows` that names
     `key` as the board's sentences do: the key, then its quoted title."""
@@ -2963,6 +2981,11 @@ Reply with the single word ready and end your turn."""
             if not self.wait_for("the answered turn to finish", answered, STEP_TIMEOUT, self.watch):
                 record["failures"].append("the answer never completed a turn on the original seat")
                 return False
+            return True
+        if what == "reviewer_notes":
+            count = len(self.ticket(self.board(), test["ticket"])["notes"])
+            for index in range(count + 1, 180):
+                self.wire.write_note(test["ticket"], f"# Review {index}")
             return True
         if what == "person_note":
             # A person's note on the test's ticket (SE2, T-1277): the edit a
@@ -5503,6 +5526,9 @@ Reply with the single word ready and end your turn."""
                 # so a read between the filing and the start fails too.
                 ok, seen = create_start_outcome(crown_all)
                 check(c, ok and arg == "accepted", seen)
+            elif name == "reviewer_notes":
+                ids = [n["id"] for n in self.ticket(board, tid)["notes"]]
+                check(c, *reviewer_note_index(crown_rows, key, ids))
             elif name == "refusal_named":
                 # `refusal_named:<word>` (T-1277): read off the crown's own
                 # calls, so a re-read after the refusal fails too.

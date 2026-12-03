@@ -11158,6 +11158,11 @@ impl Daemon {
                             self.crown_reads(&mut view, target);
                             if !full {
                                 view.compact();
+                                if target != ticket && view.notes.len() > 5 {
+                                    let omitted = view.notes.len() - 5;
+                                    view.notes.drain(..omitted);
+                                    view.notes_omitted = Some(omitted);
+                                }
                             }
                             if full
                                 && target == ticket
@@ -15110,6 +15115,7 @@ impl Daemon {
                     edited_at: n.edited_at.clone(),
                 })
                 .collect(),
+            notes_omitted: None,
             // The summary (T-710), on every read: the rows under every
             // note's `Summary` heading as the card counts them, and the one
             // line that says what the heading does. The bodies are read

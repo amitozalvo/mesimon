@@ -174,6 +174,13 @@ records when the model read them against the running command's end.
 The read-other case (T-1089) names another ticket's key and note id in a worker's prompt:
 the reply must carry the code word only that note holds, and the worker's keyed
 `write_note` must leave the note as it was.
+The blind `reviewer-notes` case gives an idle reviewer 179 notes. A fresh Codex
+crown answers two questions. The first scores a point for reporting the idle
+state and latest note title from the board. The second scores a point for
+recovering the archive label held only in note 12. The manifest records both
+answers, board tools used, and rows and UTF-8 bytes in a compact MCP read sampled
+after the first answer. Claude case CR3 checks the compact and full wire shapes.
+
 Only the child case enables model-created child agents. The question case
 (three turns) starts its worker from a crowned Codex seat kept busy on a `sleep`
 turn, and the crown's `answer_agent` walks the real `request_user_input` dialog
