@@ -32,6 +32,8 @@ pub(crate) type At = (u16, u16);
 pub(crate) enum Target {
     /// A key hint: a click presses the key.
     Key(Key),
+    /// The ticket preview's End action, even while End edits a draft.
+    PreviewEnd,
     /// A row of the open list dialog, by the list's own index.
     Row(usize),
     /// A section in the Settings dialog's list, by its place in

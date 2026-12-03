@@ -17483,6 +17483,77 @@ fn scroll_transcript(name: &str, words: &str) -> (App, std::path::PathBuf) {
 }
 
 #[test]
+fn transcript_edge_keeps_the_painted_prompt_legible_in_ansi16() {
+    let words = (1..=40).map(|n| format!("row {n} review T-101")).collect::<Vec<_>>().join("\n");
+    let (mut app, path) = scroll_transcript("transcript-edge-ansi16", &words);
+    app.page_reading.set(Some(uuid_n(31)));
+    for flavor in Flavor::ALL {
+        app.theme = Theme::new(flavor, Profile::Ansi16);
+        let row = |app: &App, width, height| {
+            let frame = cells(app, width, height);
+            let lines = lines_of(&frame);
+            let (x, y) = spot_of(&lines, "ow 5 review T-101");
+            let preview = spot_of(&lines, "PREVIEW").1;
+            (frame[(x, y)].fg, frame[(x, y)].bg, y - preview)
+        };
+        for (width, height) in [(80, 24), (120, 24)] {
+            render(&app, width, height);
+            app.preview.jump(4);
+            let (normal, ground, _) = row(&app, width, height);
+            app.preview.jump(5);
+            let (edge, bg, after_heading) = row(&app, width, height);
+            assert_eq!(after_heading, 1, "{flavor:?} at {width}×{height}");
+            assert_eq!(bg, ground);
+            let quiet = app.theme.rest.dim3;
+            let expected = if quiet == ground { normal } else { quiet };
+            assert_eq!(edge, expected, "{flavor:?} at {width}×{height}, ground {ground:?}");
+            if flavor == Flavor::Graphite {
+                assert_eq!((edge, bg), (Color::Indexed(7), Color::Indexed(8)));
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn transcript_jump_to_bottom_clicks_while_an_ask_draft_is_open() {
+    use crate::mouse::{Hit, Target};
+
+    let words =
+        (1..=40).map(|n| format!("row {n} of the transcript")).collect::<Vec<_>>().join("\n");
+    let (mut app, path) = scroll_transcript("transcript-click-with-draft", &words);
+    ask_field(&mut app, "hold this draft", false);
+    let bottom = render(&app, 120, 30);
+    app.preview.jump(0);
+    let top = render(&app, 120, 30);
+    let (_, pill_y) = spot_of(&top, "Jump to bottom");
+    let (_, draft_y) = spot_of(&top, "hold this draft");
+    let target = app.hits.borrow().at(44, pill_y);
+    assert_eq!((pill_y + 1, draft_y + 1), (27, 28), "column 45 is {target:?}");
+    assert!(matches!(target, Hit::Spot(spot) if spot.target == Target::PreviewEnd));
+    assert_eq!(draft_y, spot_of(&bottom, "hold this draft").1, "the draft keeps its row");
+    let (draft_x, _) = spot_of(&top, "hold this draft");
+    assert!(
+        matches!(app.hits.borrow().at(draft_x, draft_y), Hit::Spot(s) if matches!(s.target, Target::Field { .. }))
+    );
+    app.handle_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+    assert!(
+        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.width_before_cursor() == "hold this draft".len())
+    );
+    assert_eq!(app.preview.view.get().offset, 0, "the draft still owns the End key");
+    click(&mut app, (44, pill_y));
+    assert!(app.preview.request.get().is_none(), "click follows the transcript tail");
+    let frame = render(&app, 120, 30);
+    assert!(frame.iter().any(|line| line.contains("row 40 of the transcript")));
+    assert_eq!(spot_of(&frame, "hold this draft").1, draft_y);
+    assert!(
+        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "hold this draft")
+    );
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
     let (mut app, path) = scroll_transcript("ticket-preview-spacing", "Check the spacing.");
     let mut frames = Vec::new();
@@ -17509,7 +17580,11 @@ fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
         }
         frames.push(name.to_string());
         frames.extend(lines[2..=preview].iter().enumerate().map(|(row, line)| {
-            if line.is_empty() { (row + 3).to_string() } else { format!("{} {line}", row + 3) }
+            if line.is_empty() {
+                (row + 3).to_string()
+            } else {
+                format!("{} {line}", row + 3)
+            }
         }));
         frames.push(String::new());
     }
@@ -17685,12 +17760,12 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
     app.page_unseen.set(Some((key, keys[0])));
     let lines = render(&app, 120, 30);
     assert!(has(&lines, "2 new messages · ] ↓"), "{lines:#?}");
-    // A click on it is `end`.
+    // A click uses the preview's End action.
     let y = lines.iter().position(|l| l.contains("2 new messages")).expect("pill") as u16;
     let x = lines[y as usize].find("2 new").map(|b| lines[y as usize][..b].chars().count());
     match app.hits.borrow().at(x.expect("x") as u16, y) {
         crate::mouse::Hit::Spot(s) => {
-            assert_eq!(s.target, crate::mouse::Target::Key(mesimon_core::keymap::Key::End))
+            assert_eq!(s.target, crate::mouse::Target::PreviewEnd)
         }
         hit => panic!("the pill is the end key: {hit:?}"),
     }

@@ -7182,6 +7182,10 @@ impl App {
         }
         match spot.target {
             Target::Key(k) => self.press(&[k]),
+            Target::PreviewEnd => self.person(|app| {
+                let ctx = app.ctx();
+                app.dispatch(Verb::Foot, Key::End, Scope::Ticket, &ctx)
+            }),
             Target::Row(i) => self.point_row(i),
             Target::Section(i) => self.point_section(i),
             Target::Card(id) => self.point_card(id),

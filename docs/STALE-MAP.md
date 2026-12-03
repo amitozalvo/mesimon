@@ -60172,3 +60172,15 @@ At 120×30 the ordinary subtitle is on row 3 and PREVIEW shares row 5 with
 SESSIONS. An extra worktree row puts them on row 6. At 80×24 SESSIONS starts on
 row 5 and PREVIEW follows the rail. The fallback queued-ask status shares the
 subtitle or worktree row, keeping the pane fit steady through partial redraws.
+
+### Transcript scroll review fixes
+
+A 16-colour fade could choose the same palette index as the painted prompt.
+Graphite showed 8 on 8 instead of 7 on 8. The edge now keeps the original ink
+when the faded candidate equals that span's ground. The frame regression
+checks every 16-colour theme at 80×24 and 120×24.
+
+The parked transcript reserves its last preview row for Jump to bottom while
+Ask is open. The draft starts below that row even after jumping to the tail.
+At 120×30, column 45 on the button at row 27 invokes the ticket preview's End
+action. The draft stays on row 28 and the physical End key still edits it.

@@ -2031,6 +2031,12 @@ fn draw_preview(
                     pill = foot_pill(app, rec.id, key, rows.len(), area.width as usize)
                         .map(|p| (y, p));
                 }
+                // The parked transcript reserves its last zone row for the
+                // pill. Anchor the draft below that row, including at the tail
+                // where the pill goes away.
+                if !working && editor_rows > 0 && drawn && vis > budget {
+                    lines.resize(area.height as usize, Line::default());
+                }
             } else {
                 let shown = window(app, key, &rows, budget, width, false);
                 let keys = match key {
@@ -5014,10 +5020,13 @@ fn fade_transcript_row(theme: &crate::theme::Theme, row: &mut Line<'static>) {
             continue;
         }
         let fg = span.style.fg.unwrap_or(ink);
-        span.style.fg = Some(match (fg, span.style.bg.or(ground)) {
+        let ground = span.style.bg.or(ground);
+        let faded = match (fg, ground) {
             (Color::Rgb(..), Some(bg @ Color::Rgb(..))) => crate::theme::mix(fg, bg, 0.55),
             _ => theme.toward_ground(fg, 0.45),
-        });
+        };
+        // The quietest indexed ink can also be the prompt's ground.
+        span.style.fg = Some(if ground == Some(faded) { fg } else { faded });
     }
 }
 
@@ -5182,7 +5191,7 @@ fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'stat
             .get()
             .is_some_and(|(x, y)| rect.contains(ratatui::layout::Position { x, y }));
     f.render_widget(Paragraph::new(pill.style(app.theme.pill(hovered))), rect);
-    app.hits.borrow_mut().record(rect, crate::mouse::Target::Key(keymap::Key::End));
+    app.hits.borrow_mut().record(rect, crate::mouse::Target::PreviewEnd);
 }
 
 /// Draws the rail and returns the rows it wrote: what the shin under it
