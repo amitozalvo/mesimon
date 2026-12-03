@@ -59718,3 +59718,17 @@ explicit resend could then meet the old frame in the bridge. Each frame now
 names its operation and leaves the outbox on expiry. A restart recovers an
 unresolved send as unknown. Forge-bound steps and decisions, setup proposals
 and recovery stay on the board.
+
+## A refused crown ask and the next worker finish (T-1706, mod release gate)
+
+At `da0c232a` the mod still reported a late refusal against the right ask.
+The worker's next turn finished, but the crown heard nothing. Its earlier
+refused ask was still in the worker's resend slot, and pending words hold a
+finish wake. The slot had applied a person's exclusive resend protection to
+the crown's words.
+
+A refusal now records crown ownership on the saved words themselves. The offer
+survives a restart. A fresh personal prompt supersedes it, including when the
+person's new words are themselves refused. Personal words and older records
+whose owner is unknown keep their existing protection. A failed explicit
+resend keeps the original owner.

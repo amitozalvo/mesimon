@@ -25964,7 +25964,7 @@ mod seat_control_tests {
 
     fn manual_ask_preserves_unsent(accepted: bool, y: &str) {
         use mesimon_core::board::Unsent;
-        let expected = Some(Unsent { text: PERSON_X.into(), brief: false });
+        let expected = Some(Unsent { text: PERSON_X.into(), ..Default::default() });
         for kind in [SessionKind::Claude, SessionKind::Codex] {
             for phone in [false, true] {
                 let (mut b, id, ticket, reader) = with_refused_x(kind);
@@ -26043,7 +26043,7 @@ mod seat_control_tests {
     #[test]
     fn review_resend_only_a_persons_refusal_displaces_a_bare_brief() {
         use mesimon_core::board::Unsent;
-        let bare = Unsent { text: String::new(), brief: true };
+        let bare = Unsent { brief: true, ..Default::default() };
         let mut saved = Vec::new();
         for kind in [SessionKind::Claude, SessionKind::Codex] {
             let (mut b, id, ticket, _) = manual_ask_fixture(kind);
@@ -26060,14 +26060,14 @@ mod seat_control_tests {
             }
             saved.push(b.d.board.session(id).unwrap().unsent.clone());
         }
-        let x = Some(Unsent { text: PERSON_X.into(), brief: false });
+        let x = Some(Unsent { text: PERSON_X.into(), ..Default::default() });
         assert_eq!(saved, [x.clone(), x]);
     }
 
     #[test]
     fn review_resend_an_accepted_manual_ask_preserves_a_bare_brief() {
         use mesimon_core::board::Unsent;
-        let bare = Unsent { text: String::new(), brief: true };
+        let bare = Unsent { brief: true, ..Default::default() };
         let mut saved = Vec::new();
         for kind in [SessionKind::Claude, SessionKind::Codex] {
             let (mut b, id, ticket, _) = manual_ask_fixture(kind);
@@ -26204,12 +26204,26 @@ mod seat_control_tests {
             park_manual_ask(&mut b, id, ticket, CROWN_Y);
             assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
             manual_receipt(&mut b, id, CROWN_Y, false);
+            let mut restored = restore_seats(&mut b);
+            let saved = restored.d.board.session(id).unwrap().unsent_words().unwrap();
+            assert_eq!(saved.text, CROWN_Y);
+            assert!(!saved.brief);
+            assert!(saved.from_crown_ask);
+            restored.d.ack_owed(id, Some("a fresh personal prompt"));
+            assert!(restored.d.board.session(id).unwrap().unsent.is_none());
+
+            // A fresh refusal with identical bytes belongs to the person who typed it.
+            let response =
+                b.d.prompt_session(ticket, CROWN_Y.into(), false, false, false, false, None);
+            assert!(matches!(response, Response::Ok), "{response:?}");
+            manual_receipt(&mut b, id, CROWN_Y, false);
             if kind == SessionKind::Codex {
                 b.d.backend.kill_server().unwrap();
             }
+            b.d.ack_owed(id, Some("another prompt"));
             let saved = b.d.board.session(id).unwrap().unsent_words().unwrap();
             assert_eq!(saved.text, CROWN_Y);
-            assert!(!saved.brief);
+            assert!(!saved.from_crown_ask);
         }
     }
 
@@ -26366,7 +26380,9 @@ mod seat_control_tests {
                 let (mut b, id, ticket, _) = manual_ask_fixture(kind);
                 let words = |text: &str| Parked { text: text.into(), brief: false, title: false };
                 if occupied {
-                    assert!(b.d.mark_unsent(id, true, Some(words(PERSON_X))).is_some());
+                    assert!(
+                        b.d.mark_unsent(id, UnsentSource::Person, Some(words(PERSON_X))).is_some()
+                    );
                 }
                 b.d.park(id, ticket, words(CROWN_Y), Ack::QUEUED);
                 assert!(b.d.board.sessions[0].pending_submit);

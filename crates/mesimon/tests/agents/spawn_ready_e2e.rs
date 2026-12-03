@@ -217,7 +217,7 @@ fn a_composer_that_never_paints_is_a_failed_start() {
         feed_count(&h, "prompt_submit_not_ready", ticket) == 1
     });
     let rec = c.record(sid);
-    assert_eq!(rec.unsent, Some(Unsent { text: String::new(), brief: true }));
+    assert_eq!(rec.unsent, Some(Unsent { brief: true, ..Default::default() }));
     assert!(!rec.pending_submit, "nothing is owed any more");
     assert!(!rec.ticket_read, "the brief never went in");
     assert_eq!(
@@ -257,7 +257,7 @@ fn a_box_holding_other_text_holds_the_brief_until_the_wait_runs_out() {
         feed_count(&h, "prompt_submit_not_ready", ticket) == 1
     });
     assert_eq!(feed_count(&h, "composer_held", ticket), 1, "the hold is said once");
-    assert_eq!(c.record(sid).unsent, Some(Unsent { text: String::new(), brief: true }));
+    assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
     assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
     assert!(!got(&h).contains('\x03'), "the wait clears nothing");
     assert!(pastes(&got(&h)).is_empty(), "nothing went under the text: {:?}", got(&h));
@@ -319,7 +319,7 @@ fn a_give_up_is_marked_and_the_resend_clears_the_box_once() {
     wait_until(Duration::from_secs(15), "prompt_submit_gave_up", || {
         feed_count(&h, "prompt_submit_gave_up", ticket) == 1
     });
-    assert_eq!(c.record(sid).unsent, Some(Unsent { text: String::new(), brief: true }));
+    assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
     assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
     assert!(!got(&h).contains('\x03'), "the first paste clears nothing");
     assert_eq!(pastes(&got(&h)).len(), 1, "the first paste went in: {:?}", got(&h));
@@ -387,7 +387,7 @@ fn a_restart_s_resend_never_clears_the_text_that_held_its_brief() {
         feed_count(&h, "prompt_submit_not_ready", ticket) == 1
     });
     assert_eq!(feed_count(&h, "composer_held", ticket), 2, "held again after the restart");
-    assert_eq!(c.record(sid).unsent, Some(Unsent { text: String::new(), brief: true }));
+    assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
     let text = got(&h);
     assert!(!text.contains('\x03'), "no Ctrl+C into the box: {text:?}");
     assert!(pastes(&text).is_empty(), "no paste under its text: {text:?}");
@@ -460,7 +460,7 @@ fn a_recovery_never_clears_text_after_the_title() {
     let text = got(&h);
     assert!(!text.contains('\x03'), "no Ctrl+C into the draft: {text:?}");
     assert!(pastes(&text).is_empty(), "no paste under it: {text:?}");
-    assert_eq!(c.record(sid).unsent, Some(Unsent { text: String::new(), brief: true }));
+    assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
     let _ = c.request(Command::KillSession { id: sid });
 }
 

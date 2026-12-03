@@ -5967,7 +5967,7 @@ mod shin_tests {
         assert_eq!(agent_anim(&checks, None, NOW), Anim::Checks);
 
         let mut unsent = rec(SessionState::Idle { stop_reason: StopReason::Unknown });
-        unsent.unsent = Some(Unsent { text: String::new(), brief: true });
+        unsent.unsent = Some(Unsent { brief: true, ..Default::default() });
         assert_eq!(agent_anim(&unsent, None, NOW), Anim::Unsent);
 
         let helpers = rec(SessionState::Idle { stop_reason: StopReason::Background });

@@ -3451,9 +3451,23 @@ fn pasted_content(text: &str) -> Option<&str> {
     None
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum UnsentSource {
+    Person,
+    CrownAsk,
+    Other,
+}
+
 impl Owed {
-    fn person_input(&self) -> bool {
-        self.ask.is_none() && !self.ack.board_authored
+    fn unsent_source(&self) -> UnsentSource {
+        if self.ask.is_some() {
+            UnsentSource::CrownAsk
+        } else if !self.ack.board_authored && self.resend_words.is_none() {
+            UnsentSource::Person
+        } else {
+            // A failed resend keeps the original slot and its owner.
+            UnsentSource::Other
+        }
     }
 
     fn resends(&self, slot: &mesimon_core::board::Unsent) -> bool {
@@ -8210,12 +8224,18 @@ impl Daemon {
     /// Codex seat's since T-849), for the card, the crown and the seat's
     /// Shift+Enter (`resend_unsent`). A seat with no pane has nothing to
     /// resend into and says so in its own state.
-    fn mark_unsent(&mut self, id: uuid::Uuid, person_input: bool, words: Option<Parked>) -> Option<&mut SessionRecord> {
+    fn mark_unsent(
+        &mut self,
+        id: uuid::Uuid,
+        source: UnsentSource,
+        words: Option<Parked>,
+    ) -> Option<&mut SessionRecord> {
         let Parked { text, brief, .. } = words?;
         let rec = self.board.sessions.iter_mut().find(|s| s.id == id)?;
         if let Some(saved) = &rec.unsent {
-            let replaces_brief = person_input && !text.is_empty() && saved.brief && saved.text.is_empty();
-            if !replaces_brief {
+            let can_replace =
+                source == UnsentSource::Person && !text.is_empty() && saved.superseded_by_person();
+            if !can_replace {
                 return None;
             }
         }
@@ -8223,7 +8243,11 @@ impl Daemon {
             return None;
         }
         rec.unsent_handed_over = false;
-        rec.unsent = Some(mesimon_core::board::Unsent { text, brief });
+        rec.unsent = Some(mesimon_core::board::Unsent {
+            text,
+            brief,
+            from_crown_ask: source == UnsentSource::CrownAsk,
+        });
         Some(rec)
     }
 
@@ -8254,7 +8278,7 @@ impl Daemon {
             .collect();
         let mut changed = false;
         for (id, words) in owed {
-            if let Some(rec) = self.mark_unsent(id, false, Some(words)) {
+            if let Some(rec) = self.mark_unsent(id, UnsentSource::Other, Some(words)) {
                 rec.unsent_handed_over = true;
                 changed = true;
             }
@@ -9246,7 +9270,7 @@ impl Daemon {
         if owned {
             self.control_settle_refused(id, dropped);
         }
-        self.mark_unsent(id, owed.person_input(), owed.sent);
+        self.mark_unsent(id, owed.unsent_source(), owed.sent);
         if refused {
             self.crown_ask_refused(id, fid, &submit_refused(outcome, said));
         } else {
@@ -9413,15 +9437,15 @@ impl Daemon {
             .get(&id)
             .filter(|o| ahead_of_steer || (crate::agents::pastes(rec.kind) && o.parked.is_some()))
             .and_then(|o| o.ask);
-        // A bare launch brief is superseded by a person's prompt. A person's
-        // saved input belongs to its resend, even if a different send repeats it.
+        // A person's prompt supersedes a bare brief or a refused crown ask.
+        // A person's own saved words belong to their explicit resend.
         let confirmed = self.owed.get(&id).filter(|o| !waits_for_mod && o.sent_at.is_some()
             && if rec.kind == SessionKind::Codex { o.codex_dispatch.is_none() && !codex_submit_unconfirmed }
                else { (command && words.is_none()) || matches_resend(o) });
         let ask_entered = !waits_for_mod && ahead.is_none()
             && self.owed.get(&id).is_some_and(|o| o.ask.is_some() && o.sent_at.is_some());
         let mut changed = !board_prompt && rec.unsent.take_if(|u| {
-            (!ask_entered && !command && u.brief && u.text.is_empty())
+            (!ask_entered && !command && u.superseded_by_person())
                 || confirmed.is_some_and(|o| o.resends(u))
         }).is_some();
         // A launch's words still parked on a Claude seat whose pane said its
@@ -9910,7 +9934,7 @@ impl Daemon {
                             frame,
                             "its mod did not acknowledge the words in time; they may still arrive",
                         );
-                        self.mark_unsent(id, owed.person_input(), owed.sent.clone());
+                        self.mark_unsent(id, owed.unsent_source(), owed.sent.clone());
                         self.feed.board("daemon", "prompt_submit_unreceived", Some(owed.ticket));
                     }
                     // A fill the mod took and never reported in time
@@ -10039,13 +10063,13 @@ impl Daemon {
                 // A crown wake is owed again instead (T-936, `lose_entering`),
                 // never kept as a second copy.
                 let wake = owed.as_ref().is_some_and(|o| o.ack.is_crown_wake());
-                let person_input = owed.as_ref().is_some_and(Owed::person_input);
+                let source = owed.as_ref().map_or(UnsentSource::Other, Owed::unsent_source);
                 let words = owed.and_then(|o| o.sent.or(o.parked));
                 // A Claude seat stopped by a startup modal still has a pane
                 // to resend into once the dialog is answered (T-570). A
                 // shell line or command already in the box is not resent.
                 if claude && !pasted_command && !wake {
-                    self.mark_unsent(id, person_input, words);
+                    self.mark_unsent(id, source, words);
                 }
                 self.feed.board("daemon", "prompt_submit_abandoned", Some(ticket));
                 changed = true;
@@ -10200,7 +10224,7 @@ impl Daemon {
                 let Some(owed) = self.owed.get_mut(&id) else { continue };
                 match held {
                     Some(_) if ready_by <= now => {
-                        let person_input = owed.person_input();
+                        let source = owed.unsent_source();
                         let words = owed.parked.take();
                         let wake = owed.ack.is_crown_wake();
                         let owned = self.control_owns(id);
@@ -10208,7 +10232,7 @@ impl Daemon {
                         // A crown wake is owed again instead (T-936,
                         // `lose_entering`), never kept as a second copy.
                         if !wake {
-                            self.mark_unsent(id, person_input, words);
+                            self.mark_unsent(id, source, words);
                         }
                         // A phone waiting on these words gets its last word
                         // (T-961): they never went in.
@@ -10350,7 +10374,7 @@ impl Daemon {
                 // A crown wake's words are never kept as unsent (T-936).
                 let wake = owed.as_ref().is_some_and(|o| o.ack.is_crown_wake());
                 let command = owed.as_ref().is_some_and(|o| o.screen_acked) || wake;
-                let person_input = owed.as_ref().is_some_and(Owed::person_input);
+                let source = owed.as_ref().map_or(UnsentSource::Other, Owed::unsent_source);
                 let words = owed.and_then(|o| o.sent.or(o.parked));
                 // A shell line's or command's presses ran out with the box
                 // never read empty (T-876): the line may well be running,
@@ -10358,7 +10382,7 @@ impl Daemon {
                 // called unsent — the ack that never came is said, as a
                 // paste's.
                 if claude && !command {
-                    self.mark_unsent(id, person_input, words);
+                    self.mark_unsent(id, source, words);
                 }
                 let word = if command { "paste_unacked" } else { "prompt_submit_gave_up" };
                 self.feed.board("daemon", word, Some(ticket));
@@ -29971,7 +29995,7 @@ mod restart_resend_tests {
             SessionState::Idle { stop_reason: StopReason::Unknown },
         );
         rec.transcript_path = transcript.map(|p| p.display().to_string());
-        rec.unsent = Some(Unsent { text: String::new(), brief: true });
+        rec.unsent = Some(Unsent { brief: true, ..Default::default() });
         rec
     }
 
@@ -29992,7 +30016,7 @@ mod restart_resend_tests {
         assert!(!restart_resends(&seat(None), true), "no SessionStart, nothing known");
 
         let mut words = seat(Some(&absent));
-        words.unsent = Some(Unsent { text: "go".into(), brief: false });
+        words.unsent = Some(Unsent { text: "go".into(), ..Default::default() });
         assert!(!restart_resends(&words, true), "a person's words are theirs to resend");
         words.unsent = None;
         assert!(!restart_resends(&words, true), "nothing handed over");

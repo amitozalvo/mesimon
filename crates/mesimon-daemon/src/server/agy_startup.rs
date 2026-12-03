@@ -514,8 +514,11 @@ impl Daemon {
         let now = now_ms();
         rec.agy_startup = Some(token);
         rec.launched_at = Some(now);
-        rec.unsent =
-            Some(mesimon_core::board::Unsent { text: prompt.unwrap_or_default(), brief: true });
+        rec.unsent = Some(mesimon_core::board::Unsent {
+            text: prompt.unwrap_or_default(),
+            brief: true,
+            ..Default::default()
+        });
         rec.pending_submit = submit;
         rec.detail = Some("agy is starting".into());
         self.machines.insert(id, Machine::new(rec.state.clone(), now));
@@ -1146,7 +1149,7 @@ mod tests {
             rec.agy_startup = Some(token);
             rec.pending_submit = true;
             rec.pane_key = None;
-            rec.unsent = Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+            rec.unsent = Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
         }
         let calls = d.steer_calls.insert(Vec::new());
         let _ = calls;
@@ -1171,7 +1174,7 @@ mod tests {
             rec.agy_startup = Some(token2);
             rec.pending_submit = false;
             rec.pane_key = None;
-            rec.unsent = Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+            rec.unsent = Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
         }
         d.owed.remove(&id);
         d.agy_published(id, token2, Ok(("357:%3".into(), Publication::Dialog)));

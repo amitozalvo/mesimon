@@ -33734,7 +33734,7 @@ mod tests {
         app.rich_keys = true;
         assert!(!app.ctx().ticket_unsent);
         app.board_mut().sessions[0].unsent =
-            Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+            Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
         assert!(app.ctx().ticket_unsent);
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("brief not sent"));
         assert_eq!(

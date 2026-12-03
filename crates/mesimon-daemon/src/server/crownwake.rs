@@ -8913,7 +8913,7 @@ pub(in crate::server) mod tests {
         rec.claude_session_id = Some(uuid::Uuid::new_v4());
         rec.transcript_path = Some(dir.join("never-written.jsonl").display().to_string());
         assert!(!found_dead_at_launch(true, rec), "no launch words kept: nothing to say");
-        rec.unsent = Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+        rec.unsent = Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
         assert!(found_dead_at_launch(true, rec));
         assert!(!found_dead_at_launch(false, rec), "a corpse persisted dead is old news");
         b.d.hear_found_dead(seat, Some(1));

@@ -550,6 +550,7 @@ mod tests {
                         b.d.board.sessions[0].unsent = Some(mesimon_core::board::Unsent {
                             text: " X\nβ ".into(),
                             brief: true,
+                            ..Default::default()
                         })
                     }
                     "pane" => b.d.board.sessions[0].pane_key = Some("other:%1".into()),

@@ -1088,7 +1088,7 @@ fn a_brief_owed_across_a_restart_is_not_resent_to_a_seat_that_took_a_prompt() {
     let rec = c.board().sessions.into_iter().find(|s| s.id == sid).unwrap();
     assert_eq!(
         rec.unsent,
-        Some(mesimon_core::board::Unsent { text: String::new(), brief: true }),
+        Some(mesimon_core::board::Unsent { brief: true, ..Default::default() }),
         "the mark stays for a person"
     );
     assert!(!rec.pending_submit, "nothing is owed");

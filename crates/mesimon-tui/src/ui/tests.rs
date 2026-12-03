@@ -5422,7 +5422,7 @@ fn unsent_app() -> App {
         SessionKind::Claude,
         SessionState::Idle { stop_reason: mesimon_core::board::StopReason::Unknown },
     );
-    rec.unsent = Some(mesimon_core::board::Unsent { text: String::new(), brief: true });
+    rec.unsent = Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
     b.sessions.push(rec);
     let mut app = app_graphite(b);
     app.rich_keys = true;

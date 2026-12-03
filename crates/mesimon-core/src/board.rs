@@ -805,9 +805,18 @@ pub struct Unsent {
     /// spawn, T-224).
     #[serde(default, skip_serializing_if = "is_false")]
     pub brief: bool,
+    /// The words were kept after a crown ask failed delivery. Older records with unknown
+    /// ownership keep the protection given to a person's words.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_crown_ask: bool,
 }
 
 impl Unsent {
+    /// A fresh personal prompt may supersede a refused crown ask or a bare launch brief.
+    pub fn superseded_by_person(&self) -> bool {
+        self.from_crown_ask || (self.brief && self.text.is_empty())
+    }
+
     /// What the card, the ticket page and a banner say about it.
     pub fn word(&self) -> &'static str {
         if self.brief {
@@ -5107,6 +5116,13 @@ impl Board {
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn legacy_unsent_words_keep_personal_ownership() {
+        let saved: Unsent = serde_json::from_str(r#"{"text":" first\n  second "}"#).unwrap();
+        assert!(!saved.superseded_by_person());
+        assert_eq!(saved.text, " first\n  second ");
+    }
+
     /// T-577: a record reports through the mod alone when its launch took
     /// the mod and passed no hook set; one an earlier build launched on the
     /// mod still has `--settings` and its hook set until its next wake.
@@ -5230,7 +5246,7 @@ mod tests {
         let bare = serde_json::to_value(&rec).unwrap();
         assert!(bare.get("unsent").is_none(), "absent until something went unsent");
         assert_eq!(rec.state_word(), "idle");
-        rec.unsent = Some(Unsent { text: String::new(), brief: true });
+        rec.unsent = Some(Unsent { brief: true, ..Default::default() });
         assert_eq!(rec.state_word(), "unsent");
         assert_eq!(rec.unsent_words().map(Unsent::word), Some("brief not sent"));
         let wire = serde_json::to_value(&rec).unwrap();

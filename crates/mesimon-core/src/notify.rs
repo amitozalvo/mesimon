@@ -1721,7 +1721,7 @@ mod tests {
     #[test]
     fn an_unsent_brief_is_announced_once() {
         let (mut d, mut b) = seeded(SessionState::Idle { stop_reason: StopReason::Unknown });
-        b.sessions[0].unsent = Some(crate::board::Unsent { text: String::new(), brief: true });
+        b.sessions[0].unsent = Some(crate::board::Unsent { brief: true, ..Default::default() });
         assert_eq!(
             d.scan(&b, true, Hush::default()),
             vec![Event::needs_you(Ulid(1), "T-1", "brief not sent")]
@@ -1731,7 +1731,7 @@ mod tests {
         b.sessions[0].unsent = None;
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "taken says nothing");
         b.sessions[0].state = SessionState::Sleeping;
-        b.sessions[0].unsent = Some(crate::board::Unsent { text: "go".into(), brief: false });
+        b.sessions[0].unsent = Some(crate::board::Unsent { text: "go".into(), ..Default::default() });
         assert!(
             d.scan(&b, true, Hush::default()).is_empty(),
             "a parked seat has no box to resend into"

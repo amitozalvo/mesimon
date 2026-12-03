@@ -433,7 +433,7 @@ impl Daemon {
                 let owed = self.drop_owed(id);
                 if matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred) {
                     if let Some(o) = owed {
-                        self.mark_unsent(id, o.person_input(), o.parked.or(o.sent));
+                        self.mark_unsent(id, o.unsent_source(), o.parked.or(o.sent));
                     }
                     self.wake_not_entered(id);
                     if owned {
