@@ -603,6 +603,24 @@ function fixture() {
             }
           }
           // A crown's setup proposal (T-1573 S4): read, never applied.
+          if (request.op === "review_hand") {
+            const hand = state.tickets[0].person_hands.find(h => h.id === request.hand);
+            answer({ result: "hand_detail", hand: hand.id, revision: hand.revision, review: hand.review,
+              options: [], ...state.reviewDetails });
+          }
+          if (request.op === "reply_hand") {
+            (state.handWrites ||= []).push(request);
+            const hand = state.tickets[0].person_hands.find(h => h.id === request.input.id);
+            const settle = () => {
+              const cancel = request.input.kind === "cancel";
+              Object.assign(hand, { status: cancel ? "cancelled" : "queued", closed_by: cancel ? "person" : undefined,
+                waits: false, actions: [], review: undefined, action: "", option: request.input.kind === "resend" ? hand.option : request.input.text });
+              answer({ result: "hand_decision", hand: hand.id, operation: request.operation, summary: hand });
+              state.update();
+            };
+            if (state.holdForge) state.settleForge = settle;
+            else settle();
+          }
           if (request.op === "hand_detail") {
             const hand=state.tickets.find(t=>t.id===request.ticket)?.person_hands.find(h=>h.id===request.hand);
             if (request.hand_answers_v2 && state.handDetails) {
@@ -7944,6 +7962,88 @@ async function ordinaryHandWalk(context, size) {
   }
 }
 
+async function reviewedHandWalk(context, size) {
+  for (const mode of ["forge", "step", "resend", "cancel", "edit", "inspect", "clarify-draft"]) {
+    const page = await context.newPage();
+    try {
+      const scenario = mode === "clarify-draft" ? "step" : mode;
+      await page.goto(origin + "/?review=" + scenario);
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await column.count()) await column.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      const row = page.locator('[data-hand="reviewer"]:visible').first();
+      const button = name => row.getByRole("button", {name, exact:true});
+      const shot = async name => {
+        await row.locator(".hand-editor").scrollIntoViewIfNeeded();
+        await page.screenshot({path:path.join(output,size+"-hand-"+name+".png"), animations:"disabled"});
+      };
+      const opener = {resend:"Resend…",cancel:"Cancel the undelivered answer",edit:"Edit answer",inspect:"See the target"}[mode] || "Answer";
+      await button(opener).click();
+      if (["forge","step","inspect","clarify-draft"].includes(mode)) {
+        await row.locator("code").getByText("71bc".repeat(10), {exact:true}).waitFor();
+        await row.getByRole("link", {name:"github.com/studio/site/pull/42"}).waitFor();
+      }
+      if (mode === "inspect") {
+        assert.equal(await button("Send").count() + await button("Send again").count(), 0);
+        await shot(mode);
+        await button("Close").click();
+        continue;
+      }
+      if (mode === "forge") await row.getByRole("radio").first().check();
+      if (mode === "step" || mode === "clarify-draft") await button("I’ve done it").click();
+      if (mode === "step" || mode === "forge" || mode === "clarify-draft") {
+        await row.getByRole("textbox",{name:"Optional note"}).fill("Checked the release.");
+      }
+      if (mode === "clarify-draft") {
+        await button("Clarify…").click();
+        await row.getByRole("textbox",{name:"Ask codex"}).fill("Which branch?");
+        await page.evaluate(()=> { fixture.tickets[0].person_hands[1].revision++; fixture.update(); });
+        await row.getByText("Your draft",{exact:true}).waitFor();
+        await row.getByText("Which branch?",{exact:true}).waitFor();
+        assert.equal(await row.getByText("Checked the release.",{exact:true}).count(),0);
+        continue;
+      }
+      if (mode === "edit") {
+        const field = row.getByRole("textbox",{name:"Your answer"});
+        assert.equal(await field.inputValue(),"/review");
+        assert(await button("Send answer").isDisabled());
+        await field.fill("Review the keyboard flow.");
+      }
+      if (mode === "resend") {
+        await row.getByText("These words may reach codex twice.").waitFor();
+        await button("Back").click();
+        await button("Resend…").click();
+      }
+      assert.equal(await row.getByRole("button",{name:"Copy words",exact:true}).count(),0);
+      assert.equal(await page.evaluate(()=>fixture.handWrites?.length || 0),0);
+      await shot(mode);
+      if (size === "phone" && (mode === "forge" || mode === "step")) {
+        await row.getByRole("textbox",{name:"Optional note"}).focus();
+        await page.evaluate(() => { visualViewport.height=500; visualViewport.dispatchEvent(new Event("resize")); });
+        await until(page,() => {
+          const box = document.querySelector(".hand-editor .decision-confirm-controls")?.getBoundingClientRect();
+          return box && box.top >= document.querySelector("#chat").getBoundingClientRect().top - 1 && box.bottom <= 501;
+        });
+        await page.screenshot({path:path.join(output,"phone-hand-"+mode+"-keyboard.png"),clip:{x:0,y:0,width:390,height:500},animations:"disabled"});
+      }
+      const submit = button(({resend:"Send again",edit:"Send answer",cancel:"Cancel the undelivered answer"})[mode] || "Send");
+      if (size === "phone" && mode === "forge") await submit.tap();
+      else await submit.click();
+      if (mode === "forge" || mode === "step") {
+        await row.getByText("Checking the forge target…").waitFor();
+        await shot(mode+"-checking");
+        await page.evaluate(()=>fixture.settleForge());
+      }
+      await row.getByText(mode === "cancel" ? "Cancelled" : "Queued", {exact:true}).waitFor();
+      const [write] = await page.evaluate(()=>fixture.handWrites);
+      assert.equal(write.op, "reply_hand");
+      assert.equal(write.input.kind, ({edit:"answer",step:"done",forge:"answer"})[mode] || mode);
+      if (["edit","cancel","resend"].includes(mode)) assert.equal(write.previous,"a376f24d-0617-431d-8ce1-009ba6ee4f4d");
+    } finally { await page.close(); }
+  }
+}
+
 async function decisionFlow(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, deviceScaleFactor:1, hasTouch:size==="phone",
     timezoneId:"UTC", locale:"en-GB", colorScheme:"dark", reducedMotion:"reduce", serviceWorkers:"block" });
@@ -7991,6 +8091,28 @@ async function decisionFlow(browser, engine, size, viewport) {
       if (kind === "question") f.transcript = Array.from({length:18},(_,i)=>({at:i*10,ms:ms-(18-i)*60000,
         kind:i%2 ? "reply":"prompt",text:"Review pass "+(i+1)+" checked the keyboard and the ticket panel."}));
     }
+    const recovery = new URLSearchParams(location.search).get("review");
+    if (recovery) {
+      f.features.push("hand_answers_v2", "hand_recovery_v1");
+      t.person_hands[0].actions = ["answer","clarify"];
+      const hand = t.person_hands[1];
+      const forge = recovery === "forge" || recovery === "step" || recovery === "inspect";
+      const head = "71bc".repeat(10);
+      const grant = "Approve the merge at " + head;
+      const previous = "a376f24d-0617-431d-8ce1-009ba6ee4f4d";
+      const action = recovery === "forge" ? "answer" : recovery === "step" ? "done" : recovery;
+      Object.assign(hand, { kind: forge ? (recovery === "step" ? "step" : "decision") : "question",
+        reason: forge ? "May I merge PR #42?" : "What should I verify on the phone?",
+        action: "", actions: [], waits: !["resend","inspect"].includes(recovery), review: { action, ...(!forge && {previous}) },
+        status: ({resend:"delivery_unknown",edit:"unsafe_input",cancel:"asker_unavailable",inspect:"stale"})[recovery] || "open",
+        option: recovery === "edit" ? "/review" : !forge ? "Start with the keyboard flow." : undefined });
+      f.reviewDetails = forge ? { why: "Checks passed. The merge needs your decision.",
+        context_url:"https://github.com/studio/site/pull/42", target:{project:"studio/site", head_oid:head, action:"merge"},
+        options: recovery === "step" ? [] : [grant, "Do not merge"], recommend:"Do not merge" } :
+        { original: {id:hand.id,revision:hand.revision,kind:"answer",text:hand.option} };
+      f.holdForge = ["forge","step"].includes(recovery);
+      if (recovery === "cancel") hand.earlier_conversation = true;
+    }
     const snapshot=f.snapshot.bind(f);
     f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
     if (innerWidth===390) {
@@ -8016,6 +8138,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
+    await reviewedHandWalk(context, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await col.count()) await col.click();

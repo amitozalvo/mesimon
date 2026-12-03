@@ -132,6 +132,17 @@ pub enum Request {
         #[serde(default)]
         hand: String,
     },
+    ReviewHand {
+        ticket: String,
+        hand: String,
+    },
+    ReplyHand {
+        ticket: String,
+        operation: uuid::Uuid,
+        #[serde(default)]
+        previous: Option<uuid::Uuid>,
+        input: crate::person_hand::AnswerInput,
+    },
     AnswerHand {
         ticket: String,
         operation: uuid::Uuid,
@@ -751,6 +762,9 @@ pub struct HandSummary {
     pub receipt_omitted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
+    /// A newer page can inspect this hand through the holder before replying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<HandReview>,
     pub session: String,
     pub asker: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -764,6 +778,13 @@ pub struct HandSummary {
     pub option: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandReview {
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<uuid::Uuid>,
 }
 
 /// One open hand for the person in the asker's conversation (phase 1).
@@ -1483,6 +1504,12 @@ pub enum Reply {
         ticket: Box<Ticket>,
     },
     HandDetail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<HandReview>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<crate::person_hand::ForgeTarget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original: Option<crate::person_hand::AnswerInput>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

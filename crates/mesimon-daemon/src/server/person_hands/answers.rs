@@ -8,6 +8,13 @@ use std::time::Duration;
 use ulid::Ulid;
 use uuid::Uuid;
 
+pub(in crate::server) enum AnswerSource<'a> {
+    Local,
+    Decision(PairedHandOrigin),
+    Ordinary(PairedHandOrigin),
+    Reviewed(PairedHandOrigin, &'a str),
+}
+
 pub(super) fn error(message: impl Into<String>) -> Response {
     Response::Err { message: message.into() }
 }
@@ -389,7 +396,7 @@ impl Daemon {
             .flat_map(|a| std::iter::once(a.text.as_str()).chain(a.note.as_deref()))
             .collect::<Vec<_>>()
             .join("\n");
-        self.accept_hand_answers(ticket, operation, answers, None, false, |d, hands| {
+        self.accept_hand_answers(ticket, operation, answers, AnswerSource::Local, |d, hands| {
             let (key, records) = d.keep_pictures(owner, ticket, None, uploads, &words)?;
             if let Err(message) = d.save_person_hands(ticket, hands) {
                 crate::attachments::discard_files(&d.paths, &key, &records)
@@ -417,18 +424,22 @@ impl Daemon {
         paired: Option<PairedHandOrigin>,
         v2: bool,
     ) -> Response {
-        self.accept_hand_answers(ticket, operation, answers, paired, v2, |d, hands| {
+        let source = match paired {
+            Some(origin) if v2 => AnswerSource::Ordinary(origin),
+            Some(origin) => AnswerSource::Decision(origin),
+            None => AnswerSource::Local,
+        };
+        self.accept_hand_answers(ticket, operation, answers, source, |d, hands| {
             d.save_person_hands(ticket, hands)
         })
     }
 
-    fn accept_hand_answers(
+    pub(in crate::server) fn accept_hand_answers(
         &mut self,
         ticket: Ulid,
         operation: Uuid,
         mut answers: Vec<AnswerInput>,
-        paired: Option<PairedHandOrigin>,
-        v2: bool,
+        source: AnswerSource,
         save: impl FnOnce(&mut Self, PersonHands) -> Result<(), String>,
     ) -> Response {
         normalise_notes(&mut answers);
@@ -436,23 +447,28 @@ impl Daemon {
             return error("ticket unavailable");
         };
         let mut hands = t.person_hands();
-        let request = match &paired {
-            // Keep the durable v1 fingerprint across a page or host upgrade.
-            // The typed input already includes the kind, revision and exact words.
-            Some(origin) => json!(["answer_decision", origin, answers]),
-            None => json!(["send", answers]),
-        }
-        .to_string();
+        let (paired, request) = match &source {
+            AnswerSource::Local => (None, json!(["send", answers]).to_string()),
+            // The original fingerprint survives a page or host upgrade.
+            AnswerSource::Decision(by) | AnswerSource::Ordinary(by) => {
+                (Some(by), json!(["answer_decision", by, answers]).to_string())
+            }
+            AnswerSource::Reviewed(by, key) => (Some(by), (*key).to_owned()),
+        };
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
         }
         if paired.is_some()
             && (answers.len() != 1
                 || !hands.open(&answers[0].id).is_some_and(|h| {
-                    if v2 {
-                        self.paired_hand_actions(ticket, h).contains(&answers[0].kind.as_str())
-                    } else {
-                        self.paired_decision_eligible(ticket, h)
+                    match source {
+                        AnswerSource::Decision(_) => self.paired_decision_eligible(ticket, h),
+                        AnswerSource::Ordinary(_) => {
+                            self.paired_hand_actions(ticket, h).contains(&answers[0].kind.as_str())
+                        }
+                        // The holder checked this exact input, previous operation and target on the writer.
+                        AnswerSource::Reviewed(..) => true,
+                        AnswerSource::Local => unreachable!(),
                     }
                 }))
         {
@@ -496,7 +512,9 @@ impl Daemon {
                 forge_target: None,
             });
             let open = if ordinary {
-                h.status.is_empty() || h.status == "open"
+                h.status.is_empty()
+                    || h.status == "open"
+                    || (matches!(source, AnswerSource::Reviewed(..)) && h.status == "unsafe_input")
             } else {
                 matches!(h.status.as_str(), "open" | "unsafe_input")
             };
@@ -555,7 +573,7 @@ impl Daemon {
                 return error("the selected grant needs a forge target and its full commit");
             }
             h.details.responses.push(HandResponse {
-                paired: paired.clone(),
+                paired: paired.cloned(),
                 kind: a.kind.clone(),
                 text: a.text.clone(),
                 operation,

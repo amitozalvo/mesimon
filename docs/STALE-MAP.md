@@ -60449,3 +60449,21 @@ had arrived with the newest card. Snapshots retain the tied claims and peer
 session routes. Hand actions follow the seat in memory and the crown notice
 uses the existing snapshot allowlist. Older snapshots use their shared
 seat timestamp for both components until a newer observation replaces one.
+## Forge-bound hand replies and send recovery in Remote Control (T-1701, slice 2b)
+
+An updated paired page can inspect the full forge head, answer the offered
+decision or report a step done. The holder coalesces identical pending reads,
+rechecks the acting grant, recipient, revision and target when a read returns,
+and verifies the target again through the existing dispatch path. Refusal of
+the offered permission conveys no grant. Older pages retain their original
+action list.
+
+Recovery addresses a single hand and its previous operation. The original
+send record establishes its batch size even after a sibling has left the
+ticket history. An explicit resend carries the acting device's grant. An
+unsafe answer keeps its original kind for editing, and only an unavailable
+asker's undelivered answer can be cancelled. The held hand's words remain
+readable. A revised Clarify draft displays only the question being written.
+With the note focused above a phone keyboard, moving focus on pointer-down
+could scroll Send out from under the release. The editor keeps focus through
+the tap. The phone cases send both a forge decision and a step in this state.

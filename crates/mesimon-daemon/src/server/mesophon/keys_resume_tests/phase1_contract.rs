@@ -30,6 +30,10 @@ impl Phone {
     }
 
     fn send(&mut self, d: &mut Daemon, request: Value) -> Value {
+        let id = self.submit(d, request.clone());
+        self.receive(id, &request)
+    }
+    fn submit(&mut self, d: &mut Daemon, request: Value) -> u64 {
         let id = self.next;
         self.next += 1;
         let packet =
@@ -39,6 +43,9 @@ impl Phone {
             d.control.generation,
             NetEvent::Frame(Wire::Packet { peer: "p".into(), record }),
         );
+        id
+    }
+    fn receive(&mut self, id: u64, request: &Value) -> Value {
         for frame in self.replies.try_iter() {
             match frame {
                 Wire::Packet { record, .. } => {
@@ -804,5 +811,182 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
         d.drain_hand_answers();
         assert!(d.hand_workers.is_empty());
         assert!(d.mod_unhanded(sid).is_empty());
+    }
+}
+
+fn forge_hand(d: &Daemon, sid: uuid::Uuid, kind: &str) -> Value {
+    let mut h = ordinary_hand(d, sid, "forge", kind);
+    let head = "7812".repeat(10);
+    let grant = format!("Merge PR #42 at {head}");
+    h["ask"]["url"] = json!("https://github.com/shop/site/pull/42");
+    h["ask"]["forge_target"] = json!({"forge":"github","project":"shop/site","number":42,
+        "action":"merge","head_oid":head});
+    if kind == "decision" {
+        h["ask"]["options"] = json!([grant, "Do not merge"]);
+        h["ask"]["forge_target"]["grant"] = json!(grant);
+    }
+    h
+}
+
+#[test]
+fn paired_forge_rechecks_authority_and_the_exact_target_and_settles_each_retry() {
+    for outcome in ["accept", "step", "target", "revision", "revoked", "unverified", "deny"] {
+        let (_dir, mut d, _rx, t, sid) = bed(true);
+        let step = outcome == "step";
+        let h = forge_hand(&d, sid, if step { "step" } else { "decision" });
+        seed(&mut d, t, json!([h]));
+        let mut phone = Phone::connect(&mut d);
+        let old = phone.send(
+            &mut d,
+            json!({"op":"hand_detail","ticket":t,"hand":"forge","hand_answers_v2":true}),
+        );
+        assert_eq!(old["result"], "hand_state");
+        assert!(old["summary"]["actions"].is_null());
+        let detail = phone.send(&mut d, json!({"op":"review_hand","ticket":t,"hand":"forge"}));
+        assert_eq!(detail["target"]["head_oid"], h["ask"]["forge_target"]["head_oid"]);
+        let words = if step {
+            "I’ve done it"
+        } else if outcome == "deny" {
+            "Do not merge"
+        } else {
+            h["ask"]["options"][0].as_str().unwrap()
+        };
+        let mut req = answer_hand(t, "forge", if step { "done" } else { "answer" }, words);
+        assert_eq!(phone.send(&mut d, req.clone())["result"], "rejected");
+        req["op"] = json!("reply_hand");
+        let op = serde_json::from_value(req["operation"].clone()).unwrap();
+        if outcome == "deny" {
+            assert_eq!(phone.send(&mut d, req)["summary"]["status"], "queued");
+            assert!(d.control.forge_hand_reads.is_empty());
+            continue;
+        }
+        let first = phone.submit(&mut d, req.clone());
+        // A duplicate transport request and a reconnect-style retry with a fresh id
+        // both wait for the original read.
+        phone.next = first;
+        assert_eq!(phone.submit(&mut d, req.clone()), first);
+        let retry = phone.submit(&mut d, req.clone());
+        let mut different = req.clone();
+        different["input"]["note"] = json!("different request");
+        assert_eq!(phone.send(&mut d, different.clone())["result"], "rejected");
+        assert_eq!(d.control.forge_hand_reads.len(), 1);
+        assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
+        match outcome {
+            "revoked" => d.control.stored.as_mut().unwrap().grants.clear(),
+            "revision" => d.board.ticket_mut(t).unwrap().open_hands[0].details.revision += 1,
+            "target" => {
+                d.board.ticket_mut(t).unwrap().open_hands[0]
+                    .details
+                    .ask
+                    .as_mut()
+                    .unwrap()
+                    .forge_target
+                    .as_mut()
+                    .unwrap()
+                    .number += 1
+            }
+            _ => {}
+        }
+        d.finish_hand_reply(t, op, outcome != "unverified");
+        let accepted = outcome == "accept" || step;
+        assert_eq!(
+            d.board.ticket(t).unwrap().open_hands[0].responses.len(),
+            usize::from(accepted),
+            "{outcome}"
+        );
+        if outcome != "revoked" {
+            let result = phone.receive(first, &req);
+            assert_eq!(result, phone.receive(retry, &req));
+            assert_eq!(result["result"], if accepted { "hand_decision" } else { "rejected" });
+            if accepted {
+                assert_eq!(phone.send(&mut d, req.clone()), result);
+                assert_eq!(phone.send(&mut d, different)["result"], "rejected");
+                let batch = d.batch(t, op).unwrap();
+                d.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+                d.answer_targets_read(batch, false);
+                assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "stale");
+                assert!(d.mod_unhanded(sid).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn paired_hand_recovery_binds_the_previous_operation_actor_and_original_conversation() {
+    for mode in ["resend", "cancel", "edit", "batch", "replaced"] {
+        let (_dir, mut d, _rx, t, sid) = bed(true);
+        let mut phone = Phone::connect(&mut d);
+        let h = ordinary_hand(&d, sid, "q", "question");
+        let q = serde_json::from_value(answer_hand(t, "q", "answer", "Original")["input"].clone())
+            .unwrap();
+        let mut inputs = vec![q];
+        if mode == "batch" {
+            let mut second = h.clone();
+            second["id"] = json!("other");
+            seed(&mut d, t, json!([h, second]));
+            inputs.push(
+                serde_json::from_value(answer_hand(t, "other", "answer", "Next")["input"].clone())
+                    .unwrap(),
+            );
+        } else {
+            seed(&mut d, t, json!([h]));
+        }
+        let old = uuid::Uuid::new_v4();
+        assert!(matches!(d.send_hand_answers(t, old, inputs), Response::HandReceipt { .. }));
+        let hand = &mut d.board.ticket_mut(t).unwrap().open_hands[0];
+        hand.details.status = match mode {
+            "cancel" => "asker_unavailable",
+            "edit" => "unsafe_input",
+            _ => "delivery_unknown",
+        }
+        .into();
+        if mode == "replaced" || mode == "cancel" {
+            d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        }
+        let detail = phone.send(&mut d, json!({"op":"review_hand","ticket":t,"hand":"q"}));
+        let kind = match mode {
+            "edit" => "answer",
+            "cancel" => "cancel",
+            _ => "resend",
+        };
+        let words = match mode {
+            "edit" => "Edited answer",
+            "cancel" => "Cancel",
+            _ => "Send again",
+        };
+        let mut req = answer_hand(t, "q", kind, words);
+        req["input"]["revision"] = json!(2);
+        req["op"] = json!("reply_hand");
+        req["previous"] = json!(uuid::Uuid::new_v4());
+        assert_eq!(phone.send(&mut d, req.clone())["result"], "rejected");
+        req["previous"] = json!(old);
+        if mode == "batch" || mode == "replaced" {
+            assert_eq!(detail["result"], "hand_state");
+            assert_eq!(phone.send(&mut d, req)["result"], "rejected");
+            continue;
+        }
+        assert_eq!(detail["review"]["previous"], json!(old));
+        let mut bad = req.clone();
+        bad["input"]["text"] = json!(if mode == "edit" { "/review" } else { "yes" });
+        assert_eq!(phone.send(&mut d, bad)["result"], "rejected");
+        let saved = phone.send(&mut d, req.clone());
+        assert_eq!(
+            saved["summary"]["status"],
+            if mode == "cancel" { "cancelled" } else { "queued" }
+        );
+        assert_eq!(phone.send(&mut d, req.clone()), saved);
+        req["previous"] = json!(uuid::Uuid::new_v4());
+        assert_eq!(phone.send(&mut d, req)["result"], "rejected");
+        let ticket = d.board.ticket(t).unwrap();
+        if mode == "cancel" {
+            assert_eq!(
+                ticket.closed_hands[0].closed_by,
+                format!("device:{}", phone.keys.id().to_hex())
+            );
+        } else {
+            let r = ticket.open_hands[0].responses.last().unwrap();
+            assert_eq!(r.paired.as_ref().unwrap().device, phone.keys.id().to_hex());
+            assert_eq!(r.text, if mode == "resend" { "Original" } else { "Edited answer" });
+        }
     }
 }

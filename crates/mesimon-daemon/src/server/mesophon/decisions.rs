@@ -120,7 +120,7 @@ impl Daemon {
         }
     }
 
-    fn holds_hand_ticket(&self, ticket: Ulid) -> bool {
+    pub(super) fn holds_hand_ticket(&self, ticket: Ulid) -> bool {
         self.seat_overflowing().is_none()
             && self.seat_remote_owner(ticket).is_none()
             && (self.control_seat_board().is_none()
@@ -188,6 +188,15 @@ impl Daemon {
             && self.paired_hand_actions(ticket, h).contains(&"answer")
     }
 
+    pub(super) fn paired_hand_asker(&self, ticket: Ulid, h: &OpenHand) -> Option<&SessionRecord> {
+        self.board.live_agent(ticket).filter(|s| {
+            s.state.is_live()
+                && !s.observe_only()
+                && h.by == mesimon_core::person_hand::author(s.id)
+                && self.hand_recipient(s.id).is_some_and(|r| r.conversation == h.conversation)
+        })
+    }
+
     // This is also the write allowlist. A displayable receipt or context link
     // confers no right to type in a different seat or to verify a forge target.
     pub(in crate::server) fn paired_hand_actions(
@@ -202,12 +211,7 @@ impl Daemon {
         {
             return &[];
         }
-        let Some(s) = self.board.live_agent(ticket) else { return &[] };
-        if !s.state.is_live()
-            || s.observe_only()
-            || h.by != mesimon_core::person_hand::author(s.id)
-            || self.hand_recipient(s.id).is_none_or(|dest| dest.conversation != h.conversation)
-        {
+        if self.paired_hand_asker(ticket, h).is_none() {
             return &[];
         }
         let Some(a) = &h.ask else { return &["clarify"] };
@@ -300,6 +304,7 @@ impl Daemon {
                 && !matches!(status, "open" | "withdrawn" | "closed")
         });
         api::HandSummary {
+            review: if v2 && closed.is_none() { self.hand_review(ticket, h) } else { None },
             receipt_omitted: false,
             actions: if closed.is_none() && v2 {
                 self.paired_hand_actions(ticket, h).iter().map(|&a| a.to_owned()).collect()
@@ -362,6 +367,17 @@ impl Daemon {
         hand: &str,
         v2: bool,
     ) -> Reply {
+        self.read_hand_detail(by, ticket, hand, v2, false)
+    }
+
+    pub(super) fn read_hand_detail(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        hand: &str,
+        v2: bool,
+        extended: bool,
+    ) -> Reply {
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
             return refused("Ticket unavailable");
         };
@@ -383,11 +399,31 @@ impl Daemon {
         let actions = self.paired_hand_actions(t.id, h);
         let eligible =
             if v2 { !actions.is_empty() } else { self.paired_decision_eligible(t.id, h) };
-        if !eligible {
+        let review = extended.then(|| self.hand_review(t.id, h)).flatten();
+        if !eligible && review.is_none() {
             return Reply::HandState { summary: Box::new(self.hand_summary(t.id, h, None, v2)) };
         }
         let ask = h.ask.as_ref();
+        let prior = review.as_ref().and_then(|r| r.previous).and_then(|_| h.responses.last());
         Reply::HandDetail {
+            original: prior.map(|r| AnswerInput {
+                id: h.id.clone(),
+                revision: h.revision,
+                kind: r.kind.clone(),
+                text: mesimon_core::text::scrub_lines(&r.text),
+                note: r.note.as_deref().map(scrub_text),
+            }),
+            target: review.as_ref().and_then(|_| ask?.forge_target.as_ref()).map(|f| {
+                let mut target = f.clone();
+                target.forge = scrub_text(&f.forge);
+                target.project = scrub_text(&f.project);
+                target.action = scrub_text(&f.action);
+                target.head_oid = scrub_text(&f.head_oid);
+                target.environment = f.environment.as_deref().map(scrub_text);
+                target.grant = f.grant.as_deref().map(scrub_text);
+                target
+            }),
+            review,
             actions: if v2 { actions.iter().map(|&a| a.into()).collect() } else { Vec::new() },
             resource_url: ask
                 .filter(|a| v2 && a.context_url.is_some())
@@ -428,6 +464,9 @@ impl Daemon {
             n.len() > 512 || n.chars().any(char::is_control) || n.contains(['\u{2028}', '\u{2029}'])
         }) {
             return refused("A note is one readable line of at most 512 bytes");
+        }
+        if self.control.forge_hand_reads.contains_key(&(id, operation)) {
+            return refused("Operation already checking different input");
         }
         let hand = input.id.clone();
         match self.queue_hand_answers(id, operation, vec![input], Some(origin), v2) {

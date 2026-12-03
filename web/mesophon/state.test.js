@@ -6126,21 +6126,22 @@ test("B2: two seats seen at the same moment, differing only in a kept field, lan
 
 test("hand v2 requests follow the connected host's advertised version", async () => {
   const { Connection } = await import("./connection.js");
-  for (const version of [0, 1, 2]) {
+  for (const version of [0, 1, 2, 3]) {
     const sent = [];
     const conn = new Connection({});
     Object.assign(conn, { online: true, next: 1, incarnation: "now",
-      features: ["hand_decision_v1", "hand_answers_v2"].slice(0, version),
+      features: ["hand_decision_v1", "hand_answers_v2","hand_recovery_v1"].slice(0, version),
       socket: { readyState: WebSocket.OPEN, send(s) { sent.push(JSON.parse(s).request); } },
       crypto: { packet: s => s },
     });
     for (const body of [{ op: "snapshot" }, { op: "ticket_detail", ticket: "t" },
-      { op: "hand_detail", ticket: "t", hand: "h" }, { op: "answer_hand", ticket: "t" }]) conn.request(body);
+      { op: "hand_detail", ticket: "t", hand: "h" }, { op: "answer_hand", ticket: "t" }, {op:"review_hand"}, {op:"reply_hand"}]) conn.request(body);
     assert.deepEqual(sent[0], { op:"snapshot", ...(version >= 1 && {hand_decision_v1:true}),
-      ...(version === 2 && {hand_answers_v2:true}) });
-    assert.equal(sent.some(r => r.op === "answer_hand"), version === 2);
+      ...(version >= 2 && {hand_answers_v2:true}) });
+    assert.equal(sent.some(r => r.op === "answer_hand"), version >= 2);
     assert.equal(sent.some(r => r.op === "hand_detail"), version >= 1);
-    assert.equal(sent.some(r => r.op === "ticket_detail" && r.hand_answers_v2), version === 2);
+    for (const op of ["review_hand", "reply_hand"]) assert.equal(sent.some(r => r.op === op), version === 3);
+    assert.equal(sent.some(r => r.op === "ticket_detail" && r.hand_answers_v2), version >= 2);
   }
 });
 

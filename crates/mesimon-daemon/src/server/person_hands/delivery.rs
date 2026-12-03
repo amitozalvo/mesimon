@@ -33,7 +33,11 @@ impl Drop for AnswerReport {
     }
 }
 
-fn answer_worker(tx: Sender<Msg>, failure: Msg, run: impl FnOnce() -> Msg + Send + 'static) {
+pub(in crate::server) fn answer_worker(
+    tx: Sender<Msg>,
+    failure: Msg,
+    run: impl FnOnce() -> Msg + Send + 'static,
+) {
     let mut report = AnswerReport(tx, Some(failure));
     let _ = std::thread::Builder::new().spawn(move || {
         let message = run();
@@ -820,7 +824,25 @@ impl Daemon {
         op: Uuid,
         accept: bool,
     ) -> Response {
-        let request = serde_json::json!(["resend", old, accept]).to_string();
+        self.resend_hand_operation(
+            t,
+            old,
+            op,
+            accept,
+            serde_json::json!(["resend", old, accept]).to_string(),
+            None,
+        )
+    }
+
+    pub(in crate::server) fn resend_hand_operation(
+        &mut self,
+        t: Ulid,
+        old: Uuid,
+        op: Uuid,
+        accept: bool,
+        request: String,
+        origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
+    ) -> Response {
         let Some(ticket) = self.board.ticket(t) else { return no_such_ticket() };
         let mut hands = ticket.person_hands();
         if let Some(r) = super::answers::replay(&hands, op, &request) {
@@ -831,7 +853,8 @@ impl Daemon {
         };
         // The asker on another of the person's computers (T-1621 review):
         // the resend waits in the hands for that computer, as a send does.
-        let remote = b.origin.is_none()
+        let remote = origin.is_none()
+            && b.origin.is_none()
             && self.seat_remote_recipient(t, b.dest.session, &b.dest.conversation).is_some();
         if !accept || !(self.asker_available(&b) || remote) {
             return super::answers::error(
@@ -847,6 +870,9 @@ impl Daemon {
                 return super::answers::error("only an unknown delivery may be resent");
             }
             let mut r = r.clone();
+            if let Some(by) = &origin {
+                r.paired = Some(by.clone());
+            }
             r.operation = op;
             r.frame = None;
             r.pane = None;
@@ -900,13 +926,13 @@ pub(in crate::server) struct ForgeCheck {
     grant: Option<String>,
 }
 impl ForgeCheck {
-    fn bound(&self) -> bool {
+    pub(in crate::server) fn bound(&self) -> bool {
         self.ask.forge_target.is_some()
             && self.grant.as_ref().is_none_or(|words| permitted_choice(&self.ask, words))
     }
 }
 
-pub(super) fn forge_check(a: &AskSpec, kind: &str, words: &str) -> Option<ForgeCheck> {
+pub(in crate::server) fn forge_check(a: &AskSpec, kind: &str, words: &str) -> Option<ForgeCheck> {
     if kind != "done" && !(kind == "answer" && a.kind == "decision") {
         return None;
     }

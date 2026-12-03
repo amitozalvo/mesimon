@@ -1253,9 +1253,12 @@ export class Store {
       ticket.agent.state !== "sleeping" && !hand.earlier_conversation && !!this.decisionConnection(ticket) && this.boardAllows("answer_decision");
   }
   handActions(ticket, hand) {
-    if (!ticket?.agent || hand.session !== ticket.agent.session || hand.earlier_conversation ||
-        !this.boardAllows("answer_decision")) return [];
+    if (!ticket || !this.boardAllows("answer_decision")) return [];
     const conn = this.decisionConnection(ticket);
+    const review = conn?.features.includes("hand_recovery_v1") && hand.review?.action;
+    if (review === "cancel" || review === "inspect") return [review];
+    if (!ticket.agent || hand.session !== ticket.agent.session || hand.earlier_conversation) return [];
+    if (review) return ["answer", "done"].includes(review) ? [review, "clarify"] : [review];
     if (conn?.features.includes("hand_answers_v2")) return hand.actions || [];
     return this.canAnswerDecision(ticket, hand) ? ["answer"] : [];
   }
@@ -1287,14 +1290,20 @@ export class Store {
     draft.mode = mode || actions[0];
     draft.open = true;
     this.showHand(hand.id, "answer");
-    if (draft.detail?.revision !== revision) {
+    const review = hand.review && conn.features.includes("hand_recovery_v1") ? hand.review : undefined;
+    if (draft.detail?.revision !== revision || draft.detail?.review?.action !== review?.action ||
+        draft.detail?.review?.previous !== review?.previous) {
       draft.loading = true;
-      const body = { op: "hand_detail", ticket: ticket.id, hand: hand.id };
+      const body = { op: review ? "review_hand" : "hand_detail", ticket: ticket.id, hand: hand.id };
       const id = conn.request(body, reply => {
         draft.loading = false;
         if (conn !== this.decisionConnection(ticket)) return;
-        if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === revision) {
-          Object.assign(draft, { detail: reply, error: "", choice: "", note: "", words: {}, report: false, operation: undefined });
+        if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === revision &&
+            reply.review?.action === review?.action && reply.review?.previous === review?.previous) {
+          const original = review?.action === "edit" && reply.original;
+          Object.assign(draft, { detail: reply, error: "", choice: original?.text || "",
+            note: original?.note || "", words: original ? { [original.kind]: original.text } : {},
+            report: original?.kind === "done", operation: undefined });
         } else {
           draft.error = reply.message || "The hand changed. Open it again.";
           this.refresh();
@@ -1315,23 +1324,28 @@ export class Store {
     const revision = hand.revision ?? 0;
     if (!draft || !conn || !this.handActions(ticket, hand).includes(mode) || draft.pending ||
         !draft.detail || revision !== draft.detail.revision) return;
-    const choice = mode === "answer" && (hand.kind === "decision" || !hand.kind);
-    const text = choice ? draft.choice : mode === "done" ? "I’ve done it" :
-      mode === "acknowledge" ? "Acknowledge" : draft.words?.[mode] || "";
-    if (choice && !draft.detail.options.includes(text) || mode === "done" && !draft.report || !text.trim()) return;
+    const review = draft.detail.review;
+    if (review?.previous !== hand.review?.previous || review?.action !== hand.review?.action || mode === "inspect") return;
+    const kind = mode === "edit" ? draft.detail.original?.kind : mode;
+    const choice = kind === "answer" && (hand.kind === "decision" || !hand.kind);
+    const text = choice ? draft.choice : kind === "done" ? "I’ve done it" :
+      kind === "resend" ? "Send again" : kind === "cancel" ? "Cancel" :
+      kind === "acknowledge" ? "Acknowledge" : draft.words?.[kind] || "";
+    if (choice && !draft.detail.options.includes(text) || kind === "done" && !draft.report || !text.trim()) return;
     const bytes = s => new TextEncoder().encode(s).length;
-    const note = (choice || mode === "done") && draft.note?.trim() ? draft.note : undefined;
+    const note = (choice || kind === "done") && draft.note?.trim() ? draft.note : undefined;
     if (bytes(text) > 8192 || (note && bytes(note) > 512)) {
       draft.error = bytes(text) > 8192 ? "Shorten the answer to 8,192 bytes." : "Shorten the note to 512 bytes.";
       this.emit();
       return;
     }
-    const input = { id: hand.id, revision, kind: mode, text, ...(note && {note}) };
-    const signature = JSON.stringify(input);
+    const input = { id: hand.id, revision, kind, text, ...(note && {note}) };
+    const signature = JSON.stringify([input, review?.previous]);
     if (draft.signature !== signature) draft.operation = undefined;
     draft.signature = signature;
     draft.operation ||= crypto.randomUUID();
-    const body = conn.features.includes("hand_answers_v2") ?
+    const body = review ? { op: "reply_hand", ticket: ticket.id, operation: draft.operation,
+      previous: review.previous, input } : conn.features.includes("hand_answers_v2") ?
       { op: "answer_hand", ticket: ticket.id, operation: draft.operation, input } :
       { op: "answer_decision", ticket: ticket.id, hand: hand.id, revision: hand.revision,
         operation: draft.operation, option: text, ...(note && {note}) };
@@ -1341,6 +1355,7 @@ export class Store {
       if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
         draft.open = false;
         draft.receipt = reply.summary;
+        draft.recovered = review?.previous;
         if (conn === this.decisionConnection(ticket) && this.currentTicket?.id === ticket.id && this.entry) {
           this.entry.handAt = hand.id;
           this.visitHands();
@@ -1379,7 +1394,9 @@ export class Store {
     if (!this.live) return hands;
     return hands?.map(hand => {
       const receipt = this.handDraft(ticket, hand)?.receipt;
-      if (receipt && receipt.revision > (hand.revision ?? 0)) return receipt;
+      if (receipt && (receipt.revision > (hand.revision ?? 0) ||
+          hand.review?.previous && this.handDraft(ticket, hand)?.recovered === hand.review.previous &&
+          receipt.revision === hand.revision)) return receipt;
       if (hand.receipt_omitted && receipt?.revision === hand.revision && receipt.status === hand.status) {
         // Only restore the missing words. Eligibility always comes from this snapshot.
         return { ...hand, receipt_omitted: false, option: receipt.option, note: receipt.note };

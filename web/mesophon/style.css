@@ -7196,6 +7196,7 @@ a.set-row {
 .hand-words { white-space: pre-wrap; overflow-wrap: anywhere; }
 .decision-open { container-type: inline-size; }
 .hand-status, .hand-receipt p { margin: 0; color: var(--ink2); font-size: .875rem; line-height: 1.5; }
+.hand-forge-target code { display: block; width: fit-content; max-width: 100%; font-size: .75rem; overflow-wrap: anywhere; }
 .decision-radios { display: grid; margin-block: 3px 0; }
 @container (min-width: 290px) {
   .decision-radios.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }

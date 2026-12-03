@@ -677,8 +677,9 @@ function Decision({ store, ticket, hand }) {
   };
   const status = hand.status === "waiting" ? `Waiting for ${hand.asker}` : handStatus[hand.status];
   const review = ["delivery_unknown","asker_unavailable","stale","unsafe_input"].includes(hand.status);
-  const current = detail?.revision === (hand.revision ?? 0);
-  const mode = draft?.mode;
+  const current = detail?.revision === (hand.revision ?? 0) &&
+    detail.review?.action === hand.review?.action && detail.review?.previous === hand.review?.previous;
+  const mode = draft?.mode === "edit" ? detail?.original?.kind : draft?.mode;
   const writing = mode === "clarify" || (mode === "answer" && hand.kind === "question");
   const decision = mode === "answer" && hand.kind === "decision";
   const report = mode === "done" && draft.report;
@@ -692,18 +693,24 @@ function Decision({ store, ticket, hand }) {
   const send = () => store.sendDecision(ticket,hand);
   const urls = current ? [...new Set([detail.context_url, detail.resource_url])].filter(
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
-  const draftWords = draft?.words?.[mode] || draft?.choice || (draft?.report && "I’ve done it");
+  const draftWords = writing ? field : decision ? draft?.choice : report ? "I’ve done it" : "";
+  const reviewLabel = { edit: "Edit answer", resend: "Resend…", cancel: "Cancel the undelivered answer", inspect: "See the target" };
   return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
       ${hand.option && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
         html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p>${hand.note}</p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
-    ${review && html`<p class="hand-status">Check on the board</p>`}
+    ${review && !can && html`<p class="hand-status">Check on the board</p>`}
     ${!can && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">Answer on the board</p>`}
     ${draft?.open && (!open || (detail && !current)) && draftWords && html`<div class="hand-receipt">
-      <span>Your draft</span><p class="hand-words">${draftWords}</p>${draft.note && html`<p>${draft.note}</p>`}${!open && close}</div>`}
+      <span>Your draft</span><p class="hand-words">${draftWords}</p>${(decision || report) && draft.note && html`<p>${draft.note}</p>`}${!open && close}</div>`}
     ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>
-      ${actions[0] === "clarify" ? "Clarify…" : "Answer"}</button>`}
-    ${open && html`<section class="decision-open hand-editor" onFocusIn=${() => {
+      ${reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer")}</button>`}
+    ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {
+        // Keep the keyboard and chat in place until Send receives the click.
+        const field = document.activeElement;
+        if (e.target.closest("button.btn-pri") && field?.matches("input,textarea") &&
+            e.currentTarget.contains(field)) e.preventDefault();
+      }} onFocusIn=${() => {
         if (store.entry?.handAt !== hand.id) store.showHand(hand.id, "answer");
       }} onKeyDown=${e => {
         if (e.key === "Escape" && !draft.pending) { e.preventDefault(); e.stopPropagation(); fold(); }
@@ -711,10 +718,17 @@ function Decision({ store, ticket, hand }) {
       ${current && mode !== "clarify" && detail.why && html`<p class="hand-status">${report ? `The optional note will go to ${hand.asker} with your report.` : detail.why}</p>`}
       ${urls.map(url => html`<div class="hand-link" key=${url.href}><a href=${url.href} target="_blank" rel="noopener noreferrer">${url.host + url.pathname}</a>
         ${button("Copy link", () => copyText(url.href))}</div>`)}
+      ${current && detail.target && html`<div class="hand-status hand-forge-target">${detail.target.project} · ${capital(detail.target.action)} · Head
+        <code>${detail.target.head_oid}</code>${detail.target.run && html`<span>Run ${detail.target.run} · ${detail.target.environment}</span>`}</div>`}
+      ${current && mode === "resend" && html`<p class="hand-status">These words may reach ${hand.asker} twice.</p>
+        <div class="hand-actions">${button("Send again", send, "btn btn-pri", draft.pending)}${button("Back",fold,"btn btn-quiet",draft.pending)}</div>`}
+      ${current && mode === "cancel" && html`<div class="hand-actions">${button("Cancel the undelivered answer",send,"chat-hand-lower",draft.pending)}${close}</div>`}
+      ${current && mode === "inspect" && close}
+      ${current && draft.mode === "edit" && html`<p class="hand-status">Edit these words before sending.</p>`}
       ${current && writing && html`<div class="decision-confirm decision-confirm-controls hand-write">
         <label class="field">${label}<textarea rows="2" dir="auto" value=${field} disabled=${draft.pending}
           onInput=${e => { draft.words[mode] = e.currentTarget.value; draft.error = ""; store.emit(); }}></textarea></label>
-        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || draft.pending || draft.error?.includes("provider command"))}
+        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"))}
           ${clarify}${close}</div></div>`}
       ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending)}${clarify}${close}</div>`}
       ${current && mode === "done" && !report && html`<div class="hand-actions">${button("I’ve done it", () => {
@@ -734,6 +748,7 @@ function Decision({ store, ticket, hand }) {
           <button class="btn btn-pri" type="button" disabled=${!current||draft.pending}
             onClick=${()=>store.sendDecision(ticket,hand)}>Send</button></div>
         </section>`}
+      ${current && draft.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
       ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
       ${(!current || decision || report) && html`<div class="hand-actions">${current && clarify}${detail && !current && button("See the new ask", () => store.openDecision(ticket,hand))}${close}</div>`}
     </section>`}`;

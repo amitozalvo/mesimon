@@ -596,6 +596,7 @@ enum Msg {
     AnswerTargetsRead(person_hands::delivery::Batch, bool),
     AnswerPasted(person_hands::delivery::Batch, bool),
     HandInputPermit(ulid::Ulid, uuid::Uuid, std::sync::mpsc::SyncSender<bool>),
+    PairedForgeChecked(ulid::Ulid, uuid::Uuid, bool),
     AnswerChecked(
         Envelope,
         Vec<person_hands::delivery::ForgeCheck>,
@@ -2115,6 +2116,7 @@ pub fn run(paths: Paths) -> Result<()> {
             | Msg::HandInputPermit(..)
             | Msg::AnswerPasted(..)
             | Msg::AnswerTargetsRead(..)
+            | Msg::PairedForgeChecked(..)
             | Msg::AnswerChecked(..) => "ticket answer".into(),
             Msg::AskerReplied(..) => "reply to asking session".into(),
             Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
@@ -2188,6 +2190,9 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::AnswerPasted(batch, sent) => d.answer_pasted(batch, sent),
             Msg::AnswerTargetsRead(batch, ok) => d.answer_targets_read(batch, ok),
+            Msg::PairedForgeChecked(ticket, operation, ok) => {
+                d.finish_hand_reply(ticket, operation, ok)
+            }
             Msg::AnswerChecked(env, specs, reply, stream, ok) => {
                 let resp = if ok {
                     d.verified_answers = specs;

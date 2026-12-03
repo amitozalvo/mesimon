@@ -1,5 +1,6 @@
 //! Owner control is authenticated and applied here, on the board's single writer.
 pub(super) mod decisions;
+pub(super) mod hand_replies;
 
 use super::*;
 use crate::agents::claude::hooks::interaction_print;
@@ -490,6 +491,7 @@ const RECEIPTS_KEPT: usize = 128;
 
 pub(super) struct Control {
     hand_boot_ms: u64,
+    forge_hand_reads: HashMap<(ulid::Ulid, uuid::Uuid), hand_replies::Pending>,
     /// Hand IDs seen by each legacy browser, by ticket, including across reconnect.
     legacy_hand_visits: HashMap<BoardId, HashMap<ulid::Ulid, HashSet<String>>>,
     pub(super) tx: Sender<Msg>,
@@ -711,6 +713,7 @@ impl Control {
             tx,
             jobs: None,
             hand_boot_ms: now_ms(),
+            forge_hand_reads: Default::default(),
             legacy_hand_visits: Default::default(),
             generation: 0,
             retired: None,
@@ -1968,6 +1971,7 @@ impl Daemon {
                     // One open hand for the person lowered by id (phase 1).
                     "hand_decision_v1",
                     "hand_answers_v2",
+                    "hand_recovery_v1",
                     "lower_hand_by_id",
                     // A crown's setup proposal read, never applied
                     // (T-1573 S4).
@@ -2145,6 +2149,14 @@ impl Daemon {
             return;
         }
         if command.id <= p.high {
+            if let Some(identical) = self.pending_hand_command(peer, grant, device, &command) {
+                if !identical {
+                    self.control.answer(peer, command.id, Reply::Rejected {
+                        message: "Command already checking different input".into(),
+                    });
+                }
+                return;
+            }
             let reply = self
                 .control
                 .receipts
@@ -2176,6 +2188,7 @@ impl Daemon {
             api::Request::BoardSnapshot { .. }
                 | api::Request::TicketDetail { .. }
                 | api::Request::HandDetail { .. }
+                | api::Request::ReviewHand { .. }
                 | api::Request::Proposal { .. }
                 | api::Request::Preview { .. }
                 | api::Request::Transcript { .. }
@@ -2192,6 +2205,7 @@ impl Daemon {
                 api::Request::LowerHandById { .. }
                     | api::Request::AnswerDecision { .. }
                     | api::Request::AnswerHand { .. }
+                    | api::Request::ReplyHand { .. }
             );
 
         let mut measured: Option<Option<usize>> = None;
@@ -2328,6 +2342,20 @@ impl Daemon {
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
             api::Request::HandDetail { ticket, hand, hand_answers_v2 } => {
                 self.control_hand_detail(&by, &ticket, &hand, hand_answers_v2)
+            }
+            api::Request::ReviewHand { ticket, hand } => {
+                self.read_hand_detail(&by, &ticket, &hand, true, true)
+            }
+            api::Request::ReplyHand { ticket, operation, previous, input } => {
+                match self.start_hand_reply(
+                    &by, (peer, command.id), &ticket, operation, previous, input,
+                ) {
+                    Some(reply) => reply,
+                    None => {
+                        self.control_note_interactive();
+                        return;
+                    }
+                }
             }
             api::Request::AnswerHand { ticket, operation, input } => {
                 self.control_answer_hand(&by, &ticket, operation, input, true)
@@ -6999,6 +7027,7 @@ impl Daemon {
                         for hand in &mut row.person_hands {
                             hand.action.clear();
                             hand.actions.clear();
+                            hand.review = None;
                         }
                         for agent in card_agents(&mut row) {
                             agent.dialog = None;
@@ -9796,6 +9825,7 @@ impl Daemon {
             for h in &mut t.person_hands {
                 h.action.clear();
                 h.actions.clear();
+                h.review = None;
             }
             t.agent = None;
             t.stopped = None;

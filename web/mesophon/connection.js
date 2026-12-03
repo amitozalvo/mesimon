@@ -52,6 +52,8 @@ export class Connection {
     if (body.op === "snapshot" && this.features?.includes("hand_decision_v1"))
       body = { ...body, hand_decision_v1: true };
     const v2 = this.features?.includes("hand_answers_v2");
+    if (["review_hand", "reply_hand"].includes(body.op) &&
+        !(v2 && this.features.includes("hand_recovery_v1"))) return;
     if ((body.op === "answer_hand" && !v2) ||
         (["answer_decision", "hand_detail"].includes(body.op) && !this.features?.includes("hand_decision_v1"))) return;
     if (v2 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
