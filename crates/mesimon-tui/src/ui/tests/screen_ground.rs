@@ -116,8 +116,9 @@ fn golden_agent_screen_reach_five() {
             for y in rect.y + 1..rect.bottom() {
                 let side = &buf[(edge, y)];
                 rows.push(format!(
-                    "{:>3}  {}    {}        {}      |{}| {} {}",
+                    "{:>3}  {} {}  {}        {}      |{}| {} {}",
                     y,
+                    buf[(rect.x, y)].symbol(),
                     rgb(buf[(rect.x, y)].bg),
                     rgb(buf[(last - 5, y)].bg),
                     rgb(buf[(last, y)].bg),
@@ -324,6 +325,8 @@ fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
             app.theme = Theme::new(flavor, Profile::TrueColor);
             let page = app.theme.bg.unwrap();
             let outside = app.theme.selected_bg.unwrap();
+            // When the inherited RGB equals the page, there is no transition.
+            app.terminal_background = (bg == Color::Reset).then_some(page);
             for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
                 let [full, low_depth, long_reach] =
                     [(100, 0), (10, 0), (100, 10)].map(|(depth, reach)| {
@@ -375,6 +378,59 @@ fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
                     }
                 }
             }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn inherited_blue_edge_shades_with_or_without_the_terminal_rgb() {
+    let (mut app, path) = app_live("inherited-blue-controls", false);
+    app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+    let page = app.theme.bg.unwrap();
+    for bg in [None, Some(Color::Rgb(0, 0, 0))] {
+        app.terminal_background = bg;
+        for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
+            let [full, depth, reach] = [(100, 0), (10, 0), (100, 10)].map(|(depth, reach)| {
+                app.seed_pref(|p| {
+                    p.screen.style = style;
+                    p.screen.depth = depth;
+                    p.screen.reach = reach;
+                });
+                let frame = cells(&app, 120, 30);
+                (frame, app.live_rect.get().unwrap())
+            });
+            let rect = full.1;
+            let top = rect.y + 1;
+            let tide = style == AgentScreen::Shoreline;
+            let end = rect.right() - 2 * u16::from(tide);
+            assert_eq!(full.0[(0, top)].symbol(), " ");
+            assert_eq!(full.0[(0, top)].bg, Color::Reset);
+            for (frame, expected_rgb, expected_glyph) in
+                [(&depth, Color::Rgb(0, 0, 122), "🮆"), (&reach, Color::Rgb(0, 0, 132), "█")]
+            {
+                assert_eq!(frame.1, rect);
+                let left = &frame.0[(0, top)];
+                if bg.is_none() {
+                    assert_eq!(
+                        (left.symbol(), left.fg, left.bg),
+                        (expected_glyph, page, Color::Reset)
+                    );
+                } else {
+                    assert_eq!((left.symbol(), left.bg), (" ", expected_rgb));
+                }
+                if tide {
+                    assert_ne!(frame.0[(end, top)], full.0[(end, top)]);
+                    assert_ne!(frame.0[(end + 1, top)], full.0[(end + 1, top)]);
+                    assert!((0..end).any(|x| frame.0[(x, rect.y)] != full.0[(x, rect.y)]));
+                }
+                for y in top..rect.bottom() {
+                    for x in 1..end {
+                        assert_eq!(frame.0[(x, y)], full.0[(x, y)], "pane cell ({x}, {y})");
+                    }
+                }
+            }
+            assert_ne!(reach.0[(0, top)], reach.0[(0, rect.bottom() - 1)]);
         }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

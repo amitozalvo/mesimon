@@ -1849,7 +1849,15 @@ fn draw_preview(
                 width: pane_width,
                 height: window_rows as u16,
             };
-            let ground = ScreenGround::new(theme, &app.prefs, pane, shot.fg, shot.bg, edge);
+            let ground = ScreenGround::new(
+                theme,
+                &app.prefs,
+                pane,
+                shot.fg,
+                shot.bg,
+                edge,
+                app.terminal_background,
+            );
             ground.fill(f.buffer_mut());
             *surface = Some(ground);
 

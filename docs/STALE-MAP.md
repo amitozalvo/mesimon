@@ -60222,3 +60222,18 @@ colour channels, since their RGB values are unknown to the preview. The
 fixed xterm palette can be interpolated on truecolour and uses its original
 selector at full strength. The ramp applies only to edge cells, after the
 unchanged raw-capture sample.
+
+### Inherited backgrounds also respond to the tint controls
+
+On Blue with an inherited black input, turning either control left the edge
+at SGR 49 for every setting. The startup detection already asked for the
+terminal palette but discarded its RGB. It now retains the background from
+that same query. The paint path uses the reported RGB only for intermediate
+shades, and full strength still emits the terminal background reset.
+
+When the existing query is skipped or supplies no palette, intermediate
+shades vary the coverage of the terminal background against the surrounding
+paint. The margin's blocks run across its full width. Shoreline's
+complementary blocks allocate the terminal's share within the existing seam
+and side cells. The capture and composer continue to use their original
+background selectors.

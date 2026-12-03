@@ -14,7 +14,8 @@
 //! The answer is a GROUND, not a flavor: the terminal only knows light or
 //! dark, and which theme sits on each is the user's (`prefs.rs`, two slots).
 //! Resolving one to the other is `lib.rs`'s job at startup and
-//! `App::follow_appearance`'s afterwards.
+//! `App::follow_appearance`'s afterwards. The same startup answer also
+//! supplies RGB for blending an inherited terminal background.
 //!
 //! Deferred rungs, deliberately: `CSI ? 996 n` + `CSI ? 2031` (one Contour
 //! extension; with 2031 never armed there is no unsolicited DSR to disarm
@@ -24,12 +25,16 @@
 
 use std::time::Duration;
 
+use ratatui::style::Color;
+
 use crate::theme::{Flavor, Ground, Profile};
 
 pub(crate) struct Detected {
     pub profile: Profile,
     /// What the OS said, else what the terminal said, else `Dark`.
     pub ground: Ground,
+    /// The default background RGB from the existing startup query, when it ran.
+    pub background: Option<Color>,
     /// `MESIMON_THEME`: the user's word, pinned for the process.
     pub forced: Option<Flavor>,
 }
@@ -37,21 +42,22 @@ pub(crate) struct Detected {
 /// `known` is a ground somebody else already answered (the OS, for a board
 /// that follows it); with one, the terminal is not asked.
 pub(crate) fn detect(known: Option<Ground>) -> Detected {
-    detect_with(known, query_ground)
+    detect_with(known, query_palette)
 }
 
-fn detect_with(known: Option<Ground>, query: impl FnOnce() -> Option<Ground>) -> Detected {
+fn detect_with(known: Option<Ground>, query: impl FnOnce() -> Option<(Ground, Color)>) -> Detected {
     let profile = profile_from_env();
     // Mono never queries the tty — there is nothing to colour, so there is
     // no flavor to pin either.
     if profile == Profile::Mono {
-        return Detected { profile, ground: Ground::Dark, forced: None };
+        return Detected { profile, ground: Ground::Dark, background: None, forced: None };
     }
     let forced = forced_flavor();
     // Asked even under a pin: the picker sets the slot the terminal is on,
     // and a one-shot query corrects nothing.
-    let ground = known.or_else(query).unwrap_or(Ground::Dark);
-    Detected { profile, ground, forced }
+    let palette = known.is_none().then(query).flatten();
+    let ground = known.or_else(|| palette.map(|(ground, _)| ground)).unwrap_or(Ground::Dark);
+    Detected { profile, ground, background: palette.map(|(_, bg)| bg), forced }
 }
 
 /// The variable a `U` re-exec hands the new image the ground in (T-953).
@@ -194,7 +200,7 @@ fn forced_flavor() -> Option<Flavor> {
 /// `/dev/tty`, sidestepping the T-4 stdin race). `None` is "no usable
 /// answer" — unsupported, timed out, or unparseable — and is discarded
 /// silently (06 §2.9).
-fn query_ground() -> Option<Ground> {
+fn query_palette() -> Option<(Ground, Color)> {
     let mut opts = terminal_colorsaurus::QueryOptions::default();
     // 06 §2.9: 150 ms budget. Terminals that can't answer are detected as
     // such well before the timeout; the ladder must not stall startup.
@@ -202,13 +208,15 @@ fn query_ground() -> Option<Ground> {
     // `OSC 10` and `OSC 11`, then `DA1`: a reply that misses the budget is
     // still coming, and `osc::ReplySwallow` takes it out of the key stream.
     let asked = std::time::Instant::now();
-    let answer = terminal_colorsaurus::theme_mode(opts);
+    let answer = terminal_colorsaurus::color_palette(opts);
     crate::osc::log(&format!("asked OSC 10, OSC 11, DA1: {answer:?} in {:?}", asked.elapsed()));
-    match answer {
-        Ok(terminal_colorsaurus::ThemeMode::Light) => Some(Ground::Light),
-        Ok(terminal_colorsaurus::ThemeMode::Dark) => Some(Ground::Dark),
-        Err(_) => None,
-    }
+    let palette = answer.ok()?;
+    let ground = match palette.theme_mode() {
+        terminal_colorsaurus::ThemeMode::Light => Ground::Light,
+        terminal_colorsaurus::ThemeMode::Dark => Ground::Dark,
+    };
+    let (r, g, b) = palette.background.scale_to_8bit();
+    Some((ground, Color::Rgb(r, g, b)))
 }
 
 #[cfg(test)]
@@ -383,15 +391,19 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         let query = || {
             asked.set(asked.get() + 1);
-            Some(Ground::Dark)
+            Some((Ground::Dark, Color::Rgb(12, 24, 36)))
         };
         // Mono never asks either way; the test is about the colour roads.
         if profile_from_env() == Profile::Mono {
             return;
         }
-        assert_eq!(detect_with(Some(Ground::Light), query).ground, Ground::Light);
+        let known = detect_with(Some(Ground::Light), query);
+        assert_eq!(known.ground, Ground::Light);
+        assert_eq!(known.background, None);
         assert_eq!(asked.get(), 0, "a reload asked the terminal");
-        assert_eq!(detect_with(None, query).ground, Ground::Dark);
+        let fresh = detect_with(None, query);
+        assert_eq!(fresh.ground, Ground::Dark);
+        assert_eq!(fresh.background, Some(Color::Rgb(12, 24, 36)));
         assert_eq!(asked.get(), 1, "a fresh start did not ask");
         for g in [Ground::Dark, Ground::Light] {
             assert_eq!(ground_from_word(g.word()), Some(g));
@@ -411,7 +423,7 @@ mod tests {
         }
         use ratatui::crossterm::event::{self, Event, KeyCode};
         use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-        let ground = query_ground();
+        let ground = query_palette().map(|(ground, _)| ground);
         enable_raw_mode().expect("raw mode");
         print!("asked {ground:?}, reading\r\n");
         let mut swallow = crate::osc::ReplySwallow::default();

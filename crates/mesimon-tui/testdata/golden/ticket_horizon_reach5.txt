@@ -1,30 +1,30 @@
 graphite   seam |                                                                                        |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21   reset     reset         reset      | |         reset
- 22   reset     reset         reset      | |         reset
- 23   reset     reset         reset      | |         reset
- 24   reset     reset         reset      | |         reset
- 25   reset     reset         reset      | |         reset
- 26   reset     reset         reset      | |         reset
- 27   reset     reset         reset      | |         reset
- 28   reset     reset         reset      | |         reset
+ 21  🮆  reset   reset         reset      | |         reset
+ 22  🮅  reset   reset         reset      | |         reset
+ 23  ▀  reset   reset         reset      | |         reset
+ 24  🮂  reset   reset         reset      | |         reset
+ 25  ▔  reset   reset         reset      | |         reset
+ 26     reset   reset         reset      | |         reset
+ 27     reset   reset         reset      | |         reset
+ 28     reset   reset         reset      | |         reset
 chalk   seam |                                                                                        |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21   reset     reset         reset      | |         reset
- 22   reset     reset         reset      | |         reset
- 23   reset     reset         reset      | |         reset
- 24   reset     reset         reset      | |         reset
- 25   reset     reset         reset      | |         reset
- 26   reset     reset         reset      | |         reset
- 27   reset     reset         reset      | |         reset
- 28   reset     reset         reset      | |         reset
+ 21  🮆  reset   reset         reset      | |         reset
+ 22  🮅  reset   reset         reset      | |         reset
+ 23  ▀  reset   reset         reset      | |         reset
+ 24  🮂  reset   reset         reset      | |         reset
+ 25  ▔  reset   reset         reset      | |         reset
+ 26     reset   reset         reset      | |         reset
+ 27     reset   reset         reset      | |         reset
+ 28     reset   reset         reset      | |         reset
 void   seam |                                                                                        |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21   reset     reset         reset      | |         reset
- 22   reset     reset         reset      | |         reset
- 23   reset     reset         reset      | |         reset
- 24   reset     reset         reset      | |         reset
- 25   reset     reset         reset      | |         reset
- 26   reset     reset         reset      | |         reset
- 27   reset     reset         reset      | |         reset
- 28   reset     reset         reset      | |         reset
+ 21  🮆  reset   reset         reset      | |         reset
+ 22  🮅  reset   reset         reset      | |         reset
+ 23  ▀  reset   reset         reset      | |         reset
+ 24  🮂  reset   reset         reset      | |         reset
+ 25  ▔  reset   reset         reset      | |         reset
+ 26     reset   reset         reset      | |         reset
+ 27     reset   reset         reset      | |         reset
+ 28     reset   reset         reset      | |         reset
