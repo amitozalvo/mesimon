@@ -2514,6 +2514,16 @@ impl Theme {
         }
     }
 
+    /// The ticket frame uses the raised surface. Its selected rail row and
+    /// title chip share the preview ground, keeping their original inks.
+    pub(crate) fn ticket_selection(&self) -> Style {
+        if self.selected_bg.is_some() {
+            Style::default().bg(self.bg.unwrap_or(Color::Reset))
+        } else {
+            self.selected_row()
+        }
+    }
+
     /// The cursor card's surface + title treatment pieces (06 §7): callers
     /// combine `selected_row` (surface) with `sel` ramp text and BOLD.
     pub fn selected_row(&self) -> Style {

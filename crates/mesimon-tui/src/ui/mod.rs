@@ -130,7 +130,11 @@ pub fn draw(f: &mut Frame, app: &App) {
                 .map(|(a, b)| crate::mouse::paint_selection(f.buffer_mut(), a, b, &app.theme))
                 .unwrap_or_default();
         }
-        (true, None, Some(at)) => crate::mouse::paint_hover(f.buffer_mut(), &hits, at, &app.theme),
+        (true, None, Some(at)) => {
+            let ticket =
+                matches!(app.screen, Screen::Ticket { .. }) && !matches!(app.mode, Mode::Editor(_));
+            crate::mouse::paint_hover(f.buffer_mut(), &hits, at, &app.theme, ticket);
+        }
         _ => {}
     }
     drop(hits);

@@ -114,7 +114,7 @@ fn the_selected_hand_row_wears_the_highlight_and_its_own_mark_only() {
             let rail =
                 lines_of(&frame)[y as usize].chars().skip(x as usize - 4).collect::<String>();
             assert!(!rail.contains('›'), "{state}: {rail}");
-            assert_eq!(Some(frame[(x - 2, y)].bg), app.theme.selected_bg, "{state} highlight");
+            assert_eq!(Some(frame[(x - 2, y)].bg), app.theme.bg, "{state} highlight");
             if state == "open" {
                 key(&mut app, KeyCode::Char('X'));
                 assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);

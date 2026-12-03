@@ -75,7 +75,7 @@ fn expect_rail(app: &App, size: (u16, u16), reasons: &[&str], picked: Option<&st
     assert_eq!(entries.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), reasons, "{screen}");
     for (words, x, y) in entries {
         assert_eq!(
-            Some(buf[(x, y)].bg) == app.theme.selected_bg,
+            Some(buf[(x, y)].bg) == app.theme.bg,
             Some(words.as_str()) == picked,
             "rail cursor at {words}\n{screen}"
         );
@@ -149,7 +149,7 @@ fn a_new_hand_section_keeps_the_session_under_the_cursor() {
                 })
                 .nth(1)
                 .expect("second session");
-            assert_eq!(Some(frame[(x, y)].bg), app.theme.selected_bg);
+            assert_eq!(Some(frame[(x, y)].bg), app.theme.bg);
             y
         };
         assert!(

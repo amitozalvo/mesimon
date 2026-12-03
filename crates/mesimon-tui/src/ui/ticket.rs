@@ -273,6 +273,9 @@ fn merged_word(w: &mesimon_core::command::WorktreeItem) -> String {
 pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let theme = &app.theme;
     let mut area = f.area();
+    if let Some(bg) = theme.selected_bg {
+        f.buffer_mut().set_style(area, Style::default().bg(bg));
+    }
     let remote = app.remote_host(ticket_id);
     let status = if remote.is_some() && matches!(app.mode, Mode::Normal) {
         chrome::ticket_status(app, area)
@@ -657,7 +660,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         cells: mark.width() + title.width(),
                         before: title_style,
                         after: rest,
-                        surface: theme.selected_bg.or(theme.bg),
+                        surface: theme.bg,
                     };
                     let mark_run = CrownSweep { before: cs, after: cs, ..run };
                     spans.extend(super::card::swept_spans(theme, &mark_run, &mark, 0));
@@ -677,7 +680,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         title_row = title_row.style(theme.delete_row());
     } else {
         for span in &mut title_row.spans {
-            span.style = theme.selected_row().patch(span.style);
+            span.style = theme.ticket_selection().patch(span.style);
         }
     }
     f.render_widget(Paragraph::new(title_row), title_area);
@@ -931,6 +934,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let zone = Rect { x: area.x + 1, y: body_y, width: left_w, height: content_h };
         page_zone = Some(zone);
         preview_area = Some(zone);
+        preview_ground(f, zone, theme);
         let mut surface = None;
         let (used, composer) = draw_preview(
             f,
@@ -985,11 +989,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     if let Some(screen) = &mut surface {
                         screen.insert_rows(field_y + 1, grow);
                     }
-                    let pane = app.live_rect.get();
-                    let backdrop =
-                        if pane.is_some() { theme.bg } else { theme.selected_bg.or(theme.bg) };
-                    let left = if pane.is_some() { zone.x } else { zone.x - 1 };
-                    let cols = left..zone.right();
+                    let cols = zone.x - 1..zone.right();
                     let buf = f.buffer_mut();
                     for y in (field_y + 1..zone.y + zone.height).rev() {
                         for x in cols.clone() {
@@ -1002,7 +1002,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         for x in cols.clone() {
                             let cell = &mut buf[(x, y)];
                             cell.reset();
-                            if let Some(bg) = backdrop.filter(|_| surface.is_none()) {
+                            if let Some(bg) = theme.bg.filter(|_| surface.is_none()) {
                                 cell.set_bg(bg);
                             }
                         }
@@ -1061,6 +1061,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         }
         if let Some(surface) = surface {
             surface.paint(f.buffer_mut(), grow, theme);
+        } else if let Some(pane) = app.live_rect.get() {
+            let edge = Rect::new(pane.right() - 1, pane.y, 1, pane.height);
+            f.buffer_mut().set_style(edge, Style::default().bg(theme.bg.unwrap_or(Color::Reset)));
         }
         if let Some((stage, x, y)) = shin {
             stage.paint(f.buffer_mut(), x, y, rail);
@@ -1169,8 +1172,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     width: area.width.saturating_sub(2),
                     height: room as u16,
                 };
+                preview_ground(f, rect, theme);
                 f.render_widget(Paragraph::new(rows), rect);
-                content_ground(f, rect, theme, None);
                 preview_area = Some(rect);
                 app.tip_area.replace(Some(crate::ui::TipArea::of(
                     rect,
@@ -1192,8 +1195,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     width: area.width.saturating_sub(2),
                     height: room as u16,
                 };
+                preview_ground(f, rect, theme);
                 f.render_widget(Paragraph::new(rows), rect);
-                content_ground(f, rect, theme, None);
                 preview_area = Some(rect);
                 // Key tips hang over the transcript, below the preview heading.
                 let first = top + if room >= 6 { 2 } else { 1 };
@@ -1228,29 +1231,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     }
 }
 
-/// Exchange the two neutral surfaces within the content. Existing code spans
-/// and person turns keep their contrast; terminal cells retain their own ground.
-fn content_ground(f: &mut Frame, area: Rect, theme: &crate::theme::Theme, terminal: Option<Rect>) {
-    let Some(raised) = theme.selected_bg else { return };
-    let base = theme.bg.unwrap_or(Color::Reset);
-    let buf = f.buffer_mut();
-    for y in area.top()..area.bottom() {
-        // The text starts one cell in. A live surface paints its own margin.
-        if area.x > 0 {
-            buf[(area.x - 1, y)].set_bg(raised);
-        }
-        for x in area.left()..area.right() {
-            if terminal.is_some_and(|r| r.contains((x, y).into())) {
-                continue;
-            }
-            let cell = &mut buf[(x, y)];
-            if cell.bg == base {
-                cell.bg = raised
-            } else if cell.bg == raised {
-                cell.bg = base
-            }
-        }
-    }
+/// Paint through the left page margin while keeping text in its inset.
+fn preview_ground(f: &mut Frame, area: Rect, theme: &crate::theme::Theme) {
+    let left = area.x.saturating_sub(1);
+    let rect = Rect::new(left, area.y, area.right() - left, area.height);
+    f.buffer_mut().set_style(rect, Style::default().bg(theme.bg.unwrap_or(Color::Reset)));
 }
 
 /// Draws the zone and returns the rows it wrote, capped at the zone's height.
@@ -1363,7 +1348,6 @@ fn draw_preview(
                 lines[0] = heading(w, sub);
             }
             f.render_widget(Paragraph::new(lines), area);
-            content_ground(f, area, theme, None);
             return (used, None);
         };
         if tail.is_empty() {
@@ -1853,12 +1837,13 @@ fn draw_preview(
                 width: area.width,
                 height: window_rows as u16,
             };
-            // The colour extends through the margin on the left. Captured
-            // text keeps its original column, including in the open ask.
+            // The paint extends one cell into the divider. Only the styled
+            // screen takes the left margin and seam. The pane's text and
+            // input keep the same width and origin in either case.
             let window = if gap > 0 {
-                Rect::new(rect.x - 1, rect.y - 1, rect.width + 1, rect.height + 1)
+                Rect::new(rect.x - 1, rect.y - 1, rect.width + 2, rect.height + 1)
             } else {
-                rect
+                Rect { width: rect.width + 1, ..rect }
             };
             *surface =
                 ScreenGround::new(theme, &app.prefs, deep, window, (fade_pad + fade_n) as u16);
@@ -1964,7 +1949,6 @@ fn draw_preview(
                 rule: None,
             },
         };
-        content_ground(f, area, theme, app.live_rect.get());
         return ((field_y - area.y) as usize, Some(composer));
     } else if history_pending || record.is_some_and(|r| app.live_pending(r)) {
         // The pane's first capture is on its way (T-1156): the zone holds
@@ -2157,7 +2141,6 @@ fn draw_preview(
                 lines[0] = heading(w, sub);
             }
             f.render_widget(Paragraph::new(lines), area);
-            content_ground(f, area, theme, None);
             let foot =
                 Rect { y: area.bottom() - rows.len() as u16, height: rows.len() as u16, ..area };
             f.render_widget(Paragraph::new(rows), foot);
@@ -2186,7 +2169,6 @@ fn draw_preview(
     if let Some((y, pill)) = pill.filter(|_| app.rail_hand().is_none()) {
         draw_foot_pill(f, app, area, y, pill);
     }
-    content_ground(f, area, theme, None);
     (used, None)
 }
 
@@ -5293,7 +5275,7 @@ fn draw_rail(
                 spans.push(Span::styled(k, theme.dim2()));
                 spans.push(Span::raw(" "));
             }
-            let row_style = if selected { theme.selected_row() } else { Style::default() };
+            let row_style = if selected { theme.ticket_selection() } else { Style::default() };
             lines.push(Line::from(spans).style(row_style));
             if selected {
                 cursor_line = Some((at, up.then(|| h.id.clone())));
@@ -5430,7 +5412,7 @@ fn draw_rail(
         let used: usize = 1 + name.width() + tier_part.width() + age.width() + 1;
         spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
         spans.push(Span::styled(age, theme.dim2()));
-        let row_style = if selected { theme.selected_row() } else { Style::default() };
+        let row_style = if selected { theme.ticket_selection() } else { Style::default() };
         if selected {
             cursor_at = Some(lines.len());
         }
@@ -5508,7 +5490,7 @@ fn draw_rail(
         } else {
             theme.dim2()
         };
-        let row_style = if selected { theme.selected_row() } else { Style::default() };
+        let row_style = if selected { theme.ticket_selection() } else { Style::default() };
         let pad = w.saturating_sub(1 + name.width());
         lines.push(
             Line::from(vec![
@@ -5559,7 +5541,7 @@ fn draw_rail(
         let on_style = if selected { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
         let on_w = on.as_ref().map_or(0, |o| o.width() + 1);
         let pad = w.saturating_sub(text.width() + on_w);
-        let row_style = if selected { theme.selected_row() } else { Style::default() };
+        let row_style = if selected { theme.ticket_selection() } else { Style::default() };
         let mut spans = vec![Span::styled(text, style), Span::raw(" ".repeat(pad))];
         if let Some(on) = on {
             spans.push(Span::styled(on, on_style));
@@ -5629,7 +5611,7 @@ fn draw_rail(
         for idx in top..end.min(doc_len) {
             let selected = notes_start + idx == rail_idx;
             owners.push((lines.len(), lines.len() + 1, notes_start + idx));
-            let row_style = if selected { theme.selected_row() } else { Style::default() };
+            let row_style = if selected { theme.ticket_selection() } else { Style::default() };
             if selected {
                 cursor_at = Some(lines.len());
             }
@@ -5761,7 +5743,7 @@ fn draw_rail(
     );
     let used = lines.len().min(area.height as usize);
     if app.page_zone.get() {
-        let selected = theme.selected_row();
+        let selected = theme.ticket_selection();
         for (row, line) in lines.iter().take(used).enumerate() {
             if line.style == selected {
                 let gap = Rect::new(area.x - 2, area.y + row as u16, 2, 1);

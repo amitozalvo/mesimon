@@ -59973,3 +59973,13 @@ fills its last column. Shoreline paints its seam and side glyphs over preview
 ground. Authored pane colours and the terminal's depth ramp keep their values.
 An empty seat's multiline composer inherits preview ground when its rows grow.
 During rename, a strike label with less than two cells yields its separator too.
+
+## The ticket frame and preview exchange grounds (T-1729)
+
+After trying 67cb5c18, the owner chose the raised colour for the frame and
+the ordinary page colour for the preview. The title chip and selected rail
+row follow the preview. A person's message keeps its separate ground to the
+last preview cell. The terminal paints one additional cell at its right.
+Shoreline repeats the last fill shade there and places the tide glyph one
+column farther out on the frame. Pane fitting, text insets and fade sampling
+retain their original geometry.

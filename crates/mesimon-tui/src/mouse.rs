@@ -301,11 +301,22 @@ pub(crate) fn scrape_hints(buf: &Buffer, map: &mut Map) {
 /// ground halfway to the cursor card's surface, so the row reads as
 /// reachable without reading as selected. Cells on a surface of their own
 /// (the cursor's row, a tag's bar, the needs-you row) keep it.
-pub(crate) fn paint_hover(buf: &mut Buffer, map: &Map, at: (u16, u16), theme: &Theme) {
+pub(crate) fn paint_hover(
+    buf: &mut Buffer,
+    map: &Map,
+    at: (u16, u16),
+    theme: &Theme,
+    ticket: bool,
+) {
     let Hit::Spot(spot) = map.at(at.0, at.1) else { return };
     if !spot.target.lit() {
         return;
     }
+    let on_frame = ticket
+        && spot.layer == 0
+        && (matches!(spot.target, Target::Rail(_) | Target::Prs(_))
+            || at.1 + 1 == map.area.bottom());
+    let resting = if on_frame { theme.selected_bg.or(theme.bg) } else { theme.bg };
     let ground = theme.hover_bg();
     let rect = spot.rect.intersection(buf.area);
     for y in rect.top()..rect.bottom() {
@@ -315,7 +326,7 @@ pub(crate) fn paint_hover(buf: &mut Buffer, map: &Map, at: (u16, u16), theme: &T
                 cell.fg = fg;
             }
             if let Some(g) = ground {
-                if cell.bg == Color::Reset || Some(cell.bg) == theme.bg {
+                if cell.bg == Color::Reset || Some(cell.bg) == resting {
                     cell.bg = g;
                 }
             }

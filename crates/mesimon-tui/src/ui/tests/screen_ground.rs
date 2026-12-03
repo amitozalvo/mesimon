@@ -9,10 +9,11 @@ fn blue_ticket_paints_to_the_preview_edges() {
     let frame = cells(&app, 189, 60);
     let rows = lines_of(&frame);
     let row = |word: &str| rows.iter().position(|s| s.contains(word)).unwrap() as u16;
-    let page = app.theme.bg.unwrap();
-    let preview = app.theme.selected_bg.unwrap();
+    let page = app.theme.selected_bg.unwrap();
+    let preview = app.theme.bg.unwrap();
     let pane = app.live_rect.get().unwrap();
-    let last = pane.right() - 1;
+    let last = 152; // final preview column in the owner's 189-column frame
+    assert_eq!(pane.right(), last + 2);
 
     let title = " TICKET (T-3) - Fix OSC-11 detection";
     assert!(rows[0].starts_with(title));
@@ -38,7 +39,12 @@ fn blue_ticket_paints_to_the_preview_edges() {
         assert_eq!(frame[(x, pane.y)].bg, preview, "seam x={x}");
     }
     for y in pane.y + 1..pane.bottom() {
-        assert_eq!(frame[(last, y)].bg, preview, "tide y={y}");
+        let fill = frame[(last - 1, y)].bg;
+        assert_ne!(fill, preview);
+        assert_eq!(frame[(last, y)].bg, fill, "last full tmux cell y={y}");
+        assert_eq!(frame[(last + 1, y)].fg, fill, "Shoreline over the frame y={y}");
+        assert_eq!(frame[(last + 1, y)].bg, page);
+        assert_eq!(frame[(last + 2, y)].bg, page);
         assert_ne!(frame[(0, y)].bg, preview, "terminal margin y={y}");
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -57,7 +63,7 @@ fn multiline_empty_seat_keeps_the_preview_ground_on_each_line() {
     let last = 120 - super::super::ticket::rail_w(120, app.prefs.shin_detail) - 3;
     for x in 0..=last {
         for line in y..=y + 1 {
-            assert_eq!(Some(frame[(x, line as u16)].bg), app.theme.selected_bg, "{x},{line}");
+            assert_eq!(Some(frame[(x, line as u16)].bg), app.theme.bg, "{x},{line}");
         }
     }
 }

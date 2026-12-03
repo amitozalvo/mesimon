@@ -375,8 +375,8 @@ pub(super) fn ticket_header(
 ) -> Rect {
     let theme = &app.theme;
     let prefix = Line::from(vec![
-        chip(app, &screen_word(app)),
-        Span::styled("-", theme.selected_row().patch(theme.dim3())),
+        chip(app, &screen_word(app)).patch_style(theme.ticket_selection()),
+        Span::styled("-", theme.ticket_selection().patch(theme.dim3())),
     ]);
     let start = area.x + (prefix.width() as u16).min(area.width);
     f.render_widget(Paragraph::new(prefix), area);
@@ -1192,7 +1192,7 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
         spans.extend(right);
     }
     if surface.is_none() && theme.selected_bg.is_some() {
-        // Ticket chrome is on page ground. Its shortcut caps still share the
+        // The ticket footer keeps its resting ink. Its shortcut caps share the
         // closed composer's tested foreground/background pair.
         for span in &mut spans {
             if span.style.add_modifier.contains(Modifier::BOLD) {

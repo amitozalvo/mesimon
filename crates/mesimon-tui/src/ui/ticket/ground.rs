@@ -81,7 +81,8 @@ impl ScreenGround {
     }
 
     fn width(&self) -> u16 {
-        self.area.width - u16::from(self.tide)
+        // The extra painted edge does not change the pane's fade or measured ink.
+        self.area.width - 1 - u16::from(self.tide)
     }
 
     // x is measured from the left, row zero is the first row under the seam.
@@ -159,7 +160,7 @@ impl ScreenGround {
     /// then survives the final pass.
     pub(super) fn clear(&self, buf: &mut Buffer) {
         for y in self.area.y + 1..self.area.bottom() {
-            for x in self.area.x..self.area.right() {
+            for x in self.area.x..self.area.right() - u16::from(self.tide) {
                 buf[(x, y)].set_bg(Color::Reset);
             }
         }
@@ -168,9 +169,8 @@ impl ScreenGround {
     pub(super) fn paint(&self, buf: &mut Buffer, grow: u16, theme: &Theme) {
         let gap = self.area.y;
         let width = self.width();
-        let backdrop = theme.selected_bg.unwrap_or(self.page);
-        for x in self.area.x..self.area.right() {
-            buf[(x, gap)].set_bg(backdrop);
+        for x in self.area.x..self.area.right() - 1 {
+            buf[(x, gap)].set_bg(self.page);
         }
         if self.tide {
             for x in 0..width {
@@ -220,14 +220,15 @@ impl ScreenGround {
                     cell.set_fg(ink);
                 }
             }
+            let edge = self.shade(width - 1, row);
+            buf[(self.area.x + width, y)].set_bg(edge);
             if self.tide {
                 let level =
                     0.6 * coast(f64::from(y) * 2.3 + 50.0) + 0.6 * noise(width.into(), y.into());
                 let w = ((level - 0.15).clamp(0.0, 1.0) * 8.0).round().max(1.0) as usize;
-                buf[(self.area.x + width, y)]
-                    .set_bg(backdrop)
+                buf[(self.area.x + width + 1, y)]
                     .set_char(['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'][w - 1])
-                    .set_fg(self.shade(width - 1, row));
+                    .set_fg(edge);
             }
         }
     }

@@ -9757,7 +9757,7 @@ fn the_companion_stands_beside_a_reply_on_a_wide_zone() {
 fn exactly_one_rail_row_wears_the_cursor() {
     let sel_bg = {
         let t = Theme::new(Flavor::Graphite, Profile::TrueColor);
-        t.selected_bg.expect("truecolor paints the cursor row")
+        t.bg.expect("truecolor paints the cursor row")
     };
     // The rail's own cells, sampled at its right edge, which every selected
     // row pads out to. The left zone can elevate a code block on the same
@@ -10352,7 +10352,7 @@ fn description_uses_the_content_surface_only_when_selected() {
         assert!(reading[0].contains("Fix OSC-11 detection"));
         assert!(reading[5].contains("SESSIONS"));
         if width >= 107 {
-            assert_eq!(Some(buf[(3, 5)].bg), app.theme.selected_bg);
+            assert_eq!(Some(buf[(3, 5)].bg), app.theme.bg);
             assert_eq!(buf[(width - 2, 5)].bg, buf[(3, 2)].bg);
         }
     }
@@ -12582,8 +12582,8 @@ fn test_archive_armed_fades_the_card() {
 #[test]
 fn test_archive_armed_fades_the_ticket_title() {
     let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let chip = theme.selected_bg.unwrap();
-    let page = theme.bg.unwrap();
+    let chip = theme.bg.unwrap();
+    let page = theme.selected_bg.unwrap();
     let mut app = app_graphite(fixture(false));
     app.cursor_col = 0;
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
@@ -16546,7 +16546,7 @@ fn golden_ticket_crown_acts_120() {
     assert_eq!(Some(buf[at(moved, "crown moved")].fg), tint, "the move in the crown's tint");
     assert_eq!(Some(buf[at(asked, "crown asked")].fg), tint, "the head in the crown's tint");
     let person = row("Fix the login redirect loop");
-    let raised = app.theme.bg;
+    let raised = app.theme.selected_bg;
     assert_eq!(Some(buf[at(person, "Fix the")].bg), raised, "the person's on the raised ground");
     assert_ne!(Some(buf[at(words, "Token v2")].bg), raised, "the crown's ask is not theirs");
     let renamed = row("♛ crown renamed this ticket");
@@ -17384,7 +17384,7 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
     let px = x.expect("x") as u16;
     let ground = |app: &App| cells(app, 120, 30)[(px, y)].bg;
     let rest = ground(&app);
-    assert_eq!(Some(rest), app.theme.bg, "the person's raised ground");
+    assert_eq!(Some(rest), app.theme.selected_bg, "the person's raised ground");
     app.pointer.set(Some((px, y)));
     let lit = ground(&app);
     assert_eq!(lit, app.theme.pill(true).bg.expect("a hover ground"));
@@ -17574,7 +17574,7 @@ fn a_persons_words_read_as_claude_code_draws_them() {
     let y = lines.iter().position(|l| l.contains("Go on; measure")).expect("the prompt") as u16;
     let x = lines[y as usize].find('❯').map(|b| lines[y as usize][..b].chars().count());
     assert_eq!(x, Some(1), "the mark in the pane's marks' column: {lines:#?}");
-    let bg = app.theme.bg.unwrap();
+    let bg = app.theme.selected_bg.unwrap();
     for cx in [1u16, 5, 60, 85] {
         assert_eq!(buf[(cx, y)].bg, bg, "the raised surface at {cx},{y}");
     }
@@ -20834,7 +20834,7 @@ fn crown_ghost_rows_stay_quiet_on_every_profile() {
         assert!(sel.modifier.contains(Modifier::BOLD), "{flavor:?}/{profile:?}: weight cue");
         match profile {
             Profile::TrueColor => {
-                assert_eq!(sel.bg, app.theme.selected_bg.unwrap());
+                assert_eq!(sel.bg, app.theme.bg.unwrap());
                 let tint = app.theme.crown_text().fg.unwrap();
                 assert_ne!(rest.fg, tint, "a ghost never wears the crown's tint");
             }
