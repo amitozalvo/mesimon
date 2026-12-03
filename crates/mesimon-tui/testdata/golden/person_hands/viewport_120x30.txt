@@ -25,6 +25,6 @@
    • Accent sample 13
    • Accent sample 14
    • Accent sample 15
-   • Accent sample 16~          Jump to bottom (click) ↓
+   • Accent sample 16~            Jump to bottom · ] ↓
 
  jk select row ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

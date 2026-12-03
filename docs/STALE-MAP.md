@@ -60079,3 +60079,15 @@ at the bottom. This supersedes T-1479's rule that the brace needed to move the
 preview before releasing focus. If the rail has no row for the asker, the existing
 in-place release applies. The regression covers both a transcript that fits and a
 longer one at its scroll limit. Page Down at the limit still keeps focus on the hand.
+
+## T-1740 · Jump to bottom with `]`
+
+The ticket page binds `]` to the same preview jump as End. The conversation's
+pill advertises `]` even with the mouse enabled, including when the unread
+count takes the place of its label. The old mouse-dependent wording hid the
+keyboard shortcut with the mouse enabled. Clicking the pill still jumps and
+resumes following the conversation.
+
+The rebase keeps the closing brace's separate hand-release binding and the
+collection-aware `c` dispatch. The added keymap regression resolves `]` to
+`Foot` on a scrollable ticket preview, where the main keymap had no binding.

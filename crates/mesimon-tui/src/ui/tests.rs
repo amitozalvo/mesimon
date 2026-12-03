@@ -17443,9 +17443,8 @@ fn a_parked_conversation_keeps_a_row_over_the_hints() {
 /// jump pill (T-1174) on its last conversation row, centred: `Jump to
 /// bottom` while nothing new has landed, the agent's new messages counted
 /// once there are — a run of its words is one, the person's words between
-/// part two — and how to go there, a click with the mouse on, else `end`.
-/// `end` goes, and at the foot the pill and its mark are gone; a click on
-/// the pill is that key.
+/// part two — and the `]` shortcut whether the mouse is enabled or disabled.
+/// Pressing `]` jumps to the foot and clears the pill and its mark.
 #[test]
 fn the_conversation_wears_a_jump_pill_above_its_foot() {
     let (mut app, path) = app_live("tlive-pill", false);
@@ -17456,11 +17455,11 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
     let key = app.page_doc.borrow().as_ref().map(|d| d.key).expect("the conversation");
     app.preview.request.set(Some((key, 0)));
     let lines = render(&app, 120, 30);
-    let row = lines.iter().position(|l| l.contains("Jump to bottom (click) ↓")).expect("the pill");
+    let row = lines.iter().position(|l| l.contains("Jump to bottom · ] ↓")).expect("the pill");
     // Centred on the zone, over the conversation's last row, above the pane.
     let x = lines[row].find("Jump").map(|b| lines[row][..b].chars().count()).expect("x");
     let live = app.live_rect.get().expect("the window");
-    let pill_w = " Jump to bottom (click) ↓ ".chars().count();
+    let pill_w = " Jump to bottom · ] ↓ ".chars().count();
     let centred = live.x as usize + (live.width as usize - pill_w) / 2;
     assert_eq!(x - 1, centred, "{:?}", lines[row]);
     assert!(row < live.y as usize, "over the pane: {lines:#?}");
@@ -17471,10 +17470,10 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
     // Left before the second prompt: one reply since; before the first
     // reply's prompt: two, the person's words between parting them.
     app.page_unseen.set(Some((key, keys[2])));
-    assert!(has(&render(&app, 120, 30), "1 new message (click) ↓"));
+    assert!(has(&render(&app, 120, 30), "1 new message · ] ↓"));
     app.page_unseen.set(Some((key, keys[0])));
     let lines = render(&app, 120, 30);
-    assert!(has(&lines, "2 new messages (click) ↓"), "{lines:#?}");
+    assert!(has(&lines, "2 new messages · ] ↓"), "{lines:#?}");
     // A click on it is `end`.
     let y = lines.iter().position(|l| l.contains("2 new messages")).expect("pill") as u16;
     let x = lines[y as usize].find("2 new").map(|b| lines[y as usize][..b].chars().count());
@@ -17498,16 +17497,15 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
         (Color::Rgb(a, ..), Color::Rgb(b, ..)) => assert!(b > a, "lighter: {rest:?} {lit:?}"),
         other => panic!("true colour: {other:?}"),
     }
-    assert!(has(&render(&app, 120, 30), "2 new messages (click) ↓"), "the words stay");
+    assert!(has(&render(&app, 120, 30), "2 new messages · ] ↓"), "the words stay");
     app.pointer.set(Some((px, y - 1)));
     assert_eq!(ground(&app), rest, "off it, at rest");
-    // Mouse off, the key is said instead, and nothing lights.
+    // Mouse off, the shortcut stays visible and the pointer has no effect.
     app.pointer.set(Some((px, y)));
     app.seed_pref(|p| p.mouse = false);
     assert_eq!(ground(&app), rest, "no pointer to light it");
-    assert!(has(&render(&app, 120, 30), "2 new messages (end) ↓"));
-    // `end`: at the foot, and the mark goes with the pill.
-    app.handle_key(KeyCode::End, KeyModifiers::NONE).expect("end");
+    assert!(has(&render(&app, 120, 30), "2 new messages · ] ↓"));
+    app.handle_key(KeyCode::Char(']'), KeyModifiers::NONE).expect("jump to bottom");
     let lines = render(&app, 120, 30);
     assert!(!has(&lines, "new message") && !has(&lines, "Jump to bottom"), "{lines:#?}");
     assert!(app.preview.request.get().is_none(), "released to follow the foot");

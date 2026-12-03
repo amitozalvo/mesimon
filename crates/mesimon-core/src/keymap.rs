@@ -3663,13 +3663,12 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        // The zone to its foot (T-1174), Claude Code's ctrl+end: the
-        // conversation's jump pill says the key (or the click) itself, so
-        // no hint repeats it.
-        keys: &[Key::End],
+        // The zone to its foot. The conversation's pill shows the primary
+        // key, and End continues to work as an alias (T-1174).
+        keys: &[Key::Char(']'), Key::End],
         verb: Verb::Foot,
-        show: "end",
-        hint: |_| "",
+        show: "]",
+        hint: |_| "jump to bottom",
         avail: |c| c.preview_scrolls,
         class: Class::Plain,
         group: Group::Navigate,
@@ -12089,6 +12088,15 @@ mod tests {
         for key in [Key::Char('{'), Key::Char('}')] {
             assert_eq!(resolve(Scope::Editor, key, &editing), None, "braces remain text");
         }
+    }
+
+    #[test]
+    fn right_bracket_jumps_to_bottom_of_a_scrollable_ticket_preview() {
+        let scrollable = Ctx { preview_scrolls: true, ..Default::default() };
+        let bracket = Key::Char(']');
+        assert_eq!(resolve(Scope::Ticket, bracket, &scrollable), Some(Verb::Foot));
+        assert_eq!(resolve(Scope::Ticket, Key::End, &scrollable), Some(Verb::Foot));
+        assert_eq!(resolve(Scope::Ticket, bracket, &Ctx::default()), None);
     }
 
     /// `^g` opens the user's own editor on the body, and the footer names

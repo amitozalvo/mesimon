@@ -260,19 +260,19 @@ fn switching_from_an_ask_to_the_agent_counts_new_replies_and_back_hides_jump() {
     cells(&app, 120, 30);
     page(&mut app, '{');
     let agent = cells(&app, 120, 30);
-    spot_of(&preview(&agent), "Jump to bottom (click) ↓");
+    spot_of(&preview(&agent), "Jump to bottom · ] ↓");
     // A reply, then another after the person's next prompt. Count replies,
     // independent of the number of wrapped lines, tool calls or rail hands.
     append(&mut app, &history, 6, 7, "Invoice 1018");
     let one = cells(&app, 120, 30);
-    spot_of(&preview(&one), "1 new message (click) ↓");
+    spot_of(&preview(&one), "1 new message · ] ↓");
     append(&mut app, &history, 7, 11, "Workbook review complete.");
     let two = cells(&app, 120, 30);
-    let at = spot_of(&preview(&two), "2 new messages (click) ↓");
+    let at = spot_of(&preview(&two), "2 new messages · ] ↓");
     click(&mut app, at);
     settle_preview(&mut app);
     let foot = preview(&cells(&app, 120, 30)).join("\n");
-    assert!(foot.contains("Workbook review complete.") && !foot.contains("(click) ↓"), "{foot}");
+    assert!(foot.contains("Workbook review complete.") && !foot.contains("new messages"), "{foot}");
     select_open_hand(&mut app, "h2");
     at_two(&app, 120);
     let ask = cells(&app, 120, 30);

@@ -5069,9 +5069,8 @@ pub(super) fn block_words(
 /// window `key` was drawn at stands above the conversation's foot, one
 /// row of the person's raised ground, centred on the zone, saying how many
 /// messages the agent has written since the reader left the foot (`App::
-/// page_unseen`), or `Jump to bottom` while none, and how to go there: a
-/// click where the mouse is on, else `end`. A zone too narrow for the whole
-/// sentence drops the key, then the arrow. Back at the foot, the mark goes.
+/// page_unseen`), or `Jump to bottom` while none, with the keyboard shortcut.
+/// A narrow zone drops the key, then the arrow. Back at the foot, the mark goes.
 fn foot_pill(app: &App, rec_id: uuid::Uuid, key: u64, width: usize) -> Option<Line<'static>> {
     let v = app.preview.view.get();
     let messages = app.page_transcripts.get(&rec_id)?.messages();
@@ -5100,8 +5099,9 @@ fn foot_pill(app: &App, rec_id: uuid::Uuid, key: u64, width: usize) -> Option<Li
         n => format!("{n} new messages"),
     };
     let arrow = glyphs::behind_mark(app.theme.glyph_tier());
-    let how = if app.prefs.mouse { "click" } else { "end" };
-    let words = [format!("{what} ({how}) {arrow}"), format!("{what} {arrow}")]
+    let (shortcut, _) =
+        keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Foot, &app.frame_ctx())?;
+    let words = [format!("{what} · {shortcut} {arrow}"), format!("{what} {arrow}")]
         .into_iter()
         .find(|w| w.width() + 2 <= width)
         .unwrap_or(what);
