@@ -60071,3 +60071,11 @@ The previous single-ticket copy during collection replaced the list on the
 clipboard. The copy cycle now applies when the list is empty and when viewing
 an archived ticket, which is ineligible for collection. The list itself still
 determines whether collection is active.
+
+## Closing brace leaves a focused hand at the bottom (T-1739, 2026-12-03)
+
+The ticket page's `}` moves focus from the folded hand to its asker's session even
+at the bottom. This supersedes T-1479's rule that the brace needed to move the
+preview before releasing focus. If the rail has no row for the asker, the existing
+in-place release applies. The regression covers both a transcript that fits and a
+longer one at its scroll limit. Page Down at the limit still keeps focus on the hand.

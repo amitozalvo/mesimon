@@ -3638,9 +3638,9 @@ static TICKET: &[Binding] = &[
     Binding {
         // The diff's page keys, on the preview zone: a long reply is read
         // here, not picked, and `jk` is already the rail's. Same verb, same
-        // spelling, and available only while there is a further page — a
-        // reply that fits offers nothing to turn.
-        keys: &[Key::Char('}'), Key::Char('{'), Key::PageDown, Key::PageUp],
+        // spelling. The closing brace also leaves a focused hand, so its
+        // binding can be live when the reply fits and this hint stays off.
+        keys: &[Key::Char('{'), Key::PageDown, Key::PageUp],
         verb: Verb::PageDown,
         show: "{ }",
         hint: |_| "page preview",
@@ -3649,6 +3649,17 @@ static TICKET: &[Binding] = &[
         group: Group::Navigate,
         mutates: false,
         // On the PREVIEW heading (T-158), beside the zone it pages.
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Char('}')],
+        verb: Verb::HalfPageDown,
+        show: "}",
+        hint: |c| if c.preview_scrolls { "" } else { "leave hand" },
+        avail: |c| c.preview_scrolls || c.hand_focused,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
         prio: 0,
     },
     Binding {

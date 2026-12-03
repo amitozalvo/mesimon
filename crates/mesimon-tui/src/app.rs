@@ -14257,7 +14257,11 @@ impl App {
                 } else if let Some(p) = self.pager() {
                     p.page(dir, half);
                 }
-                self.read_from_ask(was);
+                if verb == Verb::HalfPageDown {
+                    self.leave_ask_for_reading();
+                } else {
+                    self.read_from_ask(was);
+                }
             }
             // The zone to its foot (T-1174): no motion, as Claude Code's
             // jump; a conversation's tail is released there to follow.
@@ -21873,17 +21877,17 @@ impl App {
         self.page_reading.set(None);
     }
 
-    /// The reader moved the window over an ask's conversation (phase 1, the
-    /// person: an effective wheel or brace on an ask is reading its agent):
-    /// the cursor goes to the asker's session row, the window where the move
-    /// put it, nothing revealed again and no hand lowered. An asker the rail
-    /// does not list (dismissed) keeps the cursor on the row, released
-    /// (`hand_left`): never another session's row.
+    /// An effective scroll over an ask starts reading its conversation.
     fn read_from_ask(&mut self, was: View) {
         let now = self.preview.view.get();
-        if now.key != was.key || now.offset == was.offset {
-            return;
+        if now.key == was.key && now.offset != was.offset {
+            self.leave_ask_for_reading();
         }
+    }
+
+    /// Keep the reading position and move focus to the asker's session row.
+    /// If the rail doesn't list the asker, release the hand in place.
+    fn leave_ask_for_reading(&mut self) {
         let Some(ticket) = self.ticket_page() else { return };
         let Some((row, _)) = self.rail_hand() else { return };
         let asker = self.hand_asker(ticket, &row).map(|s| s.id);

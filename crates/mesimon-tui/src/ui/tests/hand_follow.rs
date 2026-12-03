@@ -131,18 +131,15 @@ fn a_reply_keeps_the_focused_raise_on_the_same_screen_row_without_a_live_pane() 
     }
 }
 
-fn check_clamped_foot(wheel: bool) {
+#[test]
+fn a_wheel_at_the_foot_keeps_the_ask_pinned_through_arrivals() {
     use ratatui::crossterm::event::MouseEventKind::ScrollDown;
-    let (mut app, history) = csv(if wheel { "csv-wheel-edge" } else { "csv-brace-edge" }, 6, 2);
+    let (mut app, history) = csv("csv-wheel-edge", 6, 2);
     select_open_hand(&mut app, "h2");
     let landed = cells(&app, 120, 30);
     let view = app.preview.view.get();
     assert_eq!(view.offset, view.max);
-    if wheel {
-        mouse(&mut app, ScrollDown, spot_of(&preview(&landed), STEP_TWO));
-    } else {
-        page(&mut app, '}');
-    }
+    mouse(&mut app, ScrollDown, spot_of(&preview(&landed), STEP_TWO));
     at_two(&app, 120);
     assert_eq!(app.preview.view.get().offset, view.offset);
     append(&mut app, &history, 6, 11, "Workbook review complete.");
@@ -150,13 +147,22 @@ fn check_clamped_foot(wheel: bool) {
 }
 
 #[test]
-fn a_wheel_at_the_foot_keeps_the_ask_pinned_through_arrivals() {
-    check_clamped_foot(true);
-}
+fn a_closing_brace_at_the_foot_releases_the_ask_and_follows_arrivals() {
+    let (mut app, history) = csv("csv-brace-edge", 6, 2);
+    select_open_hand(&mut app, "h2");
+    at_two(&app, 120);
+    let view = app.preview.view.get();
+    assert_eq!(view.offset, view.max);
 
-#[test]
-fn a_brace_at_the_foot_keeps_the_ask_pinned_through_arrivals() {
-    check_clamped_foot(false);
+    page(&mut app, '}');
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+    assert_eq!(app.preview.view.get().offset, view.offset);
+
+    append(&mut app, &history, 6, 11, "Workbook review complete.");
+    cells(&app, 120, 30);
+    app.land_arrivals();
+    let foot = preview(&cells(&app, 120, 30)).join("\n");
+    assert!(foot.contains("Workbook review complete."), "{foot}");
 }
 
 #[test]

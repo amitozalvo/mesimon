@@ -1472,6 +1472,36 @@ fn leaving_the_hands_returns_to_the_bottom_grown_or_to_where_the_reader_was() {
     assert_eq!(p.app.preview.view.get().offset, at, "where the reader was");
 }
 
+#[test]
+fn closing_brace_leaves_a_focused_hand_at_the_bottom() {
+    for earlier in [0, 30] {
+        let mut jsonl = String::new();
+        for i in 0..earlier {
+            let reply =
+                agy_reply(i as u64, T1 - 1000 + i as u64, &format!("Checked proof page {i}."));
+            jsonl.push_str(&format!("{reply}\n"));
+        }
+        jsonl.push_str(&format!("{}\n", agy_call(earlier, T1, PAPER)));
+        let path = write_transcript(&format!("hand-at-bottom-{earlier}"), &jsonl);
+        let mut p = Page::new(follow_board(vec![paper()], &path), (120, 30));
+        let v = p.app.preview.view.get();
+        assert_eq!(v.offset, v.max, "the hand is at the bottom: {v:?}");
+        assert_eq!(v.max > 0, earlier > 0, "the short transcript fits: {v:?}");
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+
+        p.press(KeyCode::PageDown);
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+        p.press(KeyCode::Char('}'));
+        assert!(
+            matches!(p.app.rail_row(), Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51))
+        );
+        p.frame();
+        let v = p.app.preview.view.get();
+        assert_eq!(v.offset, v.max, "the transcript stays at the bottom: {v:?}");
+        p.untouched();
+    }
+}
+
 // ---- clean rows ------------------------------------------------------------
 
 /// A delivered answer's prompt, in each provider's own record, reads as
