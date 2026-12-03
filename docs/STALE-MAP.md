@@ -59789,3 +59789,28 @@ old frame and delivery stamps fences its callbacks during the retry. An
 unread report reaches the existing delivery-unknown state immediately and
 requires the person's duplicate-confirmed resend. Losing the report entirely
 still uses the ordinary receipt timeout.
+## Dismiss completed setup proposals from NEEDS YOU (T-1710)
+
+A delivered Apply, including a partial one, keeps its hand open for Undo. The
+ticket page offers `X dismiss (ends undo)` where this computer holds the proposal.
+Delivered Undo and Reject close at receipt and during startup recovery. The
+person can also dismiss a completed receipt held at `asker_unavailable` or
+`stale`; its preview says undelivered. Dismissal records who closed the hand
+and preserves its delivery status, responses, notes and proposal file.
+
+T-1661 exempted every setup proposal from automatic closure for Undo. Only an
+Apply has an inverse left to offer. A one-hour cutoff would take it away before
+the person chose. Queued, sending and unknown deliveries still need the open
+hand for dispatch or recovery, even if the crown has since moved.
+
+The daemon test covers each completed outcome and the delivery guards. The
+ticket-page flow covers the partial receipt and neighboring ask. The socket
+test starts from legacy delivered receipts and restarts again after dismissal.
+
+Verified on an 80×24 scripted board with two proposed tags and a neighboring
+question. After Apply advanced to the question, the driver reselected the
+receipt (the first walk had waited on the question). The dismissal frame showed
+both the kept and skipped tags. Reopening showed the neighbor's answer field.
+A second board took the two-press Undo and closed on delivery. Both fixture
+audits were clean. The unit suite passed (4,943), the selected e2es passed
+(121), and both proposal e2es also passed on the mod road.

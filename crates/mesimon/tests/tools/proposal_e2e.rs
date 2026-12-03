@@ -173,8 +173,15 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
     }
     assert_eq!(std::fs::read_to_string(&columns).unwrap(), before, "columns.toml as before");
     assert!(!doc.exists(), "the CROWN.md Apply made is gone");
-    let hand = c.board().ticket(crown).unwrap().open_hands.iter().find(|x| x.id == id).cloned();
-    let last = hand.and_then(|h| h.responses.last().cloned()).expect("a response");
+    let board = c.board();
+    let ticket = board.ticket(crown).unwrap();
+    let hand = ticket
+        .open_hands
+        .iter()
+        .chain(ticket.closed_hands.iter().map(|c| &c.hand))
+        .find(|h| h.id == id)
+        .unwrap();
+    let last = hand.responses.last().expect("a response");
     assert_eq!(last.kind, "undone");
     assert!(last.text.contains("Undone 2 of 2."), "{}", last.text);
     if !heard {
@@ -238,5 +245,41 @@ fn a_tag_only_apply_survives_restart_and_opens_the_existing_tag_tool() {
     let mut s = shim(&h, sid);
     assert!(registry(&mut s).as_array().unwrap().contains(&tag));
     s.call_ok("tag_ticket", tag);
-    assert!(c.board().ticket(crown).unwrap().wears(2, "QA"));
+    let key = c.board().ticket(crown).unwrap().short_key.clone();
+    drop(s);
+    drop(c);
+    // An older daemon left both delivered receipts open. Seed its saved
+    // ticket while it is stopped, then use only the socket across restarts.
+    h.restart_after(|| {
+        let mut ticket = mesimon_daemon::store::load_ticket_by_key(&h.paths, &key).unwrap();
+        for hand in &mut ticket.open_hands {
+            hand.details.status = "delivered".into();
+        }
+        mesimon_daemon::store::save_ticket(&h.paths, &ticket).unwrap();
+    });
+    let mut c = h.client("dismiss_tag");
+    let board = c.board();
+    let ticket = board.ticket(crown).unwrap();
+    assert!(ticket.closed_hands.iter().any(|c| c
+        .hand
+        .responses
+        .last()
+        .is_some_and(|r| r.kind == "rejected")));
+    let applied = ticket.open_hands.iter().find(|h| h.id == id).unwrap();
+    assert!(matches!(
+        c.request(Command::DismissProposal {
+            ticket: crown,
+            hand: id.clone(),
+            revision: applied.revision
+        }),
+        Response::Ok
+    ));
+    drop(c);
+    h.restart();
+    let board = h.client("dismissed_tag").board();
+    let ticket = board.ticket(crown).unwrap();
+    let closed = ticket.closed_hands.iter().find(|c| c.hand.id == id).unwrap();
+    assert_eq!(closed.closed_by, mesimon_core::person_hand::DISMISSED);
+    assert_eq!(&closed.hand, applied);
+    assert!(ticket.wears(2, "QA"));
 }

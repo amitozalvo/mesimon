@@ -44,6 +44,13 @@ enum Road {
     Undo,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProposalAccess {
+    Review,
+    Read,
+    Dismiss,
+}
+
 /// A proposal that moved between the screen's draw and the press (E23).
 pub(super) const CHANGED: &str = "this proposal changed since it was shown ∙ look again";
 
@@ -428,6 +435,7 @@ impl Daemon {
         ticket: Ulid,
         hand: &str,
         revision: Option<u64>,
+        access: ProposalAccess,
     ) -> Result<(PersonHands, usize, ProposalFile), String> {
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
             return Err("ticket unavailable".into());
@@ -437,7 +445,13 @@ impl Daemon {
             return Err("no open proposal has that id".into());
         };
         let h = &hands.open_hands[idx];
-        if !live(h) {
+        let completed = h.dismissible_proposal() && access != ProposalAccess::Review;
+        if access == ProposalAccess::Dismiss && !completed {
+            return Err(
+                "this proposal cannot be dismissed while it is awaiting review or delivery".into(),
+            );
+        }
+        if !live(h) && !completed {
             return Err("this proposal was already answered".into());
         }
         if revision.is_some_and(|r| r != h.revision) {
@@ -448,6 +462,17 @@ impl Daemon {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ELSEWHERE.into()),
             Err(e) => return Err(format!("the proposal could not be read: {e}")),
         };
+        if completed {
+            let outcome = file.undone.as_ref().or(file.outcome.as_ref());
+            let response = h.responses.last().expect("completed proposal has a response");
+            if file.ticket.is_some_and(|t| t != ticket)
+                || !outcome
+                    .is_some_and(|o| o.kind == response.kind && o.revision == response.revision)
+            {
+                return Err(CHANGED.into());
+            }
+            return Ok((hands, idx, file));
+        }
         // The person's question back moves the hand's revision and not the
         // body's: one per question asked since the body was written. A
         // resent question (`ResendHandAnswers`) is a second response at the
@@ -469,7 +494,7 @@ impl Daemon {
 
     /// `ReadProposal`: the body for the person's screen.
     pub(super) fn read_proposal(&self, ticket: Ulid, hand: &str) -> Response {
-        match self.open_proposal(ticket, hand, None) {
+        match self.open_proposal(ticket, hand, None, ProposalAccess::Read) {
             Ok((hands, idx, file)) => Response::Proposal {
                 ticket,
                 hand: hand.to_string(),
@@ -481,6 +506,19 @@ impl Daemon {
         }
     }
 
+    pub(super) fn dismiss_proposal(&mut self, ticket: Ulid, hand: &str, revision: u64) -> Response {
+        let (mut hands, idx, _) =
+            match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Dismiss) {
+                Ok(record) => record,
+                Err(message) => return error(message),
+            };
+        hands.close(idx, person_hand::DISMISSED.into(), now_ms());
+        match self.save_person_hands(ticket, hands) {
+            Ok(()) => Response::Ok,
+            Err(e) => error(e.to_string()),
+        }
+    }
+
     /// `SetProposalSkips`: the person's skips, kept with the proposal.
     pub(super) fn set_proposal_skips(
         &mut self,
@@ -489,10 +527,11 @@ impl Daemon {
         revision: u64,
         skipped: Vec<String>,
     ) -> Response {
-        let (hands, idx, mut file) = match self.open_proposal(ticket, hand, Some(revision)) {
-            Ok(x) => x,
-            Err(message) => return error(message),
-        };
+        let (hands, idx, mut file) =
+            match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review) {
+                Ok(x) => x,
+                Err(message) => return error(message),
+            };
         // A question back on its way quotes the skips as they were.
         if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
             return error("a question about this proposal is on its way to the crown");
@@ -608,10 +647,11 @@ impl Daemon {
                 return r;
             }
         }
-        let (hands, idx, mut file) = match self.open_proposal(ticket, hand, Some(revision)) {
-            Ok(x) => x,
-            Err(message) => return error(message),
-        };
+        let (hands, idx, mut file) =
+            match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review) {
+                Ok(x) => x,
+                Err(message) => return error(message),
+            };
         // A question back on its way quotes the proposal as it stands.
         if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
             return error("a question about this proposal is on its way to the crown");
@@ -665,10 +705,11 @@ impl Daemon {
                 return r;
             }
         }
-        let (hands, idx, mut file) = match self.open_proposal(ticket, hand, Some(revision)) {
-            Ok(x) => x,
-            Err(message) => return error(message),
-        };
+        let (hands, idx, mut file) =
+            match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review) {
+                Ok(x) => x,
+                Err(message) => return error(message),
+            };
         if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
             return error("a question about this proposal is on its way to the crown");
         }
@@ -1169,7 +1210,7 @@ impl Daemon {
         use mesimon_core::text::scrub_text;
         // A by-hand edit to either document or `tiers.toml` shows at once.
         self.refresh_setup();
-        let (hands, idx, file) = self.open_proposal(ticket, hand, None)?;
+        let (hands, idx, file) = self.open_proposal(ticket, hand, None, ProposalAccess::Review)?;
         let revision = hands.open_hands[idx].revision;
         // A joined board this computer does not own still shows its
         // proposal; its column changes are refused at Apply, not here.

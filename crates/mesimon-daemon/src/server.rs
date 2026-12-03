@@ -4515,6 +4515,7 @@ impl Daemon {
             | Command::SetProposalSkips { ticket, .. }
             | Command::ApplyProposal { ticket, .. }
             | Command::RejectProposal { ticket, .. }
+            | Command::DismissProposal { ticket, .. }
             | Command::UndoProposal { ticket, .. } => Resource::Ticket { id: *ticket },
             _ => Resource::Board,
         };
@@ -4750,6 +4751,9 @@ impl Daemon {
             {
                 self.reject_proposal(ticket, &hand, revision, note, operation)
             }
+            Command::DismissProposal { ticket, hand, revision } if matches!(env.principal, Principal::Local) => {
+                self.dismiss_proposal(ticket, &hand, revision)
+            }
             Command::UndoProposal { ticket, hand, operation }
                 if matches!(env.principal, Principal::Local) =>
             {
@@ -4759,6 +4763,7 @@ impl Daemon {
             | Command::SetProposalSkips { .. }
             | Command::ApplyProposal { .. }
             | Command::RejectProposal { .. }
+            | Command::DismissProposal { .. }
             | Command::UndoProposal { .. } => {
                 Response::Err { message: "a proposal is the person's, at this machine".into() }
             }

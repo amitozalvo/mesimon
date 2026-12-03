@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select row ∙ u undo setup ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
+ X dismiss (ends undo) ∙ jk select row ∙ u undo setup ∙ r rename ∙ d delete ∙ n describe                         ? keys

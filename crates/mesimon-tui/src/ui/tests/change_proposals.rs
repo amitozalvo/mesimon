@@ -1129,12 +1129,60 @@ fn applied_hand(status: &str) -> Value {
 fn applied_page(status: &str, size: (u16, u16)) -> Page {
     let b = crowned();
     let p = built(&b, PLAYBOOK, &qa_changes(PLAYBOOK), REASON);
-    Page::served(
-        with_hands(b, vec![applied_hand(status)]),
-        size,
-        Profile::TrueColor,
-        serving(Some(&p), PLAYBOOK),
-    )
+    let daemon = serving(Some(&p), PLAYBOOK);
+    if let Some(Response::Proposal { revision, .. }) = daemon.proposal.borrow_mut().as_mut() {
+        *revision = 2;
+    }
+    Page::served(with_hands(b, vec![applied_hand(status)]), size, Profile::TrueColor, daemon)
+}
+
+#[test]
+fn dismiss_a_partial_apply_and_reopen_on_the_neighbor() {
+    let mut page = applied_page("delivered", (80, 24));
+    let neighbor = super::phase2_answers::question();
+    let mut board = with_hands(crowned(), vec![applied_hand("delivered"), neighbor.clone()]);
+    page.refresh(board.clone());
+    assert!(page.text().contains("X dismiss (ends undo)"), "{}", page.text());
+    page.press(KeyCode::Char('X'));
+    assert_eq!(
+        sent_of(&page, "dismiss_proposal"),
+        vec![json!({
+            "cmd":"dismiss_proposal", "ticket":ulid_n(3), "hand":HAND, "revision":2
+        })]
+    );
+    let ticket = board.ticket_mut(ulid_n(3)).unwrap();
+    let mut hands = ticket.person_hands();
+    hands.close(0, mesimon_core::person_hand::DISMISSED.into(), 1730973800000);
+    ticket.open_hands = hands.open_hands;
+    ticket.closed_hands = hands.closed_hands;
+    page.refresh(board);
+    let text = page.text();
+    assert!(text.contains("dismissed by you") && text.contains("Applied 6 of 7."), "{text}");
+    page.press(KeyCode::Esc);
+    page.press(KeyCode::Char(' '));
+    let rows = page.app.visit_hands(ulid_n(3));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, neighbor["id"].as_str().unwrap());
+    select_hand_from_top(&mut page.app, 0);
+    page.enter();
+    assert!(page.app.answers.sheet.is_some());
+}
+
+#[test]
+fn terminal_undelivered_proposals_dismiss_but_unknown_delivery_can_be_recovered() {
+    for status in ["asker_unavailable", "stale"] {
+        let mut page = applied_page(status, (80, 24));
+        assert!(page.text().contains("undelivered"), "{}", page.text());
+        page.enter();
+        assert!(page.app.answers.sheet.is_none());
+        page.press(KeyCode::Char('X'));
+        assert_eq!(sent_of(&page, "dismiss_proposal").len(), 1);
+    }
+    let mut page = applied_page("delivery_unknown", (80, 24));
+    page.press(KeyCode::Char('X'));
+    assert!(sent_of(&page, "dismiss_proposal").is_empty());
+    page.enter();
+    assert!(page.text().contains("Resend"), "{}", page.text());
 }
 
 /// N8: an applied proposal says `u undo` at its head's right; the first `u`

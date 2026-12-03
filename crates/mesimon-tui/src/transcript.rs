@@ -233,6 +233,8 @@ pub(crate) fn closed_clause(by: &str, closed_by: &str, closed_ms: u64, asker: &s
     let when = crate::ui::transcript_when(Some(closed_ms), mesimon_core::clock::now_ms());
     if closed_by == "local" {
         format!("lowered by you {when}")
+    } else if closed_by == mesimon_core::person_hand::DISMISSED {
+        format!("dismissed by you {when}")
     } else if closed_by == mesimon_core::person_hand::ANSWERED {
         format!("answered {when}")
     } else if closed_by.starts_with("device:") {

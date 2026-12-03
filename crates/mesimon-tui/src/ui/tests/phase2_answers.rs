@@ -146,6 +146,7 @@ impl Daemon {
             Command::SetProposalSkips { .. }
             | Command::ApplyProposal { .. }
             | Command::RejectProposal { .. }
+            | Command::DismissProposal { .. }
             | Command::UndoProposal { .. } => {
                 if let Some(message) = self.refuse_proposal.borrow().clone() {
                     return Some(Response::Err { message });

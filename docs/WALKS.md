@@ -30,6 +30,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 7 | `{` and `}` in ticket preview, diff and releases. | Each steps a quarter page, not a half. |
 | 8 | Mesophon at phone and desktop widths (below). | Each bullet below holds. |
 | 9 | Focus the crown on the `crown-wake-held` board while its worker finishes. | One frame shows the header’s `!1`, a visible `!` beside the crown title, and “Wake held · turn in progress” directly below the crown glyph. In colour, the reason uses the badge’s background colour against a contrasting background. In monochrome the badge is reversed and the reason is bold. |
+| 10 | Apply part of a setup proposal with a neighboring ask open. After delivery, press `X dismiss (ends undo)`, then leave and reopen. On a fresh partial Apply, press `u` twice instead. | Dismissal keeps the applied and skipped receipt in history and the neighbor answerable. Undo restores the written changes and its delivered receipt closes. |
 
 Row 8, at both widths:
 

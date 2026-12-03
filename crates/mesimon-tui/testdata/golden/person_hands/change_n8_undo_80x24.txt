@@ -21,4 +21,4 @@
      skipped: REVIEW free_worktree on
 
 
- jk select row ∙ u undo setup ∙ r rename ∙ d delete                      ? keys
+ X dismiss (ends undo) ∙ jk select row ∙ u undo setup ∙ r rename         ? keys

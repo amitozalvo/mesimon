@@ -798,6 +798,11 @@ impl Daemon {
         if members.iter().any(|&i| hands.open_hands[i].status != "asker_unavailable") {
             return super::answers::error("only undelivered answers can be cancelled");
         }
+        if members.iter().any(|&i| hands.open_hands[i].dismissible_proposal()) {
+            return super::answers::error(
+                "dismiss the completed proposal on its originating computer",
+            );
+        }
         for i in members.into_iter().rev() {
             hands.open_hands[i].details.status = "cancelled".into();
             hands.close(i, "local".into(), now_ms());

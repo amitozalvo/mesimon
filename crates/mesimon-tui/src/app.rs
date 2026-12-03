@@ -72,6 +72,9 @@ pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
     mutates: true,
     prio: 1,
 };
+static DISMISS_APPLIED: keymap::Binding =
+    keymap::Binding { hint: |_| "dismiss (ends undo)", ..LOWER_HAND };
+static DISMISS_PROPOSAL: keymap::Binding = keymap::Binding { hint: |_| "dismiss", ..LOWER_HAND };
 /// A typed ask's keys on the ticket page (T-1607), page-local as `X` is.
 pub(crate) static ANSWER_ASK: keymap::Binding = keymap::Binding {
     keys: &[Key::Enter],
@@ -10896,6 +10899,13 @@ impl App {
         if mesimon_core::person_hand::is_change(h) {
             if self.proposal_elsewhere(&h.id) {
                 return keys;
+            }
+            if self.can_dismiss_proposal(ticket, h) {
+                return vec![if h.responses.last().is_some_and(|r| r.kind == "applied") {
+                    &DISMISS_APPLIED
+                } else {
+                    &DISMISS_PROPOSAL
+                }];
             }
             if proposals::live(h) {
                 keys.push(&REVIEW_CHANGE);

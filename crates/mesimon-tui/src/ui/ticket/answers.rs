@@ -127,6 +127,11 @@ pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
             }
             _ => "",
         };
+        let done = if matches!(h.status.as_str(), "asker_unavailable" | "stale") {
+            format!("{done} ∙ undelivered")
+        } else {
+            done
+        };
         return (done, undo);
     }
     if app.proposal_elsewhere(&h.id) {

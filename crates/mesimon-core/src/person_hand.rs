@@ -54,6 +54,21 @@ impl OpenHand {
             || matches!(self.status.as_str(), "open" | "unsafe_input" | "asker_unavailable")
     }
 
+    /// A completed setup receipt the person can retire without interrupting delivery.
+    pub fn dismissible_proposal(&self) -> bool {
+        if !is_change(self) {
+            return false;
+        }
+        let outcome = self.responses.last().map(|r| r.kind.as_str());
+        match self.status.as_str() {
+            "delivered" => outcome == Some("applied"),
+            "asker_unavailable" | "stale" => {
+                matches!(outcome, Some("applied" | "undone" | "rejected"))
+            }
+            _ => false,
+        }
+    }
+
     /// A hand the person's question back left with its agent (T-1633).
     pub fn waiting(&self) -> bool {
         self.status == "waiting"
@@ -400,6 +415,8 @@ pub const MAX_CLOSED: usize = 16;
 /// `ClosedHand::closed_by` of an ask its agent received the answer to
 /// (T-1661): the person's answer closed it, on whichever computer.
 pub const ANSWERED: &str = "answered";
+/// A completed proposal explicitly retired by the person.
+pub const DISMISSED: &str = "dismissed";
 
 /// A hand's place in raise order where only its clock and id are known (a
 /// closed row has left the open list): the clock, then a migrated v7 hand
@@ -507,14 +524,18 @@ impl PersonHands {
 
     /// Closes every ask whose answer its agent has received (T-1661): a
     /// `delivered` decision, question or step leaves the open list, the
-    /// answer kept on the closed hand, closed by [`ANSWERED`]. A setup
+    /// answer kept on the closed hand, closed by [`ANSWERED`]. An applied
     /// proposal stays open (its Apply is undone from it), and a question
     /// back leaves its hand `waiting`, never `delivered`. Whether any closed.
     pub fn close_answered(&mut self, now_ms: u64) -> bool {
         let mut closed = false;
-        while let Some(i) =
-            self.open_hands.iter().position(|h| h.status == "delivered" && !is_change(h))
-        {
+        while let Some(i) = self.open_hands.iter().position(|h| {
+            h.status == "delivered"
+                && (!is_change(h)
+                    || h.responses
+                        .last()
+                        .is_some_and(|r| matches!(r.kind.as_str(), "undone" | "rejected")))
+        }) {
             self.close(i, ANSWERED.into(), now_ms);
             closed = true;
         }

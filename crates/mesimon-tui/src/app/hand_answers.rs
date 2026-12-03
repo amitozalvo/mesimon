@@ -309,7 +309,8 @@ impl App {
     /// A hand in a state the open hand recovers: delivery unknown, its
     /// asker gone, its target stale.
     pub(crate) fn recovery(h: &OpenHand) -> bool {
-        matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
+        !h.dismissible_proposal()
+            && matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
     }
 
     /// The open hand and the hand it is about: open, or as last seen where
@@ -353,10 +354,13 @@ impl App {
             return None;
         }
         let t = self.board.ticket(self.ticket_page()?)?;
-        t.closed_hands
-            .iter()
-            .rev()
-            .find(|c| c.hand.id == row.id && c.closed_by == mesimon_core::person_hand::ANSWERED)
+        t.closed_hands.iter().rev().find(|c| {
+            c.hand.id == row.id
+                && matches!(
+                    c.closed_by.as_str(),
+                    mesimon_core::person_hand::ANSWERED | mesimon_core::person_hand::DISMISSED
+                )
+        })
     }
 
     /// The links the open hand shows: the ask's target and its page.
@@ -378,7 +382,7 @@ impl App {
     /// The open hand's selectable rows for its step.
     pub(crate) fn sheet_rows(&self, s: &Sheet, h: &OpenHand) -> Vec<Row> {
         let who = self.asker_word(h);
-        if s.closed.is_some() {
+        if s.closed.is_some() || h.dismissible_proposal() {
             return vec![Row::new("Close", Act::Close).key("esc")];
         }
         if s.revision != h.revision {
@@ -969,6 +973,10 @@ impl App {
                     self.open_clarify(&h, Back::Page);
                 }
                 self.ctx_dirty();
+                Ok(true)
+            }
+            KeyCode::Char('X') if self.can_dismiss_proposal(ticket, &h) => {
+                self.dismiss_proposal(ticket, &h)?;
                 Ok(true)
             }
             // A typed ask is answered, never lowered from here; a hand whose

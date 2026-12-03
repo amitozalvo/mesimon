@@ -741,6 +741,12 @@ pub enum Command {
         hand: String,
         operation: uuid::Uuid,
     },
+    /// Retire a completed setup receipt on the computer that holds its proposal.
+    DismissProposal {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+    },
     /// The person's Reject of a crown's proposal (T-1573): nothing written.
     RejectProposal {
         ticket: ulid::Ulid,
@@ -2048,6 +2054,7 @@ impl Command {
             SetProposalSkips { ticket, .. }
             | ApplyProposal { ticket, .. }
             | RejectProposal { ticket, .. }
+            | DismissProposal { ticket, .. }
             | UndoProposal { ticket, .. } => m(Action::ApplySetup, false, Some(*ticket)),
             ReadProposal { .. } => m(Read, false, None),
             LowerHandById { ticket, .. } => m(Action::LowerHand, false, Some(*ticket)),

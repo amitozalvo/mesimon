@@ -2336,6 +2336,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::SetProposalSkips { .. }
         | Command::ApplyProposal { .. }
         | Command::RejectProposal { .. }
+        | Command::DismissProposal { .. }
         | Command::UndoProposal { .. }
         | Command::ReadProposal { .. }
         | Command::SetCrownProposes { .. }
@@ -4832,6 +4833,7 @@ mod tests {
                 note: None,
                 operation: s,
             },
+            Command::DismissProposal { ticket: t, hand: "h".into(), revision: 2 },
             Command::UndoProposal { ticket: t, hand: "h".into(), operation: s },
             Command::SetCrownProposes { on: true },
             Command::UploadAttachment {

@@ -369,6 +369,25 @@ impl App {
             .then(|| (ticket, h.id.clone()))
     }
 
+    pub(crate) fn can_dismiss_proposal(&self, ticket: Ulid, h: &OpenHand) -> bool {
+        h.dismissible_proposal()
+            && self.hand_visible(ticket)
+            && self.proposal_body(ticket, &h.id).is_some()
+    }
+
+    pub(crate) fn dismiss_proposal(&mut self, ticket: Ulid, h: &OpenHand) -> Result<()> {
+        self.status = match self.req(Command::DismissProposal {
+            ticket,
+            hand: h.id.clone(),
+            revision: h.revision,
+        }) {
+            Response::Ok => "proposal dismissed".into(),
+            Response::Err { message } => message,
+            _ => "dismissal was not confirmed".into(),
+        };
+        self.refresh()
+    }
+
     /// `u` on an applied proposal: the first press arms, the second sends
     /// `UndoProposal`. What the daemon says lands on the status line, since
     /// an applied hand opens no sheet to show it on.
@@ -466,7 +485,10 @@ impl App {
             .iter()
             .filter(|t| !t.is_archived())
             .flat_map(|t| {
-                t.open_hands.iter().filter(|h| live(h)).map(|h| (t.id, h.id.clone(), h.revision))
+                t.open_hands
+                    .iter()
+                    .filter(|h| live(h) || h.dismissible_proposal())
+                    .map(|h| (t.id, h.id.clone(), h.revision))
             })
             .collect()
     }

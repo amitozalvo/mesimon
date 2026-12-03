@@ -965,6 +965,73 @@ fn a_delivered_apply_stays_open_for_its_undo() {
     assert_eq!(b.undo(&id)["resp"], "hand_receipt");
 }
 
+#[test]
+fn completed_receipts_close_only_after_delivery_or_explicit_terminal_dismissal() {
+    for outcome in ["applied", "undone", "rejected"] {
+        for status in ["delivered", "asker_unavailable", "stale"] {
+            let mut b = bed();
+            let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+            if outcome == "rejected" {
+                let result = b.local(Command::RejectProposal {
+                    ticket: b.crown,
+                    hand: id.clone(),
+                    revision: 1,
+                    note: Some("Keep the existing setup".into()),
+                    operation: Uuid::new_v4(),
+                });
+                assert_eq!(result["resp"], "hand_receipt");
+            } else {
+                assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+                if outcome == "undone" {
+                    b.answer_delivered(&id);
+                    assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+                }
+            }
+            let revision = b.hand(&id).revision;
+            let dismiss = Command::DismissProposal { ticket: b.crown, hand: id.clone(), revision };
+            let set_status = |b: &mut Bed, status: &str| {
+                b.d.save_ticket_change(b.crown, |t| {
+                    t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status =
+                        status.into();
+                })
+                .unwrap();
+            };
+            for pending in ["queued", "sending", "delivery_unknown", "unsafe_input"] {
+                set_status(&mut b, pending);
+                err(&b.local(dismiss.clone()), "cannot be dismissed");
+                assert_eq!(b.hand(&id).status, pending);
+            }
+            set_status(&mut b, status);
+            let before = b.hand(&id);
+            let file = b.file(&id);
+            b.d.recover_answers();
+            let auto_closed = status == "delivered" && outcome != "applied";
+            if !auto_closed {
+                err(
+                    &b.local(Command::DismissProposal {
+                        ticket: b.crown,
+                        hand: id.clone(),
+                        revision: revision - 1,
+                    }),
+                    "changed",
+                );
+                assert_eq!(b.local(dismiss.clone())["resp"], "ok");
+                err(&b.local(dismiss), "no open proposal");
+            }
+            let ticket = b.d.board.ticket(b.crown).unwrap();
+            let closed = ticket.closed_hands.iter().find(|c| c.hand.id == id).unwrap();
+            assert_eq!(closed.hand, before);
+            assert_eq!(
+                closed.closed_by,
+                if auto_closed { person_hand::ANSWERED } else { person_hand::DISMISSED }
+            );
+            assert_eq!(b.file(&id), file);
+            assert_eq!(b.d.board.column("QA").is_some(), outcome == "applied");
+            err(&b.undo(&id), "no open proposal");
+        }
+    }
+}
+
 /// The Apply's answer mid-dispatch: an undo waits. Not yet handed over
 /// (queued, the crown busy): the undo goes, and its answer carries the
 /// Apply's words first, since delivery sends a hand's last response alone.
