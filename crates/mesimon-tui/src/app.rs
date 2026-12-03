@@ -14722,8 +14722,8 @@ impl App {
         self.copy_cycle = Some((id, step));
     }
 
-    /// `C` (T-1579): the subject onto the collection or off it, and the
-    /// whole collection's keys to the clipboard, `T-1, T-3`, in press order.
+    /// `C`, or `c` with a collection open: toggle the subject and copy the
+    /// whole collection's keys, `T-1, T-3`, in press order.
     fn collect_ticket(&mut self) {
         let Some(id) = self.subject() else { return };
         let Some(t) = self.board.ticket(id) else { return };
@@ -14750,7 +14750,8 @@ impl App {
         let handed = !status.starts_with("could not copy");
         self.collect.borrow_mut().offer(handed.then(|| text.clone()));
         self.status = if status.ends_with(" copied") {
-            format!("{removed}{status} ∙ {n} collected ∙ C again removes")
+            let next = if added { "removes" } else { "collects" };
+            format!("{removed}{status} ∙ {n} collected ∙ c again {next}")
         } else {
             format!("{removed}{n} collected ∙ {status}")
         };
@@ -35182,12 +35183,11 @@ mod tests {
         assert!(matches!(app.screen, Screen::Ticket { .. }), "no handover");
     }
 
-    /// `C` collects (T-1579): each press puts the ticket on the list or
-    /// takes it off and copies the whole list's keys in press order; the
-    /// board's one Esc clears the list before it opens the menu; `c` copies
-    /// one ticket and keeps the list, but forgets its offer.
+    /// `C` starts the list. While it has entries, `c` toggles tickets and
+    /// copies the whole list's keys in press order. On the board, the first
+    /// Esc clears the list before the next opens the menu.
     #[test]
-    fn shift_c_collects_in_press_order_and_esc_clears_before_the_menu() {
+    fn c_collects_in_press_order_after_shift_c_and_esc_clears_before_the_menu() {
         let copied = || crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
         let esc = |app: &mut App| app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         let (mut app, _, _) = app_with_claude(SessionState::Sleeping, false);
@@ -35201,33 +35201,28 @@ mod tests {
         press(&mut app, 'j');
         press(&mut app, 'C');
         assert_eq!(copied().as_deref(), Some("T-2"));
-        assert_eq!(app.status, "T-2 copied ∙ 1 collected ∙ C again removes");
+        assert_eq!(app.status, "T-2 copied ∙ 1 collected ∙ c again removes");
         press(&mut app, 'k');
-        press(&mut app, 'C');
+        press(&mut app, 'c');
         assert_eq!(copied().as_deref(), Some("T-2, T-1"), "press order, not board order");
-        assert_eq!(app.status, "T-2, T-1 copied ∙ 2 collected ∙ C again removes");
+        assert_eq!(app.status, "T-2, T-1 copied ∙ 2 collected ∙ c again removes");
         assert_eq!((app.collect_mark(t1), app.collect_mark(t3)), (Some(true), Some(false)));
         assert_eq!(
             keymap::hint_for(Scope::Board, Verb::CollectTicket, &app.ctx()),
-            Some(("C", "uncollect"))
+            Some(("c", "uncollect"))
         );
         assert_eq!(keymap::hint_for(Scope::Board, Verb::Menu, &app.ctx()), Some(("esc", "clear")));
 
         // Again on a collected card takes it off and copies what is left.
-        press(&mut app, 'C');
-        assert_eq!(copied().as_deref(), Some("T-2"));
-        assert_eq!(app.status, "T-1 removed ∙ T-2 copied ∙ 1 collected ∙ C again removes");
-        assert_eq!(app.collect_mark(t2), Some(true));
-
-        // `c` copies the one ticket; the list stays, its offer does not.
         press(&mut app, 'c');
-        assert_eq!(copied().as_deref(), Some("T-1"));
-        assert_eq!(app.collected(), 1);
-        assert!(!app.collect.borrow().matches_paste("T-2"), "the clipboard moved on");
+        assert_eq!(copied().as_deref(), Some("T-2"));
+        assert_eq!(app.status, "T-1 removed ∙ T-2 copied ∙ 1 collected ∙ c again collects");
+        assert_eq!(app.collect_mark(t2), Some(true));
+        assert!(app.collect.borrow().matches_paste("T-2"));
 
-        // The ticket page's `C` is the same list.
+        // The ticket page shares the board's collection.
         app.screen = Screen::Ticket { ticket: t1, rail_idx: 0 };
-        press(&mut app, 'C');
+        press(&mut app, 'c');
         assert_eq!(copied().as_deref(), Some("T-2, T-1"));
         assert_eq!(app.collected_clause(t1).as_deref(), Some("✓ collected 2 of 2"));
         // Its Esc is Back, and the list rides it to the board.
@@ -35250,9 +35245,12 @@ mod tests {
         // The last one off leaves nothing to copy, and says so.
         app.mode = Mode::Normal;
         press(&mut app, 'C');
-        press(&mut app, 'C');
+        press(&mut app, 'c');
         assert_eq!(app.collected(), 0);
         assert!(app.status.ends_with("removed ∙ list empty"), "{}", app.status);
+        press(&mut app, 'c');
+        assert!(app.status.contains(" id copied ∙ c again copies the title"));
+        assert_eq!(app.collected(), 0);
     }
 
     /// A paste that lands whole in an ask or a note and is exactly the

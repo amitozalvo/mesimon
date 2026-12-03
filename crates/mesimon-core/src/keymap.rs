@@ -2295,6 +2295,14 @@ pub struct Binding {
 }
 
 impl Binding {
+    fn verb_for(&self, ctx: &Ctx) -> Verb {
+        if self.verb == Verb::CopyTicket && lowercase_collect(ctx) {
+            Verb::CollectTicket
+        } else {
+            self.verb
+        }
+    }
+
     /// Does this binding apply right now? The binding's own predicate, and
     /// then the two board-wide rules a joined team board adds (T-335), kept
     /// here so no binding has to remember them:
@@ -2409,7 +2417,6 @@ fn send_hint(c: &Ctx) -> &'static str {
 /// The key stays live there so it can say why; only the hint stands down.
 /// (A workspace of repositories held it too until T-368: a worktree there
 /// now cuts one worktree per nested repo.)
-/// `c`'s word (T-674): what this press puts on the clipboard.
 /// `C`'s word (T-1579): what this press does to the ticket.
 fn collect_hint(c: &Ctx) -> &'static str {
     if c.subject_collected {
@@ -2425,7 +2432,15 @@ fn collect_avail(c: &Ctx) -> bool {
     c.has_ticket && !c.ticket_archived && !c.link_picked
 }
 
+fn lowercase_collect(c: &Ctx) -> bool {
+    c.collected > 0 && collect_avail(c)
+}
+
+/// Lowercase `c` follows the copy cycle until a collection is open.
 fn copy_hint(c: &Ctx) -> &'static str {
+    if lowercase_collect(c) {
+        return collect_hint(c);
+    }
     match c.copy_step {
         0 => "copy id",
         1 => "copy title",
@@ -10168,7 +10183,7 @@ pub fn resolve(scope: Scope, key: Key, ctx: &Ctx) -> Option<Verb> {
     for s in chain(scope) {
         for b in bindings(s) {
             if b.keys.contains(&key) && b.live(ctx) {
-                return Some(directional(b.verb, key));
+                return Some(directional(b.verb_for(ctx), key));
             }
         }
     }
@@ -10364,7 +10379,7 @@ pub fn hint_for(scope: Scope, verb: Verb, ctx: &Ctx) -> Option<(&'static str, &'
 pub fn binding_for(scope: Scope, verb: Verb, ctx: &Ctx) -> Option<&'static Binding> {
     for s in chain(scope) {
         for b in bindings(s) {
-            if b.verb == verb && b.live(ctx) {
+            if b.verb_for(ctx) == verb && b.live(ctx) {
                 if (b.hint)(ctx).is_empty() {
                     return None;
                 }
@@ -10442,8 +10457,8 @@ mod tests {
         assert_eq!(pref_key(Verb::IdleSnake), Some(PrefKey::IdleSnake));
     }
 
-    /// T-674: `c` copies, on the board and on the ticket page alike, and
-    /// its word follows the cycle — id, title, both. It starts no session.
+    /// On the board and ticket page, `c` follows the copy cycle when the
+    /// list is empty and toggles a live ticket while the list has entries.
     #[test]
     fn c_copies_and_names_what_it_copies() {
         for scope in [Scope::Board, Scope::Ticket] {
@@ -10453,6 +10468,16 @@ mod tests {
                 ctx.copy_step = step;
                 assert_eq!(hint_for(scope, Verb::CopyTicket, &ctx), Some(("c", word)));
             }
+
+            ctx.collected = 1;
+            assert_eq!(resolve(scope, Key::Char('c'), &ctx), Some(Verb::CollectTicket));
+            assert_eq!(resolve(scope, Key::Char('C'), &ctx), Some(Verb::CollectTicket));
+            assert_eq!(hint_for(scope, Verb::CopyTicket, &ctx), None);
+            assert_eq!(hint_for(scope, Verb::CollectTicket, &ctx), Some(("c", "collect")));
+
+            ctx.ticket_archived = true;
+            assert_eq!(resolve(scope, Key::Char('c'), &ctx), Some(Verb::CopyTicket));
+            assert_eq!(resolve(scope, Key::Char('C'), &ctx), None);
         }
     }
 

@@ -60059,3 +60059,15 @@ three blank cells on the breadcrumb's background. The title now paints one
 trailing cell, and the breadcrumb or collected label starts at the boundary.
 The Blue frame test checks both the painted cell and the breadcrumb's first
 cell. Text snapshots alone cannot tell which background owns the space.
+
+## Lowercase `c` toggles a ticket while collecting (T-1741, 2026-12-03)
+
+`C` starts the collection. Once it has entries, `c` and `C` both toggle the
+current live ticket and copy the remaining keys in press order. The board and
+ticket page use the same binding logic, and help and copy receipts name the
+action available on `c`.
+
+The previous single-ticket copy during collection replaced the list on the
+clipboard. The copy cycle now applies when the list is empty and when viewing
+an archived ticket, which is ineligible for collection. The list itself still
+determines whether collection is active.
