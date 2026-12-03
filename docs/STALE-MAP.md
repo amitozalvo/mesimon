@@ -60438,3 +60438,14 @@ The shared preview ink path now uses bright ANSI white when both the ink
 and sampled ground use ANSI black. The 120×30 Graphite replay changed the
 unstyled pane text and local Ask draft from black on black to white on black
 at the same cells. The pane body still uses the original ANSI black sample.
+## Phone seat and workspace convergence (T-1736, slice A)
+
+A remembered card or omitted-ticket claim keeps one record per holder at the
+highest tenure. Each session and workspace has its own observation time and
+persisted-field tie break. A later sighting can return the seat to a holder
+whose earlier session another equal-tenure claim temporarily hid. The former
+single-winner fold lost that session and dated a borrowed workspace as if it
+had arrived with the newest card. Snapshots retain the tied claims and peer
+session routes. Hand actions follow the seat in memory and the crown notice
+uses the existing snapshot allowlist. Older snapshots use their shared
+seat timestamp for both components until a newer observation replaces one.

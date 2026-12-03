@@ -6143,3 +6143,363 @@ test("hand v2 requests follow the connected host's advertised version", async ()
     assert.equal(sent.some(r => r.op === "ticket_detail" && r.hand_answers_v2), version === 2);
   }
 });
+
+// #7.1: Equal tenure `A/session@70`, `B/session@80`, `A/no-session@90` across
+// all 6 orders (and 24/120-order extensions), direct and with `snapshot()`
+// round-trip after every step.
+const ws10 = (branch) => ({ kind: "worktree", branch, state: "clean" });
+const frame10 = (at, spec) => ({
+  kind: "board",
+  at,
+  board: boardOf([
+    ...(spec === "omit"
+      ? []
+      : [card("u1", spec.session ? working(spec.session) : undefined, {
+          ...takenOver(spec.holder, spec.since ?? 50),
+          ...(spec.ws && { workspace: ws10(spec.ws) }),
+          title: `u1@${at}`,
+        })]),
+    card("u2", null, { title: `u2@${at}` }),
+  ], { host_device: HEX("b") }),
+});
+const summary10 = (b) => {
+  const t = u1Of7(b) || b.claims.u1;
+  return [
+    t?.holder_device ?? null,
+    t?.holder_since_ms ?? null,
+    (t?.agent || t?.stopped)?.session ?? null,
+    t?.workspace?.branch ?? null,
+    b.snapshot(),
+  ];
+};
+
+for (const keep of [false, true]) {
+  test(`#7.1: board${keep ? ", kept after every step" : ""}: equal-tenure A/session@70, B/session@80, A/no-session@90 retains A and its session in all 6 orders (T-1682)`, () => {
+    const three = [
+      frame10(70, { holder: A7, session: "sA", ws: "wA" }),
+      frame10(80, { holder: B7, session: "sB", ws: "wB" }),
+      frame10(90, { holder: A7, session: null }),
+    ];
+    const ends = new Set();
+    for (const order of orders7(three)) {
+      const b = boardFold9(order, keep);
+      const u1 = u1Of7(b);
+      assert.deepEqual(
+        [u1?.holder_device, u1?.holder_since_ms, u1?.agent?.session, u1?.workspace?.branch, u1?.seat_at, u1?.workspace_at],
+        [A7, 50, "sA", "wA", 70, 70],
+        name9(order),
+      );
+      ends.add(JSON.stringify(summary10(b)));
+    }
+    assert.equal(ends.size, 1, [...ends].join(" | "));
+  });
+
+  test(`#7.1: board${keep ? ", kept after every step" : ""}: 24- and 120-order equal-tenure extensions (alternating holders and omitted frames) converge identically (T-1682)`, () => {
+    // 24 orders: intermediate omitted frame (85).
+    const withOmit = [
+      frame10(70, { holder: A7, session: "sA", ws: "wA" }),
+      frame10(80, { holder: B7, session: "sB", ws: "wB" }),
+      frame10(85, "omit"),
+      frame10(90, { holder: A7, session: null }),
+    ];
+    // 24 orders: A -> B -> A -> B flip-flop (B wins back at 95 without session, keeping sB@80!).
+    const flipFlop = [
+      frame10(70, { holder: A7, session: "sA", ws: "wA" }),
+      frame10(80, { holder: B7, session: "sB", ws: "wB" }),
+      frame10(90, { holder: A7, session: null }),
+      frame10(95, { holder: B7, session: null }),
+    ];
+    // 24 orders: newest frame omits u1 (ledger convergence).
+    const endOmit = [
+      frame10(70, { holder: A7, session: "sA", ws: "wA" }),
+      frame10(80, { holder: B7, session: "sB", ws: "wB" }),
+      frame10(90, { holder: A7, session: null }),
+      frame10(95, "omit"),
+    ];
+    // 120 orders: 5 frames combining equal-tenure flip-flop, separate workspace update, and omit!
+    const five = [
+      frame10(70, { holder: A7, session: "sA", ws: "old" }),
+      frame10(75, { holder: A7, session: null, ws: "new" }),
+      frame10(80, { holder: B7, session: "sB", ws: "wB" }),
+      frame10(85, "omit"),
+      frame10(90, { holder: A7, session: null }),
+    ];
+
+    for (const [frames, expected] of [
+      [withOmit, [A7, 50, "sA", "wA"]],
+      [flipFlop, [B7, 50, "sB", "wB"]],
+      [endOmit, [A7, 50, "sA", "wA"]],
+      [five, [A7, 50, "sA", "new"]],
+    ]) {
+      const ends = new Set();
+      for (const order of orders7(frames)) {
+        const b = boardFold9(order, keep);
+        const got = summary10(b);
+        assert.deepEqual(got.slice(0, 4), expected, name9(order));
+        ends.add(JSON.stringify(got));
+      }
+      assert.equal(ends.size, 1, [...ends].join(" | "));
+    }
+  });
+
+  // #7.2: Single holder throughout with workspaces `old`, `new`, and `omitted`
+  // across all 6 orders (both seatless and seated), plus 24/120-order extensions.
+  test(`#7.2: board${keep ? ", kept after every step" : ""}: single-holder workspaces (old, new, omitted) converge on new in all 6, 24 and 120 orders (T-1682)`, () => {
+    const seatless = [
+      frame10(70, { holder: A7, session: null, ws: "old" }),
+      frame10(80, { holder: A7, session: null, ws: "new" }),
+      frame10(90, { holder: A7, session: null }),
+    ];
+    const seated6 = [
+      frame10(70, { holder: A7, session: "s1", ws: "old" }),
+      frame10(80, { holder: A7, session: "s1", ws: "new" }),
+      frame10(90, { holder: A7, session: "s2" }),
+    ];
+    const four24 = [
+      frame10(70, { holder: A7, session: "s2", ws: "old" }),
+      frame10(75, { holder: A7, session: "s1", ws: "mid" }),
+      frame10(80, { holder: A7, session: null, ws: "new" }),
+      frame10(90, { holder: A7, session: null }),
+    ];
+    const five120 = [...four24, frame10(85, "omit")];
+
+    for (const [frames, expected] of [
+      [seatless, [A7, 50, null, "new"]],
+      [seated6, [A7, 50, "s2", "new"]],
+      [four24, [A7, 50, "s1", "new"]],
+      [five120, [A7, 50, "s1", "new"]],
+    ]) {
+      const ends = new Set();
+      for (const order of orders7(frames)) {
+        const b = boardFold9(order, keep);
+        const got = summary10(b);
+        assert.deepEqual(got.slice(0, 4), expected, name9(order));
+        ends.add(JSON.stringify(got));
+      }
+      assert.equal(ends.size, 1, [...ends].join(" | "));
+    }
+  });
+}
+
+import { claimOrder as claimOrder10 } from "./cluster.js";
+test("#7: a newer holder_since_ms clears equal-tenure ties; mergeBoards stamps workspace_at; persistPeers keeps tied seats; claimOrder is snapshot-invariant (T-1682)", async (t) => {
+  // 1. A strictly newer tenure drops all earlier equal-tenure ties in every arrival order.
+  for (const order of orders7([
+    frame10(90, { holder: A7, since: 50, session: "sA", ws: "wA" }),
+    frame10(92, { holder: B7, since: 50, session: "sB", ws: "wB" }),
+    frame10(75, { holder: HEX("d"), since: 60, session: "sD" }),
+  ])) {
+    const b = boardFold9(order, true);
+    assert.deepEqual([u1Of7(b).holder_device, u1Of7(b).holder_since_ms, u1Of7(b).holder_ties], [HEX("d"), 60, undefined], name9(order));
+  }
+
+  // 2. `mergeBoards` stamps `workspace_at` when another computer observes the claim later.
+  const c = new Cluster(() => ({ stop() {} }));
+  c.open([{ key: "A", device: HEX("a") }, { key: "B", device: HEX("b") }], { stop() {} });
+  c.remembered("B", boardOf([card("u1", working("s2"), { ...takenOver(A7, 10), workspace: ws10("old") })], { host_device: HEX("b") }), 70);
+  c.remembered("A", boardOf([card("u1", null, takenOver(A7, 10))], { host_device: HEX("a") }), 90);
+  const merged = c.merged().reply;
+  const shown = u1Of7(merged);
+  assert.deepEqual([shown.holder_at, shown.seat_at, shown.workspace_at, shown.workspace?.branch], [90, 70, 70, "old"]);
+  const whole = new BoardState();
+  whole.update(merged, { cached: true, at: 90 });
+  whole.keepNewerHolders([card("u1", null, { ...takenOver(A7, 10), workspace: ws10("new") })], 75);
+  assert.equal(u1Of7(whole).workspace?.branch, "new");
+
+  // 3. `claimOrder` tie-break on stopped vs agent at the same timestamp is invariant across `snapshot()`.
+  const rawS1 = { ...card("u1", undefined, takenOver(A7, 50)), stopped: working("s1", "exited") };
+  const rawS2 = { ...card("u1", undefined, takenOver(A7, 50)), stopped: working("s2", "exited") };
+  const snapS1 = keptAs7(boardOf([rawS1])).tickets[0];
+  const snapS2 = keptAs7(boardOf([rawS2])).tickets[0];
+  assert.ok(claimOrder10({ ticket: rawS2, at: 70 }, { ticket: snapS1, at: 70 }) > 0, "s2 > s1 even when s1 was snapshotted");
+  assert.ok(claimOrder10({ ticket: snapS2, at: 70 }, { ticket: rawS1, at: 70 }) > 0, "s2 > s1 when s2 was snapshotted");
+
+  // 4. `persistPeers` keeps the host seat of a session temporarily in `holder_ties`.
+  const { store, saved } = clusterStore(t, { awake: false, kept: { peers: [studioKept, miniKept] } });
+  await settled();
+  store.cluster.remembered(HEX("c"), boardOf([card("u1", working("uuid-studio"), takenOver(HEX("b"), 50))], { host_device: HEX("b") }), 70);
+  store.cluster.remembered(HEX("9"), boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }), 80);
+  store.board = boardFold9([
+    frame10(70, { holder: HEX("b"), since: 50, session: "uuid-studio" }),
+    frame10(80, { holder: HEX("d"), since: 50, session: "uuid-mini" }),
+  ], false);
+  store.boards.set("ctl-a", store.board);
+  store.cluster.hosts.get(HEX("c")).reply = undefined;
+  store.persistPeers("ctl-a");
+  assert.deepEqual(saved.at(-1)?.[1]?.seats, { "uuid-studio": HEX("c"), "uuid-mini": HEX("9") });
+});
+
+// ---- T-1682 Round 2: Cold Astra review (note 01M8VH4NVC66SZBJ9YNGFC4W75) ----
+
+// Helper: run shelf deliveries through a real 3-computer offline `Store.onShelf`,
+// optionally reloading a brand-new `Store` from persisted `saveBoard` + `savePeers`
+// after every single step.
+async function runStoreShelfFold(t, { deliveries, shelfKey = "ctl-a", reloadEach = false, extraShelf = undefined }) {
+  let keptPeers = { peers: [studioKept, miniKept] };
+  let keptBoard = undefined;
+  const openFresh = async () => {
+    const made = clusterStore(t, { mailPrompts: true, awake: false, kept: keptPeers, open: false });
+    const { store, entry, saved } = made;
+    t.mock.method(store, "detail", () => {});
+    const saveBoard = writes(t, store);
+    store.storage.readBoard = async () => keptBoard;
+    store.openBoard(entry);
+    await settled();
+    await settled();
+    return { store, saved, saveBoard };
+  };
+
+  let cur = await openFresh();
+  for (const items of deliveries) {
+    if (reloadEach) cur = await openFresh();
+    cur.store.onShelf(items, shelfKey);
+    await settled();
+    if (cur.saved.length) keptPeers = structuredClone(cur.saved.at(-1)[1]);
+    if (cur.saveBoard.mock.callCount()) keptBoard = structuredClone(cur.saveBoard.mock.calls.at(-1).arguments[1]);
+  }
+  if (extraShelf) {
+    if (reloadEach) cur = await openFresh();
+    cur.store.onShelf(extraShelf.items, extraShelf.key);
+    await settled();
+    if (cur.saved.length) keptPeers = structuredClone(cur.saved.at(-1)[1]);
+    if (cur.saveBoard.mock.callCount()) keptBoard = structuredClone(cur.saveBoard.mock.calls.at(-1).arguments[1]);
+  }
+  if (reloadEach) cur = await openFresh();
+  const u1 = u1Of7(cur.store.board);
+  return {
+    holder: u1?.holder_device ?? null,
+    since: u1?.holder_since_ms ?? null,
+    session: u1?.agent?.session ?? null,
+    branch: u1?.workspace?.branch ?? null,
+    board: cur.store.board.snapshot(),
+  };
+}
+
+test("R2 #1a: Store.onShelf on a 3-computer board converges across forward, reverse, batched and all 24 omitted orders, direct and reloaded (T-1682)", async (t) => {
+  for (const [shelfKey, holderDev] of [["ctl-a", HEX("a")], [HEX("c"), HEX("b")]]) {
+    const mk = (at, session, branch) => ({
+      kind: "board",
+      at,
+      board: boardOf([
+        ...(at === 85 ? [] : [card("u1", session ? working(session) : undefined, {
+          ...takenOver(holderDev, 50),
+          ...(branch && { workspace: ws10(branch) }),
+          title: `u1@${at}`,
+        })]),
+        card("u2", null, { title: `u2@${at}` }),
+      ], { host_device: holderDev, ...(shelfKey === "ctl-a" && { team_board: HEX("7") }) }),
+    });
+    const f70 = mk(70, "sA", "old");
+    const f80 = mk(80, null, "new");
+    const f85 = mk(85, null, null);
+    const f90 = mk(90, null, null);
+
+    // Forward, reverse, and single-batch [70, 80, 90] / [90, 80, 70].
+    const baseEnds = new Set();
+    for (const reloadEach of [false, true]) {
+      for (const deliveries of [
+        [[f70], [f80], [f90]],
+        [[f90], [f80], [f70]],
+        [[f70, f80, f90]],
+        [[f90, f80, f70]],
+      ]) {
+        const res = await runStoreShelfFold(t, { deliveries, shelfKey, reloadEach });
+        assert.deepEqual([res.holder, res.since, res.session, res.branch], [holderDev, 50, "sA", "new"]);
+        baseEnds.add(JSON.stringify([res.holder, res.since, res.session, res.branch]));
+      }
+    }
+    assert.equal(baseEnds.size, 1);
+
+    // All 24 permutations with an omitted-ticket frame at 85, direct and reloaded after each step.
+    for (const reloadEach of [false, true]) {
+      const ends = new Set();
+      for (const order of orders7([f70, f80, f85, f90])) {
+        const res = await runStoreShelfFold(t, { deliveries: order.map((x) => [x]), shelfKey, reloadEach });
+        assert.deepEqual([res.holder, res.since, res.session, res.branch], [holderDev, 50, "sA", "new"], name9(order));
+        ends.add(JSON.stringify([res.holder, res.since, res.session, res.branch]));
+      }
+      assert.equal(ends.size, 1);
+    }
+  }
+});
+
+test("R2 #1b: Store.onShelf preserves equal-tenure runner-up across omitted frames and snapshot/reload, while isolating remote reporters (T-1682)", async (t) => {
+  // Sibling Studio (`HEX("c")`, device `HEX("b")`) holds u1@70 (`sStudio`, `wStudio`);
+  // at 80 Studio reports Mini (`HEX("d")`) at equal tenure 50; at 85 u1 is omitted;
+  // at 90 Studio holds u1 again without a seat: `sStudio` and `wStudio` survive all 24 orders!
+  const mkStudio = (at, spec) => ({
+    kind: "board",
+    at,
+    board: boardOf([
+      ...(spec === "omit" ? [] : [card("u1", spec.session ? working(spec.session) : undefined, {
+        ...takenOver(spec.holder, 50),
+        ...(spec.ws && { workspace: ws10(spec.ws) }),
+        title: `u1@${at}`,
+      })]),
+      card("u2", null, { title: `u2@${at}` }),
+    ], { host_device: HEX("b") }),
+  });
+  const four = [
+    mkStudio(70, { holder: HEX("b"), session: "sStudio", ws: "wStudio" }),
+    mkStudio(80, { holder: HEX("d"), session: "sStaleStudio", ws: "wStaleStudio" }),
+    mkStudio(85, "omit"),
+    mkStudio(90, { holder: HEX("b"), session: null }),
+  ];
+  for (const reloadEach of [false, true]) {
+    for (const order of orders7(four)) {
+      const res = await runStoreShelfFold(t, { deliveries: order.map((x) => [x]), shelfKey: HEX("c"), reloadEach });
+      assert.deepEqual([res.holder, res.since, res.session, res.branch], [HEX("b"), 50, "sStudio", "wStudio"], name9(order));
+    }
+    // Also verify when Mini wins at 95 (without its own shelf), Studio's stale seat on Mini@80 NEVER leaks onto Mini!
+    const leakCheck = await runStoreShelfFold(t, {
+      deliveries: four.map((x) => [x]),
+      shelfKey: HEX("c"),
+      reloadEach,
+      extraShelf: { key: "ctl-a", items: [{ kind: "board", at: 95, board: boardOf([card("u1", working("sStaleMac"), { ...takenOver(HEX("d"), 50), workspace: ws10("wStaleMac") })], { team_board: HEX("7"), host_device: HEX("a") }) }] },
+    });
+    assert.deepEqual([leakCheck.holder, leakCheck.session, leakCheck.branch], [HEX("d"), null, null], "remote reporters never supply Mini's seat or workspace");
+  }
+});
+
+test("a legacy seat_at dates its workspace until a newer observation supplies one", () => {
+  const board = new BoardState();
+  const old = card("u1", working("s"), { ...takenOver(A7, 50), seat_at: 70, workspace: ws10("old") });
+  board.update(boardOf([old]), { cached: true, at: 90 });
+  board.keepNewerHolders([card("u1", null, { ...takenOver(A7, 50), workspace: ws10("middle") })], 80);
+  assert.equal(board.tickets[0].workspace.branch, "middle");
+
+  for (const omitted of [false, true]) {
+    const seatless = { ...old, agent: undefined };
+    const legacy = new BoardState();
+    legacy.update(omitted ? { ...boardOf([]), holder_claims: { u1: seatless } } : boardOf([seatless]), { cached: true, at: 90 });
+    const snap = legacy.snapshot();
+    assert.equal((snap.tickets[0] || snap.holder_claims.u1).workspace_at, 70);
+  }
+
+  // The newest claim now supplies a workspace alongside that older session.
+  board.update(frame10(100, { holder: A7, ws: "latest" }).board, { cached: true, at: 100 });
+  const reloaded = new BoardState();
+  reloaded.update(board.snapshot(), { cached: true, at: 100 });
+  reloaded.keepNewerHolders(frame10(95, { holder: A7, ws: "older" }).board.tickets, 95);
+  assert.deepEqual([reloaded.tickets[0].workspace.branch, reloaded.tickets[0].agent.session], ["latest", "s"]);
+});
+
+test("claim folding keeps the winning seat's hand actions and the card's remembered crown notice", () => {
+  const hand = { id: "h", action: "decide", revision: 3 };
+  const held = card("u1", working("session"), {
+    ...takenOver(A7, 50), hand_board: "primary", person_hands: [hand],
+  });
+  const newest = card("u1", null, {
+    ...takenOver(A7, 50), crown: true, crown_wake_notice: "Wake held · turn in progress",
+  });
+  const board = new BoardState();
+  board.update(boardOf([newest]), { cached: true, at: 90 });
+  board.keepNewerHolders([held], 70);
+  assert.deepEqual(board.tickets[0].person_hands, [hand]);
+  assert.equal(board.tickets[0].hand_board, "primary");
+  const snap = board.snapshot().tickets[0];
+  assert.equal(snap.crown_wake_notice, newest.crown_wake_notice);
+  assert.equal(snap.person_hands, undefined);
+  board.keepNewerHolders([card("u1", null, takenOver(B7, 60))], 100);
+  assert.equal(board.tickets[0].person_hands[0].action, "");
+});

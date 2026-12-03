@@ -16,7 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
-import { Cluster, groupBoards, ledgerOf, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
+import { Cluster, TIES, groupBoards, ledgerOf, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -3336,8 +3336,9 @@ export class Store {
     // A ticket a board leaves out for now keeps its session's word in the
     // claim its ledger keeps (T-1673).
     for (const reply of [this.board, ...[...this.cluster.hosts.values()].map((h) => h.reply)])
-      for (const t of [...(reply?.tickets || []), ...Object.values(reply === this.board ? reply?.claims || {} : ledgerOf(reply))])
-        for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
+      for (const entry of [...(reply?.tickets || []), ...Object.values(reply === this.board ? reply?.claims || {} : ledgerOf(reply))])
+        for (const t of [entry, ...(Array.isArray(entry?.[TIES]) ? entry[TIES] : [])])
+          for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
     const seats = Object.fromEntries([...this.cluster.seats].filter(([session]) => shown.has(session)));
     const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners), ...(Object.keys(seats).length && { seats }),
       ...(this.revokedOf(id).size ? { revoked: [...this.revokedOf(id)] } : {}) };

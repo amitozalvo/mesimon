@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { LEDGER, claimAt, claimOrder, claimsHolder, claimsOf, holderSince, joinSame, ledgerOf, newerClaim, sameClaim, seatFrom, withClaims } from "./cluster.js";
+import { LEDGER, TIES, claimsHolder, claimsOf, ledgerOf, withClaims } from "./cluster.js";
 // A remembered crown carries only this board-owned vocabulary. No pane or
 // ticket text and no clock enter saved storage with the reason.
 const wakeReasons = new Set([
@@ -54,6 +54,9 @@ const nowGroup = (ticket, columns, now) => {
 // What a joined board refuses (T-1613): every op that needs a session or a
 // checkout on the host, which a board joined from another machine lacks.
 const CONTENT_ONLY_REFUSES = ["start", "resume", "keys", "workspace", "crown", "park"];
+
+// The page shows a stopped agent in the same seat as a running one.
+const asAgent = (t) => t.stopped && !t.agent ? { ...t, agent: t.stopped } : t;
 
 export class BoardState {
   constructor(selected) {
@@ -117,7 +120,7 @@ export class BoardState {
       title: reply.title,
       // A stopped agent rides `stopped` (T-1218), where no agent holds the
       // seat; this page reads it as the ticket's agent, an exited one.
-      tickets: (reply.tickets || []).map((t) => (!t.agent && t.stopped ? { ...t, agent: t.stopped } : t)),
+      tickets: (reply.tickets || []).map(asAgent),
       columns: reply.columns,
       defaultColumn: reply.default_column || "",
       columnDescriptions: reply.column_descriptions || {},
@@ -163,46 +166,21 @@ export class BoardState {
   // `claims` is the other memory's ledger (T-1673): a claim it kept for a
   // ticket it left out weighs as its card would.
   keepNewerHolders(tickets, at = 0, claims = {}) {
-    // Each with its own moment: a card the other board's, a ledger claim
-    // only its own, never the board's it rode on.
-    const other = new Map((tickets || []).map((t) => [t?.id, { ticket: t, at }]));
-    for (const [id, rec] of Object.entries(claims || {})) {
-      const o = other.get(id);
-      if (rec && claimsHolder(rec) && (!o || claimOrder({ ticket: rec, at: 0 }, o) > 0)) other.set(id, { ticket: { ...rec, id }, at: 0 });
-    }
-    let kept = false;
-    this.tickets = this.tickets.map((t) => {
-      const { ticket: o, at: oAt } = other.get(t.id) || {};
-      if (!o) return t;
-      // Each claim weighs as observed (T-1670), and the moment kept is the
-      // later of the two the same claim was seen at.
-      const theirs = claimAt(o, oAt);
-      // The same claim, the card held now from a computer without the seat:
-      // the holder's seat the other card shows stays. Two seats of it weigh
-      // by when each was seen (T-1678), which a later moment of the claim
-      // keeps, so the session shown is the same in any order.
-      if (sameClaim(o, t)) {
-        const joined = joinSame(t, this.receivedAt || 0, { ...o, agent: o.agent || o.stopped }, oAt);
-        if (JSON.stringify(joined) === JSON.stringify(t)) return t;
-        kept = true;
-        return joined;
-      }
-      if (!newerClaim({ ticket: o, at: oAt }, { ticket: t, at: this.receivedAt || 0 })) return t;
-      kept = true;
-      const { holder_device, holder_since_ms, holder_at, ...rest } = t;
-      return seatFrom({ ...rest, holder_device: o.holder_device, ...(holderSince(o) && { holder_since_ms: o.holder_since_ms }),
-        ...(theirs > 0 && { holder_at: theirs }) }, { ...o, agent: o.agent || o.stopped });
-    });
-    return this.keepClaims(tickets, at, claims) || kept;
+    return this.foldClaims(tickets, at, claims, true);
   }
-  // This board's ledger joined with another memory's cards (as of `at`) and
-  // ledger `claims` (T-1673), for the tickets this board does not show.
-  // Whether it changed.
   keepClaims(tickets, at = 0, claims = {}) {
-    const joined = claimsOf({ tickets: tickets || [], [LEDGER]: claims }, at, false, claimsOf({ [LEDGER]: this.claims }, 0, false, new Map(), true), true);
-    const next = ledgerOf(withClaims({ tickets: this.tickets, [LEDGER]: this.claims }, this.receivedAt || 0, joined, false));
-    if (JSON.stringify(next) === JSON.stringify(this.claims)) return false;
-    this.claims = next;
+    return this.foldClaims(tickets, at, claims, false);
+  }
+  // Live answers carry history only for omitted cards. A memory joins the
+  // shown cards as well, using the same projection as a computer's shelf.
+  foldClaims(tickets, at, claims, overlay) {
+    const here = { tickets: this.tickets, [LEDGER]: this.claims };
+    const joined = claimsOf({ [LEDGER]: this.claims }, 0);
+    claimsOf({ tickets, [LEDGER]: claims }, at, false, joined);
+    const reply = withClaims(here, this.receivedAt || 0, joined, overlay);
+    if (reply === here) return false;
+    if (reply.tickets !== here.tickets) this.tickets = reply.tickets.map(asAgent);
+    this.claims = ledgerOf(reply);
     return true;
   }
   // The board's own moment: a remembered board is measured at the moment
@@ -330,7 +308,7 @@ export class BoardState {
       ...(this.closedColumns.length && { closed_columns: this.closedColumns }),
       allowed_tags: this.allowedTags.map(({ group, name, tint }) => ({ group, name, tint })),
       tickets: this.tickets.map(({ id, key, title, column, agent, tags, notes, noted, crown, workspace, created,
-        holder_device, holder_since_ms, holder_at, seat_at, crown_wake_notice }) => ({
+        holder_device, holder_since_ms, holder_at, seat_at, workspace_at, [TIES]: holder_ties, crown_wake_notice }) => ({
         id,
         key,
         title,
@@ -341,8 +319,11 @@ export class BoardState {
         ...(Number.isFinite(holder_since_ms) && holder_since_ms > 0 && { holder_since_ms }),
         // When that claim was observed (T-1670), where another memory lent it.
         ...(Number.isFinite(holder_at) && holder_at > 0 && { holder_at }),
-        // When its seat was observed (T-1678), where not when its claim was.
-        ...((agent || workspace) && Number.isFinite(seat_at) && seat_at > 0 && { seat_at }),
+        // When its seat or worktree was observed (T-1678, T-1682), where not
+        // when its claim was.
+        ...(agent && Number.isFinite(seat_at) && seat_at > 0 && { seat_at }),
+        ...keptWorkspaceTime(workspace, workspace_at, seat_at),
+        ...keptTies(holder_ties),
         // Who wears the crown is a fact of the board (T-623); what it last
         // did is news, shown live and never kept.
         ...(crown === true && { crown }),
@@ -358,19 +339,30 @@ export class BoardState {
         ...(agent && { agent: keptAgent(agent) }),
       })),
       // The winning holder claim of each ticket the board leaves out
-      // (T-1673), each kept as a card's is.
-      ...(Object.keys(this.claims).length && { [LEDGER]: Object.fromEntries(Object.entries(this.claims).filter(([, c]) => claimsHolder(c)).map(([id, c]) => [id, {
-        holder_device: c.holder_device,
-        ...(Number.isFinite(c.holder_since_ms) && c.holder_since_ms > 0 && { holder_since_ms: c.holder_since_ms }),
-        ...(Number.isFinite(c.holder_at) && c.holder_at > 0 && { holder_at: c.holder_at }),
-        ...((c.agent || c.stopped || c.workspace) && Number.isFinite(c.seat_at) && c.seat_at > 0 && { seat_at: c.seat_at }),
-        // In the seat's order (`SEAT`), as a claim is recorded.
-        ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),
-        ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),
-      }])) }),
+      // (T-1673, T-1682), each kept as a card's is.
+      ...(Object.keys(this.claims).length && { [LEDGER]: Object.fromEntries(Object.entries(this.claims).filter(([, c]) => claimsHolder(c)).map(([id, c]) => [id, { ...keptClaim(c), ...keptTies(c[TIES]) }])) }),
     };
   }
 }
+
+// A legacy seatless card can carry a workspace dated only by seat_at.
+const keptWorkspaceTime = (workspace, timestamp, legacy) => {
+  const at = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : legacy;
+  return workspace && Number.isFinite(at) && at > 0 ? { workspace_at: at } : {};
+};
+
+const keptClaim = (c) => ({
+  holder_device: c.holder_device,
+  ...(Number.isFinite(c.holder_since_ms) && c.holder_since_ms > 0 && { holder_since_ms: c.holder_since_ms }),
+  ...(Number.isFinite(c.holder_at) && c.holder_at > 0 && { holder_at: c.holder_at }),
+  ...((c.agent || c.stopped) && Number.isFinite(c.seat_at) && c.seat_at > 0 && { seat_at: c.seat_at }),
+  ...keptWorkspaceTime(c.workspace, c.workspace_at, c.seat_at),
+  // In the seat's order (`SEAT`), as a claim is recorded.
+  ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),
+  ...(c.workspace && { workspace: keptWorkspace(c.workspace) }),
+});
+
+const keptTies = (ties) => Array.isArray(ties) && ties.length ? { [TIES]: ties.filter(claimsHolder).map(keptClaim) } : {};
 
 // Where a kept card's code lives (T-642), as the card marks it.
 const keptWorkspace = (workspace) => ({
