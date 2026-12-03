@@ -196,6 +196,11 @@ impl Transport for Tap {
             if let Some(r) = self.daemon.answer(&command) {
                 return Ok(r);
             }
+            if let Command::UploadAttachment { upload, .. } = &command {
+                return Ok(Response::AttachmentUploaded {
+                    upload: upload.unwrap_or_else(ulid::Ulid::new),
+                });
+            }
             if matches!(
                 command,
                 Command::SendHandAnswers { .. }
@@ -2070,5 +2075,104 @@ fn a_selected_answered_ask_keeps_its_answer_in_view() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn pictured_hand_fields_keep_their_drafts_and_send_only_the_selected_words() {
+    use crate::image_paste::{Pasted, TEST_CLIPBOARD};
+    for (field, modifier) in [
+        ("answer", KeyModifiers::ALT),
+        ("clarify", KeyModifiers::CONTROL),
+        ("note", KeyModifiers::ALT),
+    ] {
+        let mut p = Page::new(
+            snapshot(vec![if field == "answer" { question() } else { paper() }]),
+            (80, 24),
+        );
+        if field == "clarify" {
+            p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        } else {
+            p.enter();
+        }
+        if field == "note" {
+            p.press(KeyCode::Char('n'));
+        }
+        TEST_CLIPBOARD.set(Some(Pasted::Image(vec![1, 2, 3])));
+        p.key(KeyCode::Char('v'), modifier);
+        p.app.pump().unwrap();
+        assert!(p.text().contains("[Image #1]"), "{}", p.text());
+        if field == "note" {
+            p.enter();
+        }
+        p.press(KeyCode::Esc);
+        if field == "clarify" {
+            p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        } else {
+            p.enter();
+        }
+        assert!(p.text().contains("[Image #1]"));
+        *p.refuse.borrow_mut() = Some("retry".into());
+        p.enter();
+        assert!(p.text().contains("[Image #1]"));
+        *p.refuse.borrow_mut() = None;
+        p.enter();
+        let writes = p.writes.borrow();
+        let sends: Vec<_> = writes.iter().filter(|c| c["cmd"] == "send_hand_answers").collect();
+        assert_eq!(sends.len(), 2);
+        for send in sends {
+            let upload = send["uploads"][0].as_str().unwrap();
+            assert_eq!(
+                send["answers"][0][if field == "note" { "note" } else { "text" }],
+                format!("[Image #1](mesimon-attachment:{upload})")
+            );
+        }
+    }
+}
+
+#[test]
+fn note_attach_checks_the_packed_bytes_and_keeps_an_oversize_edit() {
+    use crate::image_paste::{Pasted, TEST_CLIPBOARD};
+    let mut p = Page::new(snapshot(vec![paper()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    TEST_CLIPBOARD.set(Some(Pasted::Image(vec![1, 2, 3])));
+    p.key(KeyCode::Char('v'), KeyModifiers::CONTROL);
+    p.app.pump().unwrap();
+    let link = format!("[Image #1](mesimon-attachment:{})", ulid_n(1));
+    let padding = "a".repeat(512 - link.len() - "é".len());
+    p.app.on_paste(&format!("{padding}éx")).unwrap();
+    p.enter();
+    assert!(p.app.answers.error.contains("512"));
+    assert!(p.app.answers.sheet.as_ref().unwrap().note_edit.is_some());
+    p.press(KeyCode::Backspace);
+    p.enter();
+    assert!(p.app.answers.sheet.as_ref().unwrap().note_edit.is_none());
+    p.enter();
+    let writes = p.writes();
+    let send = writes.iter().find(|w| w["cmd"] == "send_hand_answers").unwrap();
+    assert_eq!(send["answers"][0]["note"].as_str().unwrap().len(), 512);
+    assert_eq!(send["uploads"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_attached_hand_picture_fits_the_existing_wide_and_narrow_note_rows() {
+    for size in SIZES {
+        let mut p = Page::new(snapshot(vec![paper()]), size);
+        p.enter();
+        p.press(KeyCode::Char('n'));
+        p.typed("Match the finish shown in ");
+        crate::image_paste::TEST_CLIPBOARD.set(Some(crate::image_paste::Pasted::Image(vec![1])));
+        p.key(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        p.app.pump().unwrap();
+        p.typed(".");
+        p.enter();
+        let rows = p.lines();
+        let choice = rows.iter().position(|row| row.contains("1  Recycled matte")).unwrap();
+        let note = rows
+            .iter()
+            .position(|row| row.contains("Note “Match the finish shown in [Image #1].”"))
+            .unwrap();
+        assert_eq!(note, choice + usize::from(size.0 == 80));
     }
 }

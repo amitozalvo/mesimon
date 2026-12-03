@@ -22,13 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
+            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-picture", "rollout-cost", "crown-hand-stop",
             "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
-         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
+         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-picture": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1,
          "october": 3, "november": 1}
@@ -1746,6 +1746,37 @@ def adapter(base):
             if not passed:
                 raise AssertionError(detail)
 
+        def hand_picture(self):
+            """One recipient reads identical PNGs from a hand note and a normal prompt."""
+            import person_hands
+            sid = self.start(person_hands.DECISION)
+            session, board_ticket, _ = self.completed(sid, "READY")
+            member = person_hands.answer_for("note", board_ticket, sid)
+            if member is None:
+                raise AssertionError("the first turn raised no decision")
+            png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8Dw"
+                   "HwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
+            ticket = session["ticket"]
+            for route in ("hand", "prompt"):
+                upload = self.request("upload_attachment", offset=0, data=png, complete=True)["upload"]
+                words = (f"What colour is [Image #1](mesimon-attachment:{upload})? "
+                         "Read the picture and reply with just the colour in uppercase.")
+                self.reserve_turn()
+                if route == "hand":
+                    self.request("send_hand_answers", ticket=ticket, operation=str(uuid.uuid4()),
+                                 answers=[dict(member, note=words)], uploads=[upload])
+                else:
+                    self.request("prompt_session", ticket=ticket, text=words, uploads=[upload])
+                final, _, _ = self.completed(sid, "RED")
+                rows = self.history(final)
+                starts = [i for i, text in user_turns(rows) if upload in text]
+                calls = tool_calls(rows, starts[-1]) if starts else []
+                if not any("read_attachment" in c["name"] + c["text"] and upload in c["text"]
+                           for c in calls):
+                    raise AssertionError(f"{route}: missing attachment read in the receiving turn")
+                self.mark(assertion=f"the recipient read the {route} picture and answered RED",
+                          passed=True, attachment=upload)
+
         def mcp_handover(self):
             from mcp_probe import probe
 
@@ -1774,6 +1805,8 @@ def adapter(base):
                 return self.upload(self.args.case)
             if self.args.case in ("hand-note", "hand-clarify", "hand-plain_clarify"):
                 return self.person_answer(self.args.case.removeprefix("hand-"))
+            if self.args.case == "hand-picture":
+                return self.hand_picture()
             if self.args.case.startswith("hand-"):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
             if self.args.case == "mcp-handover":

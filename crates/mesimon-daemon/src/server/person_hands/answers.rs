@@ -373,6 +373,33 @@ impl Daemon {
         }
     }
 
+    pub(in crate::server) fn send_pictured_hand_answers(
+        &mut self,
+        ticket: Ulid,
+        operation: Uuid,
+        answers: Vec<AnswerInput>,
+        owner: &crate::attachments::Owner,
+        uploads: &[Ulid],
+    ) -> Response {
+        if uploads.is_empty() {
+            return self.send_hand_answers(ticket, operation, answers);
+        }
+        let words = answers
+            .iter()
+            .flat_map(|a| std::iter::once(a.text.as_str()).chain(a.note.as_deref()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.accept_hand_answers(ticket, operation, answers, None, false, |d, hands| {
+            let (key, records) = d.keep_pictures(owner, ticket, None, uploads, &words)?;
+            if let Err(message) = d.save_person_hands(ticket, hands) {
+                crate::attachments::discard_files(&d.paths, &key, &records)
+                    .map_err(|e| format!("{message}; could not roll back pictures: {e}"))?;
+                return Err(message);
+            }
+            Ok(())
+        })
+    }
+
     pub(in crate::server) fn send_hand_answers(
         &mut self,
         ticket: Ulid,
@@ -386,9 +413,23 @@ impl Daemon {
         &mut self,
         ticket: Ulid,
         operation: Uuid,
+        answers: Vec<AnswerInput>,
+        paired: Option<PairedHandOrigin>,
+        v2: bool,
+    ) -> Response {
+        self.accept_hand_answers(ticket, operation, answers, paired, v2, |d, hands| {
+            d.save_person_hands(ticket, hands)
+        })
+    }
+
+    fn accept_hand_answers(
+        &mut self,
+        ticket: Ulid,
+        operation: Uuid,
         mut answers: Vec<AnswerInput>,
         paired: Option<PairedHandOrigin>,
         v2: bool,
+        save: impl FnOnce(&mut Self, PersonHands) -> Result<(), String>,
     ) -> Response {
         normalise_notes(&mut answers);
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
@@ -551,7 +592,7 @@ impl Daemon {
             });
             hands.close(i, by.note_author(), now);
         }
-        match self.save_person_hands(ticket, hands) {
+        match save(self, hands) {
             Ok(()) => Response::HandReceipt { receipt },
             Err(e) => error(e),
         }

@@ -4,7 +4,7 @@ use crate::attachments;
 
 impl Daemon {
     /// One picture, whole. A failed read is told apart by the ticket's own
-    /// notes (T-609): an id one of them links is a picture whose bytes are
+    /// notes and hand responses: an id one of them links is a picture whose bytes are
     /// on another machine (a team board joined without them), and any other
     /// id is simply not this ticket's.
     pub(super) fn read_attachment(
@@ -29,13 +29,20 @@ impl Daemon {
         }
     }
 
-    /// Whether any note on `t` links the picture `attachment`. A note file
+    /// Whether a hand response or note on `t` links the picture `attachment`. A note file
     /// that cannot be read links nothing.
     fn links_attachment(&self, t: &Ticket, attachment: ulid::Ulid) -> bool {
-        t.notes.iter().any(|n| {
-            crate::store::read_note(&self.paths, &t.short_key, n.id)
-                .is_ok_and(|text| mesimon_core::attachment::references(&text).contains(&attachment))
-        })
+        t.open_hands
+            .iter()
+            .chain(t.closed_hands.iter().map(|c| &c.hand))
+            .flat_map(|h| &h.responses)
+            .flat_map(|r| std::iter::once(r.text.as_str()).chain(r.note.as_deref()))
+            .any(|text| mesimon_core::attachment::references(text).contains(&attachment))
+            || t.notes.iter().any(|n| {
+                crate::store::read_note(&self.paths, &t.short_key, n.id).is_ok_and(|text| {
+                    mesimon_core::attachment::references(&text).contains(&attachment)
+                })
+            })
     }
 
     /// Pictures that ride a prompt (T-853): `owner`'s finished uploads,
@@ -57,26 +64,12 @@ impl Daemon {
         if uploads.is_empty() {
             return Ok(send(self, text));
         }
-        // Pictures go under the ticket's key: never while a failed rename
-        // has its directory aside (T-1631).
-        if self.ticket_stranded(ticket) {
-            return Err(super::teamglue::STRANDED.into());
-        }
         // The words are matched as the agent will read them (scrubbed).
         // Words past the cap are refused for their length first (T-896):
         // read as no words, they would answer that the words name no
         // picture, which is not what is wrong with them.
         let clean = mesimon_core::command::sanitize_prompt(&text)?.unwrap_or_default();
-        let prepared = (|| -> Result<_> {
-            let t = self.board.ticket(ticket).ok_or_else(|| anyhow::anyhow!("no such ticket"))?;
-            Ok((t.short_key.clone(), self.uploads.prepare(owner, Some(ticket), uploads, &clean)?))
-        })();
-        let (key, images) = match prepared {
-            Ok(prepared) => prepared,
-            Err(e) => return Err(format!("could not keep the pictures: {e:#}")),
-        };
-        let records = attachments::save_uploads(&self.paths, &key, images)
-            .map_err(|e| format!("could not keep a picture: {e:#}"))?;
+        let (key, records) = self.keep_pictures(owner, ticket, Some(ticket), uploads, &clean)?;
         let before = self.checking_steer(ticket);
         let response = send(self, text);
         if refused(&response) {
@@ -96,6 +89,31 @@ impl Daemon {
             self.uploads.committed(uploads);
         }
         Ok(response)
+    }
+
+    /// Save a connection's named uploads before the write that makes their links visible.
+    pub(super) fn keep_pictures(
+        &self,
+        owner: &attachments::Owner,
+        ticket: ulid::Ulid,
+        prompt_ticket: Option<ulid::Ulid>,
+        uploads: &[ulid::Ulid],
+        words: &str,
+    ) -> Result<(String, Vec<mesimon_core::attachment::Attachment>), String> {
+        if self.ticket_stranded(ticket) {
+            return Err(super::teamglue::STRANDED.into());
+        }
+        let prepared = (|| -> Result<_> {
+            let t = self.board.ticket(ticket).ok_or_else(|| anyhow::anyhow!("no such ticket"))?;
+            Ok((t.short_key.clone(), self.uploads.prepare(owner, prompt_ticket, uploads, words)?))
+        })();
+        let (key, images) = match prepared {
+            Ok(prepared) => prepared,
+            Err(e) => return Err(format!("could not keep the pictures: {e:#}")),
+        };
+        let records = attachments::save_uploads(&self.paths, &key, images)
+            .map_err(|e| format!("could not keep a picture: {e:#}"))?;
+        Ok((key, records))
     }
 
     /// Commit `owner`'s finished uploads and then the note that links them:

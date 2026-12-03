@@ -11921,6 +11921,7 @@ impl App {
             answer_notes: false,
             answer_clarifiable: false,
             answer_writing: false,
+            answer_pictures: false,
             answer_field_empty: false,
             answer_typing: false,
             answer_lowers: false,

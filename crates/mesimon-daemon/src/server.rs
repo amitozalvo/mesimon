@@ -2195,6 +2195,9 @@ pub fn run(paths: Paths) -> Result<()> {
                     d.verified_answers.clear();
                     r
                 } else {
+                    if let Command::SendHandAnswers { uploads, .. } = &env.command {
+                        d.uploads.discard(&crate::attachments::Owner::stream(&stream), uploads);
+                    }
                     Response::Err {
                         message: "the named forge target changed or could not be verified".into(),
                     }
@@ -2323,8 +2326,10 @@ pub fn run(paths: Paths) -> Result<()> {
                 merge_reads.push((d.merge_target_gen, env, protocol, reply, stream));
             }
             Msg::Request(env, protocol, reply, stream) => {
-                if let (Principal::Local, Command::SendHandAnswers { ticket, operation, answers }) =
-                    (&env.principal, &env.command)
+                if let (
+                    Principal::Local,
+                    Command::SendHandAnswers { ticket, operation, answers, .. },
+                ) = (&env.principal, &env.command)
                 {
                     let specs = d.answer_targets(*ticket, *operation, answers);
                     if !specs.is_empty() {
@@ -4727,7 +4732,12 @@ impl Daemon {
                 self.snooze_ticket(id, until, needs_you)
             }
             Command::SeenTicket { id } => self.seen_ticket(id),
-            Command::SendHandAnswers {ticket,operation,answers} if matches!(env.principal,Principal::Local) => self.send_hand_answers(ticket,operation,answers),
+            Command::SendHandAnswers {ticket,operation,answers,uploads} if matches!(env.principal,Principal::Local) => {
+                let owner = crate::attachments::Owner::stream(stream);
+                let result = self.send_pictured_hand_answers(ticket, operation, answers, &owner, &uploads);
+                self.uploads.discard(&owner, &uploads);
+                result
+            }
             Command::ResendHandAnswers{ticket,operation,previous_operation,accept_duplicate} if matches!(env.principal,Principal::Local)=>self.resend_answers(ticket,previous_operation,operation,accept_duplicate),
             Command::CancelUndeliveredHandAnswers {ticket, operation} if matches!(env.principal,Principal::Local) => self.cancel_undelivered_answers(ticket,operation),
             Command::CancelUndeliveredHandAnswers {..} | Command::ResendHandAnswers {..} | Command::SendHandAnswers {..} => Response::Err{message:"answer unavailable".into()},

@@ -64,10 +64,19 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Landing {
     /// The body of the editor with this draft id.
-    Editor { draft: Ulid, body: crate::text::TextArea },
+    Editor {
+        draft: Ulid,
+        body: crate::text::TextArea,
+    },
     /// The ask field itself (T-1210): a picture stays in the field rather
     /// than growing it into the ask room.
     Field(crate::text::EditBuffer),
+    Hand {
+        operation: uuid::Uuid,
+        scope: mesimon_core::keymap::Scope,
+        step: crate::app::hand_answers::Step,
+        buffer: crate::text::EditBuffer,
+    },
 }
 
 impl Pending {
@@ -82,7 +91,23 @@ impl Pending {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_CLIPBOARD: std::cell::Cell<Option<Pasted>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn start(landing: Landing) -> Result<Pending> {
+    #[cfg(test)]
+    if let Some(pasted) = TEST_CLIPBOARD.take() {
+        let (tx, result) = mpsc::channel();
+        tx.send(Ok(pasted)).ok();
+        return Ok(Pending {
+            landing,
+            result,
+            started: std::time::Instant::now(),
+            timed_out: false,
+        });
+    }
     let backend = select_backend(
         ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
             .iter()
@@ -410,8 +435,8 @@ pub(crate) fn upload(
         .collect();
     anyhow::ensure!(
         pack(body, &images).len() <= limit,
-        "text including image references exceeds {} KiB",
-        limit / 1024
+        "text including image references exceeds {} bytes",
+        limit
     );
     let mut uploads = Vec::new();
     for image in &mut images {

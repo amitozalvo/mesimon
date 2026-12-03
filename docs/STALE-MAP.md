@@ -60033,3 +60033,16 @@ Resumed work clears it. A different Codex turn observed after a gap can present
 its own plan. A lead interaction tool also releases a pending async Stop before
 the daemon handles its plan or question. Otherwise the held Stop could suppress
 the move and overwrite the dialog when its scan finished.
+## Clipboard pictures in hand answers (T-1676, 2026-12-03)
+
+Clarify, a question's Write field and an ordinary choice or step Note use the ticket
+prompt's clipboard reader, markers and ticket-local uploads. A note attaches to its
+choice locally. Sending checks the packed byte limit and commits the named pictures
+before the durable hand response becomes deliverable. A refused send keeps the draft.
+Stored links reach the original conversation and draw as compact labels in hand rows.
+
+The owner chose parity with the ticket-page prompt. The earlier same-host refusal and
+Teams chunk proposal would have changed hand routing or widened the audience of a
+private screenshot. Existing recipient selection and private hand replication suffice
+for this change. The hand-picture Codex rig reads the same PNG from a hand note and a
+normal prompt through the recipient's own read_attachment tool.

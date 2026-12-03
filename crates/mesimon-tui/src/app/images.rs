@@ -177,6 +177,31 @@ impl App {
             Ok(Pasted::Text(text)) => Some(text.clone()),
             _ => None,
         };
+        if let Landing::Hand { operation, scope, step, buffer } = pending.landing {
+            if self.sheet_scope() != Some(scope)
+                || self.sheet_hand().is_none_or(|(s, h)| {
+                    s.operation != operation || s.step != step || !Self::sheet_typing_live(s, h)
+                })
+            {
+                return false;
+            }
+            let sheet = self.answers.sheet.as_mut().unwrap();
+            let note = sheet.note_edit.is_some();
+            let (field, images) = sheet.picture_field().unwrap();
+            self.status = if *field != buffer {
+                CHANGED.into()
+            } else if let (true, Ok(Pasted::Text(text))) = (note, &result) {
+                if field.paste(text).trimmed {
+                    "paste trimmed ∙ text limit reached"
+                } else {
+                    "text pasted"
+                }
+                .into()
+            } else {
+                land(field, images, field.limit(), "send", result)
+            };
+            return true;
+        }
         let one_line = self.board_field();
         self.status = match (&mut self.mode, pending.landing) {
             (Mode::Editor(ed), Landing::Editor { body, .. }) => {
@@ -222,11 +247,15 @@ impl App {
     /// starts, landing in the field itself — a picture as `[Image #N]`,
     /// text as text — so a picture never grows the field into the room.
     pub(super) fn read_clipboard_into_field(&mut self, buffer: &EditBuffer) {
+        self.start_field_paste(Landing::Field(buffer.clone()));
+    }
+
+    pub(super) fn start_field_paste(&mut self, landing: Landing) {
         if self.pending_paste.is_some() {
             self.status = "clipboard read already pending".into();
             return;
         }
-        match image_paste::start(Landing::Field(buffer.clone())) {
+        match image_paste::start(landing) {
             Ok(pending) => {
                 self.pending_paste = Some(pending);
                 self.status = "reading clipboard".into();
@@ -290,6 +319,7 @@ impl App {
 /// Whether the place a read was started for is still on screen.
 fn landing_open(mode: &Mode, landing: &Landing) -> bool {
     match (mode, landing) {
+        (Mode::Normal, Landing::Hand { .. }) => true,
         (Mode::Editor(ed), Landing::Editor { draft, .. }) => ed.draft_id == *draft,
         (Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }, Landing::Field(_)) => true,
         _ => false,

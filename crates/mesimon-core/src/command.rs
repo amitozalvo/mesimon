@@ -699,6 +699,8 @@ pub enum Command {
         ticket: ulid::Ulid,
         operation: uuid::Uuid,
         answers: Vec<crate::person_hand::AnswerInput>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uploads: Vec<ulid::Ulid>,
     },
     CancelUndeliveredHandAnswers {
         ticket: ulid::Ulid,

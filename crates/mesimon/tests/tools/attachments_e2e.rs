@@ -345,6 +345,49 @@ fn a_prompt_with_a_picture_keeps_it_with_the_ticket_and_links_it_in_the_words() 
     let result = shim.call("read_attachment", json!({ "attachment": attachment.to_string() }));
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["content"][0]["data"], PNG);
+
+    // The same PNG and original agent, this time through the hand's durable outbox.
+    h.prompt_turn(&mut c, session);
+    let hand = shim.call_ok(
+        "raise_hand",
+        json!({
+            "reason":"Which sample should we use?", "operation":uuid::Uuid::new_v4(),
+            "ask":{"kind":"question","why":"We need the finish."}
+        }),
+    );
+    let send = |id, revision, operation| Command::SendHandAnswers {
+        ticket,
+        operation,
+        uploads: vec![id],
+        answers: vec![mesimon_core::person_hand::AnswerInput {
+            id: hand["id"].as_str().unwrap().into(),
+            revision,
+            kind: "answer".into(),
+            text: format!("Use [Image #1]({})", mesimon_core::attachment::target(id)),
+            note: None,
+        }],
+    };
+    let refused = upload(&mut c);
+    assert!(matches!(c.request(send(refused, 0, uuid::Uuid::new_v4())), Response::Err { .. }));
+    err_containing(
+        c.request(Command::ReadAttachment { ticket, attachment: refused }),
+        "no picture",
+    );
+    let kept = upload(&mut c);
+    let op = uuid::Uuid::new_v4();
+    let receipt = c.request(send(kept, 1, op));
+    assert!(matches!(receipt, Response::HandReceipt { .. }), "{receipt:?}");
+    assert_eq!(
+        serde_json::to_value(c.request(send(kept, 1, op))).unwrap(),
+        serde_json::to_value(receipt).unwrap()
+    );
+    let result = shim.call("read_attachment", json!({"attachment":kept}));
+    assert_eq!(result["content"][0]["data"], PNG, "{result}");
+    h.end_turn(&mut c, session);
+    let linked = format!("Use [Image #1]({})", mesimon_core::attachment::target(kept));
+    wait_until(Duration::from_secs(15), "the linked answer in the original pane", || {
+        std::fs::read_to_string(&got).is_ok_and(|s| s.contains(&linked))
+    });
 }
 
 #[test]

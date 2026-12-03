@@ -770,9 +770,23 @@ fn sent_words(app: &App, lit: bool, h: &OpenHand, width: usize) -> Vec<Built> {
     let mut out = Vec::new();
     let last = h.responses.last().map(|l| l.operation);
     for r in h.responses.iter().filter(|r| Some(r.operation) == last) {
-        out.extend(words_lines(theme, lit, &format!("“{}”", r.text), width, theme.base(), "  "));
+        out.extend(words_lines(
+            theme,
+            lit,
+            &format!("“{}”", crate::image_paste::unpack(&r.text).0),
+            width,
+            theme.base(),
+            "  ",
+        ));
         if let Some(n) = &r.note {
-            out.extend(words_lines(theme, lit, &format!("Note: {n}"), width, theme.dim1(), "  "));
+            out.extend(words_lines(
+                theme,
+                lit,
+                &format!("Note: {}", crate::image_paste::unpack(n).0),
+                width,
+                theme.dim1(),
+                "  ",
+            ));
         }
     }
     out

@@ -5,6 +5,7 @@
 //! words live in the open hand's fields until they are sent, and the daemon
 //! composes what the agent receives (`person_hand::compose_answer`).
 use super::*;
+use crate::image_paste::{self, DraftImage, Landing};
 use mesimon_core::person_hand::{AnswerInput, OpenHand};
 use ulid::Ulid;
 
@@ -83,6 +84,14 @@ impl Row {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct HandPictures {
+    field: Vec<DraftImage>,
+    clarify: Vec<DraftImage>,
+    note: Vec<DraftImage>,
+    editing: Vec<DraftImage>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Sheet {
     pub ticket: Ulid,
@@ -99,6 +108,7 @@ pub(crate) struct Sheet {
     /// current revision has leave the note with none, for the next `n`.
     pub note_on: Option<String>,
     pub note_edit: Option<EditBuffer>,
+    pictures: HandPictures,
     pub operation: uuid::Uuid,
     /// A resend's first Enter: the second sends.
     pub armed: bool,
@@ -130,6 +140,7 @@ impl Sheet {
             note: String::new(),
             note_on: None,
             note_edit: None,
+            pictures: HandPictures::default(),
             operation: uuid::Uuid::new_v4(),
             armed: false,
             link: None,
@@ -149,6 +160,17 @@ impl Sheet {
             Step::Write => Some(&mut self.field),
             Step::Clarify(_) => Some(&mut self.clarify),
             _ => None,
+        }
+    }
+
+    pub(super) fn picture_field(&mut self) -> Option<(&mut EditBuffer, &mut Vec<DraftImage>)> {
+        if let Some(n) = &mut self.note_edit {
+            return Some((n, &mut self.pictures.editing));
+        }
+        match self.step {
+            Step::Write => Some((&mut self.field, &mut self.pictures.field)),
+            Step::Clarify(_) => Some((&mut self.clarify, &mut self.pictures.clarify)),
+            Step::Choose => None,
         }
     }
 
@@ -503,6 +525,8 @@ impl App {
             c.hand_focused = true;
         }
         let Some((s, h)) = self.sheet_hand() else { return };
+        c.answer_pictures = Self::sheet_typing_live(s, h)
+            && (s.note_edit.is_none() || !mesimon_core::person_hand::is_change(h));
         if Self::change_live(s, h) {
             self.change_ctx(s, h, c);
             if s.note_edit.is_some() || !Self::sheet_typing_live(s, h) {
@@ -574,6 +598,7 @@ impl App {
             return;
         }
         s.note_edit = None;
+        s.pictures.editing.clear();
         s.link = None;
         s.armed = false;
         self.answers.drafts.retain(|d| !(d.ticket == s.ticket && d.id == s.id));
@@ -601,6 +626,7 @@ impl App {
         };
         let mut s = Sheet::new(ticket, h, first, now);
         if let Some(d) = self.take_draft(ticket, &h.id) {
+            s.pictures = d.pictures;
             s.field = d.field;
             s.clarify = d.clarify;
             s.note = d.note;
@@ -613,7 +639,9 @@ impl App {
         if h.status == "unsafe_input" && s.field.as_str().is_empty() {
             if let Some(r) = h.responses.last() {
                 s.field = EditBuffer::from_text(String::new(), ANSWER_MAX);
-                s.field.paste_lines(&r.text);
+                let (words, images) = image_paste::unpack(&r.text);
+                s.field.paste_lines(&words);
+                s.pictures.field = images;
             }
         }
         // A setup proposal (T-1573 S3): its body as read, the person's
@@ -685,15 +713,42 @@ impl App {
     }
 
     /// Sends one answer at once (T-1633).
-    fn send_answer(&mut self, answer: AnswerInput) {
+    fn send_answer(&mut self, mut answer: AnswerInput) {
         let Some((s, _)) = self.sheet_hand() else { return };
         let (ticket, operation) = (s.ticket, s.operation);
         let id = answer.id.clone();
+        let target = if let Some(note) = answer.note.as_mut() {
+            Some((note, &s.pictures.note, NOTE_MAX))
+        } else {
+            match s.step {
+                Step::Write => Some((&mut answer.text, &s.pictures.field, ANSWER_MAX)),
+                Step::Clarify(_) => Some((&mut answer.text, &s.pictures.clarify, ANSWER_MAX)),
+                Step::Choose => None,
+            }
+        };
+        let mut uploads = Vec::new();
+        if let Some((text, images, limit)) = target.filter(|(_, images, _)| !images.is_empty()) {
+            let held = images.clone();
+            match self.upload_draft(text, &held, limit) {
+                Ok((linked, _, ids)) => {
+                    *text = linked;
+                    uploads = ids;
+                }
+                Err(e) => {
+                    self.answers.error = e.to_string();
+                    return;
+                }
+            }
+        }
         let sent = self.answer_write(Command::SendHandAnswers {
             ticket,
             operation,
             answers: vec![answer],
+            uploads: uploads.clone(),
         });
+        if !uploads.is_empty() {
+            self.req(Command::DiscardAttachmentUploads { uploads });
+        }
         if sent {
             self.after_send(ticket, &id);
         }
@@ -874,6 +929,7 @@ impl App {
                 let by_asker = gone.is_some_and(|c| c.closed_by == s.seen.by);
                 let answered =
                     gone.is_some_and(|c| c.closed_by == mesimon_core::person_hand::ANSWERED);
+                s.pictures = HandPictures::default();
                 s.closed = Some(match (by_asker, why.trim().is_empty()) {
                     (true, false) => format!("withdrawn: {}", why.trim()),
                     (true, true) => "withdrawn".into(),
@@ -909,7 +965,13 @@ impl App {
                 return Ok(true);
             }
             // Every key is the open hand's: nothing reaches the page.
-            return self.sheet_key(code, mods).map(|()| true);
+            self.sheet_key(code, mods)?;
+            if let Some((buffer, images)) =
+                self.answers.sheet.as_mut().and_then(Sheet::picture_field)
+            {
+                images.retain(|i| buffer.as_str().contains(&image_paste::marker(i)));
+            }
+            return Ok(true);
         }
         let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
         let Some(id) = self.selected_hand(ticket).map(str::to_string) else {
@@ -965,6 +1027,30 @@ impl App {
         let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
         let newline = shift_enter || (code == KeyCode::Char('j') && mods == KeyModifiers::CONTROL);
         let typing = Self::sheet_typing_live(&s, &h);
+        if typing && crate::keys::to_key_text(code, mods) == Some(Key::Ctrl('v')) {
+            if self.ctx().answer_pictures {
+                let mut sheet = s;
+                let buffer = sheet.typing().unwrap().clone();
+                self.start_field_paste(Landing::Hand {
+                    operation: sheet.operation,
+                    scope: self.sheet_scope().unwrap(),
+                    step: sheet.step,
+                    buffer,
+                });
+            }
+            return Ok(());
+        }
+        if self.pending_paste.as_ref().is_some_and(|p| {
+            !p.timed_out
+                && matches!(p.landing, Landing::Hand { operation, .. } if operation == s.operation)
+        }) {
+            if esc {
+                self.pending_paste = None;
+            } else if code == KeyCode::Enter {
+                self.status = "clipboard read pending".into();
+                return Ok(());
+            }
+        }
         // The option under the cursor, by its words: the note's owner.
         let cursor_words = match Self::change_item(&s) {
             // A proposal's note is Apply's or Reject's (T-1573 S3).
@@ -981,22 +1067,34 @@ impl App {
         if s.note_edit.is_some() && typing {
             let buf = sh.note_edit.as_mut().expect("note editor is active");
             match (code, mods) {
-                _ if esc => sh.note_edit = None,
+                _ if esc => {
+                    sh.note_edit = None;
+                    sh.pictures.editing.clear();
+                }
                 (KeyCode::Enter, m) if m.is_empty() => {
                     let words = crate::text::one_line(buf.as_str()).trim().to_string();
+                    if image_paste::pack(&words, &sh.pictures.editing).len() > NOTE_MAX {
+                        self.answers.error =
+                            format!("note including image references exceeds {NOTE_MAX} bytes");
+                        return Ok(());
+                    }
                     let mine = sh.note_on.is_none() || sh.note_on == cursor_words;
                     if !words.is_empty() {
                         // One note goes with one answer: written here, it is
                         // this option's.
+                        sh.pictures.note = std::mem::take(&mut sh.pictures.editing);
                         sh.note = words;
                         sh.note_on = cursor_words.clone();
                     } else if mine {
                         // Emptied on its own option, it goes; another
                         // option's note is never erased from here.
+                        sh.pictures.note.clear();
                         sh.note.clear();
                         sh.note_on = None;
                     }
+                    sh.pictures.editing.clear();
                     sh.note_edit = None;
+                    self.answers.error.clear();
                 }
                 _ => reply_edit_key(buf, code, mods),
             }
@@ -1130,6 +1228,8 @@ impl App {
                     } else {
                         String::new()
                     };
+                    sh.pictures.editing =
+                        if seed.is_empty() { Vec::new() } else { sh.pictures.note.clone() };
                     sh.note_edit = Some(EditBuffer::from_text(seed, NOTE_MAX));
                 }
             }

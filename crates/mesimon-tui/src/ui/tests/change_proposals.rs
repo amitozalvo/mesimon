@@ -701,6 +701,12 @@ fn a_note_goes_with_its_row() {
     p.enter();
     cursor_to(&mut p, "Apply");
     p.press(KeyCode::Char('n'));
+    crate::image_paste::TEST_CLIPBOARD.set(Some(crate::image_paste::Pasted::Image(vec![1])));
+    p.key(KeyCode::Char('v'), KeyModifiers::ALT);
+    assert!(
+        crate::image_paste::TEST_CLIPBOARD.take().is_some(),
+        "a setup note never reads the clipboard"
+    );
     p.typed("QA first, then the rest");
     p.enter();
     cursor_to(&mut p, "Reject");

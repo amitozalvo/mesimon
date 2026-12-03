@@ -3678,7 +3678,7 @@ fn answer_rows(
         out.push(Line::from(header));
         let lead = "  ";
         let room = width.saturating_sub(lead.width()).max(8);
-        for para in r.text.split('\n') {
+        for para in crate::image_paste::unpack(&r.text).0.split('\n') {
             let clean = mesimon_core::text::scrub_cells(para, true);
             for w in crate::peek::wrap(&clean, room, usize::MAX) {
                 out.push(Line::from(vec![
@@ -3689,7 +3689,7 @@ fn answer_rows(
             }
         }
         if let Some(n) = &r.note {
-            let clean = mesimon_core::text::scrub_cells(n, true);
+            let clean = mesimon_core::text::scrub_cells(&crate::image_paste::unpack(n).0, true);
             for w in crate::peek::wrap(&format!("Note: {clean}"), room, usize::MAX) {
                 out.push(Line::from(vec![
                     Span::raw(GUTTER),

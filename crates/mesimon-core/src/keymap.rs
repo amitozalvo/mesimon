@@ -1765,6 +1765,8 @@ pub struct Ctx {
     pub answer_clarifiable: bool,
     /// The text field is a written answer, not a question back.
     pub answer_writing: bool,
+    /// The active hand text field supports clipboard pictures.
+    pub answer_pictures: bool,
     /// The written answer's field is empty: its Shift+Enter asks the agent
     /// first rather than breaking a line (T-1633).
     pub answer_field_empty: bool,
@@ -8594,9 +8596,22 @@ static CHANGE: &[Binding] = &[
     },
 ];
 
+const HAND_PASTE: Binding = Binding {
+    keys: &[Key::Ctrl('v')],
+    verb: Verb::EditorPaste,
+    show: "^v",
+    hint: |_| "paste",
+    avail: |c| c.answer_pictures,
+    class: Class::Plain,
+    group: Group::Ticket,
+    mutates: false,
+    prio: 0,
+};
+
 /// The open ask's text fields (T-1607, T-1633): the written answer and the
 /// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
+    HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Save,
@@ -8658,6 +8673,7 @@ static CLARIFY: &[Binding] = &[
 
 /// The open ask's note field (T-1607, T-1633): one line, in its foot row.
 static ANSWER_NOTE: &[Binding] = &[
+    HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Save,
