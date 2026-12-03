@@ -1,59 +1,5 @@
-//! The three-step demo's hand heading and transcript-edge controls.
+//! The selected ask's heading and controls.
 use super::*;
-use ratatui::crossterm::event::MouseEventKind;
-
-/// Padded clickable interval, end exclusive. The first and last cells are
-/// owned by the pill, including on hover.
-fn bounds(buf: &Buffer, label: &str) -> (u16, u16, u16) {
-    let (x, y) = spot_of(&preview(buf), label);
-    (x - 1, x + label.width() as u16 + 1, y)
-}
-
-fn painted(buf: &Buffer, label: &str, app: &App, hovered: bool) {
-    let (left, end, y) = bounds(buf, label);
-    let style = app.theme.pill(hovered);
-    for x in left..end {
-        let cell = &buf[(x, y)];
-        assert_eq!(Some(cell.bg), style.bg, "{label} ground at {x},{y}");
-        if x == left || x + 1 == end {
-            assert_eq!(cell.symbol(), " ", "{label} padding");
-        } else if cell.symbol() != " " {
-            assert_eq!(cell.fg, app.theme.attn, "{label} ink at {x},{y}");
-        }
-    }
-}
-
-fn centered(left: u16, end: u16, pane_end: u16) {
-    // The transcript begins one column inside the terminal at both sizes.
-    assert!(
-        (left + end).abs_diff(1 + pane_end) <= 1,
-        "pill spans [{left},{end}), transcript spans [1,{pane_end})"
-    );
-}
-
-#[test]
-fn centered_edge_pills_share_the_jump_surface_and_hover_only_under_the_pointer() {
-    for (w, h) in SIZES {
-        let mut app = proof_reader("h3");
-        let buf = cells(&app, w, h);
-        let pane_end = if w == 80 { w - 1 } else { rail_heading_x(&lines_of(&buf)) - 3 };
-        let up = "↑ 2 asks above";
-        let down = "1 ask below ↓";
-        let (x, end, y) = bounds(&buf, up);
-        centered(x, end, pane_end);
-        painted(&buf, up, &app, false);
-        painted(&buf, down, &app, false);
-        let (left, right, _) = bounds(&buf, down);
-        centered(left, right, pane_end);
-        mouse(&mut app, MouseEventKind::Moved, (x, y));
-        let over = cells(&app, w, h);
-        painted(&over, up, &app, true);
-        painted(&over, down, &app, false);
-        click(&mut app, (x, y));
-        app.poll_page_transcript();
-        transcript_head(&preview(&cells(&app, w, h)), REASONS[0]);
-    }
-}
 
 fn assert_ask_controls(lowered: bool) {
     for (w, h) in SIZES {
@@ -74,32 +20,18 @@ fn assert_ask_controls(lowered: bool) {
         app.page_unseen.set(Some((doc, first)));
         let unseen = cells(&app, w, h);
         let unread = jump_control(&app, &unseen);
-        let above = "↑ 2 asks above";
-        hint(&unseen, above, &app);
-        let down = "1 ask below ↓";
-        let (x, end, y) = bounds(&unseen, down);
-        let pane_end = if w == 80 { w - 1 } else { rail_heading_x(&lines_of(&unseen)) - 3 };
-        let pad = (end - 1, y);
-        mouse(&mut app, MouseEventKind::Moved, pad);
-        let over = cells(&app, w, h);
-        painted(&over, down, &app, true);
-        click(&mut app, pad);
-        app.poll_page_transcript();
-        let landed = cells(&app, w, h);
-        assert_eq!(app.selected_hand(ulid_n(5)), Some("post"));
-        transcript_head(&preview(&landed), "Archive the signed proof?");
+        assert_no_ask_markers(&unseen);
         assert_eq!([seen, unread], [(None, None), (None, None)], "jump label and End target");
-        centered(x, end, pane_end);
     }
 }
 
 #[test]
-fn an_open_ask_offers_a_centered_direction_without_a_jump_target() {
+fn an_open_ask_has_no_jump_to_bottom_target() {
     assert_ask_controls(false);
 }
 
 #[test]
-fn a_retained_lowered_ask_offers_a_centered_direction_without_a_jump_target() {
+fn a_retained_lowered_ask_has_no_jump_to_bottom_target() {
     assert_ask_controls(true);
 }
 

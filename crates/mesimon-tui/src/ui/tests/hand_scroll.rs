@@ -98,8 +98,9 @@ fn scrolling_across_another_native_raise_keeps_the_agent_until_an_explicit_pick(
         if rows.iter().any(|l| l.contains(REASONS[2])) {
             assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
             no_lower(&app, &frame);
-            let up = hint(&frame, "↑ 2 asks above", &app);
-            click(&mut app, up);
+            let (_, x, y) =
+                rail_entries(&frame).into_iter().find(|(s, _, _)| s == REASONS[0]).unwrap();
+            click(&mut app, (x, y));
             let picked = cells(&app, 120, 30);
             assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
             transcript_head(&preview(&picked), REASONS[0]);

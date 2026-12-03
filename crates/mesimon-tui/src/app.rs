@@ -1799,15 +1799,6 @@ enum RailKey {
     Note(ulid::Ulid),
 }
 
-/// The edge cues the last frame drew over a conversation (phase 1): the
-/// nearest open ask above the view and below it, by id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AskCues {
-    pub ticket: ulid::Ulid,
-    pub above: Option<String>,
-    pub below: Option<String>,
-}
-
 /// One row of the ticket page's NEEDS YOU list for this visit (phase 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisitHand {
@@ -2994,8 +2985,6 @@ pub struct App {
     /// (phase 1): the narrow page keeps reading it under the rail, where a
     /// session row otherwise has no preview, until the cursor moves.
     pub(crate) page_reading: Cell<Option<uuid::Uuid>>,
-    /// The conversation's edge cues as the last frame drew them (phase 1).
-    pub(crate) ask_cues: std::cell::RefCell<Option<AskCues>>,
     /// What the last frame drew of the selected hand (phase 1): whether its
     /// head and words were on screen. The draw decides it; the footer and
     /// `X` read it, so `X` never lowers a hand the page is not showing.
@@ -3623,7 +3612,6 @@ impl App {
             return_dropped: std::cell::Cell::new(false),
             hand_left: std::cell::RefCell::new(None),
             page_reading: Cell::new(None),
-            ask_cues: std::cell::RefCell::new(None),
             hand_shown: std::cell::Cell::new(HandShown::Undrawn),
             hand_reveal: std::cell::Cell::new(false),
             answers: hand_answers::Answers::default(),
@@ -7102,7 +7090,6 @@ impl App {
             Target::Column(ci) => self.point_column(ci),
             Target::Chip(chip) => self.point_chip(chip),
             Target::Rail(i) => self.point_rail(i),
-            Target::Ask(up) => self.point_ask(up),
             Target::Tag(row, col) => self.point_tag(row, col),
             Target::File(i) => self.point_file(i),
             Target::Field { cursor_x } => self.point_field(at.0, cursor_x),
@@ -21725,30 +21712,6 @@ impl App {
         if let (Some(at), Screen::Ticket { rail_idx, .. }) = (at, &mut self.screen) {
             *rail_idx = at;
         }
-    }
-
-    /// A click on a conversation's edge cue (phase 1): the nearest open ask
-    /// outside the view that way, by id, as the cue was drawn. Its row is
-    /// selected and its raise brought into view.
-    fn point_ask(&mut self, up: bool) -> Result<bool> {
-        let Screen::Ticket { ticket, .. } = self.screen else { return Ok(false) };
-        let Some(id) = self.ask_cues.borrow().as_ref().and_then(|c| {
-            (c.ticket == ticket).then(|| if up { c.above.clone() } else { c.below.clone() })?
-        }) else {
-            return Ok(false);
-        };
-        let hands = self.visit_hands(ticket);
-        let Some(at) = self.rail_rows(ticket).iter().position(
-            |row| matches!(row, RailRow::Hand(i) if hands.get(*i).is_some_and(|h| h.id == id)),
-        ) else {
-            return Ok(false);
-        };
-        self.person(|app| {
-            app.screen = Screen::Ticket { ticket, rail_idx: at };
-            app.hand_restore.set(None);
-            app.hand_reveal.set(true);
-            Ok(())
-        })
     }
 
     /// The reader's place as the cursor enters the hands (T-1633): the

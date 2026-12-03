@@ -5,7 +5,7 @@
 
 
   PREVIEW                                                              { } page preview    NEEDS YOU                 5
-                                     ↑ 2 asks above
+
    agy  >1y                                                                                ! Use the printer proof?
    Accent proof complete.                                                                  ! Keep the accent?
                                                                                            ! Which width?
@@ -25,6 +25,6 @@
    • Accent sample 13
    • Accent sample 14
    • Accent sample 15
-   • Accent sample 16~    Jump to bottom (click) ↓   2 asks below ↓
+   • Accent sample 16~          Jump to bottom (click) ↓
 
  jk select row ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

@@ -83,12 +83,12 @@ fn reselecting_a_paged_open_ask_reveals_its_raise_again() {
     let (mut app, _history) = csv("csv-reselect", usize::MAX, 3);
     select_open_hand(&mut app, "h2");
     at_two(&app, 120);
+    golden("person_hands/step_two_120x30", &lines_of(&cells(&app, 120, 30)));
     key(&mut app, KeyCode::End);
     settle_preview(&mut app);
     let away = preview(&cells(&app, 120, 30));
     transcript_head(&away, STEP_THREE);
     assert!(!away.join("\n").contains(STEP_TWO));
-    assert!(away.join("\n").contains("↑ 2 asks above"));
     key(&mut app, KeyCode::Down);
     transcript_head(&preview(&cells(&app, 120, 30)), STEP_THREE);
     key(&mut app, KeyCode::Up);
@@ -259,7 +259,6 @@ fn switching_from_an_ask_to_the_agent_counts_new_replies_and_back_hides_jump() {
     at_two(&app, 120);
     let ask = cells(&app, 120, 30);
     assert!(app.preview.view.get().offset < app.preview.view.get().max);
-    assert!(!preview(&ask).iter().any(|l| l.contains("below ↓")), "no open ask below");
     assert_eq!(jump_control(&app, &ask), (None, None), "jump returned on the ask row");
 }
 

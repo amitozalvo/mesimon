@@ -50,9 +50,6 @@ pub(crate) enum Target {
     Chip(HeaderChip),
     /// A ticket page's rail row, by `rail_idx`.
     Rail(usize),
-    /// A conversation's edge cue for the open asks outside its view
-    /// (phase 1): above (`true`) or below.
-    Ask(bool),
     /// A tag picker cell, by its row and its cell along it.
     Tag(usize, usize),
     /// A diff's file row, by `file_idx`.

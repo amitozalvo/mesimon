@@ -59596,3 +59596,16 @@ beat brings the loop to 2.8 s. The full bar now turns green as it fills
 its last segment, and the shin watches it reset with the same flat mouth.
 `testing_keeps_watching_as_the_bar_passes` checks the face throughout the
 loop and the green full bar at every size.
+
+### T-1709 · Remove the offscreen ask counts from the ticket transcript
+
+The owner retired both count overlays and their one-click jumps to the nearest open ask.
+The overlays painted over existing cells and reserved no rows. Removing the wide and narrow
+draws exposes the transcript underneath, including the full invoice line in the step-two
+frame. The wide PREVIEW keeps its existing heading space. When Jump to bottom used to share
+a row with the lower count, it now centres alone and still handles End and clicks.
+
+The counts were private to the TUI. Only the mouse targets read the saved nearest ask IDs.
+The ask walk and NEEDS YOU use the rail, and Remote Control reads neither count. No pager
+change was needed. Captures at 80×24 and 120×30 with two asks on either side differed on just
+the two overlay rows. The three existing goldens changed only on those rows.

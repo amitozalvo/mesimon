@@ -305,7 +305,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     app.answers.tail.take();
     app.answers.drawn.borrow_mut().take();
     app.page_width.set(area.width);
-    app.ask_cues.borrow_mut().take();
     // The conversation's zone, where the page's bolt lands (T-1162).
     let mut page_zone: Option<Rect> = None;
     // Where PREVIEW draws, for the lit ask's recede and its sheet (T-1607).
@@ -1350,12 +1349,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }
         }
         if asked.is_some() || reading.is_some() {
-            let mut cues = None;
             let rows = match (&asked, reading) {
-                (Some(hand), _) => {
-                    narrow_hand_preview(app, ticket_id, hand, width, room, &mut cues)
-                }
-                (None, Some(rec)) => narrow_reading_preview(app, rec, width, room, &mut cues),
+                (Some(hand), _) => narrow_hand_preview(app, ticket_id, hand, width, room),
+                (None, Some(rec)) => narrow_reading_preview(app, rec, width, room),
                 (None, None) => Vec::new(),
             };
             if !rows.is_empty() {
@@ -1367,48 +1363,14 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 };
                 f.render_widget(Paragraph::new(rows), rect);
                 preview_area = Some(rect);
-                if let Some((rec, offset, budget, first, last)) = cues {
-                    let (mut cue_top, bottom) = (top + first as u16, top + last as u16);
-                    // The conversation's rows under the rail, the heading
-                    // not among them, are where a key's tip hangs (T-1576).
-                    let words =
-                        Rect { y: cue_top, height: rect.bottom().saturating_sub(cue_top), ..rect };
-                    app.tip_area.replace(Some(crate::ui::TipArea::of(
-                        words,
-                        Some(ticket_id),
-                        page_keys(app),
-                    )));
-                    // The first row is a raised hand's heading (the
-                    // selected one with its lower key, or one lowered by
-                    // you): the upper pill takes the PREVIEW row instead.
-                    let buf = f.buffer_mut();
-                    let row: String =
-                        (rect.x..rect.x + rect.width).map(|x| buf[(x, cue_top)].symbol()).collect();
-                    if row.contains("raised a hand") {
-                        cue_top = top;
-                    }
-                    let top = cue_top;
-                    draw_ask_cues(
-                        f,
-                        app,
-                        ticket_id,
-                        rec,
-                        (offset, budget),
-                        rect,
-                        top,
-                        bottom,
-                        None,
-                    );
-                } else {
-                    let cue_top = top + if room >= 6 { 2 } else { 1 };
-                    let words =
-                        Rect { y: cue_top, height: rect.bottom().saturating_sub(cue_top), ..rect };
-                    app.tip_area.replace(Some(crate::ui::TipArea::of(
-                        words,
-                        Some(ticket_id),
-                        page_keys(app),
-                    )));
-                }
+                // Key tips hang over the transcript, below the preview heading.
+                let first = top + if room >= 6 { 2 } else { 1 };
+                let words = Rect { y: first, height: rect.bottom().saturating_sub(first), ..rect };
+                app.tip_area.replace(Some(crate::ui::TipArea::of(
+                    words,
+                    Some(ticket_id),
+                    page_keys(app),
+                )));
             }
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
@@ -1471,9 +1433,6 @@ fn draw_preview(
     // The conversation's jump pill (T-1174) and the row it stands on, drawn
     // over the zone's rows once they are.
     let mut pill: Option<(u16, Line<'static>)> = None;
-    // The conversation drawn and where its edge cues go (phase 1): the
-    // session, the pager's offset and rows, the top row and the bottom one.
-    let mut cues: Option<(uuid::Uuid, usize, usize, u16, u16)> = None;
     // The word names what the zone is holding, in the page's own heading
     // vocabulary: PREVIEW for a session, because neither a transcript tail
     // nor a pane capture is the record (author 2026-09-01) — and, since
@@ -2227,18 +2186,6 @@ fn draw_preview(
                 }
                 lines.extend(shown);
                 let y = area.y + lines.len() as u16 - 1;
-                if let (Some(rec), true) = (record, drawn) {
-                    // The top cue on the row under the heading, the bottom
-                    // one on the conversation's last row.
-                    let v = app.preview.view.get();
-                    cues = Some((
-                        rec.id,
-                        v.offset,
-                        budget,
-                        first_y.saturating_sub(1).max(area.y + 1),
-                        y,
-                    ));
-                }
                 pill = key
                     .zip(record)
                     .filter(|_| drawn)
@@ -2351,116 +2298,12 @@ fn draw_preview(
         lines[0] = heading(w, sub);
     }
     f.render_widget(Paragraph::new(lines), area);
-    // The jump to the foot is the agent row's (the person: "don't show jump
-    // to bottom when looking at asks, only when on the agent"): on an ask
-    // row, open or lowered, the edges offer the asks alone, and the mouse
-    // has no End there. `foot_pill` still ran, so the unread mark the agent
-    // row counts from is kept; End and paging are the keys'.
-    let pill = pill.filter(|_| app.rail_hand().is_none());
-    match (cues, app.ticket_page()) {
-        (Some((rec, offset, budget, top, bottom)), Some(ticket)) => {
-            draw_ask_cues(f, app, ticket, rec, (offset, budget), area, top, bottom, pill);
-        }
-        _ => {
-            if let Some((y, p)) = pill {
-                draw_foot_pill(f, app, area, y, p);
-            }
-        }
+    // Only the agent row offers Jump to bottom. Keep tracking unread replies
+    // while an ask is selected so the count is ready when the reader returns.
+    if let Some((y, pill)) = pill.filter(|_| app.rail_hand().is_none()) {
+        draw_foot_pill(f, app, area, y, pill);
     }
     (used, None)
-}
-
-/// The open asks of a conversation outside the rows the reader sees
-/// (phase 1), by the asks' head rows: those above the view, nearest last,
-/// and those below it, nearest first. Closed asks and other sessions' do
-/// not count.
-fn asks_outside(
-    app: &App,
-    ticket: ulid::Ulid,
-    session: uuid::Uuid,
-    (offset, budget): (usize, usize),
-) -> (Vec<String>, Vec<String>) {
-    let open = app.open_hand_ids(ticket);
-    let composed = app.page_composed.borrow();
-    let Some(c) = composed.get(&session) else { return (Vec::new(), Vec::new()) };
-    let mut heads: Vec<(usize, String)> = c
-        .heads
-        .iter()
-        .filter(|(id, _)| open.contains(&id.as_str()))
-        .map(|(id, at)| (at.start, id.clone()))
-        .collect();
-    heads.sort();
-    let above = heads.iter().filter(|(at, _)| *at < offset).map(|(_, id)| id.clone()).collect();
-    let below =
-        heads.iter().filter(|(at, _)| *at >= offset + budget).map(|(_, id)| id.clone()).collect();
-    (above, below)
-}
-
-/// The conversation's edge cues (phase 1): `↑ N asks above` on row `top`
-/// and `N asks below ↓` on row `bottom`, each a padded pill on the jump
-/// pill's surface with the needs-you ink, centred on `area`. On the bottom
-/// row the jump pill (`foot`), where it stands, sits beside the ask pill and
-/// the two are centred as a pair; each keeps its own target. A click on an
-/// ask pill goes to the nearest open ask that way (`App::point_ask`).
-#[allow(clippy::too_many_arguments)] // two call sites, each with its own rows
-fn draw_ask_cues(
-    f: &mut Frame,
-    app: &App,
-    ticket: ulid::Ulid,
-    session: uuid::Uuid,
-    view: (usize, usize),
-    area: Rect,
-    top: u16,
-    bottom: u16,
-    foot: Option<(u16, Line<'static>)>,
-) {
-    let (above, below) = asks_outside(app, ticket, session, view);
-    let asks = |n: usize| if n == 1 { "ask" } else { "asks" };
-    let hovered = |rect: Rect| {
-        app.prefs.mouse
-            && app
-                .pointer
-                .get()
-                .is_some_and(|(x, y)| rect.contains(ratatui::layout::Position { x, y }))
-    };
-    let ask_pill = |f: &mut Frame, label: &str, x: u16, y: u16, up: bool| {
-        let text = format!(" {label} ");
-        let w = (text.width() as u16).min(area.width);
-        let rect = Rect { x, y, width: w, height: 1 };
-        let ground = app.theme.pill(hovered(rect));
-        let line = Line::from(Span::styled(text, ground.fg(app.theme.attn)));
-        f.render_widget(Paragraph::new(line).style(ground), rect);
-        app.hits.borrow_mut().record(rect, crate::mouse::Target::Ask(up));
-    };
-    let centre = |w: u16| area.x + area.width.saturating_sub(w) / 2;
-    if !above.is_empty() {
-        let label = format!("↑ {} {} above", above.len(), asks(above.len()));
-        ask_pill(f, &label, centre(label.width() as u16 + 2), top, true);
-    }
-    let below_label = (!below.is_empty() && bottom != top)
-        .then(|| format!("{} {} below ↓", below.len(), asks(below.len())));
-    match (below_label, foot) {
-        (Some(label), Some((y, pill))) if y == bottom => {
-            let jump_w = super::spans_width(&pill.spans) as u16;
-            let ask_w = label.width() as u16 + 2;
-            let x = centre(jump_w + 1 + ask_w);
-            draw_pill_at(f, app, x, y, pill);
-            ask_pill(f, &label, x + jump_w + 1, y, false);
-        }
-        (label, foot) => {
-            if let Some((y, pill)) = foot {
-                draw_foot_pill(f, app, area, y, pill);
-            }
-            if let Some(label) = label {
-                ask_pill(f, &label, centre(label.width() as u16 + 2), bottom, false);
-            }
-        }
-    }
-    *app.ask_cues.borrow_mut() = Some(crate::app::AskCues {
-        ticket,
-        above: above.last().cloned(),
-        below: below.first().cloned(),
-    });
 }
 
 /// The pane's composer, where the ask field is typed (T-1143): the row's
@@ -4163,7 +4006,6 @@ fn narrow_hand_preview(
     hand: &crate::app::VisitHand,
     width: usize,
     room: usize,
-    cues: &mut Option<(uuid::Uuid, usize, usize, usize, usize)>,
 ) -> Vec<Line<'static>> {
     if room < 3 {
         return Vec::new();
@@ -4181,11 +4023,7 @@ fn narrow_hand_preview(
     match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
         Some((rec, (key, rows))) => {
             reveal_hand(app, ticket, key, budget, true, |id| hand_run(app, rec.id, id));
-            let first = out.len();
-            let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
-            let last = first + shown.len().saturating_sub(1);
-            out.extend(shown);
-            *cues = Some((rec.id, app.preview.view.get().offset, budget, first, last));
+            out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), true));
         }
         None => {
             let key = crate::text::hash64((ticket, "hand", &hand.id));
@@ -4206,7 +4044,6 @@ fn narrow_reading_preview(
     rec: &mesimon_core::board::SessionRecord,
     width: usize,
     room: usize,
-    cues: &mut Option<(uuid::Uuid, usize, usize, usize, usize)>,
 ) -> Vec<Line<'static>> {
     if room < 3 {
         return Vec::new();
@@ -4219,11 +4056,7 @@ fn narrow_reading_preview(
     }
     let budget = room - out.len();
     let Some((key, rows)) = conversation(app, rec, width) else { return out };
-    let first = out.len();
-    let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
-    let last = first + shown.len().saturating_sub(1);
-    out.extend(shown);
-    *cues = Some((rec.id, app.preview.view.get().offset, budget, first, last));
+    out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), true));
     out
 }
 
@@ -5374,14 +5207,8 @@ fn unseen(messages: &[crate::transcript::Message], mark: (u64, usize)) -> usize 
 /// there, and makes it the `end` key for the mouse. Under the pointer its
 /// ground lightens, as Claude Code's does (`Theme::pill`).
 fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'static>) {
-    let w = (super::spans_width(&pill.spans) as u16).min(area.width);
-    draw_pill_at(f, app, area.x + (area.width - w) / 2, y, pill);
-}
-
-/// The jump pill at `(x, y)`: lit under the pointer, the `end` key for the
-/// mouse.
-fn draw_pill_at(f: &mut Frame, app: &App, x: u16, y: u16, pill: Line<'static>) {
     let w = super::spans_width(&pill.spans) as u16;
+    let x = area.x + area.width.saturating_sub(w) / 2;
     let rect = Rect { x, y, width: w, height: 1 };
     let hovered = app.prefs.mouse
         && app

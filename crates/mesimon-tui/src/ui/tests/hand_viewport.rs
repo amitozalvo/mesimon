@@ -187,15 +187,11 @@ fn proof_reader(id: &str) -> App {
     app
 }
 
-fn hint(buf: &Buffer, words: &str, app: &App) -> (u16, u16) {
-    let lines = preview(buf);
-    let (x, y) = spot_of(&lines, words);
-    for dx in 0..words.width() as u16 {
-        if !buf[(x + dx, y)].symbol().trim().is_empty() {
-            assert_eq!(buf[(x + dx, y)].fg, app.theme.attn, "{words}");
-        }
+fn assert_no_ask_markers(buf: &Buffer) {
+    let words = preview(buf).join("\n");
+    for label in ["ask above", "asks above", "ask below", "asks below"] {
+        assert!(!words.contains(label), "{label} in transcript:\n{words}");
     }
-    (x, y)
 }
 
 fn middle(app: &mut App, w: u16, h: u16) -> Buffer {
@@ -231,77 +227,28 @@ fn jump_control(app: &App, buf: &Buffer) -> (Option<String>, Option<(u16, u16)>)
     (label, end.map(|p| (p.x, p.y)))
 }
 
-fn click_direction(w: u16, h: u16, above: bool) {
-    let mut app = proof_reader("h1");
-    let buf = middle(&mut app, w, h);
-    let lines = preview(&buf);
-    let (ax, ay) = hint(&buf, "↑ 2 asks above", &app);
-    let (bx, by) = hint(&buf, "2 asks below ↓", &app);
-    let samples: Vec<_> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.contains("Accent sample"))
-        .map(|(y, _)| y as u16)
-        .collect();
-    // The expected screens show both controls alongside the text they page.
-    // Check the vertical edge here. The pill tests measure horizontal centering
-    // and exercise the padding and hover surface.
-    let expected = if w == 80 {
-        include_str!("../../../testdata/golden/person_hands/viewport_80x24.txt")
-    } else {
-        include_str!("../../../testdata/golden/person_hands/viewport_120x30.txt")
-    };
-    let frame: Vec<_> = expected.lines().map(String::from).collect();
-    // The cursor is on the session: no hand row wears the highlight (the
-    // expected frame's text cannot carry it; the chevron that did is gone).
-    assert_eq!(marked_rail_reason(&buf), None);
-    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
-    let foot = spot_of(&frame, "2 asks below ↓").1;
-    assert!(by.abs_diff(foot) <= 1, "bottom edge: {lines:#?}");
-    let (_, heading) = spot_of(&lines, "PREVIEW");
-    assert!((heading..=heading + 2).contains(&ay), "top edge: {lines:#?}");
-    assert!(ay <= samples[0] && by >= *samples.last().unwrap() && ay < by, "{lines:#?}");
-    assert!(by < h - 1, "inside preview: {lines:#?}");
-    let (at, id, words) = if above {
-        ((ax, ay), "h1", REASONS[0])
-    } else {
-        ((bx + "2 asks below ".width() as u16, by), "h3", REASONS[2])
-    };
-    click(&mut app, at);
-    app.poll_page_transcript();
-    let new = cells(&app, w, h);
-    assert_eq!(marked_rail_reason(&new).as_deref(), Some(words));
-    assert_eq!(app.selected_hand(ulid_n(5)), Some(id));
-    transcript_head(&preview(&new), words);
-}
-
 #[test]
-fn opposite_edge_hints_click_the_nearest_ask_in_each_direction_wide() {
-    for above in [false, true] {
-        click_direction(120, 30, above);
+fn offscreen_asks_leave_the_transcript_edges_clear() {
+    for (w, h) in SIZES {
+        let mut app = proof_reader("h1");
+        let frame = middle(&mut app, w, h);
+        assert_no_ask_markers(&frame);
+        assert_eq!(marked_rail_reason(&frame), None);
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     }
 }
 
 #[test]
-fn opposite_edge_hints_click_the_nearest_ask_in_each_direction_narrow() {
-    for above in [false, true] {
-        click_direction(80, 24, above);
-    }
-}
-
-#[test]
-fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
+fn keyboard_end_reaches_the_foot_after_lowering_an_ask() {
     let mut app = proof_reader("h3");
     let landed = cells(&app, 120, 30);
     transcript_head(&preview(&landed), REASONS[2]);
     key(&mut app, KeyCode::Char('X'));
     let closed = cells(&app, 120, 30);
     assert_eq!(marked_rail_reason(&closed).as_deref(), Some(REASONS[2]));
-    let buf = closed;
-    let lines = preview(&buf);
+    let lines = preview(&closed);
     assert!(lines.iter().any(|l| l.contains("lowered by you")));
-    hint(&buf, "↑ 2 asks above", &app);
-    hint(&buf, "1 ask below ↓", &app);
+    assert_no_ask_markers(&closed);
     key(&mut app, KeyCode::End);
     settle_preview(&mut app);
     let foot = cells(&app, 120, 30);
@@ -310,19 +257,9 @@ fn a_closed_ask_and_a_foreign_ask_do_not_count_and_keyboard_end_still_works() {
         visible.contains("Archive the signed proof?") && visible.contains("Keep the crop marks?"),
         "{visible}"
     );
-    assert!(
-        !visible.contains("ask below")
-            && !visible.contains("asks below")
-            && !visible.contains("Jump to bottom")
-    );
+    assert!(!visible.contains("Jump to bottom"));
     assert_eq!(marked_rail_reason(&foot).as_deref(), Some(REASONS[2]));
     assert_eq!(jump_control(&app, &foot), (None, None));
-    let up = hint(&foot, "↑ 2 asks above", &app);
-    click(&mut app, up);
-    app.poll_page_transcript();
-    let back = cells(&app, 120, 30);
-    transcript_head(&preview(&back), REASONS[0]); // skip the closed release ask
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
 }
 
 // T-1643: a long-lived ticket's closed asks from days before its held
@@ -399,27 +336,22 @@ fn a_held_conversation_is_drawn_before_its_reply_is_read() {
 }
 
 #[test]
-fn resizing_recounts_only_asks_outside_the_new_viewport() {
+fn resizing_a_conversation_preserves_its_asks_in_order() {
     let mut app = app_graphite(proofs(3));
     open_ticket(&mut app);
     select_open_hand(&mut app, "h1");
     let narrow = middle(&mut app, 80, 24);
-    let up = hint(&narrow, "↑ 1 ask above", &app);
-    hint(&narrow, "1 ask below ↓", &app);
-    click(&mut app, up);
-    app.poll_page_transcript();
+    assert_no_ask_markers(&narrow);
+    select_open_hand(&mut app, "h1");
     let landed = cells(&app, 80, 24);
-    let lines = preview(&landed);
-    transcript_head(&lines, REASONS[0]);
-    assert!(!lines.iter().any(|l| l.contains("ask above") || l.contains("asks above")));
-    hint(&landed, "1 ask below ↓", &app);
+    transcript_head(&preview(&landed), REASONS[0]);
+    assert_no_ask_markers(&landed);
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
     // Expanding the same preview brings both markers into view in natural order.
     let all = cells(&app, 120, 150);
     let visible = preview(&all).join("\n");
     assert!(visible.find(REASONS[0]).unwrap() < visible.find(REASONS[2]).unwrap());
-    assert!(!visible.contains("ask above") && !visible.contains("asks above"));
-    assert!(!visible.contains("ask below") && !visible.contains("asks below"));
+    assert_no_ask_markers(&all);
     assert!(!visible.contains(REASONS[1]));
 }
 

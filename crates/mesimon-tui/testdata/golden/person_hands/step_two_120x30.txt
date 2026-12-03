@@ -5,7 +5,7 @@
 
 
   PREVIEW                                                              { } page preview    NEEDS YOU                 3
-                                      ↑ 1 ask above
+
    • Header sample 22: invoice, date, net, tax.                                            ! Step 1: Confirm the CSV ~
    • Header sample 23: invoice, date, net, tax.                                            ! Step 2: Confirm integer ~
    • Header sample 24: invoice, date, net, tax.                                            ! Step 3: Confirm removal ~
@@ -25,6 +25,6 @@
    • Invoice 1006: unit price 9.85, net 39.40, tax 6.70.                                    ▄▀▀▀▄▄▄▄▄▀▀▄
    • Invoice 1007: unit price 9.85, net 39.40, tax 6.70.                                    ████████████
    • Invoice 1008: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
-   • Invoice 1009: unit price 9.85, n 1 ask below ↓ .70.~                                   ▀▀▀▀▀▀▀▀▀▀▀▀
+   • Invoice 1009: unit price 9.85, net 39.40, tax 6.70.~                                   ▀▀▀▀▀▀▀▀▀▀▀▀
 
  X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
