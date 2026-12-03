@@ -619,11 +619,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     };
     let lead = pad + mark.width();
     let title_area = chrome::ticket_header(f, app, header, ticket, editing.is_some(), lead);
-    let title_budget = usize::from(title_area.width).saturating_sub(lead);
+    // The final cell is the resting title's padding or the edit cursor's room.
+    let title_budget = usize::from(title_area.width).saturating_sub(lead + 1);
     let mut title_row = match editing {
         Some(buf) => {
-            let budget = title_budget.saturating_sub(1);
-            let (shown, cx) = edit_window(buf.as_str(), buf.width_before_cursor(), budget);
+            let (shown, cx) = edit_window(buf.as_str(), buf.width_before_cursor(), title_budget);
             let x = title_area.x + (lead as u16).min(title_area.width);
             let field = Rect { x, width: title_area.right() - x, ..title_area };
             if field.width > 0 {
@@ -639,6 +639,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         }
         None => {
             let title = truncate(&ticket.title, title_budget);
+            let trailing_pad = usize::from(title_area.width).saturating_sub(lead + title.width());
             let mut spans = vec![Span::raw(" ".repeat(pad))];
             // The holder's title rests in the crown's tint, as its card's does
             // (T-442), and `^o` here sweeps it there from the plain ink on the
@@ -673,6 +674,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     spans.push(Span::styled(title, rest));
                 }
             }
+            spans.push(Span::raw(" ".repeat(trailing_pad)));
             Line::from(spans)
         }
     };

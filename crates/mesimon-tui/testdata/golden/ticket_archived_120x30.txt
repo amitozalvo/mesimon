@@ -1,4 +1,4 @@
- TICKET (T-7) - Painted accent bar   mesimon › kanban-tui
+ TICKET (T-7) - Painted accent bar mesimon › kanban-tui
 
  DONE for >1y ∙ created >1y ago ∙ archived
 

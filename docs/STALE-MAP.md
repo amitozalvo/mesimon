@@ -60051,3 +60051,11 @@ The in-place revision review now reopens the folded draft. Copying only the fiel
 left a visible image marker that sent zero uploads. The regression revises an open
 hand, chooses “See the new ask”, and checks the uploaded bytes and linked response
 on revision 2 for Write, Clarify and an attached Note with an unfinished edit.
+
+## The ticket title owns its trailing padding (T-1738)
+
+The Blue header showed the title background ending at its last glyph, with
+three blank cells on the breadcrumb's background. The title now paints one
+trailing cell, and the breadcrumb or collected label starts at the boundary.
+The Blue frame test checks both the painted cell and the breadcrumb's first
+cell. Text snapshots alone cannot tell which background owns the space.

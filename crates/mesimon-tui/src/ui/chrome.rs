@@ -405,18 +405,19 @@ pub(super) fn ticket_header(
             room -= label.width() + 2;
         }
     }
-    let title_w = if editing { room } else { (ticket.title.width() + lead).min(room) };
+    let title_w = if editing { room } else { (lead + ticket.title.width() + 1).min(room) };
     let mut middle = Vec::new();
     if !editing {
         if let Some(clause) = app.collected_clause(ticket.id) {
-            let clause = Span::styled(format!("   {clause}"), theme.dim2());
+            let clause = Span::styled(clause, theme.dim2());
             if title_w + clause.width() <= room {
                 middle.push(clause);
             }
         }
         let crumb = location(app, &theme.rest);
-        if title_w + super::spans_width(&middle) + 3 + super::spans_width(&crumb) <= room {
-            middle.push(Span::raw("   "));
+        let gap = if middle.is_empty() { "" } else { "   " };
+        if title_w + super::spans_width(&middle) + gap.len() + super::spans_width(&crumb) <= room {
+            middle.push(Span::raw(gap));
             middle.extend(crumb);
         }
     }

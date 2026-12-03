@@ -21614,7 +21614,7 @@ fn a_collected_ticket_page_says_so_in_its_header() {
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let lines = render(&app, 120, 30);
     assert!(
-        lines[0].contains("Fix OSC-11 detection   ✓ collected 2 of 2   mesimon"),
+        lines[0].contains("Fix OSC-11 detection ✓ collected 2 of 2   mesimon"),
         "{:?}",
         lines[0]
     );

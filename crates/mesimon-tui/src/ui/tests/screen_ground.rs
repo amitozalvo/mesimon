@@ -16,11 +16,11 @@ fn blue_ticket_paints_to_the_preview_edges() {
     assert_eq!(pane.right(), last + 2);
 
     let title = " TICKET (T-3) - Fix OSC-11 detection";
-    assert!(rows[0].starts_with(title));
-    for x in 0..title.width() as u16 {
+    assert!(rows[0].starts_with(&format!("{title} mesimon")), "{}", rows[0]);
+    for x in 0..=title.width() as u16 {
         assert_eq!(frame[(x, 0)].bg, page);
     }
-    assert_eq!(frame[(title.width() as u16, 0)].bg, preview);
+    assert_eq!(frame[(title.width() as u16 + 1, 0)].bg, preview);
     let heading = row("SESSIONS");
     let selected = row("✻ claude");
     for x in last..=last + 3 {

@@ -1,4 +1,4 @@
- TICKET (T-6) - Flaky e2e on runner   mesimon › kanban-tui
+ TICKET (T-6) - Flaky e2e on runner mesimon › kanban-tui
 
  REVIEW for >1y ∙ created >1y ago
 

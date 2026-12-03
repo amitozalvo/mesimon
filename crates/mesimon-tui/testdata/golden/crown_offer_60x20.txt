@@ -1,4 +1,4 @@
- TICKET (T-3) - ♛ Fix OSC-11 detection
+ TICKET (T-3) - ♛ Fix OSC-11 detection mesimon › kanban-tui
 
   ╭─ ♛ CROWN ────────────────────────────────────────────╮
   │                                                      │
