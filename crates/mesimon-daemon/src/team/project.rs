@@ -281,6 +281,7 @@ mod tests {
             created_by: "local".into(),
             created_from: None,
             entered_at: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: true,
             execution_policy: Default::default(),
@@ -329,6 +330,7 @@ mod tests {
     fn a_projection_carries_scalars_and_nothing_local() {
         let mut board = Board::with_default_columns();
         let mut t = ticket("Share it");
+        t.last_agent_wake_at = Some(12_345);
         t.archived =
             Some(Archived { at: "@2".into(), by: "local".into(), until: None, needs_you: false });
         let note = t.notes[0].id;
@@ -342,6 +344,7 @@ mod tests {
                 && text.contains(&note.to_string())
                 && text.contains("\"archived\":true")
         );
+        assert!(!text.contains("last_agent_wake_at"));
         for local in ["worktree", "manual_merge", "execution", "session", "T-1", "tainted"] {
             assert!(!text.contains(local), "{local} leaked into the projection");
         }

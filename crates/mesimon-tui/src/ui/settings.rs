@@ -456,6 +456,7 @@ fn sample_ticket(n: u128, key: &str, title: &str) -> mesimon_core::board::Ticket
         entered_at: None,
         previous_column: None,
         picked: None,
+        last_agent_wake_at: None,
         woke_at: None,
         manual_merge: false,
         execution_policy: Default::default(),

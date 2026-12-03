@@ -164,6 +164,7 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
     idle(&mut c, s2);
     assert!(matches!(c.request(Command::SleepSession { id: s2 }), Response::Ok));
     c.await_state(s2, "sleeping", |s| *s == SessionState::Sleeping);
+    assert_eq!(c.board().ticket(t2).unwrap().last_agent_wake_at, None, "first park");
     match c.request(Command::PromptSession {
         ticket: t2,
         text: "mesimon-probe-434 wake".into(),
@@ -179,6 +180,14 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
         Response::Spawned { id, .. } => assert_eq!(id, s2),
         other => panic!("wake: {other:?}"),
     }
+    let wake = |c: &mut TestClient| c.board().ticket(t2).unwrap().last_agent_wake_at.unwrap();
+    let first = wake(&mut c);
+    assert_eq!(Some(first), c.record(s2).launched_at);
+    let key = c.board().ticket(t2).unwrap().short_key.clone();
+    assert_eq!(
+        mesimon_daemon::store::load_ticket_by_key(&h.paths, &key).unwrap().last_agent_wake_at,
+        Some(first)
+    );
     assert_eq!(mode_of(&mut c, s2).as_deref(), Some("plan"), "the wake took the flag");
     assert_eq!(
         c.board()
@@ -195,9 +204,13 @@ fn plan_mode_rides_the_start_the_wake_and_an_idle_panes_relaunch() {
     );
     // A later wake without the flag reads the column again.
     idle(&mut c, s2);
+    assert_eq!(wake(&mut c), first, "a later turn keeps the wake time");
     assert!(matches!(c.request(Command::SleepSession { id: s2 }), Response::Ok));
     c.await_state(s2, "sleeping", |s| *s == SessionState::Sleeping);
     assert!(matches!(c.request(Command::WakeSession { id: s2 }), Response::Spawned { .. }));
+    let second = wake(&mut c);
+    assert!(second > first);
+    assert_eq!(Some(second), c.record(s2).launched_at);
     // T-1641: passing nothing let Claude Code's `--resume` restore the
     // transcript's `plan`, so a wake out of plan names `auto` where neither
     // the column nor the user names a mode.

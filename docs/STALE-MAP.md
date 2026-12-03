@@ -59627,3 +59627,12 @@ pointer resting on a hand or session could still switch the preview, footer
 keys and Enter target. The ticket page now uses the existing hover highlight
 for every rail row. A click, the navigation keys and the rail wheel still
 move the cursor. The board's card reply peek has its own timer.
+## A parked agent's wake restarts the terminal ticket age (T-1721, 2026-12-03)
+
+A standing reviewer in CROWN WORK used to show its column arrival even days after a wake.
+A successful parked-agent spawn now persists `last_agent_wake_at` on its ticket. The card,
+page, search preview and ticket-key tip use the later of wake and arrival. A refused or
+deferred launch has no wake to record yet. Reusing `entered_at` would have reordered
+arrival sorts and shortened completed column stays. Teams keeps the wake time local.
+An older daemon reads the file and drops the scalar if it rewrites it. Remote Control
+continues to show agent-state age, so a later state change can give the phone a younger age.

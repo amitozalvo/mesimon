@@ -78,7 +78,12 @@ fn age_band(secs: u64, ticking: bool) -> (String, u64, Option<u64>) {
     }
 }
 
-/// The ticket page's "time in column" clause, from the same slot the card
+/// A parked agent's wake or the ticket's column arrival, whichever is later.
+pub(crate) fn ticket_age_since(ticket: &mesimon_core::board::Ticket) -> Option<u64> {
+    created_at_epoch_ms(ticket.column_since()).max(ticket.last_agent_wake_at)
+}
+
+/// The ticket page's age clause, from the same slot the card
 /// wears, spoken right after the column word: `IN PROGRESS for 3d`. It was
 /// `3d here`, and "here" never read as "in this column"; a slot of `now`
 /// takes no preposition at all, so a fresh arrival is `just now` (author

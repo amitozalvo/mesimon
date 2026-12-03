@@ -5381,6 +5381,9 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
         c.board().live_agent(w).is_some_and(|s| s.state != SessionState::Sleeping)
     });
     assert!(row(&mut c, w).is_none(), "{:?}", pending_of(&mut c, Some(w)));
+    let board = c.board();
+    let wake_at = board.ticket(w).unwrap().last_agent_wake_at.expect("ask woke the worker");
+    assert_eq!(Some(wake_at), board.live_agent(w).unwrap().launched_at);
     // The words were W's wake: the card says they woke it (T-1486).
     assert_eq!(touch_on(&mut c, w).as_deref(), Some("woke it"));
     hook_send(&hook_sock, &ws.to_string(), "SessionStart", r#"{"source":"resume"}"#);
@@ -11879,6 +11882,8 @@ fn a_usage_limit_needs_you_and_wakes_the_crown_that_started_the_worker() {
     });
     let board = c.board();
     let rec = board.live_agent(w).expect("W's seat");
+    let wake_at = board.ticket(w).unwrap().last_agent_wake_at.expect("start woke the worker");
+    assert_eq!(Some(wake_at), rec.launched_at);
     assert_eq!(rec.tier, "01DEEP");
     let model = rec.argv.iter().position(|a| a == "--model").and_then(|at| rec.argv.get(at + 1));
     assert_eq!(model.map(String::as_str), Some("opus"), "{:?}", rec.argv);

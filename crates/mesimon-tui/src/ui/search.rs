@@ -450,10 +450,8 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
     });
     let w = inner.width as usize;
     let now = now_ms();
-    // Where the card is and how long it has been there, in the ticket page's
-    // own words (`age_in_column`) — the one fact the card itself does not
-    // carry, and the one a search is usually asking after.
-    if let Some(ms) = created_at_epoch_ms(ticket.column_since()) {
+    // Use the ticket page's words for the column and the card's displayed age.
+    if let Some(ms) = crate::text::ticket_age_since(ticket) {
         lines.push(hang.take().unwrap_or_default());
         lines.push(Line::from(Span::styled(
             truncate(&format!(" {} {}", ticket.column.to_uppercase(), age_in_column(now, ms)), w),

@@ -3491,6 +3491,7 @@ impl Daemon {
                 entered_at: Some(now.clone()),
                 previous_column: None,
                 picked: None,
+                last_agent_wake_at: None,
                 woke_at: None,
                 manual_merge: false,
                 // Never the local composer's automation: a teammate's ticket

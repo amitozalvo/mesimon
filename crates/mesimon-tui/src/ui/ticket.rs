@@ -365,7 +365,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let pad = (1 + i32::from(app.shake_dx(ticket_id))).clamp(0, 2) as usize;
 
     // ---- row 3: the STATE line — the ticket's TAGS, then its column, the
-    // time in that column (the card's own age, `Ticket::column_since`) and
+    // card's displayed age and
     // the created age (short keys are hidden from the UI for now, author
     // 2026-08-30; "created by you" went with T-158 — single-user v0.1 says
     // nothing by it — and since T-253 the clause names the author only when
@@ -381,7 +381,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // floor, and the two rows answer different questions anyway — what the
     // ticket IS against what its code is doing. Drawn only when there is
     // something to say, so a shared-checkout ticket keeps the four-row band.
-    let here = created_at_epoch_ms(ticket.column_since())
+    let here = crate::text::ticket_age_since(ticket)
         .map(|ms| format!(" {}", age_in_column(now, ms)))
         .unwrap_or_default();
     let created = created_clause(ticket, app, now).map(|c| format!(" ∙ {c}")).unwrap_or_default();

@@ -2308,10 +2308,13 @@ pub struct Ticket {
     /// When the ticket entered its CURRENT column, same clock as `created_at`.
     /// Stamped at mint and by every column move — never by a reorder inside
     /// the column, a rename, a tag or a session — so the card's age is "time
-    /// in column". `None` on a ticket from before the field; `column_since`
+    /// in column" until a parked agent wakes. `None` on an older ticket; `column_since`
     /// falls back to `created_at` there, the only honest value left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entered_at: Option<String>,
+    /// Last successful wake of a parked agent, in epoch milliseconds, for the displayed age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_agent_wake_at: Option<u64>,
     /// When a snooze woke this ticket with `needs_you` set, until the cursor
     /// has rested on the card (`SeenTicket`). Set means the card wears the
     /// needs-you mark with no session behind it — the one ticket-level
@@ -3053,7 +3056,7 @@ impl Ticket {
         self.created_by.starts_with("agent:")
     }
 
-    /// The stamp the board's age slot counts from: when the ticket entered
+    /// The arrival stamp used for sorting and completed stays: when the ticket entered
     /// its current column, or its creation where no move has stamped it yet.
     pub fn column_since(&self) -> &str {
         self.entered_at.as_deref().unwrap_or(&self.created_at)
@@ -6121,6 +6124,7 @@ mod tests {
             entered_at: None,
             previous_column: None,
             picked: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
@@ -7288,6 +7292,7 @@ mod tests {
         t1.entered_at = Some("@30".into());
         let mut t2 = ticket(2, "TODO", "a");
         t2.entered_at = Some("@10".into());
+        t2.last_agent_wake_at = Some(40_000); // oldest arrival, latest wake
         let mut t3 = ticket(3, "TODO", "b");
         t3.created_at = "@20".into(); // no entered_at: column_since falls back
         b.tickets.extend([t1, t2, t3]);

@@ -62,6 +62,11 @@ fn wake_parked_crown(dir: &Path, sampled: bool) -> (Response, String) {
     let calls = dir.join("calls");
     let _ = fs::remove_file(&calls);
     let response = b.d.resume_session(id, false);
+    assert_eq!(
+        b.d.board.ticket(b.crown).unwrap().last_agent_wake_at,
+        None,
+        "a refused wake or a failed spawn cannot restart the age"
+    );
     (response, fs::read_to_string(&calls).unwrap_or_default())
 }
 

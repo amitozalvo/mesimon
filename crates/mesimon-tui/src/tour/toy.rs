@@ -707,6 +707,7 @@ fn blank_ticket(id: ulid::Ulid, key: String, title: &str, column: &str, order: S
         entered_at: Some(now),
         previous_column: None,
         picked: None,
+        last_agent_wake_at: None,
         woke_at: None,
         manual_merge: false,
         execution_policy: Default::default(),

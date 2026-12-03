@@ -83,8 +83,7 @@ fn a_card_reorders_inside_its_own_column() {
     let toml = std::fs::read_to_string(&ticket_toml).unwrap();
     assert!(toml.contains("order ="), "ticket.toml carries the order: {toml}");
 
-    // The card's age is time in COLUMN: `entered_at` is stamped at mint, a
-    // reorder leaves it alone, and only a column change restarts it.
+    // Arrival is stamped at mint and on a column change. A reorder keeps it.
     let stamp = |b: &Board| b.ticket(c_id).unwrap().entered_at.clone();
     let minted = stamp(&board).expect("minted with an entered_at stamp");
     assert_eq!(stamp(&c.board()).as_deref(), Some(minted.as_str()), "reorders do not restamp");
@@ -129,6 +128,7 @@ fn completed_column_stay_survives_short_moves_and_restart() {
     daemon.join().unwrap();
     // Seed an old arrival only while the daemon is stopped; no slow clock test.
     ticket.entered_at = Some("@1000".into());
+    ticket.last_agent_wake_at = Some(1_600_000);
     mesimon_daemon::store::save_ticket(&paths, &ticket).unwrap();
     let daemon = fixture.daemon(&repo);
     let mut c = TestClient::connect(&paths.orch_sock());
@@ -137,6 +137,7 @@ fn completed_column_stay_survives_short_moves_and_restart() {
         Response::Ok
     ));
     let moved = c.board().ticket(id).unwrap().clone();
+    assert_eq!(moved.last_agent_wake_at, Some(1_600_000), "restart kept the wake");
     let stay = moved.previous_column.clone().expect("completed stay");
     assert_eq!(stay.column, "IN PROGRESS");
     assert_eq!(stay.seconds, mesimon_core::board::stamp_secs(moved.column_since()).unwrap() - 1000);

@@ -69,6 +69,7 @@ fn ticket(n: u128, key: &str, title: &str, column: &str, order: &str) -> Ticket 
         entered_at: None,
         previous_column: None,
         picked: None,
+        last_agent_wake_at: None,
         woke_at: None,
         manual_merge: false,
         execution_policy: Default::default(),
@@ -559,6 +560,49 @@ fn install_releases(app: &mut App) {
 }
 
 // ---- goldens ---------------------------------------------------------------
+
+#[test]
+fn parked_reviewer_age_on_the_card_page_search_and_tip() {
+    let mut board = Board::default();
+    board.columns.push(Column::new("CROWN WORK", "a"));
+    let mut reviewer = ticket(1, "T-1", "Standing reviewer", "CROWN WORK", "a");
+    let now = mesimon_core::clock::now_ms();
+    let three_days = 3 * 86_400_000;
+    reviewer.entered_at = Some(format!("@{}", (now - three_days) / 1000));
+    let id = reviewer.id;
+    board.tickets.push(reviewer);
+    board.sessions.push(session(1, id, SessionKind::Claude, SessionState::Sleeping));
+    let mut app = app_graphite(board);
+    let card = |app: &App| {
+        render(app, 80, 24).into_iter().find(|l| l.contains("Standing reviewer")).unwrap()
+    };
+    let parked = card(&app);
+    assert!(parked.contains("3d"), "{parked}");
+    app.board_mut().tickets[0].last_agent_wake_at = Some(now);
+    app.board_mut().sessions[0].set_state(SessionState::Spawning);
+    let awake = card(&app);
+    assert!(awake.contains("now"), "{awake}");
+    assert_eq!(app.ticket_tip(id).unwrap().1, "CROWN WORK just now");
+    app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+    assert!(render(&app, 120, 30).iter().any(|row| row.contains("CROWN WORK just now")));
+    app.screen = Screen::Board;
+    let app = searching(app, "reviewer");
+    assert!(render(&app, 120, 30).iter().any(|row| row.contains("CROWN WORK just now")));
+}
+
+#[test]
+fn ticket_age_uses_the_latest_wake_or_arrival_including_legacy_dates() {
+    use crate::text::ticket_age_since;
+    let mut t = ticket(1, "T-1", "Reviewer", "CROWN WORK", "a");
+    t.created_at = "1970-01-01T00:02:00Z".into();
+    assert_eq!(ticket_age_since(&t), Some(120_000));
+    t.last_agent_wake_at = Some(110_000);
+    assert_eq!(ticket_age_since(&t), Some(120_000), "older wake, legacy arrival");
+    t.last_agent_wake_at = Some(180_000);
+    assert_eq!(ticket_age_since(&t), Some(180_000));
+    t.entered_at = Some("@200".into());
+    assert_eq!(ticket_age_since(&t), Some(200_000), "a later column move");
+}
 
 #[test]
 fn only_visible_card_clocks_wake_the_board() {

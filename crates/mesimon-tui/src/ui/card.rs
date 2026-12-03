@@ -7,8 +7,8 @@
 //! aggregate glyph (quiet-idle only) starts its title at T[0]; spawning left
 //! that set when Shift+Enter made the launch window something a user watches. The meta strip (line 2) carries only the session
 //! dots in M3.5: the tag and stage zones collapse to zero width (no tags
-//! field yet; stages are tags per D33g). The age is the ticket's time in its
-//! column (`Ticket::column_since`), so every card carries one, session or
+//! field yet; stages are tags per D33g). The age counts from the latest column arrival
+//! or parked-agent wake, so every card carries one, session or
 //! not — 07 §4.4's session-less "no age" is superseded. The cursor card
 //! expands in place — accordion, never an overlay (07 §4.3).
 
@@ -20,8 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::glyphs::{self, ahead_mark, behind_mark, branch_mark, merged_mark, Register, Tier};
 use crate::text::{
-    age_slot, created_at_epoch_ms, edit_rows, edit_window, marquee_offset, marquee_window,
-    truncate, EditBuffer,
+    age_slot, edit_rows, edit_window, marquee_offset, marquee_window, truncate, EditBuffer,
 };
 use crate::theme::{BarWeight, CrownSweep, LandKind, Landing, Theme};
 
@@ -947,19 +946,12 @@ pub(super) fn render(
     // under the cursor, which rode the card away: the rows, not the cursor.
     let cursorish = (selected || held) && !fading && !ghost;
 
-    // Age: time in COLUMN (author 2026-09-01) — it counts from the ticket's
-    // `entered_at`, so only a column move restarts it; a session changing
-    // state does not, and neither does a reorder. It was the newest session
-    // state change, which reset on every hook and said nothing about how
-    // long the work had sat where it is. The ticket's own stamp means a
-    // session-less card carries it too. Seconds tick only while an agent is
-    // working — a shell's `Running` is not work (`glyphs::is_working`), so a
-    // settled card counts in minutes.
+    // Only working agents tick the seconds band. A settled card counts in minutes.
     let age = match corner {
         // `$` (T-327): the ticket's estimated cost holds the slot instead —
         // blank where nothing priced was counted.
         Some(word) => (!word.is_empty()).then_some(word),
-        None => created_at_epoch_ms(ticket.column_since())
+        None => crate::text::ticket_age_since(ticket)
             .map(|ms| age_slot(ctx.now_ms, ms, sessions.iter().any(|s| glyphs::is_working(s)))),
     };
 

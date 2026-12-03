@@ -4127,7 +4127,7 @@ impl App {
         } else {
             let column = crate::text::one_line(&mesimon_core::text::scrub_cells(&t.column, false))
                 .to_uppercase();
-            match crate::text::created_at_epoch_ms(t.column_since()) {
+            match crate::text::ticket_age_since(t) {
                 Some(ms) => format!(
                     "{column} {}",
                     crate::text::age_in_column(mesimon_core::clock::now_ms(), ms)
@@ -22668,6 +22668,7 @@ pub(crate) mod test_support {
             entered_at: None,
             previous_column: None,
             picked: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
@@ -24093,6 +24094,7 @@ mod tests {
             entered_at: None,
             previous_column: None,
             picked: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),

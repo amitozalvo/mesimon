@@ -17310,6 +17310,7 @@ impl Daemon {
             entered_at: Some(now_iso()),
             previous_column: None,
             picked: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: false,
             execution_policy: source.execution_policy,
@@ -17473,6 +17474,7 @@ impl Daemon {
             entered_at: Some(now.clone()),
             previous_column: None,
             picked: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),
@@ -26516,6 +26518,17 @@ impl Daemon {
             }
         };
         let now = now_ms();
+        if rec.state == SessionState::Sleeping {
+            if let Some(t) = self.board.ticket_mut(ticket) {
+                t.last_agent_wake_at = Some(now);
+                if let Err(e) = store::save_ticket(&self.paths, t) {
+                    eprintln!(
+                        "mesimon: could not save parked-agent wake time for {}: {e}",
+                        t.short_key
+                    );
+                }
+            }
+        }
         self.pane_launched(id, now);
         let resumed_thread = rec.codex_thread_id.clone();
         // A queued ask or a guarded crown wake already owns this pane's
@@ -28330,9 +28343,11 @@ mod queued_person_push_tests {
         park_codex_before_first_turn(&mut d);
         let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
 
+        d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
         assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::None);
         d.responsive.reaping.insert(sid, Instant::now());
         assert!(matches!(d.resume_session_in(id, false, false), Response::Provisioning));
+        assert_eq!(d.board.ticket(ticket).unwrap().last_agent_wake_at, None, "wake still queued");
         assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Brief);
         d.pending_resumes[0].prompt = Some("An ask that will replay with the wake.".into());
         d.pending_resumes[0].prompt_receipt = Some(ulid::Ulid::new());

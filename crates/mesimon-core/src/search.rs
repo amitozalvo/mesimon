@@ -572,6 +572,7 @@ mod tests {
             created_by: String::new(),
             created_from: None,
             entered_at: None,
+            last_agent_wake_at: None,
             woke_at: None,
             manual_merge: false,
             execution_policy: Default::default(),

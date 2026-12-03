@@ -174,6 +174,7 @@ impl PreparedImport {
                 created_at: placement.created_at,
                 created_by: "imported".into(),
                 created_from: None,
+                last_agent_wake_at: None,
                 woke_at: None,
                 manual_merge: false,
                 previous_column: None,
