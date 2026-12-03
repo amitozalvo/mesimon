@@ -2490,6 +2490,30 @@ impl Theme {
         Style::default().bg(ink).fg(letters).underline_color(letters)
     }
 
+    /// The ticket's closed-input and trust keys share the footer key's ink
+    /// and surface. A painted chip must never inherit the terminal's ink.
+    pub(crate) fn ticket_keycap(&self) -> Style {
+        if self.sel.base != Color::Reset {
+            // Light-256 has no selected surface. Use its page, or xterm white
+            // on Chalk where the page itself belongs to the terminal.
+            let bg = self.selected_bg.or(self.bg).unwrap_or(Color::Indexed(231));
+            return Style::default().fg(self.sel.base).bg(bg);
+        }
+        match self.selected_bg {
+            // Sixteen-colour ramps can leave the body ink to the terminal
+            // even when they paint a surface. Supply both neutral colours.
+            Some(bg) if self.flavor.ground() == Ground::Light => Style::default().fg(I0).bg(bg),
+            Some(_) => Style::default().fg(Color::Indexed(15)).bg(I0),
+            // With neither ink nor surface, the terminal owns the pair, as
+            // in the footer. Keep its bold weight even for a held key since
+            // terminals can choose a separate bold foreground. Reverse on
+            // mono and eight colours preserves the contrast of the pair.
+            None => {
+                self.selected_row().fg(Color::Reset).bg(Color::Reset).add_modifier(Modifier::BOLD)
+            }
+        }
+    }
+
     /// The cursor card's surface + title treatment pieces (06 §7): callers
     /// combine `selected_row` (surface) with `sel` ramp text and BOLD.
     pub fn selected_row(&self) -> Style {

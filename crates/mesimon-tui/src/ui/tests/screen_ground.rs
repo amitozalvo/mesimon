@@ -239,7 +239,7 @@ fn check_ground_contrast(flavor: Flavor) {
             ] {
                 let old = find(&none, word);
                 let new = find(&frame, word);
-                let target = ratio(old.fg, page).min(ratio(base, new.bg));
+                let target = ratio(old.fg, old.bg).min(ratio(base, new.bg));
                 let actual = ratio(new.fg, new.bg);
                 assert!(
                     actual >= target,
@@ -465,4 +465,108 @@ fn authored_red_green_and_neutral_keep_their_hues_on_light_grounds() {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Read the *displayed* colours, including the defaults SGR 39/49 select.
+fn displayed_key_colours(cell: &ratatui::buffer::Cell, fg: Color, bg: Color) -> (Color, Color) {
+    let resolve = |c, default| match c {
+        Color::Reset => default,
+        Color::Indexed(i) => crate::live::indexed_rgb(i),
+        c => c,
+    };
+    let pair = (resolve(cell.fg, fg), resolve(cell.bg, bg));
+    if cell.modifier.contains(Modifier::REVERSED) {
+        (pair.1, pair.0)
+    } else {
+        pair
+    }
+}
+
+/// The whole chip, including the padding on each side, is one style.
+fn ticket_key_cell<'a>(
+    frame: &'a ratatui::buffer::Buffer,
+    key: &str,
+    action: &str,
+) -> &'a ratatui::buffer::Cell {
+    let label = format!(" {key}  {action}");
+    let (x, y) = lines_of(frame)
+        .iter()
+        .enumerate()
+        .find_map(|(y, line)| {
+            line.find(&label).map(|offset| (line[..offset].width() as u16, y as u16))
+        })
+        .unwrap_or_else(|| panic!("missing keycap {label}"));
+    let cell = &frame[(x + 1, y)];
+    for col in x..x + key.width() as u16 + 2 {
+        assert_eq!(frame[(col, y)].style(), cell.style(), "{label} at {col},{y}");
+    }
+    cell
+}
+
+#[test]
+fn closed_keycaps_match_the_footers_resolved_contrast() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+    let (mut enabled, path) = app_live("keycap-enabled", false);
+    enabled.rich_keys = true;
+    let (mut held, held_path) = app_live("keycap-held", false);
+    held.rich_keys = true;
+    let rule = "─".repeat(78);
+    let draft = format!("{rule}\n❯ unfinished\n{rule}\n  ? for shortcuts");
+    held.live = Some(Live::fixed(
+        uuid_n(31),
+        Shot { rows: crate::live::parse(&draft), cols: 78, cursor: Some((12, 1)) },
+    ));
+    let (mut trust, trust_path) = app_live_trust("keycap-trust");
+    let black = Color::Rgb(0, 0, 0);
+    let white = Color::Rgb(255, 255, 255);
+    let ratio = |(fg, bg)| contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+    for flavor in Flavor::ALL {
+        for profile in
+            [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
+        {
+            for style in [AgentScreen::Horizon, AgentScreen::Shoreline, AgentScreen::None] {
+                let frames = [&mut enabled, &mut held, &mut trust].map(|app| {
+                    app.theme = Theme::new(flavor, profile);
+                    app.seed_pref(|p| p.screen.style = style);
+                    cells(app, 120, 30)
+                });
+                let footer = lines_of(&frames[0]).pop().unwrap();
+                let x = footer[..footer.find("shift+enter").expect("enabled footer key")].width();
+                let footer = &frames[0][(x as u16, 29)];
+                let cases = [
+                    ("shift+enter", "ask agent"),
+                    ("shift+enter", "held"),
+                    ("w", "trust this folder"),
+                ];
+                for (frame, (key, action)) in frames.iter().zip(cases) {
+                    let cell = ticket_key_cell(frame, key, action);
+                    let context = format!("{flavor:?}/{profile:?} {style:?} {key} {action}");
+                    for (term_fg, term_bg) in [(white, black), (black, white)] {
+                        let reference = displayed_key_colours(footer, term_fg, term_bg);
+                        let pair = displayed_key_colours(cell, term_fg, term_bg);
+                        if profile == Profile::TrueColor && flavor == Flavor::Chalk {
+                            // These colours were sampled from the owner's footer.
+                            assert_eq!(
+                                pair,
+                                (Color::Rgb(27, 30, 35), Color::Rgb(231, 227, 218)),
+                                "{context}"
+                            );
+                        }
+                        if crate::live::fixed_rgb(footer.fg).is_some()
+                            && crate::live::fixed_rgb(footer.bg).is_some()
+                        {
+                            assert_eq!(pair, reference, "{context}");
+                        }
+                        assert!(
+                            ratio(pair) >= ratio(reference),
+                            "{context}: {pair:?} vs footer {reference:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for path in [path, held_path, trust_path] {
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }

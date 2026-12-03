@@ -59542,3 +59542,15 @@ the words and the pending clear together before lowering the public mark. An
 explicit lower records only the pending clear. The interrupted-write and sibling
 writeback cases reproduce why the shared ticket cannot own the tail and why a
 preview comparison cannot identify the raise a delivery acknowledged.
+### T-1722 · The closed keycap owns both colours
+
+The owner's Chalk screenshot isolated the enabled keycap. Its bold letters
+were terminal white on #E7E3DA (1.281:1), even under Agent screen None.
+The footer used #1B1E23 on the same chip (13.050:1). The earlier HTML walk
+had drawn the terminal-default ink in the browser's dark text colour.
+
+The enabled and held shortcuts and the trust-folder key now use the
+footer's ink and surface in truecolour. Held keeps its explanatory words
+and regular weight. Colour profiles with a terminal-owned ink on a painted
+chip get an explicit neutral pair. Where the terminal supplies both
+colours, the key keeps the footer's contrast through weight and reversal.

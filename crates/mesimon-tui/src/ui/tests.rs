@@ -16407,15 +16407,8 @@ fn golden_ticket_live_120() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// The folder trust dialog in the live window (T-1167): Claude Code's
-/// question and folder as it draws them, the pointer off `No, exit` and the
-/// dialog's `Enter to confirm · Esc to cancel` replaced by the page's row —
-/// the key that trusts the folder, and what Enter does here. The author:
-/// "the user might be confused and think they can actually interact with
-/// the prompt even though we have a way to approve from inside".
-#[test]
-fn golden_ticket_live_trust_120() {
-    let (mut app, path) = app_live("tlive-trust", false);
+fn app_live_trust(name: &str) -> (App, std::path::PathBuf) {
+    let (mut app, path) = app_live(name, false);
     let yellow = |s: &str| format!("\x1b[38;5;220m{s}\x1b[39m");
     let mut rows: Vec<String> = vec![
         String::new(),
@@ -16442,6 +16435,18 @@ fn golden_ticket_live_trust_120() {
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).expect("the seat");
     rec.state = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust };
     rec.detail = Some("Claude Code asks to trust this folder".into());
+    (app, path)
+}
+
+/// The folder trust dialog in the live window (T-1167): Claude Code's
+/// question and folder as it draws them, the pointer off `No, exit` and the
+/// dialog's `Enter to confirm · Esc to cancel` replaced by the page's row —
+/// the key that trusts the folder, and what Enter does here. The author:
+/// "the user might be confused and think they can actually interact with
+/// the prompt even though we have a way to approve from inside".
+#[test]
+fn golden_ticket_live_trust_120() {
+    let (app, path) = app_live_trust("tlive-trust");
     let lines = render(&app, 120, 30);
     let all = lines.join("\n");
     assert!(all.contains("Accessing workspace:"), "the dialog is drawn: {all}");

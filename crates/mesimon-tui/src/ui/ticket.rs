@@ -3152,11 +3152,11 @@ fn closed_cap(app: &App, width: usize, ink: Color) -> (Vec<Span<'static>>, usize
         } else {
             HELD_WORDS
         };
-        (" shift+enter ".to_string(), format!(" {why} "), theme.dim3(), theme.dim2())
+        (" shift+enter ".to_string(), format!(" {why} "), theme.ticket_keycap(), theme.dim2())
     } else if let Some((key, verb)) =
         keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Prompt, &ctx)
     {
-        let bold = theme.selected_row().add_modifier(Modifier::BOLD);
+        let bold = theme.ticket_keycap().add_modifier(Modifier::BOLD);
         (format!(" {key} "), format!(" {verb} "), bold, theme.dim1())
     } else {
         return (Vec::new(), 0);
@@ -3329,7 +3329,7 @@ fn trust_rule(app: &App, width: usize, ink: Color) -> Line<'static> {
         let enter = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Act, &ctx)
             .filter(|(_, verb)| *verb == "focus")
             .map(|(key, _)| format!("∙ {key} {TRUST_ENTER} "));
-        let bold = theme.selected_row().add_modifier(Modifier::BOLD);
+        let bold = theme.ticket_keycap().add_modifier(Modifier::BOLD);
         if let Some((cap, base)) = cap_spans(ink, cap, bold, said, theme.dim1(), width) {
             spans = cap;
             used = base;
