@@ -46,7 +46,8 @@ const WIPE_EDGE: f32 = 5.0;
 /// up to this long before its turn began is still the turn's.
 pub(crate) const STALE_SLACK_MS: u64 = 1_000;
 
-/// One arrival coming in: the rows from `from` to `to`, `per` at a step.
+/// One arrival coming in: `from` rows are visible at `at`, then `per` more
+/// every `LINE_MS` until `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reveal {
     pub from: usize,
@@ -57,12 +58,13 @@ pub(crate) struct Reveal {
 
 impl Reveal {
     pub(crate) fn new(from: usize, to: usize, at: u64) -> Self {
-        Reveal { from, to, at, per: to.saturating_sub(from).div_ceil(MAX_STEPS).max(1) }
+        let per = to.saturating_sub(from).div_ceil(MAX_STEPS).max(1);
+        Reveal { from: from.saturating_add(per).min(to), to, at, per }
     }
 
     /// The rows drawn at `now`: the first step's at once.
     pub(crate) fn end(&self, now: u64) -> usize {
-        let steps = (now.saturating_sub(self.at) / LINE_MS) as usize + 1;
+        let steps = (now.saturating_sub(self.at) / LINE_MS) as usize;
         self.from.saturating_add(steps.saturating_mul(self.per)).min(self.to)
     }
 
@@ -191,13 +193,31 @@ impl Arrive {
         self.reveal.and_then(|(_, r)| r.next_in(now))
     }
 
-    /// Rows already drawn have moved within this document. Its old visible
-    /// length no longer identifies the start of an arrival at the foot.
-    pub(crate) fn history_changed(&mut self, key: u64) {
-        if self.tail.is_some_and(|t| t.key == key) {
-            self.tail = None;
-            self.reveal = None;
-        }
+    /// Carry an active reveal's visible and final rows into the new layout.
+    /// Keep its next step on the original clock, even between two frames.
+    pub(crate) fn history_changed(
+        &mut self,
+        key: u64,
+        first: (u64, usize),
+        now: u64,
+        restore_row: impl Fn(usize) -> Option<usize>,
+    ) {
+        let Some(tail) = self.tail.filter(|t| t.key == key) else { return };
+        let restored = self.reveal.and_then(|(_, r)| {
+            let end = r.end(now);
+            let left = r.to.saturating_sub(end).div_ceil(r.per);
+            if left == 0 {
+                return None;
+            }
+            // A reveal counts rows; its anchor is the last row included.
+            let from = restore_row(end - 1)? + 1;
+            let to = restore_row(r.to - 1)? + 1;
+            let per = r.per.max(to.saturating_sub(from).div_ceil(left));
+            let at = now - now.saturating_sub(r.at) % LINE_MS;
+            Some(Reveal { from, to, at, per })
+        });
+        self.reveal = restored.map(|r| (key, r));
+        self.tail = restored.map(|r| Tail { first, shown: r.from, total: r.to, ..tail });
     }
 
     /// Whether an arrival is coming in on document `key`.

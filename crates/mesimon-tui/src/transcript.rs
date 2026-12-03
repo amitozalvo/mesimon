@@ -43,8 +43,8 @@ pub(crate) const ROW_MAX: usize = 256 * 1024;
 /// message's grow while the agent works).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Message {
-    /// Its record's offset and its place among that record's rows: the
-    /// message's name for good, which a page put on top re-keys nothing of.
+    /// A one-based record offset and its place among that record's rows.
+    /// Record zero is available for board history before the file's first byte.
     pub key: (u64, usize),
     pub kind: RowKind,
     /// Its row in the held rows, whose `text` it is (`Transcript::text`):
@@ -604,7 +604,7 @@ pub(crate) fn messages(rows: &[TranscriptRow]) -> Vec<Message> {
         }
         let hand = mesimon_core::mesophon::is_hand_reason(rows, i).then_some(Raise::Down);
         out.push(Message {
-            key: (row.at, nth),
+            key: (row.at + 1, nth),
             kind: row.kind,
             row: i,
             slice: None,
@@ -1715,8 +1715,8 @@ pub(crate) mod tests {
         assert_eq!(m.len(), 3, "a step before every message is no message's");
         assert_eq!((m[0].steps, m[1].steps, m[2].steps), (0, 3, 0));
         assert_eq!(m[1].tools, ["Read", "Bash"], "each tool once, in order");
-        assert_eq!(m[1].key, (20, 0));
-        assert_eq!(m[2].key, (50, 0));
+        assert_eq!(m[1].key, (21, 0));
+        assert_eq!(m[2].key, (51, 0));
     }
 
     #[test]

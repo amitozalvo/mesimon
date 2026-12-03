@@ -59684,3 +59684,7 @@ be confirmed reads `unknown`. Each receipt names the original ask.
 ## Ticket transcript keeps its place after a cold open (T-1707, 2026-12-03)
 
 The TUI reads the saved crown actions separately from the agent transcript, and an action inserted between existing messages counted as new lines at the foot because the first message and width still matched. The page now includes available history on its first frame, anchors a scrolled window to its message and line when earlier rows move, and animates appended rows only while the reader is watching.
+
+### Fix round 1
+
+A saved action could still skip the rest of a reply during its reveal or displace a reader inside a prompt at byte zero. The reveal now carries its visible line, target and next scheduled step across the insertion. File records use one-based keys so a saved action before the first byte has a distinct anchor.

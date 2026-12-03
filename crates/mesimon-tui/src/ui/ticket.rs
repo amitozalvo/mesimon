@@ -3731,7 +3731,12 @@ fn conversation_body(
         // Earlier pages and board actions can land anywhere among messages
         // already drawn. Only growth at the foot uses the arrival animation.
         if old.width == width && !layout.starts.starts_with(&old.starts) {
-            app.page_arrive.borrow_mut().history_changed(key);
+            app.page_arrive.borrow_mut().history_changed(
+                key,
+                layout.doc.first,
+                (app.now)(),
+                |row| layout.restored_row(old, row),
+            );
             layout.restore_window(old, &app.preview);
         }
     }

@@ -86,12 +86,13 @@ fn many(n: usize) -> String {
     (1..=n).map(|i| format!("Line {i} of the answer.")).collect::<Vec<_>>().join("\n\n")
 }
 
+fn dated(kind: &str, words: &str, at: &str) -> String {
+    let mut row: serde_json::Value = serde_json::from_str(&claude(kind, words)).unwrap();
+    row["timestamp"] = at.into();
+    format!("{row}\n")
+}
+
 fn parked_page(name: &str) -> (App, std::path::PathBuf) {
-    let dated = |kind, words: &str, at: &str| {
-        let mut row: serde_json::Value = serde_json::from_str(&claude(kind, words)).unwrap();
-        row["timestamp"] = at.into();
-        format!("{row}\n")
-    };
     let jsonl = dated("user", "Check the build.", T0) + &dated("assistant", &many(40), T2);
     let path = write_transcript(name, &jsonl);
     let mut board = fixture(false);
@@ -158,6 +159,56 @@ fn cold_page_keeps_the_end_when_board_history_lands() {
 #[test]
 fn cold_page_keeps_the_scrolled_row_when_board_history_lands() {
     cold_page_with_history(true);
+}
+
+#[test]
+fn saved_move_preserves_a_reply_mid_reveal() {
+    let jsonl = dated("user", "Check the build.", T0) + &dated("assistant", &many(30), T1);
+    let (mut app, path) = page_on("history-mid-reveal", &jsonl, SessionKind::Claude, true);
+    frame_at(&mut app, 0);
+    append(&path, &dated("assistant", &many(40).replace("Line", "Next"), T2));
+    reread(&mut app);
+    let visible = |frame: Vec<String>| {
+        frame
+            .into_iter()
+            .enumerate()
+            .filter_map(|(y, line)| {
+                let (_, rest) = line.split_once("Next ")?;
+                let (n, _) = rest.split_once(" of the answer.")?;
+                Some((y, n.parse::<usize>().unwrap()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = visible(frame_at(&mut app, 1_000).0);
+    let last = before.last().unwrap().1;
+    assert!(last < 40);
+    app.crown_acts.set(vec![crown_move(T1)]);
+    assert!(app.poll_page_transcript());
+    assert_eq!(visible(frame_at(&mut app, 1_001).0), before);
+    let next = visible(frame_at(&mut app, 1_000 + LINE_MS).0);
+    assert!((last + 1..40).contains(&next.last().unwrap().1));
+    let end = visible(frame_at(&mut app, 1_000 + LINE_MS * MAX_STEPS as u64).0);
+    assert_eq!(end.last().unwrap().1, 40);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn saved_move_preserves_a_row_inside_the_first_prompt_at_byte_zero() {
+    let prompt = (1..=40).map(|n| format!("Prompt line {n}.")).collect::<Vec<_>>().join("\n");
+    let jsonl = dated("user", &prompt, T1) + &dated("assistant", "Seen.", T2);
+    let (mut app, path) = page_on("history-zero", &jsonl, SessionKind::Claude, false);
+    frame_at(&mut app, 0);
+    app.preview.jump(5);
+    let (before, _) = frame_at(&mut app, 1);
+    let y = row_of(&before, "Prompt line 5.").expect("reading the first prompt");
+    assert!(row_of(&before, "Prompt line 1.").is_none());
+    app.crown_acts.set(vec![crown_move(T0)]);
+    assert!(app.poll_page_transcript());
+    let (after, _) = frame_at(&mut app, 2);
+    assert_eq!(row_of(&after, "Prompt line 5."), Some(y), "{after:#?}");
+    let transcript = &app.page_transcripts[&uuid_n(31)];
+    assert!(transcript.messages().windows(2).all(|m| m[0].key < m[1].key));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]

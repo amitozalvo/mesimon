@@ -1938,11 +1938,20 @@ impl Composed {
         Some(start + into.min(end.saturating_sub(start + 1)))
     }
 
+    /// Translate a document row through its message and line. The thinking
+    /// block, if present, sits just beyond the composed message rows.
+    pub(crate) fn restored_row(&self, previous: &Self, row: usize) -> Option<usize> {
+        if row >= previous.rows.len() {
+            return Some(self.rows.len() + (row - previous.rows.len()));
+        }
+        self.row(previous.place(row)?)
+    }
+
     /// An insertion inside the history shifts the document coordinates of
     /// both ends of a page turn. Keep each on the message it was reading.
     pub(crate) fn restore_window(&self, previous: &Self, pager: &Pager) {
         let key = self.doc.key;
-        let restore = |row| previous.place(row).and_then(|place| self.row(place)).unwrap_or(row);
+        let restore = |row| self.restored_row(previous, row).unwrap_or(row);
         if let Some((_, at)) = pager.request.get().filter(|(k, _)| *k == key) {
             pager.request.set(Some((key, restore(at))));
         }
