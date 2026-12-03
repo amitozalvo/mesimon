@@ -405,11 +405,12 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone
         latest_hits(f, app, preview);
     }
     let lit = lit_rows(f, app, preview);
-    let keep_x = preview.x..preview.right();
     if app.lit_hand().is_some() || app.sheet_hand().is_some() {
         if let Some((x, rows)) = lit.clone() {
             let keep = rows.start..answer_end(f, app, preview, x, rows.end);
-            recede(f, app, preview, Some((keep, keep_x)));
+            let left = preview.x.saturating_sub(1);
+            let ground = Rect::new(left, preview.y, preview.right() - left, preview.height);
+            recede(f, app, ground, Some((keep, left..preview.right())));
         }
     }
     let Some((x, rows)) = lit else { return };

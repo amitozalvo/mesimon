@@ -1,6 +1,67 @@
 use super::*;
 use crate::prefs::AgentScreen;
 
+#[test]
+fn blue_ticket_paints_to_the_preview_edges() {
+    let (mut app, path) = app_live("blue-preview-edges", false);
+    app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+    app.seed_pref(|p| p.screen.style = AgentScreen::Shoreline);
+    let frame = cells(&app, 189, 60);
+    let rows = lines_of(&frame);
+    let row = |word: &str| rows.iter().position(|s| s.contains(word)).unwrap() as u16;
+    let page = app.theme.bg.unwrap();
+    let preview = app.theme.selected_bg.unwrap();
+    let pane = app.live_rect.get().unwrap();
+    let last = pane.right() - 1;
+
+    let title = " TICKET (T-3) - Fix OSC-11 detection";
+    assert!(rows[0].starts_with(title));
+    for x in 0..title.width() as u16 {
+        assert_eq!(frame[(x, 0)].bg, preview);
+    }
+    assert_eq!(frame[(title.width() as u16, 0)].bg, page);
+    let heading = row("SESSIONS");
+    let selected = row("✻ claude");
+    for x in last..=last + 3 {
+        assert_eq!(frame[(x, selected)].bg, preview, "selected rail x={x}");
+    }
+    assert_eq!(frame[(last + 1, heading)].bg, page);
+
+    let prompt = row("Go on; measure");
+    assert_eq!(frame[(0, prompt)].bg, preview);
+    assert_eq!(frame[(1, prompt)].symbol(), "❯");
+    for x in 1..=last {
+        assert_eq!(frame[(x, prompt)].bg, page, "person row x={x}");
+    }
+    assert_eq!(frame[(last, row("Research is mostly done"))].bg, preview);
+    for x in 0..=last {
+        assert_eq!(frame[(x, pane.y)].bg, preview, "seam x={x}");
+    }
+    for y in pane.y + 1..pane.bottom() {
+        assert_eq!(frame[(last, y)].bg, preview, "tide y={y}");
+        assert_ne!(frame[(0, y)].bg, preview, "terminal margin y={y}");
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn multiline_empty_seat_keeps_the_preview_ground_on_each_line() {
+    let mut app = app_graphite(fixture(false));
+    let ticket = ulid_n(2);
+    app.screen = Screen::Ticket { ticket, rail_idx: 0 };
+    ask_field_on(&mut app, ticket, "first line\nsecond line", true, false);
+    let frame = cells(&app, 120, 30);
+    let rows = lines_of(&frame);
+    let y = rows.iter().position(|s| s.contains("first line")).unwrap();
+    assert!(rows[y + 1].contains("second line"));
+    let last = 120 - super::super::ticket::rail_w(120, app.prefs.shin_detail) - 3;
+    for x in 0..=last {
+        for line in y..=y + 1 {
+            assert_eq!(Some(frame[(x, line as u16)].bg), app.theme.selected_bg, "{x},{line}");
+        }
+    }
+}
+
 /// Colours and tide cells are part of these goldens. A text-only picture
 /// cannot distinguish Horizon from a blank row drawn on the page's ground.
 #[test]

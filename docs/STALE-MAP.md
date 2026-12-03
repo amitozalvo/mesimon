@@ -59962,3 +59962,14 @@ rows above the rail. Ticket facts and rail share page ground. Painting both
 on the former info band's elevation erased selection between two attention
 rows. The content uses the other ground, with code and person turns set apart
 and live terminal cells retaining their own colours.
+
+## Ticket preview and title paint through their boundary cells (T-1729)
+
+The owner's Blue trial exposed one-cell gaps that the text goldens could
+not show. The title shares the key chip through its last glyph. The selected
+wide rail reaches the preview across its two-cell gap. Conversation text
+keeps its inset while the preview reaches column zero and a person's turn
+fills its last column. Shoreline paints its seam and side glyphs over preview
+ground. Authored pane colours and the terminal's depth ramp keep their values.
+An empty seat's multiline composer inherits preview ground when its rows grow.
+During rename, a strike label with less than two cells yields its separator too.

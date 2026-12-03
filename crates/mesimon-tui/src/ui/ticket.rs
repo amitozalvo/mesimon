@@ -617,7 +617,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let lead = pad + mark.width();
     let title_area = chrome::ticket_header(f, app, header, ticket, editing.is_some(), lead);
     let title_budget = usize::from(title_area.width).saturating_sub(lead);
-    let title_row = match editing {
+    let mut title_row = match editing {
         Some(buf) => {
             let budget = title_budget.saturating_sub(1);
             let (shown, cx) = edit_window(buf.as_str(), buf.width_before_cursor(), budget);
@@ -657,7 +657,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         cells: mark.width() + title.width(),
                         before: title_style,
                         after: rest,
-                        surface: theme.bg,
+                        surface: theme.selected_bg.or(theme.bg),
                     };
                     let mark_run = CrownSweep { before: cs, after: cs, ..run };
                     spans.extend(super::card::swept_spans(theme, &mark_run, &mark, 0));
@@ -673,7 +673,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             Line::from(spans)
         }
     };
-    let title_row = if doomed { title_row.style(theme.delete_row()) } else { title_row };
+    if doomed {
+        title_row = title_row.style(theme.delete_row());
+    } else {
+        for span in &mut title_row.spans {
+            span.style = theme.selected_row().patch(span.style);
+        }
+    }
     f.render_widget(Paragraph::new(title_row), title_area);
     let mut rows = vec![Line::default(), ident];
     rows.extend(workspace);
@@ -979,7 +985,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     if let Some(screen) = &mut surface {
                         screen.insert_rows(field_y + 1, grow);
                     }
-                    let cols = zone.x..zone.x + zone.width;
+                    let pane = app.live_rect.get();
+                    let backdrop =
+                        if pane.is_some() { theme.bg } else { theme.selected_bg.or(theme.bg) };
+                    let left = if pane.is_some() { zone.x } else { zone.x - 1 };
+                    let cols = left..zone.right();
                     let buf = f.buffer_mut();
                     for y in (field_y + 1..zone.y + zone.height).rev() {
                         for x in cols.clone() {
@@ -992,7 +1002,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         for x in cols.clone() {
                             let cell = &mut buf[(x, y)];
                             cell.reset();
-                            if let Some(bg) = theme.bg.filter(|_| surface.is_none()) {
+                            if let Some(bg) = backdrop.filter(|_| surface.is_none()) {
                                 cell.set_bg(bg);
                             }
                         }
@@ -1225,6 +1235,10 @@ fn content_ground(f: &mut Frame, area: Rect, theme: &crate::theme::Theme, termin
     let base = theme.bg.unwrap_or(Color::Reset);
     let buf = f.buffer_mut();
     for y in area.top()..area.bottom() {
+        // The text starts one cell in. A live surface paints its own margin.
+        if area.x > 0 {
+            buf[(area.x - 1, y)].set_bg(raised);
+        }
         for x in area.left()..area.right() {
             if terminal.is_some_and(|r| r.contains((x, y).into())) {
                 continue;
@@ -3363,7 +3377,7 @@ fn conversation_body(
                     if !prompt {
                         return gutter(line);
                     }
-                    persons_row(theme, line, r == 0, width + GUTTER.len())
+                    persons_row(theme, line, r == 0, width + GUTTER.len() + 1)
                 })
                 .chain(cause.map(gutter))
                 .collect()
@@ -4983,6 +4997,11 @@ pub(super) fn window_at(
     }
     if at + shown.len() < total {
         crate::rich::mark_cut(&mut shown, width, &app.theme);
+        // The cut mark stays in the text column. A painted turn also owns
+        // the blank cell to its right.
+        if let Some(row) = shown.last_mut().filter(|row| row.style.bg.is_some()) {
+            row.spans.push(Span::raw(" "));
+        }
     }
     (shown, at)
 }
@@ -5741,6 +5760,15 @@ fn draw_rail(
             .map(|to| area.y.saturating_add((to - skip).min(height) as u16)),
     );
     let used = lines.len().min(area.height as usize);
+    if app.page_zone.get() {
+        let selected = theme.selected_row();
+        for (row, line) in lines.iter().take(used).enumerate() {
+            if line.style == selected {
+                let gap = Rect::new(area.x - 2, area.y + row as u16, 2, 1);
+                f.buffer_mut().set_style(gap, selected);
+            }
+        }
+    }
     f.render_widget(Paragraph::new(lines), area);
     let mut hits = app.hits.borrow_mut();
     for (from, to, idx) in owners {

@@ -168,6 +168,10 @@ impl ScreenGround {
     pub(super) fn paint(&self, buf: &mut Buffer, grow: u16, theme: &Theme) {
         let gap = self.area.y;
         let width = self.width();
+        let backdrop = theme.selected_bg.unwrap_or(self.page);
+        for x in self.area.x..self.area.right() {
+            buf[(x, gap)].set_bg(backdrop);
+        }
         if self.tide {
             for x in 0..width {
                 let level = 0.6 * coast(f64::from(x)) + 0.6 * noise(x.into(), gap.into());
@@ -221,7 +225,7 @@ impl ScreenGround {
                     0.6 * coast(f64::from(y) * 2.3 + 50.0) + 0.6 * noise(width.into(), y.into());
                 let w = ((level - 0.15).clamp(0.0, 1.0) * 8.0).round().max(1.0) as usize;
                 buf[(self.area.x + width, y)]
-                    .set_bg(self.page)
+                    .set_bg(backdrop)
                     .set_char(['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'][w - 1])
                     .set_fg(self.shade(width - 1, row));
             }

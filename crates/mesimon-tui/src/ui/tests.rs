@@ -10327,6 +10327,11 @@ fn rename_keeps_the_cursor_and_mouse_field_clear_of_ticket_indicators() {
         assert!(matches!(app.hits.borrow().at(x, 0), crate::mouse::Hit::Spot(s)
             if s.target == crate::mouse::Target::Field { cursor_x: pos.x }));
     }
+    for width in [60, 61, 62] {
+        let frame = cells(&app, width, 20);
+        assert!(lines_of(&frame)[0].ends_with("!1"));
+        assert_eq!(frame[(width - 4, 0)].symbol(), "!");
+    }
     app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
     assert_eq!(render(&app, 80, 24)[0], resting);
 }
@@ -12577,7 +12582,8 @@ fn test_archive_armed_fades_the_card() {
 #[test]
 fn test_archive_armed_fades_the_ticket_title() {
     let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let band = theme.bg.expect("graphite paints the band");
+    let chip = theme.selected_bg.unwrap();
+    let page = theme.bg.unwrap();
     let mut app = app_graphite(fixture(false));
     app.cursor_col = 0;
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
@@ -12591,12 +12597,12 @@ fn test_archive_armed_fades_the_ticket_title() {
     app.spin_epoch.set(Some(std::time::Instant::now()));
     let ((fg, bg), edge, state) = title_at(&app);
     assert_eq!(fg, theme.rest.dim3, "faded: the trail's ink");
-    assert_eq!(bg, band, "faded: off the band");
-    assert_eq!(edge, bg, "the whole row leaves the band");
-    assert_eq!(state, band, "the state row keeps the band");
+    assert_eq!(bg, chip);
+    assert_eq!(edge, page);
+    assert_eq!(state, page);
     app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
     let ((fg, bg), _, _) = title_at(&app);
-    assert_eq!((fg, bg), (theme.rest.base, band), "then the title as it rests");
+    assert_eq!((fg, bg), (theme.rest.base, chip), "then the title as it rests");
 }
 
 /// Requirement 2 of the pending-move gesture: while the ghost blinks in its

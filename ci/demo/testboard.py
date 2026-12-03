@@ -38,6 +38,7 @@ A scenario is one TOML file:
                                          its launch words start, one kind per step:
         { call = "<tool>", args = {…}, show? }   a board tool; show prints the receipt
         { wait = <seconds> }  { say = "…" }      { turn = "end" | "background" }
+        { user_message = "…" }                   a person’s words in the transcript and pane
         { reply = "…" }                          an assistant reply in the transcript and pane
         mark = "<name>" on any step       recorded for --check's `until`
       [ticket.ask_history]               persisted history on the disposable ticket at startup:
@@ -102,7 +103,7 @@ UNTIL_SECONDS = 120
 KEEP_ENV = ("USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
             "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMPDIR", "__CF_USER_TEXT_ENCODING",
             "MESIMON_TMUX_BIN", "MESIMON_TEST_WAKE_HOLD_MS")
-STEP_KEYS = ("call", "wait", "say", "reply", "turn")
+STEP_KEYS = ("call", "wait", "say", "reply", "user_message", "turn")
 # Mesimon's banner and sound ladders' own off (`mesimon-tui/src/notify.rs`).
 QUIET = {"MESIMON_NOTIFY": "off", "MESIMON_SOUND": "off"}
 CHECK_KEYS = ("until", "expect", "type", "settle")

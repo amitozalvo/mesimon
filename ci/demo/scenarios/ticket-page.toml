@@ -16,6 +16,7 @@ The printer supplied two paper samples. Compare the stock and confirm the run be
 """
 crown = true
 steps = [
+    { user_message = "Check the paper stock and the print run before ordering." },
     { reply = "The catalogue proof is ready. Two print choices are still open." },
     { call = "raise_hand", args = { reason = "Which paper should we use?" } },
     { call = "raise_hand", args = { reason = "How many copies should we print?" }, mark = "ready" },

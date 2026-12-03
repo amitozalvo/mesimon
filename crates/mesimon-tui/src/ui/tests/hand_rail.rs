@@ -107,6 +107,16 @@ fn up_from_the_first_session_walks_newest_to_oldest_and_down_retraces_the_rail()
         for reason in &REASONS[1..] {
             key(&mut app, KeyCode::Down);
             expect_rail(&app, (w, h), &REASONS, Some(reason));
+            let frame = cells(&app, w, h);
+            transcript_head(&viewport::preview(&frame), reason);
+            for (_, x, y) in rail_entries(&frame) {
+                let mark = &frame[(x - 2, y)];
+                assert_eq!(mark.symbol(), "!");
+                assert_eq!(Some(mark.fg), app.theme.attn_text().fg);
+                if app.page_zone.get() {
+                    assert_eq!(frame[(x - 5, y)].bg, frame[(x, y)].bg);
+                }
+            }
         }
         for sid in [51, 52] {
             key(&mut app, KeyCode::Down);

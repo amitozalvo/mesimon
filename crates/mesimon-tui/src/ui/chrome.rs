@@ -374,7 +374,10 @@ pub(super) fn ticket_header(
     lead: usize,
 ) -> Rect {
     let theme = &app.theme;
-    let prefix = Line::from(vec![chip(app, &screen_word(app)), Span::styled("-", theme.dim3())]);
+    let prefix = Line::from(vec![
+        chip(app, &screen_word(app)),
+        Span::styled("-", theme.selected_row().patch(theme.dim3())),
+    ]);
     let start = area.x + (prefix.width() as u16).min(area.width);
     f.render_widget(Paragraph::new(prefix), area);
     let mut right = attention_mark(app);
@@ -386,7 +389,9 @@ pub(super) fn ticket_header(
     if let Some(label) = crate::strike::page_label(app, ticket.id, (app.now)()) {
         let floor = if editing { 32 + lead } else { 0 };
         let room = available.saturating_sub(super::spans_width(&right) + floor + 3);
-        right.push(Span::styled(format!("  {}", truncate(&label, room)), theme.crown_text()));
+        if room >= 2 {
+            right.push(Span::styled(format!("  {}", truncate(&label, room)), theme.crown_text()));
+        }
     }
     let right_w = super::spans_width(&right);
     let mut room = available.saturating_sub(right_w + 1);

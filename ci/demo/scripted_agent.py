@@ -177,7 +177,7 @@ class Agent:
         self.part = board.get("agents", {}).get(key) or {"name": key or "agent", "steps": []}
         self.name = self.part.get("name") or key
         self.transcript = None
-        if any("reply" in step for step in self.part.get("steps", [])):
+        if any("reply" in step or "user_message" in step for step in self.part.get("steps", [])):
             self.transcript = os.path.join(self.dir, f"{uuid.uuid4()}.jsonl")
         self.settings = load_json_arg(flag(argv, "--settings"))
         mcp = load_json_arg(flag(argv, "--mcp-config")) or {}
@@ -322,15 +322,18 @@ class Agent:
                 self.call(step["call"], step.get("args") or {}, bool(step.get("show")))
             elif "wait" in step:
                 time.sleep(float(step["wait"]))
-            elif "reply" in step:
+            elif "reply" in step or "user_message" in step:
+                person = "user_message" in step
+                role = "user" if person else "assistant"
+                words = step["user_message"] if person else step["reply"]
                 with open(self.transcript, "a") as f:
                     row = {
-                        "uuid": str(uuid.uuid4()), "type": "assistant",
+                        "uuid": str(uuid.uuid4()), "type": role,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "message": {"role": "assistant", "content": [{"type": "text", "text": step["reply"]}]},
+                        "message": {"role": role, "content": [{"type": "text", "text": words}]},
                     }
                     f.write(json.dumps(row) + "\n")
-                self.pane.say(step["reply"])
+                self.pane.say(f"> {words}" if person else words)
             elif "say" in step:
                 self.pane.say(step["say"])
             elif "turn" in step:
