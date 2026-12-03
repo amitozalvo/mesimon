@@ -6,7 +6,7 @@ use ratatui::{
 };
 
 use crate::{
-    live::Background,
+    live::{fixed_rgb, Background},
     prefs::{AgentScreen, Prefs},
     theme::{Profile, Theme},
 };
@@ -22,6 +22,8 @@ pub(super) struct ScreenGround {
     pub(super) background: Color,
     page: Color,
     edge: Background,
+    depth: f64,
+    reach: u16,
     seam: bool,
     tide: bool,
 }
@@ -40,13 +42,21 @@ impl ScreenGround {
         } else {
             (Color::Reset, Color::Reset)
         };
+        let seam = prefs.screen.style != AgentScreen::None;
+        let (depth, reach) = if seam && theme.profile == Profile::TrueColor {
+            (f64::from(prefs.screen.depth) / 100.0, u16::from(prefs.screen.reach))
+        } else {
+            (1.0, 0)
+        };
         Self {
             pane,
             foreground,
             background,
             page: theme.bg.unwrap_or(Color::Reset),
             edge: if theme.has_colour() { edge } else { Background::Colour(Color::Reset) },
-            seam: prefs.screen.style != AgentScreen::None,
+            depth,
+            reach,
+            seam,
             tide: has_tide(theme, prefs),
         }
     }
@@ -57,26 +67,46 @@ impl ScreenGround {
         buf.set_style(self.pane, Style::default().bg(self.background));
     }
 
+    // x starts in the left margin and row zero is the first row under the seam.
+    fn shade(&self, x: u16, row: u16) -> Background {
+        let Background::Colour(sample) = self.edge else { return self.edge };
+        let weight = if self.reach == 0 {
+            self.depth
+        } else {
+            let ramp = |n, reach| smooth((f64::from(n) / f64::from(reach + 1)).min(1.0));
+            self.depth * ramp(row + 1, self.reach) * ramp(self.pane.width + 1 - x, 2 * self.reach)
+        };
+        // Keep a terminal-owned background in its own colour channel. At
+        // full strength, keep the original selector, including palette indices.
+        if weight == 1.0 {
+            return self.edge;
+        }
+        match (fixed_rgb(sample), self.page) {
+            (Some((r, g, b)), page @ Color::Rgb(..)) => {
+                Background::Colour(mix(Color::Rgb(r, g, b), page, weight))
+            }
+            _ => self.edge,
+        }
+    }
+
     pub(super) fn paint_edge(&self, buf: &mut Buffer, grow: u16) {
         if self.seam {
-            self.paint_seam(buf, self.edge);
+            self.paint_seam(buf, None);
         }
         for y in self.pane.y..self.pane.bottom() + grow {
-            self.paint_sides(buf, y, self.edge);
+            self.paint_sides(buf, y);
         }
     }
 
     pub(super) fn recede_edge(&self, buf: &mut Buffer, theme: &Theme, y: u16, bottom: u16) {
-        let edge = match self.edge {
-            Background::Colour(colour) => Background::Colour(theme.recede_ground(colour)),
-            Background::TerminalForeground => self.edge,
-        };
         if self.tide && y + 1 == self.pane.y {
-            self.paint_seam(buf, edge);
+            self.paint_seam(buf, Some(theme));
         } else if (self.pane.y..bottom).contains(&y) {
-            paint_margin(&mut buf[(self.pane.x - 1, y)], edge);
+            let row = y - self.pane.y;
+            paint_margin(&mut buf[(self.pane.x - 1, y)], recede(self.shade(0, row), theme));
             if self.tide {
                 let right = self.pane.right();
+                let edge = recede(self.shade(self.pane.width, row), theme);
                 paint_margin(&mut buf[(right, y)], edge);
                 if let Background::Colour(colour) = edge {
                     if colour != Color::Reset {
@@ -87,7 +117,7 @@ impl ScreenGround {
         }
     }
 
-    fn paint_seam(&self, buf: &mut Buffer, edge: Background) {
+    fn paint_seam(&self, buf: &mut Buffer, receded: Option<&Theme>) {
         let gap = self.pane.y - 1;
         let left = self.pane.x - 1;
         let width = self.pane.width + 1;
@@ -100,17 +130,21 @@ impl ScreenGround {
                 if h > 0 {
                     let lower = ['▁', '▂', '▃', '▄'][h - 1];
                     let upper = ['🮆', '🮅', '🮄', '▀'][h - 1];
+                    let edge = self.shade(x.min(self.pane.width), 0);
+                    let edge = receded.map_or(edge, |theme| recede(edge, theme));
                     paint_tide(cell, edge, self.page, lower, upper);
                 }
             }
         }
     }
 
-    fn paint_sides(&self, buf: &mut Buffer, y: u16, edge: Background) {
-        paint_margin(&mut buf[(self.pane.x - 1, y)], edge);
+    fn paint_sides(&self, buf: &mut Buffer, y: u16) {
+        let row = y - self.pane.y;
+        paint_margin(&mut buf[(self.pane.x - 1, y)], self.shade(0, row));
         if self.tide {
-            // The full cell before the projecting glyph belongs to the pane.
+            // The full cell and the pane-facing fraction share one shade.
             let right = self.pane.right();
+            let edge = self.shade(self.pane.width, row);
             paint_margin(&mut buf[(right, y)], edge);
             let width = self.pane.width + 1;
             let level =
@@ -121,6 +155,13 @@ impl ScreenGround {
             let cell = &mut buf[(right + 1, y)];
             paint_tide(cell, edge, cell.bg, left, outside);
         }
+    }
+}
+
+fn recede(edge: Background, theme: &Theme) -> Background {
+    match edge {
+        Background::Colour(colour) => Background::Colour(theme.recede_ground(colour)),
+        Background::TerminalForeground => edge,
     }
 }
 
@@ -168,6 +209,10 @@ fn blend(ink: [u8; 3], ground: [f64; 3], keep: f64) -> Color {
     Color::Rgb(r, g, b)
 }
 
+fn smooth(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
 // Version 11's stationary tide: adjacent cells share a coarse wave and have
 // their own ripple. It has no animation clock.
 fn noise(x: f64, y: f64) -> f64 {
@@ -176,8 +221,7 @@ fn noise(x: f64, y: f64) -> f64 {
 }
 fn coast(x: f64) -> f64 {
     let i = (x / 6.5).floor();
-    let t = x / 6.5 - i;
-    let u = t * t * (3.0 - 2.0 * t);
+    let u = smooth(x / 6.5 - i);
     noise(i, 7.0) * (1.0 - u) + noise(i + 1.0, 7.0) * u
 }
 

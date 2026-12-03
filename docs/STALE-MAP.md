@@ -60206,3 +60206,19 @@ Codex 0.173.0 message through the real preview. In all four frames the
 message tail stayed #444444. The margin and Shoreline matched SGR 49 in
 the inherited case and #273849 in the explicit case. The seam and projecting
 column retained their positions.
+
+### Keep Depth and Fade reach on the sampled tint
+
+The first sampled-edge build left both Appearance settings writable but
+visually inert in Horizon and Shoreline. The owner kept the settings and
+their meanings. On truecolour, Depth is the sample's weight against preview
+ground. Fade reach applies the original smooth transition from the seam and
+toward the projecting side. The Shoreline extension shares the projection's
+shade and the outside retains its own ground. Full depth with no reach uses
+the exact input sample. A selected hand recedes the resulting shade.
+
+Terminal defaults and the configurable ANSI palette stay in their terminal
+colour channels, since their RGB values are unknown to the preview. The
+fixed xterm palette can be interpolated on truecolour and uses its original
+selector at full strength. The ramp applies only to edge cells, after the
+unchanged raw-capture sample.

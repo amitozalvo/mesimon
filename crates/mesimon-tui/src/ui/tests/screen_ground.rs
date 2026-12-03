@@ -296,6 +296,91 @@ fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
 }
 
 #[test]
+fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
+    use crate::live::{Live, Shot};
+    let (mut app, path) = app_live("sampled-edge-controls", false);
+    let sample = Color::Rgb(39, 56, 73);
+    let footer = format!("\nstatus{}", " ".repeat(145)).repeat(12);
+    for (sgr, bg, reported) in
+        [("\x1b[48;2;39;56;73m", sample, Color::Rgb(72, 39, 24)), ("", Color::Reset, Color::Reset)]
+    {
+        let raw = format!(
+            "\x1b[48;2;68;68;68mCodex message{}\x1b[0m\n\n{sgr}› ask{}{footer}",
+            " ".repeat(138),
+            " ".repeat(146),
+        );
+        let shot = Shot {
+            rows: crate::live::parse(&raw),
+            cols: 151,
+            bg: reported,
+            cursor: Some((2, 2)),
+            ..Default::default()
+        };
+        app.live = Some(Live::fixed(uuid_n(31), shot));
+        for (flavor, shallow, faded) in [
+            (Flavor::Void, Color::Rgb(4, 6, 7), Color::Rgb(1, 1, 2)),
+            (Flavor::Blue, Color::Rgb(4, 6, 129), Color::Rgb(1, 1, 134)),
+        ] {
+            app.theme = Theme::new(flavor, Profile::TrueColor);
+            let page = app.theme.bg.unwrap();
+            let outside = app.theme.selected_bg.unwrap();
+            for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
+                let [full, low_depth, long_reach] =
+                    [(100, 0), (10, 0), (100, 10)].map(|(depth, reach)| {
+                        app.seed_pref(|p| {
+                            p.screen.style = style;
+                            p.screen.depth = depth;
+                            p.screen.reach = reach;
+                        });
+                        let frame = cells(&app, 189, 60);
+                        (frame, app.live_rect.get().unwrap())
+                    });
+                let rect = full.1;
+                let top = rect.y + 1;
+                let bottom = rect.bottom() - 1;
+                assert!(bottom >= top + 10);
+                let tide = style == AgentScreen::Shoreline;
+                let end = rect.right() - 2 * u16::from(tide);
+                for ((frame, area), left, tail, right) in [
+                    (full.clone(), bg, bg, bg),
+                    (low_depth, shallow, shallow, shallow),
+                    (long_reach, faded, sample, page),
+                ] {
+                    assert_eq!(area, rect);
+                    let expected = |colour| if bg == Color::Reset { bg } else { colour };
+                    assert_eq!(frame[(0, top)].bg, expected(left), "{flavor:?} {style:?}");
+                    assert_eq!(frame[(0, bottom)].bg, expected(tail), "{flavor:?} {style:?}");
+                    for y in top..=bottom {
+                        for x in 1..end {
+                            assert_eq!(frame[(x, y)], full.0[(x, y)], "terminal cell ({x}, {y})");
+                        }
+                        if tide {
+                            let tooth = &frame[(end + 1, y)];
+                            assert_eq!(frame[(end, y)].bg, expected(right));
+                            let pair =
+                                if bg == Color::Reset { (outside, bg) } else { (right, outside) };
+                            assert_eq!((tooth.fg, tooth.bg), pair);
+                        }
+                    }
+                    if tide {
+                        let seam = &frame[(4, rect.y)];
+                        assert_ne!(seam.symbol(), " ");
+                        let pair = if bg == Color::Reset { (page, bg) } else { (left, page) };
+                        assert_eq!((seam.fg, seam.bg), pair);
+                    } else {
+                        assert_eq!(
+                            (frame[(4, rect.y)].symbol(), frame[(4, rect.y)].bg),
+                            (" ", page)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn the_editor_above_a_dialog_stays_inside_the_agent_screen() {
     let (mut app, path) = app_live("dialog-on-screen", true);
     let mut shot = live_shot(true);
