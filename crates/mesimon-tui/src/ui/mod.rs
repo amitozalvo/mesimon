@@ -94,17 +94,6 @@ pub(crate) struct RichCache {
     pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
 }
 
-pub(crate) struct Description {
-    pub id: ulid::Ulid,
-    rev: u64,
-    width: usize,
-    cap: usize,
-    flavor: crate::theme::Flavor,
-    profile: crate::theme::Profile,
-    newline: crate::rich::Newline,
-    rows: Vec<Line<'static>>,
-}
-
 pub fn draw(f: &mut Frame, app: &App) {
     crate::frame_clock::set_step_ms(app.tick_ms());
     app.peek_cache.begin_frame();

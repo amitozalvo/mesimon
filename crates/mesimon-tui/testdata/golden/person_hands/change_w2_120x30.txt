@@ -1,30 +1,30 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui                                                      !1
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
   PREVIEW                                                                                  NEEDS YOU                 2
 
-   ! claude raised a hand  >1y                                                             ! Set up a QA lane before ~
-   Set up a QA lane before DONE                                                            ! Have me read risky diffs~
-   Finished work reaches DONE unverified; QA holds it for a second read.
-   Nothing changes until you apply it.                                                     SESSIONS                  1
-
- ▎ ! claude raised a hand  >1y                                                   2 of 2   ⠋ ✻ claude               >1y
- ▎ Have me read risky diffs before they merge
+ ▎ ! claude raised a hand  >1y                                                   2 of 2    ! Set up a QA lane before ~
+ ▎ Have me read risky diffs before they merge                                              ! Have me read risky diffs~
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ▎                                                                                         NOTES                     0
- ▎ ❯ [x] 1  Global CROWN.md ∙ +2 −1 lines           crown rules ∙ every board ∙ unread
- ▎                                                                                         ♛ global CROWN.md  proposed
- ▎   Apply 1 change                                               opens CROWN.md first     ♛ board CROWN.md   none yet
- ▎   Reject                                                                                N new note
- ▎
+ ▎                                                                                         SESSIONS                  1
+ ▎ ❯ [x] 1  Global CROWN.md ∙ 141 → 248 B           crown rules ∙ every board ∙ unread
+ ▎       ~/.local/state/mesimon/CROWN.md                                                  ⠋ ✻ claude               >1y
+ ▎       @@ Verify quality
+ ▎            1  - **Verify quality:** confirm results match the brief
+ ▎       -    2    and hold up before closing a ticket.                                    NOTES                     0
+ ▎       +    2    and hold up before closing a ticket. Hold every ticket that touches
+ ▎       ↳       ci/                                                                       ♛ global CROWN.md  proposed
+ ▎       +    3    or a release script and raise a hand for the person to read its         ♛ board CROWN.md   none yet
+ ▎       ↳       diff.                                                                     N new note
+ ▎            4  - **Keep the person hands-off:** handle routine
+ ▎       does    every crown on this machine reads it, on every board, from its next
+ ▎               turn
+ ▎       claude  “You asked twice this week to see ci/ and release changes first.”           ▀█ ▄▀▀   █▀
+ ▎                                                                                          ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ ▎   Apply 1 change                                               opens CROWN.md first      ███▀▀████▀▀█ █▀████
+ ▎   Reject                                                                                 █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+ ▎                                                                                          ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
  ▎   Clarify…  ask claude a question first                                 shift+enter
-
-
-
-
-
-
  CHANGE  ↑↓ move ∙ enter open ∙ space skip ∙ e edit it yourself ∙ shift+enter ask agent ∙ esc close              ? keys

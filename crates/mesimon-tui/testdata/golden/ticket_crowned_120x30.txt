@@ -1,6 +1,5 @@
- TICKET (T-1)   mesimon › kanban-tui
+ TICKET (T-1) - ♛ Decay treatments   mesimon › kanban-tui
 
- ♛ Decay treatments
  TODO for >1y ∙ created >1y ago
 
 
@@ -14,6 +13,7 @@
     another agent is already writing in this checkout                                      ♛ global CROWN.md  none yet
                                                                                            ♛ board CROWN.md   none yet
                                                                                            N new note
+
 
 
 

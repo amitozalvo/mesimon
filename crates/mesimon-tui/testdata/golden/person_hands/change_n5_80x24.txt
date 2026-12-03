@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui              !1
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -11,7 +10,8 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 4 more rows
+ ▎   ↑ 3 more rows
+ ▎   [x] 1  New column QA ∙ after REVIEW ∙ 2 settings
  ▎   [~] 2  REVIEW ∙ 1 of 2 settings                            acts by itself
  ▎ ❯ [x] 3  New tier verifier ∙ this board
  ▎           Provider                Codex

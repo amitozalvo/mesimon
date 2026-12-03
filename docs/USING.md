@@ -367,10 +367,9 @@ scroll a long line sideways. With no link selected, `enter` edits the note on sc
 saves it and `esc` leaves the editor, both back to the note, and `ctrl-g` opens the text in your
 own editor instead. A card with no description opens the editor straight away. In the new-ticket
 composer, `tab` opens the same editor for the new ticket's description, and `ctrl-s` files the
-ticket. The description is a
-ticket's first note. Every other note is listed under NOTES on the ticket page, whether you
-wrote it with `N` or the ticket's agent wrote it; `j` and `k` walk down to a note and show it.
-Notes are markdown.
+ticket. On the ticket page, the description is the first note under NOTES. Select it with
+`j` and `k` to read it beside the rail, or press Enter on a narrow screen. Notes you write
+with `N` and notes the agent writes follow it. Notes are markdown.
 
 `ctrl-k`, on the board or on a ticket page, lists every link in the ticket's notes and in its
 agent's latest reply: web addresses, files in the ticket's worktree or checkout (with a line

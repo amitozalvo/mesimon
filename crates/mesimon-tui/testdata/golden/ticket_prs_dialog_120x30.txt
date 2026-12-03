@@ -1,12 +1,12 @@
- TICKET (T-5)   mesimon › kanban-tui
+ TICKET (T-5) - Grapheme truncation   mesimon › kanban-tui
 
- Grapheme truncation
  REVIEW for >1y ∙ created >1y ago
  ⎇ msmn/T-5-grapheme-truncation ∙ 2 to merge ∙ m merge
    ✗ PR #43 open ∙ pipeline failed: test-linux ∙ conflicts ∙ changes requested
    ◴ PR #42 open ∙ pipeline running: build (macos-14)
    ◆ MR !7 merged ∙ infra/deploy-api ∙ pipeline passed ∙ in staging, production
     ∙ +1 more
+
   ╭─ PULL REQUESTS ∙ T-5 ∙ 4 ────────────────────────────────────────────────────────────────────────────────────────╮
   │   PR   REPO                TITLE                           STATE      PIPELINE    REVIEW     REACHED     UPDATED │
   │ ✗ #43  amitozalvo/mesimon  The board reads the pager's     open,      failed:     changes                2m ago  │

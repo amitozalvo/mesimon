@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !2
+ TICKET (T-3) - ♛ Fix OSC-11 detection   mesimon › kanban-tui                                                       !2
 
- ♛ Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -16,6 +15,7 @@
                                                                                            ♛ global CROWN.md  none yet
                                                                                            ♛ board CROWN.md   none yet
                                                                                            N new note
+
 
 
 

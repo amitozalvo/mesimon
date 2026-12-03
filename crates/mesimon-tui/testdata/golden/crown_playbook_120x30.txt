@@ -1,20 +1,20 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Fix OSC-11 detection   mesimon › kanban-tui
                            ╭─ ♛ CROWN PLAYBOOK ─────────────────────────────────────────────╮
- ♛ Fix OSC-11 detection    │                                                                │
-  BUG   STAGING  ∙ IN PROGR│   # Crown playbook                                             │
+  BUG   STAGING  ∙ IN PROGR│                                                                │
+                           │   # Crown playbook                                             │
                            │                                                                │
-                           │   - **Own the outcome:** you are in charge of project          │
-  PREVIEW                  │     quality so the person can stay hands-off. Plan and         │SSIONS                  2
-                           │     coordinate here; delegate focused work to its own          │
-    ● working              │     ticket so sessions stay clean and parallel.                │ claude               >1y
-    nothing said yet ∙ the │   - **Write self-contained briefs:** workers don't see         │ bash                 >1y
-                           │     this chat — put the goal, context, constraints, and        │sleep
-                           │     what "done" looks like in each ticket description.         │
-                           │   - **Keep the board clean:** use clear titles, keep cards     │TES                     0
-                           │     in the right columns, park finished workers, and           │
-                           │     avoid ticket clutter so the board stays tidy.              │global CROWN.md  none yet
-                           │   - **Staff smartly:** pick workspace and tier from            │board CROWN.md   none yet
-                           │     `list_board` to match the task (`sleep_agent` frees        │new note
+  PREVIEW                  │   - **Own the outcome:** you are in charge of project          │SSIONS                  2
+                           │     quality so the person can stay hands-off. Plan and         │
+    ● working              │     coordinate here; delegate focused work to its own          │ claude               >1y
+    nothing said yet ∙ the │     ticket so sessions stay clean and parallel.                │ bash                 >1y
+                           │   - **Write self-contained briefs:** workers don't see         │sleep
+                           │     this chat — put the goal, context, constraints, and        │
+                           │     what "done" looks like in each ticket description.         │TES                     0
+                           │   - **Keep the board clean:** use clear titles, keep cards     │
+                           │     in the right columns, park finished workers, and           │global CROWN.md  none yet
+                           │     avoid ticket clutter so the board stays tidy.              │board CROWN.md   none yet
+                           │   - **Staff smartly:** pick workspace and tier from            │new note
+                           │     `list_board` to match the task (`sleep_agent` frees        │
                            │     seats when idle).                                          │
                            │   - **Track state & let wakes work:** keep multi-ticket        │
                            │     plans in a note here (`## Summary` checkboxes show on      │

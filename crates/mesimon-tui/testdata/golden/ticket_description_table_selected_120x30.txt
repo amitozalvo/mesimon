@@ -1,30 +1,30 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
 
-  DESCRIPTION
+  DESCRIPTION                                                                              SESSIONS                  2
 
-   Tables render in columns now.
-
+   Tables render in columns now.                                                          ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
    file       lines  why
 
-   rich.rs      212  a delimiter row under a pipe row makes a table, and each cell
-                     reads inline                                                          SESSIONS                  2
-
-   ticket.rs      0  the band already calls render_on                                     ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
+   rich.rs      212  a delimiter row under a pipe row makes a table, and each cell         NOTES                     2
+                     reads inline
+                                                                                           ≡ description       you >1y
+   ticket.rs      0  the band already calls render_on                                      ≡ Repro steps     agent >1y
+                                                                                           N new note
    tests.rs      31  this one
 
-                                                                                           NOTES                     2
-
-                                                                                           ≡ description       you >1y
-                                                                                           ≡ Repro steps     agent >1y
-                                                                                           N new note
 
 
 
 
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
  jk select session ∙ enter edit note ∙ r rename ∙ d delete ∙ n edit note                                         ? keys

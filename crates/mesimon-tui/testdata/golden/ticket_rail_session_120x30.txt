@@ -1,11 +1,6 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
-
- ▎ The rail cuts a long notes list at its height. ∙ tab hide
- ▎
- ▎ One note per run.
 
 
   PREVIEW                                                                                  SESSIONS                  3
@@ -22,9 +17,14 @@
                                                                                            ≡ run log 2       agent >1y
                                                                                            ≡ run log 3       agent >1y
                                                                                            ≡ run log 4       agent >1y
-                                                                                           ≡ run log 5       agent >1y
-                                                                                           ≡ run log 6       agent >1y
-                                                                                           ≡ run log 7       agent >1y
-                                                                                           ≡ run log 8       agent >1y
-                                                                                           ↓ 156 below
+                                                                                           ↓ 160 below
+
+
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+
  jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n describe                      ? keys

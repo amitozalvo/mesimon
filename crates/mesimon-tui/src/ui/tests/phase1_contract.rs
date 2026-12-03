@@ -91,7 +91,7 @@ fn wide_preview(app: &App, height: u16) -> Vec<String> {
 mod hand_rail;
 
 fn assert_question_ink(cell: &ratatui::buffer::Cell, theme: &Theme) {
-    assert_eq!(cell.bg, theme.bg.unwrap_or(Color::Reset), "question changed the transcript ground");
+    assert_eq!(cell.bg, theme.selected_bg.or(theme.bg).unwrap_or(Color::Reset), "question changed the transcript ground");
     assert!(
         !cell.modifier.intersects(
             Modifier::REVERSED

@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui  !1
+ TICKET (T-5) - Print the winter catalogue   mesimon › kanban-tui           !1
 
- Print the winter catalogue
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -21,4 +20,5 @@
  ▎   2  Silk
  ▎
  ▎   Clarify…  ask agy a question first                            shift+enter
+
  ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note                 ? keys

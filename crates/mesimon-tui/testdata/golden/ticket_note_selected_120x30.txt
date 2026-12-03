@@ -1,23 +1,15 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
 
-  NOTE
+  NOTE                                                                                     SESSIONS                  2
 
-   Repro steps
-
+   Repro steps                                                                            ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
    1. open the board
    2. press p
-   3. watch the peek
-                                                                                           SESSIONS                  2
-
-                                                                                          ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
-
-
-                                                                                           NOTES                     2
+   3. watch the peek                                                                       NOTES                     2
 
                                                                                            ≡ description       you >1y
                                                                                            ≡ Repro steps     agent >1y
@@ -26,5 +18,13 @@
 
 
 
+
+
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
  jk select session ∙ enter edit note ∙ r rename ∙ d delete ∙ n edit note                                         ? keys

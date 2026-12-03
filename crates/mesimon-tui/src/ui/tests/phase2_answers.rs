@@ -1120,7 +1120,7 @@ fn the_lit_ask_alone_keeps_its_ink_and_its_ground_is_the_pages() {
     let (bx, by) = spot_of(&lines, "▎ ! agy raised a hand");
     assert_eq!(lit[(bx, by)].fg, theme.attn, "the bar wears the needs-you colour");
     let (qx, qy) = spot_of(&lines, PAPER);
-    assert_eq!(lit[(qx, qy)].bg, theme.bg.unwrap(), "the ask is on the page's ground");
+    assert_eq!(lit[(qx, qy)].bg, theme.selected_bg.unwrap(), "the ask is on the content ground");
     let (ox, oy) = spot_of(&lines, RUN);
     assert_ne!(lit[(ox, oy)].fg, theme.attn, "the other ask recedes");
     let (rx, ry) = spot_of(&lines, "SESSIONS");

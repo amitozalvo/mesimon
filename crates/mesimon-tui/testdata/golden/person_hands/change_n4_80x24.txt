@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui              !1
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -20,5 +19,6 @@
  ▎       +    4  - raise a hand before any merge that touches ci/ or a release
  ▎       ↳       script
  ▎            5  - **Workflow & conventions:**
- ▎   ↓ 7 more rows
+ ▎       does    this board's crown reads it, from its next turn
+ ▎   ↓ 6 more rows
  CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ e edit it yourself         ? keys

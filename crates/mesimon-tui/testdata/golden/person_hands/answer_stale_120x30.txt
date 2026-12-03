@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui
+ TICKET (T-5) - Print the winter catalogue   mesimon › kanban-tui
 
- Print the winter catalogue
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -16,6 +15,7 @@
  ▎ ❯ Close                                                                         esc
  ▎
  ▎   c copy your words
+
 
 
 

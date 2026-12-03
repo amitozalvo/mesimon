@@ -1,13 +1,13 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui                                                         !1
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
 
 
   PREVIEW                                                                                  SESSIONS                  2
 
-    ● working    ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮             >1y
-    nothing said │ MOVE AROUND                   TICKETS                 SESSIONS                    │             >1y
+    ● working                                                                             ⠋ ✻ claude               >1y
+    nothing said ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮             >1y
+                 │ MOVE AROUND                   TICKETS                 SESSIONS                    │
                  │   jk        select session      c         copy id       enter     focus           │
                  │   q         board               C         collect       !         terminal        │
                  │                                 ^o        crown         x         sleep           │

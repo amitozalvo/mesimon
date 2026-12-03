@@ -59,10 +59,6 @@ pub enum PrefKey {
     /// Board Enter opens the ticket page by default. The agent option goes
     /// directly to the agent. This preference belongs to the machine.
     EnterTicketPage,
-    /// The ticket page shows its description whole, or folded to its first
-    /// row (T-1302): `tab` on the page flips it, for every ticket at once.
-    /// On by default; about how the person reads, so the machine's alone.
-    PageDescription,
     Notify,
     NotifyDone,
     NotifyFocused,
@@ -166,7 +162,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 58] = [
+    pub const ALL: [PrefKey; 57] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -190,7 +186,6 @@ impl PrefKey {
         PrefKey::KeepAwakeRemote,
         PrefKey::IdleSnake,
         PrefKey::EnterTicketPage,
-        PrefKey::PageDescription,
         PrefKey::Notify,
         PrefKey::NotifyDone,
         PrefKey::NotifyFocused,
@@ -253,7 +248,6 @@ impl PrefKey {
             PrefKey::KeepAwakeRemote => "keep_awake_remote",
             PrefKey::IdleSnake => "snake_while_idle",
             PrefKey::EnterTicketPage => "enter_opens_ticket_page",
-            PrefKey::PageDescription => "ticket_page_description",
             PrefKey::Notify => "notify",
             PrefKey::NotifyDone => "notify_done",
             PrefKey::NotifyFocused => "notify_focused",
@@ -348,7 +342,6 @@ impl PrefKey {
                 | PrefKey::KeepAwakeRemote
                 | PrefKey::IdleSnake
                 | PrefKey::EnterTicketPage
-                | PrefKey::PageDescription
                 | PrefKey::ReleaseChannel
         )
     }
@@ -379,7 +372,6 @@ impl PrefKey {
             PrefKey::KeepAwakeRemote => "keep awake for remote control",
             PrefKey::IdleSnake => "snake while idle",
             PrefKey::EnterTicketPage => "enter on a card",
-            PrefKey::PageDescription => "description on the ticket page",
             PrefKey::Notify => "notifications",
             PrefKey::NotifyDone => "notify when a turn lands",
             PrefKey::NotifyFocused => "notify while focused",
@@ -484,7 +476,6 @@ mod tests {
                 PrefKey::KeepAwakeRemote,
                 PrefKey::IdleSnake,
                 PrefKey::EnterTicketPage,
-                PrefKey::PageDescription,
                 PrefKey::NotifyVia,
                 PrefKey::Peek,
                 PrefKey::CrownLightning,

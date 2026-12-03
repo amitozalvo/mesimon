@@ -1,23 +1,23 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
 
-  NOTE
+  NOTE                                                                                     SESSIONS                  2
 
-   Proposal page                                                                           SESSIONS                  2
-
-   https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5                                      ⠋ ✻ claude               >1y
+   Proposal page                                                                          ⠋ ✻ claude               >1y
                                                                                           ◦ $ bash                 >1y
-   Version 3
+   https://claude.ai/artifact/RWfPVrDvhvgACrULc67Qk5
 
-                                                                                           NOTES                     4
+   Version 3                                                                               NOTES                     4
 
                                                                                            ≡ description       you >1y
                                                                                            ↗ Proposal page   agent >1y
                                                                                            ▤ Walkthrough     agent >1y
-                                                                                           ↓ 1 below
+                                                                                           ≡ Summary         agent >1y
+                                                                                           N new note
+
+
 
 
 

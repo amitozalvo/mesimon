@@ -1,13 +1,13 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Fix OSC-11 detection
 
- ♛╭─ ♛ CROWN PLAYBOOK ───────────────────────────────────╮
+  ╭─ ♛ CROWN PLAYBOOK ───────────────────────────────────╮
   │                                                      │
   │   # Crown playbook                                   │
   │                                                      │
   │   - **Own the outcome:** you are in charge of        │
-  │     project quality so the person can stay           │
- ⠋│     hands-off. Plan and coordinate here; delegate    │
- ◦│     focused work to its own ticket so sessions stay  │
+ ⠋│     project quality so the person can stay           │
+ ◦│     hands-off. Plan and coordinate here; delegate    │
+  │     focused work to its own ticket so sessions stay  │
   │     clean and parallel.                              │
   │   - **Write self-contained briefs:** workers don't   │
   │     see this chat — put the goal, context,           │

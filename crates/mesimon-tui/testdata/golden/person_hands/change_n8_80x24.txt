@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -19,6 +18,7 @@
      before DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier
      (board); board crown instructions
      skipped: REVIEW free_worktree on
+
 
 
  jk select row ∙ u undo setup ∙ r rename ∙ d delete                      ? keys

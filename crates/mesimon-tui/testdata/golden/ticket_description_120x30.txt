@@ -1,14 +1,6 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
-
- ▎ What changed ∙ tab hide
- ▎
- ▎ The OSC-11 query now runs once, before raw mode, and the answer is cached for the session.
- ▎
- ▎ • detect.rs asks the terminal, then hands the flavor to Theme::new
- ▎ • the goldens moved with it~
 
 
   PREVIEW                                                                                  SESSIONS                  2
@@ -26,5 +18,13 @@
 
 
 
+
+
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
  jk select session ∙ enter focus ∙ r rename ∙ d delete ∙ n describe                                              ? keys

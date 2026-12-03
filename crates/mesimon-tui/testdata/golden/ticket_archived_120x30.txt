@@ -1,6 +1,5 @@
- TICKET (T-7)   mesimon › kanban-tui
+ TICKET (T-7) - Painted accent bar   mesimon › kanban-tui
 
- Painted accent bar
  DONE for >1y ∙ created >1y ago ∙ archived
 
 
@@ -8,6 +7,7 @@
 
     sleeping                                                                              z $ bash                 >1y
     its pane is gone, and the pane was the record
+
 
 
 

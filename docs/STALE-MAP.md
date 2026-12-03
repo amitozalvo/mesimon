@@ -59953,3 +59953,12 @@ Four frame tests reproduced the failures on the earlier patch. They cover openin
 output, a newline and wrapped draft, folding and reopening, an actual send with sending and
 delivered snapshots, live capture catching up during an edit, and a 120×24 → 120×36 → 120×24
 resize. The existing reading tests check tail following, paging, and navigation.
+## The ticket title and rename share the title bar (T-1729)
+
+The ticket key precedes the title. Rename borrows the breadcrumb and secondary
+marks' cells while retaining the attention count and the crown's right-hand
+label. The description is read from Notes, so its length no longer reserves
+rows above the rail. Ticket facts and rail share page ground. Painting both
+on the former info band's elevation erased selection between two attention
+rows. The content uses the other ground, with code and person turns set apart
+and live terminal cells retaining their own colours.

@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -16,6 +15,7 @@
  ╰─▸ You applied it  >1y
      Applied 1 of 1.
      applied: tag QA in group 2
+
 
 
 

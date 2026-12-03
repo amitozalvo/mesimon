@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui  !1
+ TICKET (T-5) - CSV export for the accountant   mesimon › kanban-tui                                                !1
 
- CSV export for the accountant
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -21,10 +20,11 @@
    • Invoice 1002: unit price 9.85, net 39.40, tax 6.70.
    • Invoice 1003: unit price 9.85, net 39.40, tax 6.70.
    • Invoice 1004: unit price 9.85, net 39.40, tax 6.70.
-   • Invoice 1005: unit price 9.85, net 39.40, tax 6.70.                                    ▀█ ▄▀▀   █▀
-   • Invoice 1006: unit price 9.85, net 39.40, tax 6.70.                                    ▄▀▀▀▄▄▄▄▄▀▀▄
-   • Invoice 1007: unit price 9.85, net 39.40, tax 6.70.                                    ████████████
-   • Invoice 1008: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
-   • Invoice 1009: unit price 9.85, net 39.40, tax 6.70.~                                   ▀▀▀▀▀▀▀▀▀▀▀▀
+   • Invoice 1005: unit price 9.85, net 39.40, tax 6.70.
+   • Invoice 1006: unit price 9.85, net 39.40, tax 6.70.                                    ▀█ ▄▀▀   █▀
+   • Invoice 1007: unit price 9.85, net 39.40, tax 6.70.                                    ▄▀▀▀▄▄▄▄▄▀▀▄
+   • Invoice 1008: unit price 9.85, net 39.40, tax 6.70.                                    ████████████
+   • Invoice 1009: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
+   • Invoice 1010: unit price 9.85, net 39.40, tax 6.70.~                                   ▀▀▀▀▀▀▀▀▀▀▀▀
 
  X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys

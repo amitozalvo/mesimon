@@ -1,14 +1,14 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
 
 
-  PREVIEW                                                              { } page preview    SESSIONS                  2
+  PREVIEW                                                                                  SESSIONS                  2
 
- ❯ Fix the login redirect loop.                                                           ⠋ ✻ claude               >1y
-                                                                                          ◦ $ bash                 >1y
-   claude  >1y                                                                             x sleep
+   you  >1y                                                                               ⠋ ✻ claude               >1y
+ ❯ Fix the login redirect loop.                                                           ◦ $ bash                 >1y
+                                                                                           x sleep
+   claude  >1y
    Found it: the refresh sets the cookie path to /api. Fixed, with a test.
 
    ♛ crown moved this ticket to REVIEW  >1y

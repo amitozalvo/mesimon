@@ -2563,22 +2563,6 @@ impl Theme {
         (' ', Style::default().bg(colour))
     }
 
-    /// The ticket page's description bar: the card's neutral cursor bar at a
-    /// quarter of the width (author 2026-09-03, "reduce thickness"). A
-    /// painted cell has one width, so thinner means a glyph — `▎` U+258E in
-    /// the bar's colour, drawn over whatever surface the row is on. The
-    /// ladder tiers draw `|`, their thin stroke. Terminal.app uses a painted
-    /// cell: its font block can leave gaps between consecutive rows.
-    pub fn desc_bar(&self) -> (char, Style) {
-        if self.profile == Profile::Mono || self.profile == Profile::Ansi8 {
-            return ('|', Style::default());
-        }
-        if self.block_gaps {
-            return (' ', Style::default().bg(self.bar_cursor));
-        }
-        ('▎', Style::default().fg(self.bar_cursor))
-    }
-
     /// The underline one cell of the row wears for `count` (T-696): the
     /// done share of `cells` as the run, the rest as the track, by
     /// [`Theme::summary_under`]. `None` where the tier draws none.

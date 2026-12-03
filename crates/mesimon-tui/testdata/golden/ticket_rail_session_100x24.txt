@@ -1,11 +1,6 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
-
- ▎ The rail cuts a long notes list at its height. ∙ tab hide
- ▎
- ▎ One note per run.
 
 
   SESSIONS                                                                                       3
@@ -18,7 +13,12 @@
   NOTES                                                                                        165
 
   ≡ description                                                                            you >1y
-  ↓ 164 below
+  ≡ run log 1                                                                            agent >1y
+  ≡ run log 2                                                                            agent >1y
+  ≡ run log 3                                                                            agent >1y
+  ≡ run log 4                                                                            agent >1y
+  ≡ run log 5                                                                            agent >1y
+  ↓ 159 below
    › rebase onto main
    now  shift+tab
  ASK  enter send ∙ esc cancel ∙ ^o attach file ∙ ^] keep draft ∙ tab expand

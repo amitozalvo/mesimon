@@ -1,6 +1,5 @@
- TICKET (T-2)   mesimon › kanban-tui
+ TICKET (T-2) - Keymap validator   mesimon › kanban-tui
 
- Keymap validator
  TODO for >1y ∙ created >1y ago
  idle ∙ 1 task ∙ >1y
 
@@ -9,6 +8,7 @@
 
     monitoring                                                                            ⠒ ✻ claude               >1y
     it left no transcript                                                                  x sleep
+
 
 
 

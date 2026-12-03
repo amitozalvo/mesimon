@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui
+ TICKET (T-5) - Grapheme truncation   mesimon › kanban-tui
 
- Grapheme truncation
  REVIEW for >1y ∙ created >1y ago
  Desk · asleep
 
@@ -9,6 +8,7 @@
 
     done                                                                                  ✓ ✻ claude               >1y
     it left no transcript                                                                  x sleep
+
 
 
 

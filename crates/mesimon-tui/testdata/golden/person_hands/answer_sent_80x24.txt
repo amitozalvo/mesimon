@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui  !1
+ TICKET (T-5) - Print the winter catalogue   mesimon › kanban-tui           !1
 
- Print the winter catalogue
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -10,6 +9,10 @@
   ! How many copies should we print?
   ! What should the back cover say?
 
+  SESSIONS                                                                   1
+
+ ✓ ᐱ agy                                                                   >1y
+
   PREVIEW
 
  ▎ ! agy raised a hand  >1y ∙ sending to agy
@@ -18,7 +21,4 @@
  ╰─▸ Your answer  >1y
      Recycled matte
      Note: The client wants it premium.
-
-
-
  jk select row ∙ r rename ∙ d delete                                     ? keys

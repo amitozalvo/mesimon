@@ -1,10 +1,4 @@
-//! The ticket screen skeleton (07 §14, reshaped by dogfood 2026-08-30).
-//! Header is a breadcrumb — `mesimon › repo › title` — with the needs-you
-//! glyph + count beside the repo name (same accent as the board), and one
-//! quiet identity line (short key ∙ column ∙ created) instead of the full
-//! board strip. `r` edits the title in place. Nothing separates the header
-//! from the body but a breathing row — no band, no rule (L1); the zone
-//! divider is a 2-cell gap.
+//! Ticket title and facts, with a selection rail beside the preview on wide terminals.
 
 pub(crate) mod answers;
 mod ground;
@@ -79,17 +73,8 @@ pub(super) fn rail_w(width: u16, detail: bool) -> u16 {
 /// terminal still names where the ticket's code lives.
 const WT_BRANCH_FLOOR: usize = 16;
 
-/// The description block's ceiling in rows; the zone below still has to
-/// read. A third of the body, and never more than this.
-const DESC_MAX_ROWS: usize = 8;
-
-/// The note or `CROWN.md` file the preview zone is reading, and which of the
-/// ticket's notes it is: the first one IS the description
-/// (`Ticket::description`), and while the zone holds it the band above says
-/// nothing (T-344), so the heading is what carries the role. The note's own
-/// NAME is never the heading — a note's name is its body's first line, so a
-/// heading spelling it would put the same words in the row under it, which is
-/// the duplication this ticket is about at one surface's scale.
+/// Documents use their role as the heading. A note's name already appears
+/// as the first line of its body.
 enum DocView<'a> {
     Note {
         meta: &'a NoteMeta,
@@ -311,31 +296,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let mut page_zone: Option<Rect> = None;
     // Where PREVIEW draws, for the lit ask's recede and its sheet (T-1607).
     let mut preview_area: Option<Rect> = None;
-    // ---- row 0: the header (chip + breadcrumb, `chrome::draw_header`);
-    // row 2: the TITLE, the page's own headline (T-158 — it lived only in
-    // the breadcrumb before). `r` edits it right here (hardware cursor,
-    // tail kept visible).
-    let header = Rect { x: area.x, y: area.y, width: area.width, height: 1 };
-    chrome::draw_header(f, header, app, None);
-    // The crown's word while its bolt is lit (T-1162): which crown did what
-    // to this ticket, or what the crown's words did across boards.
-    if let Some(label) = crate::strike::page_label(app, ticket_id, (app.now)()) {
-        let (x, y) = crate::strike::page_label_at(header, &label);
-        let rect = Rect { x, y, width: header.right().saturating_sub(x), height: 1 };
-        f.render_widget(Paragraph::new(Span::styled(label, theme.crown_text())), rect);
-    }
-    // The header SECTION — title, state line, description — is a band on the
-    // elevated surface (author 2026-09-03: "more distinctive"), read in the
-    // `sel` ramp; the chip row above and the zones below stay on the page
-    // ground. Where the profile paints no elevation the section keeps its
-    // shape on the ground in the `rest` ramp.
-    let (band, ink) = match theme.selected_bg {
-        Some(bg) => (Style::default().bg(bg), &theme.sel),
-        None => (Style::default(), &theme.rest),
-    };
+    let ink = &theme.rest;
     let d1 = Style::default().fg(ink.dim1);
     let d2 = Style::default().fg(ink.dim2);
-    let title_budget = (area.width as usize).saturating_sub(2);
     let editing = match &app.mode {
         Mode::Input { purpose: InputPurpose::Rename { id }, buffer } if *id == ticket_id => {
             Some(buffer)
@@ -636,144 +599,43 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // Those rows are `^h`'s to a click (T-759): under the pad, the title
     // and the state line, and the branch row when there is one.
     if !pr_rows.is_empty() {
-        let y = area.y + 4 + u16::from(workspace.is_some());
+        let y = area.y + 3 + u16::from(workspace.is_some());
         let rect = Rect { x: area.x, y, width: area.width, height: pr_rows.len() as u16 };
         app.hits.borrow_mut().record(rect.intersection(area), crate::mouse::Target::Prs(ticket_id));
     }
 
-    // Breathing row between the header and the title (06 §5.5); the state
-    // line sits directly under the title, the way a card's meta row does.
-    // No band under it: the ticket header ends with its metadata (author
-    // 2026-08-30).
-    // ONE band for the whole header section (author 2026-09-03, third pass):
-    // pad, title, state line, the workspace row when there is one, one blank
-    // row, the description, pad — every row painted edge to edge with real
-    // space cells, because an empty `Line` paints nothing. The description is the card's body inside it:
-    // `[pad 1][bar 1][pad 1][text]`, the bar the card's NEUTRAL cursor-weight
-    // bar thinned to a quarter cell (`Theme::desc_bar`; no tag tints — the
-    // state line already names the tags), the text in
-    // the `sel` ramp with code sunk to the page ground (`Surface::Elevated`).
-    // Rich text, capped: what the ticket IS reads before what its sessions
-    // are doing. No heading over it; it is the ticket's own words.
-    //
-    // And it is CONTEXT, which is what decides when it is drawn at all
-    // (T-344): the excerpt says what the ticket is while the zone beside it
-    // reads something else. On a note row the zone is reading the notes —
-    // and the description is the first of them — so the band would be
-    // holding a truncated copy of the very words the zone has whole. It
-    // gives its rows up there, and only its rows: the rail keeps the `y` it
-    // had, so the space comes back on the LEFT and the row under the cursor
-    // does not move as the cursor walks into the notes.
     let two_zone = area.width >= TWO_ZONE_MIN_W;
     app.page_zone.set(two_zone);
-    // What the zone draws for a ghost row is this frame's to say (T-1557):
-    // nothing until its branch below draws it.
     app.set_ghost_drawn(None);
-    let reading_note = two_zone
-        && matches!(row, Some(RailRow::Note(_) | RailRow::CrownDoc(_) | RailRow::CrownGhost(_)));
-    let body_rows = (area.height as usize).saturating_sub(7 + wt_row as usize);
-    // `tab` folds the description to its first row (T-1302), one choice
-    // for every ticket: the cut's `~` says there is more, and the row goes
-    // a step quieter, the band's context rather than its body. A
-    // description of one row has nothing to give up, so it neither folds
-    // nor wears the hint.
-    //
-    // The fold is the ticket's whatever row the rail holds: on a note row
-    // the band gives its rows up (T-344) and the rail must stay where it
-    // was, so only the key and its hint stand down there.
-    let desc_w = (area.width as usize).saturating_sub(4);
-    let cap = DESC_MAX_ROWS.min(body_rows / 3).max(1);
-    let mut desc: Vec<Line<'static>> = ticket
-        .description()
-        .and_then(|m| Some((m, app.note_text(m)?)))
-        .map(|(meta, text)| {
-            let surface = if theme.selected_bg.is_some() {
-                crate::rich::Surface::Elevated
-            } else {
-                crate::rich::Surface::Ground
-            };
-            let newline = Newline::of_note(meta);
-            let mut cache = app.description_cache.borrow_mut();
-            if let Some(d) = cache.as_ref().filter(|d| {
-                d.id == meta.id
-                    && d.rev == meta.rev
-                    && d.width == desc_w
-                    && d.cap == cap
-                    && d.flavor == theme.flavor
-                    && d.profile == theme.profile
-                    && d.newline == newline
-            }) {
-                return d.rows.clone();
-            }
-            let rows = crate::rich::render_on(text, desc_w, cap, theme, surface, newline);
-            *cache = Some(super::Description {
-                id: meta.id,
-                rev: meta.rev,
-                width: desc_w,
-                cap,
-                flavor: theme.flavor,
-                profile: theme.profile,
-                newline,
-                rows: rows.clone(),
-            });
-            rows
-        })
-        .unwrap_or_default();
-    let can_fold = desc.len() > 1;
-    let folds = can_fold && !reading_note;
-    app.set_page_desc_folds(folds);
-    if can_fold && !app.prefs.page_description {
-        desc.truncate(1);
-        crate::rich::mark_cut(&mut desc, desc_w, theme);
-        for row in &mut desc {
-            for span in &mut row.spans {
-                span.style = span.style.fg(ink.dim2);
-            }
-        }
-    }
-    // The fold's hint ends the description's first row, folded or whole
-    // (author: "hint should be first line of the description, not the
-    // title"); a first row too long to leave it room is cut to the `~`.
-    let ctx = app.frame_ctx();
-    let fold_hint = keymap::binding_for(keymap::Scope::Ticket, keymap::Verb::FoldDescription, &ctx)
-        .filter(|_| folds);
-    if let (Some(b), Some(first)) = (fold_hint, desc.first_mut()) {
-        let mut hint = vec![Span::styled(" ∙ ".to_string(), Style::default().fg(ink.dim3))];
-        hint.extend(chrome::hint_spans(&[b], &ctx, ink, desc_w));
-        let hint_w = super::spans_width(&hint);
-        if super::spans_width(&first.spans) + hint_w > desc_w {
-            crate::rich::clip(&mut first.spans, desc_w.saturating_sub(hint_w + 1));
-            first.spans.push(Span::styled("~".to_string(), Style::default().fg(ink.dim2)));
-        }
-        if super::spans_width(&first.spans) + hint_w <= desc_w {
-            first.spans.extend(hint);
-        }
-    }
-    // The description's rows plus its bottom pad; the blank over it is the
-    // band's own last fixed row. `extra` is the room the block OWNS — what
-    // the rail is placed under, drawn or not — and `shown` is what the band
-    // spends of it this frame.
-    let extra = if desc.is_empty() { 0 } else { desc.len() as u16 + 1 };
-    let shown = if reading_note { 0 } else { extra };
+    let header = Rect { height: 1, ..area };
+    let crowned = app.board.is_crowned(ticket_id);
+    let mark = if crowned {
+        format!("{} ", crate::glyphs::crown(theme.glyph_tier()))
+    } else {
+        String::new()
+    };
+    let lead = pad + mark.width();
+    let title_area = chrome::ticket_header(f, app, header, ticket, editing.is_some(), lead);
+    let title_budget = usize::from(title_area.width).saturating_sub(lead);
     let title_row = match editing {
         Some(buf) => {
             let budget = title_budget.saturating_sub(1);
             let (shown, cx) = edit_window(buf.as_str(), buf.width_before_cursor(), budget);
-            let at = (area.x + (1 + cx).min(area.width - 1), area.y + 2);
-            f.set_cursor_position(at);
-            super::field_spot(app, area, at);
-            Line::from(vec![Span::raw(" "), Span::styled(shown, title_style)])
+            let x = title_area.x + (lead as u16).min(title_area.width);
+            let field = Rect { x, width: title_area.right() - x, ..title_area };
+            if field.width > 0 {
+                let at = (field.x + cx.min(field.width - 1), field.y);
+                f.set_cursor_position(at);
+                super::field_spot(app, field, at);
+            }
+            Line::from(vec![
+                Span::raw(" ".repeat(pad)),
+                Span::styled(mark, theme.crown_text()),
+                Span::styled(shown, title_style),
+            ])
         }
         None => {
-            // The holder wears the crown's mark before its title, as its card
-            // does (T-597) — the page's only word on the crown.
-            let crowned = app.board.is_crowned(ticket_id);
-            let mark = if crowned {
-                format!("{} ", crate::glyphs::crown(theme.glyph_tier()))
-            } else {
-                String::new()
-            };
-            let title = truncate(&ticket.title, title_budget.saturating_sub(mark.width()));
+            let title = truncate(&ticket.title, title_budget);
             let mut spans = vec![Span::raw(" ".repeat(pad))];
             // The holder's title rests in the crown's tint, as its card's does
             // (T-442), and `^o` here sweeps it there from the plain ink on the
@@ -795,7 +657,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         cells: mark.width() + title.width(),
                         before: title_style,
                         after: rest,
-                        surface: band.bg.or(theme.bg),
+                        surface: theme.bg,
                     };
                     let mark_run = CrownSweep { before: cs, after: cs, ..run };
                     spans.extend(super::card::swept_spans(theme, &mark_run, &mark, 0));
@@ -811,61 +673,21 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             Line::from(spans)
         }
     };
-    let mut rows = vec![Line::default(), title_row, ident];
+    let title_row = if doomed { title_row.style(theme.delete_row()) } else { title_row };
+    f.render_widget(Paragraph::new(title_row), title_area);
+    let mut rows = vec![Line::default(), ident];
     rows.extend(workspace);
     rows.extend(pr_rows);
     rows.extend(held);
     rows.push(header_pad);
-    if !desc.is_empty() && !reading_note {
-        let (bar_ch, bar_style) = theme.desc_bar();
-        for row in desc {
-            let mut spans =
-                vec![Span::raw(" "), Span::styled(bar_ch.to_string(), bar_style), Span::raw(" ")];
-            spans.extend(row.spans);
-            rows.push(Line::from(spans));
-        }
-        rows.push(Line::default());
-    }
-    let head: Vec<Line<'static>> = rows
-        .into_iter()
-        .enumerate()
-        .map(|(i, mut l)| {
-            let used: usize = super::spans_width(&l.spans);
-            l.spans.push(Span::raw(" ".repeat((area.width as usize).saturating_sub(used))));
-            // Row 1 is the title row; lit, it takes the deletion ground, and
-            // faded, the page's own.
-            if doomed && i == 1 {
-                l.style(theme.delete_row())
-            } else if fading && i == 1 {
-                l.style(Style::default())
-            } else {
-                l.style(band)
-            }
-        })
-        .collect();
     f.render_widget(
-        Paragraph::new(head),
-        Rect {
-            x: area.x,
-            y: area.y + 1,
-            width: area.width,
-            height: (4 + wt_row + shown).min(area.height.saturating_sub(1)),
-        },
+        Paragraph::new(rows),
+        Rect { y: area.y + 1, height: (3 + wt_row).min(area.height.saturating_sub(1)), ..area },
     );
-
-    // ---- body zones -------------------------------------------------------
-    // One breathing row under the band (06 §5.5) before the zones.
-    // header 1 + band 4 + breathing 1 + footer 1, plus the workspace row
-    // (T-346) and the description rows.
-    // The RAIL is placed under the block the ticket owns (`extra`), never
-    // under the one this frame drew (`shown`): a band that gave its rows to
-    // the zone must not carry the list under the cursor up with it (T-344).
-    // The workspace row is in neither group — it is drawn whenever it exists,
-    // so both zones start under it.
-    let rail_y = area.y + 6 + wt_row + extra;
-    let mut rail_h = area.height.saturating_sub(7 + wt_row + extra);
-    let body_y = area.y + 6 + wt_row + shown;
-    let body_h = area.height.saturating_sub(7 + wt_row + shown);
+    let body_y = area.y + 5 + wt_row;
+    let body_h = area.height.saturating_sub(6 + wt_row);
+    let rail_y = body_y;
+    let mut rail_h = body_h;
     // The ask field (T-476): the board card's Shift+Enter field, on the page
     // that shows the same ticket. The card's hangs UNDER the card because the
     // card is what names where the words go; here the whole page names it,
@@ -956,10 +778,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             Some(RailRow::Hand(_)) => asker,
             _ => None,
         };
-        // A note or `CROWN.md` row: the document itself, whole, once it has
-        // been fetched, and which of the ticket's notes it is — the first one
-        // IS the description, and with the band quiet the heading is what says
-        // so.
         let doc_view = match row {
             Some(RailRow::Note(n)) => Some(DocView::Note {
                 meta: n,
@@ -1342,6 +1160,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     height: room as u16,
                 };
                 f.render_widget(Paragraph::new(rows), rect);
+                content_ground(f, rect, theme, None);
                 preview_area = Some(rect);
                 app.tip_area.replace(Some(crate::ui::TipArea::of(
                     rect,
@@ -1364,6 +1183,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     height: room as u16,
                 };
                 f.render_widget(Paragraph::new(rows), rect);
+                content_ground(f, rect, theme, None);
                 preview_area = Some(rect);
                 // Key tips hang over the transcript, below the preview heading.
                 let first = top + if room >= 6 { 2 } else { 1 };
@@ -1387,7 +1207,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // by carrying prio 0 — the merge conversation happens on the identity
     // line, next to the branch state it acts on).
     let footer =
-        if status.is_empty() { vec![chrome::footer_line(app, area.width)] } else { status };
+        if status.is_empty() { vec![chrome::ticket_footer(app, area.width)] } else { status };
     f.render_widget(
         Paragraph::new(footer),
         Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: footer_height },
@@ -1395,6 +1215,27 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     answers::overlay(f, app, preview_area, two_zone);
     if let Some(zone) = page_zone {
         crate::strike::draw_page(f, app, ticket_id, zone);
+    }
+}
+
+/// Exchange the two neutral surfaces within the content. Existing code spans
+/// and person turns keep their contrast; terminal cells retain their own ground.
+fn content_ground(f: &mut Frame, area: Rect, theme: &crate::theme::Theme, terminal: Option<Rect>) {
+    let Some(raised) = theme.selected_bg else { return };
+    let base = theme.bg.unwrap_or(Color::Reset);
+    let buf = f.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if terminal.is_some_and(|r| r.contains((x, y).into())) {
+                continue;
+            }
+            let cell = &mut buf[(x, y)];
+            if cell.bg == base {
+                cell.bg = raised
+            } else if cell.bg == raised {
+                cell.bg = base
+            }
+        }
     }
 }
 
@@ -1435,11 +1276,6 @@ fn draw_preview(
     // The conversation's jump pill (T-1174) and the row it stands on, drawn
     // over the zone's rows once they are.
     let mut pill: Option<(u16, Line<'static>)> = None;
-    // The word names what the zone is holding, in the page's own heading
-    // vocabulary: PREVIEW for a session, because neither a transcript tail
-    // nor a pane capture is the record (author 2026-09-01) — and, since
-    // T-344, DESCRIPTION or NOTE for a note, because a note in this zone IS
-    // the whole document and the band above has stopped saying which.
     let heading = |word: &str, sub: Option<&str>| -> Line<'static> {
         let ctx = app.frame_ctx();
         let keys = keymap::binding_for(keymap::Scope::Ticket, keymap::Verb::PageDown, &ctx)
@@ -1513,6 +1349,7 @@ fn draw_preview(
                 lines[0] = heading(w, sub);
             }
             f.render_widget(Paragraph::new(lines), area);
+            content_ground(f, area, theme, None);
             return (used, None);
         };
         if tail.is_empty() {
@@ -1545,9 +1382,7 @@ fn draw_preview(
     } else if let Some(DocView::Note { meta, text, description }) = doc_view {
         // A note, whole: the same rich text as a reply, paged the same way,
         // keyed to the note and its revision so an agent's rewrite starts
-        // the page at the top. This is the ticket's reading surface now —
-        // the band gave the description's rows up to reach it (T-344) — so
-        // the heading says which of the two a note row is.
+        // the page at the top.
         word = Some(if description { "DESCRIPTION" } else { "NOTE" });
         lines.push(Line::default());
         lines.push(Line::default());
@@ -2115,6 +1950,7 @@ fn draw_preview(
                 rule: None,
             },
         };
+        content_ground(f, area, theme, app.live_rect.get());
         return ((field_y - area.y) as usize, Some(composer));
     } else if history_pending || record.is_some_and(|r| app.live_pending(r)) {
         // The pane's first capture is on its way (T-1156): the zone holds
@@ -2303,12 +2139,14 @@ fn draw_preview(
     if let Some(ticket) = foot.and_then(|id| app.board.ticket(id)) {
         let rows = foot_rows(app, ticket.id, area, ask_boxed);
         if lines.len() + rows.len() <= h && area.width >= 12 {
-            lines.resize(h - rows.len(), Line::default());
-            lines.extend(rows);
             if let Some(w) = word {
                 lines[0] = heading(w, sub);
             }
             f.render_widget(Paragraph::new(lines), area);
+            content_ground(f, area, theme, None);
+            let foot =
+                Rect { y: area.bottom() - rows.len() as u16, height: rows.len() as u16, ..area };
+            f.render_widget(Paragraph::new(rows), foot);
             let right = area.x + area.width;
             let words_x = (area.x + FOOT_WORDS - 1).min(right - 1);
             let composer = Composer { x: area.x, words_x, right, bare: false, rule: Some('-') };
@@ -2334,6 +2172,7 @@ fn draw_preview(
     if let Some((y, pill)) = pill.filter(|_| app.rail_hand().is_none()) {
         draw_foot_pill(f, app, area, y, pill);
     }
+    content_ground(f, area, theme, None);
     (used, None)
 }
 
@@ -5846,12 +5685,6 @@ fn draw_rail(
                 .unwrap_or_default();
             let tail = format!("{who} {age}");
             let budget = w.saturating_sub(4 + tail.width() + 1);
-            // The first note IS the description (`Ticket::description`), and
-            // a note's name is its body's first line — so this row spent its
-            // cells repeating words the band above was already showing. It
-            // says its ROLE instead (T-344): what the row is, not what it
-            // opens with, which is the one thing about it the page says
-            // nowhere else.
             let label = if j == 0 { "description" } else { n.name.as_str() };
             let name = truncate(label, budget);
             let name_style = if selected {

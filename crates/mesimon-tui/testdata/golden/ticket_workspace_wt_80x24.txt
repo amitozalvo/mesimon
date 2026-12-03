@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui
+ TICKET (T-5) - Grapheme truncation   mesimon › kanban-tui
 
- Grapheme truncation
  REVIEW for >1y ∙ created >1y ago
  ⎇ msmn/T-5-grapheme-truncation ∙ 4 to merge ∙ m merge
 
@@ -9,6 +8,7 @@
 
  ✓ ✻ claude                                                                >1y
   x sleep
+
 
 
 

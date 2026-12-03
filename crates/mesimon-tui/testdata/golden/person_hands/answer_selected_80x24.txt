@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui  !1
+ TICKET (T-5) - Print the winter catalogue   mesimon › kanban-tui           !1
 
- Print the winter catalogue
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -19,6 +18,7 @@
  ▎ ! agy raised a hand  >1y ∙ 2 choices                            enter answer
  ▎ Which paper for the winter catalogue?
  ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
+
 
 
  enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys

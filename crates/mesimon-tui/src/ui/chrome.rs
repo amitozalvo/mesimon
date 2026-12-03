@@ -27,22 +27,31 @@ use crate::theme::Ramp;
 /// `mesimon › project` with the project bold, and the needs-you `!N` beside
 /// the project when anything waits. In `ink`'s ramp, so it reads on the
 /// page ground and on a band alike.
-pub(super) fn breadcrumb(app: &App, ink: &Ramp) -> Vec<Span<'static>> {
+fn location(app: &App, ink: &Ramp) -> Vec<Span<'static>> {
     let theme = &app.theme;
     let repo = app.board_name();
-    // Sessions waiting plus tickets a snooze woke lit (T-74) — the daemon's
-    // tmux status line counts the same way.
+    let sep = format!(" {} ", crate::glyphs::crumb(theme.glyph_tier()));
+    vec![
+        Span::styled("mesimon".to_string(), Style::default().fg(ink.dim2)),
+        Span::styled(sep, Style::default().fg(ink.dim3)),
+        Span::styled(repo, Style::default().fg(ink.base).add_modifier(Modifier::BOLD)),
+    ]
+}
+
+pub(super) fn breadcrumb(app: &App, ink: &Ramp) -> Vec<Span<'static>> {
+    let mut spans = location(app, ink);
+    spans.extend(attention_mark(app));
+    spans
+}
+
+fn attention_mark(app: &App) -> Vec<Span<'static>> {
+    let theme = &app.theme;
     let now = mesimon_core::clock::now_ms();
     for ask in app.board.sessions.iter().filter_map(|s| s.close_asked(now)) {
         crate::frame_clock::before(now, ask.expires_ms);
     }
     let needs_you = app.board.needs_you_count_by(now, app.needs_here());
-    let sep = format!(" {} ", crate::glyphs::crumb(theme.glyph_tier()));
-    let mut spans = vec![
-        Span::styled("mesimon".to_string(), Style::default().fg(ink.dim2)),
-        Span::styled(sep, Style::default().fg(ink.dim3)),
-        Span::styled(repo, Style::default().fg(ink.base).add_modifier(Modifier::BOLD)),
-    ];
+    let mut spans = Vec::new();
     if needs_you > 0 {
         // Inverted chip (06 §2.4b treatment): attn ground, attn_ink text.
         // Bare fg text vanished against dark terminal grounds inside tmux.
@@ -108,19 +117,7 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         }
     }
     spans.extend(breadcrumb(app, ink));
-    let mut awake = Vec::new();
-    // The preference reserves a fixed-width label; activity changes its text
-    // and brightness. Focus preserves both geometry and the idle dimming.
-    if app.awake_chip_present() {
-        let lit = app.awake_chip_lit();
-        let label = crate::glyphs::awake_label(theme.glyph_tier(), lit);
-        let mut style = if lit { theme.base() } else { theme.dim3() };
-        if header_on(app, HeaderChip::Awake) {
-            style = selected_chip(theme, style, lit);
-        }
-        awake.push(Span::raw(" "));
-        awake.push(Span::styled(label, style));
-    }
+    let mut awake = awake_mark(app);
     // Where the awake chip ends and Remote Control's mark begins.
     let awake_w = super::spans_width(&awake);
     awake.extend(remote_mark(app));
@@ -347,6 +344,75 @@ fn workflow_mark(app: &App, short: bool) -> Vec<Span<'static>> {
         style = selected_chip(theme, style, lit);
     }
     vec![Span::styled(" ∙ ".to_string(), theme.dim3()), Span::styled(word.to_string(), style)]
+}
+
+fn awake_mark(app: &App) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let mut awake = Vec::new();
+    // The preference reserves a fixed-width label; activity changes its text
+    // and brightness. Focus preserves both geometry and the idle dimming.
+    if app.awake_chip_present() {
+        let lit = app.awake_chip_lit();
+        let label = crate::glyphs::awake_label(theme.glyph_tier(), lit);
+        let mut style = if lit { theme.base() } else { theme.dim3() };
+        if header_on(app, HeaderChip::Awake) {
+            style = selected_chip(theme, style, lit);
+        }
+        awake.push(Span::raw(" "));
+        awake.push(Span::styled(label, style));
+    }
+    awake
+}
+
+/// Paint both ends first. The title and its editable window share the remaining cells.
+pub(super) fn ticket_header(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    ticket: &mesimon_core::board::Ticket,
+    editing: bool,
+    lead: usize,
+) -> Rect {
+    let theme = &app.theme;
+    let prefix = Line::from(vec![chip(app, &screen_word(app)), Span::styled("-", theme.dim3())]);
+    let start = area.x + (prefix.width() as u16).min(area.width);
+    f.render_widget(Paragraph::new(prefix), area);
+    let mut right = attention_mark(app);
+    if !editing {
+        right.extend(awake_mark(app));
+        right.extend(remote_mark(app));
+    }
+    let available = usize::from(area.right().saturating_sub(start));
+    if let Some(label) = crate::strike::page_label(app, ticket.id, (app.now)()) {
+        let floor = if editing { 32 + lead } else { 0 };
+        let room = available.saturating_sub(super::spans_width(&right) + floor + 3);
+        right.push(Span::styled(format!("  {}", truncate(&label, room)), theme.crown_text()));
+    }
+    let right_w = super::spans_width(&right);
+    let mut room = available.saturating_sub(right_w + 1);
+    let tail = Rect { x: start + room as u16, width: right_w.min(available) as u16, ..area };
+    f.render_widget(Paragraph::new(Line::from(right)), tail.intersection(area));
+    if !editing {
+        let title_w = ticket.title.width() + lead;
+        let collected =
+            app.collected_clause(ticket.id).map(|c| Span::styled(format!("   {c}"), theme.dim2()));
+        let mut middle: Vec<_> = collected.into_iter().collect();
+        let collected_w = super::spans_width(&middle);
+        let crumb = location(app, &theme.rest);
+        if title_w + collected_w + 3 + super::spans_width(&crumb) <= room {
+            middle.push(Span::raw("   "));
+            middle.extend(crumb);
+        }
+        if title_w + collected_w <= room {
+            let width = super::spans_width(&middle);
+            f.render_widget(
+                Paragraph::new(Line::from(middle)),
+                Rect { x: start + title_w as u16, width: width as u16, ..area },
+            );
+            room = room.saturating_sub(width).min(title_w);
+        }
+    }
+    Rect { x: start, width: room as u16, ..area }
 }
 
 /// The boards this one reaches (T-733), counted: ` ∙ 2 boards` in the quiet
@@ -1030,8 +1096,17 @@ pub(super) fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 /// screen's own keys filling left, the app keys right-aligned, every cell
 /// of the row on the elevated surface where the profile paints one.
 pub(super) fn footer_line(app: &App, width: u16) -> Line<'static> {
+    let surface = app.theme.selected_bg;
+    footer_on(app, width, surface)
+}
+
+pub(super) fn ticket_footer(app: &App, width: u16) -> Line<'static> {
+    footer_on(app, width, None)
+}
+
+fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> Line<'static> {
     let theme = &app.theme;
-    let (band, ink) = match theme.selected_bg {
+    let (band, ink) = match surface {
         Some(bg) => (Style::default().bg(bg), &theme.sel),
         None => (Style::default(), &theme.rest),
     };
@@ -1110,6 +1185,15 @@ pub(super) fn footer_line(app: &App, width: u16) -> Line<'static> {
         let used: usize = super::spans_width(&spans);
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + right_w + 1))));
         spans.extend(right);
+    }
+    if surface.is_none() && theme.selected_bg.is_some() {
+        // Ticket chrome is on page ground. Its shortcut caps still share the
+        // closed composer's tested foreground/background pair.
+        for span in &mut spans {
+            if span.style.add_modifier.contains(Modifier::BOLD) {
+                span.style = span.style.patch(theme.ticket_keycap());
+            }
+        }
     }
     pad_to(&mut spans);
     Line::from(spans).style(band)

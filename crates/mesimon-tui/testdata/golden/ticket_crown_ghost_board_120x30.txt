@@ -1,6 +1,5 @@
- TICKET (T-1)   mesimon › kanban-tui
+ TICKET (T-1) - ♛ Decay treatments   mesimon › kanban-tui
 
- ♛ Decay treatments
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
 
@@ -18,6 +17,7 @@
 
    • Workflow & conventions:
    • Review & merge preferences:
+
 
 
 

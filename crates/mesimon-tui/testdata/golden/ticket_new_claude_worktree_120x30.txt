@@ -1,6 +1,5 @@
- TICKET (T-2)   mesimon › kanban-tui
+ TICKET (T-2) - Keymap validator   mesimon › kanban-tui
 
- Keymap validator
  TODO for >1y ∙ created >1y ago
  ⎇ worktree
 
@@ -12,6 +11,7 @@
     enter start agent  ∙ the title waits in its box, unsent
 
     starts in a worktree of its own ∙ plan mode ∙ read tools
+
 
 
 

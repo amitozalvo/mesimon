@@ -1,13 +1,13 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Fix OSC-11 detection
 
- ♛╭─ ♛ CROWN ────────────────────────────────────────────╮
+  ╭─ ♛ CROWN ────────────────────────────────────────────╮
   │                                                      │
   │ This ticket can now coordinate other tickets across  │
   │ the board as you.                                    │
   │                                                      │
-  │ Add a starter playbook so it delegates, reviews,     │
- ⠋│ and escalates well.                                  │
- ◦│                                                      │
+ ⠋│ Add a starter playbook so it delegates, reviews,     │
+ ◦│ and escalates well.                                  │
+  │                                                      │
   │ › Add default CROWN.md (recommended)     all boards  │
   │   View or edit playbook…              inspect first  │
   │   Skip for now                     basic rules only  │

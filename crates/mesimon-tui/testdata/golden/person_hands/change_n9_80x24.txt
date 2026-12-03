@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -15,6 +14,7 @@
 
   NOTES                                                                      0
 
+  ♛ global CROWN.md                                                   none yet
 
   PREVIEW
  ▎ ! claude raised a hand  >1y ∙ a setup proposal on another computer

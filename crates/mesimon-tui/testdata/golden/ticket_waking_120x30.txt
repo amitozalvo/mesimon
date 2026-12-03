@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -10,6 +9,7 @@
                                                                                           ◦ $ bash                 >1y
     ⠋ starting claude                                                                0 s   x sleep
 
+   • step 7 of the plan
    • step 8 of the plan
    • step 9 of the plan
    • step 10 of the plan

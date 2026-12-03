@@ -1,20 +1,20 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - ♛ Fix OSC-11 detection   mesimon › kanban-tui
 
- ♛ Fix OSC-11 detection
   BUG   STAGING  ∙ IN PROGRESS for >1y ∙ created >1y ago
 
 
   PREVIEW                                                                                  SESSIONS                  2
-                           ╭─ ♛ CROWN ──────────────────────────────────────────────────────╮
-    ● working              │                                                                │ claude               >1y
-    nothing said yet ∙ the │ This ticket can now coordinate other tickets across            │ bash                 >1y
-                           │ the board as you.                                              │sleep
-                           │                                                                │
-                           │ Add a starter playbook so it delegates, reviews,               │TES                     0
-                           │ and escalates well.                                            │
-                           │                                                                │global CROWN.md  none yet
-                           │ › Add default CROWN.md (recommended)               all boards  │board CROWN.md   none yet
-                           │   View or edit playbook…                        inspect first  │new note
+
+    ● working              ╭─ ♛ CROWN ──────────────────────────────────────────────────────╮ claude               >1y
+    nothing said yet ∙ the │                                                                │ bash                 >1y
+                           │ This ticket can now coordinate other tickets across            │sleep
+                           │ the board as you.                                              │
+                           │                                                                │TES                     0
+                           │ Add a starter playbook so it delegates, reviews,               │
+                           │ and escalates well.                                            │global CROWN.md  none yet
+                           │                                                                │board CROWN.md   none yet
+                           │ › Add default CROWN.md (recommended)               all boards  │new note
+                           │   View or edit playbook…                        inspect first  │
                            │   Skip for now                               basic rules only  │
                            │   Don't ask again                            basic rules only  │
                            │                                                                │

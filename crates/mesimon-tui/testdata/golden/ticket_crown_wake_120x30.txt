@@ -1,9 +1,6 @@
- TICKET (T-3)   mesimon › kanban-tui                                                                           ↯ T-5 +1
+ TICKET (T-3) - ♛ Fix OSC-11 detection   mesimon › kanban-tui                                                  ↯ T-5 +1
 
- ♛ Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
-
- ▎ the run: https://ci.test/9
 
 
   PREVIEW                                                                                  SESSIONS                  2
@@ -18,6 +15,9 @@
                                                                                            ♛ board CROWN.md   none yet
                                                                                            ≡ description       you >1y
                                                                                            N new note
+
+
+
 
 
 

@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon › kanban-tui  !1
+ TICKET (T-5) - Print the winter catalogue   mesimon › kanban-tui           !1
 
- Print the winter catalogue
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -12,7 +11,8 @@
   PREVIEW
 
  ▎ ! agy raised a hand  >1y                                              1 of 2
- ▎   ↑ 3 more rows
+ ▎   ↑ 2 more rows
+ ▎
  ▎   1  Stock number 1
  ▎   2  Stock number 2
  ▎   3  Stock number 3

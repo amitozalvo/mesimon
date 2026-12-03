@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui              !1
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -20,5 +19,6 @@
  ▎
  ▎   Apply 1 change
  ▎   Reject
- ▎   ↓ 2 more rows
+ ▎
+ ▎   Clarify…  ask claude a question first                         shift+enter
  CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent      ? keys

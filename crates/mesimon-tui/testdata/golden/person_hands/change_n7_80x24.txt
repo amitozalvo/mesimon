@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - ♛ Run the release queue   mesimon › kanban-tui              !1
 
- ♛ Run the release queue
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -18,6 +17,7 @@
  ▎
  ▎   claude gets this with all 7 changes quoted. Nothing is applied and your
  ▎   skips are kept.
+
 
 
 

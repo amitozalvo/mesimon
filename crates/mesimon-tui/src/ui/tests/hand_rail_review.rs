@@ -41,19 +41,18 @@ pub(super) fn csv_ticket() -> App {
 fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
     let mut app = csv_ticket();
     let initial = render(&app, 80, 24);
-    assert!(initial.join("\n").contains("Three things in this are mine"), "{}", initial.join("\n"));
+    assert!(!initial.join("\n").contains("Three things in this are mine"), "{}", initial.join("\n"));
     select_open_hand(&mut app, "h3");
     let shown = cells(&app, 80, 24);
     let selected = lines_of(&shown);
     assert!(
-        selected.iter().any(|line| line.contains("one row per invoice line")),
+        selected.iter().any(|line| line.contains("Does anyone still run the old")),
         "{}",
         selected.join("\n")
     );
     let marked = marked_rail_reason(&shown);
     let offered = selected.last().unwrap().contains("X lower hand");
     key(&mut app, KeyCode::Char('X'));
-    assert!(app.prefs.page_description);
     assert_eq!(
         (
             marked.as_deref().is_some_and(|s| s.starts_with("Does anyone")),
@@ -70,8 +69,6 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
 fn a_long_question_can_be_read_to_its_final_words_in_the_askers_session() {
     let mut app = csv_ticket();
     render(&app, 80, 24);
-    key(&mut app, KeyCode::Tab);
-    assert!(!app.prefs.page_description);
     select_open_hand(&mut app, "h1");
     let shown = cells(&app, 80, 24);
     let mut lines = lines_of(&shown);

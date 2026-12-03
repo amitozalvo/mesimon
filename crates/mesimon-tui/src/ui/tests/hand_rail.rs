@@ -472,7 +472,7 @@ fn no_outstanding_hands_keeps_the_original_sessions_to_notes_spacing() {
         open_ticket(&mut app);
         let lines = render(&app, w, h);
         assert!(!lines.join("\n").contains("NEEDS YOU"));
-        assert_eq!(spot_of(&lines, "SESSIONS").1, 6, "no blank hand section above the rail");
+        assert_eq!(spot_of(&lines, "SESSIONS").1, 5, "no blank hand section above the rail");
         assert_eq!(
             spot_of(&lines, "NOTES").1 - spot_of(&lines, "SESSIONS").1,
             7,

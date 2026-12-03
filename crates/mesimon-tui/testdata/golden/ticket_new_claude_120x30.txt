@@ -1,14 +1,6 @@
- TICKET (T-1)   mesimon › kanban-tui
+ TICKET (T-1) - Decay treatments   mesimon › kanban-tui
 
- Decay treatments
  TODO for >1y ∙ created >1y ago
-
- ▎ What changed ∙ tab hide
- ▎
- ▎ The OSC-11 query now runs once, before raw mode, and the answer is cached for the session.
- ▎
- ▎ • detect.rs asks the terminal, then hands the flavor to Theme::new
- ▎ • the goldens moved with it~
 
 
   PREVIEW                                                                                  SESSIONS                  0
@@ -24,7 +16,15 @@
 
 
 
-   -----------------------------------------------------------------------------------
 
+
+
+
+
+                                                                                               ▄▀▀▀▀▄
+                                                                                              ██▀███▀█
+                                                                                             ██████████
+   -----------------------------------------------------------------------------------       ▀█████▀███
+                                                                                              ▀▀▀█▀▀▀▀
 
  jk select row ∙ enter start agent ∙ shift+tab own worktree ∙ r rename ∙ d delete ∙ n describe                   ? keys

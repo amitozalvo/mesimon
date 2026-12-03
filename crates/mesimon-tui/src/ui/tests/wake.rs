@@ -61,7 +61,7 @@ fn a_wake_lists_its_launch_over_the_conversation_muted() {
             }
             assert!(!cell.modifier.contains(Modifier::BOLD), "{cell:?}");
             assert!(!cell.modifier.contains(Modifier::UNDERLINED), "no link reads: {cell:?}");
-            if let Some(bg) = theme.selected_bg {
+            if let Some(bg) = theme.bg {
                 assert_ne!(cell.bg, bg, "the person's ground is muted too: {cell:?}");
             }
         }

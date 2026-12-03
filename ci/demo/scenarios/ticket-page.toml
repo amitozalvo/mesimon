@@ -1,0 +1,36 @@
+title = "Ticket page review"
+start_here = [
+    "Open T-1 with Space. Its crown title and ticket facts sit above the rail. Move up from the session to select either hand and read its preview.",
+    "Move down to description. At 107 columns and wider it appears beside the rail. At smaller sizes Enter opens the note.",
+    "Press r to try a long rename; Esc cancels it. T-2 has an ordinary title and no description.",
+    "Esc returns to the board. Esc opens the menu; choose Quit mesimon to dispose of this demo."
+]
+
+[[ticket]]
+name = "Catalogue"
+title = "Review the winter catalogue"
+description = """
+Winter catalogue proof
+
+The printer supplied two paper samples. Compare the stock and confirm the run before placing the order.
+"""
+crown = true
+steps = [
+    { reply = "The catalogue proof is ready. Two print choices are still open." },
+    { call = "raise_hand", args = { reason = "Which paper should we use?" } },
+    { call = "raise_hand", args = { reason = "How many copies should we print?" }, mark = "ready" },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "Proof"
+title = "Read the final proof and check the long catalogue title before sending the print order to the printer"
+agent = false
+
+[[check]]
+until = "Catalogue:ready"
+
+[[check]]
+expect = "both questions are available on the rail"
+ticket = "Catalogue"
+reasons = ["Which paper should we use?", "How many copies should we print?"]

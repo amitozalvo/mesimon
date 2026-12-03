@@ -1,6 +1,5 @@
- TICKET (T-1)   mesimon › kanban-tui
+ TICKET (T-1) - Decay treatments   mesimon › kanban-tui
 
- Decay treatments
  TODO for >1y ∙ created >1y ago
 
 
@@ -13,6 +12,7 @@
 
     starts in the checkout
     another agent is already writing in this checkout
+
 
 
 

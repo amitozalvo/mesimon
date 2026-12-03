@@ -1,6 +1,5 @@
- TICKET (T-6)   mesimon › kanban-tui
+ TICKET (T-6) - Flaky e2e on runner   mesimon › kanban-tui
 
- Flaky e2e on runner
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -14,6 +13,7 @@
                                                                                           ✓ $ bash                 >1y
                                                                                           ⠋ $ car[2Jgo             >1y
                                                                                            x sleep
+
 
 
 

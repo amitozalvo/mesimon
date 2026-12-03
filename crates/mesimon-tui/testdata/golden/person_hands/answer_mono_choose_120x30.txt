@@ -1,6 +1,5 @@
- TICKET (T-5)   mesimon > kanban-tui  !1
+ TICKET (T-5) - Print the winter catalogue   mesimon > kanban-tui                                                   !1
 
- Print the winter catalogue
  REVIEW for >1y ∙ created >1y ago
 
 
@@ -18,6 +17,7 @@
    ! agy raised a hand  >1y
    How many copies should we print?
    A short run costs 5 cents more a copy.
+
 
 
 

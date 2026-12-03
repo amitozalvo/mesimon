@@ -1,16 +1,16 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui                                                         !1
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
  trust folder? ∙ w confirm
 
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
-   • step 11 of the plan                                                                  ! > codex                >1y
-   • step 12 of the plan                                                                      Codex asks to trust this~
-                                                                                          ◦ $ bash                 >1y
-   you                                                                                     x sleep
+   • step 10 of the plan                                                                  ! > codex                >1y
+   • step 11 of the plan                                                                      Codex asks to trust this~
+   • step 12 of the plan                                                                  ◦ $ bash                 >1y
+                                                                                           x sleep
+   you
  ❯ Go on; measure the pane sizes too.
 
    claude

@@ -1,14 +1,14 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
 
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
 
-                                                                                          ⠋ ✻ claude               >1y
-   you                                                                                    ◦ $ bash                 >1y
- ❯ And the key?                                                                            x sleep
+   The research is at https://mesimon.dev/research for the long version.                  ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
+   you                                                                                     x sleep
+ ❯ And the key?
 
    claude
    The walk came from T-1, measured since.

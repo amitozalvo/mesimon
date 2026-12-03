@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui                                                         !1
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago
 
 
@@ -10,6 +9,7 @@
     a shell keeps no transcript ∙ the pane is the whole record                            ◦ $ bash                 >1y
                                                                                               agent + crown can read
                                                                                            x close shell
+
 
 
 

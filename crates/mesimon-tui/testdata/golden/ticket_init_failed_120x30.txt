@@ -1,6 +1,5 @@
- TICKET (T-2)   mesimon › kanban-tui
+ TICKET (T-2) - Keymap validator   mesimon › kanban-tui
 
- Keymap validator
  TODO for >1y ∙ created >1y ago
  ⎇ msmn/T-2-keymap-validator ∙ init failed ∙ exit 2
 
@@ -14,6 +13,7 @@
       the agent starts anyway
     ⠋ starting claude                                                                0 s
     · title typed, unsent
+
 
 
 

@@ -2821,13 +2821,13 @@ fn golden_ticket_previous_column() {
     t.previous_column =
         Some(mesimon_core::board::ColumnStay { column: "IN PROGRESS".into(), seconds: 3661 });
     let lines = render(&app, 120, 30);
-    assert!(lines[3].contains("REVIEW for >1y ∙ previously IN PROGRESS for 1h 1m ∙ created"));
+    assert!(lines[2].contains("REVIEW for >1y ∙ previously IN PROGRESS for 1h 1m ∙ created"));
     golden("ticket_previous_column_120x30", &lines);
     golden("ticket_previous_column_100x24", &render(&app, 100, 24));
     for seconds in [0, 60, 61, 99, 3600, 86400, 90000] {
         app.board_mut().ticket_mut(ulid_n(3)).unwrap().previous_column.as_mut().unwrap().seconds =
             seconds;
-        let line = render(&app, 120, 30)[3].clone();
+        let line = render(&app, 120, 30)[2].clone();
         if seconds <= 60 {
             assert!(!line.contains("previously"), "{line}");
         } else {
@@ -6482,7 +6482,7 @@ fn golden_ticket_crowned_120() {
     app.screen = crate::app::Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
     let lines = render(&app, 120, 30);
     let mark = crate::glyphs::crown(app.theme.glyph_tier());
-    assert!(lines[2].starts_with(&format!(" {mark} Decay treatments")), "{:?}", lines[2]);
+    assert!(lines[0].contains(&format!(" - {mark} Decay treatments")), "{:?}", lines[2]);
     assert!(lines.iter().all(|l| !l.contains("crown")), "a crown word on the page");
     golden("ticket_crowned_120x30", &lines);
 }
@@ -9808,92 +9808,9 @@ fn golden_ticket_description_120() {
     let mut app = app_noted();
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let lines = render(&app, 120, 30);
-    assert!(lines.iter().any(|l| l.contains("What changed")), "the description block: {lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("What changed")), "the description block: {lines:?}");
     assert!(lines.iter().any(|l| l.contains("NOTES")), "the rail's notes: {lines:?}");
     golden("ticket_description_120x30", &lines);
-}
-
-/// `tab` on the ticket page folds the description to its first row and
-/// opens it again (T-1302), one choice for every ticket, its hint at the
-/// end of the title row. The rows the band gives up go to the zones; on a
-/// note row the band gives its rows up anyway (T-344), so the key and the
-/// hint stand down there and the rail stays where it was. The hint ends
-/// the description's first row, folded or whole.
-#[test]
-fn golden_ticket_description_folded_120() {
-    let row_of = |lines: &[String], what: &str| {
-        lines.iter().position(|l| l.contains(what)).unwrap_or_else(|| panic!("{what}: {lines:?}"))
-    };
-    let mut app = app_noted();
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let open = render(&app, 120, 30);
-    let title = row_of(&open, "Fix OSC-11 detection");
-    let first = row_of(&open, "What changed");
-    assert!(!open[title].contains("tab"), "the title row holds no hint: {:?}", open[title]);
-    assert!(open[first].ends_with("What changed ∙ tab hide"), "{:?}", open[first]);
-    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).expect("tab");
-    assert!(!app.prefs.page_description, "tab folds it");
-    app.status.clear();
-    let folded = render(&app, 120, 30);
-    assert!(folded[first].ends_with("What changed~ ∙ tab show"), "{:?}", folded[first]);
-    assert!(!folded.iter().any(|l| l.contains("OSC-11 query now runs")), "{folded:?}");
-    assert!(row_of(&folded, "SESSIONS") < row_of(&open, "SESSIONS"), "the zones take the rows");
-    golden("ticket_description_folded_120x30", &folded);
-    // Another ticket's page opens folded too: the choice is the machine's.
-    let mut other = app_noted();
-    other.seed_pref(|p| p.page_description = false);
-    other.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    assert_eq!(render(&other, 120, 30), folded);
-    // On the description's own rail row the zone holds it whole: no hint,
-    // no fold, and the rail does not move as the cursor walks in.
-    let sessions = row_of(&folded, "SESSIONS");
-    let note_row = (0..6)
-        .find(|&i| {
-            app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: i };
-            render(&app, 120, 30).iter().any(|l| l.contains("DESCRIPTION"))
-        })
-        .expect("a rail row reads the description");
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: note_row };
-    let reading = render(&app, 120, 30);
-    assert_eq!(row_of(&reading, "SESSIONS"), sessions, "{reading:?}");
-    assert!(!reading.iter().any(|l| l.contains("tab show")), "{reading:?}");
-    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).expect("tab");
-    assert!(!app.prefs.page_description, "tab is inert where nothing folds");
-    // Back on a session row it opens again.
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    render(&app, 120, 30);
-    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).expect("tab");
-    assert!(app.prefs.page_description, "tab opens it");
-    app.status.clear();
-    assert_eq!(render(&app, 120, 30), open);
-}
-
-/// A first row too long to leave the hint room is cut to the `~`, and the
-/// hint still ends it inside the band (T-1302).
-#[test]
-fn a_full_first_row_is_cut_for_the_hint() {
-    let mut app = app_noted();
-    let long = format!("{}\n\nsecond paragraph", "word ".repeat(60));
-    app.remember_note(ulid_n(90), 1, Some(crate::peek::sanitize(&long)));
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let lines = render(&app, 120, 30);
-    let first = lines.iter().find(|l| l.contains("tab hide")).expect("the hint");
-    assert!(first.ends_with("~ ∙ tab hide"), "{first:?}");
-    assert!(first.width() <= 120, "{first:?}");
-}
-
-/// A description of one row has nothing to fold (T-1302): no hint, and
-/// `tab` changes nothing.
-#[test]
-fn a_one_row_description_neither_folds_nor_hints() {
-    let mut app = app_noted();
-    app.remember_note(ulid_n(90), 1, Some(crate::peek::sanitize("One line is the whole brief.")));
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let lines = render(&app, 120, 30);
-    assert!(lines.iter().any(|l| l.contains("One line is the whole brief.")), "{lines:?}");
-    assert!(!lines.iter().any(|l| l.contains("tab hide")), "{lines:?}");
-    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).expect("tab");
-    assert!(app.prefs.page_description, "nothing to fold");
 }
 
 /// A description that is a table (T-487): set in columns on the band — its
@@ -9916,7 +9833,7 @@ fn app_tabled(rail_idx: usize) -> App {
 #[test]
 fn golden_ticket_description_table_120() {
     let lines = render(&app_tabled(0), 120, 30);
-    assert!(lines.iter().any(|l| l.contains("file")), "the table's header: {lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("file")), "inline table: {lines:?}");
     assert!(!lines.iter().any(|l| l.contains("|:--")), "the delimiter row is markup: {lines:?}");
     golden("ticket_description_table_120x30", &lines);
     let lines = render(&app_tabled(2), 120, 30);
@@ -10260,7 +10177,7 @@ fn golden_ticket_rail_artifact_notes_120() {
     assert!(rail.iter().any(|l| l.contains("▤ Walkthrough")), "{rail:#?}");
     // The shin keeps its rows under the notes (T-1605): the last note is
     // below the window until the cursor walks to it.
-    assert!(rail.iter().any(|l| l.contains("↓ 1 below")), "{rail:#?}");
+    assert!(rail.iter().any(|l| l.contains("≡ Summary")), "{rail:#?}");
     assert!(app.mascot.borrow().is_some(), "the shin under the notes: {rail:#?}");
     let foot = lines.last().unwrap();
     assert!(foot.contains("enter open page") && foot.contains("n edit note"), "{foot}");
@@ -10294,7 +10211,7 @@ fn golden_ticket_rail_scrolls_as_a_list_120() {
     }
     walk_rail(&mut app, 'j', 80, 120, 30);
     let mid = render(&app, 120, 30);
-    let at = mid.iter().position(|l| l.contains("run log 80 ")).expect("the cursor's row shows");
+    let at = mid.iter().rposition(|l| l.contains("run log 80 ")).expect("the cursor's row shows");
     assert!(mid[at + 1].contains("↓ ") && mid[at + 1].contains(" below"), "{mid:#?}");
     assert!(mid.iter().any(|l| l.contains("↑ ") && l.contains(" above")), "{mid:#?}");
     assert!(mid.iter().any(|l| l.contains(" SESSIONS")), "the sessions stay");
@@ -10376,200 +10293,64 @@ fn golden_ticket_description_selected_120() {
     golden("ticket_description_selected_120x30", &lines);
 }
 
-/// The description is on the page ONCE. The band's excerpt is CONTEXT for
-/// whatever the zone is reading; the moment the zone is reading the notes —
-/// and the first of them IS the description — the band would be holding a
-/// truncated copy of the words the zone has whole, which is what T-344
-/// filed. It gives its rows to the zone there, and only its rows: the rail
-/// keeps its `y`, so the row under the cursor does not move as the cursor
-/// walks into the notes.
 #[test]
-fn the_description_leaves_the_band_while_a_note_is_read() {
-    let sentence = "The OSC-11 query now runs once";
-    let bar = " \u{258e} ";
-    let mut app = app_noted();
-    let shot = |app: &mut App, idx: usize, w: u16, h: u16| -> Vec<String> {
-        app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: idx };
-        render(app, w, h)
-    };
-    let says = |lines: &[String], needle: &str| lines.iter().filter(|l| l.contains(needle)).count();
-    let at = |lines: &[String], needle: &str| {
-        lines
-            .iter()
-            .position(|l| l.contains(needle))
-            .unwrap_or_else(|| panic!("{needle} is nowhere: {lines:?}"))
-    };
-    // The zone's heading opens its own row (the zone starts one cell in),
-    // which is what tells it from the rail's `NOTES` further along the line.
-    let head_at = |lines: &[String], word: &str| {
-        let head = format!("  {word}");
-        lines
-            .iter()
-            .position(|l| l.starts_with(&head))
-            .unwrap_or_else(|| panic!("no {word} heading: {lines:?}"))
-    };
-
-    // A session row: the excerpt is the band's, under the state line, and
-    // the zone beside it is the session's.
-    let session = shot(&mut app, 0, 120, 30);
-    assert_eq!(says(&session, sentence), 1, "the excerpt, once: {session:?}");
-    assert!(session.iter().any(|l| l.starts_with(bar)), "the block's bar: {session:?}");
-    assert_eq!(head_at(&session, "PREVIEW"), 13, "{session:?}");
-
-    // The description row: the same words, once, in the zone — headed by
-    // the role the band used to carry, with no bar row left above.
-    let desc = shot(&mut app, 2, 120, 30);
-    assert_eq!(says(&desc, sentence), 1, "the description, once: {desc:?}");
-    assert!(!desc.iter().any(|l| l.starts_with(bar)), "the block is gone: {desc:?}");
-    assert_eq!(head_at(&desc, "DESCRIPTION"), 6, "the zone took the band's rows: {desc:?}");
-
-    // Any other note reads the same way — one shape for the whole list —
-    // and the description is nowhere on the page while it does.
-    let note = shot(&mut app, 3, 120, 30);
-    assert_eq!(says(&note, sentence), 0, "no excerpt over another note: {note:?}");
-    assert_eq!(head_at(&note, "NOTE"), 6, "{note:?}");
-
-    // The rail stays where the eye left it, and the rows the band gave up
-    // come back to the zone on the left.
-    for (idx, lines) in [(2usize, &desc), (3, &note)] {
-        assert_eq!(
-            at(lines, "SESSIONS"),
-            at(&session, "SESSIONS"),
-            "the rail moved at rail_idx {idx}: {lines:?}"
-        );
+fn rename_keeps_the_cursor_and_mouse_field_clear_of_ticket_indicators() {
+    let mut app = app_graphite(fixture(true));
+    let id = ulid_n(3);
+    app.board_mut().crown = Some(id);
+    let ticket = app.board_mut().ticket_mut(id).unwrap();
+    ticket.short_key = "T-1729".into();
+    ticket.title = "資料".repeat(40);
+    app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+    app.seed_pref(|p| p.keep_awake = true);
+    app.control.enabled = true;
+    app.link_lit = Some(crate::app::boards::LinkLit {
+        board: "relay".into(),
+        words: "sent ask to relay".into(),
+        refused: false,
+        seen: mesimon_core::clock::now_ms(),
+    });
+    let resting = render(&app, 80, 24)[0].clone();
+    for label in ["♛", "~", "!1", "remote offline", "↯ sent ask to relay"] {
+        assert!(resting.contains(label), "{label}: {resting}");
     }
-
-    // The rail names the first note by its ROLE — its own name is its
-    // body's first line, which is what the band and the zone both show —
-    // and every other note by its name.
-    assert!(desc.iter().any(|l| l.contains("\u{2261} description")), "{desc:?}");
-    assert!(desc.iter().any(|l| l.contains("\u{2261} Repro steps")), "{desc:?}");
-
-    // Narrow: there is no zone to read a note in, so the band keeps the
-    // excerpt whatever the rail's cursor is on.
-    let narrow = shot(&mut app, 2, 100, 24);
-    assert_eq!(says(&narrow, sentence), 1, "the excerpt stays in one zone: {narrow:?}");
-    assert!(narrow.iter().any(|l| l.starts_with(bar)), "{narrow:?}");
-
-    // And a ticket whose description has not been fetched keeps the
-    // geometry it always had: an empty block gives nothing up.
-    app.notes.clear();
-    let bare = shot(&mut app, 2, 120, 30);
-    assert_eq!(
-        at(&bare, "SESSIONS"),
-        head_at(&bare, "DESCRIPTION"),
-        "nothing to give up: {bare:?}"
-    );
+    press(&mut app, 'r');
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|f| super::draw(f, &app)).unwrap();
+    let header = &lines_of(terminal.backend().buffer())[0];
+    assert!(header.contains("!1") && header.ends_with("↯ sent ask to relay"), "{header}");
+    assert!(!header.contains("remote offline"));
+    let pos = terminal.backend().cursor_position();
+    assert_eq!(pos.y, 0);
+    let first = " TICKET (T-1729) - ♛ ".width() as u16;
+    for x in [first, first + 31, pos.x] {
+        assert!(matches!(app.hits.borrow().at(x, 0), crate::mouse::Hit::Spot(s)
+            if s.target == crate::mouse::Target::Field { cursor_x: pos.x }));
+    }
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(render(&app, 80, 24)[0], resting);
 }
 
-/// The ticket page's header section — title, state line, description — is
-/// ONE band on the elevated surface (author 2026-09-03): the chip row above
-/// it and the zones below it stay on the page ground, and the description
-/// inside it is the card's body, with the neutral bar down its left edge.
 #[test]
-fn test_ticket_header_section_is_a_band() {
-    let mut app = app_noted();
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let buf = cells(&app, 120, 30);
-    let lines = lines_of(&buf);
-    let elevated = app.theme.selected_bg.expect("graphite paints an elevation");
-    let title_y = lines.iter().position(|l| l.contains("Fix OSC-11 detection")).expect("title");
-    assert_eq!(title_y, 2, "the title is the band's first written row");
-    let sessions_y = lines.iter().position(|l| l.contains("SESSIONS")).expect("zones");
-    // One band, from the pad under the header to the pad under the
-    // description, painted edge to edge.
-    for y in 1..sessions_y - 1 {
-        for x in [0u16, 3, 119] {
-            assert_eq!(buf[(x, y as u16)].bg, elevated, "band row {y} cell {x} unpainted");
+fn description_uses_the_content_surface_only_when_selected() {
+    for width in [106, 107, 120] {
+        let mut app = app_noted();
+        app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+        let session = render(&app, width, 30);
+        assert!(!session.iter().any(|l| l.contains("What changed")));
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert_eq!(render(&app, width, 30), session);
+        app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 2 };
+        let buf = cells(&app, width, 30);
+        let reading = lines_of(&buf);
+        assert_eq!(reading.iter().any(|l| l.contains("What changed")), width >= 107);
+        assert!(reading[0].contains("Fix OSC-11 detection"));
+        assert!(reading[5].contains("SESSIONS"));
+        if width >= 107 {
+            assert_eq!(Some(buf[(3, 5)].bg), app.theme.selected_bg);
+            assert_eq!(buf[(width - 2, 5)].bg, buf[(3, 2)].bg);
         }
     }
-    // The breadcrumb row, the breathing row and the zones are on the ground.
-    for y in [0, sessions_y - 1, sessions_y] {
-        assert_ne!(buf[(40, y as u16)].bg, elevated, "row {y} is on the ground");
-    }
-    // The description is the card's body inside the band: one blank row
-    // under the state line, then rows carrying the NEUTRAL cursor-weight bar
-    // in column 1 — a quarter-cell glyph in the bar's colour on the band, not
-    // a painted cell (author 2026-09-03: "reduce thickness") — and their text
-    // from column 3.
-    let first = lines.iter().position(|l| l.contains("What changed")).expect("description");
-    let last = lines.iter().position(|l| l.contains("the goldens moved")).expect("last row");
-    assert_eq!(first, 5, "one blank row between the state line and the body");
-    let (bar_ch, bar_style) = app.theme.desc_bar();
-    assert_eq!(bar_ch, '▎', "the thin bar is the quarter block");
-    for y in first..=last {
-        assert_eq!(buf[(1, y as u16)].symbol(), bar_ch.to_string(), "row {y} has the bar");
-        assert_eq!(Some(buf[(1, y as u16)].fg), bar_style.fg, "row {y}'s bar is the neutral bar");
-        assert_eq!(buf[(1, y as u16)].bg, elevated, "row {y}'s bar sits on the band");
-    }
-    assert_eq!(buf[(1, 4)].symbol(), " ", "the blank row over the body carries no bar");
-    assert!(lines[first].starts_with(" ▎ What changed"), "{:?}", lines[first]);
-    // A code span sinks to the page ground rather than vanishing into the band.
-    let code_y = lines.iter().position(|l| l.contains("detect.rs")).expect("a code row");
-    let code_x = lines[code_y].find("detect").map(|b| lines[code_y][..b].chars().count()).unwrap();
-    assert_eq!(Some(buf[(code_x as u16, code_y as u16)].bg), app.theme.bg);
-}
-
-/// A background-painted description bar is continuous even when the terminal
-/// adds leading around font glyphs. The rest of the ticket keeps its geometry.
-#[test]
-fn terminal_app_description_bar_fills_every_row_without_moving_the_text() {
-    for flavor in Flavor::ALL {
-        for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16] {
-            let mut app = app_noted();
-            app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-            app.theme = Theme::new(flavor, profile);
-            // The shin animates on `creature_clock`, which starts at the first
-            // draw; hold it an hour ahead (elapsed of a future instant is zero)
-            // so two renders cannot straddle a frame under load (T-994).
-            let _ = cells(&app, 120, 30);
-            if let Some((key, _)) = app.creature_clock.get() {
-                let held = std::time::Instant::now() + std::time::Duration::from_secs(3600);
-                app.creature_clock.set(Some((key, held)));
-            }
-            let before = cells(&app, 120, 30);
-            let lines = lines_of(&before);
-            let first = lines.iter().position(|l| l.contains("What changed")).unwrap() as u16;
-            let last = lines.iter().position(|l| l.contains("the goldens moved")).unwrap() as u16;
-            app.theme = app.theme.for_terminal(Some("Apple_Terminal"));
-            let after = cells(&app, 120, 30);
-            for y in 0..30 {
-                for x in 0..120 {
-                    if x == 1 && (first..=last).contains(&y) {
-                        assert_eq!(after[(x, y)].symbol(), " ");
-                        assert_eq!(after[(x, y)].bg, before[(x, y)].fg);
-                    } else if before[(x, y)].symbol() == "▀" && after[(x, y)].symbol() == "▄" {
-                        // The font-gap fallback may invert a facial half block;
-                        // its two logical pixel colors and position stay the same.
-                        assert_eq!(before[(x, y)].fg, after[(x, y)].bg);
-                        assert_eq!(before[(x, y)].bg, after[(x, y)].fg);
-                    } else {
-                        assert_eq!(after[(x, y)], before[(x, y)], "{flavor:?}/{profile:?}/{x},{y}");
-                    }
-                }
-            }
-        }
-    }
-    for profile in [Profile::Ansi8, Profile::Mono] {
-        let theme = Theme::new(Flavor::Graphite, profile).for_terminal(Some("Apple_Terminal"));
-        assert_eq!(theme.desc_bar(), ('|', ratatui::style::Style::default()));
-    }
-}
-
-/// A description block eats rows from the zones below, never from the
-/// footer, and a ticket with no description keeps its old geometry.
-#[test]
-fn test_description_block_yields_to_the_zones() {
-    let mut noted = app_noted();
-    let mut plain = app_graphite(fixture(false));
-    noted.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    plain.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let with = render(&noted, 120, 30);
-    let without = render(&plain, 120, 30);
-    let sessions_at = |lines: &[String]| lines.iter().position(|l| l.contains("SESSIONS")).unwrap();
-    assert!(sessions_at(&with) > sessions_at(&without), "the block pushes the zones down");
-    assert!(with[29].contains("? keys"), "the footer stays put: {}", with[29]);
-    assert!(with[29].contains("n describe"), "{}", with[29]);
 }
 
 fn dirty_tail() -> Vec<String> {
@@ -10617,7 +10398,7 @@ fn test_no_banned_sgr() {
         }
         n.remember_note(ulid_n(90), 1, Some(crate::peek::sanitize(RICH_REPLY)));
         n.remember_note(ulid_n(91), 1, Some(crate::peek::sanitize(&dirty_tail().join("\n"))));
-        n.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+        n.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 2 };
         assert!(
             render(&n, 120, 30).iter().any(|l| l.contains("What changed")),
             "description on screen"
@@ -11143,7 +10924,7 @@ fn test_no_drawn_structure() {
                 t.notes.push(note_meta(92, "tree", "local"));
             }
             n.remember_note(ulid_n(92), 1, Some(crate::peek::sanitize(&dirty_tail().join("\n"))));
-            n.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+            n.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 2 };
             let lines = sweep(&n);
             assert!(lines.iter().any(|l| l.contains("What changed")), "description on screen");
             n.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 4 };
@@ -12107,8 +11888,7 @@ fn wake_indicator_visibility_follows_preference_on_every_screen() {
             app.seed_pref(|p| p.keep_awake = true);
             let mark = if held { "☕️" } else { "☾" };
             let on = render(&app, 120, 30)[0].clone();
-            let label =
-                if matches!(app.screen, Screen::Board) { "7 tickets" } else { "kanban-tui" };
+            let label = if matches!(app.screen, Screen::Board) { "7 tickets" } else { "" };
             assert!(on.contains(&format!("{label} {mark}")), "enabled: {on}");
         }
     }
@@ -12209,7 +11989,7 @@ fn remote_control_mark_follows_its_state_on_every_screen() {
     app.git = git_state("main", 2, 1, 3);
     for screen in [Screen::Board, Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 }] {
         app.screen = screen;
-        let label = if matches!(app.screen, Screen::Board) { "7 tickets" } else { "kanban-tui" };
+        let label = if matches!(app.screen, Screen::Board) { "7 tickets" } else { "" };
         app.control.enabled = false;
         app.control.connected = true;
         let off = render(&app, 120, 30)[0].clone();
@@ -12639,14 +12419,14 @@ fn test_snooze_armed_blinks_the_ticket_title() {
     press(&mut app, 'z');
     let fg_at = |app: &App| {
         let buf = cells(app, 120, 30);
-        let row: String = (0..120u16).map(|x| buf[(x, 2u16)].symbol()).collect();
+        let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
         let x = row.find("Decay").expect("title row") as u16;
-        buf[(x, 2u16)].fg
+        buf[(x, 0u16)].fg
     };
     app.spin_epoch.set(Some(std::time::Instant::now()));
-    assert_eq!(fg_at(&app), theme.sel.base);
+    assert_eq!(fg_at(&app), theme.rest.base);
     app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
-    assert_eq!(fg_at(&app), theme.sel.dim3);
+    assert_eq!(fg_at(&app), theme.rest.dim3);
 }
 
 /// A refused archive shakes the card (T-423, user: "show indication when
@@ -12704,7 +12484,7 @@ fn test_archive_refused_shakes_the_ticket_title() {
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let x_at = |app: &App| -> u16 {
         let buf = cells(app, 120, 30);
-        let row: String = (0..120u16).map(|x| buf[(x, 2u16)].symbol()).collect();
+        let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
         row.find("Fix OSC-11").expect("title row") as u16
     };
     let rest = x_at(&app);
@@ -12731,11 +12511,11 @@ fn test_delete_armed_flashes_the_ticket_title() {
     press(&mut app, 'd');
     app.spin_epoch.set(Some(std::time::Instant::now()));
     let buf = cells(&app, 120, 30);
-    let row: String = (0..120u16).map(|x| buf[(x, 2u16)].symbol()).collect();
+    let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
     let x = row.find("Decay").expect("title row") as u16;
-    assert_eq!((buf[(x, 2u16)].fg, buf[(x, 2u16)].bg), (theme.err, del_bg));
-    assert_eq!(buf[(118u16, 2u16)].bg, del_bg, "the tint spans the row");
-    assert_ne!(buf[(118u16, 3u16)].bg, del_bg, "the state row keeps the band");
+    assert_eq!((buf[(x, 0u16)].fg, buf[(x, 0u16)].bg), (theme.err, del_bg));
+    assert_ne!(buf[(118u16, 0u16)].bg, del_bg, "the tint stays on the title");
+    assert_ne!(buf[(118u16, 2u16)].bg, del_bg, "the state row keeps the band");
 }
 
 /// The first `a` arms an archive, and the card says so until the second `a`
@@ -12797,26 +12577,26 @@ fn test_archive_armed_fades_the_card() {
 #[test]
 fn test_archive_armed_fades_the_ticket_title() {
     let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let band = theme.selected_bg.expect("graphite paints the band");
+    let band = theme.bg.expect("graphite paints the band");
     let mut app = app_graphite(fixture(false));
     app.cursor_col = 0;
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
     press(&mut app, 'a');
     let title_at = |app: &App| {
         let buf = cells(app, 120, 30);
-        let row: String = (0..120u16).map(|x| buf[(x, 2u16)].symbol()).collect();
+        let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
         let x = row.find("Decay").expect("title row") as u16;
-        ((buf[(x, 2u16)].fg, buf[(x, 2u16)].bg), buf[(118u16, 2u16)].bg, buf[(118u16, 3u16)].bg)
+        ((buf[(x, 0u16)].fg, buf[(x, 0u16)].bg), buf[(118u16, 0u16)].bg, buf[(118u16, 2u16)].bg)
     };
     app.spin_epoch.set(Some(std::time::Instant::now()));
     let ((fg, bg), edge, state) = title_at(&app);
     assert_eq!(fg, theme.rest.dim3, "faded: the trail's ink");
-    assert_ne!(bg, band, "faded: off the band");
+    assert_eq!(bg, band, "faded: off the band");
     assert_eq!(edge, bg, "the whole row leaves the band");
     assert_eq!(state, band, "the state row keeps the band");
     app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
     let ((fg, bg), _, _) = title_at(&app);
-    assert_eq!((fg, bg), (theme.sel.base, band), "then the title as it rests");
+    assert_eq!((fg, bg), (theme.rest.base, band), "then the title as it rests");
 }
 
 /// Requirement 2 of the pending-move gesture: while the ghost blinks in its
@@ -13614,7 +13394,11 @@ fn the_crowning_sweeps_the_title_on_the_card_and_the_page() {
         assert!(mid.iter().any(|c| c.bg == tint), "{screen:?}: no lit head mid-sweep");
         assert!(mid.iter().any(|c| c.fg == tint && c.bg != tint), "{screen:?}: nothing filled");
         // Not blue before the wave gets there: the letters ahead are white.
-        assert!(mid.last().is_some_and(|c| c.fg == theme.sel.base), "{screen:?}: tinted ahead");
+        assert!(
+            mid.last().is_some_and(|c| c.fg
+                == if matches!(screen, Screen::Board) { theme.sel.base } else { theme.rest.base }),
+            "{screen:?}: tinted ahead"
+        );
         assert!(mid.iter().all(|c| c.fg != theme.attn && c.bg != theme.attn));
         let app = crowned(3_000, screen.clone());
         assert!(!app.animating());
@@ -14635,7 +14419,7 @@ fn codex_costs_reach_the_dollar_corner_and_ticket_page() {
     assert_eq!(app.card_corner(ulid_n(2)).as_deref(), Some(""));
     assert!(render(&app, 120, 30).join("\n").contains("$5"));
     app.screen = Screen::Ticket { ticket, rail_idx: 0 };
-    assert!(render(&app, 120, 30)[3].contains("∙ $5.00"));
+    assert!(render(&app, 120, 30)[2].contains("∙ $5.00"));
     app.screen = Screen::Board;
     press(&mut app, '$');
     assert_eq!(app.card_corner(ticket), None);
@@ -14651,14 +14435,14 @@ fn golden_ticket_page_says_what_it_cost() {
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     assert_eq!(app.prefs.card_corner, crate::prefs::CardCorner::Age);
     let rows = render(&app, 120, 30);
-    assert!(!rows[3].contains("$12.10"), "the age corner hides it: {:?}", rows[3]);
+    assert!(!rows[2].contains("$12.10"), "the age corner hides it: {:?}", rows[2]);
     app.seed_pref(|p| p.card_corner = crate::prefs::CardCorner::Cost);
     let rows = render(&app, 120, 30);
-    assert!(rows[3].ends_with("∙ $12.10"), "{:?}", rows[3]);
-    assert!(!rows[3].contains("API prices"), "{:?}", rows[3]);
+    assert!(rows[2].ends_with("∙ $12.10"), "{:?}", rows[2]);
+    assert!(!rows[2].contains("API prices"), "{:?}", rows[2]);
     golden("ticket_cost_120x30", &rows);
     app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
-    assert!(render(&app, 120, 30)[3].contains("∙ 300k tokens"));
+    assert!(render(&app, 120, 30)[2].contains("∙ 300k tokens"));
 }
 
 /// The Usage dialog: the provider's numbers with their age and resets, the
@@ -16756,7 +16540,7 @@ fn golden_ticket_crown_acts_120() {
     assert_eq!(Some(buf[at(moved, "crown moved")].fg), tint, "the move in the crown's tint");
     assert_eq!(Some(buf[at(asked, "crown asked")].fg), tint, "the head in the crown's tint");
     let person = row("Fix the login redirect loop");
-    let raised = app.theme.selected_bg;
+    let raised = app.theme.bg;
     assert_eq!(Some(buf[at(person, "Fix the")].bg), raised, "the person's on the raised ground");
     assert_ne!(Some(buf[at(words, "Token v2")].bg), raised, "the crown's ask is not theirs");
     let renamed = row("♛ crown renamed this ticket");
@@ -16965,7 +16749,7 @@ fn the_crown_s_own_bolt_leaves_the_shin() {
         .unwrap_or_else(|| panic!("the act names the ticket without inline title: {lines:#?}"));
     assert!(!lines[row].contains("Decay treatments"), "live ticket title stays in tip, not inline");
     assert!(!lines[row + 1].contains("after you asked"), "no cause on its own page");
-    assert!(!lines[0].contains("♛"), "no word in its header: {}", lines[0]);
+    assert_eq!(lines[0].matches("♛").count(), 1, "only the title mark in its header: {}", lines[0]);
     let buf = cells(&app, 120, 30);
     let shin = app.mascot.borrow().as_ref().map(|d| d.rect).expect("the shin");
     let bolt = bolt_cells(&mut app, &buf);
@@ -17594,7 +17378,7 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
     let px = x.expect("x") as u16;
     let ground = |app: &App| cells(app, 120, 30)[(px, y)].bg;
     let rest = ground(&app);
-    assert_eq!(Some(rest), app.theme.selected_bg, "the person's raised ground");
+    assert_eq!(Some(rest), app.theme.bg, "the person's raised ground");
     app.pointer.set(Some((px, y)));
     let lit = ground(&app);
     assert_eq!(lit, app.theme.pill(true).bg.expect("a hover ground"));
@@ -17784,7 +17568,7 @@ fn a_persons_words_read_as_claude_code_draws_them() {
     let y = lines.iter().position(|l| l.contains("Go on; measure")).expect("the prompt") as u16;
     let x = lines[y as usize].find('❯').map(|b| lines[y as usize][..b].chars().count());
     assert_eq!(x, Some(1), "the mark in the pane's marks' column: {lines:#?}");
-    let bg = app.theme.selected_bg.expect("graphite paints a raised surface");
+    let bg = app.theme.bg.unwrap();
     for cx in [1u16, 5, 60, 85] {
         assert_eq!(buf[(cx, y)].bg, bg, "the raised surface at {cx},{y}");
     }
@@ -19588,7 +19372,7 @@ fn editing_an_agy_ask_keeps_the_pane_fit_and_cursor_through_newlines_and_redraws
         let (width, height) = size;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| super::draw(f, app)).unwrap();
-        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 10));
+        let pane_size = Some((width - super::ticket::rail_w(width, true) - 3, height - 9));
         assert_eq!(app.live_size.get(), pane_size);
         assert_eq!(app.live.as_ref().unwrap().wished(), pane_size);
         let backend = terminal.backend();
@@ -19728,7 +19512,7 @@ fn a_queued_ask_tracks_agys_changing_roster_and_multiline_composer() {
         assert!(lines[words + 1].contains("queued ∙ after T-2"));
         let status_row: String = lines[words + 2].chars().take(126).collect();
         assert_eq!(status_row.trim(), footer);
-        assert_eq!(app.live_size.get(), Some((125, 27)));
+        assert_eq!(app.live_size.get(), Some((125, 28)));
     }
 
     // A real pane draft takes the box back, including an indented continuation
@@ -21101,6 +20885,8 @@ fn crown_ghost_without_room_for_the_starter_opens_the_editor() {
     let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
     on_crown_row(&mut app, CrownScope::Global);
     // Wide enough for the zone, too short for the starter's first rows.
+    app.board_mut().ticket_mut(ulid_n(1)).unwrap().workspace =
+        Some(mesimon_core::board::WorkspaceStrategy::Worktree);
     let frame = render(&app, 120, 20);
     assert!(frame.iter().any(|l| l.contains("No global playbook yet.")), "{frame:#?}");
     assert!(
@@ -21716,7 +21502,11 @@ fn a_collected_ticket_page_says_so_in_its_header() {
     let mut app = collected_board(Theme::new(Flavor::Graphite, Profile::TrueColor));
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let lines = render(&app, 120, 30);
-    assert!(lines[0].contains("TICKET (T-3)   ✓ collected 2 of 2   mesimon"), "{:?}", lines[0]);
+    assert!(
+        lines[0].contains("Fix OSC-11 detection   ✓ collected 2 of 2   mesimon"),
+        "{:?}",
+        lines[0]
+    );
     app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
     let lines = render(&app, 120, 30);
     assert!(!lines[0].contains("collected"), "{:?}", lines[0]);

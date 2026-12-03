@@ -1,6 +1,5 @@
- TICKET (T-3)   mesimon › kanban-tui  !1
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui                                                         !1
 
- Fix OSC-11 detection
  REVIEW for >1y ∙ previously IN PROGRESS for 1h 1m ∙ created >1y ago
 
 
@@ -9,6 +8,7 @@
     ● working                                                                             ⠋ ✻ claude               >1y
     nothing said yet ∙ the first words land when the turn does                            ◦ $ bash                 >1y
                                                                                            x sleep
+
 
 
 

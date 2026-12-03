@@ -1,30 +1,30 @@
- TICKET (T-3)   mesimon › kanban-tui
+ TICKET (T-3) - Fix OSC-11 detection   mesimon › kanban-tui
 
- Fix OSC-11 detection
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
 
-  DESCRIPTION
+  DESCRIPTION                                                                              SESSIONS                  2
 
-   What changed
-
+   What changed                                                                           ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
    The OSC-11 query now runs once, before raw mode, and the answer is cached for the
    session.
-
-   • detect.rs asks the terminal, then hands the flavor to Theme::new                      SESSIONS                  2
-   • the goldens moved with it
-                                                                                          ⠋ ✻ claude               >1y
-     cargo test -p mesimon-tui                                                            ◦ $ bash                 >1y
+                                                                                           NOTES                     2
+   • detect.rs asks the terminal, then hands the flavor to Theme::new
+   • the goldens moved with it                                                             ≡ description       you >1y
+                                                                                           ≡ Repro steps     agent >1y
+     cargo test -p mesimon-tui                                                             N new note
 
    Still open: the --color=never path is untested covered now.
-                                                                                           NOTES                     2
-
-                                                                                           ≡ description       you >1y
-                                                                                           ≡ Repro steps     agent >1y
-                                                                                           N new note
 
 
 
 
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
  jk select session ∙ enter edit note ∙ r rename ∙ d delete ∙ n edit note                                         ? keys
