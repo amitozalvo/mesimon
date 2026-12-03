@@ -2408,6 +2408,43 @@ fn golden_column_settings_120() {
     golden("column_settings_120x34", &lines);
 }
 
+#[test]
+fn merged_arrival_names_the_forge_and_points_to_the_local_rule() {
+    use mesimon_core::board::{Arrival, MergeInto};
+    use mesimon_core::keymap::{column_items, Verb};
+
+    for merge_into in [MergeInto::Main, MergeInto::PullRequests] {
+        let mut board = fixture(false);
+        board.merge_into = merge_into;
+        let mut merged = Column::new("MERGED", "4");
+        merged.settings.arrives_on = Arrival::Merged;
+        board.columns.push(merged);
+        let mut app = app_graphite(board);
+        app.cursor_col = 4;
+        app.cursor_row = None;
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let row =
+            column_items(&app.ctx()).iter().position(|m| m.verb == Verb::ColumnArrives).unwrap();
+        if let Mode::ColumnSettings { idx, .. } = &mut app.mode {
+            *idx = row;
+        }
+        for (width, height) in [(120, 34), (80, 24)] {
+            let frame = render(&app, width, height).join("\n");
+            assert!(frame.contains("COLUMN ∙ MERGED"), "{frame}");
+            assert!(
+                frame
+                    .lines()
+                    .any(|l| l.contains("Moves in when") && l.contains("all PRs merged on forge")),
+                "{frame}"
+            );
+            assert!(
+                frame.contains("For local merges, set Branch merged on the source column."),
+                "{frame}"
+            );
+        }
+    }
+}
+
 /// The new opt-in row, selected so its scope and retained branch are visible.
 #[test]
 fn golden_column_free_worktree_120() {

@@ -59814,3 +59814,12 @@ both the kept and skipped tags. Reopening showed the neighbor's answer field.
 A second board took the two-press Undo and closed on delivery. Both fixture
 audits were clean. The unit suite passed (4,943), the selected e2es passed
 (121), and both proposal e2es also passed on the mod road.
+## Identify the forge merge trigger in column Settings (T-1723, 2026-12-03)
+
+A local merge left a ticket in REVIEW even though MERGED had
+`Moves in when` set to `merged`. The owner chose to keep arrival routing
+forge-only. The destination row now reads “all PRs merged on forge” and
+points local boards to “Branch merged” on the source column. On PR boards
+that source row points back to the destination setting. The alternative of
+treating a local merge as an arrival would have introduced a second route
+where the source column already decides the move.

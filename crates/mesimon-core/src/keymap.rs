@@ -7724,6 +7724,7 @@ static COLUMN_ITEMS: &[MenuItem] = &[
         verb: Verb::ColumnArrives,
         label: |_| "Moves in when".into(),
         detail: |c| match c.col_arrives_word {
+            "merged" => "For local merges, set Branch merged on the source column.".into(),
             _ if !c.merge_into.pull_requests() => PRS_INERT.into(),
             "nothing" => {
                 "a PR opened, its pipeline passing, every PR merged or a deployment".into()
@@ -7784,7 +7785,13 @@ static COLUMN_ITEMS: &[MenuItem] = &[
     MenuItem {
         verb: Verb::ColumnOnMerged,
         label: |_| "Branch merged".into(),
-        detail: |_| "by auto merge, the crown or m ∙ the card moves there on its own".into(),
+        detail: |c| {
+            if c.merge_into.pull_requests() {
+                "local merges only ∙ for PR merges, set Moves in when on the destination".into()
+            } else {
+                "by auto merge, the crown or m ∙ the card moves there on its own".into()
+            }
+        },
         avail: |c| !c.col_new,
         key: "",
     },
@@ -8058,6 +8065,7 @@ fn column_value(verb: Verb, c: &Ctx) -> Option<Value> {
             or(c.col_workspace_word, if c.board_worktree { "worktree" } else { "shared checkout" }),
         ),
         Verb::ColumnArrives => Value::Word(match c.col_arrives_word {
+            "merged" => "all PRs merged on forge".into(),
             "deployed to" => format!("deployed to {}", or(&c.col_arrives_env, "…")),
             "" => "nothing".into(),
             w => w.into(),
@@ -13988,7 +13996,7 @@ mod tests {
             let item = SETTINGS_ITEMS.iter().chain(COLUMN_ITEMS).find(|m| m.verb == verb).unwrap();
             (item.detail)(&Ctx {
                 merge_into: into,
-                col_arrives_word: "merged",
+                col_arrives_word: "pipeline passes",
                 ..Default::default()
             })
         };
