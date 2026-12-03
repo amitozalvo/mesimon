@@ -1,4 +1,4 @@
- TICKET (T-3) - ♛ Run the release queue mesimon › kanban-tui
+ TICKET (T-3) - ♛ Run the release queue  mesimon › kanban-tui
 
  IN PROGRESS for >1y ∙ created >1y ago
 

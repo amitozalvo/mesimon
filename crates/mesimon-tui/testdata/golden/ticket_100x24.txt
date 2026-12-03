@@ -1,4 +1,4 @@
- TICKET (T-4) - Adopt drawer import mesimon › kanban-tui  !1
+ TICKET (T-4) - Adopt drawer import  mesimon › kanban-tui  !1
 
  IN PROGRESS for >1y ∙ created >1y ago
 

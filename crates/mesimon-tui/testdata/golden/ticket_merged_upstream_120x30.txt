@@ -1,4 +1,4 @@
- TICKET (T-5) - Grapheme truncation mesimon › kanban-tui
+ TICKET (T-5) - Grapheme truncation  mesimon › kanban-tui
 
  REVIEW for >1y ∙ created >1y ago
  ⎇ msmn/T-5-grapheme-truncation ∙ merged into origin/main as 1a2b3c4 ∙ m tell the agent it merged

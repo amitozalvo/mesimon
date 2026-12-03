@@ -1,4 +1,4 @@
- TICKET (T-5) - Grapheme truncation mesimon › kanban-tui                                                     ♛ T-544 +1
+ TICKET (T-5) - Grapheme truncation  mesimon › kanban-tui                                                    ♛ T-544 +1
 
  REVIEW for >1y ∙ created >1y ago
  T-544 asks ∙ you send ∙ ^y send ∙ ^u drop

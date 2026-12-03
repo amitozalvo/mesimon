@@ -60143,3 +60143,11 @@ white on `#273849` at 12.01:1. An inherited pair explicitly resets both
 channels. The regression checks the highlighted cells immediately beside
 the draft, the original captured row after Escape, and the restored closed
 preview under None, Horizon and Shoreline.
+
+## Leave one blank on each side of the ticket title boundary (T-1738)
+
+On Blue the first correction brought the breadcrumb's `m` flush to the
+colour change. The owner wanted one blank on the title's ground and one on
+the next section's ground. The rendered frame checks both blank cells and
+the `m` on the next section's ground. When the breadcrumb only fits flush,
+it stays visible. The status marks follow the actual rendered width.

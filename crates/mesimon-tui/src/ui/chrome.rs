@@ -420,6 +420,10 @@ pub(super) fn ticket_header(
             middle.push(Span::raw(gap));
             middle.extend(crumb);
         }
+        // Keep the breadcrumb visible when it fits flush on a narrow header.
+        if !middle.is_empty() && title_w + super::spans_width(&middle) < room {
+            middle.insert(0, Span::raw(" "));
+        }
     }
     let middle_x = start + title_w as u16;
     let mut x = middle_x + super::spans_width(&middle) as u16;

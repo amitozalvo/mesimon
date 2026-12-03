@@ -1,4 +1,4 @@
- TICKET (T-1) - Decay treatments mesimon › kanban-tui  !1
+ TICKET (T-1) - Decay treatments  mesimon › kanban-tui  !1
 
  TODO for >1y ∙ created >1y ago
  brief not sent ∙ shift+enter resend
