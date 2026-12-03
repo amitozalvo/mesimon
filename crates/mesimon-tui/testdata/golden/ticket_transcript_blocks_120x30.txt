@@ -1,0 +1,30 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  PREVIEW                                                                                  SESSIONS                  2
+
+   codex                                                                                  z > codex                >1y
+   Yes. I’d use U+2582, the lower one-quarter block, repeated across the row              ◦ $ bash                 >1y
+   immediately above SESSIONS. Start it where the preview ends and carry it to the
+   rightmost cell.
+
+   Give each cell the normal header-blue background and draw U+2582 in darker indigo.
+   The upper three quarters stay blue. The dark quarter sits flush against the top of
+   SESSIONS, so it looks like the Sessions panel is casting a short shadow upward.
+
+   I’d try U+2582 first. U+2581 is a lower one-eighth block and gives a subtler,
+   hairline shadow. Both fit in the existing row.
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀████▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ jk select session ∙ enter wake ∙ r rename ∙ d delete ∙ n describe                                               ? keys

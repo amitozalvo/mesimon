@@ -1,7 +1,7 @@
 //! Scrubbing user and agent text at the boundaries.
 //!
 //! Every string that reaches a cell or leaves for another process passes
-//! through one of two functions here, and the hazard lists live nowhere else.
+//! through a scrubber here, and the hazard lists live nowhere else.
 //! Before this there were seven sanitizers with four different lists, and
 //! only one of them stripped the bidi overrides that reverse what a card
 //! shows.
@@ -38,12 +38,29 @@ pub fn is_cell_hazard(c: char) -> bool {
 /// `\n` survives only when `newlines`, for a zone that reads block
 /// structure), and so do format and cell hazards.
 pub fn scrub_cells(raw: &str, newlines: bool) -> String {
+    scrub_cells_with(raw, newlines, false)
+}
+
+/// Message text drawn in the transcript or its preview. Spell box and block
+/// characters as code points so they stay readable at either terminal width
+/// and an inline code span containing one keeps its contents.
+pub fn scrub_message_cells(raw: &str) -> String {
+    scrub_cells_with(raw, true, true)
+}
+
+fn scrub_cells_with(raw: &str, newlines: bool, show_code_points: bool) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {
         match c {
             '\n' if newlines => out.push('\n'),
             '\t' => out.push(' '),
-            c if c.is_control() || is_format_hazard(c) || is_cell_hazard(c) => {}
+            c if c.is_control() || is_format_hazard(c) => {}
+            c if is_cell_hazard(c) => {
+                if show_code_points {
+                    write!(out, "U+{:04X}", u32::from(c)).expect("write to String");
+                }
+            }
             c => out.push(c),
         }
     }
@@ -158,6 +175,7 @@ mod tests {
         let dirty = "a\u{202e}b\u{200b}c\u{2588}d\te\x07f\ng";
         assert_eq!(scrub_cells(dirty, false), "abcd efg");
         assert_eq!(scrub_cells(dirty, true), "abcd ef\ng");
+        assert_eq!(scrub_message_cells(dirty), "abcU+2588d ef\ng");
     }
 
     #[test]

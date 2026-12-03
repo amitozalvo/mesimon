@@ -3316,26 +3316,26 @@ fn conversation_body(
     // message's ink, behind the gutter, a person's on the raised surface,
     // marked together under one `MarkedLink` table.
     let finish = |m: &crate::transcript::Message,
-                  clean: &str,
+                  text: &str,
                   newline: Newline,
                   selected_found: Option<&mesimon_core::links::Found>|
      -> (Vec<Line<'static>>, Vec<crate::rich::MarkedLink>) {
         crate::rich::with_marking(|| {
             let body = if t.is_rename(m) {
-                rename_rows(clean, width)
+                rename_rows(&crate::peek::sanitize(text), width)
             } else if let Some(events) = m.crown.as_ref().and_then(|c| c.wake.as_deref()) {
                 crate::rich::render_wake(events, width, theme, selected_found, |k| {
                     app.want_key(k);
                     app.key_ticket(k).is_none()
                 })
-            } else if clean.is_empty() {
-                Vec::new()
             } else {
-                match selected_found {
-                    Some(sel) => {
-                        crate::rich::render_all_with_link(clean, width, theme, newline, sel)
-                    }
-                    None => crate::rich::render_all(clean, width, theme, newline),
+                let clean = mesimon_core::text::scrub_message_cells(text);
+                if clean.is_empty() {
+                    Vec::new()
+                } else if let Some(sel) = selected_found {
+                    crate::rich::render_all_with_link(&clean, width, theme, newline, sel)
+                } else {
+                    crate::rich::render_all(&clean, width, theme, newline)
                 }
             };
             let cause = cause_row(theme, m, width, selected_found);
@@ -3378,8 +3378,7 @@ fn conversation_body(
         };
         let stamp = (size, width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
-            let clean = crate::peek::sanitize(text);
-            let (finished, keys) = finish(m, &clean, newline, None);
+            let (finished, keys) = finish(m, text, newline, None);
             let scoped = crate::transcript::message_scoped_links(t, m);
             let (found, link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
@@ -3476,8 +3475,7 @@ fn conversation_body(
         let table = tables.len() as u32;
         match source {
             Some(sel) => {
-                let (finished, marked) =
-                    finish(m, &crate::peek::sanitize(text), newline, Some(sel));
+                let (finished, marked) = finish(m, text, newline, Some(sel));
                 tables.push(Rc::new(marked));
                 rows.extend(finished);
             }

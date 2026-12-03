@@ -1246,7 +1246,7 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
             continue;
         }
         if c == '`' {
-            let ticks = chars[i..].iter().take_while(|x| **x == '`').count();
+            let ticks = run_len(&chars, i);
             if let Some(close) = find_ticks(&chars, i + ticks, ticks) {
                 let text: String = chars[i + ticks..close].iter().collect();
                 let text = text.trim().to_string();
@@ -1268,7 +1268,15 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
                     i = close + ticks;
                     continue;
                 }
+                cur.extend(&chars[i..close + ticks]);
+                i = close + ticks;
+            } else {
+                // A run with no partner is literal as a whole. Its suffix
+                // cannot open code and borrow the next span's opener.
+                cur.extend(&chars[i..i + ticks]);
+                i += ticks;
             }
+            continue;
         }
         // `<br>` is the one tag worth reading: GFM's way to break a line
         // inside a table cell, spelt the way `words` breaks one.
@@ -1330,10 +1338,15 @@ fn br_tag(chars: &[char], i: usize) -> Option<usize> {
 fn find_ticks(chars: &[char], from: usize, len: usize) -> Option<usize> {
     let mut i = from;
     while i < chars.len() && !line_break(chars[i]) {
-        if chars[i] == '`' && chars[i..].iter().take_while(|x| **x == '`').count() == len {
-            return Some(i);
+        if chars[i] == '`' {
+            let ticks = run_len(chars, i);
+            if ticks == len {
+                return Some(i);
+            }
+            i += ticks;
+        } else {
+            i += 1;
         }
-        i += 1;
     }
     None
 }
@@ -2261,6 +2274,22 @@ mod tests {
             let styles: Vec<Style> = styled(&out).into_iter().map(|(_, s)| s).collect();
             assert!(styles.iter().all(|s| s.fg == Some(t.rest.dim1)), "{src} picked up emphasis");
         }
+    }
+
+    #[test]
+    fn empty_and_unmatched_backtick_runs_cannot_steal_the_next_span() {
+        let t = dark();
+        for empty in ["``", "` `"] {
+            let out = render(&format!("**{empty}**, then *prose* and `SESSIONS`."), 60, 4, &t);
+            assert_eq!(plain(&out), [format!("{empty}, then prose and SESSIONS.")]);
+            let prose = styled(&out).into_iter().find(|(text, _)| text.contains("then")).unwrap();
+            assert_eq!(prose.1.bg, None);
+            assert_eq!(style_for(&out, "prose").fg, Some(t.rest.base));
+            assert_eq!(style_for(&out, "SESSIONS").bg, t.code_bg());
+        }
+        let out = render("`name``suffix`", 60, 4, &t);
+        assert_eq!(plain(&out), ["name``suffix"]);
+        assert_eq!(style_for(&out, "name``suffix").bg, t.code_bg());
     }
 
     /// A code span rides the one elevated surface; where the profile has none

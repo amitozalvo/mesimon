@@ -60252,3 +60252,33 @@ the original glyph is concealed. Known RGB still supplies intermediate
 colours for Depth and Fade reach. Without a palette reply the edge keeps its
 native background at every setting, since exact blending would require the
 terminal's RGB. The fractional coverage experiment is retired.
+## Ticket transcripts spell out block glyphs (T-1749)
+
+The Codex rollout behind the T-1728 screenshot held `` **`▂`** ``, the italic
+phrase, `` `SESSIONS` `` and `` `▁` `` intact. The row reader and transcript copy
+kept the glyphs. Cell scrubbing deleted them before Markdown layout, leaving
+consecutive backticks whose suffix could claim the next span's opener. The
+rollout fallback for PREVIEW also dropped the glyphs and paragraph breaks in
+the adapter, before the TUI received the reply.
+
+Message rendering now spells the box and block range as ASCII code points
+such as `U+2582`, preserving the contents and style of the original spans.
+Both reported blocks have East Asian Width Ambiguous. Admitting them as
+literal cells would let a double-width terminal advance one extra column
+and paint past the region tracked by the buffer diff. The ordinary cell
+scrub and the terminal backend's width rules still apply. Backtick runs now
+stay whole when the parser checks for a matching delimiter.
+
+The captured reply is rendered through the transcript dialog, the loaded
+conversation, and PREVIEW's rollout and normalized artifact paths. The cell
+test checks wrapped rows, code backgrounds, adjacent prose and scrubbed
+controls. The terminal diff test replaces a code point at the right edge,
+then clears it with the neighbouring cell still in its own column.
+
+After rebasing onto `f5e701aa`, the golden follows the base's tighter PREVIEW
+spacing. The colour and keyboard probes and terminal-family classifier supply
+no measurement of an ambiguous glyph's advance. The same iTerm2 or WezTerm
+version can paint these blocks one or two cells depending on its active
+profile. A multiplexer has a separate width table. A literal path needs
+positive width evidence for the active output path and can be scoped to the
+two reported glyphs in messages.

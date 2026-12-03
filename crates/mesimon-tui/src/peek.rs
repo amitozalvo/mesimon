@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mesimon_core::board::{SessionKind, SessionRecord};
+use mesimon_core::text::scrub_message_cells;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -38,7 +39,7 @@ pub(crate) struct Peek {
     /// The kind of `activity`'s call (T-1467): what the shin acts out.
     pub step: Option<mesimon_core::step::StepKind>,
     pub reply_key: Option<u64>,
-    /// `card_words` of `text`, `None` exactly when `text` is.
+    /// The short card's words, `None` exactly when `text` is.
     pub card: Option<String>,
     /// The date of the record `text` is from (`AgentPreview::said_ms`), for
     /// the live words' overlay (T-1111).
@@ -163,7 +164,8 @@ impl PeekCache {
         }
         // The file's words are sanitized already; the live ones are compared
         // and laid in the same cells, so the same sentence is the same text.
-        let clean = mesimon_core::board::Said { text: sanitize(&said.text), at_ms: said.at_ms };
+        let clean =
+            mesimon_core::board::Said { text: scrub_message_cells(&said.text), at_ms: said.at_ms };
         let laid = mesimon_daemon::agents::AgentPreview {
             text: file.text.clone(),
             activity: None,
@@ -178,7 +180,7 @@ impl PeekCache {
         } else {
             let text = laid.text;
             Rc::new(Peek {
-                card: text.as_deref().map(card_words),
+                card: Some(card_words(&sanitize(&said.text))),
                 text,
                 activity: file.activity.clone(),
                 step: file.step,
@@ -206,14 +208,12 @@ impl PeekCache {
     /// What a practice board's agent says (T-816): the scene's words for
     /// `path`, read in place of a transcript the practice board never has.
     pub(crate) fn stage(&self, path: &str, text: &str) {
-        let text = sanitize(text);
-        let card = Some(card_words(&text));
         let peek = Peek {
-            text: Some(text),
+            text: Some(scrub_message_cells(text)),
             activity: None,
             step: None,
             reply_key: None,
-            card,
+            card: Some(card_words(&sanitize(text))),
             said_ms: None,
             thought: false,
             thought_arrived_ms: None,
@@ -260,10 +260,9 @@ impl PeekCache {
             Some(_) => mesimon_core::clock::now_ms(),
             None => mtime_ms,
         });
-        let text = raw.text.as_deref().map(sanitize);
         let peek = Rc::new(Peek {
-            card: text.as_deref().map(card_words),
-            text,
+            card: raw.text.as_deref().map(|text| card_words(&sanitize(text))),
+            text: raw.text.as_deref().map(scrub_message_cells),
             activity: raw.activity.as_ref().map(|d| match d {
                 // A step title is a row, never a block: flatten it here.
                 Doing::Tool(t) => Doing::Tool(crate::text::one_line(&sanitize(t))),

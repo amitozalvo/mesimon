@@ -156,7 +156,11 @@ fn tail(bytes: &[u8]) -> Tail {
                 continue;
             }
             if role == "assistant" && result.assistant.is_none() {
-                result.assistant = Some(display(&text, 4096));
+                // The transcript preview reads Markdown. Keep its lines and
+                // shapes until the client lays out the text. Census still
+                // uses `display` to make a single safe row from these words.
+                let text = mesimon_core::text::scrub_lines(&text.replace('\t', " "));
+                result.assistant = Some(text.chars().take(4096).collect());
                 result.key = Some(u64::from_le_bytes(
                     Sha256::digest(line)[..8].try_into().expect("hash length"),
                 ));

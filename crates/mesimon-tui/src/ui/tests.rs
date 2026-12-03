@@ -3004,6 +3004,102 @@ fn golden_ticket_richtext_120() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+#[test]
+fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
+    let reply = "Yes. I’d use **`▂`**, the *lower one-quarter block*, repeated across the row \
+                 immediately above `SESSIONS`. Start it where the preview ends and carry it to \
+                 the rightmost cell.\n\n\
+                 Give each cell the normal header-blue background and draw `▂` in dark\u{1b}er \
+                 indi\u{202e}go. The upper three quarters stay blue. The dark quarter sits flush \
+                 against the top of `SESSIONS`, so it looks like the Sessions panel is casting a \
+                 short shadow upward.\n\n\
+                 I’d try `▂` first. `▁` is a lower one-eighth block and gives a subtler, hairline \
+                 shadow. Both fit in the existing row.";
+    let meta =
+        serde_json::json!({"type":"session_meta","payload":{"id":"block-glyphs","cwd":"/fixture"}});
+    let message = serde_json::json!({"type":"response_item","payload":{"type":"message",
+        "role":"assistant","content":[{"type":"output_text","text":reply}]}});
+    let path = write_transcript("codex-block-glyphs", &format!("{meta}\n{message}\n"));
+    let mut board = fixture(false);
+    attach_transcript(&mut board, &path);
+    let seat = board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+    seat.kind = SessionKind::Codex;
+    seat.state = SessionState::Sleeping;
+    let mut app = app_graphite(board);
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    press(&mut app, '}');
+    assert!(matches!(app.mode, Mode::Transcript { .. }), "{:?}", app.mode);
+    let transcript = app.open_transcript_view().unwrap();
+    assert_eq!(
+        transcript.copy_text(transcript.message().unwrap()),
+        reply.replace(['\u{1b}', '\u{202e}'], "")
+    );
+    let dialog = cells(&app, 120, 30);
+    app.mode = Mode::Normal;
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let rollout_preview = cells(&app, 120, 30);
+    let artifact = path.with_file_name("preview.json");
+    let preview =
+        mesimon_daemon::agents::AgentPreview { text: Some(reply.into()), ..Default::default() };
+    std::fs::write(&artifact, serde_json::to_vec(&preview).unwrap()).unwrap();
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().agent_preview_path =
+        Some(artifact.display().to_string());
+    let artifact_preview = cells(&app, 120, 30);
+    assert!(app.poll_page_transcript());
+    let conversation = cells(&app, 120, 30);
+
+    let code_bg = app.theme.code_bg().unwrap();
+    for (surface, frame) in [
+        ("TRANSCRIPT", dialog),
+        ("rollout PREVIEW", rollout_preview),
+        ("artifact PREVIEW", artifact_preview),
+        ("conversation PREVIEW", conversation.clone()),
+    ] {
+        let rows = lines_of(&frame);
+        let shown = || format!("{surface}\n{}", rows.join("\n"));
+        let start = rows.iter().rposition(|row| row.contains("Yes. I’d use")).unwrap();
+        let end = rows.iter().position(|row| row.contains("existing row.")).unwrap();
+        assert!(end >= start + 6, "{}", shown());
+        let body = &rows[start..=end];
+        assert!(body.iter().any(|row| row.contains("darker indigo.")), "{}", shown());
+        assert!(
+            !body.iter().any(|row| row.contains(['`', '*', '▂', '▁', '\u{1b}', '\u{202e}'])),
+            "{}",
+            shown()
+        );
+
+        let cells_of = |word: &str| {
+            let mut cells = Vec::new();
+            for (y, row) in body.iter().enumerate() {
+                for (at, _) in row.match_indices(word) {
+                    let x = row[..at].width() as u16;
+                    cells.extend(
+                        (x..x + word.len() as u16).map(|x| &frame[(x, (start + y) as u16)]),
+                    );
+                }
+            }
+            assert!(!cells.is_empty(), "{word:?} missing in {}", shown());
+            cells
+        };
+        let quarters = cells_of("U+2582");
+        assert_eq!(quarters.len(), 18, "{}", shown());
+        assert!(quarters.iter().all(|cell| cell.bg == code_bg), "{}", shown());
+        assert!(quarters[..6].iter().all(|cell| cell.modifier.contains(Modifier::BOLD)));
+        assert!(quarters[6..].iter().all(|cell| !cell.modifier.contains(Modifier::BOLD)));
+        for word in ["U+2581", "SESSIONS"] {
+            assert!(cells_of(word).iter().all(|cell| cell.bg == code_bg), "{}", shown());
+        }
+        for word in ["lower", "repeated", "darker", "first."] {
+            assert!(cells_of(word).iter().all(|cell| cell.bg != code_bg), "{}", shown());
+        }
+        assert!(cells_of("one-quarter").iter().all(|cell| cell.fg == app.theme.rest.base));
+        assert!(cells_of("repeated").iter().all(|cell| cell.fg == app.theme.rest.dim1));
+    }
+    golden("ticket_transcript_blocks_120x30", &lines_of(&conversation));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 /// `{ }` on the ticket page turns the preview a quarter page at a time, the way the
 /// diff's hunk pane does. The keys are hinted only while there is a further
 /// page, the window clamps at the last full one, and a reply that changes
