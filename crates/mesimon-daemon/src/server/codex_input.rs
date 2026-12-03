@@ -27,6 +27,14 @@ fn has_dispatch(rec: &SessionRecord) -> bool {
         || rec.codex_plan_required
 }
 
+fn confirms_resend(delivery: uuid::Uuid, start: bool, outcome: &Outcome) -> bool {
+    if start {
+        matches!(outcome, Outcome::Started { client_message, .. } if *client_message == delivery)
+    } else {
+        *outcome == Outcome::Steered
+    }
+}
+
 pub(super) fn clear_dispatch(rec: &mut SessionRecord) {
     if !has_dispatch(rec) {
         return;
@@ -54,7 +62,15 @@ impl Daemon {
             return false;
         }
         if let Some(dispatch) = self.board.sessions[at].codex_dispatch {
-            let ticket = self.board.sessions[at].ticket;
+            // A final snapshot can carry the exact reply just as the pane stops
+            // or switches threads. Consume its offer before retiring the target.
+            let rec = &mut self.board.sessions[at];
+            if receipt.is_some_and(|r| {
+                r.id == dispatch && confirms_resend(dispatch, rec.codex_dispatch_start, &r.outcome)
+            }) {
+                rec.unsent.take_if(|u| u.codex_resend == Some(dispatch));
+            }
+            let ticket = rec.ticket;
             let unpublished = self.crown_asks.get(&ticket).is_some_and(|asks| {
                 asks.iter().any(|a| a.target.as_ref().and_then(|t| t.unpublished) == Some(dispatch))
             });
@@ -130,9 +146,102 @@ impl Daemon {
         }
     }
 
+    fn codex_resend_composer_ready(&self, rec: &SessionRecord) -> bool {
+        let Ok(pane) = steer::target(&self.backend, &rec.sid16(), rec.pane_key.as_deref()) else {
+            return false;
+        };
+        let Ok(screen) = self.backend.capture_input_screen(&pane) else { return false };
+        self.codex_view(rec.id, &screen)
+            .is_some_and(|v| codex::input_ready(&v) && !codex::composer_holds_text(&v))
+    }
+
+    fn codex_resend_still_addressed(
+        &self,
+        id: uuid::Uuid,
+        delivery: uuid::Uuid,
+        thread: &str,
+        action: &Input,
+    ) -> bool {
+        let Some(rec) = self.board.session(id) else { return false };
+        let Some(seat) = self.codex_input_seat(id) else { return false };
+        if seat.native_send
+            || seat.thread != thread
+            || rec.unsent.as_ref().and_then(|u| u.codex_resend) != Some(delivery)
+        {
+            return false;
+        }
+        let addressed = match action {
+            Input::Start { expected_turn, .. } => {
+                &seat.turn == expected_turn
+                    && matches!(rec.state, SessionState::Idle { .. })
+                    && self.codex_ready.contains(&id)
+            }
+            Input::Steer { turn, .. } => {
+                seat.turn.as_ref() == Some(turn) && rec.state == SessionState::Running
+            }
+            _ => false,
+        };
+        addressed && self.codex_resend_composer_ready(rec)
+    }
+
+    /// Shift+Enter authorizes one bound request on the current seat. Parking
+    /// it would let a later idle or empty composer send the words unsolicited.
+    pub(super) fn resend_codex_prompt(
+        &mut self,
+        id: uuid::Uuid,
+        ticket: ulid::Ulid,
+        parked: Parked,
+        words: String,
+    ) -> Response {
+        let rec = self.board.session(id).expect("resend has a pane target");
+        let Some(seat) = self.codex_input_seat(id).filter(|s| {
+            !s.native_send
+                && rec.codex_thread_id.as_ref() == Some(&s.thread)
+                && rec.codex_turn_id == s.turn
+        }) else {
+            return Response::Err {
+                message: "bound Codex input is unavailable ∙ prompt kept for resend".into(),
+            };
+        };
+        let text = mesimon_core::text::scrub_lines(&words);
+        let action = match (&rec.state, &seat.turn) {
+            (SessionState::Idle { .. }, _) if self.codex_ready.contains(&id) => {
+                Input::Start { text, expected_turn: seat.turn.clone(), plan: false }
+            }
+            (SessionState::Running, Some(turn)) => Input::Steer { text, turn: turn.clone() },
+            _ => {
+                return Response::Err {
+                    message: "no ready Codex target ∙ prompt kept for resend".into(),
+                }
+            }
+        };
+        if !self.codex_resend_composer_ready(rec) {
+            return Response::Err {
+                message: "Codex needs a visible empty composer ∙ prompt kept for resend".into(),
+            };
+        }
+        let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        owed.expires = None;
+        owed.sent = Some(parked);
+        owed.resend_words = Some(words);
+        self.owed.insert(id, owed);
+        if !self.publish_codex_input(id, action, true) {
+            self.owed.remove(&id);
+            return Response::Err {
+                message: "Codex input is already pending or its seat changed".into(),
+            };
+        }
+        self.feed.board("local", "prompt_resent", Some(ticket));
+        Response::Ok
+    }
+
     /// After the intent is durable, publish once to this generation's
     /// mailbox. The runtime's retained receipt rides the existing observer.
     pub(super) fn dispatch_codex(&mut self, id: uuid::Uuid, action: Input) -> bool {
+        self.publish_codex_input(id, action, false)
+    }
+
+    fn publish_codex_input(&mut self, id: uuid::Uuid, action: Input, resend: bool) -> bool {
         let Some(seat) = self.codex_input_seat(id) else { return false };
         let thread = seat.thread.clone();
         let generation = seat.generation;
@@ -147,6 +256,10 @@ impl Daemon {
         let plan = matches!(action, Input::Plan);
         let answer = matches!(action, Input::Answer { .. });
         let dismissed_plan = rec.codex_plan_dismissed_turn.clone();
+        if resend {
+            let Some(slot) = rec.unsent.as_mut() else { return false };
+            slot.codex_resend = Some(delivery);
+        }
         rec.codex_dispatch = Some(delivery);
         if let Some(o) = self.owed.get_mut(&id) {
             o.codex_dispatch = Some(delivery);
@@ -165,7 +278,10 @@ impl Daemon {
         }
         let path = dispatch::mailbox(&codex::snapshot_path(&self.paths, id), generation);
         let ask = self.bind_codex_ask(id, &action, delivery);
-        let ordinary = self.owed.get(&id).filter(|_| ask.is_none() && !plan && !answer)
+        let ordinary = self
+            .owed
+            .get(&id)
+            .filter(|_| ask.is_none() && !plan && !answer)
             .and_then(|o| o.ask.map(|ask| (o.ticket, ask)));
         self.persist_sessions();
         self.after_session_save(true, move |d, result| {
@@ -218,6 +334,9 @@ impl Daemon {
                     if let Some(why) = d.codex_ask_publication_error(ticket, ask) {
                         return Err(why.into());
                     }
+                }
+                if resend && !d.codex_resend_still_addressed(id, delivery, &thread, &action) {
+                    return Err("Codex resend target changed".into());
                 }
                 if !allowed {
                     return Err("Codex input authorization or delivery changed".into());
@@ -311,10 +430,32 @@ impl Daemon {
         rec.codex_dispatch = None;
         rec.codex_dispatch_start = false;
         rec.codex_dispatch_since = 0;
-        let confirmed = matches!(outcome, Outcome::Steered | Outcome::ShellCompleted { .. })
-            || matches!(&outcome, Outcome::Started { client_message, .. } if start && *client_message == delivery)
-            || (outcome == Outcome::Planning && !plan);
-        if confirmed {
+        let resend = rec.unsent.as_ref().is_some_and(|u| u.codex_resend == Some(delivery));
+        if resend {
+            if confirms_resend(delivery, start, &outcome) {
+                rec.unsent = None;
+            } else {
+                rec.pending_submit = false;
+                if self.owed.get(&id).is_some_and(|o| o.codex_dispatch == Some(delivery)) {
+                    self.owed.remove(&id);
+                }
+                let unknown =
+                    !matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred);
+                self.feed.board_outcome(
+                    "daemon",
+                    if unknown { "prompt_submit_unreceived" } else { "prompt_submit_refused" },
+                    Some(ticket),
+                    if unknown {
+                        "delivery unconfirmed ∙ check the Codex pane before resending"
+                    } else {
+                        "Codex did not receive the prompt ∙ resend available"
+                    },
+                );
+                return true;
+            }
+        } else if matches!(outcome, Outcome::ShellCompleted { .. })
+            || (outcome == Outcome::Planning && !plan)
+        {
             if let Some(owed) = self.owed.get(&id).filter(|o| o.codex_dispatch == Some(delivery)) {
                 rec.unsent.take_if(|u| owed.resends(u));
             }

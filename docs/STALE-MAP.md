@@ -59902,3 +59902,16 @@ The old binary advanced to the print-run hand after delivering the paper
 answer on `answerable-asks`. Walk 11 on the fixed binary showed the paper
 ask and its answer until Down. The screen tests cover one and several hands
 at 80×24 and 120×30, including the queued and closed snapshots.
+## A Codex prompt resend owns one dispatch (T-1734)
+
+Both delivered copies of the attached feedback followed a recorded resend.
+The first refusal had saved the words correctly. Shift+Enter then armed the
+generic launch paste timer, which could submit outside the Codex receipt
+path and leave the offer on the card.
+
+A prose resend now addresses one bound Start or Steer after checking the
+composer. The saved offer carries that dispatch ID through a daemon handover.
+Its matching receipt clears it. A draft or unavailable target keeps the offer
+for the person, and a deferred resend leaves no input parked for a later idle.
+The original empty launch brief still reparks after clean handover. An empty
+brief already attempted by explicit resend keeps its separate recovery history.

@@ -8263,6 +8263,7 @@ impl Daemon {
             text,
             brief,
             from_crown_ask: source == UnsentSource::CrownAsk,
+            codex_resend: None,
         });
         Some(rec)
     }
@@ -8316,6 +8317,9 @@ impl Daemon {
             return false;
         }
         if rec.kind == SessionKind::Codex {
+            if rec.unsent.as_ref().is_some_and(|u| u.codex_resend.is_some()) {
+                return false;
+            }
             return self.repark_codex_after_restart(id);
         }
         let Some(unsent) = rec.unsent.clone().filter(|u| u.brief) else { return false };
@@ -8406,6 +8410,9 @@ impl Daemon {
         }
         let parked = Parked { text: unsent.text, brief: unsent.brief, title: unsent.brief };
         let words = self.launch_words(ticket, &parked);
+        if rec.kind == SessionKind::Codex && (parked.brief || !road::is_command(&words)) {
+            return self.resend_codex_prompt(id, ticket, parked, words);
+        }
         if let Some(token) = rec.agy_startup {
             // One explicit attempt, with the unsent checkpoint kept until
             // native receipt. A refusal on the panel never arms a later key.
@@ -9464,7 +9471,8 @@ impl Daemon {
         let ask_entered = !waits_for_mod && ahead.is_none()
             && self.owed.get(&id).is_some_and(|o| o.ask.is_some() && o.sent_at.is_some());
         let mut changed = !board_prompt && rec.unsent.take_if(|u| {
-            (!ask_entered && !command && u.superseded_by_person())
+            (!ask_entered && !command && u.superseded_by_person()
+                && !(u.codex_resend.is_some() && codex_submit_unconfirmed))
                 || confirmed.is_some_and(|o| o.resends(u))
         }).is_some();
         // A launch's words still parked on a Claude seat whose pane said its

@@ -1869,6 +1869,72 @@ fn refused_bound_crown_steer_reaches_next_idle_once() {
     });
 }
 
+/// The person's attached feedback was refused at the end of a turn. The
+/// saved link must survive that refusal and belong to just one explicit resend.
+#[test]
+fn codex_attached_prompt_resend_waits_for_the_person_then_clears_on_start() {
+    let Some(h) = Fixture::boot("codex-attached-resend") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let ticket = ticket(&mut c, "attached feedback", None);
+    let id = c.spawn_claude(ticket);
+    h.codex_ready(&mut c, id);
+    h.control(
+        id,
+        json!({"state":{"state":"running"},"turn_id":"old","bound_input":true,
+        "consume_rpc":true,"miss_steer":true}),
+    );
+    c.await_state(id, "addressed turn", |s| *s == SessionState::Running);
+    let Response::AttachmentUploaded { upload } = c.request(Command::UploadAttachment {
+        upload: None, file: None, offset: 0, complete: true,
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==".into(),
+    }) else { panic!("upload failed") };
+    let words =
+        format!("layout feedback\n  see [Image #1]({})", mesimon_core::attachment::target(upload));
+    let prompt = |resend| Command::PromptSession {
+        ticket,
+        text: if resend { String::new() } else { words.clone() },
+        queued: false,
+        immediately: false,
+        accept_plan: false,
+        plan: false,
+        tier: None,
+        recipient: None,
+        resend,
+        uploads: if resend { vec![] } else { vec![upload] },
+    };
+    let before = input(&h, id);
+    assert!(matches!(c.request(prompt(false)), Response::Ok));
+    wait_until(Duration::from_secs(15), "refused attached prompt", || {
+        session(&mut c, id).unsent.is_some_and(|u| u.text == words)
+    });
+    h.control(id, json!({"state":{"state":"idle","stop_reason":"end_turn"},
+        "bound_input":true,"consume_rpc":true,"screen":"Synthetic provider fixture\r\n› my draft","cursor":[10,1]}));
+    c.await_state(id, "idle with a draft", |s| matches!(s, SessionState::Idle { .. }));
+    assert!(matches!(c.request(prompt(true)), Response::Err { .. }));
+    h.control(
+        id,
+        json!({"bound_input":true,"consume_rpc":true,"barrier":"clear",
+        "screen":"Synthetic provider fixture\r\n› ","cursor":[2,1]}),
+    );
+    wait_until(Duration::from_secs(5), "composer cleared", || {
+        std::fs::read_to_string(h.owner.dir.join(format!("{id}.paint"))).is_ok_and(|s| s == "clear")
+    });
+    assert!(session(&mut c, id).unsent.is_some());
+    let reply = c.request(prompt(true));
+    assert!(matches!(reply, Response::Ok), "{reply:?}");
+    c.await_state(id, "resent prompt started", |s| *s == SessionState::Running);
+    assert!(session(&mut c, id).unsent.is_none());
+    c = h.restart(&mut c);
+    assert!(session(&mut c, id).unsent.is_none());
+    let rpc = std::fs::read_to_string(h.owner.dir.join(format!("{id}.rpc"))).unwrap();
+    let requests: Vec<Value> = rpc.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["action"]["Steer"]["text"], words);
+    assert_eq!(requests[1]["action"]["Start"]["text"], words);
+    assert_eq!(input(&h, id), before, "resend pressed a native key");
+}
+
 /// A Codex worker whose turn ended `failed` (T-1625: a refusal banner over a
 /// composer that waits) takes the crown's `deliver: idle` ask, typed on the
 /// paste road and as a bound `turn/start`, and `sleep_agent` parks it. Before,

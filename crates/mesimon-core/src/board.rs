@@ -809,6 +809,10 @@ pub struct Unsent {
     /// ownership keep the protection given to a person's words.
     #[serde(default, skip_serializing_if = "is_false")]
     pub from_crown_ask: bool,
+    /// Last explicit Codex prose resend of this offer. Retained on uncertainty so
+    /// even an empty brief cannot become an automatic launch after handover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_resend: Option<uuid::Uuid>,
 }
 
 impl Unsent {

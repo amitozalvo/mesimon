@@ -25921,7 +25921,7 @@ mod seat_control_tests {
         if kind == SessionKind::Codex {
             codex_phone_seat(&mut b);
             let sid = b.d.board.sessions[0].sid16();
-            let argv = ["/bin/sleep".into(), "30".into()];
+            let argv = ["/bin/sh".into(), "-c".into(), "printf '› '; exec sleep 30".into()];
             let pane = b.d.backend.spawn(&sid, b._dir.path(), &argv).unwrap();
             b.d.board.sessions[0].pane_key = Some(pane);
             b.d.board.sessions[0].state = SessionState::Running;
@@ -26296,9 +26296,8 @@ mod seat_control_tests {
             let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
             b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
             assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
-            let sid = b.d.board.sessions[0].sid16();
-            b.d.screens.get_mut(&sid).unwrap().0 = now_ms();
-            assert!(b.d.drive_codex_inputs(now_ms()));
+            assert!(!b.d.drive_codex_inputs(now_ms()));
+            assert!(b.d.owed[&id].next_press.is_none());
             land_saves(&mut b);
             let request = b.d.board.sessions[0].codex_dispatch.unwrap();
             let receipt = Receipt {
@@ -26318,6 +26317,109 @@ mod seat_control_tests {
             b.d.on_codex_snapshots(vec![(id, Some(snapshot(4, observed_turn, Some(receipt))))]);
             b.d.backend.kill_server().unwrap();
             assert!(b.d.board.session(id).unwrap().unsent.is_none(), "{observed_turn}");
+        }
+    }
+
+    #[test]
+    fn a_steer_receipt_cannot_consume_a_replacement_offer_with_identical_words() {
+        use crate::agents::codex::dispatch::{Outcome, Receipt};
+        let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
+        assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+        land_saves(&mut b);
+        let dispatch = b.d.board.sessions[0].codex_dispatch.unwrap();
+        let replacement = mesimon_core::board::Unsent { text: PERSON_X.into(), ..Default::default() };
+        b.d.board.sessions[0].unsent = Some(replacement.clone());
+        let receipt = Receipt { id: dispatch, outcome: Outcome::Steered, cause: None };
+        assert!(apply_steer_receipt(&mut b, id, receipt));
+        assert_eq!(b.d.board.sessions[0].unsent.as_ref(), Some(&replacement));
+        b.d.backend.kill_server().unwrap();
+    }
+
+    #[test]
+    fn codex_resend_without_a_bound_target_never_parks_for_later() {
+        let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
+        for reason in ["native", "no turn", "unbound"] {
+            match reason {
+                "native" => b.d.codex_bound.get_mut(&id).unwrap().native_send = true,
+                "no turn" => {
+                    let seat = b.d.codex_bound.get_mut(&id).unwrap();
+                    seat.native_send = false;
+                    seat.turn = None;
+                    b.d.board.sessions[0].codex_turn_id = None;
+                }
+                _ => {
+                    b.d.codex_bound.remove(&id);
+                }
+            }
+            assert!(matches!(b.d.resend_unsent(ticket), Response::Err { .. }), "{reason}");
+            assert!(!b.d.owed.contains_key(&id));
+            let rec = &b.d.board.sessions[0];
+            assert!(rec.codex_dispatch.is_none() && !rec.pending_submit);
+            assert_eq!(rec.unsent.as_ref().unwrap().text, PERSON_X);
+        }
+        b.d.backend.kill_server().unwrap();
+    }
+
+    #[test]
+    fn final_codex_snapshot_can_confirm_only_its_exact_resend() {
+        use crate::agents::codex::dispatch::{Outcome, Receipt};
+        for matches_attempt in [true, false] {
+            let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
+            assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+            land_saves(&mut b);
+            let dispatch = b.d.board.sessions[0].codex_dispatch.unwrap();
+            let receipt = Receipt {
+                id: if matches_attempt { dispatch } else { uuid::Uuid::new_v4() },
+                outcome: Outcome::Steered,
+                cause: None,
+            };
+            b.d.abandon_codex_dispatch(0, id, Some(&receipt));
+            assert_eq!(b.d.board.sessions[0].unsent.is_none(), matches_attempt);
+            b.d.backend.kill_server().unwrap();
+        }
+    }
+
+    #[test]
+    fn codex_handover_of_an_unattempted_blank_launch_brief_still_reparks() {
+        let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Codex);
+        b.d.park(id, ticket, Parked { text: String::new(), brief: true, title: true }, Ack::PROMPT);
+        assert!(b.d.hand_over_owed());
+        let mut restored = restore_seats(&mut b);
+        assert!(restored.d.resend_after_restart(id));
+        let words = restored.d.owed[&id].parked.as_ref().unwrap();
+        assert!(words.brief && words.title && words.text.is_empty());
+        b.d.backend.kill_server().unwrap();
+    }
+
+    #[test]
+    fn codex_resend_bare_brief_keeps_its_receipt_across_restart() {
+        use crate::agents::codex::dispatch::{Outcome, Receipt};
+        for outcome in [
+            Outcome::Steered,
+            Outcome::Unknown,
+            Outcome::Deferred,
+            Outcome::Unsupported,
+            Outcome::Refused,
+        ] {
+            let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
+            b.d.board.sessions[0].unsent =
+                Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
+            assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+            let owed = &b.d.owed[&id];
+            assert!(owed.sent.as_ref().unwrap().text.is_empty());
+            assert!(!owed.resend_words.as_ref().unwrap().is_empty());
+            land_saves(&mut b);
+            let mut restored = restore_seats(&mut b);
+            let dispatch = restored.d.board.sessions[0].codex_dispatch.unwrap();
+            assert!(!restored.d.resend_after_restart(id));
+            let receipt = |id| Receipt { id, outcome: outcome.clone(), cause: None };
+            assert!(!apply_steer_receipt(&mut restored, id, receipt(uuid::Uuid::new_v4())));
+            assert!(restored.d.board.sessions[0].unsent.is_some());
+            assert!(apply_steer_receipt(&mut restored, id, receipt(dispatch)));
+            assert_eq!(restored.d.board.sessions[0].unsent.is_none(), outcome == Outcome::Steered);
+            assert!(!restored.d.resend_after_restart(id));
+            assert!(!restored.d.owed.contains_key(&id));
+            b.d.backend.kill_server().unwrap();
         }
     }
 

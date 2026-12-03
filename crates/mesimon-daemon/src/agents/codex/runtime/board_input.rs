@@ -771,6 +771,38 @@ mod tests {
     }
 
     #[test]
+    fn start_receipt_requires_its_own_response_and_item_in_either_order() {
+        for response_first in [false, true] {
+            let mut input = BoardInput::default();
+            let mut observation = super::super::tests::selected();
+            let wire = stage(
+                &mut input,
+                &mut observation,
+                Action::Start { text: "again".into(), plan: false, expected_turn: None },
+                "turn/start",
+            );
+            let id = input.active.as_ref().unwrap().request.id;
+            let reply = json!({"id":wire,"result":{"turn":{"id":"turn"}}});
+            let item = |thread: &str, client: uuid::Uuid, turn: &str| {
+                json!({"method":"item/completed",
+                "params":{"threadId":thread,"turnId":turn,"item":{"type":"userMessage","clientId":client}}})
+            };
+            let ours = item("main", id, "turn");
+            let (first, second) = if response_first { (&reply, &ours) } else { (&ours, &reply) };
+            assert!(input.receipt_for(first).is_none());
+            assert!(input.receipt_for(&item("other", id, "turn")).is_none());
+            assert!(input.receipt_for(&item("main", uuid::Uuid::new_v4(), "turn")).is_none());
+            if response_first {
+                assert!(input.receipt_for(&item("main", id, "other")).is_none());
+            }
+            assert_eq!(
+                input.receipt_for(second),
+                Some(Outcome::Started { turn: "turn".into(), client_message: id })
+            );
+        }
+    }
+
+    #[test]
     fn codex_bound_input_accepts_newer_capable_clients() {
         let supports = |version, experimental| {
             supports_bound_input(&json!({
