@@ -59860,3 +59860,15 @@ All movers check the selected destination. On a local or train merge the source 
 the destination. A forge arrival checks the column selected by that arrival. A refused move
 leaves the completed merge or deployment recorded, and changing a tag leaves placement to the
 next move. The full ticket response omits destinations blocked by the ticket’s tags.
+
+## T-1705 round 1 — Undo and shared column entry rules (2026-12-03)
+
+Undo judges removal of a proposal-created tag after the preceding inverse changes have run
+on the candidate board. A proposal that created a tag and added it to DONE now undoes both.
+A second column still using the tag, a ticket wearing it, or a subsequent registry edit keeps it.
+
+Column blocker selections in groups 9 and 10 belong to the local computer. Publishing column
+settings omits them, and receiving an update or a reset preserves them. A signed column record
+that needs a missing shared tag waits in the existing durable dependency queue. The receiving
+board can still save unrelated settings while it waits. Applying the tag vocabulary lets the
+queued column record use the registered identity, whichever record arrived first.

@@ -2646,6 +2646,68 @@ fn column_settings_tags_and_ticket_tags_arrive_from_the_owner() {
     assert_eq!(b.state().rejected_heads.get(&project::tags_id().to_hex()), Some(&2));
 }
 
+#[test]
+fn shared_entry_rules_converge_in_either_record_order_and_keep_private_groups() {
+    use mesimon_core::board::{Tag, TagRef};
+
+    for columns_first in [true, false] {
+        let mut b = Bed::new();
+        let column = b.d.board.columns[0].name.clone();
+        let names: Vec<_> = b.d.board.columns.iter().map(|c| c.name.clone()).collect();
+        let private = [9, 10].map(|group| TagRef { name: "Private".into(), group });
+        let shared = TagRef { name: "Verify".into(), group: 1 };
+        for tag in &private {
+            b.d.board.register_tag(tag.group, &tag.name).unwrap();
+        }
+        b.d.board.column_mut(&column).unwrap().settings.blocked_tags = private.to_vec();
+        let columns = |blockers: Vec<TagRef>| {
+            RecordBody::new(SharedObject::Columns(SharedColumns {
+                names: names.clone(),
+                columns: vec![SharedColumn {
+                    name: column.clone(),
+                    blocked_tags: blockers,
+                    ..Default::default()
+                }],
+            }))
+        };
+        let tags = RecordBody::new(SharedObject::Tags(SharedTags {
+            tags: vec![Tag {
+                group: shared.group,
+                name: shared.name.clone(),
+                color: Some(3),
+                proposal: None,
+            }],
+        }));
+        let incoming = columns(vec![shared.clone(), TagRef { name: "Remote".into(), group: 9 }]);
+        let rules = b.record_by(&b.author, project::columns_id(), 1, 0, incoming);
+        let registry = b.record_by(&b.author, project::tags_id(), 1, 0, tags);
+        if columns_first {
+            assert_eq!(b.d.team_receive_record(rules), ApplyOutcome::Deferred);
+            b.restart_state();
+            let mut settings = b.d.board.column(&column).unwrap().settings.clone();
+            assert_eq!(settings.blocked_tags, private);
+            settings.collapsed = true;
+            assert!(matches!(
+                b.d.set_column_settings(&column, settings),
+                mesimon_core::command::Response::Ok
+            ));
+            b.apply(registry);
+            b.d.team_retry_pending_records();
+        } else {
+            b.apply(registry);
+            b.apply(rules);
+        }
+        let settings = &b.d.board.column(&column).unwrap().settings;
+        assert_eq!(settings.blocked_tags, [private[0].clone(), private[1].clone(), shared]);
+        assert_eq!(settings.collapsed, columns_first);
+        assert!(b.state().pending_records.is_empty());
+        let reset =
+            RecordBody::new(SharedObject::Columns(SharedColumns { names, columns: vec![] }));
+        b.apply(b.record_by(&b.author, project::columns_id(), 2, 0, reset));
+        assert_eq!(b.d.board.column(&column).unwrap().settings.blocked_tags, private);
+    }
+}
+
 /// B6 + A4: an attachment goes as chunks, all accepted before the note that
 /// names them; the receiver keeps the file only from the note's author and
 /// only whole.

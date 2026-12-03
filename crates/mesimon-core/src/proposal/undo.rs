@@ -424,12 +424,6 @@ pub fn undo(
     out
 }
 
-/// The kept set for an undo: every change but those `status` holds (moved
-/// since), which are left as they are and named.
-pub fn undo_keep(u: &Proposal, w: &World<'_>) -> Vec<bool> {
-    (0..u.changes.len()).map(|i| !matches!(status(u, i, w), Status::Held(_))).collect()
-}
-
 /// What the crown is told once the person undid an applied proposal.
 pub fn undone_words(u: &Undo, plan: &Plan, w: &World<'_>) -> String {
     let p = &u.proposal;

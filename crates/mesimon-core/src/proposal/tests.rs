@@ -1904,8 +1904,7 @@ fn apply_recording(fx: &mut Fx, p: &Proposal) -> (Vec<usize>, Vec<(usize, Value)
 /// The undo of what `apply_recording` wrote, planned against the board now.
 fn undo_plan(fx: &Fx, p: &Proposal, written: &[usize], pre: &[(usize, Value)]) -> (Undo, Plan) {
     let u = undo(ulid::Ulid::nil(), p, written, pre, &fx.world());
-    let keep = undo_keep(&u.proposal, &fx.world());
-    let plan = super::plan(&u.proposal, &keep, &fx.world());
+    let plan = plan_undo(&u, &fx.world());
     (u, plan)
 }
 
@@ -2239,6 +2238,36 @@ fn tag_proposal_e5_only_a_kept_addition_lands() {
     assert!(candidate.board.tag_def(2, "QA").is_some());
     assert!(candidate.board.tag_def(1, "LATER").is_none());
     assert!(fx.board.tags.is_empty());
+}
+
+#[test]
+fn undo_removes_a_proposed_tag_after_its_own_blocker_is_cleared() {
+    for independent in [false, true] {
+        let mut fx = Fx::new();
+        let tag = crate::board::TagRef { name: "Manual verification".into(), group: 2 };
+        let p = fx.proposal(json!([
+            tag_item(&tag.name, tag.group),
+            {"column":"DONE", "set":{"blocked_tags":[tag]}}
+        ]));
+        let hand = ulid::Ulid::new();
+        let mut applied = fx.all(&p);
+        assert_eq!(applied.verdicts, [Verdict::Apply, Verdict::Apply]);
+        applied.mark_new_tags(&p, hand);
+        fx.land(&applied);
+        if independent {
+            fx.set("TODO", |s| s.blocked_tags.push(tag.clone()));
+        }
+        let u = undo(hand, &p, &[0, 1], &[], &fx.world());
+        let back = plan_undo(&u, &fx.world());
+        assert!(back.stands());
+        assert!(back.board.column("DONE").unwrap().settings.blocked_tags.is_empty());
+        assert_eq!(back.applied(), if independent { 1 } else { 2 });
+        assert_eq!(back.board.tag_def(tag.group, &tag.name).is_some(), independent);
+        assert_eq!(
+            back.board.column("TODO").unwrap().settings.blocked_tags.contains(&tag),
+            independent
+        );
+    }
 }
 
 #[test]

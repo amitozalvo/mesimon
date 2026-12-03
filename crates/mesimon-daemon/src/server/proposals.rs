@@ -848,8 +848,7 @@ impl Daemon {
         let world = self.proposal_world();
         let Ok(hand_id) = hand.parse() else { return error("not a proposal id") };
         let undo = proposal::undo(hand_id, &file.proposal, &written, &pre, &world);
-        let keep = proposal::undo_keep(&undo.proposal, &world);
-        let plan = proposal::plan(&undo.proposal, &keep, &world);
+        let plan = proposal::plan_undo(&undo, &world);
         if !plan.stands() {
             return error(
                 held_words(&undo.proposal, &plan).replace("nothing applied", "nothing undone"),

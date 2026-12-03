@@ -1021,6 +1021,15 @@ fn now_name(
 }
 
 pub fn plan(p: &Proposal, keep: &[bool], w: &World<'_>) -> Plan {
+    plan_steps(p, Some(keep), w)
+}
+
+/// Undo keeps each inverse that still stands as it reaches it.
+pub fn plan_undo(u: &Undo, w: &World<'_>) -> Plan {
+    plan_steps(&u.proposal, None, w)
+}
+
+fn plan_steps(p: &Proposal, keep: Option<&[bool]>, w: &World<'_>) -> Plan {
     let mut out = Plan {
         verdicts: Vec::with_capacity(p.changes.len()),
         board: w.board.clone(),
@@ -1031,7 +1040,7 @@ pub fn plan(p: &Proposal, keep: &[bool], w: &World<'_>) -> Plan {
     // The name each handle has on the candidate, once the plan moved it.
     let mut cur: HashMap<ColRef, String> = HashMap::new();
     for i in 0..p.changes.len() {
-        if !keep.get(i).copied().unwrap_or(false) {
+        if keep.is_some_and(|k| !k.get(i).copied().unwrap_or(false)) {
             out.verdicts.push(Verdict::Skipped);
             continue;
         }
@@ -1041,7 +1050,15 @@ pub fn plan(p: &Proposal, keep: &[bool], w: &World<'_>) -> Plan {
             out.verdicts.push(Verdict::Needs(k));
             continue;
         }
-        let verdict = match status(p, i, w) {
+        // An earlier inverse can remove the last column reference to a tag.
+        // Other operations compare their base with the board before the plan.
+        let current = if matches!(p.changes[i].op, Op::UndoTag { .. }) {
+            World { board: &out.board, ..*w }
+        } else {
+            *w
+        };
+        let verdict = match status(p, i, &current) {
+            Status::Held(_) if keep.is_none() => Verdict::Skipped,
             Status::AlreadySo => Verdict::AlreadySo,
             Status::Held(why) => Verdict::Held(why),
             Status::Open | Status::Unfinished => match lay(p, i, w, &mut out, &mut cur) {
@@ -2390,7 +2407,7 @@ pub fn outcome(p: &Proposal, plan: &Plan) -> String {
 pub const REJECTED: &str = "Rejected. Nothing was applied.";
 
 mod undo;
-pub use undo::{pre_image, undo, undo_keep, undone_words, Undo};
+pub use undo::{pre_image, undo, undone_words, Undo};
 
 #[cfg(test)]
 mod tests;

@@ -453,6 +453,22 @@ fn team_device_for_update() -> Result<(DeviceLock, Option<DeviceFile>)> {
     Ok((lock, device))
 }
 
+fn shared_entry_blockers(
+    column: &SharedColumn,
+) -> impl Iterator<Item = mesimon_core::board::TagRef> + '_ {
+    column
+        .blocked_tags
+        .iter()
+        .take(project::MAX_BOARD_TAGS)
+        .filter(|t| project::shared_blocker_group(t.group))
+        .filter_map(|t| {
+            Some(mesimon_core::board::TagRef {
+                group: t.group,
+                name: mesimon_core::board::sanitize_tag(&t.name)?,
+            })
+        })
+}
+
 impl Daemon {
     /// At startup: load the identity and this board's sharing state, start
     /// the executor, and queue whatever changed while the daemon was down.
@@ -3158,6 +3174,16 @@ impl Daemon {
         let keep_note_order = matches!(draft, Some(TicketDraft::NoteOrder))
             || retained.as_ref().is_some_and(|p| p.keep_note_order);
         let mut pending = queued.is_some() && draft.is_none();
+        // Columns and their tag vocabulary travel as separate records. Retry
+        // through the durable dependency queue before publishing either the
+        // new settings or their revision with an unresolved tag reference.
+        if !pending
+            && matches!(&body.object, SharedObject::Columns(cols)
+            if cols.columns.iter().flat_map(shared_entry_blockers)
+                .any(|tag| self.board.tag_def(tag.group, &tag.name).is_none()))
+        {
+            return ApplyOutcome::Deferred;
+        }
         // A note can arrive before its parent. It has not been accepted
         // yet: publishing it here would make its own retry stale.
         if !pending
@@ -4484,15 +4510,10 @@ impl Daemon {
             s.arrives_on = shared.arrives_on;
             s.arrives_env = shared.arrives_env.as_deref().and_then(sanitize_environment);
             s.requires_ticked = shared.requires_ticked;
-            s.blocked_tags.clear();
-            for tag in shared.blocked_tags.iter().take(project::MAX_BOARD_TAGS) {
-                if (1..=mesimon_core::team::MAX_SHARED_TAG_GROUP).contains(&tag.group) {
-                    if let Some(name) = mesimon_core::board::sanitize_tag(&tag.name) {
-                        let tag = mesimon_core::board::TagRef { group: tag.group, name };
-                        if !s.blocked_tags.contains(&tag) {
-                            s.blocked_tags.push(tag);
-                        }
-                    }
+            s.blocked_tags.retain(|tag| !project::shared_blocker_group(tag.group));
+            for tag in shared_entry_blockers(shared) {
+                if !s.blocked_tags.contains(&tag) {
+                    s.blocked_tags.push(tag);
                 }
             }
             s.reclaim = shared.reclaim;
