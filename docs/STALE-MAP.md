@@ -59681,3 +59681,6 @@ with `Unconfirmed`. A running turn could previously end with its manually
 sent ask still recorded as `sent`. An unpublished or unsupported steer now
 reads `dropped`. A timed-out or abandoned dispatch whose delivery cannot
 be confirmed reads `unknown`. Each receipt names the original ask.
+## Ticket transcript keeps its place after a cold open (T-1707, 2026-12-03)
+
+The TUI reads the saved crown actions separately from the agent transcript, and an action inserted between existing messages counted as new lines at the foot because the first message and width still matched. The page now includes available history on its first frame, anchors a scrolled window to its message and line when earlier rows move, and animates appended rows only while the reader is watching.

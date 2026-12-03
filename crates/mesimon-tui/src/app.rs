@@ -1924,6 +1924,34 @@ pub(crate) struct Composed {
     pub lit_tail: std::rc::Rc<Vec<String>>,
 }
 
+impl Composed {
+    fn place(&self, row: usize) -> Option<((u64, usize), usize)> {
+        let i = self.starts.partition_point(|(_, start)| *start <= row).checked_sub(1)?;
+        let (message, start) = self.starts[i];
+        Some((message, row - start))
+    }
+
+    fn row(&self, (message, into): ((u64, usize), usize)) -> Option<usize> {
+        let i = self.starts.iter().position(|(m, _)| *m == message)?;
+        let start = self.starts[i].1;
+        let end = self.starts.get(i + 1).map_or(self.rows.len(), |(_, r)| *r);
+        Some(start + into.min(end.saturating_sub(start + 1)))
+    }
+
+    /// An insertion inside the history shifts the document coordinates of
+    /// both ends of a page turn. Keep each on the message it was reading.
+    pub(crate) fn restore_window(&self, previous: &Self, pager: &Pager) {
+        let key = self.doc.key;
+        let restore = |row| previous.place(row).and_then(|place| self.row(place)).unwrap_or(row);
+        if let Some((_, at)) = pager.request.get().filter(|(k, _)| *k == key) {
+            pager.request.set(Some((key, restore(at))));
+        }
+        if let Some(g) = pager.glide.get().filter(|g| g.key == key) {
+            pager.glide.set(Some(Glide { from: restore(g.from), ..g }));
+        }
+    }
+}
+
 /// One message's rows and links, rendered once for its words, width and
 /// theme (T-1143): the zone's document is the held messages' entries end
 /// to end, so a conversation of hundreds re-renders only the one message
@@ -6426,7 +6454,14 @@ impl App {
         }
         match self.next_event(wait, read)? {
             Some(ev) => {
+                let page = self.ticket_page();
                 let changed = self.on_event(ev)?;
+                // The opening key gets the conversation before its frame.
+                // Otherwise a cached peek can flash the start of the last reply.
+                let opened = self.ticket_page();
+                if opened.is_some() && opened != page && !self.merge_in_flight() {
+                    dirty |= self.poll_page_transcript();
+                }
                 // A step onto a note fetches it before its frame (T-975):
                 // left to the next pump, the zone read `fetching` for a
                 // whole frame wait on every row a wheel walked.
@@ -8477,9 +8512,8 @@ impl App {
                 moved |= t.set_acts(lines.clone(), newest == Some(id));
             }
             if moved | t.set_hand(hand) | t.set_person_hands(hands) {
-                // Laid out again on the next draw, the entry kept: it names
-                // the first message held then, so a reader paged back keeps
-                // their place when earlier pages land above it.
+                // Keep the old message positions for the next layout to
+                // restore the reader's place when history lands above it.
                 if let Some(c) = self.page_composed.borrow_mut().get_mut(&id) {
                     c.stamp = 0;
                 }
@@ -8487,6 +8521,9 @@ impl App {
             }
         }
         if let Some(rec) = selected.filter(|s| !self.page_transcripts.contains_key(&s.id)) {
+            if self.crown_acts.first_read_pending() {
+                return changed;
+            }
             let tried = self.page_transcript_tried;
             if tried.is_some_and(|(id, at)| id == rec.id && at.elapsed() < AGAIN) {
                 return changed;
@@ -8494,8 +8531,14 @@ impl App {
             self.page_transcript_tried = Some((rec.id, std::time::Instant::now()));
             let hand = crate::transcript::hand_of(&self.board, rec.ticket, rec.id);
             let hands = crate::transcript::hands_for(&self.board, &rec);
-            if let Some(t) = crate::transcript::Transcript::open_with(&rec, hand, hands) {
+            if let Some(mut t) = crate::transcript::Transcript::open_with(&rec, hand, hands) {
+                let acts = lines.unwrap_or_else(|| self.acts_for(ticket));
+                t.set_acts(acts, newest == Some(rec.id));
+                t.acts_seen = Some(version);
                 self.page_transcripts.insert(rec.id, t);
+                changed = true;
+            } else if tried.is_none_or(|(id, _)| id != rec.id) {
+                // The first read can also release the preview to its empty state.
                 changed = true;
             }
         }
@@ -21688,9 +21731,7 @@ impl App {
             .then(|| {
                 let composed = self.page_composed.borrow();
                 let c = composed.values().find(|c| c.doc.key == key)?;
-                let (msg, start) =
-                    c.starts.iter().take_while(|(_, row)| *row <= v.offset).last().copied()?;
-                Some((msg, v.offset - start))
+                c.place(v.offset)
             })
             .flatten();
         self.return_dropped.set(false);
@@ -21713,13 +21754,9 @@ impl App {
         }
         self.page_reading.set(None);
         let row = back.and_then(|(key, at)| {
-            let (msg, into) = at?;
             let composed = self.page_composed.borrow();
             let c = composed.values().find(|c| c.doc.key == key)?;
-            let i = c.starts.iter().position(|(m, _)| *m == msg)?;
-            let start = c.starts[i].1;
-            let end = c.starts.get(i + 1).map_or(c.rows.len(), |(_, r)| *r);
-            Some((key, start + into.min(end.saturating_sub(start + 1))))
+            Some((key, c.row(at?)?))
         });
         self.preview.request.set(row);
     }

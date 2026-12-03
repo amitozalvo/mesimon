@@ -1474,7 +1474,13 @@ fn draw_preview(
     // state word, so a stale reply (or no reply yet) reads as in-progress.
     // A thought is never a reply (T-1601): the conversation's thinking
     // block has it, clipped, while the turn runs.
-    let reply = peek.filter(|p| !p.thought).and_then(|p| p.text.as_deref());
+    let history_pending = app.crown_acts.first_read_pending()
+        && record.is_some_and(|r| {
+            r.kind.is_agent()
+                && r.transcript_path.is_some()
+                && !app.page_transcripts.contains_key(&r.id)
+        });
+    let reply = peek.filter(|p| !p.thought && !history_pending).and_then(|p| p.text.as_deref());
     // A turn whose page holds thoughts and steps and nothing said yet: its
     // conversation is the thinking block alone.
     let thinking_only = record.is_some_and(|r| {
@@ -2091,7 +2097,7 @@ fn draw_preview(
             },
         };
         return ((field_y - area.y) as usize, Some(composer));
-    } else if record.is_some_and(|r| app.live_pending(r)) {
+    } else if history_pending || record.is_some_and(|r| app.live_pending(r)) {
         // The pane's first capture is on its way (T-1156): the zone holds
         // under its heading rather than draw the conversation where the
         // pane will move it a frame later.
@@ -3403,7 +3409,6 @@ fn conversation_body(
     // restarted (T-1143: a long conversation's earlier pages land one by
     // one for seconds after the page opens).
     let key = crate::text::hash64((8u8, rec.id));
-    let before = app.page_composed.borrow().get(&rec.id).map(|c| c.doc.first);
     let owner = app.page_link_owner();
     let selected = app
         .page_link
@@ -3501,7 +3506,6 @@ fn conversation_body(
         })
     };
     let mut rows: Vec<Line<'static>> = Vec::new();
-    let mut moved = 0usize;
     let mut links: Vec<crate::app::PageLink> = Vec::new();
     let mut tables: Vec<Rc<Vec<crate::rich::MarkedLink>>> = Vec::new();
     let mut row_table: Vec<u32> = Vec::new();
@@ -3561,9 +3565,6 @@ fn conversation_body(
         }
         let entry = &cache[&(rec.id, m.key)];
         selected = selected.or_else(|| app.restore_page_pr_pick(rec.id, m.key, &entry.links));
-        if before == Some(m.key) && m.key != first.key {
-            moved = rows.len();
-        }
         let hand = t.person_hand(m);
         if let Some(h) = hand {
             heads.push((h.id.clone(), rows.len()..rows.len()));
@@ -3705,14 +3706,6 @@ fn conversation_body(
         }
     }
     let rows = Rc::new(rows);
-    // Earlier messages landed above the one that was first: a reader paged
-    // back keeps their place, the window moving down by the rows added. A
-    // window resting at the foot follows the foot as before.
-    if moved > 0 {
-        if let Some((k, at)) = app.preview.request.get().filter(|(k, _)| *k == key) {
-            app.preview.request.set(Some((k, at + moved)));
-        }
-    }
     row_table.resize(rows.len(), NO_TABLE);
     let doc = crate::app::PageDoc {
         key,
@@ -3722,20 +3715,27 @@ fn conversation_body(
         row_table: Rc::new(row_table),
     };
     *app.page_doc.borrow_mut() = Some(doc.clone());
-    app.page_composed.borrow_mut().insert(
-        rec.id,
-        crate::app::Composed {
-            stamp,
-            width,
-            flavor,
-            selected,
-            rows: Rc::clone(&rows),
-            doc,
-            heads: Rc::new(heads),
-            starts: Rc::new(starts),
-            lit_tail: Rc::clone(&lit_tail),
-        },
-    );
+    let layout = crate::app::Composed {
+        stamp,
+        width,
+        flavor,
+        selected,
+        rows: Rc::clone(&rows),
+        doc,
+        heads: Rc::new(heads),
+        starts: Rc::new(starts),
+        lit_tail: Rc::clone(&lit_tail),
+    };
+    let mut composed = app.page_composed.borrow_mut();
+    if let Some(old) = composed.get(&rec.id) {
+        // Earlier pages and board actions can land anywhere among messages
+        // already drawn. Only growth at the foot uses the arrival animation.
+        if old.width == width && !layout.starts.starts_with(&old.starts) {
+            app.page_arrive.borrow_mut().history_changed(key);
+            layout.restore_window(old, &app.preview);
+        }
+    }
+    composed.insert(rec.id, layout);
     if !lit_tail.is_empty() {
         app.answers.tail.replace(lit_tail);
     }

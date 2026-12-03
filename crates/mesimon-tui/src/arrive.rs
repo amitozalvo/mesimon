@@ -82,6 +82,7 @@ struct Tail {
     total: usize,
     width: usize,
     shown: usize,
+    frame: u64,
 }
 
 /// The thinking block's words as the running turn last showed them.
@@ -138,6 +139,10 @@ impl Arrive {
         let last = self.frame;
         self.frame += 1;
         self.wipes.retain(|_, w| w.drawn == last);
+        if self.tail.is_some_and(|t| t.frame != last) {
+            self.tail = None;
+            self.reveal = None;
+        }
     }
 
     /// How many of a conversation's `total` rows to draw this frame. A
@@ -177,13 +182,22 @@ impl Arrive {
                 total
             }
         };
-        self.tail = Some(Tail { key, first, total, width, shown });
+        self.tail = Some(Tail { key, first, total, width, shown, frame: self.frame });
         shown
     }
 
     /// When the running arrival's next step is due.
     pub(crate) fn next_in(&self, now: u64) -> Option<u64> {
         self.reveal.and_then(|(_, r)| r.next_in(now))
+    }
+
+    /// Rows already drawn have moved within this document. Its old visible
+    /// length no longer identifies the start of an arrival at the foot.
+    pub(crate) fn history_changed(&mut self, key: u64) {
+        if self.tail.is_some_and(|t| t.key == key) {
+            self.tail = None;
+            self.reveal = None;
+        }
     }
 
     /// Whether an arrival is coming in on document `key`.

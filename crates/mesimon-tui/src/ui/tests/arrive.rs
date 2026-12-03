@@ -86,6 +86,113 @@ fn many(n: usize) -> String {
     (1..=n).map(|i| format!("Line {i} of the answer.")).collect::<Vec<_>>().join("\n\n")
 }
 
+fn parked_page(name: &str) -> (App, std::path::PathBuf) {
+    let dated = |kind, words: &str, at: &str| {
+        let mut row: serde_json::Value = serde_json::from_str(&claude(kind, words)).unwrap();
+        row["timestamp"] = at.into();
+        format!("{row}\n")
+    };
+    let jsonl = dated("user", "Check the build.", T0) + &dated("assistant", &many(40), T2);
+    let path = write_transcript(name, &jsonl);
+    let mut board = fixture(false);
+    board.sessions.retain(|s| s.id == uuid_n(31));
+    board.sessions[0].set_state(SessionState::Sleeping);
+    attach_transcript(&mut board, &path);
+    let mut app = app_graphite(board);
+    app.open_page(ulid_n(3));
+    (app, path)
+}
+
+fn crown_move(time: &str) -> mesimon_core::crownact::CrownAct {
+    mesimon_core::crownact::CrownAct {
+        at_ms: mesimon_core::adopt::iso_ms(time).unwrap(),
+        crown: ulid_n(1),
+        ticket: ulid_n(3),
+        act: "moved".into(),
+        detail: "REVIEW".into(),
+        previous_title: None,
+        words: None,
+        cause: None,
+    }
+}
+
+fn cold_page_with_history(scrolled: bool) {
+    let (mut app, path) = parked_page(&format!("cold-history-{scrolled}"));
+    assert!(app.poll_page_transcript());
+    frame_at(&mut app, 0);
+    if scrolled {
+        app.preview.scroll(-8);
+    }
+    let words = |frame: Vec<String>| {
+        frame
+            .into_iter()
+            .enumerate()
+            .filter_map(|(y, line)| {
+                let (words, _) = line.split_once(" of the answer.")?;
+                Some((y, words.trim().to_owned()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = words(frame_at(&mut app, 1).0);
+    assert!(!before.is_empty());
+    assert_eq!(before.last().unwrap().1 == "Line 40", !scrolled);
+    let view = app.preview.view.get();
+    let distance = view.max - view.offset;
+    // The first asynchronous read of crown-acts.jsonl lands after the transcript opened.
+    app.crown_acts.set(vec![crown_move(T1)]);
+    assert!(app.poll_page_transcript());
+    for ms in [1_000, 1_000 + LINE_MS, 1_000 + LINE_MS * MAX_STEPS as u64] {
+        let after = words(frame_at(&mut app, ms).0);
+        assert_eq!(after, before, "visible reply rows at {ms} ms");
+        let view = app.preview.view.get();
+        assert_eq!(view.max - view.offset, distance);
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn cold_page_keeps_the_end_when_board_history_lands() {
+    cold_page_with_history(false);
+}
+
+#[test]
+fn cold_page_keeps_the_scrolled_row_when_board_history_lands() {
+    cold_page_with_history(true);
+}
+
+#[test]
+fn cold_page_opens_at_the_saved_crown_action_after_the_last_reply() {
+    let (mut app, path) = parked_page("cold-history-foot");
+    let tx = app.crown_acts.pending_read();
+    assert!(!app.poll_page_transcript());
+    let (waiting, _) = frame_at(&mut app, 0);
+    assert!(!waiting.iter().any(|line| line.contains("of the answer.")));
+    tx.send(((100, 1), vec![crown_move("2026-11-30T10:01:00Z")])).unwrap();
+    assert!(app.poll_page_transcript());
+    let (first, _) = frame_at(&mut app, 100);
+    let action = "crown moved this ticket to REVIEW";
+    let end = row_of(&first, action).expect("the first transcript frame includes the last act");
+    assert!(row_of(&first, "Line 40 ").unwrap() < end);
+    let (later, _) = frame_at(&mut app, 1_000);
+    assert_eq!(row_of(&later, action), Some(end));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn reopening_a_page_shows_the_whole_reply_that_arrived_while_away() {
+    let (mut app, path) = parked_page("history-reopen");
+    assert!(app.poll_page_transcript());
+    frame_at(&mut app, 0);
+    app.screen = Screen::Board;
+    frame_at(&mut app, 100);
+    append(&path, &claude("assistant", &many(8).replace("Line", "New line")));
+    app.open_page(ulid_n(3));
+    reread(&mut app);
+    let (first, _) = frame_at(&mut app, 1_000);
+    assert!(row_of(&first, "New line 8 of the answer.").is_some());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn a_short_conversation_takes_new_lines_downward_and_nothing_above_moves() {
     let jsonl = claude("user", "fix it") + &claude("assistant", "Looking.");

@@ -44,6 +44,12 @@ impl Acts {
         Rc::clone(&self.acts)
     }
 
+    /// On a cold open the last entry may be in this log. Publish the
+    /// conversation once the first read has landed, including an empty read.
+    pub(crate) fn first_read_pending(&self) -> bool {
+        self.stamp == (0, 0) && self.reading.is_some()
+    }
+
     /// Land a read that finished, and start another when the file moved.
     /// True when the acts changed.
     pub(crate) fn poll(&mut self) -> bool {
@@ -69,7 +75,8 @@ impl Acts {
         }
         self.checked = Some(Instant::now());
         let stamp = mesimon_daemon::crownacts::stamp(&path);
-        if stamp == self.stamp {
+        if stamp == self.stamp || (stamp.0 == 0 && self.acts.is_empty()) {
+            self.stamp = stamp;
             return changed;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -79,6 +86,15 @@ impl Acts {
         });
         self.reading = Some(rx);
         changed
+    }
+
+    /// Drive the first read's delivery in a page test.
+    #[cfg(test)]
+    pub(crate) fn pending_read(&mut self) -> std::sync::mpsc::Sender<Read> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.path = None;
+        self.reading = Some(rx);
+        tx
     }
 
     /// For a test: the acts as if the file had held them.

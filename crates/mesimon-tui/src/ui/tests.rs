@@ -16665,7 +16665,6 @@ fn app_crowned_worker(name: &str) -> (App, std::path::PathBuf) {
         ),
     ]);
     assert!(app.poll_page_transcript(), "the page opens the conversation");
-    let _ = app.poll_page_transcript();
     (app, path)
 }
 
