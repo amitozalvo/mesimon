@@ -219,10 +219,10 @@ impl ScreenGround {
                     cell.set_fg(ink);
                 }
             }
-            // Extend the paint without changing the pane's measured fade ramp.
-            let edge = self.shade(width - 1, row);
-            buf[(self.area.x + width, y)].set_bg(edge);
             if self.tide {
+                // Shoreline alone carries its last fill under the projecting tide.
+                let edge = self.shade(width - 1, row);
+                buf[(self.area.x + width, y)].set_bg(edge);
                 let level =
                     0.6 * coast(f64::from(y) * 2.3 + 50.0) + 0.6 * noise(width.into(), y.into());
                 let w = ((level - 0.15).clamp(0.0, 1.0) * 8.0).round().max(1.0) as usize;

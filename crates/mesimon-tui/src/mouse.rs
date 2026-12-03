@@ -48,6 +48,8 @@ pub(crate) enum Target {
     Lane(usize),
     /// A chip on the board's top row.
     Chip(HeaderChip),
+    /// The ticket header's board-wide attention count.
+    NeedsYou,
     /// A ticket page's rail row, by `rail_idx`.
     Rail(usize),
     /// A tag picker cell, by its row and its cell along it.

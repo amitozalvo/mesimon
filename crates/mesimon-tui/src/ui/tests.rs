@@ -10337,6 +10337,48 @@ fn rename_keeps_the_cursor_and_mouse_field_clear_of_ticket_indicators() {
 }
 
 #[test]
+fn ticket_status_marks_follow_the_breadcrumb_and_open_their_destinations() {
+    use crate::mouse::{Hit, Target};
+    use mesimon_core::keymap::{self, Verb};
+    let mut app = app_graphite(fixture(true));
+    app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
+    app.seed_pref(|p| p.keep_awake = true);
+    app.caffeinated = true;
+    app.control.enabled = true;
+    for width in [189, 80] {
+        let buf = cells(&app, width, 24);
+        let x_of = |symbol: &str| (0..width).find(|&x| buf[(x, 0)].symbol() == symbol).unwrap();
+        let count = x_of("!");
+        let cup = x_of("☕️");
+        assert_eq!(cup, count + 4);
+        if width == 189 {
+            assert!(lines_of(&buf)[0].contains("kanban-tui  !1"));
+        }
+        for (x, target) in [
+            (count, Target::NeedsYou),
+            (cup, Target::Chip(HeaderChip::Awake)),
+            (cup + 1, Target::Chip(HeaderChip::Awake)),
+            (cup + 5, Target::Chip(HeaderChip::Remote)),
+        ] {
+            assert!(matches!(app.hits.borrow().at(x, 0), Hit::Spot(s) if s.target == target));
+        }
+    }
+    let rows = render(&app, 189, 30);
+    let (cup, _) = spot_of(&rows, "☕");
+    click(&mut app, (cup + 5, 0));
+    assert!(matches!(app.mode, Mode::Sharing { .. }));
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    let rows = render(&app, 189, 30);
+    click(&mut app, spot_of(&rows, "!1"));
+    assert_eq!(app.ticket_page(), Some(ulid_n(4)));
+    let rows = render(&app, 189, 30);
+    click(&mut app, spot_of(&rows, "☕"));
+    assert!(
+        matches!(app.mode, Mode::Settings { idx } if keymap::settings_items(&app.ctx())[idx].verb == Verb::KeepAwake)
+    );
+}
+
+#[test]
 fn description_uses_the_content_surface_only_when_selected() {
     for width in [106, 107, 120] {
         let mut app = app_noted();
@@ -12582,8 +12624,8 @@ fn test_archive_armed_fades_the_card() {
 #[test]
 fn test_archive_armed_fades_the_ticket_title() {
     let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let chip = theme.bg.unwrap();
-    let page = theme.selected_bg.unwrap();
+    let chip = theme.selected_bg.unwrap();
+    let page = theme.bg.unwrap();
     let mut app = app_graphite(fixture(false));
     app.cursor_col = 0;
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
@@ -12599,7 +12641,7 @@ fn test_archive_armed_fades_the_ticket_title() {
     assert_eq!(fg, theme.rest.dim3, "faded: the trail's ink");
     assert_eq!(bg, chip);
     assert_eq!(edge, page);
-    assert_eq!(state, page);
+    assert_eq!(state, chip);
     app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
     let ((fg, bg), _, _) = title_at(&app);
     assert_eq!((fg, bg), (theme.rest.base, chip), "then the title as it rests");

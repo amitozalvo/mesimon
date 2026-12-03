@@ -1,30 +1,30 @@
-graphite   seam |                                                                                         |
+graphite   seam |                                                                                        |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21  121316    131416        131417      | |        131417
- 22  101013    121215        131417      | |        131417
- 23  0d0d0f    101114        131417      | |        131417
- 24  090a0b    0f1012        131417      | |        131417
- 25  070708    0e0e11        131417      | |        131417
- 26  060607    0d0e10        131417      | |        131417
- 27  060607    0d0e10        131417      | |        131417
- 28  060607    0d0e10        131417      | |        131417
-chalk   seam |                                                                                         |
+ 21  121316    121316        131417      | |        131417
+ 22  101013    111215        131417      | |        131417
+ 23  0d0d0f    0f1012        131417      | |        131417
+ 24  090a0b    0e0e10        131417      | |        131417
+ 25  070708    0c0d0f        131417      | |        131417
+ 26  060607    0c0c0e        131417      | |        131417
+ 27  060607    0c0c0e        131417      | |        131417
+ 28  060607    0c0c0e        131417      | |        131417
+chalk   seam |                                                                                        |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21  f8f5f1    f9f7f3        faf8f4      | |        faf8f4
- 22  f1efea    f6f4f0        faf8f4      | |        faf8f4
- 23  eae7e1    f3f0ec        faf8f4      | |        faf8f4
- 24  e2ded7    efede8        f9f7f3      | |        f9f7f3
- 25  dbd8d0    edeae4        f9f7f3      | |        f9f7f3
- 26  d9d5cd    ece9e3        f9f7f3      | |        f9f7f3
- 27  d9d5cd    ece9e3        f9f7f3      | |        f9f7f3
- 28  d9d5cd    ece9e3        f9f7f3      | |        f9f7f3
-void   seam |                                                                                         |
+ 21  f8f5f1    f9f7f2        faf8f4      | |        faf8f4
+ 22  f1efea    f5f3ee        faf8f4      | |        faf8f4
+ 23  eae7e1    f1eee9        faf8f4      | |        faf8f4
+ 24  e2ded7    ece9e4        f9f7f3      | |        f9f7f3
+ 25  dbd8d0    e9e6df        f9f7f3      | |        f9f7f3
+ 26  d9d5cd    e7e4de        f9f7f3      | |        f9f7f3
+ 27  d9d5cd    e7e4de        f9f7f3      | |        f9f7f3
+ 28  d9d5cd    e7e4de        f9f7f3      | |        f9f7f3
+void   seam |                                                                                        |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
  21  020202    010101        000000      | |        000000
- 22  060607    030303        000000      | |        000000
- 23  0c0c0e    050506        000000      | |        000000
- 24  121214    080809        000000      | |        000000
- 25  161619    0a0a0b        010101      | |        010101
- 26  18181b    0a0a0c        010101      | |        010101
- 27  18181b    0a0a0c        010101      | |        010101
- 28  18181b    0a0a0c        010101      | |        010101
+ 22  060607    040404        000000      | |        000000
+ 23  0c0c0e    070708        000000      | |        000000
+ 24  121214    0a0a0b        000000      | |        000000
+ 25  161619    0d0d0e        010101      | |        010101
+ 26  18181b    0e0e0f        010101      | |        010101
+ 27  18181b    0e0e0f        010101      | |        010101
+ 28  18181b    0e0e0f        010101      | |        010101

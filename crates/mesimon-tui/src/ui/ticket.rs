@@ -660,7 +660,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         cells: mark.width() + title.width(),
                         before: title_style,
                         after: rest,
-                        surface: theme.bg,
+                        surface: theme.selected_bg.or(theme.bg),
                     };
                     let mark_run = CrownSweep { before: cs, after: cs, ..run };
                     spans.extend(super::card::swept_spans(theme, &mark_run, &mark, 0));
@@ -680,7 +680,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         title_row = title_row.style(theme.delete_row());
     } else {
         for span in &mut title_row.spans {
-            span.style = theme.ticket_selection().patch(span.style);
+            span.style = theme.selected_row().patch(span.style);
         }
     }
     f.render_widget(Paragraph::new(title_row), title_area);
@@ -1061,9 +1061,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         }
         if let Some(surface) = surface {
             surface.paint(f.buffer_mut(), grow, theme);
-        } else if let Some(pane) = app.live_rect.get() {
-            let edge = Rect::new(pane.right() - 1, pane.y, 1, pane.height);
-            f.buffer_mut().set_style(edge, Style::default().bg(theme.bg.unwrap_or(Color::Reset)));
         }
         if let Some((stage, x, y)) = shin {
             stage.paint(f.buffer_mut(), x, y, rail);
@@ -1912,7 +1909,8 @@ fn draw_preview(
                 screen.remember_page_inks(&raw, &plain);
             }
             f.render_widget(Paragraph::new(raw), Rect { width: pane_width, ..rect });
-            app.live_rect.set(Some(Rect { width: window.width + 1, ..window }));
+            let tide = u16::from(ground::has_tide(theme, &app.prefs));
+            app.live_rect.set(Some(Rect { width: window.width + tide, ..window }));
             // No cursor in the pane's picture: the terminal's cursor blinks,
             // and a blinking cursor says "type here", which is true only
             // once the ask field is open. The pane's cursor is read for the

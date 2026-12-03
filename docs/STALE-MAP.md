@@ -59983,3 +59983,16 @@ last preview cell. The terminal paints one additional cell at its right.
 Shoreline repeats the last fill shade there and places the tide glyph one
 column farther out on the frame. Pane fitting, text insets and fade sampling
 retain their original geometry.
+
+## The ticket status marks follow the breadcrumb again (T-1729)
+
+The original ticket header kept the Needs You count and keep-awake glyph beside
+the repository name. Grouping them with the crown activity in bc5ad462 sent
+them to the right margin even on a short title. Reserve their widths before
+truncating the title, then draw and hit-test them in line. The crown activity
+keeps its right anchor. The ticket key, separator and title use frame ground;
+the rest of the bar uses preview ground around the status marks.
+
+The extra tmux column in e2f1fcee belongs to Shoreline's tide. None and Horizon
+use the extents from 67cb5c18. At 189 columns their pane ends at x=152, while
+Shoreline draws its side glyph at x=153. The rail and pane text stay in place.

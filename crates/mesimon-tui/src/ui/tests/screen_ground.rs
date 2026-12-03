@@ -18,9 +18,9 @@ fn blue_ticket_paints_to_the_preview_edges() {
     let title = " TICKET (T-3) - Fix OSC-11 detection";
     assert!(rows[0].starts_with(title));
     for x in 0..title.width() as u16 {
-        assert_eq!(frame[(x, 0)].bg, preview);
+        assert_eq!(frame[(x, 0)].bg, page);
     }
-    assert_eq!(frame[(title.width() as u16, 0)].bg, page);
+    assert_eq!(frame[(title.width() as u16, 0)].bg, preview);
     let heading = row("SESSIONS");
     let selected = row("✻ claude");
     for x in last..=last + 3 {
@@ -46,6 +46,16 @@ fn blue_ticket_paints_to_the_preview_edges() {
         assert_eq!(frame[(last + 1, y)].bg, page);
         assert_eq!(frame[(last + 2, y)].bg, page);
         assert_ne!(frame[(0, y)].bg, preview, "terminal margin y={y}");
+    }
+    for style in [AgentScreen::None, AgentScreen::Horizon] {
+        app.seed_pref(|p| p.screen.style = style);
+        let frame = cells(&app, 189, 60);
+        let pane = app.live_rect.get().unwrap();
+        assert_eq!(pane.right(), last + 1);
+        for y in pane.y..pane.bottom() {
+            assert_eq!(frame[(last + 1, y)].bg, page, "{style:?} y={y}");
+        }
+        assert_eq!(frame[(last, pane.bottom() - 1)].bg, frame[(last - 1, pane.bottom() - 1)].bg);
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

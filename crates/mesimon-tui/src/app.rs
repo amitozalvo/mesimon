@@ -7134,6 +7134,7 @@ impl App {
             Target::Prs(id) => self.point_prs(id),
             Target::Column(ci) => self.point_column(ci),
             Target::Chip(chip) => self.point_chip(chip),
+            Target::NeedsYou => self.point_needs_you(),
             Target::Rail(i) => self.point_rail(i),
             Target::Tag(row, col) => self.point_tag(row, col),
             Target::File(i) => self.point_file(i),
@@ -7438,6 +7439,9 @@ impl App {
     /// A click on a chip of the board's top row: the cursor steps onto it,
     /// and a click on the chip it is on is its Enter.
     fn point_chip(&mut self, chip: HeaderChip) -> Result<bool> {
+        if self.scope() == Scope::Ticket && matches!(chip, HeaderChip::Awake | HeaderChip::Remote) {
+            return self.person(|app| app.act_header_chip(chip));
+        }
         if !self.board_at_rest() {
             return Ok(false);
         }
@@ -7449,6 +7453,40 @@ impl App {
             app.header_chip = chip;
             Ok(())
         })
+    }
+
+    /// Show a ticket counted by the badge, preferring the current page.
+    fn point_needs_you(&mut self) -> Result<bool> {
+        if self.scope() != Scope::Ticket {
+            return Ok(false);
+        }
+        let needs =
+            self.board.needs_you_tickets_by(mesimon_core::clock::now_ms(), self.needs_here());
+        let id = self
+            .ticket_page()
+            .filter(|id| needs.contains(id))
+            .or_else(|| self.board.tickets.iter().find(|t| needs.contains(&t.id)).map(|t| t.id));
+        let Some(id) = id else { return Ok(false) };
+        let before = self.rail_before();
+        let done = self.person(|app| {
+            if app.ticket_page() != Some(id) {
+                app.select_ticket(id);
+                app.open_page(id);
+            }
+            let row = app
+                .visit_hands(id)
+                .iter()
+                .position(|h| {
+                    app.board.ticket(id).is_some_and(|t| {
+                        t.open_hands.iter().any(|open| open.id == h.id && app.hand_needs_you(open))
+                    })
+                })
+                .unwrap_or_else(|| app.rail_home(id));
+            app.screen = Screen::Ticket { ticket: id, rail_idx: row };
+            Ok(())
+        });
+        self.rail_after(before);
+        done
     }
 
     /// A click on a ticket page's rail row: the cursor lands on it, and a
@@ -15164,33 +15202,37 @@ impl App {
         }
     }
 
+    fn act_header_chip(&mut self, chip: HeaderChip) -> Result<()> {
+        match chip {
+            HeaderChip::Awake if self.awake_chip_present() => {
+                let target =
+                    if self.prefs.keep_awake { Verb::KeepAwake } else { Verb::KeepAwakeRemote };
+                self.return_to_settings(target);
+                Ok(())
+            }
+            HeaderChip::Remote if self.control.enabled => {
+                self.open_sharing(true);
+                self.remote_from_header = true;
+                Ok(())
+            }
+            HeaderChip::Workflow if self.workflow_mark().is_some() => {
+                self.return_to_settings(Verb::MergeInto);
+                Ok(())
+            }
+            HeaderChip::Links if !self.links.is_empty() => {
+                self.open_boards_list();
+                self.boards_from_header = true;
+                Ok(())
+            }
+            _ => self.open_checkout_diff(),
+        }
+    }
+
     /// Enter: act on the selection, whatever the selection is here.
     fn act(&mut self, scope: Scope) -> Result<()> {
         match scope {
             Scope::Board => self.board_enter(),
-            Scope::Header => match self.header_chip {
-                HeaderChip::Awake if self.awake_chip_present() => {
-                    let target =
-                        if self.prefs.keep_awake { Verb::KeepAwake } else { Verb::KeepAwakeRemote };
-                    self.return_to_settings(target);
-                    Ok(())
-                }
-                HeaderChip::Remote if self.control.enabled => {
-                    self.open_sharing(true);
-                    self.remote_from_header = true;
-                    Ok(())
-                }
-                HeaderChip::Workflow if self.workflow_mark().is_some() => {
-                    self.return_to_settings(Verb::MergeInto);
-                    Ok(())
-                }
-                HeaderChip::Links if !self.links.is_empty() => {
-                    self.open_boards_list();
-                    self.boards_from_header = true;
-                    Ok(())
-                }
-                _ => self.open_checkout_diff(),
-            },
+            Scope::Header => self.act_header_chip(self.header_chip),
             Scope::Ticket => {
                 if let Screen::Ticket { ticket, .. } = self.screen {
                     if let Some(scope) = self.selected_crown_ghost() {

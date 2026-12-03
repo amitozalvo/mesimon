@@ -364,7 +364,8 @@ fn awake_mark(app: &App) -> Vec<Span<'static>> {
     awake
 }
 
-/// Paint both ends first. The title and its editable window share the remaining cells.
+/// Keep the status marks together after the breadcrumb, as on the original
+/// ticket header. Only the crown's activity label is anchored to the right.
 pub(super) fn ticket_header(
     f: &mut Frame,
     app: &App,
@@ -373,51 +374,70 @@ pub(super) fn ticket_header(
     editing: bool,
     lead: usize,
 ) -> Rect {
+    use crate::mouse::Target;
     let theme = &app.theme;
+    f.buffer_mut()
+        .set_style(area, Style::default().bg(theme.bg.unwrap_or(ratatui::style::Color::Reset)));
     let prefix = Line::from(vec![
-        chip(app, &screen_word(app)).patch_style(theme.ticket_selection()),
-        Span::styled("-", theme.ticket_selection().patch(theme.dim3())),
+        chip(app, &screen_word(app)),
+        Span::styled("-", theme.selected_row().patch(theme.dim3())),
     ]);
     let start = area.x + (prefix.width() as u16).min(area.width);
     f.render_widget(Paragraph::new(prefix), area);
-    let mut right = attention_mark(app);
-    if !editing {
-        right.extend(awake_mark(app));
-        right.extend(remote_mark(app));
-    }
-    let available = usize::from(area.right().saturating_sub(start));
+    let marks = [
+        (attention_mark(app), Target::NeedsYou),
+        (if editing { Vec::new() } else { awake_mark(app) }, Target::Chip(HeaderChip::Awake)),
+        (if editing { Vec::new() } else { remote_mark(app) }, Target::Chip(HeaderChip::Remote)),
+    ];
+    let marks_w = marks.iter().map(|(spans, _)| super::spans_width(spans)).sum();
+    let available = usize::from(area.right() - start).saturating_sub(1);
+    let mut room = available.saturating_sub(marks_w);
     if let Some(label) = crate::strike::page_label(app, ticket.id, (app.now)()) {
         let floor = if editing { 32 + lead } else { 0 };
-        let room = available.saturating_sub(super::spans_width(&right) + floor + 3);
-        if room >= 2 {
-            right.push(Span::styled(format!("  {}", truncate(&label, room)), theme.crown_text()));
+        let budget = room.saturating_sub(floor + 2);
+        if budget >= 2 {
+            let label = truncate(&label, budget);
+            let (x, _) = crate::strike::page_label_at(area, &label);
+            f.render_widget(
+                Span::styled(&label, theme.crown_text()),
+                Rect { x, width: label.width() as u16, ..area },
+            );
+            room -= label.width() + 2;
         }
     }
-    let right_w = super::spans_width(&right);
-    let mut room = available.saturating_sub(right_w + 1);
-    let tail = Rect { x: start + room as u16, width: right_w.min(available) as u16, ..area };
-    f.render_widget(Paragraph::new(Line::from(right)), tail.intersection(area));
+    let title_w = if editing { room } else { (ticket.title.width() + lead).min(room) };
+    let mut middle = Vec::new();
     if !editing {
-        let title_w = ticket.title.width() + lead;
-        let collected =
-            app.collected_clause(ticket.id).map(|c| Span::styled(format!("   {c}"), theme.dim2()));
-        let mut middle: Vec<_> = collected.into_iter().collect();
-        let collected_w = super::spans_width(&middle);
+        if let Some(clause) = app.collected_clause(ticket.id) {
+            let clause = Span::styled(format!("   {clause}"), theme.dim2());
+            if title_w + clause.width() <= room {
+                middle.push(clause);
+            }
+        }
         let crumb = location(app, &theme.rest);
-        if title_w + collected_w + 3 + super::spans_width(&crumb) <= room {
+        if title_w + super::spans_width(&middle) + 3 + super::spans_width(&crumb) <= room {
             middle.push(Span::raw("   "));
             middle.extend(crumb);
         }
-        if title_w + collected_w <= room {
-            let width = super::spans_width(&middle);
-            f.render_widget(
-                Paragraph::new(Line::from(middle)),
-                Rect { x: start + title_w as u16, width: width as u16, ..area },
-            );
-            room = room.saturating_sub(width).min(title_w);
-        }
     }
-    Rect { x: start, width: room as u16, ..area }
+    let middle_x = start + title_w as u16;
+    let mut x = middle_x + super::spans_width(&middle) as u16;
+    for (spans, target) in marks {
+        x = x.saturating_add(super::spans_width(&spans) as u16);
+        // The last span is the label; any leading span is its separator.
+        if let Some(label) = spans.last().filter(|_| !editing) {
+            let width = label.width() as u16;
+            app.hits
+                .borrow_mut()
+                .record(Rect::new(x - width, area.y, width, 1).intersection(area), target);
+        }
+        middle.extend(spans);
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(middle)),
+        Rect { x: middle_x, width: area.right() - middle_x, ..area },
+    );
+    Rect { x: start, width: title_w as u16, ..area }
 }
 
 /// The boards this one reaches (T-733), counted: ` ∙ 2 boards` in the quiet
