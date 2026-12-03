@@ -311,7 +311,7 @@ fn paired_crowded_ticket_preserves_waiting_ids_and_fetches_exact_answer_words_by
 }
 
 #[test]
-fn legacy_handover_requests_a_refresh_and_a_cold_pair_receives_the_board_only_card() {
+fn legacy_handover_marks_the_hand_and_a_cold_pair_receives_the_board_only_card() {
     let (_dir, mut d, _rx, t, sid) = bed(true);
     let mut phone = Phone::connect(&mut d);
     seed(
@@ -320,15 +320,123 @@ fn legacy_handover_requests_a_refresh_and_a_cold_pair_receives_the_board_only_ca
         json!([{"id":"pick","by":format!("agent:{sid}"),"at_ms":1,"reason":"Which lane?",
         "revision":1,"status":"open","ask":{"kind":"decision","why":"Review","options":["A","B"]}}]),
     );
-    assert!(phone.send(&mut d, json!({"op":"snapshot"}))["message"]
-        .as_str()
-        .unwrap()
-        .contains("Refresh"));
+    let snapshot = phone.send(&mut d, json!({"op":"snapshot"}));
+    assert_eq!(snapshot["result"], "board", "{snapshot}");
+    let stop = &snapshot["tickets"][0]["agent"]["hands"][0];
+    assert_eq!(stop["id"], "pick");
+    assert!(stop["reason"].as_str().unwrap().contains("Check this hand on your terminal"));
+    let mut phone = Phone::connect(&mut d);
     d.control.stored.as_mut().unwrap().grants[0].paired_ms = d.control.hand_boot_ms + 1;
     let board = phone.send(&mut d, json!({"op":"snapshot"}));
     let card = &board["tickets"][0];
     assert!(card["hand"]["reason"].as_str().unwrap().contains("Answer on the board"));
     assert!(card["agent"]["hands"].is_null() && card["agent"]["hand"].is_null());
+}
+
+#[test]
+fn legacy_visit_keeps_a_delivery_unknown_step_by_id_in_snapshot_and_detail() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let mut phone = Phone::connect(&mut d);
+    let plain = json!({"id":"step","by":format!("agent:{sid}"),"at_ms":1,"reason":"Check it"});
+    seed(&mut d, t, json!([plain]));
+    let first = phone.send(&mut d, json!({"op":"snapshot"}));
+    assert_eq!(first["tickets"][0]["agent"]["hands"][0]["id"], "step");
+    let mut step = plain;
+    step["ask"] = json!({"kind":"step","why":"Check it"});
+    step["status"] = json!("delivery_unknown");
+    seed(&mut d, t, json!([step]));
+    // A crowded conversation forces the board and its expanded detail to compact.
+    let ticket = d.board.ticket_mut(t).unwrap();
+    let mut old = ticket.open_hands[0].clone();
+    old.details = Default::default();
+    old.reason = "older plain hand ".repeat(30);
+    for n in 0..180 {
+        old.id = format!("closed-{n}");
+        ticket.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+            hand: old.clone(),
+            closed_by: "person".into(),
+            closed_ms: 2,
+        });
+    }
+    // A tap sent against the previous projection can arrive before the next poll.
+    assert_eq!(phone.send(&mut d, select(t, "step"))["result"], "rejected");
+    let board = phone.send(&mut d, json!({"op":"snapshot"}));
+    assert_eq!(board["result"], "board", "{board}");
+    assert_eq!(board["tickets"][0]["detail_omitted"], true);
+    let detail = phone.send(&mut d, json!({"op":"ticket_detail","ticket":t}));
+    assert_eq!(board["tickets"][0]["detail_stamp"], detail["ticket"]["detail_stamp"]);
+    for row in [&board["tickets"][0], &detail["ticket"]] {
+        let stop = &row["agent"]["hands"][0];
+        assert_eq!(stop["id"], "step");
+        assert!(stop["closed_by"].is_null());
+        let reason = stop["reason"].as_str().unwrap();
+        assert!(reason.contains(
+            "Check this hand on your terminal; update Remote Control for its current state."
+        ));
+        assert!(reason.contains("delivery_unknown"));
+    }
+    let current = phone.send(&mut d, json!({"op":"snapshot","hand_decision_v1":true}));
+    let row = &current["tickets"][0];
+    assert!(!row["agent"]["hands"].as_array().into_iter().flatten().any(|h| h["id"] == "step"));
+    assert_eq!(row["person_hands"][0]["status"], "delivery_unknown");
+    assert_eq!(row["person_hands"][0]["reason"], "Check it");
+}
+
+#[test]
+fn legacy_lower_rechecks_a_plain_hand_that_changed_since_the_last_snapshot() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let plain = |id| json!({"id":id,"by":format!("agent:{sid}"),"reason":"Check it","at_ms":1});
+    seed(&mut d, t, json!([plain("waiting"), plain("other")]));
+    let mut phone = Phone::connect(&mut d);
+    assert_eq!(phone.send(&mut d, json!({"op":"snapshot"}))["result"], "board");
+    let mut waiting = plain("waiting");
+    waiting["status"] = json!("waiting");
+    waiting["responses"] = json!([{"queued_ms":2}]);
+    seed(&mut d, t, json!([waiting, plain("other")]));
+    // The released page's Lower is already on the wire before it polls.
+    assert_eq!(phone.send(&mut d, select(t, "waiting"))["message"], decisions::LEGACY_HAND_NOTICE);
+    assert_eq!(phone.send(&mut d, select(t, "other"))["result"], "edited");
+    let board = phone.send(&mut d, json!({"op":"snapshot"}));
+    let hands = board["tickets"][0]["agent"]["hands"].as_array().unwrap();
+    let waiting = hands.iter().find(|h| h["id"] == "waiting").unwrap();
+    assert!(waiting["reason"].as_str().unwrap().ends_with("(waiting)"));
+    assert!(waiting["closed_by"].is_null());
+    // A current page can still lower the ordinary waiting hand.
+    phone.send(&mut d, json!({"op":"snapshot","hand_decision_v1":true}));
+    assert_eq!(phone.send(&mut d, select(t, "waiting"))["result"], "edited");
+}
+
+#[test]
+fn legacy_card_names_a_marked_hand_after_its_asking_session_has_gone() {
+    let (_dir, mut d, _rx, t, _) = bed(true);
+    seed(
+        &mut d,
+        t,
+        json!([{"id":"step","by":format!("agent:{}", uuid::Uuid::new_v4()),
+        "at_ms":1,"reason":"Check it","status":"delivery_unknown","ask":{"kind":"step"}}]),
+    );
+    let mut phone = Phone::connect(&mut d);
+    let board = phone.send(&mut d, json!({"op":"snapshot"}));
+    let row = &board["tickets"][0];
+    assert_eq!(row["person_hands"][0]["id"], "step");
+    assert!(row["hand"]["reason"].as_str().unwrap().contains("delivery_unknown"));
+    assert!(row["agent"]["hands"].is_null());
+}
+
+#[test]
+fn a_refused_snapshot_logs_its_message_once_and_only_for_the_board() {
+    let (_dir, mut d, _rx, t, _) = bed(true);
+    let mut phone = Phone::connect(&mut d);
+    phone.next = 0;
+    assert_eq!(phone.send(&mut d, json!({"op":"snapshot"}))["message"], "stale or invalid command");
+    phone.next = 0;
+    assert_eq!(phone.send(&mut d, select(t, "hand"))["message"], "stale or invalid command");
+    assert_eq!(phone.send(&mut d, json!({"op":"snapshot"}))["result"], "board");
+    let log = std::fs::read_to_string(d.paths.daemon_log()).unwrap();
+    assert_eq!(
+        log.matches("Remote Control board request refused: stale or invalid command").count(),
+        1
+    );
 }
 
 #[test]

@@ -13,35 +13,104 @@ pub(in crate::server) enum HandAuthority {
     Elsewhere,
 }
 
+pub(super) const LEGACY_HAND_NOTICE: &str =
+    "Check this hand on your terminal; update Remote Control for its current state.";
+
 impl Daemon {
-    /// A cached page carries its visit across reconnects. Once it might have seen
-    /// the id as open, dropping a pending hand from that visit would invent a
-    /// closure. A newly paired browser has no visit from before its pairing.
-    pub(super) fn legacy_hand_refresh(&self, grant: BoardId) -> bool {
-        let Some(g) =
-            self.control.stored.as_ref().and_then(|s| s.grants.iter().find(|g| g.id == grant))
-        else {
-            return true;
-        };
-        self.board.tickets.iter().filter(|t| !t.is_archived()).flat_map(|t| &t.open_hands).any(
-            |h| {
-                let old_visit = g.paired_ms <= self.control.hand_boot_ms
-                    && h.at_ms <= self.control.hand_boot_ms;
-                let was_plain_stop = self
-                    .control
-                    .legacy_hand_visits
-                    .get(&grant)
-                    .is_some_and(|stops| stops.contains(&h.id));
-                let plain_was_visible = h.ask.is_none() || !h.history.is_empty();
-                !is_change(h)
-                    && ((old_visit && h.ask.is_some())
-                        || (h.ask.is_some() && was_plain_stop)
-                        || (plain_was_visible
-                            && !matches!(h.status.as_str(), "" | "open")
-                            && h.responses.last().is_some_and(|r| g.paired_ms <= r.queued_ms)))
-            },
-        )
+    pub(super) fn control_grant(&self, id: BoardId) -> Option<&Grant> {
+        self.control.stored.as_ref()?.grants.iter().find(|g| g.id == id)
     }
+
+    /// The released page remembers a stop across reconnects and calls a missing id closed.
+    pub(super) fn legacy_hand_marked(&self, g: &Grant, ticket: Ulid, h: &OpenHand) -> bool {
+        if is_change(h) {
+            return false;
+        }
+        let boot = self.control.hand_boot_ms;
+        let old_visit = g.paired_ms <= boot && h.at_ms <= boot;
+        let seen = self
+            .control
+            .legacy_hand_visits
+            .get(&g.id)
+            .and_then(|tickets| tickets.get(&ticket))
+            .is_some_and(|ids| ids.contains(&h.id));
+        (h.ask.is_some() && (old_visit || seen))
+            || ((h.ask.is_none() || !h.history.is_empty())
+                && !matches!(h.status.as_str(), "" | "open")
+                && h.responses.last().is_some_and(|r| g.paired_ms <= r.queued_ms))
+    }
+
+    pub(super) fn remember_legacy_hands(&mut self, grant: BoardId, reply: &Reply) {
+        let cards = match reply {
+            Reply::Board { tickets, .. } => tickets.as_slice(),
+            Reply::TicketDetail { ticket } => std::slice::from_ref(ticket.as_ref()),
+            _ => return,
+        };
+        let visits = self.control.legacy_hand_visits.entry(grant).or_default();
+        visits.retain(|ticket, seen| {
+            let Some(t) = self.board.ticket(*ticket) else { return false };
+            seen.retain(|id| t.open_hands.iter().any(|h| h.id == *id));
+            !seen.is_empty()
+        });
+        for card in cards {
+            let Ok(id) = card.id.parse() else { continue };
+            for hand in card.agent.iter().chain(&card.stopped).flat_map(|a| &a.hands) {
+                if hand.closed_by.is_none() && !hand.setup {
+                    visits.entry(id).or_default().insert(hand.id.clone());
+                }
+            }
+        }
+    }
+
+    /// Keep a marked ID in the released conversation's list. When its asker
+    /// has gone the hand belongs on the card, never to a replacement agent.
+    pub(super) fn mark_legacy_hands(&self, g: &Grant, t: &Ticket, row: &mut api::Ticket) {
+        let mut reasons = Vec::new();
+        let mut extra = 0;
+        let first_waiting = t.open_hands.iter().find(|h| h.needs_person());
+        let mut replaces_first = false;
+        row.person_hands.retain_mut(|summary| {
+            if summary.row.closed_by.is_some() {
+                return false;
+            }
+            let Some(hand) = t.open_hands.iter().find(|h| h.id == summary.row.id) else {
+                return false;
+            };
+            if !self.legacy_hand_marked(g, t.id, hand) {
+                return false;
+            }
+            summary.action.clear();
+            summary.option = None;
+            summary.note = None;
+            summary.row.reason =
+                format!("{} ({})", LEGACY_HAND_NOTICE, scrub_text(&summary.status));
+            reasons.push(format!("{} · {}", scrub_text(&hand.id), summary.row.reason));
+            extra += u32::from(!hand.needs_person());
+            replaces_first |= first_waiting.is_some_and(|first| first.id == hand.id);
+            for agent in row.agent.iter_mut().chain(&mut row.stopped) {
+                if agent.session == summary.session {
+                    agent.hands.push(summary.row.clone());
+                }
+            }
+            true
+        });
+        if reasons.is_empty() {
+            return;
+        }
+        let count = row.hand.as_ref().map_or(0, |card| 1 + card.more).saturating_add(extra);
+        if let Some(card) = row.hand.take().filter(|_| !replaces_first) {
+            reasons.insert(0, card.reason);
+        }
+        row.hand =
+            Some(api::CardHand { reason: reasons.join(" · "), more: count.saturating_sub(1) });
+        for agent in card_agents(row) {
+            agent.hands.sort_by(|a, b| {
+                let order = mesimon_core::person_hand::raise_order;
+                order(a.ms, &a.id).cmp(&order(b.ms, &b.id))
+            });
+        }
+    }
+
     fn holds_hand_ticket(&self, ticket: Ulid) -> bool {
         self.seat_overflowing().is_none()
             && self.seat_remote_owner(ticket).is_none()

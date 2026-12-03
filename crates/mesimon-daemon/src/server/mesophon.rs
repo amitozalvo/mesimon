@@ -195,7 +195,8 @@ struct Peer {
     grant: BoardId,
     device: DeviceId,
     channel: Channel,
-    subscribed: bool,
+    /// Capability from this connection’s snapshot; absent until its first board.
+    hand_decision_v1: Option<bool>,
     foreground: Option<(String, Instant)>,
     /// Last `Foreground` ticket observed from this peer: `None` before its
     /// first `Foreground` frame, `Some(None)` on the board list, `Some(Some(id))`
@@ -489,8 +490,8 @@ const RECEIPTS_KEPT: usize = 128;
 
 pub(super) struct Control {
     hand_boot_ms: u64,
-    /// Plain stops handed to each legacy browser, including across reconnect.
-    legacy_hand_visits: HashMap<BoardId, HashSet<String>>,
+    /// Hand IDs seen by each legacy browser, by ticket, including across reconnect.
+    legacy_hand_visits: HashMap<BoardId, HashMap<ulid::Ulid, HashSet<String>>>,
     pub(super) tx: Sender<Msg>,
     pub(super) jobs: Option<SyncSender<Wire>>,
     generation: u64,
@@ -825,11 +826,18 @@ impl Control {
     }
     fn answer(&mut self, peer: &str, id: u64, reply: Reply) {
         let bytes = measure(&reply);
-        self.answer_measured(peer, id, reply, bytes);
+        self.answer_measured(peer, id, reply, bytes, None);
     }
     /// `answer` for a reply its builder measured (T-688): the board answer
     /// is measured as it is trimmed to fit, and not again here.
-    fn answer_measured(&mut self, peer: &str, id: u64, reply: Reply, bytes: Option<usize>) {
+    fn answer_measured(
+        &mut self,
+        peer: &str,
+        id: u64,
+        reply: Reply,
+        bytes: Option<usize>,
+        board_log: Option<&mut crate::journal::Journal>,
+    ) {
         if let (Some(p), Some(keys)) = (self.peers.get_mut(peer), self.keys.as_ref()) {
             let cap = match reply {
                 Reply::Board { .. } | Reply::TicketDetail { .. } => BOARD_MAX_BYTES,
@@ -840,6 +848,19 @@ impl Control {
             } else {
                 reply
             };
+            if let Some(log) = board_log {
+                let message = match &reply {
+                    Reply::Rejected { message } => Some(message.as_str()),
+                    Reply::Revoked => Some("access revoked"),
+                    _ => None,
+                };
+                if let Some(message) = message {
+                    log.line(&format!(
+                        "Remote Control board request refused: {}",
+                        mesimon_core::text::scrub_text(message)
+                    ));
+                }
+            }
             let Ok(value) = serde_json::to_value(Answer { id, reply }) else { return };
             if let Ok(record) = p.channel.seal(keys, value) {
                 self.send(Wire::Packet { peer: peer.into(), record });
@@ -1481,7 +1502,7 @@ impl Daemon {
                 .control
                 .peers
                 .iter()
-                .filter(|(_, p)| p.subscribed)
+                .filter(|(_, p)| p.hand_decision_v1.is_some())
                 .map(|(id, _)| id.clone())
                 .collect();
             for peer in peers {
@@ -1999,7 +2020,7 @@ impl Daemon {
                 grant: grant.id,
                 device,
                 channel,
-                subscribed: false,
+                hand_decision_v1: None,
                 foreground: None,
                 foreground_seen: None,
                 floor: next,
@@ -2092,27 +2113,29 @@ impl Daemon {
             return;
         };
         let (grant, device) = (p.grant, p.device);
+        let snapshot_hands = p.hand_decision_v1;
+        let board_request = matches!(command.request, api::Request::BoardSnapshot { .. });
         // Admitted by the relay's answer too (T-1672, Carbon R3).
-        if !self.control_admits(grant, device) {
-            self.control.answer(peer, command.id, Reply::Revoked);
-            return;
-        }
-        if command.incarnation != self.control.incarnation.to_hex()
+        let refusal = if !self.control_admits(grant, device) {
+            Some(Reply::Revoked)
+        } else if command.incarnation != self.control.incarnation.to_hex()
             || command.id == 0
             || command.id > 9_007_199_254_740_000
         {
-            self.control.answer(
+            Some(Reply::Rejected { message: "stale or invalid command".into() })
+        } else if command.id < p.floor || command.id > p.ceiling {
+            Some(Reply::Rejected { message: "command belongs to another connection".into() })
+        } else {
+            None
+        };
+        if let Some(reply) = refusal {
+            let bytes = measure(&reply);
+            self.control.answer_measured(
                 peer,
                 command.id,
-                Reply::Rejected { message: "stale or invalid command".into() },
-            );
-            return;
-        }
-        if command.id < p.floor || command.id > p.ceiling {
-            self.control.answer(
-                peer,
-                command.id,
-                Reply::Rejected { message: "command belongs to another connection".into() },
+                reply,
+                bytes,
+                board_request.then_some(&mut self.journal),
             );
             return;
         }
@@ -2124,7 +2147,7 @@ impl Daemon {
                 .and_then(|r| r.get(&command.id))
                 .cloned()
                 .unwrap_or(Reply::delivery("unknown"));
-            self.control_session_reply(peer, grant, command.id, reply, None, true);
+            self.control_session_reply(peer, grant, command.id, reply, None, true, board_request);
             return;
         }
         let interactive = crate::remote_awake::is_interactive_request(
@@ -2194,40 +2217,24 @@ impl Daemon {
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     Reply::Revoked
                 } else {
-                    if !hand_decision_v1 && self.legacy_hand_refresh(grant) {
-                        self.control.answer(peer, command.id, Reply::Rejected {
-                            message: "Refresh Remote Control to see the current state of raised hands".into(),
-                        });
-                        // An already-live old page retains its last actionable board on a
-                        // refused refresh. Reconnect it once so the retained visit is read-only.
-                        if self.control.peers.get(peer).is_some_and(|p| p.subscribed) {
-                            self.control.peers.remove(peer);
-                            self.control.send(Wire::Close { peer: peer.into() });
-                        }
-                        return;
-                    }
                     if let Some(p) = self.control.peers.get_mut(peer) {
-                        p.subscribed = true;
+                        p.hand_decision_v1 = Some(hand_decision_v1);
                     }
                     let (reply, bytes) = self.control_browser_board(&by, hand_decision_v1);
                     if !hand_decision_v1 {
-                        if let Reply::Board { tickets, .. } = &reply {
-                            let stops = tickets
-                                .iter()
-                                .filter_map(|t| t.agent.as_ref())
-                                .flat_map(|a| a.hands.iter())
-                                .filter(|h| h.closed_by.is_none() && !h.setup)
-                                .map(|h| h.id.clone())
-                                .collect();
-                            self.control.legacy_hand_visits.insert(grant, stops);
-                        }
+                        self.remember_legacy_hands(grant, &reply);
                     }
                     measured = Some(bytes);
                     reply
                 }
             }
             api::Request::TicketDetail { ticket } => {
-                let (reply, bytes) = self.control_ticket_detail(&by, &ticket);
+                let legacy =
+                    (snapshot_hands == Some(false)).then(|| self.control_grant(grant)).flatten();
+                let (reply, bytes) = self.control_ticket_detail(&by, &ticket, legacy);
+                if snapshot_hands == Some(false) {
+                    self.remember_legacy_hands(grant, &reply);
+                }
                 measured = bytes.map(Some);
                 reply
             }
@@ -2327,9 +2334,12 @@ impl Daemon {
                     },
                 )
             }
-            api::Request::LowerHandById { ticket, hand } => {
-                self.control_lower_hand(&by, &ticket, &hand)
-            }
+            api::Request::LowerHandById { ticket, hand } => self.control_browser_lower_hand(
+                &by,
+                &ticket,
+                &hand,
+                (snapshot_hands != Some(true)).then_some(grant),
+            ),
             api::Request::Move { ticket, column, before } => {
                 self.control_move(&by, &ticket, &column, before.as_deref())
             }
@@ -2396,9 +2406,11 @@ impl Daemon {
             reply,
             measured,
             status || self.session_saves.revision() != before,
+            board_request,
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn control_session_reply(
         &mut self,
         peer: &str,
@@ -2407,6 +2419,7 @@ impl Daemon {
         reply: Reply,
         measured: Option<Option<usize>>,
         wait: bool,
+        board_request: bool,
     ) {
         let peer = peer.to_owned();
         self.after_session_save(wait, move |daemon, result| {
@@ -2420,7 +2433,13 @@ impl Daemon {
             };
             if daemon.control.peers.get(&peer).is_some_and(|p| p.grant == grant) {
                 let bytes = measured.unwrap_or_else(|| measure(&reply));
-                daemon.control.answer_measured(&peer, id, reply, bytes);
+                daemon.control.answer_measured(
+                    &peer,
+                    id,
+                    reply,
+                    bytes,
+                    board_request.then_some(&mut daemon.journal),
+                );
             }
         });
     }
@@ -4684,7 +4703,7 @@ impl Daemon {
             .control
             .peers
             .iter()
-            .filter(|(_, p)| p.subscribed)
+            .filter(|(_, p)| p.hand_decision_v1.is_some())
             .map(|(id, p)| (id.clone(), p.foreground.clone()))
             .collect();
         for (ticket, awareness) in changes {
@@ -5830,7 +5849,18 @@ impl Daemon {
 
     /// The owner's phone lowers one open hand for the person by id (phase
     /// 1): the writer's own road, as the person, on a visible ticket.
+    #[cfg(test)]
     pub(super) fn control_lower_hand(&mut self, by: &Principal, ticket: &str, hand: &str) -> Reply {
+        self.control_browser_lower_hand(by, ticket, hand, None)
+    }
+
+    fn control_browser_lower_hand(
+        &mut self,
+        by: &Principal,
+        ticket: &str,
+        hand: &str,
+        legacy: Option<BoardId>,
+    ) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
         if hand.trim().is_empty() {
             return reject("hand id is required");
@@ -5847,6 +5877,12 @@ impl Daemon {
         // lowered here it would close with its body unanswered.
         if mesimon_core::person_hand::is_change(&open) {
             return reject(PROPOSAL_ON_THE_BOARD);
+        }
+        if legacy
+            .and_then(|g| self.control_grant(g))
+            .is_some_and(|g| self.legacy_hand_marked(g, id, &open))
+        {
+            return reject(decisions::LEGACY_HAND_NOTICE);
         }
         match self.edit_person_hand(by, id, super::person_hands::Edit::Lower { id: hand }) {
             Response::Ok => Reply::Edited { ticket: id.to_string() },
@@ -6827,7 +6863,7 @@ impl Daemon {
     }
 
     pub(super) fn control_board(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(true, true, SeatView::None, true)
+        self.board_snapshot_for(true, true, SeatView::None, true, None)
     }
 
     #[cfg(test)]
@@ -6845,13 +6881,19 @@ impl Daemon {
             Principal::Paired { device, .. } => SeatView::Browser(DeviceId::parse(device)),
             _ => SeatView::None,
         };
-        self.board_snapshot_for(true, paired_or_local, seat, hand_decision_v1)
+        let legacy = match by {
+            Principal::Paired { grant, .. } if !hand_decision_v1 => {
+                BoardId::parse(grant).and_then(|id| self.control_grant(id))
+            }
+            _ => None,
+        };
+        self.board_snapshot_for(true, paired_or_local, seat, hand_decision_v1, legacy)
     }
 
     /// The board the shelf holds for paired browsers: the seat's facts on
     /// it, each grant's own pins filled in as it is sealed (T-1620).
     pub(super) fn shelf_board_snapshot(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(false, true, SeatView::Shelf, false)
+        self.board_snapshot_for(false, true, SeatView::Shelf, false, None)
     }
 
     fn board_snapshot_for(
@@ -6860,6 +6902,7 @@ impl Daemon {
         person: bool,
         seat: SeatView,
         hand_decision_v1: bool,
+        legacy: Option<&Grant>,
     ) -> (Reply, Option<usize>) {
         let columns = self.board.sorted_columns();
         let mut allowed_tags: Vec<_> = self
@@ -6916,8 +6959,12 @@ impl Daemon {
                         }
                     }
                     if live && !hand_decision_v1 {
-                        // The frozen page reads only its plain stop and card instruction.
-                        row.person_hands.clear();
+                        // The released page reads the card and its agent’s hand rows.
+                        if let Some(g) = legacy {
+                            self.mark_legacy_hands(g, t, &mut row);
+                        } else {
+                            row.person_hands.clear();
+                        }
                         row.hand_board = None;
                     }
                     if live && person {
@@ -7115,7 +7162,12 @@ impl Daemon {
         (reply, bytes)
     }
 
-    fn control_ticket_detail(&self, by: &Principal, ticket: &str) -> (Reply, Option<usize>) {
+    fn control_ticket_detail(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        legacy: Option<&Grant>,
+    ) -> (Reply, Option<usize>) {
         let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
             return rejected("ticket unavailable");
@@ -7126,6 +7178,9 @@ impl Daemon {
         let mut row = self.control_ticket_row(t, &self.tier_book(), &self.queue_order());
         if matches!(by, Principal::Paired { .. }) {
             self.control_project_holder(&mut row);
+        }
+        if let Some(g) = legacy {
+            self.mark_legacy_hands(g, t, &mut row);
         }
         // Of what the browser receives (T-1669, Carbon R4), as the board's.
         row.detail_stamp = ticket_detail_stamp(&row);
@@ -16725,7 +16780,8 @@ mod board_fit_tests {
         let agent = t.agent.as_ref().unwrap();
         assert!(agent.hand.is_none());
         assert_eq!(agent.hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["open"]);
-        let (Reply::TicketDetail { ticket }, _) = d.control_ticket_detail(&Principal::Local, &t.id)
+        let (Reply::TicketDetail { ticket }, _) =
+            d.control_ticket_detail(&Principal::Local, &t.id, None)
         else {
             panic!("the open ticket's details")
         };
@@ -16850,7 +16906,7 @@ mod board_fit_tests {
             ),
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
-        let (reply, bytes) = d.control_ticket_detail(&Principal::Local, &id.to_string());
+        let (reply, bytes) = d.control_ticket_detail(&Principal::Local, &id.to_string(), None);
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -16940,7 +16996,7 @@ mod board_fit_tests {
         assert!(cut > 0);
         let dropped = tickets.iter().find(|t| t.agent.as_ref().unwrap().dialog_omitted).unwrap();
         let (Reply::TicketDetail { ticket }, bytes) =
-            d.control_ticket_detail(&Principal::Local, &dropped.id)
+            d.control_ticket_detail(&Principal::Local, &dropped.id, None)
         else {
             panic!("the open ticket's details");
         };
@@ -16979,7 +17035,7 @@ mod board_fit_tests {
         agent.dialog = Some(phone_dialog(d.control.dialogs.values().next().unwrap()));
         assert!(measure(&usual).unwrap() > BOARD_MAX_BYTES, "the usual head fits");
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &board_of(&reply).0[0].id)
+            d.control_ticket_detail(&Principal::Local, &board_of(&reply).0[0].id, None)
         else {
             panic!("the open ticket's details");
         };
@@ -17098,7 +17154,7 @@ mod board_fit_tests {
         assert!(finished.detail_omitted);
         assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id)
+            d.control_ticket_detail(&Principal::Local, &finished.id, None)
         else {
             panic!("the open ticket's details")
         };
@@ -19348,7 +19404,7 @@ mod t1527_remote_awake_tests {
                 grant: grant.id,
                 device: phone_keys.id(),
                 channel,
-                subscribed: true,
+                hand_decision_v1: Some(true),
                 foreground: None,
                 foreground_seen: None,
                 floor: 1,
@@ -19443,7 +19499,7 @@ mod t1527_remote_awake_tests {
                 grant: d.control.stored.as_ref().unwrap().grants[0].id,
                 device: d.control.stored.as_ref().unwrap().grants[0].device,
                 channel: ch2,
-                subscribed: true,
+                hand_decision_v1: Some(true),
                 foreground: None,
                 foreground_seen: None,
                 floor: 1,
@@ -19670,7 +19726,7 @@ mod seat_control_tests {
                 grant,
                 device: phone.id(),
                 channel,
-                subscribed: true,
+                hand_decision_v1: Some(true),
                 foreground: None,
                 foreground_seen: None,
                 floor: 1,
@@ -23086,7 +23142,7 @@ mod seat_control_tests {
         ));
         assert!(b.d.board.ticket(ticket).unwrap().open_hands[0].responses.is_empty());
         let (Reply::TicketDetail { ticket: detail }, _) =
-            b.d.control_ticket_detail(&paired, &ticket.to_string())
+            b.d.control_ticket_detail(&paired, &ticket.to_string(), None)
         else {
             panic!("detail")
         };

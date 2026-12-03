@@ -59688,3 +59688,19 @@ The TUI reads the saved crown actions separately from the agent transcript, and 
 ### Fix round 1
 
 A saved action could still skip the rest of a reply during its reveal or displace a reader inside a prompt at byte zero. The reveal now carries its visible line, target and next scheduled step across the insertion. File records use one-based keys so a saved action before the first byte has a distinct anchor.
+
+## A released phone page can load the board across a handover (T-1724)
+
+A pre-boot typed step on T-1534 was still open with status `delivery_unknown`.
+T-1701 refused an older page's whole snapshot because dropping an ID from an
+open chat makes that page display it as closed. Reloading fetched the same
+released page. Board size and saving the session did not produce this refusal.
+
+The owner chose to load the board and mark the hand. The host keeps the affected
+ID and its status in the legacy snapshot and ticket detail. The card carries
+the notice even when the asking agent has gone. The original agent's row keeps
+the ID through a reconnect. A released page can still draw Lower. The host
+checks the current hand when that tap arrives, including when its state changed
+after the last snapshot. Ordinary hands and pages sending `hand_decision_v1`
+keep their existing behavior. A refused board request writes its reason to
+`daemon.log`.
