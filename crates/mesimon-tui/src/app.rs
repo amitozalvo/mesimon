@@ -6677,7 +6677,6 @@ impl App {
             dirty |= self.poll_shell_tail();
             dirty |= self.poll_live();
             dirty |= self.poll_page_transcript();
-            dirty |= self.hover_rail();
             dirty |= self.poll_notes();
             dirty |= self.poll_proposals();
             dirty |= self.poll_summaries();
@@ -7499,13 +7498,7 @@ impl App {
                 })
             }
             Screen::Ticket { .. } if self.scope() != Scope::Ticket => Ok(false),
-            Screen::Ticket { .. } if matches!(target, Some(Target::Rail(_))) => {
-                // The wheel moves the cursor as a key does, so the rest that
-                // came before it is spent too: `hover_rail` would pull the
-                // cursor back to the row the pointer stands on.
-                self.hover.set(None);
-                self.press(&[key])
-            }
+            Screen::Ticket { .. } if matches!(target, Some(Target::Rail(_))) => self.press(&[key]),
             Screen::Diff if self.on_commit_list() => self.press(&[key]),
             _ => self.person(|app| {
                 let was = app.preview.view.get();
@@ -8684,41 +8677,6 @@ impl App {
         if let Some(l) = &self.live {
             l.wish(cols, rows);
         }
-    }
-
-    /// The pointer resting on a session, terminal, agent offer or hand for
-    /// `HOVER_PEEK` moves the cursor there (T-1143). The NOTES section keeps
-    /// the current preview while the pointer rests on it (T-1582).
-    pub(crate) fn hover_rail(&mut self) -> bool {
-        if !self.prefs.mouse || !matches!(self.mode, Mode::Normal) {
-            return false;
-        }
-        let Screen::Ticket { ticket, rail_idx } = self.screen else { return false };
-        if self.scope() != Scope::Ticket {
-            return false;
-        }
-        let Some((crate::mouse::Target::Rail(to), since)) = self.hover.get() else {
-            return false;
-        };
-        if to == rail_idx || since.elapsed() < HOVER_PEEK {
-            return false;
-        }
-        if !matches!(
-            self.rail_rows(ticket).get(to),
-            Some(
-                RailRow::Session(_)
-                    | RailRow::Terminal(_)
-                    | RailRow::NewAgent
-                    | RailRow::RemoteSeat
-                    | RailRow::Hand(_)
-            )
-        ) {
-            return false;
-        }
-        let before = self.rail_before();
-        self.screen = Screen::Ticket { ticket, rail_idx: to };
-        self.rail_after(before);
-        true
     }
 
     fn selected_shell(&self) -> Option<TailKey> {
@@ -12262,7 +12220,7 @@ impl App {
     }
 
     /// Phase 1's hand bookkeeping once the cursor may have moved, however it
-    /// moved (a key, a click on a drawn rail row, the hover's peek): the row
+    /// moved (a key, a click on a drawn rail row, or the wheel): the row
     /// left keeps its reading place, a hand row landed on brings its raise
     /// into view, and leaving the page ends its visit.
     fn rail_after(&mut self, (before, leaving): RailBefore) {
@@ -26848,7 +26806,7 @@ mod tests {
         )));
         app.wheel(rail0, 1).unwrap();
         assert_eq!(app.screen, Screen::Ticket { ticket: t, rail_idx: 1 });
-        assert!(!app.hover_rail(), "the old rest moves nothing");
+        app.pump().unwrap();
         assert_eq!(app.screen, Screen::Ticket { ticket: t, rail_idx: 1 });
     }
 

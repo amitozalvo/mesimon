@@ -59620,3 +59620,10 @@ hand so a retry can recover its own write and Undo preserves a replacement,
 an edited entry, or a tag worn by an active, archived or restorable ticket.
 The shared preview follows the receiving board's existing group limit and
 the first 64 entries in the owner's record. Group 10 works on the local board.
+## Hover keeps the ticket page on the selected row (T-1711, 2026-12-03)
+
+T-1143 let a 400 ms hover select a rail row. T-1582 exempted notes, but a
+pointer resting on a hand or session could still switch the preview, footer
+keys and Enter target. The ticket page now uses the existing hover highlight
+for every rail row. A click, the navigation keys and the rail wheel still
+move the cursor. The board's card reply peek has its own timer.

@@ -17884,30 +17884,8 @@ fn the_cursor_blinks_only_once_the_field_is_open() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// The pointer resting on a session row moves the cursor there, as a card's
-/// reply floats after the same rest.
 #[test]
-fn a_pointer_resting_on_a_rail_row_moves_the_cursor_there() {
-    use crate::app::RailRow;
-    use std::time::{Duration, Instant};
-    let mut app = app_graphite(fixture(false));
-    let ticket = ulid_n(3);
-    app.open_page(ticket);
-    assert!(
-        matches!(app.rail_rows(ticket).get(1), Some(RailRow::Session(s)) if s.kind == SessionKind::Bash)
-    );
-    let target = crate::mouse::Target::Rail(1);
-    app.hover.set(Some((target, Instant::now())));
-    assert!(!app.hover_rail(), "a pointer passing through moves nothing");
-    assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 0 });
-    app.hover.set(Some((target, Instant::now() - Duration::from_millis(500))));
-    assert!(app.hover_rail());
-    assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 1 });
-    assert!(!app.hover_rail(), "resting on the cursor's own row is quiet");
-}
-
-#[test]
-fn notes_rail_rows_light_on_hover_and_take_focus_on_click() {
+fn ticket_rail_rows_take_focus_on_click_and_keep_it_on_hover() {
     use crate::{
         app::RailRow,
         mouse::{Hit, Target},
@@ -17919,33 +17897,51 @@ fn notes_rail_rows_light_on_hover_and_take_focus_on_click() {
     let (mut app, _) = crown_ghost_app(&[(CrownScope::Global, "# Global")], &[], graphite());
     let ticket = ulid_n(1);
     app.board_mut().sessions.push(session(11, ticket, SessionKind::Claude, SessionState::Running));
-    app.board_mut().tickets[0].notes.push(note_meta(90, "A note", "local"));
+    let t = app.board_mut().ticket_mut(ticket).unwrap();
+    t.open_hands.push(mesimon_core::person_hand::OpenHand {
+        id: "h1".into(),
+        by: format!("agent:{}", uuid_n(11)),
+        at_ms: 100_000,
+        reason: "Which width?".into(),
+        details: Default::default(),
+    });
+    t.notes.push(note_meta(90, "A note", "local"));
+    app.open_page(ticket);
     assert!(matches!(
         app.rail_rows(ticket).as_slice(),
-        [RailRow::Session(_), RailRow::CrownDoc(_), RailRow::CrownGhost(_), RailRow::Note(_)]
+        [
+            RailRow::Hand(_),
+            RailRow::Session(_),
+            RailRow::CrownDoc(_),
+            RailRow::CrownGhost(_),
+            RailRow::Note(_)
+        ]
     ));
+    assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 1 });
 
     for (label, rail_idx) in [
-        (CrownScope::Global.rail_label(), 1),
-        (CrownScope::Board.rail_label(), 2),
-        ("description", 3),
+        ("NEEDS YOU", 0),
+        ("session", 1),
+        (CrownScope::Global.rail_label(), 2),
+        (CrownScope::Board.rail_label(), 3),
+        ("description", 4),
     ] {
-        app.open_page(ticket);
-        let (w, h) = (120, 30);
-        cells(&app, w, h);
+        let selected = app.screen.clone();
+        let (w, h) = (120, 40);
+        let frame = render(&app, w, h);
         let target = Target::Rail(rail_idx);
         let at = {
             let hits = app.hits.borrow();
             (0..h)
                 .flat_map(|y| (0..w).map(move |x| (x, y)))
                 .find(|&(x, y)| matches!(hits.at(x, y), Hit::Spot(s) if s.target == target))
-                .unwrap_or_else(|| panic!("no rail hit for {label}"))
+                .unwrap_or_else(|| panic!("no rail hit for {label}: {frame:#?}"))
         };
         mouse(&mut app, MouseEventKind::Moved, at);
         assert_eq!(app.hover.get().map(|(hit, _)| hit), Some(target));
         app.hover.set(Some((target, Instant::now() - Duration::from_millis(500))));
-        assert!(!app.hover_rail(), "dwelling on {label} should leave the session focused");
-        assert_eq!(app.screen, Screen::Ticket { ticket, rail_idx: 0 });
+        app.pump().unwrap();
+        assert_eq!(app.screen, selected, "dwelling on {label} moved the cursor");
         assert_eq!(Some(cells(&app, w, h)[at].bg), app.theme.hover_bg(), "{label}");
 
         click(&mut app, at);
