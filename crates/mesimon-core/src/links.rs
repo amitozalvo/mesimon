@@ -714,6 +714,13 @@ pub fn is_ticket_key(word: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The exact key in a possessive prose token, such as `T-12’s,`.
+pub fn possessive_ticket_key(word: &str) -> Option<&str> {
+    let word = word.trim_end_matches(TRAIL);
+    let key = word.strip_suffix("'s").or_else(|| word.strip_suffix("’s"))?;
+    is_ticket_key(key).then_some(key)
+}
+
 /// One whitespace-delimited word of prose, or one markdown target: what it
 /// points at, if anything.
 pub fn classify_word(word: &str, prefix: &str, shorthand: bool) -> Option<Found> {
@@ -743,6 +750,11 @@ fn classify(raw: &str, prefix: &str, shorthand: bool, explicit: bool) -> Option<
     }
     if is_ticket_key(word) {
         return Some(Found::Ticket(word.to_string()));
+    }
+    if !explicit {
+        if let Some(key) = possessive_ticket_key(word) {
+            return Some(Found::Ticket(key.to_string()));
+        }
     }
     if shorthand && word.contains(['#', '!']) && !raw.contains('`') {
         // Underscores are valid project characters. Strip them as inline
@@ -889,6 +901,15 @@ mod tests {
             vec![Found::Ticket("T-12".into()), Found::Ticket("T-7".into())]
         );
         assert_eq!(targets("T- T-x T-1a NOT-12 aT-3"), vec![]);
+    }
+
+    #[test]
+    fn possessive_ticket_keys_keep_the_whole_number() {
+        assert_eq!(
+            targets("T-12's branch follows (T-123’s)."),
+            vec![Found::Ticket("T-12".into()), Found::Ticket("T-123".into())]
+        );
+        assert!(targets("T-12s T-12x AT-12's T-12'suffix T-12’ll").is_empty());
     }
 
     #[test]

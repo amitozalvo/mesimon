@@ -184,15 +184,11 @@ pub(crate) fn style_target_key(
     let Some(key) = target_key.filter(|k| !k.is_empty()) else {
         return vec![Span::styled(text.to_string(), style)];
     };
-    let mut from = 0;
-    while let Some(rel) = text[from..].find(key) {
-        let start = from + rel;
-        let end = start + key.len();
-        let before_ok = start == 0 || text[..start].ends_with(char::is_whitespace);
-        let after_ok = end == text.len()
-            || text[end..].starts_with(char::is_whitespace)
-            || text[end..].starts_with("'s");
-        if before_ok && after_ok {
+    let mut start = 0;
+    for token in text.split_inclusive(char::is_whitespace) {
+        let word = token.trim_end();
+        if word == key || mesimon_core::links::possessive_ticket_key(word) == Some(key) {
+            let end = start + key.len();
             let found = mesimon_core::links::Found::Ticket(key.to_string());
             let marked_style = if selected == Some(&found) {
                 picked_at(style, fresh_occ())
@@ -211,7 +207,7 @@ pub(crate) fn style_target_key(
             }
             return spans;
         }
-        from = start + 1;
+        start += token.len();
     }
     vec![Span::styled(text.to_string(), style)]
 }
@@ -2123,6 +2119,19 @@ mod tests {
 
     fn dark() -> Theme {
         Theme::new(crate::theme::Flavor::Graphite, Profile::TrueColor)
+    }
+
+    #[test]
+    fn possessive_ticket_keys_in_crown_headers_mark_only_the_target() {
+        let selected = mesimon_core::links::Found::Ticket("T-12".into());
+        for word in ["T-12's", "T-12’s"] {
+            let head = format!("crown read T-12'suffix then {word} branch");
+            let spans = style_target_key(&head, Some("T-12"), Style::default(), Some(&selected));
+            let marked = spans.iter().filter(|s| is_picked(s.style)).collect::<Vec<_>>();
+            assert_eq!(marked.len(), 1);
+            assert_eq!(marked[0].content, "T-12");
+            assert_eq!(spans[0].content, "crown read T-12'suffix then ");
+        }
     }
 
     /// The rendered text, one String per row.

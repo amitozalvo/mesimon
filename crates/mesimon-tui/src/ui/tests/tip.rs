@@ -295,7 +295,7 @@ fn a_ctrl_click_over_the_ask_field_keeps_its_words() {
 /// word is no key, and neither is the page's own, nor one no ticket wears.
 #[test]
 fn a_key_inside_another_word_hangs_no_tip() {
-    let words = "Seen: MESIMON_TICKET=T-1 jira:T-1 T-1's msmn/T-1-x ?id=T-1 T-3 T-999 (T-1)";
+    let words = "Seen: MESIMON_TICKET=T-1 jira:T-1 T-1s msmn/T-1-x ?id=T-1 T-3 T-999 (T-1)";
     let (mut app, path) = app_saying("tip-words", words);
     let lines = render(&app, 120, 30);
     let row = lines.iter().position(|l| l.contains("Seen:")).unwrap();
@@ -304,7 +304,7 @@ fn a_key_inside_another_word_hangs_no_tip() {
     for (needle, off) in [
         ("MESIMON_TICKET", 15),
         ("jira:", 5),
-        ("T-1's", 1),
+        ("T-1s", 1),
         ("msmn/", 6),
         ("?id=", 4),
         ("T-3", 0),
@@ -506,6 +506,53 @@ fn reader_on(purpose: crate::app::EditorPurpose, body: &str, page: bool) -> App 
 
 fn note_of(ticket: u128) -> crate::app::EditorPurpose {
     crate::app::EditorPurpose::Note { ticket: ulid_n(ticket), note: Some(ulid_n(90)) }
+}
+
+fn check_possessive_tip(app: &mut App, word: &str, w: u16, h: u16) {
+    let tip = |lines: &[String]| lines.iter().any(|line| line.contains("│ Decay treatments"));
+    let (x, y) = spot(&render(app, w, h), word);
+    for off in 0..5 {
+        app.pointer.set(Some((x + off, y)));
+        assert_eq!(tip(&render(app, w, h)), off < 3, "{word}, hover cell {off}");
+    }
+    app.pointer.set(None);
+    next_link(app);
+    let buf = risen(app, w, h);
+    let lines = lines_of(&buf);
+    assert!(tip(&lines), "walking {word}:\n{}", lines.join("\n"));
+    let (x, y) = spot(&lines, word);
+    for off in 0..5 {
+        assert_eq!(picked_cell(&buf[(x + off, y)], &app.theme), off < 3, "{word}, walk cell {off}");
+    }
+}
+
+#[test]
+fn possessive_ticket_keys_on_the_page() {
+    for (w, h) in [(120, 30), (80, 24)] {
+        let (mut app, path) = app_saying("possessive-page", "See T-1’s branch.");
+        app.page_reading.set(Some(uuid_n(31)));
+        check_possessive_tip(&mut app, "T-1’s", w, h);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+#[test]
+fn possessive_ticket_keys_in_the_transcript() {
+    let (mut app, path) = app_saying("possessive-transcript", "See T-1's branch.");
+    app.screen = Screen::Board;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    press(&mut app, '}');
+    check_possessive_tip(&mut app, "T-1's", 120, 30);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn possessive_ticket_keys_in_the_note_reader() {
+    for page in [false, true] {
+        let mut app = reader_on(note_of(3), "See T-1’s branch.", page);
+        check_possessive_tip(&mut app, "T-1’s", 120, 30);
+    }
 }
 
 /// Point at the last place `word` is drawn, `off` cells in; the frame.

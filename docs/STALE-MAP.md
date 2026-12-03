@@ -59576,3 +59576,11 @@ The protocol 2 shim discarded the omission count when it rendered a six-note tic
 “Review 2” where its tool text said to find the description. Protocol 3 opts into the five-row
 tail. Protocols 1 and 2 still get compact ticket fields with all note rows, and protocol 0
 still gets the full ticket and plan. The same six-note fixture exercises both MCP binaries.
+### T-1716 · Possessive ticket keys in hover and keyboard walks
+
+`T-12's branch` and `T-12’s branch` now link just `T-12` on the ticket
+page, in the transcript and in the note reader. This revises T-1576's
+word-boundary rule for those two suffixes. Core's prose link parser and
+the TUI's crown activity header share the possessive check. The header
+previously accepted any word starting with `T-12's`, including `T-12'suffix`.
+The frame tests check each cell of the key and suffix for hover and walk.
