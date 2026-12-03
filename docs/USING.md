@@ -664,9 +664,9 @@ background tasks and the last 40 rows of its pane. Each is bounded and scrubbed,
 sent to the agent, and an agent you started is never read, watched or not. While the row is
 off, the crown is refused in words that name it.
 
-**Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to this
-board's setup: the crown instructions (`CROWN.md`, the board's and the machine's), the agent
-tiers, and the columns and their settings. A proposal opens a hand on the crown's own ticket
+**Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to crown
+instructions (the board's and the machine's `CROWN.md`), agent tiers, columns and their settings.
+It can also propose adding a tag by name and group. A proposal opens a hand on the crown's own ticket
 and writes nothing. You keep or skip each change, ask the crown about it, reject it, or apply
 it at the computer that holds it; a change whose target moved since the crown proposed it is
 held, never written over yours. The crown is then told what was applied, skipped and held.
@@ -674,7 +674,7 @@ Taking the crown off its ticket withdraws its open proposals. While the row is o
 refused in words that name it.
 
 On the crown's ticket page, Enter on the proposal's NEEDS YOU row unfolds it in place: its
-changes in groups (a column, a tier, a default, a `CROWN.md`), each a tick, then Apply, Reject
+changes in groups (a column, a tier, a default, a new tag, a `CROWN.md`), each a tick, then Apply, Reject
 and `Clarify…`. Enter opens or closes a group; Space keeps or skips a change or a whole group,
 and a change that leans on a skipped one (a rule sending tickets to a new column) says so at
 once. Each change says what it does in the words of the dialog that sets it, the crown's reason

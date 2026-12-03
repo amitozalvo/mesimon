@@ -60,7 +60,7 @@ its turn has run, its tools, its last text and its pane's last rows) where *Sett
 Samples agents* lets it (on by default), each edit checked against the ticket
 as the agent last read it and lit on the card as it happens. Where *Settings › Crown ›
 Proposes setup* lets it (on by default), the crown may also propose changes to the crown
-instructions, the agent tiers and the columns and their settings: a proposal writes nothing,
+instructions, the agent tiers, the columns and their settings, and new tags: a proposal writes nothing,
 and only your Apply on the board at the computer that holds it writes the changes you keep,
 each checked then against what is on disk. Starts are capped by a per-board budget (Settings › Crown, three by default),
 a ticket the crown started can never itself be crowned, and an agent you started is yours
