@@ -2045,7 +2045,11 @@ pub(in crate::server) mod ledger_tests {
         let ask = b.ask(Stage::Sent, true);
         b.d.crown_hands.insert(
             b.worker,
-            crownwake::ToldHand { reason: "Publish the review?".into(), told_ms: now_ms() },
+            crownwake::ToldHand {
+                id: None,
+                reason: "Publish the review?".into(),
+                told_ms: now_ms(),
+            },
         );
         for full in [false, true] {
             let read = Command::AgentReadTicket { key: "T-2".into(), plan: false, full };
