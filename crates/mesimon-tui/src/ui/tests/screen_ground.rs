@@ -173,6 +173,7 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
                         if tide {
                             assert_eq!(buf[(end, y)].bg, Color::Reset);
                             assert_eq!(buf[(end, y)].fg, app.theme.selected_bg.unwrap_or(page));
+                            assert!(buf[(end, y)].modifier.contains(Modifier::REVERSED));
                         }
                     }
                 }
@@ -278,6 +279,7 @@ fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
                 .unwrap();
             if bg == Color::Reset {
                 assert_eq!((crest.fg, crest.bg), (page, bg));
+                assert!(crest.modifier.contains(Modifier::REVERSED));
             } else {
                 assert_eq!((crest.fg, crest.bg), (bg, page));
             }
@@ -287,6 +289,7 @@ fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
                 let tooth = &frame[(right, y)];
                 if bg == Color::Reset {
                     assert_eq!((tooth.fg, tooth.bg), (outside, bg));
+                    assert!(tooth.modifier.contains(Modifier::REVERSED));
                 } else {
                     assert_eq!((tooth.fg, tooth.bg), (bg, outside));
                 }
@@ -363,6 +366,10 @@ fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
                             let pair =
                                 if bg == Color::Reset { (outside, bg) } else { (right, outside) };
                             assert_eq!((tooth.fg, tooth.bg), pair);
+                            assert_eq!(
+                                tooth.modifier.contains(Modifier::REVERSED),
+                                bg == Color::Reset
+                            );
                         }
                     }
                     if tide {
@@ -370,6 +377,7 @@ fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
                         assert_ne!(seam.symbol(), " ");
                         let pair = if bg == Color::Reset { (page, bg) } else { (left, page) };
                         assert_eq!((seam.fg, seam.bg), pair);
+                        assert_eq!(seam.modifier.contains(Modifier::REVERSED), bg == Color::Reset);
                     } else {
                         assert_eq!(
                             (frame[(4, rect.y)].symbol(), frame[(4, rect.y)].bg),
@@ -384,10 +392,9 @@ fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
 }
 
 #[test]
-fn inherited_blue_edge_shades_with_or_without_the_terminal_rgb() {
+fn inherited_blue_edge_shades_only_with_a_known_terminal_rgb() {
     let (mut app, path) = app_live("inherited-blue-controls", false);
     app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
-    let page = app.theme.bg.unwrap();
     for bg in [None, Some(Color::Rgb(0, 0, 0))] {
         app.terminal_background = bg;
         for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
@@ -406,23 +413,22 @@ fn inherited_blue_edge_shades_with_or_without_the_terminal_rgb() {
             let end = rect.right() - 2 * u16::from(tide);
             assert_eq!(full.0[(0, top)].symbol(), " ");
             assert_eq!(full.0[(0, top)].bg, Color::Reset);
-            for (frame, expected_rgb, expected_glyph) in
-                [(&depth, Color::Rgb(0, 0, 122), "🮆"), (&reach, Color::Rgb(0, 0, 132), "█")]
+            for (frame, expected_rgb) in
+                [(&depth, Color::Rgb(0, 0, 122)), (&reach, Color::Rgb(0, 0, 132))]
             {
                 assert_eq!(frame.1, rect);
                 let left = &frame.0[(0, top)];
-                if bg.is_none() {
-                    assert_eq!(
-                        (left.symbol(), left.fg, left.bg),
-                        (expected_glyph, page, Color::Reset)
-                    );
-                } else {
-                    assert_eq!((left.symbol(), left.bg), (" ", expected_rgb));
-                }
+                assert_eq!(
+                    (left.symbol(), left.bg),
+                    (" ", bg.map_or(Color::Reset, |_| expected_rgb))
+                );
                 if tide {
-                    assert_ne!(frame.0[(end, top)], full.0[(end, top)]);
-                    assert_ne!(frame.0[(end + 1, top)], full.0[(end + 1, top)]);
-                    assert!((0..end).any(|x| frame.0[(x, rect.y)] != full.0[(x, rect.y)]));
+                    assert_eq!(frame.0[(end, top)] != full.0[(end, top)], bg.is_some());
+                    assert_eq!(frame.0[(end + 1, top)] != full.0[(end + 1, top)], bg.is_some());
+                    assert_eq!(
+                        (0..end).any(|x| frame.0[(x, rect.y)] != full.0[(x, rect.y)]),
+                        bg.is_some()
+                    );
                 }
                 for y in top..rect.bottom() {
                     for x in 1..end {
@@ -430,7 +436,7 @@ fn inherited_blue_edge_shades_with_or_without_the_terminal_rgb() {
                     }
                 }
             }
-            assert_ne!(reach.0[(0, top)], reach.0[(0, rect.bottom() - 1)]);
+            assert_eq!(reach.0[(0, top)] != reach.0[(0, rect.bottom() - 1)], bg.is_some());
         }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

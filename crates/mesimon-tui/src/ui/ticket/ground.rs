@@ -16,17 +16,8 @@ pub(super) fn has_tide(theme: &Theme, prefs: &Prefs) -> bool {
         && matches!(theme.profile, Profile::TrueColor | Profile::Ansi256)
 }
 
-#[derive(Clone, Copy)]
-enum EdgeShade {
-    Solid(Background),
-    /// The fraction of each decorative cell painted by the native background.
-    Native(f64),
-}
-
-const UPPER: [char; 9] = [' ', '▔', '🮂', '🮃', '▀', '🮄', '🮅', '🮆', '█'];
 const LOWER: [char; 5] = [' ', '▁', '▂', '▃', '▄'];
 const LEFT: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
-const RIGHT: [char; 9] = [' ', '▕', '🮇', '🮈', '▐', '🮉', '🮊', '🮋', '█'];
 
 pub(super) struct ScreenGround {
     pub(super) pane: Rect,
@@ -83,9 +74,8 @@ impl ScreenGround {
     }
 
     // x starts in the left margin and row zero is the first row under the seam.
-    fn shade(&self, x: u16, row: u16) -> EdgeShade {
-        let solid = EdgeShade::Solid(self.edge);
-        let Background::Colour(sample) = self.edge else { return solid };
+    fn shade(&self, x: u16, row: u16) -> Background {
+        let Background::Colour(sample) = self.edge else { return self.edge };
         let weight = if self.reach == 0 {
             self.depth
         } else {
@@ -94,14 +84,15 @@ impl ScreenGround {
         };
         // Full strength keeps the original selector, including SGR 49.
         if weight == 1.0 {
-            return solid;
+            return self.edge;
         }
         let sample = if sample == Color::Reset {
             let Some(background) = self.terminal_background else {
-                return EdgeShade::Native(weight);
+                // The terminal owns this colour and supplied no RGB to blend.
+                return self.edge;
             };
             if background == self.page {
-                return solid;
+                return self.edge;
             }
             background
         } else {
@@ -109,9 +100,9 @@ impl ScreenGround {
         };
         match (fixed_rgb(sample), self.page) {
             (Some((r, g, b)), page @ Color::Rgb(..)) => {
-                EdgeShade::Solid(Background::Colour(mix(Color::Rgb(r, g, b), page, weight)))
+                Background::Colour(mix(Color::Rgb(r, g, b), page, weight))
             }
-            _ => solid,
+            _ => self.edge,
         }
     }
 
@@ -129,16 +120,12 @@ impl ScreenGround {
             self.paint_seam(buf, Some(theme));
         } else if (self.pane.y..bottom).contains(&y) {
             let row = y - self.pane.y;
-            paint_margin(
-                &mut buf[(self.pane.x - 1, y)],
-                recede(self.shade(0, row), theme),
-                self.page,
-            );
+            paint_margin(&mut buf[(self.pane.x - 1, y)], recede(self.shade(0, row), theme));
             if self.tide {
                 let right = self.pane.right();
                 let edge = recede(self.shade(self.pane.width, row), theme);
-                paint_margin(&mut buf[(right, y)], edge, self.page);
-                if let EdgeShade::Solid(Background::Colour(colour)) = edge {
+                paint_margin(&mut buf[(right, y)], edge);
+                if let Background::Colour(colour) = edge {
                     if colour != Color::Reset {
                         buf[(right + 1, y)].set_fg(colour);
                     }
@@ -157,10 +144,10 @@ impl ScreenGround {
             if self.tide {
                 let level = 0.6 * coast(f64::from(x)) + 0.6 * noise(x.into(), gap.into());
                 let h = ((level - 0.25).clamp(0.0, 1.0) * 4.0).round() as usize;
-                if h > 0 {
+                if h != 0 {
                     let edge = self.shade(x.min(self.pane.width), 0);
                     let edge = receded.map_or(edge, |theme| recede(edge, theme));
-                    paint_tide(cell, edge, self.page, h, &LOWER, &UPPER);
+                    paint_tide(cell, edge, self.page, LOWER[h]);
                 }
             }
         }
@@ -168,81 +155,57 @@ impl ScreenGround {
 
     fn paint_sides(&self, buf: &mut Buffer, y: u16) {
         let row = y - self.pane.y;
-        paint_margin(&mut buf[(self.pane.x - 1, y)], self.shade(0, row), self.page);
+        paint_margin(&mut buf[(self.pane.x - 1, y)], self.shade(0, row));
         if self.tide {
             // The full cell and the pane-facing fraction share one shade.
             let right = self.pane.right();
             let edge = self.shade(self.pane.width, row);
-            paint_margin(&mut buf[(right, y)], edge, self.page);
+            paint_margin(&mut buf[(right, y)], edge);
             let width = self.pane.width + 1;
             let level =
                 0.6 * coast(f64::from(y) * 2.3 + 50.0) + 0.6 * noise(width.into(), y.into());
             let w = ((level - 0.15).clamp(0.0, 1.0) * 8.0).round().max(1.0) as usize;
             let cell = &mut buf[(right + 1, y)];
-            paint_tide(cell, edge, cell.bg, w, &LEFT, &RIGHT);
+            paint_tide(cell, edge, cell.bg, LEFT[w]);
         }
     }
 }
 
-fn recede(edge: EdgeShade, theme: &Theme) -> EdgeShade {
+fn recede(edge: Background, theme: &Theme) -> Background {
     match edge {
-        EdgeShade::Solid(Background::Colour(colour)) => {
-            EdgeShade::Solid(Background::Colour(theme.recede_ground(colour)))
-        }
-        _ => edge,
+        Background::Colour(colour) => Background::Colour(theme.recede_ground(colour)),
+        Background::TerminalForeground => edge,
     }
 }
 
-fn paint_margin(cell: &mut Cell, edge: EdgeShade, page: Color) {
+fn paint_margin(cell: &mut Cell, edge: Background) {
     match edge {
-        EdgeShade::Solid(Background::Colour(colour)) => {
+        Background::Colour(colour) => {
             cell.set_bg(colour);
         }
-        EdgeShade::Solid(Background::TerminalForeground) => {
+        Background::TerminalForeground => {
             cell.set_style(
                 Style::default().fg(Color::Reset).bg(Color::Reset).add_modifier(Modifier::REVERSED),
             );
         }
-        EdgeShade::Native(weight) => {
-            // The block runs across the whole margin. Its coverage varies
-            // vertically, so it adds no second stripe next to the pane.
-            let native = (weight * 8.0).round() as usize;
-            paint_default(cell, page, native, &UPPER);
-        }
     }
 }
 
-fn paint_tide(
-    cell: &mut Cell,
-    edge: EdgeShade,
-    outside: Color,
-    size: usize,
-    inside: &[char],
-    inverse: &[char; 9],
-) {
-    match edge {
-        EdgeShade::Solid(Background::Colour(Color::Reset)) => {
-            paint_default(cell, outside, size, inverse);
+fn paint_tide(cell: &mut Cell, edge: Background, outside: Color, glyph: char) {
+    let style = Style::default().bg(outside).remove_modifier(Modifier::REVERSED | Modifier::HIDDEN);
+    let style = match edge {
+        // Both parts are the default background. Conceal the unchanged glyph.
+        Background::Colour(Color::Reset) if outside == Color::Reset => {
+            style.fg(Color::Reset).add_modifier(Modifier::HIDDEN)
         }
-        EdgeShade::Native(weight) => {
-            let native = (weight * size as f64).round() as usize;
-            paint_default(cell, outside, native, inverse);
+        // Reverse SGR 49 into the ink role, keeping the original block.
+        Background::Colour(Color::Reset) => {
+            style.fg(outside).bg(Color::Reset).add_modifier(Modifier::REVERSED)
         }
-        EdgeShade::Solid(Background::Colour(colour)) => {
-            cell.set_char(inside[size]).set_fg(colour).set_bg(outside);
-        }
-        EdgeShade::Solid(Background::TerminalForeground) => {
-            cell.set_char(inside[size]).set_fg(Color::Reset).set_bg(outside);
-        }
-    }
-}
-
-fn paint_default(cell: &mut Cell, outside: Color, native: usize, inverse: &[char; 9]) {
-    // SGR 39 selects the terminal's foreground. When the pane ground is
-    // the terminal's background, keep it in SGR 49 and draw the outer
-    // portion with the complementary block at the same fraction.
-    let symbol = if outside == Color::Reset { ' ' } else { inverse[8 - native] };
-    cell.set_char(symbol).set_fg(outside).set_bg(Color::Reset);
+        Background::Colour(colour) => style.fg(colour),
+        Background::TerminalForeground => style.fg(Color::Reset),
+    };
+    cell.set_char(glyph).set_style(style);
 }
 
 // The reference uses double precision, including at half-channel boundaries
@@ -285,6 +248,60 @@ mod tests {
     use crate::theme::Flavor;
 
     #[test]
+    fn every_weight_keeps_the_original_edge_symbols() {
+        // The edge rows from the pre-T-1747 120x30 colour golden. The
+        // spaces between crests are part of the geometry.
+        let original_top =
+            "    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ ";
+        let original_side = "▍▊▍▋▉▍▍▍";
+        let theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+        let mut prefs = Prefs::default();
+        for (style, width) in [(AgentScreen::Horizon, 87), (AgentScreen::Shoreline, 86)] {
+            prefs.screen.style = style;
+            let pane = Rect::new(1, 21, width, 8);
+            for (sample, terminal) in [
+                (Color::Reset, None),
+                (Color::Reset, Some(Color::Rgb(0, 0, 0))),
+                (Color::Rgb(39, 56, 73), None),
+            ] {
+                for depth in (10..=100).step_by(10) {
+                    prefs.screen.depth = depth;
+                    for reach in 0..=10 {
+                        prefs.screen.reach = reach;
+                        let ground = ScreenGround::new(
+                            &theme,
+                            &prefs,
+                            pane,
+                            Color::Reset,
+                            sample,
+                            Background::Colour(sample),
+                            terminal,
+                        );
+                        let mut buf = Buffer::empty(Rect::new(0, 20, 90, 9));
+                        ground.paint_edge(&mut buf, 0);
+                        let top: String = (0..89).map(|x| buf[(x, 20)].symbol()).collect();
+                        match style {
+                            AgentScreen::Horizon => assert!(top.chars().all(|c| c == ' ')),
+                            AgentScreen::Shoreline => {
+                                assert_eq!(top, original_top);
+                                let side: String = (21..29)
+                                    .map(|y| {
+                                        assert_eq!(buf[(pane.right(), y)].symbol(), " ");
+                                        buf[(pane.right() + 1, y)].symbol()
+                                    })
+                                    .collect();
+                                assert_eq!(side, original_side);
+                            }
+                            AgentScreen::None => unreachable!(),
+                        }
+                        assert!((21..29).all(|y| buf[(0, y)].symbol() == " "));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shoreline_seam_reaches_the_last_fill_cell() {
         let theme = Theme::new(Flavor::Blue, Profile::TrueColor);
         let mut prefs = Prefs::default();
@@ -310,10 +327,11 @@ mod tests {
     }
 
     #[test]
-    fn two_default_backgrounds_leave_no_tide_ink() {
+    fn two_default_backgrounds_conceal_the_original_glyph() {
         let mut cell = Cell::default();
-        paint_default(&mut cell, Color::Reset, 4, &UPPER);
-        assert_eq!(cell.symbol(), " ");
+        paint_tide(&mut cell, Background::Colour(Color::Reset), Color::Reset, '▄');
+        assert_eq!(cell.symbol(), "▄");
         assert_eq!(cell.bg, Color::Reset);
+        assert_eq!(cell.modifier, Modifier::HIDDEN);
     }
 }

@@ -60237,3 +60237,18 @@ paint. The margin's blocks run across its full width. Shoreline's
 complementary blocks allocate the terminal's share within the existing seam
 and side cells. The capture and composer continue to use their original
 background selectors.
+
+### Restore Shoreline's original glyphs at every depth and reach
+
+The installed build emitted supplementary block characters for the inherited
+top and right edges. They appeared as boxes on the owner's terminal. Menlo
+also has every original lower and left block but none of the supplementary
+ones. The edge now always emits the pre-T-1747 symbol grid, including the
+spaces between crests and the blank margins.
+
+For an inherited tide, reverse video puts the terminal background under the
+original block and the outside colour behind it. If both parts are inherited,
+the original glyph is concealed. Known RGB still supplies intermediate
+colours for Depth and Fade reach. Without a palette reply the edge keeps its
+native background at every setting, since exact blending would require the
+terminal's RGB. The fractional coverage experiment is retired.
