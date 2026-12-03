@@ -81,8 +81,7 @@ impl ScreenGround {
     }
 
     fn width(&self) -> u16 {
-        // The extra painted edge does not change the pane's fade or measured ink.
-        self.area.width - 1 - u16::from(self.tide)
+        self.area.width - u16::from(self.tide)
     }
 
     // x is measured from the left, row zero is the first row under the seam.
@@ -160,7 +159,7 @@ impl ScreenGround {
     /// then survives the final pass.
     pub(super) fn clear(&self, buf: &mut Buffer) {
         for y in self.area.y + 1..self.area.bottom() {
-            for x in self.area.x..self.area.right() - u16::from(self.tide) {
+            for x in self.area.x..self.area.right() {
                 buf[(x, y)].set_bg(Color::Reset);
             }
         }
@@ -169,7 +168,7 @@ impl ScreenGround {
     pub(super) fn paint(&self, buf: &mut Buffer, grow: u16, theme: &Theme) {
         let gap = self.area.y;
         let width = self.width();
-        for x in self.area.x..self.area.right() - 1 {
+        for x in self.area.x..self.area.right() {
             buf[(x, gap)].set_bg(self.page);
         }
         if self.tide {
@@ -220,6 +219,7 @@ impl ScreenGround {
                     cell.set_fg(ink);
                 }
             }
+            // Extend the paint without changing the pane's measured fade ramp.
             let edge = self.shade(width - 1, row);
             buf[(self.area.x + width, y)].set_bg(edge);
             if self.tide {

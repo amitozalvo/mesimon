@@ -1841,9 +1841,9 @@ fn draw_preview(
             // screen takes the left margin and seam. The pane's text and
             // input keep the same width and origin in either case.
             let window = if gap > 0 {
-                Rect::new(rect.x - 1, rect.y - 1, rect.width + 2, rect.height + 1)
+                Rect::new(rect.x - 1, rect.y - 1, rect.width + 1, rect.height + 1)
             } else {
-                Rect { width: rect.width + 1, ..rect }
+                rect
             };
             *surface =
                 ScreenGround::new(theme, &app.prefs, deep, window, (fade_pad + fade_n) as u16);
@@ -1912,7 +1912,7 @@ fn draw_preview(
                 screen.remember_page_inks(&raw, &plain);
             }
             f.render_widget(Paragraph::new(raw), Rect { width: pane_width, ..rect });
-            app.live_rect.set(Some(window));
+            app.live_rect.set(Some(Rect { width: window.width + 1, ..window }));
             // No cursor in the pane's picture: the terminal's cursor blinks,
             // and a blinking cursor says "type here", which is true only
             // once the ask field is open. The pane's cursor is read for the
