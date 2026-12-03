@@ -13,7 +13,7 @@ import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrown
 import { toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
-import { handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
+import { handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, groupBoards, ledgerOf, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
@@ -1286,8 +1286,8 @@ export class Store {
     const draft = this.handDraft(ticket, hand, true);
     if (draft.loading || draft.pending) return;
     const revision = hand.revision ?? 0;
-    if (draft.mode !== (mode || actions[0])) draft.error = "";
-    draft.mode = mode || actions[0];
+    const nextMode = mode || actions[0];
+    if (draft.mode !== nextMode) draft.error = "";
     draft.open = true;
     this.showHand(hand.id, "answer");
     const review = hand.review && conn.features.includes("hand_recovery_v1") ? hand.review : undefined;
@@ -1301,7 +1301,10 @@ export class Store {
         if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === revision &&
             reply.review?.action === review?.action && reply.review?.previous === review?.previous) {
           const original = review?.action === "edit" && reply.original;
-          Object.assign(draft, { detail: reply, error: "", choice: original?.text || "",
+          if (draft.detail && draft.detail.revision !== revision && draft.handKind !== hand.kind) {
+            draft.previousDraft = handDraftContent(draft) || draft.previousDraft;
+          }
+          Object.assign(draft, { detail: reply, mode: nextMode, handKind: hand.kind, error: "", choice: original?.text || "",
             note: original?.note || "", words: original ? { [original.kind]: original.text } : {},
             report: original?.kind === "done", operation: undefined });
         } else {
@@ -1314,7 +1317,7 @@ export class Store {
         draft.loading = false;
         draft.error = "Could not read the hand.";
       }
-    }
+    } else draft.mode = nextMode;
     this.emit();
   }
   sendDecision(ticket, hand) {
@@ -1354,6 +1357,8 @@ export class Store {
       draft.pending = false;
       if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
         draft.open = false;
+        draft.detail = undefined;
+        draft.previousDraft = undefined;
         draft.receipt = reply.summary;
         draft.recovered = review?.previous;
         if (conn === this.decisionConnection(ticket) && this.currentTicket?.id === ticket.id && this.entry) {

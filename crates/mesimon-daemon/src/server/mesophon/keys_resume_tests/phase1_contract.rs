@@ -990,3 +990,52 @@ fn paired_hand_recovery_binds_the_previous_operation_actor_and_original_conversa
         }
     }
 }
+
+#[test]
+fn paired_revoked_resend_keeps_the_original_unknown_and_dispatches_nothing() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let hand = ordinary_hand(&d, sid, "q", "question");
+    seed(&mut d, t, json!([hand]));
+    let mut phone = Phone::connect(&mut d);
+    let first = answer_hand(t, "q", "answer", "First words");
+    assert_eq!(phone.send(&mut d, first.clone())["summary"]["status"], "queued");
+    d.board.ticket_mut(t).unwrap().open_hands[0].details.status = "sending".into();
+    d.recover_answers();
+
+    let mut again = answer_hand(t, "q", "resend", "Send again");
+    again["op"] = json!("reply_hand");
+    again["previous"] = first["operation"].clone();
+    again["input"]["revision"] = json!(2);
+    assert_eq!(phone.send(&mut d, again.clone())["summary"]["status"], "queued");
+    let retry = serde_json::from_value(again["operation"].clone()).unwrap();
+    let batch = d.batch(t, retry).unwrap();
+    d.control.stored.as_mut().unwrap().grants.clear();
+    d.drain_hand_answers();
+    d.answer_probed(batch, None, crate::server::person_hands::delivery::Probe::Native);
+    assert!(d.hand_workers.is_empty());
+    assert!(d.mod_unhanded(sid).is_empty());
+    assert!(!d.hand_input_allowed(t, retry));
+    assert!(!d.owed.contains_key(&sid));
+    let saved = store::load(&d.paths).unwrap();
+    let h = &saved.board.ticket(t).unwrap().open_hands[0];
+    let attempt = h.operations.last().unwrap();
+    assert_eq!(attempt.operation, retry);
+    assert!(matches!(crate::server::person_hands::answers::replay(
+        &saved.board.ticket(t).unwrap().person_hands(), retry, &attempt.request
+    ), Some(Response::HandReceipt { receipt }) if receipt.status == "not_sent"));
+
+    let mut other = Phone::connect(&mut d);
+    let row = other.send(&mut d, json!({"op":"snapshot","hand_answers_v2":true}));
+    let row = &row["tickets"][0]["person_hands"][0];
+    assert_eq!(row["status"], "delivery_unknown");
+    assert_eq!(row["review"]["previous"], first["operation"]);
+    let mut normal = answer_hand(t, "q", "answer", "First words");
+    normal["input"]["revision"] = row["revision"].clone();
+    assert_eq!(other.send(&mut d, normal)["result"], "rejected");
+    again["operation"] = json!(uuid::Uuid::new_v4());
+    again["input"]["revision"] = row["revision"].clone();
+    again["input"]["text"] = json!("Resend");
+    assert_eq!(other.send(&mut d, again.clone())["result"], "rejected");
+    again["input"]["text"] = json!("Send again");
+    assert_eq!(other.send(&mut d, again)["summary"]["status"], "queued");
+}

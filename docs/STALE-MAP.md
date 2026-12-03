@@ -60467,3 +60467,16 @@ readable. A revised Clarify draft displays only the question being written.
 With the note focused above a phone keyboard, moving focus on pointer-down
 could scroll Send out from under the release. The editor keeps focus through
 the tap. The phone cases send both a forge decision and a step in this state.
+
+## A revoked resend leaves the first delivery unknown (T-1701, slice 2b review)
+
+Revoking a queued resend before dispatch gives that attempt a terminal
+`not_sent` receipt. The hand again points to the original response at
+`delivery_unknown`, so another attempt requires **Send again**. A late provider
+probe cannot dispatch the revoked words. Revoking a first send still reopens
+the original ask.
+
+When an asker changes a question to a decision or a decision to a question,
+**Your draft** uses the kind the person edited. **See the new ask** keeps those
+words and any decision note visible alongside a fresh editor. A previous
+choice or note cannot be submitted as the answer to the revised ask.

@@ -626,6 +626,19 @@ export function TicketHands({ store, ticket }) {
       store=${store} ticket=${ticket} target=${store.entry?.handTarget} />`)}</div>`;
 }
 
+// Read the editor that owns the words, even after a snapshot changes the ask.
+export function handDraftContent(draft) {
+  if (!draft?.detail) return;
+  const mode = draft.mode === "edit" ? draft.detail.original?.kind : draft.mode;
+  if (mode === "answer" && draft.handKind === "decision") {
+    if (draft.choice) return { text: draft.choice, note: draft.note };
+  } else if (mode === "done" && draft.report) {
+    return { text: "I’ve done it", note: draft.note };
+  } else if (draft.words?.[mode]) {
+    return { text: draft.words[mode] };
+  }
+}
+
 function Decision({ store, ticket, hand }) {
   const draft = store.handDraft(ticket,hand);
   const actions = store.handActions(ticket, hand);
@@ -693,7 +706,7 @@ function Decision({ store, ticket, hand }) {
   const send = () => store.sendDecision(ticket,hand);
   const urls = current ? [...new Set([detail.context_url, detail.resource_url])].filter(
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
-  const draftWords = writing ? field : decision ? draft?.choice : report ? "I’ve done it" : "";
+  const held = open && current ? draft.previousDraft : handDraftContent(draft) || draft?.previousDraft;
   const reviewLabel = { edit: "Edit answer", resend: "Resend…", cancel: "Cancel the undelivered answer", inspect: "See the target" };
   return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
       ${hand.option && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
@@ -701,8 +714,8 @@ function Decision({ store, ticket, hand }) {
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
     ${review && !can && html`<p class="hand-status">Check on the board</p>`}
     ${!can && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">Answer on the board</p>`}
-    ${draft?.open && (!open || (detail && !current)) && draftWords && html`<div class="hand-receipt">
-      <span>Your draft</span><p class="hand-words">${draftWords}</p>${(decision || report) && draft.note && html`<p>${draft.note}</p>`}${!open && close}</div>`}
+    ${draft?.open && held && html`<div class="hand-receipt">
+      <span>Your draft</span><p class="hand-words">${held.text}</p>${held.note && html`<p>${held.note}</p>`}${!open && close}</div>`}
     ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>
       ${reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer")}</button>`}
     ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {

@@ -7962,6 +7962,55 @@ async function ordinaryHandWalk(context, size) {
   }
 }
 
+async function revisedHandDraftWalk(context) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + "/?answer=question");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const row = page.locator('#chat [data-hand="reviewer"]');
+    const button = name => row.getByRole("button", {name, exact:true});
+    const field = row.getByRole("textbox", {name:"Your answer"});
+    const question = "Check the green build first";
+    const note = "Keep the release on hold";
+    const missing = [];
+    async function revise(kind, words) {
+      await page.evaluate(kind => {
+        const hand = fixture.tickets[0].person_hands[1];
+        hand.kind = kind;
+        hand.revision++;
+        fixture.handDetails.reviewer.options = kind === "decision" ? ["Review", "Release"] : [];
+        fixture.update();
+      }, kind);
+      const reopen = button("See the new ask");
+      await reopen.waitFor();
+      for (const stage of ["before reopening", "after reopening"]) {
+        if (stage === "after reopening") {
+          await reopen.click();
+          await reopen.waitFor({state:"hidden"});
+        }
+        const draft = row.locator(".hand-receipt").filter({hasText:"Your draft"});
+        for (const text of words) {
+          if (!await draft.getByText(text,{exact:true}).isVisible()) missing.push({kind,stage,text});
+        }
+      }
+    }
+    await button("Answer").click();
+    await field.fill(question);
+    await revise("decision", [question]);
+    assert.equal(await row.locator("input:checked").count(), 0);
+    await row.getByRole("radio", {name:"Review",exact:true}).check();
+    await row.getByRole("textbox", {name:"Optional note"}).fill(note);
+    await revise("question", ["Review", note]);
+    assert.equal(await field.inputValue(), "");
+    assert(await button("Send answer").isDisabled());
+    assert.equal(await page.evaluate(()=>fixture.handWrites?.length || 0), 0);
+    assert.deepEqual(missing, [], "each revised ask retains the words from the previous editor");
+  } finally { await page.close(); }
+}
+
 async function reviewedHandWalk(context, size) {
   for (const mode of ["forge", "step", "resend", "cancel", "edit", "inspect", "clarify-draft"]) {
     const page = await context.newPage();
@@ -8138,6 +8187,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
+    await revisedHandDraftWalk(context);
     await reviewedHandWalk(context, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');

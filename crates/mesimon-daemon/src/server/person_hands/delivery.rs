@@ -190,10 +190,22 @@ impl Daemon {
         }) else {
             return;
         };
+        // A fresh answer consumes a revision. Only a confirmed resend copies
+        // the previous response at that same revision (resend_hand_operation).
+        let resend = matches!(h.responses.as_slice(), [.., previous, attempt]
+            if previous.revision == attempt.revision);
         if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == b.operation) {
             op.receipt.status = "not_sent".into();
         }
-        h.details.status = "open".into();
+        h.details.status = if resend {
+            // Keep the revoked operation's terminal receipt. The previous
+            // response is again the one whose delivery needs confirmation.
+            h.details.responses.pop();
+            "delivery_unknown"
+        } else {
+            "open"
+        }
+        .into();
         h.details.revision += 1;
         if self.save_person_hands(b.ticket, hands).is_ok() {
             self.awaiting_hand_input.remove(&b.operation);
