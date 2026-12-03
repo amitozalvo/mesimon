@@ -178,6 +178,8 @@ impl CrownScope {
 /// the TUI's body and markdown caches and `modified_ms` feeds the rail's age.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrownDocMeta {
+    #[serde(default)]
+    pub inline_truncated: bool,
     pub scope: CrownScope,
     #[serde(default)]
     pub rev: u64,

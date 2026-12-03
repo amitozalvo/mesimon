@@ -5721,10 +5721,13 @@ fn draw_rail(
                 continue;
             }
             if let Some(crate::app::CrownRow::Doc(c)) = crown_rows.get(idx) {
-                let age = if proposed_docs.contains(&c.scope) {
-                    "proposed".to_string()
-                } else {
-                    c.modified_ms.map(|ms| age_slot(now, ms, false)).unwrap_or_default()
+                let age = match (c.inline_truncated, proposed_docs.contains(&c.scope)) {
+                    (true, true) => "cut · proposed".to_string(),
+                    (true, false) => "truncated".to_string(),
+                    (false, true) => "proposed".to_string(),
+                    (false, false) => {
+                        c.modified_ms.map(|ms| age_slot(now, ms, false)).unwrap_or_default()
+                    }
                 };
                 let budget = w.saturating_sub(4 + age.width() + usize::from(!age.is_empty()));
                 let name = truncate(c.scope.rail_label(), budget);

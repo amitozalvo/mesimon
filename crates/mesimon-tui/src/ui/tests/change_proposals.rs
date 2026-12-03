@@ -1507,3 +1507,36 @@ fn tag_proposal_review_and_receipt_frames() {
     );
     golden_of("tag_receipt", &page);
 }
+
+#[test]
+fn narrow_review_shows_removed_tail_and_edit_opens_the_current_file() {
+    let head = "retained instruction\n".repeat(780);
+    let tail = "Keep the staging rollback instructions here.";
+    let original = format!("{head}archived note\n{tail}");
+    let b = crowned();
+    let base = proposal::rev_stamp(doc_of(&original).rev.unwrap());
+    let p = built(&b, &original, &[json!({"crown_doc":"board","text":head,"base":base})], REASON);
+    let mut page = page_for(b, &p, &original, (80, 24));
+    page.enter();
+    cursor_to(&mut page, "Board CROWN.md");
+    if !page.text().contains("inline view ended") {
+        page.enter();
+    }
+    assert!(page.text().contains("inline view ended"), "{}", page.text());
+    assert!(footer(&page).contains("e edit current file"), "{}", footer(&page));
+    assert!(page.text().contains(tail), "{}", page.text());
+    page.press(KeyCode::Char('e'));
+    assert_eq!(editor_of(&page).body.as_str(), original);
+    assert!(page.text().contains("first 16 KiB inline"), "{}", page.text());
+    if let crate::app::Mode::Editor(ed) = &mut page.app.mode {
+        ed.body = crate::text::TextArea::from_text(
+            &original.replace(tail, "Updated rollback."),
+            mesimon_core::board::NOTE_MAX_BYTES,
+        );
+    }
+    page.key(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(
+        sent_of(&page, "write_crown_doc")[0]["text"],
+        original.replace(tail, "Updated rollback.")
+    );
+}

@@ -1230,3 +1230,81 @@ fn retried_apply_can_undo_only_the_tag_its_earlier_write_created() {
     assert!(b.d.board.tag_def(2, "OWN").is_none());
     assert!(b.d.board.tag_def(2, "OTHER").is_some());
 }
+
+#[test]
+fn both_escape_heavy_playbooks_round_trip_and_each_record_is_checked_before_writes() {
+    let mut b = bed();
+    let paths = [b.d.paths.global_crown_file().unwrap(), b.d.paths.board_crown_file()];
+    let originals = ["\"".repeat(32767) + "\n", "\\".repeat(32767) + "\n"];
+    let replacements = ["\\".repeat(16383) + "\n", "\"".repeat(16383) + "\n"];
+    let changes: Vec<_> = ["global", "board"]
+        .iter()
+        .enumerate()
+        .map(|(i, scope)| {
+            std::fs::write(&paths[i], &originals[i]).unwrap();
+            let rev = mesimon_core::crowndoc::disk_rev(
+                originals[i].as_bytes(),
+                originals[i].len() as u64,
+            );
+            json!({"crown_doc":scope, "text":replacements[i], "base":proposal::rev_stamp(rev)})
+        })
+        .collect();
+    let proposed = b.propose(json!(changes));
+    let id = proposed["id"].as_str().expect("both documents fit the tool");
+    let read = || paths.each_ref().map(|path| std::fs::read_to_string(path).unwrap());
+
+    for undo in [false, true] {
+        let saved = b.file(id);
+        let mut padded = saved.clone();
+        let size = files::encode(&saved).unwrap().len();
+        let cap = files::MAX_FILE_BYTES as usize;
+        padded.proposal.why.push_str(&"x".repeat(cap - size));
+        let attempt = |b: &mut Bed| if undo { b.undo(id) } else { b.apply(id, None) };
+        files::write(&b.d.paths, &padded).unwrap();
+        let refused = attempt(&mut b);
+        err(&refused, "the proposal's file would be");
+        let bytes: usize = refused["message"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .nth(5)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // Leave just one byte too little room for the complete outcome.
+        padded.proposal.why.truncate(padded.proposal.why.len() - (bytes - cap - 1));
+        files::write(&b.d.paths, &padded).unwrap();
+        err(&attempt(&mut b), &format!("would be {} bytes", cap + 1));
+        assert_eq!(&read(), if undo { &replacements } else { &originals });
+        assert_eq!(b.file(id), padded);
+        files::write(&b.d.paths, &saved).unwrap();
+        let receipt = attempt(&mut b);
+        assert_eq!(receipt["resp"], "hand_receipt", "{receipt}");
+    }
+    assert_eq!(read(), originals);
+    assert!(b.file(id).undone.is_some());
+}
+
+#[test]
+fn a_tail_revision_and_a_lossy_pre_image_are_refused_before_any_write() {
+    let mut b = bed();
+    let path = b.d.paths.board_crown_file();
+    let first = "a".repeat(17000) + "x\n";
+    let second = "a".repeat(17000) + "y\n";
+    let rev = |bytes: &[u8]| {
+        proposal::rev_stamp(mesimon_core::crowndoc::disk_rev(bytes, bytes.len() as u64))
+    };
+    let change = |base| json!([{"crown_doc":"board","text":"short","base":base}]);
+    std::fs::write(&path, &first).unwrap();
+    let proposed = b.propose(change(rev(first.as_bytes())));
+    let id = proposed["id"].as_str().unwrap();
+    std::fs::write(&path, &second).unwrap();
+    err(&b.propose(change(rev(first.as_bytes()))), "changed since it was read");
+    err(&b.apply(id, None), "changed on disk");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
+
+    let invalid = vec![0xff; 16000];
+    std::fs::write(&path, &invalid).unwrap();
+    err(&b.propose(change(rev(&invalid))), "cannot be fully reviewed");
+    assert_eq!(std::fs::read(&path).unwrap(), invalid);
+}

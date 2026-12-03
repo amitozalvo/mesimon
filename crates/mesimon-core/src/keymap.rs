@@ -1802,6 +1802,7 @@ pub struct Ctx {
     /// The open proposal's row is a `CROWN.md` change `e` can open in the
     /// file's own editor (T-1573 S5).
     pub change_editable: bool,
+    pub change_edit_current: bool,
     /// The terminal spells Shift+Enter itself (the kitty tier, or
     /// Terminal.app's Escape + Return): elsewhere the hints name Alt+Enter,
     /// whose Escape + Return is the same atom (T-1633).
@@ -8560,7 +8561,7 @@ static CHANGE: &[Binding] = &[
         keys: &[Key::Char('e')],
         verb: Verb::ChangeEdit,
         show: "e",
-        hint: |_| "edit it yourself",
+        hint: |c| if c.change_edit_current { "edit current file" } else { "edit it yourself" },
         avail: |c| c.change_editable && !c.change_armed,
         class: Class::Plain,
         group: Group::Ticket,

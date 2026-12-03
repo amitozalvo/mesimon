@@ -59826,3 +59826,15 @@ so the destination footer points to “Branch merged” on the source column.
 On PR boards the footer explains the forge trigger directly. The alternative of
 treating a local merge as an arrival would have introduced a second route
 where the source column already decides the move.
+## T-1680 · Crown playbook limits and review
+
+Each global or board playbook supplies up to 16 KiB of inline rules and takes a
+16 KiB proposed replacement. D8's old 4 KiB source ceiling locked the crown out
+of shortening a person's playbook. The full-file revision, 32 KiB editor limit
+and complete diff now govern replacement. The rail and editor show truncation.
+On an omitted tail, the review sheet's edit action opens the current file.
+
+A 64 KiB serialized budget could fill with two escaped replacements alone.
+The proposal has 128 KiB, and the stored record including pre-images and outcomes
+has 512 KiB. Apply and Undo serialize their complete record before the first
+target write. Both documents and their tails round-trip through the writer.

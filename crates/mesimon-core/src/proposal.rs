@@ -47,7 +47,7 @@ pub const KIND: &str = "change";
 pub const MAX_CHANGES: usize = 12;
 
 /// The most a proposal's body may weigh, serialized.
-pub const MAX_BODY_BYTES: usize = 16 * 1024;
+pub const MAX_BODY_BYTES: usize = 128 * 1024;
 
 /// The refusal for a proposal that would change nothing.
 pub const NOTHING: &str = "nothing to change";
@@ -1487,13 +1487,10 @@ impl Builder<'_, '_> {
         if seen != now.rev {
             return Err(format!("{label} changed since it was read"));
         }
-        // D8: the crown is shown a file's first 4096 bytes, so it replaces
-        // no more than that and writes no more than it will be shown.
-        if now.bytes > CROWN_DOC_MAX_BYTES as u64 {
-            return Err(format!(
-                "{label} is {} bytes; a proposal replaces a file of at most {CROWN_DOC_MAX_BYTES}",
-                now.bytes
-            ));
+        if now.bytes > crate::board::NOTE_MAX_BYTES as u64
+            || now.text.len() > crate::board::NOTE_MAX_BYTES
+        {
+            return Err(format!("{label} exceeds 32 KiB; edit it directly on disk"));
         }
         if raw.len() > CROWN_DOC_MAX_BYTES {
             return Err(format!(

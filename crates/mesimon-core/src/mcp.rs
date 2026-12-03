@@ -349,9 +349,9 @@ pub const CROWN_ROLE: &str = "This session wears the board's crown: it coordinat
      ticket's seen, which the next keyed call takes in place of a read.";
 
 /// Inline cap per user-authored `CROWN.md` file in [`crown_view_with`]
-/// (T-1515): 4 KiB each (at most 8 KiB when both global and board exist),
+/// (T-1515): 16 KiB each (at most 32 KiB when both global and board exist),
 /// UTF-8 char-boundary safe, naming the resolved path when truncated.
-pub const CROWN_DOC_MAX_BYTES: usize = 4 * 1024;
+pub const CROWN_DOC_MAX_BYTES: usize = 16 * 1024;
 
 /// The shapes `propose_change` takes (T-1573), one change per object, as
 /// `proposal::build` reads them: in the crown's own `get_ticket full` and in
@@ -361,7 +361,7 @@ pub const CHANGE_SHAPES: &str = concat!(
     "propose_change's changes, one object each. Each crown_doc's rev and size are get_ticket full's crown_docs; ",
     "tier ids are list_board's tiers; setup is list_board's. A column's set holds any of its ",
     "settings, as the column file spells them, null for the default; a rule names a column, ",
-    "null for stays. Text is at most 4096 bytes, and so is the file it replaces; empty text ",
+    "null for stays. Text is at most 16384 bytes and can replace a file up to 32 KiB at its current rev; empty text ",
     "removes the file. A tier's provider is fixed: a different provider is a new tier.\n",
     r#"{"crown_doc":"board|global","text":"...","base":"<rev>|absent"}"#,
     "\n",
@@ -391,7 +391,17 @@ pub struct CrownDocInput<'a> {
     pub text: &'a str,
 }
 
-fn format_crown_doc(heading: &str, doc: CrownDocInput<'_>) -> Option<String> {
+/// Whether the formatted inline view omits any of this document.
+pub fn crown_doc_truncated(text: &str) -> bool {
+    text.len() > CROWN_DOC_MAX_BYTES
+        && crate::text::scrub_lines(text).trim().len() > CROWN_DOC_MAX_BYTES
+}
+
+fn format_crown_doc(
+    heading: &str,
+    doc: CrownDocInput<'_>,
+    disk_bytes: Option<u64>,
+) -> Option<String> {
     let body = crate::text::scrub_lines(doc.text);
     let body = body.trim();
     if body.is_empty() {
@@ -403,8 +413,8 @@ fn format_crown_doc(heading: &str, doc: CrownDocInput<'_>) -> Option<String> {
         Some(format!("{heading} ({path}):\n{body}"))
     } else {
         Some(format!(
-            "{heading} ({path}):\n{head}…\n({path} is {} bytes and this is its first {}; read {path} for the rest)",
-            body.len(),
+            "{heading} ({path}, {} bytes; first {} bytes shown inline):\n{head}…\n(read {path} for the rest)",
+            disk_bytes.unwrap_or(doc.text.len() as u64),
             head.len(),
         ))
     }
@@ -417,14 +427,27 @@ pub fn crown_view_with(
     global: Option<CrownDocInput<'_>>,
     board: Option<CrownDocInput<'_>>,
 ) -> String {
+    crown_view_with_sizes(global, board, [None, None])
+}
+
+/// Assembles the same view from bounded daemon reads, reporting each original disk size.
+pub fn crown_view_with_sizes(
+    global: Option<CrownDocInput<'_>>,
+    board: Option<CrownDocInput<'_>>,
+    sizes: [Option<u64>; 2],
+) -> String {
     // The shapes `propose_change` takes ride with the rules (T-1573), so a
     // crown that read them needs no further call to propose.
     let mut out = format!("{CROWN_ROLE} {CROWN_WAKES}\n\n{CHANGE_SHAPES}");
-    if let Some(block) = global.and_then(|d| format_crown_doc("Global crown instructions", d)) {
+    if let Some(block) =
+        global.and_then(|d| format_crown_doc("Global crown instructions", d, sizes[0]))
+    {
         out.push_str("\n\n");
         out.push_str(&block);
     }
-    if let Some(block) = board.and_then(|d| format_crown_doc("Board crown instructions", d)) {
+    if let Some(block) =
+        board.and_then(|d| format_crown_doc("Board crown instructions", d, sizes[1]))
+    {
         out.push_str("\n\n");
         out.push_str(&block);
     }
@@ -3794,13 +3817,14 @@ mod tests {
         assert!(g > CROWN_ROLE.len() && g < b, "{both}");
 
         // Over-cap multibyte UTF-8 cuts on a char boundary and names the resolved path.
-        let long = "א".repeat(CROWN_DOC_MAX_BYTES); // 8,192 bytes (2 bytes per char)
+        let long = format!("x{}", "א".repeat(CROWN_DOC_MAX_BYTES));
         let capped =
             crown_view_with(Some(CrownDocInput { path: "/state/CROWN.md", text: &long }), None);
         assert!(
             capped.contains(&format!(
-                "(/state/CROWN.md is {} bytes and this is its first {CROWN_DOC_MAX_BYTES}; read /state/CROWN.md for the rest)",
-                long.len()
+                "(/state/CROWN.md, {} bytes; first {} bytes shown inline)",
+                long.len(),
+                CROWN_DOC_MAX_BYTES - 1
             )),
             "{capped}"
         );

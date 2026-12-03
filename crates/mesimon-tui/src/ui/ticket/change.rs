@@ -628,6 +628,11 @@ fn diff(app: &App, lit: bool, c: &ChangeSheet, i: usize, width: usize) -> Vec<Bu
             Style::default(),
         )));
     }
+    if let Op::CrownDoc { scope, .. } = p.changes[i].op {
+        if mesimon_core::mcp::crown_doc_truncated(w.doc(scope).text) {
+            out.extend(sentence(app, lit, "Crown’s inline view ended at 16 KiB", width));
+        }
+    }
     // lead 6, mark 2, number 4, gap 2
     let text_w = width.saturating_sub(6 + 2 + 4 + 2 + 1).max(8);
     let ascii = theme.glyph_tier() == crate::glyphs::Tier::Ascii;

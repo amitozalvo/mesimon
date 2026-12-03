@@ -1123,7 +1123,12 @@ fn the_pages_document_previews_hang_tips() {
         t.notes.push(note_meta(90, "Brief", "local"));
         t.notes.push(note_meta(91, "Later", "local"));
     }
-    let docs = vec![CrownDocMeta { scope: CrownScope::Board, rev: 1, modified_ms: Some(1) }];
+    let docs = vec![CrownDocMeta {
+        inline_truncated: false,
+        scope: CrownScope::Board,
+        rev: 1,
+        modified_ms: Some(1),
+    }];
     let theme = crate::theme::Theme::new(Flavor::Graphite, Profile::TrueColor);
     let (mut app, _) = App::for_test_with(b, theme, |fake| {
         fake.crown_docs = docs.clone();

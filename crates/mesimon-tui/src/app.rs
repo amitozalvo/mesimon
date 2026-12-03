@@ -11881,6 +11881,7 @@ impl App {
             change_space: "",
             change_armed: false,
             change_editable: false,
+            change_edit_current: false,
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
@@ -23074,6 +23075,7 @@ pub(crate) mod test_support {
                         }
                         (None, Some(raw)) if raw.trim().is_empty() => Response::CrownDoc {
                             meta: mesimon_core::command::CrownDocMeta {
+                                inline_truncated: false,
                                 scope,
                                 rev: mesimon_core::text::fnv1a(raw.bytes()).max(1),
                                 modified_ms: Some(1_000_000),
@@ -23090,6 +23092,7 @@ pub(crate) mod test_support {
                             theirs.len() as u64,
                         );
                         self.crown_docs.push(mesimon_core::command::CrownDocMeta {
+                            inline_truncated: false,
                             scope,
                             rev,
                             modified_ms: Some(1_000_000),
@@ -23114,6 +23117,7 @@ pub(crate) mod test_support {
                             };
                         }
                         let meta = mesimon_core::command::CrownDocMeta {
+                            inline_truncated: false,
                             scope,
                             rev: mesimon_core::crowndoc::written_rev(&text),
                             modified_ms: Some(1_000_000),
@@ -23182,6 +23186,7 @@ pub(crate) mod test_support {
                         }
                         None => {
                             let m = mesimon_core::command::CrownDocMeta {
+                                inline_truncated: false,
                                 scope,
                                 rev: 1,
                                 modified_ms: Some(1_000_000),
@@ -24413,6 +24418,7 @@ mod tests {
         use mesimon_core::command::{CrownDocMeta, CrownScope};
         let (mut app, sent) = App::for_test_with(board_three_columns(), theme(), |fake| {
             fake.crown_docs.push(CrownDocMeta {
+                inline_truncated: false,
                 scope: CrownScope::Global,
                 rev: 9,
                 modified_ms: Some(1_000_000),

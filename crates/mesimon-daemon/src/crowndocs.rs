@@ -34,12 +34,14 @@ struct LoadedDoc {
     path: String,
     text: String,
     disk_bytes: u64,
+    decoded_bytes: usize,
+    complete_pre_image: bool,
     empty: bool,
 }
 
 impl LoadedDoc {
     fn exceeds_editor_limit(&self) -> bool {
-        self.disk_bytes > NOTE_MAX_BYTES as u64 || self.text.len() > NOTE_MAX_BYTES
+        self.disk_bytes > NOTE_MAX_BYTES as u64 || self.decoded_bytes > NOTE_MAX_BYTES
     }
 }
 
@@ -78,7 +80,7 @@ fn idx(scope: CrownScope) -> usize {
 
 /// Stable FNV-1a digest of the composed [`mcp::crown_view_with`] PLUS each
 /// non-empty loaded doc's full-content `rev` and `disk_bytes` so edits past the
-/// 4 KiB inline cap still invalidate `crown_rules` and survive `crown.json`
+/// 16 KiB inline cap still invalidate `crown_rules` and survive `crown.json`
 /// restore. Identical to `fnv1a(crown_view().bytes())` when no non-empty user
 /// docs are present.
 fn digest_view(view: &str, docs: &[Option<LoadedDoc>; 2]) -> String {
@@ -261,8 +263,27 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
     // which reads `EF BF BD` and an invalid `F0 9F 92` as the same U+FFFD.
     let rev = disk_rev(&bytes, disk_bytes);
     let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
-    let meta = CrownDocMeta { scope, rev, modified_ms };
-    (stamp, Some(LoadedDoc { meta, path: path.display().to_string(), text, disk_bytes, empty }))
+    let meta =
+        CrownDocMeta { scope, rev, modified_ms, inline_truncated: mcp::crown_doc_truncated(&text) };
+    let decoded_bytes = raw.len();
+    // Undo uses the ordinary document writer. A truncated original must
+    // round-trip through its final-newline and blank-file conventions.
+    let complete_pre_image = std::str::from_utf8(&bytes).is_ok()
+        && raw.as_ref() == sanitized
+        && (disk_bytes <= mcp::CROWN_DOC_MAX_BYTES as u64
+            || (!text.trim().is_empty() && mesimon_core::crowndoc::written_rev(&text) == rev));
+    (
+        stamp,
+        Some(LoadedDoc {
+            meta,
+            path: path.display().to_string(),
+            text,
+            disk_bytes,
+            decoded_bytes,
+            complete_pre_image,
+            empty,
+        }),
+    )
 }
 
 impl Sampler {
@@ -319,6 +340,12 @@ impl Sampler {
         self.docs[idx(scope)].as_ref().map(|d| (d.meta.rev, d.disk_bytes, d.text.as_str()))
     }
 
+    pub fn proposal_readable(&self, scope: CrownScope) -> bool {
+        self.docs[idx(scope)]
+            .as_ref()
+            .is_none_or(|d| !d.exceeds_editor_limit() && d.complete_pre_image)
+    }
+
     pub fn has_docs(&self) -> bool {
         self.docs.iter().flatten().any(|d| !d.empty)
     }
@@ -345,7 +372,11 @@ impl Sampler {
                 .filter(|d| !d.empty)
                 .map(|d| CrownDocInput { path: &d.path, text: &d.text })
         };
-        mcp::crown_view_with(input(0), input(1))
+        mcp::crown_view_with_sizes(
+            input(0),
+            input(1),
+            self.docs.each_ref().map(|d| d.as_ref().map(|d| d.disk_bytes)),
+        )
     }
 
     /// Stable FNV-1a digest of the current [`Self::crown_view`] and full doc
@@ -588,7 +619,12 @@ impl Sampler {
     ) -> (Response, Refresh) {
         let post = self.refresh_inner(paths, Some(scope));
         let modified_ms = self.docs[idx(scope)].as_ref().and_then(|d| d.meta.modified_ms);
-        let meta = Some(CrownDocMeta { scope, rev: written_rev, modified_ms });
+        let meta = Some(CrownDocMeta {
+            scope,
+            rev: written_rev,
+            modified_ms,
+            inline_truncated: self.meta(scope).is_some_and(|m| m.inline_truncated),
+        });
         (Response::CrownDocWritten { scope, deleted: false, meta }, merge_refresh(pre, post))
     }
 }
@@ -768,7 +804,7 @@ mod tests {
         assert_eq!(s.metas().len(), 1);
         assert_eq!(s.metas()[0].scope, CrownScope::Global);
 
-        // Over-cap UTF-8 board file (`é` = 2 bytes) truncates cleanly at 4 KiB.
+        // Over-cap UTF-8 board file (`é` = 2 bytes) truncates cleanly at 16 KiB.
         let long = "é".repeat(mcp::CROWN_DOC_MAX_BYTES);
         std::fs::write(&board_path, &long).unwrap();
         let r2 = s.refresh(&paths);
@@ -788,8 +824,8 @@ mod tests {
         // Unchanged files do not trigger a delta.
         assert_eq!(s.refresh(&paths), Refresh::default());
 
-        // Post-4KiB edit of the exact same byte length still moves `view_digest`
-        // and sets `rules_changed` even though the 4 KiB inline prefix is identical.
+        // Post-cap edit of the exact same byte length still moves `view_digest`
+        // and sets `rules_changed` even though the 16 KiB inline prefix is identical.
         let digest_before = s.view_digest().to_string();
         let mut same_len_tail_edit = "a".repeat(mcp::CROWN_DOC_MAX_BYTES + 128);
         std::fs::write(&board_path, &same_len_tail_edit).unwrap();
@@ -800,7 +836,7 @@ mod tests {
             .replace_range(mcp::CROWN_DOC_MAX_BYTES + 64..mcp::CROWN_DOC_MAX_BYTES + 65, "b");
         std::fs::write(&board_path, &same_len_tail_edit).unwrap();
         let tail_refresh = s.refresh(&paths);
-        assert!(tail_refresh.rules_changed, "edit past 4 KiB cap must invalidate crown_rules");
+        assert!(tail_refresh.rules_changed, "edit past inline cap must invalidate crown_rules");
         assert_ne!(s.view_digest(), d1);
 
         // Write and delete through the sampler with `expected_rev` enforcement.
@@ -883,7 +919,7 @@ mod tests {
         assert!(matches!(w_fifo, Response::Err { .. }), "{w_fifo:?}");
         std::fs::remove_file(&board_path).unwrap();
 
-        // 3. Existing >32 KiB file on disk loads for crown_view (capped at 4 KiB)
+        // 3. Existing >32 KiB file on disk loads for crown_view (capped at 16 KiB)
         // but refuses WriteCrownDoc so an editor can never truncate it on save.
         let big = format!("Header\n{}", "x".repeat(NOTE_MAX_BYTES + 1024));
         std::fs::write(&global_path, &big).unwrap();

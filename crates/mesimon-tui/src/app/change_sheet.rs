@@ -509,16 +509,16 @@ impl App {
             self.status = "ticket is not crowned".into();
             return Ok(());
         }
-        let opened_rev = match self.req(Command::ReadCrownDoc { scope }) {
+        let (opened_rev, current) = match self.req(Command::ReadCrownDoc { scope }) {
             Response::CrownDoc { meta, text } => {
                 if text.len() > mesimon_core::board::NOTE_MAX_BYTES {
                     self.status =
                         format!("{} exceeds 32 KiB ∙ edit it directly on disk", scope.rail_label());
                     return Ok(());
                 }
-                Some(meta.rev)
+                (Some(meta.rev), meta.inline_truncated.then_some(text))
             }
-            Response::Err { message } if message.ends_with("is absent") => None,
+            Response::Err { message } if message.ends_with("is absent") => (None, None),
             Response::Err { message } => {
                 self.status = message;
                 return Ok(());
@@ -531,7 +531,10 @@ impl App {
         let mut ed = Editor::new(
             EditorPurpose::CrownDoc { ticket: Some(s.ticket), scope, from_playbook: None },
             EditBuffer::from_text(title, mesimon_core::board::TITLE_MAX_BYTES),
-            TextArea::from_text(text, mesimon_core::board::NOTE_MAX_BYTES),
+            TextArea::from_text(
+                current.as_ref().unwrap_or(text),
+                mesimon_core::board::NOTE_MAX_BYTES,
+            ),
             Field::Body,
         );
         ed.opened_rev = opened_rev;
@@ -544,7 +547,11 @@ impl App {
             key: c.proposal.key(i),
         });
         self.mode = Mode::Editor(ed);
-        self.status = format!("the crown's {} ∙ ^s saves it as yours", scope.rail_label());
+        self.status = if current.is_some() {
+            format!("current {} ∙ ^s saves your edits", scope.rail_label())
+        } else {
+            format!("the crown's {} ∙ ^s saves it as yours", scope.rail_label())
+        };
         Ok(())
     }
 
@@ -720,7 +727,11 @@ impl App {
         c.change_enter = self.change_enter_word(s);
         c.change_space = self.change_space_word(s);
         c.change_armed = s.armed;
-        c.change_editable = self.change_editable(s).is_some();
+        let doc = self.change_editable(s);
+        c.change_editable = doc.is_some();
+        c.change_edit_current = doc
+            .and_then(|(_, scope)| self.proposal_doc(scope))
+            .is_some_and(|doc| mesimon_core::mcp::crown_doc_truncated(&doc.text));
         c.answer_notes = matches!(Self::change_item(s), Some(Item::Apply | Item::Reject))
             && s.note_edit.is_none();
         c.answer_clarifiable = Self::clarifiable(h);

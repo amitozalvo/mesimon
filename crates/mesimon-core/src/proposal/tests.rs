@@ -422,7 +422,7 @@ fn a_rule_that_sends_a_columns_tickets_to_itself_is_refused_e17() {
 }
 
 #[test]
-fn a_proposal_holds_twelve_changes_and_sixteen_kibibytes_e29() {
+fn a_proposal_holds_twelve_changes_and_a_bounded_body_e29() {
     let fx = Fx::new();
     let thirteen = json!([{ "column": "TODO", "set": {
         "description": "d", "collapsed": true, "width": "l", "workspace": "worktree",
@@ -438,7 +438,7 @@ fn a_proposal_holds_twelve_changes_and_sixteen_kibibytes_e29() {
         changes: &[json!({ "column": "TODO", "set": { "train": "merge" } })],
     };
     let refused = build(input, &fx.world(), &mut String::new).unwrap_err();
-    assert!(refused.ends_with("bytes; the limit is 16384"), "{refused}");
+    assert!(refused.ends_with(&format!("bytes; the limit is {MAX_BODY_BYTES}")), "{refused}");
     let blank = Input { reason: " \n", why: "", changes: input.changes };
     assert_eq!(
         build(blank, &fx.world(), &mut String::new).unwrap_err(),
@@ -697,7 +697,7 @@ fn the_settings_table_names_every_field_a_column_has() {
 }
 
 #[test]
-fn a_crown_doc_is_bound_to_the_file_as_read_and_to_4096_bytes_d8() {
+fn a_crown_doc_is_bound_to_the_file_as_read_and_to_the_byte_limits_d8() {
     let mut fx = Fx::new();
     fx.doc = "# Board\n- old rule".into();
     let doc =
@@ -724,7 +724,7 @@ fn a_crown_doc_is_bound_to_the_file_as_read_and_to_4096_bytes_d8() {
     let over = "x".repeat(CROWN_DOC_MAX_BYTES + 1);
     assert_eq!(
         fx.refusal(doc(&over, &seen)),
-        "change 1: the text is 4097 bytes; the limit is 4096"
+        "change 1: the text is 16385 bytes; the limit is 16384"
     );
     assert!(fx.build(doc(&"x".repeat(CROWN_DOC_MAX_BYTES), &seen)).is_ok(), "the cap itself fits");
 
@@ -755,11 +755,13 @@ fn a_crown_doc_is_bound_to_the_file_as_read_and_to_4096_bytes_d8() {
         }]
     );
 
-    // E6: a file larger than the crown was shown is not the crown's to replace.
+    // A truncated original is replaceable through the editor ceiling.
     fx.doc = "y".repeat(CROWN_DOC_MAX_BYTES + 200);
+    assert!(fx.build(doc("x", &stamp(&fx.doc))).is_ok());
+    fx.doc = "y".repeat(crate::board::NOTE_MAX_BYTES); // plus the final newline
     assert_eq!(
         fx.refusal(doc("x", &stamp(&fx.doc))),
-        "change 1: board CROWN.md is 4297 bytes; a proposal replaces a file of at most 4096"
+        "change 1: board CROWN.md exceeds 32 KiB; edit it directly on disk"
     );
 }
 

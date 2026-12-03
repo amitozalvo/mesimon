@@ -570,6 +570,12 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
             if !framed {
                 parts.push(Span::styled(heading(app, ed), dim2));
             }
+            if mesimon_core::mcp::crown_doc_truncated(ed.body.as_str()) {
+                parts.push(Span::styled(
+                    format!("{} B · first 16 KiB inline", ed.body.as_str().len()),
+                    dim2,
+                ));
+            }
             parts.push(Span::styled(scope.display_path().to_string(), dim1));
             if let Some(ms) =
                 app.crown_docs.iter().find(|m| m.scope == *scope).and_then(|m| m.modified_ms)

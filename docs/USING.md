@@ -559,7 +559,8 @@ dialog (`Add default CROWN.md (recommended)`, `View or edit playbook…` to insp
 `♛ CROWN PLAYBOOK` first, `Skip for now`, or `Don't ask again`; `b` switches between all boards
 and this board). Present `CROWN.md` files appear as `♛` rows at the top of the crowned ticket's
 notes (`enter` or `n` edits; saving blank twice deletes), and **Settings › Crown › Playbook**
-opens or creates either file at any time. A missing one stands there as a quiet `none yet` row
+opens or creates either file at any time. The editor holds 32 KiB. The crown sees up to
+16 KiB per file inline, with the full path above and below a truncated playbook. A missing one stands there as a quiet `none yet` row
 that says what the file is for: `n` opens its starter in the editor (`ctrl-s` saves it, `esc`
 leaves nothing behind), and `enter` adds it as shown where the page has room to show it
 (elsewhere, `enter` opens the editor too).
@@ -685,8 +686,9 @@ word, the first Enter on Apply names them and the second applies. `n` on Apply o
 line for the crown. A proposal whose body is on another of your computers is drawn faded, counts
 in no needs-you there, and says to apply it where it was proposed.
 
-`e` on a `CROWN.md` change opens the file's own editor holding the crown's text; what you save
-is yours. Saved as the crown wrote it, the change is already done; saved with your own words,
+`e` on a `CROWN.md` change opens the file's own editor holding the crown's proposed text (up to 16 KiB).
+When the original was truncated inline, the sheet shows deletions from the full file and `e`
+opens that full current file so you can edit its tail. Saved as the crown wrote it, the change is already done; saved with your own words,
 the change is skipped so the rest can still be applied. Once applied, the hand says `u undo`:
 the first `u` asks, the second puts back each change from what it replaced and tells the crown.
 A change you edited since is left as it is and named. The undo is one step, while the hand is

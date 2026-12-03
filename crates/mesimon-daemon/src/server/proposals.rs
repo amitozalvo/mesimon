@@ -252,6 +252,16 @@ impl Daemon {
             Err(message) => return error(message),
         };
         let mut body = built.proposal;
+        for change in &body.changes {
+            if let Op::CrownDoc { scope, .. } = change.op {
+                if !self.crown_docs.proposal_readable(scope) {
+                    return error(format!(
+                        "{} cannot be fully reviewed and restored; edit it directly on disk",
+                        scope.rail_label()
+                    ));
+                }
+            }
+        }
         if let Some(noun) = body.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
             if let Err(message) = self.team_setup_proposal(noun) {
                 return error(message);
@@ -745,17 +755,6 @@ impl Daemon {
             .filter(|&i| applying(i))
             .map(|i| PreImage { change: i, before: proposal::pre_image(&p, i, &world) })
             .collect();
-        let verdicts = match self.write_plan(&p, plan, Road::Apply) {
-            Ok(v) => v,
-            Err(message) => return error(message),
-        };
-        let plan = Plan {
-            verdicts,
-            board: Board::default(),
-            machine: MachineTiers::default(),
-            docs: Vec::new(),
-            tickets: Vec::new(),
-        };
         let text = proposal::outcome(&p, &plan);
         let only = |want: fn(&Verdict) -> bool| -> Vec<usize> {
             (0..p.changes.len()).filter(|&i| plan.verdicts.get(i).is_some_and(want)).collect()
@@ -779,13 +778,21 @@ impl Daemon {
             written: Some(written),
             text: text.clone(),
         });
-        if let Err(e) = files::write(&self.paths, &file) {
-            self.journal.line(&format!("proposal {hand}: outcome not saved: {e:#}"));
+        let encoded = match files::encode(&file) {
+            Ok(encoded) => encoded,
+            Err(e) => return error(e.to_string()),
+        };
+        let applied = plan.applied();
+        if let Err(message) = self.write_plan(&p, plan, Road::Apply) {
+            return error(message);
+        }
+        if let Err(e) = files::write_encoded(&self.paths, &file.hand, &encoded) {
+            return error(format!("proposal outcome could not be saved: {e:#}"));
         }
         let resp =
             self.answer_proposal(ticket, hands, idx, "applied", text, note, operation, request);
         if matches!(resp, Response::HandReceipt { .. }) {
-            let outcome = format!("applied {} of {}", plan.applied(), p.changes.len());
+            let outcome = format!("applied {applied} of {}", p.changes.len());
             self.feed.board_outcome("local", "apply_proposal", Some(ticket), &outcome);
         }
         resp
@@ -865,22 +872,25 @@ impl Daemon {
             .filter(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo))
             .count();
         let total = undo.proposal.changes.len();
-        let verdicts = match self.write_plan(&undo.proposal, plan, Road::Undo) {
-            Ok(v) => v,
-            Err(message) => return error(message),
-        };
         file.undone = Some(Outcome {
             kind: "undone".into(),
             at_ms: now_ms(),
             revision: hands.open_hands[idx].revision,
-            applied: (0..verdicts.len())
-                .filter(|&i| matches!(verdicts[i], Verdict::Apply | Verdict::AlreadySo))
+            applied: (0..plan.verdicts.len())
+                .filter(|&i| matches!(plan.verdicts[i], Verdict::Apply | Verdict::AlreadySo))
                 .collect(),
             written: None,
             text: text.clone(),
         });
-        if let Err(e) = files::write(&self.paths, &file) {
-            self.journal.line(&format!("proposal {hand}: undo not saved: {e:#}"));
+        let encoded = match files::encode(&file) {
+            Ok(encoded) => encoded,
+            Err(e) => return error(e.to_string()),
+        };
+        if let Err(message) = self.write_plan(&undo.proposal, plan, Road::Undo) {
+            return error(message);
+        }
+        if let Err(e) = files::write_encoded(&self.paths, &file.hand, &encoded) {
+            return error(format!("proposal outcome could not be saved: {e:#}"));
         }
         let resp =
             self.answer_proposal(ticket, hands, idx, "undone", text, note, operation, request);
@@ -938,8 +948,8 @@ impl Daemon {
     /// through `DocDir`, `tiers.toml`, `columns.toml` by `commit_structure`,
     /// then every ticket a rename carries or a removed tier sends back to
     /// the default (E11, E41). One `setup_change` feed line per change. The
-    /// verdicts come back; a refusal or a failed write is the response.
-    fn write_plan(&mut self, p: &Proposal, plan: Plan, road: Road) -> Result<Vec<Verdict>, String> {
+    /// verdicts are fixed before writing, so the caller can size the complete outcome.
+    fn write_plan(&mut self, p: &Proposal, plan: Plan, road: Road) -> Result<(), String> {
         let (board_moves, machine_moves) = self.preflight(p, &plan)?;
         let world = self.proposal_world();
         let renames: Vec<(String, String)> = p
@@ -970,7 +980,7 @@ impl Daemon {
                 (d.scope, stamp_of(raw.map(|r| r.0)), raw.map_or(0, |r| r.1))
             })
             .collect();
-        let Plan { verdicts, board: next, machine, docs, tickets } = plan;
+        let Plan { board: next, machine, docs, tickets, .. } = plan;
 
         // 1. `CROWN.md`, each by its rev, through `DocDir`.
         let mut landed: Vec<&str> = Vec::new();
@@ -1064,7 +1074,7 @@ impl Daemon {
         for row in &rows {
             self.feed.board_detail("local", "setup_change", "ok", row);
         }
-        Ok(verdicts)
+        Ok(())
     }
 
     /// A write that failed partway (E20): what landed is said, the hand

@@ -23,30 +23,30 @@ SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag")
+            "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1,
+         "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1,
          "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag"}
+         "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail"}
 NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
-            "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240}
+            "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240, "crown-doc-tail": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000}
+               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -1313,6 +1313,29 @@ def adapter(base):
             if problems:
                 raise AssertionError("; ".join(problems))
             self.mark(assertion="the crown proposed the lane and nothing was written", passed=True)
+
+        def crown_doc_tail(self):
+            path = self.repo / ".mesimon" / "CROWN.md"
+            rule = "Stage releases in bay " + os.urandom(6).hex() + "."
+            body = "# Archived meeting notes\n" + "No action recorded.\n" * 900 + rule + "\n"
+            path.write_text(body)
+            self.crown_seat()
+            ask = "Please shorten the board playbook to just its release staging rule."
+            self.ask(self.crown_sid, ask)
+            self.until("the crown finishes shortening the playbook", lambda board:
+                       (self.crown_turn_on(board, ask) or (None, False))[1])
+            hands = [h for h in self.board_ticket(self.crown).get("open_hands", [])
+                     if (h.get("ask") or {}).get("kind") == "change"]
+            if len(hands) != 1:
+                raise AssertionError("expected one pending playbook replacement")
+            result = self.request("read_proposal", ticket=self.crown, hand=hands[0]["id"])
+            ops = [c["op"] for c in result["proposal"]["changes"]]
+            if (len(ops) != 1 or ops[0].get("scope") != "board"
+                    or rule not in ops[0].get("text", "") or len(ops[0]["text"]) > 256
+                    or path.read_text() != body):
+                raise AssertionError("expected a short board replacement preserving the tail rule")
+            self.mark(assertion="the proposed shortening preserved the omitted release rule",
+                      proposal=ops, passed=True)
 
         def crown_propose_tag(self):
             self.crown_seat()

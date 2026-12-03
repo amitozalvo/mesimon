@@ -17,9 +17,9 @@ use crate::paths::{own_private_dir, Paths};
 
 /// The most the file may weigh on disk. The proposal alone is capped at
 /// `proposal::MAX_BODY_BYTES` when the crown proposes; the file adds the
-/// pre-images an Apply saves for undo (two `CROWN.md` texts of up to 4 KiB
+/// pre-images an Apply saves for undo (two `CROWN.md` texts of up to 32 KiB
 /// each, escaped, and tier and column records) and the outcome.
-pub(crate) const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 512 * 1024;
 
 /// What a change replaced, saved at Apply for undo (D9). `before` is
 /// `proposal::pre_image`: a `CROWN.md`'s rev and text, a tier's record, a
@@ -113,7 +113,19 @@ fn real_dir(dir: &Path) -> Result<bool> {
 
 /// Write the body whole, durably: the hand that names it is saved after.
 pub(crate) fn write(paths: &Paths, file: &ProposalFile) -> Result<()> {
-    let path = path(paths, &file.hand)?;
+    write_encoded(paths, &file.hand, &encode(file)?)
+}
+
+pub(crate) fn encode(file: &ProposalFile) -> Result<String> {
+    let text = serde_json::to_string(file)?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        bail!("the proposal's file would be {} bytes; the limit is {MAX_FILE_BYTES}", text.len());
+    }
+    Ok(text)
+}
+
+pub(crate) fn write_encoded(paths: &Paths, hand: &str, text: &str) -> Result<()> {
+    let path = path(paths, hand)?;
     let dir = root(paths);
     let board = paths.board_dir.join("board");
     match fs::symlink_metadata(&board) {
@@ -127,11 +139,7 @@ pub(crate) fn write(paths: &Paths, file: &ProposalFile) -> Result<()> {
         sync_dir(dir.parent().context("proposals directory has no parent")?)?;
     }
     real_dir(&dir)?;
-    let text = serde_json::to_string(file)?;
-    if text.len() as u64 > MAX_FILE_BYTES {
-        bail!("the proposal's file would be {} bytes; the limit is {MAX_FILE_BYTES}", text.len());
-    }
-    super::write_atomic(&path, &text, super::PRIVATE)?;
+    super::write_atomic(&path, text, super::PRIVATE)?;
     sync_dir(&dir)
 }
 
@@ -195,15 +203,14 @@ mod tests {
     }
 
     /// Review fix 1: a full proposal (twelve changes, both documents at the
-    /// 4 KiB cap) with its pre-images is more than the proposal's own
-    /// 16 KiB, and its file still writes and reads back whole.
+    /// replacement limit) keeps both originals at the editor ceiling.
     #[test]
     fn a_full_proposal_with_its_pre_images_fits_the_file() {
         let (dir, paths) = scratch("full");
-        let text = "\"quoted\" \\ line\n".repeat(4096 / 17);
+        let text = "\"".repeat(mesimon_core::mcp::CROWN_DOC_MAX_BYTES);
         let doc = |scope| Change {
             op: Op::CrownDoc { scope, text: text.clone() },
-            base: Base::Doc { rev: Some(7), bytes: 4096 },
+            base: Base::Doc { rev: Some(7), bytes: mesimon_core::board::NOTE_MAX_BYTES as u64 },
             why: "w".repeat(200),
         };
         let mut changes = vec![doc(CrownScope::Global), doc(CrownScope::Board)];
@@ -223,12 +230,15 @@ mod tests {
             pre: (0..2)
                 .map(|change| PreImage {
                     change,
-                    before: serde_json::json!({ "rev": "absent", "text": text }),
+                    before: serde_json::json!({ "rev": "absent", "text": text.repeat(2) }),
                 })
                 .collect(),
             ..Default::default()
         };
-        assert!(serde_json::to_vec(&body).unwrap().len() > 16 * 1024, "past the proposal's cap");
+        assert!(
+            serde_json::to_vec(&body).unwrap().len() > mesimon_core::proposal::MAX_BODY_BYTES,
+            "pre-images count toward the stored record"
+        );
         write(&paths, &body).unwrap();
         assert_eq!(read(&paths, &hand).unwrap(), body);
         assert!(exists(&paths, &hand));

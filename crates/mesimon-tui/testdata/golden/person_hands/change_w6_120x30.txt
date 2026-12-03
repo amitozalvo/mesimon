@@ -19,7 +19,7 @@
  ▎       Branch merged leans on change 1, which is not kept.                               ♛ board CROWN.md   proposed
  ▎       Keep change 1 to keep this one.                                                   N new note
  ▎   [x] 3  New tier verifier ∙ this board
- ▎   [x] 4  Board CROWN.md ∙ this board ∙ 137 → 224 of 4096 B              crown rules
+ ▎   [x] 4  Board CROWN.md ∙ this board ∙ 137 → 224 of 16384 B             crown rules
  ▎       @@ Review & merge preferences
  ▎            2  - **Review & merge preferences:**                                           ▀█ ▄▀▀   █▀
  ▎       -    3    merge when the worker reports green                                      ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
