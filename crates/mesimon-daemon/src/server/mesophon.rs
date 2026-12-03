@@ -25883,7 +25883,7 @@ mod seat_control_tests {
     fn manual_ask_claude_receipt(b: &mut Bed, id: uuid::Uuid, words: &str, accepted: bool) {
         assert_eq!(b.d.owed[&id].sent.as_ref().unwrap().text, words);
         let frame = b.d.owed[&id].frame.clone().unwrap();
-        assert_eq!(polled(b, id), [frame.clone()]);
+        assert_eq!(polled(b, id), std::slice::from_ref(&frame));
         polled_after(b, id, Some(&frame));
         if accepted {
             let before = b.d.board.sessions[0].unsent.clone();
@@ -26024,7 +26024,7 @@ mod seat_control_tests {
         paint_empty_claude_composer(&mut b);
         assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
         let frame = b.d.owed[&id].frame.clone().unwrap();
-        assert_eq!(polled(&mut b, id), [frame.clone()]);
+        assert_eq!(polled(&mut b, id), std::slice::from_ref(&frame));
         polled_after(&mut b, id, Some(&frame));
         submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
         b.d.backend.kill_server().unwrap();
@@ -26265,7 +26265,7 @@ mod seat_control_tests {
         manual_ask_claude_receipt(&mut b, id, PERSON_X, false);
         assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
         let resend = b.d.owed[&id].frame.clone().unwrap();
-        assert_eq!(polled(&mut b, id), [resend.clone()]);
+        assert_eq!(polled(&mut b, id), std::slice::from_ref(&resend));
         polled_after(&mut b, id, Some(&resend));
         submit_report(&mut b, id, &original, "entered", "");
         b.d.on_hook(super::super::queued_person_push_tests::prompt_frame(
@@ -26350,7 +26350,7 @@ mod seat_control_tests {
                 restored
             } else {
                 let frame = b.d.owed[&id].frame.clone().unwrap();
-                assert_eq!(polled(&mut b, id), [frame.clone()]);
+                assert_eq!(polled(&mut b, id), std::slice::from_ref(&frame));
                 polled_after(&mut b, id, Some(&frame));
                 b.d.hand_over_owed();
                 let mut restored = restore_seats(&mut b);

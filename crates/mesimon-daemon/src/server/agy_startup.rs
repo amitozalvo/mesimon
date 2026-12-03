@@ -784,7 +784,8 @@ impl Daemon {
                                 Parked { text: prompt.text.clone(), brief: true, title: true };
                             let words = self.launch_words(ticket, &parked);
                             self.park(id, ticket, parked, Ack::PROMPT);
-                            self.owed.get_mut(&id).unwrap().resend_words = Some(words);
+                            self.owed.get_mut(&id).expect("park recorded the prompt").resend_words =
+                                Some(words);
                         }
                         Some(_) => {
                             if let Some(t) = self.board.ticket(ticket) {

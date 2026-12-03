@@ -69,7 +69,7 @@ impl Daemon {
                 self.owed.insert(id, owed);
             } else {
                 self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
-                self.crown_ask_mut(ticket, a.id).unwrap().codex =
+                self.crown_ask_mut(ticket, a.id).expect("lost ask stays in the ledger").codex =
                     Some(CodexDelivery::UnconfirmedAfterRestart);
             }
         }
@@ -94,7 +94,7 @@ impl Daemon {
             turn,
             unpublished: None,
         };
-        let a = self.crown_ask_mut(ticket, ask.id).unwrap();
+        let a = self.crown_ask_mut(ticket, ask.id).expect("just read the latest ask");
         a.codex = Some(CodexDelivery::Armed);
         a.target = Some(target);
     }
@@ -233,7 +233,8 @@ impl Daemon {
         owed.expires = None;
         self.owed.insert(id, owed);
         self.crown_ask_sent(ticket, id, false, None);
-        self.crown_ask_mut(ticket, a.id).unwrap().codex = Some(CodexDelivery::Waiting);
+        self.crown_ask_mut(ticket, a.id).expect("sent ask stays in the ledger").codex =
+            Some(CodexDelivery::Waiting);
         if self.dispatch_codex(id, action) {
             self.feed.board_ask("agent", "ask_agent_sent", Some(ticket), None, Some(a.id), &[]);
         } else {
@@ -295,7 +296,7 @@ impl Daemon {
         {
             return false;
         }
-        let cwd = &self.board.session(id).unwrap().cwd;
+        let cwd = &self.board.session(id).expect("validated retry has a session").cwd;
         let held = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold)
             || self.codex_retry_hold(ticket, &a).is_some()
             || self.checkout_unresolved(cwd)
@@ -308,7 +309,7 @@ impl Daemon {
         }
         let runtime_hold = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold);
         self.drop_owed(id);
-        let rec = self.board.sessions.iter_mut().find(|r| r.id == id).unwrap();
+        let rec = self.board.sessions.iter_mut().find(|r| r.id == id).expect("just read the seat");
         clear_unpublished(rec, runtime_hold);
         self.queue_missed_codex_ask(ticket, id, a);
         self.persist_crown();
@@ -414,7 +415,7 @@ impl Daemon {
         } else if !unwritten {
             if a.target.is_none() {
                 self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
-                self.crown_ask_mut(ticket, a.id).unwrap().codex =
+                self.crown_ask_mut(ticket, a.id).expect("lost ask stays in the ledger").codex =
                     Some(CodexDelivery::UnconfirmedAfterRestart);
             } else {
                 self.crown_ask_lost(
@@ -456,7 +457,7 @@ impl Daemon {
         id: uuid::Uuid,
         a: CrownAsk,
     ) {
-        let ask = self.crown_ask_mut(ticket, a.id).unwrap();
+        let ask = self.crown_ask_mut(ticket, a.id).expect("requeueing an existing ask");
         ask.stage = Stage::Queued;
         ask.codex = Some(CodexDelivery::Waiting);
         ask.again = true;

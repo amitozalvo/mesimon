@@ -59739,3 +59739,15 @@ The wake, the merge train's composer check and Codex's turn-miss retry now
 check who owns the words. At handover, each parked or untaken input carries
 its source into the saved slot, so a person's parked prompt can replace a
 refused crown ask and a parked crown ask retains its origin.
+
+## Prepare v0.1.0-beta.24.unstable.3 (T-1725, 2026-12-03)
+
+The release cut is `bfde3538`. The first candidate on `fc75be3b` stopped when
+the late-refusal mod test failed alone. The fix above lets the crown hear a
+worker finish while a refused crown ask is available to resend.
+The cut also includes ordinary hand replies from Remote
+Control and the ticket transcript scroll fix. The older-page board refusal
+was introduced and removed between releases, so it has no separate release
+note. Pre-bump all-target Clippy found unchecked unwraps and cloned strings
+in assertions. The lint edits preserve delivery, screen colours and the
+assertions; the warm-tree lint pass then cleared.

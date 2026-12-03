@@ -274,7 +274,7 @@ fn match_page_contrast(
     let mut high = 255;
     while high - low > 1 {
         let mid = (low + high) / 2;
-        let rgb = fixed_rgb(shade(mid)).unwrap();
+        let rgb = fixed_rgb(shade(mid)).expect("mixing RGB shades produces RGB");
         if contrast(rgb, bg) < target && !loses_hue(rgb) {
             low = mid;
         } else {
@@ -284,9 +284,9 @@ fn match_page_contrast(
     // The cap can fall between two representable shades. Use the closest
     // shade below it instead of substituting the theme's body colour.
     let candidate = shade(high);
-    let rgb = fixed_rgb(candidate).unwrap();
+    let rgb = fixed_rgb(candidate).expect("mixing RGB shades produces RGB");
     let best = if !loses_hue(rgb) && contrast(rgb, bg) <= cap { candidate } else { shade(low) };
-    if contrast(fixed_rgb(best).unwrap(), bg) > contrast(fg, bg) {
+    if contrast(fixed_rgb(best).expect("mixing RGB shades produces RGB"), bg) > contrast(fg, bg) {
         best
     } else {
         ink
@@ -305,12 +305,12 @@ fn indexed_ink(
     // black (or white) by the same fraction. A missing rung keeps the ink.
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let source = [fg.0, fg.1, fg.2].map(|v| u16::from(v.abs_diff(endpoint)));
-    let peak = *source.iter().max().unwrap();
+    let peak = source[0].max(source[1]).max(source[2]);
     let mut best = ink;
     let mut best_ratio = contrast(fg, bg);
     let mut consider = |index| {
         let step = Color::Indexed(index);
-        let ratio = contrast(fixed_rgb(step).unwrap(), bg);
+        let ratio = contrast(fixed_rgb(step).expect("xterm cube and grey indices have fixed RGB"), bg);
         let closer = if best_ratio < target {
             ratio > best_ratio
         } else {

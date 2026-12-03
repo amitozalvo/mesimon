@@ -10,6 +10,72 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.24.unstable.3 — 2026-12-03
+
+### Added
+
+- **Answer a raised hand in Remote Control.** In Chat, choose a decision’s
+  option, type an answer to a question, or use **Clarify…** to ask the agent
+  a question back. **Got it** closes a notice. **I’ve done it** reports a
+  completed step and lets you add a note. Hands about a pull request or
+  a proposed setup change still say **Answer on the board**.
+- **Choose how the live agent screen looks.** In **Settings › Appearance**,
+  set **Agent screen** to **Horizon**, **Shoreline** or **None**. Horizon
+  leaves a blank line above the agent’s screen. Shoreline draws a tide line.
+  **Fade reach** and **Depth** adjust the effect on this computer.
+- **Review a new board tag proposed by the crown.** The proposal shows the
+  tag’s name and group. Press Space to keep or skip it, then choose
+  **Apply** on the proposing computer. An applied tag appears in the
+  ticket’s tag picker.
+- **See why the crown is waiting.** When worker news has waited ten minutes,
+  the crown card shows the reason, such as **Wake held · turn in progress**.
+  Remote Control keeps the last known reason visible on an offline board.
+- **Spot a ticket that keeps coming back for review.** After three crown
+  asks and 90 minutes without a landing, the work or review card shows the
+  ask count, time since the first ask and estimated ticket cost. The terminal
+  and Remote Control show the same count.
+
+### Changed
+
+- The ticket transcript has more room for the conversation. The “asks above”
+  and “asks below” overlays are gone. Select a hand under **NEEDS YOU**, or
+  use **Jump to bottom** or End to return to the latest words.
+- Hovering over a ticket’s hand or session highlights the row and keeps
+  your current preview and Enter action in place. Click or use the
+  navigation keys to select another row.
+- Opening a ticket held on another computer selects its read-only session
+  preview. Local start hints appear only where you can start the agent.
+  On a joined board without a checkout, Enter still opens the first note.
+- The age on a terminal ticket restarts when you wake its parked agent. The
+  card, ticket page, search preview and ticket-link tip agree. An automatic
+  restart during a model switch preserves the age.
+- The testing mascot watches the progress bar fill, turn green and start
+  again with the same expression.
+
+### Fixed
+
+- The ticket transcript keeps your place when saved crown actions arrive.
+- Remote Control Chat keeps your sent words and delivery ticks until the
+  matching transcript entry arrives, even if you leave Chat and return.
+  If Claude later confirms it dropped the prompt, the page returns your
+  words once and preserves a newer draft and its pictures.
+- A refused prompt stays available to resend when you use **Send now** or
+  Ctrl+Y on a queued crown ask. A confirmed multiline resend clears the
+  offer. If a Codex turn ends before a crown ask reaches it, the board can
+  deliver the original ask once when the agent is idle. Claude and Codex
+  retries count as one ask on the card.
+- The crown receives the longer explanation behind a worker’s raised hand,
+  even when the card preview ends mid-message. On crowned agy tickets, a
+  command-line survey can clear so a waiting hand answer and wake reach
+  the agent separately.
+- Dim agent output and shortcut labels are easier to read on the ticket
+  page, including on the Chalk theme. Error and addition colours keep
+  their hue.
+- Ticket keys followed by an apostrophe and “s” now open from notes and
+  transcripts with the mouse or keyboard.
+- The version line in a build from a ticket worktree follows the checked-out
+  commit when the branch advances.
+
 ## v0.1.0-beta.24.unstable.2 — 2026-12-02
 
 ### Upgrade
