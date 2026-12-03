@@ -25,6 +25,8 @@
 //! the box and is taller.
 
 use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -41,6 +43,7 @@ use mesimon_daemon::agents::claude::composer::{
     is_agy_active_row, is_agy_placeholder, is_rule,
 };
 use ratatui::style::{Color, Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 /// How often the pane is captured while the window shows it.
 pub(crate) const EVERY: Duration = Duration::from_millis(200);
@@ -87,9 +90,10 @@ impl Row {
 
     pub(crate) fn unpainted_blank(&self) -> bool {
         self.blank()
-            && self.runs.iter().all(|(_, s)| {
-                s.bg.is_none() && !s.add_modifier.contains(Modifier::REVERSED)
-            })
+            && self
+                .runs
+                .iter()
+                .all(|(_, s)| s.bg.is_none() && !s.add_modifier.contains(Modifier::REVERSED))
     }
 }
 
@@ -109,6 +113,14 @@ pub(crate) struct Shot {
     pub bg: Color,
 }
 
+/// A visible cell background, including the default foreground exposed by
+/// reverse video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Background {
+    Colour(Color),
+    TerminalForeground,
+}
+
 /// A capture as the ticket page draws it (`App::live_page`): the capture
 /// it was made of, held so its address names it, which reading was asked
 /// (the trust dialog's or the page's), the screen and the trust dialog's
@@ -118,12 +130,14 @@ pub(crate) struct Paged {
     pub trust: bool,
     pub page: Rc<Shot>,
     pub keys: Option<usize>,
+    pub edge: Background,
 }
 
 impl Paged {
     pub(crate) fn of(shot: &Rc<Shot>, trust: bool) -> Self {
+        let edge = shot.input_background();
         let (page, keys) = if trust { shot.for_trust() } else { (shot.for_page(), None) };
-        Paged { of: Rc::clone(shot), trust, page: Rc::new(page), keys }
+        Paged { of: Rc::clone(shot), trust, page: Rc::new(page), keys, edge }
     }
 }
 
@@ -216,6 +230,43 @@ impl Shot {
     /// `None` while a dialog has the box's place.
     pub(crate) fn prompt_row(&self) -> Option<usize> {
         self.boxed_prompt().or_else(|| self.cursor_prompt())
+    }
+
+    fn input_background(&self) -> Background {
+        let fallback = Background::Colour(self.bg);
+        let Some(prompt) = self.prompt_row() else { return fallback };
+        let width = usize::from(self.cols);
+        let mut colours = HashMap::new();
+        let mut offset = 0;
+        let mut count = |colour, cells| {
+            if cells > 0 {
+                let tally = colours.entry(colour).or_insert((0, offset));
+                tally.0 += cells;
+                offset += cells;
+            }
+        };
+        for row in &self.rows[prompt..] {
+            let mut left = width;
+            for (text, style) in &row.runs {
+                let cells = text.width().min(left);
+                let colour = if style.add_modifier.contains(Modifier::REVERSED) {
+                    match style.fg.unwrap_or(self.fg) {
+                        Color::Reset => Background::TerminalForeground,
+                        fg => Background::Colour(fg),
+                    }
+                } else {
+                    Background::Colour(style.bg.unwrap_or(self.bg))
+                };
+                count(colour, cells);
+                left -= cells;
+            }
+            count(fallback, left);
+        }
+        // A tie goes to the first colour seen at or below the prompt.
+        colours
+            .into_iter()
+            .max_by_key(|(_, (cells, first))| (*cells, Reverse(*first)))
+            .map_or(fallback, |(colour, _)| colour)
     }
 
     /// The composer's box (T-1156): its top rule to its bottom rule
@@ -1636,7 +1687,39 @@ fn unfit(sock: &Path, sid16: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn input_background_counts_raw_cells_below_the_prompt() {
+        let colour = Color::Rgb(39, 56, 73);
+        let raw = format!(
+            "\x1b[41m{}\n{}\n\x1b[0m› ask\x1b[48;2;39;56;73m \n{}",
+            " ".repeat(12),
+            " ".repeat(12),
+            " ".repeat(12),
+        );
+        let shot = Shot { rows: parse(&raw), cols: 12, cursor: Some((2, 2)), ..Default::default() };
+        // The raw footer supplies most of the winning paint. The page inserts a
+        // blank rule before it, and the raw transcript has twice as much red.
+        assert_eq!(shot.input_background(), Background::Colour(colour));
+        assert_eq!(shot.for_page().input_background(), Background::Colour(Color::Reset));
+        assert_eq!(
+            Shot { cursor: None, bg: Color::Blue, ..shot }.input_background(),
+            Background::Colour(Color::Blue)
+        );
+    }
+
+    #[test]
+    fn input_background_counts_display_width_padding_and_reverse_video() {
+        let input = |raw, cols| {
+            Shot { rows: parse(raw), cols, cursor: Some((2, 0)), ..Default::default() }
+                .input_background()
+        };
+        // Three wide characters occupy six terminal columns.
+        assert_eq!(input("› a\x1b[44m界界界", 9), Background::Colour(Color::Blue));
+        assert_eq!(input("› a\x1b[44m界界界", 12), Background::Colour(Color::Reset));
+        assert_eq!(input("\x1b[7m› a         ", 12), Background::TerminalForeground);
+        assert_eq!(input("\x1b[31;7m› a         ", 12), Background::Colour(Color::Red));
+    }
 
     const RULE: &str = "────────────────────────────────────────";
 

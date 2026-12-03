@@ -17346,10 +17346,10 @@ fn an_ask_of_lines_grows_the_box_and_moves_the_zone_up() {
     assert!(lines[at + 2].contains("and push"), "{lines:#?}");
     assert!(lines[at + 3].contains("now  shift+tab"), "the delivery row under: {lines:#?}");
     assert_eq!(lines[at + 4..], one[first + 2..], "the status line as it was: {lines:#?}");
-    // The expanded composer inherits the terminal default inside the edge.
+    // The expanded composer and the edge both inherit the terminal default.
     let buf = cells(&app, 120, 30);
     for y in [at, at + 1, at + 2, at + 4] {
-        assert_eq!(buf[(0, y as u16)].bg, Color::Rgb(6, 6, 7), "edge y={y}");
+        assert_eq!(buf[(0, y as u16)].bg, Color::Reset, "edge y={y}");
         for x in [4, 60] {
             assert_eq!(buf[(x, y as u16)].bg, Color::Reset, "({x}, {y}) on the pane ground");
         }

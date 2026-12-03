@@ -52,7 +52,7 @@ fn blue_ticket_paints_to_the_preview_edges() {
         assert_eq!(frame[(last + 1, y)].fg, fill, "Shoreline over the frame y={y}");
         assert_eq!(frame[(last + 1, y)].bg, page);
         assert_eq!(frame[(last + 2, y)].bg, page);
-        assert_ne!(frame[(0, y)].bg, preview, "terminal margin y={y}");
+        assert_eq!(frame[(0, y)].bg, background, "terminal margin y={y}");
     }
     for style in [AgentScreen::None, AgentScreen::Horizon] {
         app.seed_pref(|p| p.screen.style = style);
@@ -162,19 +162,17 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
             }
             let page = app.theme.bg.unwrap_or(Color::Reset);
             match profile {
-                Profile::TrueColor => {
-                    assert_ne!(buf[(0, rect.bottom() - 1)].bg, page);
-                }
-                Profile::Ansi256 => {
-                    let end = rect.right() - u16::from(style == AgentScreen::Shoreline);
+                Profile::TrueColor | Profile::Ansi256 => {
+                    let tide = style == AgentScreen::Shoreline;
+                    let end = rect.right() - u16::from(tide);
                     for y in rect.y + 1..rect.bottom() {
-                        assert_eq!(buf[(0, y)].bg, Color::Indexed(233));
-                        for x in 1..end {
+                        for x in 0..end {
                             assert_eq!(buf[(x, y)].bg, Color::Reset);
                         }
-                    }
-                    if style == AgentScreen::Shoreline {
-                        assert_eq!(buf[(end, rect.y + 1)].fg, Color::Indexed(233));
+                        if tide {
+                            assert_eq!(buf[(end, y)].bg, Color::Reset);
+                            assert_eq!(buf[(end, y)].fg, app.theme.selected_bg.unwrap_or(page));
+                        }
                     }
                 }
                 _ => {
@@ -227,6 +225,71 @@ fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
             }
             assert_eq!(frame[(last, marked_y)].symbol(), " ");
             assert_eq!(frame[(last, default_y)].symbol(), " ");
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
+    use crate::live::{Live, Shot};
+    let (mut app, path) = app_live("codex-shoreline", false);
+    app.seed_pref(|p| p.screen.style = AgentScreen::Shoreline);
+    let message = Color::Rgb(40, 39, 55);
+    let pane_bg = Color::Rgb(23, 25, 27);
+    let text = format!("Codex message{}", " ".repeat(138));
+    let transcript = format!("\x1b[48;2;40;39;55m{}\x1b[0m", vec![text; 6].join("\n"));
+    for flavor in [Flavor::Void, Flavor::Blue] {
+        app.theme = Theme::new(flavor, Profile::TrueColor);
+        let outside = app.theme.selected_bg.unwrap();
+        let page = app.theme.bg.unwrap();
+        for (sgr, bg, reported) in [
+            ("\x1b[48;2;39;56;73m", Color::Rgb(39, 56, 73), pane_bg),
+            ("", Color::Reset, Color::Reset),
+        ] {
+            let raw = format!(
+                "{transcript}\nplain context\n{sgr}› ask{}\nfooter{}",
+                " ".repeat(146),
+                " ".repeat(145),
+            );
+            let shot = Shot {
+                rows: crate::live::parse(&raw),
+                cols: 151,
+                bg: reported,
+                cursor: Some((2, 7)),
+                ..Default::default()
+            };
+            app.live = Some(Live::fixed(uuid_n(31), shot));
+            let frame = cells(&app, 189, 60);
+            let rect = app.live_rect.get().unwrap();
+            let right = rect.right() - 1;
+            let lines = lines_of(&frame);
+            let y_of = |text| lines.iter().position(|row| row.contains(text)).unwrap() as u16;
+            let transcript_y = y_of("Codex message");
+            let context_y = y_of("plain context");
+            assert_eq!(lines[transcript_y as usize].find("Codex message"), Some(1));
+            assert_eq!(frame[(151, transcript_y)].bg, message);
+            assert_eq!(frame[(151, context_y)].bg, reported);
+            assert_eq!(frame[(151, y_of("footer"))].bg, bg);
+            let crest = (rect.x..=right)
+                .map(|x| &frame[(x, rect.y)])
+                .find(|cell| cell.symbol() != " ")
+                .unwrap();
+            if bg == Color::Reset {
+                assert_eq!((crest.fg, crest.bg), (page, bg));
+            } else {
+                assert_eq!((crest.fg, crest.bg), (bg, page));
+            }
+            for y in rect.y + 1..rect.bottom() {
+                assert_eq!(frame[(0, y)].bg, bg, "{flavor:?} left y={y}");
+                assert_eq!(frame[(right - 1, y)].bg, bg, "{flavor:?} last fill y={y}");
+                let tooth = &frame[(right, y)];
+                if bg == Color::Reset {
+                    assert_eq!((tooth.fg, tooth.bg), (outside, bg));
+                } else {
+                    assert_eq!((tooth.fg, tooth.bg), (bg, outside));
+                }
+            }
         }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

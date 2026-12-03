@@ -343,10 +343,15 @@ fn latest_hits(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// Recede the preview outside the selected hand and its answer.
-fn recede(f: &mut Frame, app: &App, area: Rect, keep: std::ops::Range<u16>) {
+fn recede(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    keep: std::ops::Range<u16>,
+    surface: Option<&super::ScreenGround>,
+) {
     let theme = &app.theme;
     let buf = f.buffer_mut();
-    let projecting_pane = app.live_rect.get().filter(|r| r.right() > area.right());
     for y in area.y..area.bottom() {
         if keep.contains(&y) {
             continue;
@@ -358,16 +363,8 @@ fn recede(f: &mut Frame, app: &App, area: Rect, keep: std::ops::Range<u16>) {
                 cell.bg = theme.recede_ground(cell.bg);
             }
         }
-        if projecting_pane.is_some_and(|r| y > r.y && y < r.bottom()) {
-            // The Shoreline tooth matches a painted fill. With a terminal
-            // default fill it uses its own edge ink.
-            let fill = buf[(area.right() - 1, y)].bg;
-            let tooth = &mut buf[(area.right(), y)];
-            if fill == ratatui::style::Color::Reset {
-                tooth.set_fg(theme.recede_ground(tooth.fg));
-            } else {
-                tooth.set_fg(fill);
-            }
+        if let Some((surface, rect)) = surface.zip(app.live_rect.get()) {
+            surface.recede_edge(buf, theme, y, rect.bottom());
         }
     }
 }
@@ -403,7 +400,12 @@ fn answer_end(f: &mut Frame, app: &App, area: Rect, x: u16, end: u16) -> u16 {
 /// The lit hand's page, after everything else is drawn: the rest of
 /// PREVIEW recedes, and an open hand's rows take the pointer and its field
 /// the terminal's cursor.
-pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone: bool) {
+pub(super) fn overlay(
+    f: &mut Frame,
+    app: &App,
+    preview: Option<Rect>,
+    surface: Option<&super::ScreenGround>,
+) {
     let Some(preview) = preview else { return };
     // A muted conversation (T-1611) is a picture: none of its rows is the
     // pointer's.
@@ -416,7 +418,7 @@ pub(super) fn overlay(f: &mut Frame, app: &App, preview: Option<Rect>, _two_zone
             let keep = rows.start..answer_end(f, app, preview, x, rows.end);
             let left = preview.x.saturating_sub(1);
             let ground = Rect::new(left, preview.y, preview.right() - left, preview.height);
-            recede(f, app, ground, keep);
+            recede(f, app, ground, keep, surface);
         }
     }
     let Some((x, rows)) = lit else { return };

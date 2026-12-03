@@ -299,6 +299,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let mut page_zone: Option<Rect> = None;
     // Where PREVIEW draws, for the lit ask's recede and its sheet (T-1607).
     let mut preview_area: Option<Rect> = None;
+    let mut surface = None;
     let ink = &theme.rest;
     let d1 = Style::default().fg(ink.dim1);
     let d2 = Style::default().fg(ink.dim2);
@@ -938,7 +939,6 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         page_zone = Some(zone);
         preview_area = Some(zone);
         preview_ground(f, zone, theme);
-        let mut surface = None;
         let (used, composer) = draw_preview(
             f,
             zone,
@@ -1068,7 +1068,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }
             _ => draw_field(f, area.x + 1, field_y),
         }
-        if let Some(surface) = surface {
+        if let Some(surface) = &surface {
             surface.paint_edge(f.buffer_mut(), grow);
         }
         if let Some((stage, x, y)) = shin {
@@ -1231,7 +1231,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         Paragraph::new(footer),
         Rect { x: area.x, y: area.y + area.height - 1, width: area.width, height: footer_height },
     );
-    answers::overlay(f, app, preview_area, two_zone);
+    answers::overlay(f, app, preview_area, surface.as_ref());
     if let Some(zone) = page_zone {
         crate::strike::draw_page(f, app, ticket_id, zone);
     }
@@ -1563,7 +1563,7 @@ fn draw_preview(
         // the dialog's: its pointer goes and its key row is the page's.
         // The seam is found by the pointer, so a trust dialog's is read off
         // the pane's own screen: `for_trust` only adds rows at the end.
-        let (page, trust_keys) = app.live_page(&shot, rec.on_trust_dialog());
+        let (page, trust_keys, edge) = app.live_page(&shot, rec.on_trust_dialog());
         // So is any dialog's (T-1198): the page draws it without its pointer.
         let trust_anchor =
             (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
@@ -1849,7 +1849,7 @@ fn draw_preview(
                 width: pane_width,
                 height: window_rows as u16,
             };
-            let ground = ScreenGround::new(theme, &app.prefs, pane, shot.fg, shot.bg);
+            let ground = ScreenGround::new(theme, &app.prefs, pane, shot.fg, shot.bg, edge);
             ground.fill(f.buffer_mut());
             *surface = Some(ground);
 

@@ -8826,14 +8826,14 @@ impl App {
         &self,
         shot: &std::rc::Rc<crate::live::Shot>,
         trust: bool,
-    ) -> (std::rc::Rc<crate::live::Shot>, Option<usize>) {
+    ) -> (std::rc::Rc<crate::live::Shot>, Option<usize>, crate::live::Background) {
         let mut memo = self.live_paged.borrow_mut();
         match &*memo {
             Some(p) if p.trust == trust && std::rc::Rc::ptr_eq(&p.of, shot) => {}
             _ => *memo = Some(crate::live::Paged::of(shot, trust)),
         }
         let p = memo.as_ref().expect("just set");
-        (std::rc::Rc::clone(&p.page), p.keys)
+        (std::rc::Rc::clone(&p.page), p.keys, p.edge)
     }
 
     /// The zone's size for the pane, from the draw.

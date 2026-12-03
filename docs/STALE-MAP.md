@@ -60184,3 +60184,25 @@ The parked transcript reserves its last preview row for Jump to bottom while
 Ask is open. The draft starts below that row even after jumping to the tail.
 At 120×30, column 45 on the button at row 27 invokes the ticket preview's End
 action. The draft stays on row 28 and the physical End key still edits it.
+
+## Preview edges follow the active pane input (T-1747)
+
+The ticket page counts display cells from the existing prompt detector's
+row through the bottom of the raw tmux capture. It includes painted spaces,
+default padding and reverse video. The pane's reported background is the
+fallback when the detector finds no input. The page rules, draft and footer
+are added after the sample. The reported colour still fills the capture's
+unpainted cells, so a wide coloured message keeps its own background.
+
+The left margin and Shoreline's fill and inner fractions use the sampled
+background. That replaces the theme's edge tint, including the reach and
+depth ramp. A foreground reset would use the terminal's text colour, so a
+terminal-default edge draws the complementary fraction in the surrounding
+colour and leaves the pane's portion in the cell background. Two default
+backgrounds meet without an inked fraction.
+
+The 189×40 Void and Blue captures replayed the scrolled tail of a native
+Codex 0.173.0 message through the real preview. In all four frames the
+message tail stayed #444444. The margin and Shoreline matched SGR 49 in
+the inherited case and #273849 in the explicit case. The seam and projecting
+column retained their positions.
