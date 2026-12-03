@@ -101,6 +101,31 @@ fn tags_round_trip_through_the_daemon_and_the_disk() {
         Response::Ok
     ));
 
+    // Exercise the person's move command while the destination holds this tag.
+    let verify = "Manual verification";
+    let group = 7;
+    assert!(matches!(set(&mut c, group, Some(verify)), Response::Ok));
+    let mut settings = board.column("DONE").unwrap().settings.clone();
+    settings.blocked_tags.push(mesimon_core::board::TagRef { group, name: verify.into() });
+    assert!(matches!(
+        c.request(Command::SetColumnSettings { name: "DONE".into(), settings }),
+        Response::Ok
+    ));
+    let manual = |c: &mut TestClient, column: &str| {
+        c.request(Command::MoveTicket { id, column: column.into(), before: None })
+    };
+    for replacement in [None, Some("Verified")] {
+        assert!(matches!(set(&mut c, group, Some(verify)), Response::Ok));
+        err_containing(manual(&mut c, "DONE"), verify);
+        assert_eq!(board_of(c.request(Command::Snapshot)).ticket(id).unwrap().column, "TODO");
+        assert!(matches!(set(&mut c, group, replacement), Response::Ok));
+        assert!(matches!(manual(&mut c, "DONE"), Response::Ok));
+        assert!(matches!(manual(&mut c, "TODO"), Response::Ok));
+    }
+    for name in [verify, "Verified"] {
+        assert!(matches!(c.request(Command::ForgetTag { group, name: name.into() }), Response::Ok));
+    }
+
     // ---- the boundary sanitizes and refuses --------------------------------
     err_containing(set(&mut c, 0, Some("x")), "1-10");
     err_containing(set(&mut c, 11, Some("x")), "1-10");

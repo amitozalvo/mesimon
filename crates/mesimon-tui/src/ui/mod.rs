@@ -197,11 +197,11 @@ fn draw_screen(f: &mut Frame, app: &App) {
     if let Screen::Ticket { ticket, rail_idx } = &app.screen {
         ticket::draw(f, app, *ticket, *rail_idx);
         // `^t` is bound on this screen too, so the panel has to reach it.
-        draw_tag_picker(f, app, last_row(f.area()));
         // `,` opens Settings here as on the board (T-717), so its dialogs
         // are drawn here too: a mode open and not drawn takes keys unseen
         // (T-1265).
         draw_app_dialogs(f, app);
+        draw_tag_picker(f, app, last_row(f.area()));
         if app.help {
             help::draw(f, app);
         }
@@ -272,7 +272,6 @@ fn draw_screen(f: &mut Frame, app: &App) {
     }
     // Over the board, above the footer: the picker is a panel because the
     // vocabulary is the user's own and a one-line hint cannot show it.
-    draw_tag_picker(f, app, outer[5]);
     if let Mode::External { idx } = &app.mode {
         dialog::draw_drawer(f, app, *idx);
     }
@@ -283,6 +282,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
         transcript::draw(f, app);
     }
     draw_app_dialogs(f, app);
+    draw_tag_picker(f, app, outer[5]);
     // The search picker, over the board it is a view of (T-349). Last of the
     // dialogs and before the overlay: it is the biggest surface here, and
     // nothing else may be open at the same time.

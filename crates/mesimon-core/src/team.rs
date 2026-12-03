@@ -245,6 +245,8 @@ pub struct SharedColumn {
     pub arrives_env: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub requires_ticked: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_tags: Vec<crate::board::TagRef>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reclaim: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1281,6 +1283,7 @@ mod tests {
             arrives_on: crate::board::Arrival::PrOpened,
             arrives_env: Some("staging".into()),
             requires_ticked: true,
+            blocked_tags: vec![crate::board::TagRef { name: "Verify".into(), group: 1 }],
             reclaim: true,
             offers: Some(crate::board::ColumnOffers::Sleep),
         };
@@ -1292,7 +1295,7 @@ mod tests {
         for (key, value) in shared.as_object().unwrap() {
             assert_eq!(live.get(key), Some(value), "{key} is not ColumnSettings' {key}");
         }
-        assert_eq!(shared.as_object().unwrap().len(), 12, "every field set above is on the wire");
+        assert_eq!(shared.as_object().unwrap().len(), 13, "every field set above is on the wire");
     }
 
     #[test]

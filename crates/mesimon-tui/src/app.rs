@@ -11662,6 +11662,7 @@ impl App {
             col_arrives_word: cs.arrives_on.word(),
             col_arrives_env: cs.arrives_env.clone().unwrap_or_default(),
             col_requires_ticked: cs.requires_ticked,
+            col_blocked_tags: cs.blocked_tags_word(),
             col_refuses_new: cs.refuses_new,
             col_train_word: cs.train.word(),
             col_live: col_tickets.len(),
@@ -11949,6 +11950,7 @@ impl App {
             ),
             tag_naming: self.tag_armed.as_ref().is_some_and(|a| a.naming.is_some()),
             tag_on_entry: tag_cell.is_some(),
+            picking_blocked_tags: self.dialog_column().is_some() && self.tag_armed.is_some(),
             tag_worn: tag_cell.is_some_and(|(g, n, _)| {
                 self.tag_subject().is_some_and(|t| t.iter().any(|t| t.group == g && t.name == n))
             }),
@@ -13081,6 +13083,19 @@ impl App {
                 // Naming borrows Enter; the hint says so.
                 if self.tag_armed.as_ref().is_some_and(|a| a.naming.is_some()) {
                     return self.commit_tag_name();
+                }
+                if self.dialog_column().is_some() {
+                    if let Some((group, name, _)) = self.tag_cell() {
+                        let tag = TagRef { group, name };
+                        self.set_column(|s| {
+                            if s.blocked_tags.contains(&tag) {
+                                s.blocked_tags.retain(|t| t != &tag);
+                            } else {
+                                s.blocked_tags.push(tag);
+                            }
+                        })?;
+                    }
+                    return Ok(());
                 }
                 match self.tag_cell() {
                     // A real tag: wear it, or take it off if already worn.
@@ -14503,6 +14518,13 @@ impl App {
                 }
             }
             Verb::ColumnRefusesNew => self.set_column(|s| s.refuses_new = !s.refuses_new)?,
+            Verb::ColumnBlockedTags => {
+                if self.board.tags.is_empty() {
+                    self.status = "no registered tags".into();
+                } else {
+                    self.tag_armed = Some(TagArm::new(None));
+                }
+            }
             Verb::ColumnRequiresTicked => {
                 self.set_column(|s| s.requires_ticked = !s.requires_ticked)?
             }
@@ -15537,7 +15559,7 @@ impl App {
     }
 
     /// The column the settings dialog is on, when it is on one that exists.
-    fn dialog_column(&self) -> Option<&Column> {
+    pub(crate) fn dialog_column(&self) -> Option<&Column> {
         match &self.mode {
             Mode::ColumnSettings { subject: ColumnSubject::Existing(name), .. } => {
                 self.board.column(name)
@@ -19886,6 +19908,9 @@ impl App {
     /// exist yet, so the picks live on `InputPurpose::Create` until save.
     pub(crate) fn tag_subject(&self) -> Option<&[TagRef]> {
         let arm = self.tag_armed.as_ref()?;
+        if let Some(column) = self.dialog_column() {
+            return Some(&column.settings.blocked_tags);
+        }
         match arm.ticket {
             Some(id) => self.board.ticket(id).map(|t| t.tags.as_slice()),
             None => self.compose_tags().map(Vec::as_slice),
@@ -31417,6 +31442,34 @@ mod tests {
         assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetColumnSettings")).count(), 6);
         app.board_mut().agent_provider = mesimon_core::board::AgentProvider::Codex;
         assert!(row(&app).is_some(), "a Codex agent is parked by the same timer (T-849)");
+    }
+
+    #[test]
+    fn a_column_can_block_two_tags_in_the_same_group() {
+        let mut board = board_three_columns();
+        board.register_tag(4, "Check").unwrap();
+        board.register_tag(4, "Wait").unwrap();
+        let (mut app, _sent) = App::for_test_logged(board, theme(), false);
+        press(&mut app, 'k');
+        let enter = |app: &mut App| app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        enter(&mut app);
+        let i = keymap::column_items(&app.ctx())
+            .iter()
+            .position(|r| r.verb == Verb::ColumnBlockedTags)
+            .unwrap();
+        if let Mode::ColumnSettings { idx, .. } = &mut app.mode {
+            *idx = i;
+        }
+        enter(&mut app);
+        let row = crate::ui::tag_rows(&app).iter().position(|g| *g == 4).unwrap();
+        app.tag_armed.as_mut().unwrap().row = row;
+        enter(&mut app);
+        press(&mut app, 'l');
+        enter(&mut app);
+        assert_eq!(app.tag_subject().unwrap().len(), 2);
+        enter(&mut app);
+        assert_eq!(app.tag_subject().unwrap()[0].name, "Check");
+        assert_eq!(app.tag_subject().unwrap().len(), 1);
     }
 
     /// T-735: the summary-box gate is a column row, off until a person turns

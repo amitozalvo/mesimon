@@ -46,7 +46,7 @@ pub(crate) fn visible_groups(app: &App) -> Vec<u8> {
     for g in 1..=GROUPS {
         if !app.board.group_entries(g).is_empty() {
             out.push(g);
-        } else if !spare {
+        } else if !spare && app.dialog_column().is_none() {
             out.push(g);
             spare = true;
         }
@@ -57,7 +57,7 @@ pub(crate) fn visible_groups(app: &App) -> Vec<u8> {
 /// Cells in a group's row: its tags, plus the trailing `+` unless it is full.
 pub(crate) fn row_len(app: &App, group: u8) -> usize {
     let n = app.board.group_entries(group).len();
-    if n >= MAX_TAGS_PER_GROUP {
+    if n >= MAX_TAGS_PER_GROUP || app.dialog_column().is_some() {
         n
     } else {
         n + 1
@@ -165,7 +165,13 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         None,
         &theme.rest,
         super::dialog::Edges {
-            title: super::dialog::title(&theme.rest, format!("TAGS ∙ {subject}")),
+            title: super::dialog::title(
+                &theme.rest,
+                app.dialog_column().map_or_else(
+                    || format!("TAGS ∙ {subject}"),
+                    |c| format!("BLOCK ENTRY WITH TAGS ∙ {}", c.name),
+                ),
+            ),
             tail: super::dialog::keys(
                 app,
                 mesimon_core::keymap::Scope::TagChord,
@@ -240,7 +246,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             cell.push(Span::raw(" ".to_string()));
             cells.push(cell);
         }
-        if entries.len() < MAX_TAGS_PER_GROUP {
+        if entries.len() < MAX_TAGS_PER_GROUP && app.dialog_column().is_none() {
             let here = arm.row == row && arm.col == entries.len();
             let style = if here { theme.base().add_modifier(Modifier::BOLD) } else { theme.dim3() };
             let mut cell = Cell::default();

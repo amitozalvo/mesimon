@@ -243,6 +243,18 @@ pub fn plan(
     let from = scrub_cells(from, false);
     let mut next = board.clone();
     let mut laid = Laid::default();
+    // Column entry rules may name tags brought in by this same import.
+    if parts.tags {
+        let tags = clean_tags(src);
+        if how == Lay::Fresh {
+            let mut fresh = Board::default();
+            laid.tags_added = add_tags(&mut fresh, &tags);
+            next.tags = fresh.tags;
+        } else {
+            laid.tags_added = add_tags(&mut next, &tags);
+        }
+        next.tags_seeded = true;
+    }
     if parts.columns {
         if src.columns.is_empty() {
             return Err(format!("{from} has no columns"));
@@ -277,17 +289,6 @@ pub fn plan(
                 .map_err(|e| format!("{from}'s {}: {e}", c.name))?;
         }
         laid.columns = true;
-    }
-    if parts.tags {
-        let tags = clean_tags(src);
-        if how == Lay::Fresh {
-            let mut fresh = Board::default();
-            laid.tags_added = add_tags(&mut fresh, &tags);
-            next.tags = fresh.tags;
-        } else {
-            laid.tags_added = add_tags(&mut next, &tags);
-        }
-        next.tags_seeded = true;
     }
     if parts.settings {
         copy_settings(&mut next, src, &from, machine)?;
@@ -799,6 +800,19 @@ mod tests {
         let settings = Parts { columns: false, tags: false, settings: true };
         let err = plan(&fresh(), "mesimon", &src, settings, Lay::Onto, &[]).unwrap_err();
         assert!(err.contains("two tiers with one id"), "{err}");
+    }
+
+    #[test]
+    fn imported_columns_can_block_an_imported_tag() {
+        let mut src = source();
+        src.register_tag(8, "Verify").unwrap();
+        let tag = crate::board::TagRef { group: 8, name: "Verify".into() };
+        src.columns[0].settings.blocked_tags.push(tag.clone());
+        let parts = Parts { columns: true, tags: true, settings: false };
+        let (next, _) = plan(&fresh(), "source", &src, parts, Lay::Fresh, &[]).unwrap();
+        assert_eq!(next.columns[0].settings.blocked_tags, [tag]);
+        let columns_only = Parts { tags: false, ..parts };
+        assert!(plan(&fresh(), "source", &src, columns_only, Lay::Fresh, &[]).is_err());
     }
 
     /// Round 2, B6: the digest covers the parts switched on and no others.

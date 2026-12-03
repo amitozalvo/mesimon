@@ -2404,7 +2404,7 @@ fn golden_column_settings_120() {
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     let lines = render(&app, 120, 34);
     assert!(lines.iter().any(|l| l.contains("COLUMN ∙ IN PROGRESS")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("Agent behaviour")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("Block entry with tags")), "{lines:?}");
     golden("column_settings_120x34", &lines);
 }
 

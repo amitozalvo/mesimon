@@ -390,6 +390,7 @@ pub const SETTINGS: &[SettingSpec] = &[
     spec_of("arrives_env", "Deployed to", "COMING IN"),
     spec_of("requires_merge", "Needs merged branch", "COMING IN"),
     spec_of("requires_pipeline", "Needs passed pipeline", "COMING IN"),
+    spec_of("blocked_tags", "Block entry with tags", "COMING IN"),
     spec_of("requires_ticked", "Needs boxes ticked", "COMING IN"),
     spec_of("on_working", "Agent starts working", "GOING OUT"),
     spec_of("on_done", "Agent ends a turn", "GOING OUT"),
@@ -478,6 +479,7 @@ pub fn setting_word(key: &str, s: &ColumnSettings) -> String {
         "arrives_env" => s.arrives_env.clone().unwrap_or_else(|| "none".into()),
         "requires_merge" => on(s.requires_merge),
         "requires_pipeline" => on(s.requires_pipeline),
+        "blocked_tags" => s.blocked_tags_word(),
         "requires_ticked" => on(s.requires_ticked),
         "on_working" => stays(&s.on_working),
         "on_done" => stays(&s.on_done),
@@ -809,6 +811,13 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             None => Status::AlreadySo,
             Some(_) if b.tickets.iter().any(|t| t.wears(*group, name)) => {
                 Status::Held(format!("a ticket wears {name}"))
+            }
+            Some(_)
+                if b.columns.iter().any(|c| {
+                    c.settings.blocked_tags.iter().any(|t| t.group == *group && t.name == *name)
+                }) =>
+            {
+                Status::Held(format!("a column blocks entry with {name}"))
             }
             Some(tag) if tag.proposal != Some(*hand) || tag.color.is_some() => {
                 Status::Held(format!("{name} was edited"))
@@ -1816,6 +1825,7 @@ fn setting_impact(key: &str, was: &ColumnSettings, now: &ColumnSettings) -> Opti
     let gate = match key {
         "requires_merge" => was.requires_merge && !now.requires_merge,
         "requires_pipeline" => was.requires_pipeline && !now.requires_pipeline,
+        "blocked_tags" => was.blocked_tags.iter().any(|t| !now.blocked_tags.contains(t)),
         "requires_ticked" => was.requires_ticked && !now.requires_ticked,
         _ => false,
     };

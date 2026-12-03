@@ -146,3 +146,41 @@ fn the_other_movers_keep_what_they_did() {
     b.d.place_ticket(b.worker, "TODO", Position::Before(None), &by, None, "move_ticket").unwrap();
     assert_eq!(order(&b), ["T-1", "T-3", "T-2"], "a person's drop at the foot");
 }
+
+#[test]
+fn destination_tag_refuses_a_manual_move_until_cleared_or_replaced() {
+    use mesimon_core::board::TagRef;
+    for replacement in [None, Some("Verified")] {
+        let mut b = todo("tag-gate", &["T-1", "T-2", "T-3"]);
+        let blocking = TagRef { group: 1, name: "Manual verification".into() };
+        b.d.board.register_tag(1, &blocking.name).unwrap();
+        b.d.board.register_tag(1, "Verified").unwrap();
+        let mut settings = b.d.board.column("REVIEW").unwrap().settings.clone();
+        settings.blocked_tags.push(blocking.clone());
+        assert!(matches!(b.d.set_column_settings("REVIEW", settings), Response::Ok));
+        assert!(matches!(b.d.set_tag(b.worker, 1, Some(blocking.name.clone())), Response::Ok));
+        assert!(!b.d.agent_candidate_columns(b.worker).iter().any(|c| c == "REVIEW"));
+        let refused = b.d.move_ticket(b.worker, "REVIEW".into(), None);
+        assert!(
+            matches!(refused, Response::Err { message } if message.contains("REVIEW") && message.contains(&blocking.name))
+        );
+        assert_eq!(order(&b), ["T-1", "T-2", "T-3"]);
+        assert!(matches!(mv(&mut b, "REVIEW", None), Response::Err { .. }));
+        assert!(matches!(b.d.set_tag(b.worker, 1, replacement.map(str::to_owned)), Response::Ok));
+        // A second matching group independently holds the move.
+        let other = TagRef { group: 2, name: "Blocked".into() };
+        assert!(matches!(
+            b.d.set_tag(b.worker, other.group, Some(other.name.clone())),
+            Response::Ok
+        ));
+        b.d.board.column_mut("REVIEW").unwrap().settings.blocked_tags.push(other.clone());
+        assert!(
+            matches!(b.d.move_ticket(b.worker, "REVIEW".into(), None), Response::Err { message } if message.contains(&other.name))
+        );
+        assert!(matches!(b.d.set_tag(b.worker, other.group, None), Response::Ok));
+        assert_eq!(order(&b), ["T-1", "T-2", "T-3"]);
+        assert!(b.d.agent_candidate_columns(b.worker).iter().any(|c| c == "REVIEW"));
+        assert!(matches!(b.d.move_ticket(b.worker, "REVIEW".into(), None), Response::Ok));
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW");
+    }
+}

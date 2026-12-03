@@ -693,6 +693,7 @@ pub enum Verb {
     /// field in place, the Description row's shape.
     ColumnArrives,
     /// The column's summary-box gate (T-735): entry and an archive from it.
+    ColumnBlockedTags,
     ColumnRequiresTicked,
     /// The column dialog's `Filed here` row (T-764).
     ColumnRefusesNew,
@@ -1930,6 +1931,7 @@ pub struct Ctx {
     /// The cursor is on a real tag, not the `+ new` cell — so there is
     /// something to wear, recolour, rename or delete.
     pub tag_on_entry: bool,
+    pub picking_blocked_tags: bool,
     /// The cursor's tag is already on this ticket, so Enter takes it off.
     pub tag_worn: bool,
     /// At least one group holds at least one tag. The quick-cycle digits
@@ -2193,6 +2195,7 @@ pub struct Ctx {
     pub col_arrives_env: String,
     /// `ColumnSettings::requires_ticked` (T-735).
     pub col_requires_ticked: bool,
+    pub col_blocked_tags: String,
     /// `ColumnSettings::refuses_new` (T-764).
     pub col_refuses_new: bool,
     pub col_train_word: &'static str,
@@ -4734,7 +4737,7 @@ static TAG: &[Binding] = &[
         verb: Verb::TagCarryLeft,
         show: "HJKL",
         hint: |_| "move tag",
-        avail: |c| !c.tag_naming && c.tag_on_entry,
+        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: true,
@@ -4779,7 +4782,7 @@ static TAG: &[Binding] = &[
         verb: Verb::TagColor,
         show: "tab",
         hint: |_| "colour",
-        avail: |c| !c.tag_naming && c.tag_on_entry,
+        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
         class: Class::Plain,
         group: Group::View,
         mutates: true,
@@ -4790,7 +4793,7 @@ static TAG: &[Binding] = &[
         verb: Verb::TagRename,
         show: "r",
         hint: |_| "rename",
-        avail: |c| !c.tag_naming && c.tag_on_entry,
+        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: true,
@@ -4811,7 +4814,7 @@ static TAG: &[Binding] = &[
                 "delete"
             }
         },
-        avail: |c| !c.tag_naming && c.tag_on_entry,
+        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
         class: Class::Grace,
         group: Group::Ticket,
         mutates: true,
@@ -7765,6 +7768,13 @@ static COLUMN_ITEMS: &[MenuItem] = &[
         key: "",
     },
     MenuItem {
+        verb: Verb::ColumnBlockedTags,
+        label: |_| "Block entry with tags".into(),
+        detail: |_| "entry is refused while the ticket wears any selected tag".into(),
+        avail: |c| !c.col_new,
+        key: "",
+    },
+    MenuItem {
         verb: Verb::ColumnRequiresTicked,
         label: |_| "Needs boxes ticked".into(),
         detail: |_| {
@@ -7928,6 +7938,7 @@ pub fn column_group(verb: Verb) -> Option<&'static str> {
         Verb::ColumnArrives
         | Verb::ColumnRequiresMerge
         | Verb::ColumnRequiresPipeline
+        | Verb::ColumnBlockedTags
         | Verb::ColumnRequiresTicked => "COMING IN",
         Verb::ColumnOnWorking | Verb::ColumnOnDone | Verb::ColumnOnMerged => "GOING OUT",
         Verb::ColumnReclaim | Verb::ColumnTrain | Verb::ColumnFreeWorktree => "FINISHED TICKETS",
@@ -8002,6 +8013,7 @@ pub fn column_setting_detail(key: &str, c: &Ctx) -> String {
         }
         "requires_merge" => Verb::ColumnRequiresMerge,
         "requires_pipeline" => Verb::ColumnRequiresPipeline,
+        "blocked_tags" => Verb::ColumnBlockedTags,
         "requires_ticked" => Verb::ColumnRequiresTicked,
         "on_working" => Verb::ColumnOnWorking,
         "on_done" => Verb::ColumnOnDone,
@@ -8079,6 +8091,7 @@ fn column_value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::ColumnFreeWorktree => Value::Switch(c.col_free_worktree),
         Verb::ColumnRequiresMerge => Value::Switch(c.col_requires_merge),
         Verb::ColumnRequiresPipeline => Value::Switch(c.col_requires_pipeline),
+        Verb::ColumnBlockedTags => Value::Word(or(&c.col_blocked_tags, "none").into()),
         Verb::ColumnRequiresTicked => Value::Switch(c.col_requires_ticked),
         Verb::ColumnOnWorking => moves(&c.col_on_working),
         Verb::ColumnOnDone => moves(&c.col_on_done),
@@ -12347,10 +12360,10 @@ mod tests {
         let fresh = Ctx { col_new: true, ..Default::default() };
         let rows: Vec<Verb> = column_items(&fresh).iter().map(|m| m.verb).collect();
         assert_eq!(rows, vec![Verb::ColumnName]);
-        assert_eq!(column_items(&other).len(), 16);
+        assert_eq!(column_items(&other).len(), 17);
         // The Width row stands once column widths are on (T-1135).
         let widths = Ctx { column_widths: true, ..Default::default() };
-        assert_eq!(column_items(&widths).len(), 17);
+        assert_eq!(column_items(&widths).len(), 18);
         assert!(column_items(&widths).iter().any(|m| m.verb == Verb::ColumnWidth));
         assert!(!column_items(&other).iter().any(|m| m.verb == Verb::ColumnWidth));
         assert!(!column_items(&other).iter().any(|m| m.verb == Verb::ColumnName));

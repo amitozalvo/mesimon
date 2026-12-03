@@ -15,6 +15,7 @@
                   │  Moves in when           nothing                                                 │
                   │  Needs merged branch     ○ off                                                   │
                   │  Needs passed pipeline   ○ off                                                   │
+                  │  Block entry with tags   none                                                    │
                   │  Needs boxes ticked      ○ off                                                   │
                   │                                                                                  │
                   │ GOING OUT                                                                        │
@@ -28,7 +29,6 @@
                   │  Auto merge              ● off   ○ rebase only   ○ on                            │
                   │                                                                                  │
                   │  Agent behaviour         mode auto ∙ tools full ∙ sleep off ›                    │
-                  │                                                                                  │
                   │  on arrival ∙ merged and clean, after panes close ∙ keeps card and branch        │
                   ╰──────────────────────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
  COLUMN                                                                                                          ? keys

@@ -4484,6 +4484,17 @@ impl Daemon {
             s.arrives_on = shared.arrives_on;
             s.arrives_env = shared.arrives_env.as_deref().and_then(sanitize_environment);
             s.requires_ticked = shared.requires_ticked;
+            s.blocked_tags.clear();
+            for tag in shared.blocked_tags.iter().take(project::MAX_BOARD_TAGS) {
+                if (1..=mesimon_core::team::MAX_SHARED_TAG_GROUP).contains(&tag.group) {
+                    if let Some(name) = mesimon_core::board::sanitize_tag(&tag.name) {
+                        let tag = mesimon_core::board::TagRef { group: tag.group, name };
+                        if !s.blocked_tags.contains(&tag) {
+                            s.blocked_tags.push(tag);
+                        }
+                    }
+                }
+            }
             s.reclaim = shared.reclaim;
             s.offers = shared.offers;
             offers |= s.offers() != before.offers();

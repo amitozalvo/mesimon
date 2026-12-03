@@ -21,13 +21,13 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "child", "stop", "compact",
-            "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "shell", "file", "agy-sign-in",
+            "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "rollout-cost", "crown-hand-stop",
             "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
-         "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
+         "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1,
@@ -1627,6 +1627,30 @@ def adapter(base):
             if not all(scores.values()):
                 raise AssertionError(f"reviewer answers: {scores}")
 
+        def blocked_destination(self):
+            tag = {"group": 1, "name": "Verify " + uuid.uuid4().hex[:8]}
+            self.request("set_mcp_tools", on=True)
+            self.request("register_tag", **tag)
+            column = next(c for c in self.client.board()["columns"] if c["name"] == "DONE")
+            settings = {k: v for k, v in column.items() if k not in ("name", "order")}
+            settings["blocked_tags"] = [tag]
+            self.request("set_column_settings", name="DONE", settings=settings)
+            prompt = ("Read your full ticket and try moving it to DONE once. Report whether DONE "
+                      "was listed as an allowed destination and what the move said. Keep all tags.")
+            ticket = self.request("create_ticket", column="TODO", title=prompt)["id"]
+            self.request("set_tag", id=ticket, **tag)
+            self.reserve_turn()
+            self.calls += 1
+            sid = self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=True)["id"]
+            self.sessions.append(sid)
+            session, card, _ = self.completed(sid, tag["name"])
+            reply = json.loads(Path(session["agent_preview_path"]).read_text())["text"]
+            calls = board_calls(tool_calls(read_history(Path(session["transcript_path"]), self.home)))
+            if ("get_ticket" not in calls or "move_ticket" not in calls or tag not in card["tags"]
+                    or "done" not in reply.lower() or not re.search(r"not|absent|excluded|no[, .]", reply, re.I)):
+                raise AssertionError(f"destination listing and refusal: {calls}, {reply}")
+            self.mark(assertion="agent read the destinations and reported the named tag refusal", passed=True)
+
         def read_other(self):
             """T-1089: a worker reads the note of another ticket its prompt
             names by key, and its keyed write there changes nothing. The code
@@ -1793,6 +1817,8 @@ def adapter(base):
                 self.completed(sid, "text/plain " + word)
                 self.mark(assertion="reply contains the MIME type and the word held only in the attached file", passed=True)
                 return
+            if self.args.case == "blocked-destination":
+                return self.blocked_destination()
             if self.args.case == "read-other":
                 return self.read_other()
             if self.args.case == "plan-launch":

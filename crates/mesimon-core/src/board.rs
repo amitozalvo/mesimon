@@ -2076,6 +2076,9 @@ pub struct ColumnSettings {
     /// switch). Off on every column, the template's DONE too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub requires_ticked: bool,
+    /// A move into this column is refused while the ticket wears any selected tag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_tags: Vec<TagRef>,
     /// The header's sleep and archive offers, `X` and `Z` price this column.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reclaim: bool,
@@ -2146,6 +2149,21 @@ impl ColumnWidth {
 pub const COLUMN_SLEEP_MINUTES: [u32; 5] = [0, 1, 5, 15, 60];
 
 impl ColumnSettings {
+    pub fn blocking_tag(&self, ticket: &Ticket) -> Option<&TagRef> {
+        self.blocked_tags.iter().find(|tag| ticket.wears(tag.group, &tag.name))
+    }
+
+    pub fn blocked_tags_word(&self) -> String {
+        if self.blocked_tags.is_empty() {
+            return "none".into();
+        }
+        self.blocked_tags
+            .iter()
+            .map(|t| format!("{} · {}", t.group, t.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub fn offers(&self) -> ColumnOffers {
         self.offers.unwrap_or(if self.reclaim { ColumnOffers::Both } else { ColumnOffers::Off })
     }
@@ -2256,6 +2274,9 @@ impl ColumnSettings {
                 self.arrives_env.as_deref().unwrap_or("?")
             )),
             a => out.push(format!("arrives when {}", a.word())),
+        }
+        if !self.blocked_tags.is_empty() {
+            out.push(format!("entry blocked by {}", self.blocked_tags_word()));
         }
         if self.requires_ticked {
             out.push("entry and archive need every summary box ticked".into());
@@ -4248,6 +4269,15 @@ impl Board {
         if self.column(name).is_none() {
             return Err(format!("no such column: {name}"));
         }
+        for (i, tag) in s.blocked_tags.iter().enumerate() {
+            if self.tag_def(tag.group, &tag.name).is_none() || s.blocked_tags[..i].contains(tag) {
+                return Err(format!(
+                    "unknown or duplicate blocking tag {} in group {}",
+                    crate::text::scrub_cells(&tag.name, false),
+                    tag.group
+                ));
+            }
+        }
         for (field, _, target) in s.moves() {
             if let Some(t) = target {
                 if t == name {
@@ -4596,6 +4626,11 @@ impl Board {
                 t.name = to.to_string();
             }
         }
+        for tag in self.columns.iter_mut().flat_map(|c| &mut c.settings.blocked_tags) {
+            if tag.group == group && tag.name == from {
+                tag.name = to.to_string();
+            }
+        }
         let mut touched = Vec::new();
         for t in self.tickets.iter_mut() {
             let mut hit = false;
@@ -4686,6 +4721,11 @@ impl Board {
 
         let mut touched = Vec::new();
         if to_group != group {
+            for tag in self.columns.iter_mut().flat_map(|c| &mut c.settings.blocked_tags) {
+                if tag.group == group && tag.name == name {
+                    tag.group = to_group;
+                }
+            }
             for t in self.tickets.iter_mut() {
                 let mut hit = false;
                 for r in t.tags.iter_mut() {
@@ -4725,6 +4765,9 @@ impl Board {
         let before = self.tags.len();
         self.tags.retain(|t| !(t.group == group && t.name == name));
         let mut changed = self.tags.len() != before;
+        for c in &mut self.columns {
+            c.settings.blocked_tags.retain(|t| t.group != group || t.name != name);
+        }
         for t in &mut self.tickets {
             let n = t.tags.len();
             t.tags.retain(|tag| !(tag.group == group && tag.name == name));

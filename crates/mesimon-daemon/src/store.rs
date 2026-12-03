@@ -124,6 +124,8 @@ pub const COLUMNS_SCHEMA_AGY: u32 = 10;
 /// An older writer would drop the person's off switch and re-enable the
 /// prompt on upgrade. Only boards that turned it off need the newer stamp.
 pub const COLUMNS_SCHEMA_TASK_NOTICE_OFF: u32 = 11;
+/// Older writers would discard a configured tag gate.
+pub const COLUMNS_SCHEMA_BLOCKED_TAGS: u32 = 12;
 /// [`COLUMNS_SCHEMA_AGY`], for `tiers.toml`.
 pub const MACHINE_TIERS_SCHEMA_AGY: u32 = 2;
 /// [`COLUMNS_SCHEMA_AGY`], for `sessions.json`.
@@ -712,9 +714,9 @@ fn load_columns(cols_path: &Path, notices: &mut Vec<Notice>) -> (Board, bool, bo
             Err(e) => Some(e.to_string()),
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, COLUMNS_SCHEMA_TASK_NOTICE_OFF) {
+                match verdict(found as u32, COLUMNS_SCHEMA_BLOCKED_TAGS) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_TASK_NOTICE_OFF));
+                        notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_BLOCKED_TAGS));
                         return (defaults(), true, true, false);
                     }
                     Verdict::Load => match v.try_into::<ColumnsFile>() {
@@ -1080,7 +1082,7 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
     let v = toml::from_str::<toml::Value>(&text)
         .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
     let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_TASK_NOTICE_OFF) {
+    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
         return Err(format!("{name}'s board was written by a newer mesimon"));
     }
     let cf = v
@@ -1211,7 +1213,9 @@ fn columns_text(board: &Board) -> Result<String> {
         || tiers_name_agy(&board.tiers)
         || board.columns.iter().any(|c| !c.settings.agy_mode.is_inherit());
     let cf = ColumnsFile {
-        schema_version: if board.prompts.background_task_notice_off {
+        schema_version: if board.columns.iter().any(|c| !c.settings.blocked_tags.is_empty()) {
+            COLUMNS_SCHEMA_BLOCKED_TAGS
+        } else if board.prompts.background_task_notice_off {
             COLUMNS_SCHEMA_TASK_NOTICE_OFF
         } else if names_agy {
             COLUMNS_SCHEMA_AGY
@@ -2796,6 +2800,11 @@ pub(crate) mod tests {
         cleanup(&dir, &paths);
     }
 
+    fn stamp_toml(path: &Path) -> u32 {
+        let v: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["schema_version"].as_integer().unwrap() as u32
+    }
+
     /// T-1225: a file that names agy is stamped past the build before agy,
     /// which then refuses it and leaves it where it is. That build set the
     /// machine's `tiers.toml` aside over one agy tier (2026-11-14). A file
@@ -2805,10 +2814,6 @@ pub(crate) mod tests {
         use mesimon_core::board::SessionState;
         use mesimon_core::tier::{MachineTiers, Tier};
         let (dir, paths) = scratch("agystamp");
-        let stamp_toml = |path: &Path| {
-            let v: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            v["schema_version"].as_integer().unwrap() as u32
-        };
         let refused_before =
             |found: u32, then: u32| matches!(verdict(found, then), Verdict::Newer(_));
 
@@ -2875,12 +2880,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn column_tag_gate_tracks_registry_edits_across_reload() {
+        use mesimon_core::board::TagRef;
+        let (dir, paths) = scratch("tag-gate");
+        let mut board = load_with(&paths, false).unwrap().board;
+        let file = columns_file(&paths);
+        let tag = |group, name: &str| TagRef { group, name: name.into() };
+        board.register_tag(1, "Verify").unwrap();
+        board.register_tag(2, "Verify").unwrap();
+        board.columns[0].settings.blocked_tags = vec![tag(1, "Verify"), tag(2, "Verify")];
+        board.rename_tag(1, "Verify", "Review").unwrap();
+        board.move_tag(1, "Review", 3, 0).unwrap();
+        board.forget_tag(2, "Verify");
+        save_columns(&paths, &board).unwrap();
+        assert_eq!(stamp_toml(&file), COLUMNS_SCHEMA_BLOCKED_TAGS);
+        let mut board = load_with(&paths, false).unwrap().board;
+        assert_eq!(board.columns[0].settings.blocked_tags, [tag(3, "Review")]);
+        board.forget_tag(3, "Review");
+        save_columns(&paths, &board).unwrap();
+        assert_eq!(stamp_toml(&file), COLUMNS_SCHEMA);
+        assert!(load_with(&paths, false).unwrap().board.columns[0]
+            .settings
+            .blocked_tags
+            .is_empty());
+        cleanup(&dir, &paths);
+    }
+
+    #[test]
     fn future_provider_files_preserve_bytes_and_bar_writes() {
         let (dir, paths) = scratch("futureprovider");
         let columns = paths.board_dir.join("board/columns.toml");
         let column_text = format!(
             "schema_version = {}\nnext_key = 1\nagent_provider = \"future_agent\"\ncolumns = []\n",
-            COLUMNS_SCHEMA_TASK_NOTICE_OFF + 1
+            COLUMNS_SCHEMA_BLOCKED_TAGS + 1
         );
         let session_text = format!(
             "{{\"schema_version\":{},\"sessions\":[{{\"kind\":\"future_agent\"}}]}}",
@@ -3713,6 +3745,7 @@ order = "a0"
                     on_merged: None,
                     requires_merge: true,
                     requires_ticked: true,
+                    blocked_tags: vec![],
                     requires_pipeline: false,
                     arrives_on: mesimon_core::board::Arrival::Nothing,
                     arrives_env: None,

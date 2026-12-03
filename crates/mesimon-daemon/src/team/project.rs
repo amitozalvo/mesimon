@@ -179,7 +179,7 @@ pub fn digest(value: &impl serde::Serialize) -> String {
 }
 
 /// A column's settings as they cross; `None` when every one is the default.
-pub fn shared_column(c: &Column) -> Option<SharedColumn> {
+fn shared_column(c: &Column, registry: &[mesimon_core::board::Tag]) -> Option<SharedColumn> {
     let s = &c.settings;
     let shared = SharedColumn {
         name: c.name.clone(),
@@ -196,6 +196,18 @@ pub fn shared_column(c: &Column) -> Option<SharedColumn> {
         arrives_on: s.arrives_on,
         arrives_env: s.arrives_env.as_deref().and_then(mesimon_core::board::sanitize_environment),
         requires_ticked: s.requires_ticked,
+        blocked_tags: s
+            .blocked_tags
+            .iter()
+            .filter(|t| {
+                t.group <= mesimon_core::team::MAX_SHARED_TAG_GROUP
+                    && registry
+                        .iter()
+                        .take(MAX_BOARD_TAGS)
+                        .any(|r| r.group == t.group && r.name == t.name)
+            })
+            .map(|t| TagRef { group: t.group, name: scrub_text(&t.name) })
+            .collect(),
         reclaim: s.reclaim,
         offers: s.offers,
     };
@@ -231,7 +243,11 @@ pub fn project(board: &Board, view: &View<'_>) -> BTreeMap<ObjectId, RecordBody>
             columns_id(),
             RecordBody::new(SharedObject::Columns(SharedColumns {
                 names: board.columns.iter().map(|c| c.name.clone()).collect(),
-                columns: board.columns.iter().filter_map(shared_column).collect(),
+                columns: board
+                    .columns
+                    .iter()
+                    .filter_map(|c| shared_column(c, &board.tags))
+                    .collect(),
             })),
         );
         out.insert(
@@ -391,6 +407,8 @@ mod tests {
         });
         let mut t = ticket("Tagged");
         t.tags = vec![TagRef { name: "BUG".into(), group: 1 }];
+        board.columns[0].settings.blocked_tags =
+            vec![t.tags[0].clone(), TagRef { group: 10, name: "Private".into() }];
         let id = t.id;
         board.tickets.push(t);
         let objects = project(
@@ -404,6 +422,7 @@ mod tests {
         let SharedObject::Columns(c) = &objects[&columns_id()].object else { panic!() };
         let first = c.columns.iter().find(|x| x.name == board.columns[0].name).unwrap();
         assert!(first.requires_ticked);
+        assert_eq!(first.blocked_tags, [TagRef { name: "BUG".into(), group: 1 }]);
         assert!(c.columns.len() <= board.columns.len());
         assert!(!serde_json::to_string(c).unwrap().contains("worktree"), "how agents run stays");
         assert!(matches!(&objects[&board_id()].object, SharedObject::Board(b) if b.next_key == 12));

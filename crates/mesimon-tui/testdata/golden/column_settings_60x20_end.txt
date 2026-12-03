@@ -1,7 +1,7 @@
  BOARD   mesimon › kanban-tui   7 tickets
   ╭─ COLUMN ∙ IN PROGRESS ───────────────────────────────╮
-  │  Needs merged branch     ○ off                       │
   │  Needs passed pipeline   ○ off                       │
+  │  Block entry with tags   none                        │
   │  Needs boxes ticked      ○ off                       │
   │                                                      │
   │ GOING OUT                                            │

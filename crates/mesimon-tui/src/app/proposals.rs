@@ -61,6 +61,7 @@ pub(crate) fn verb_keys(verb: mesimon_core::keymap::Verb) -> &'static [&'static 
         V::ColumnArrives => &["arrives_on", "arrives_env"],
         V::ColumnRequiresMerge => &["requires_merge"],
         V::ColumnRequiresPipeline => &["requires_pipeline"],
+        V::ColumnBlockedTags => &["blocked_tags"],
         V::ColumnRequiresTicked => &["requires_ticked"],
         V::ColumnOnWorking => &["on_working"],
         V::ColumnOnDone => &["on_done"],

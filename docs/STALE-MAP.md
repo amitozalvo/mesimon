@@ -59847,3 +59847,16 @@ a zero-byte file. Older records can recover a stripped newline by size and hash.
 An unrecoverable old pre-image leaves the file alone. At exactly 32 KiB a save
 keeps the draft's bytes without adding a newline. Bounded reads still serve
 previews and mark clipping so a changed file cannot open a partial diff or editor.
+## Block column entry while a ticket wears a selected tag (T-1705, 2026-12-03)
+
+Column settings › Coming in › Block entry with tags selects registered tags by group and name.
+A matching tag holds the ticket in place and names the reason. Removing it or replacing it
+with Verified in the same group lets the next move through once all entry rules pass. Untagged
+tickets can enter. An explicit Verified requirement would have held those tickets as well.
+The rule follows registry renames and group moves. Retiring a tag removes its selection.
+Only a board with a configured tag gate needs columns schema 12.
+
+All movers check the selected destination. On a local or train merge the source column chooses
+the destination. A forge arrival checks the column selected by that arrival. A refused move
+leaves the completed merge or deployment recorded, and changing a tag leaves placement to the
+next move. The full ticket response omits destinations blocked by the ticket’s tags.

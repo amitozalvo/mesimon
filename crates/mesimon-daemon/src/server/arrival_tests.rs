@@ -423,6 +423,34 @@ fn arrive(b: &mut Bed, old: &[Pr], set: Vec<Pr>) -> bool {
     b.d.forge_arrivals(vec![(w, edge)])
 }
 
+#[test]
+fn only_the_selected_merge_destination_checks_its_blocking_tags() {
+    use mesimon_core::board::TagRef;
+    for local in [false, true] {
+        for blocked in [false, true] {
+            let mut b = forge_bed("tagged-merge", "h1");
+            quiet(&mut b);
+            let tag = TagRef { group: 1, name: "Verify".into() };
+            b.d.board.ticket_mut(b.worker).unwrap().tags.push(tag.clone());
+            b.d.board.column_mut("IN PROGRESS").unwrap().settings.on_merged = Some("DONE".into());
+            let (destination, other) = if local { ("DONE", "MERGED") } else { ("MERGED", "DONE") };
+            let gated = if blocked { destination } else { other };
+            b.d.board.column_mut(gated).unwrap().settings.blocked_tags.push(tag);
+            if local {
+                // The local merge completion path is shared by the train and the person.
+                b.d.move_on_merged(b.worker);
+                assert_eq!(b.d.merged_out_of.contains_key(&b.worker), !blocked);
+            } else {
+                let open = vec![pr(1, PrState::Open, "h1", &[])];
+                let merged = vec![pr(1, PrState::Merged, "h1", &[])];
+                assert_eq!(arrive(&mut b, &open, merged), !blocked);
+                assert_eq!(b.d.forge.sets[&b.worker][0].state, PrState::Merged);
+            }
+            assert_eq!(column(&b), if blocked { "IN PROGRESS" } else { destination });
+        }
+    }
+}
+
 /// The simbly board's T-467: the first MR reached production while the
 /// worker's second turn ran. The card stays; the turn's end releases the
 /// held deployment on the next pass, with no second deployment edge.

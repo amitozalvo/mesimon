@@ -655,6 +655,7 @@ fn the_settings_table_names_every_field_a_column_has() {
         requires_pipeline: true,
         arrives_on: Arrival::Deployed,
         arrives_env: Some("staging".into()),
+        blocked_tags: vec![crate::board::TagRef { group: 1, name: "BUG".into() }],
         requires_ticked: true,
         reclaim: true,
         free_worktree: true,
@@ -2257,6 +2258,12 @@ fn tag_proposal_e6_undo_preserves_edits_and_wearers() {
     fx.board.tickets[0].archived = serde_json::from_value(json!({"at":"@0"})).unwrap();
     assert!(matches!(status(&u, 0, &fx.world()), Status::Held(_)));
     fx.board.tickets.clear();
+    fx.board.columns[0]
+        .settings
+        .blocked_tags
+        .push(crate::board::TagRef { group: 2, name: "QA".into() });
+    assert!(matches!(status(&u, 0, &fx.world()), Status::Held(_)));
+    fx.board.columns[0].settings.blocked_tags.clear();
     fx.board.set_tag_color(2, "QA", 3).unwrap();
     assert!(matches!(status(&u, 0, &fx.world()), Status::Held(_)));
     fx.board.forget_tag(2, "QA");

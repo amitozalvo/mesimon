@@ -543,6 +543,26 @@ fn agent_board_tools_tier_and_collisions() {
         json!([{"name": "BUG", "group": 1}, {"name": "FEAT", "group": 1}, {"name": "P1", "group": 2}])
     );
 
+    // Only the destination that selected BUG holds this ticket.
+    let mut settings =
+        board_of(c.request(Command::Snapshot)).column("REVIEW").unwrap().settings.clone();
+    settings.blocked_tags.push(mesimon_core::board::TagRef { group: 1, name: "BUG".into() });
+    assert!(matches!(
+        c.request(Command::SetColumnSettings { name: "REVIEW".into(), settings }),
+        Response::Ok
+    ));
+    assert!(!allowed_now(&mut shim).contains(&"REVIEW".to_owned()));
+    assert!(shim.call_err("move_ticket", json!({"to_column": "REVIEW"})).contains("BUG"));
+    let mut settings =
+        board_of(c.request(Command::Snapshot)).column("REVIEW").unwrap().settings.clone();
+    settings.blocked_tags.clear();
+    assert!(matches!(
+        c.request(Command::SetColumnSettings { name: "REVIEW".into(), settings }),
+        Response::Ok
+    ));
+
+    assert!(allowed_now(&mut shim).contains(&"REVIEW".to_owned()));
+
     // ---- no tool reads a session, at any tier ---------------------------
     let mut listed = shim.call_ok("list_board", json!({}));
     // The daemon's binary path (T-941) is the checkout's, whose folder a

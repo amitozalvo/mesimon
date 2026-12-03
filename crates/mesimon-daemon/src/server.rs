@@ -14523,7 +14523,9 @@ impl Daemon {
             .sorted_columns()
             .into_iter()
             .filter(|c| {
-                c.name != t.column && (!c.settings.requires_ticked || self.open_boxes(id) == 0)
+                c.name != t.column
+                    && c.settings.blocking_tag(t).is_none()
+                    && (!c.settings.requires_ticked || self.open_boxes(id) == 0)
             })
             .map(|c| c.name.clone())
             .collect()
@@ -15544,6 +15546,9 @@ impl Daemon {
         unmerged: impl Fn() -> Option<String>,
         read: Reading,
     ) -> Option<String> {
+        if let Some(tag) = self.board.column(dest)?.settings.blocking_tag(self.board.ticket(id)?) {
+            return Some(format!("{dest} blocks entry while this ticket has ‘{}’", tag.name));
+        }
         if let Some(why) = self.merge_pipeline_gate(id, dest, unmerged, read) {
             return Some(why);
         }

@@ -176,6 +176,12 @@ Import** does the same: tags this board lacks are added and its own keep their c
 columns are replaced only when every ticket here keeps its column, otherwise the row names the
 ticket that would not. Either way the other board's files are read, never written.
 
+To hold tickets for manual verification, open the **DONE** column’s settings and choose
+**Coming in › Block entry with tags**. Press Enter on each registered tag that should block
+entry. For example, a ticket tagged **Manual verification** stays in its current column when
+someone tries to move it to DONE. Remove that tag or replace it with **Verified** in the same
+group, then retry the move. An automatic move checks the same rule on its destination.
+
 `/` searches. Type any part of a ticket's title, its key, its column or a tag it wears and the
 list narrows as you go; `ctrl-n` / `ctrl-p` walk it, `enter` puts the cursor on that card, `esc`
 leaves the board where it was. Archived tickets are in the list, ranked under every live one and
