@@ -89,8 +89,14 @@ impl Daemon {
             else {
                 continue;
             };
-            if from == "sending" && to == "delivery_unknown" {
+            if from == "sending" && matches!(to, "queued" | "delivery_unknown") {
                 expired_frame.clone_from(&r.frame);
+                if to == "queued" {
+                    r.frame = None;
+                    r.pane = None;
+                    r.sent_ms = None;
+                    r.wire_key = None;
+                }
             }
             if let Some(fid) = frame {
                 r.frame = Some(fid.into());
@@ -683,6 +689,44 @@ impl Daemon {
             }
         }
         self.set_batch(&b, "sending", "delivery_unknown", None);
+    }
+
+    /// A terminal report belongs only to the active Submit in its original pane.
+    /// A known refusal can retry through the normal composer and authority checks.
+    pub(in crate::server) fn hand_submit_failed(
+        &mut self,
+        id: Uuid,
+        frame: &str,
+        refused: bool,
+    ) -> bool {
+        let Some(s) = self.board.session(id) else { return false };
+        let Some(op) = self.board.ticket(s.ticket).and_then(|t| {
+            t.open_hands
+                .iter()
+                .filter(|h| h.status == "sending")
+                .filter_map(|h| h.responses.last())
+                .find(|r| r.frame.as_deref() == Some(frame))
+                .map(|r| r.operation)
+        }) else {
+            return false;
+        };
+        let Some(b) = self.batch(s.ticket, op) else { return false };
+        if b.dest.session != id
+            || b.pane != s.pane_key
+            || !self.asker_available(&b)
+            || !self.answer_attempts.contains_key(&op)
+            || !self.mod_frame_handed(id, frame)
+        {
+            return false;
+        }
+        if refused {
+            self.crown_submit_refused.insert(id);
+        }
+        let status = if refused { "queued" } else { "delivery_unknown" };
+        if self.set_batch(&b, "sending", status, None) {
+            self.answer_attempts.remove(&op);
+        }
+        true
     }
 
     pub(in crate::server) fn answer_evidence(

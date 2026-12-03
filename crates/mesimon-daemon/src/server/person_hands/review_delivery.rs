@@ -1012,3 +1012,237 @@ fn a_crown_wake_uses_the_landing_sample_and_excludes_the_hand_until_its_own_rece
     assert!(d.hand_workers.is_empty());
     assert_eq!(member_stamps(&d, crown, op)[0].2, "queued");
 }
+
+fn mod_clarify(
+    dir: &std::path::Path,
+    plain: bool,
+) -> (Daemon, Batch, std::sync::mpsc::Receiver<Msg>) {
+    let (mut d, _, rx) = daemon(dir);
+    let rec = &mut d.board.sessions[0];
+    let (ticket, sid) = (rec.ticket, rec.id);
+    rec.road = Road::Mod;
+    rec.claude_session_id = Some(Uuid::new_v4());
+    rec.pane_key = Some("100:%1".into());
+    rec.confidence = Confidence::High;
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    d.queued.clear();
+    d.mod_next(sid, None, Some("100:%1".into()), vec!["submit".into()]);
+    let id = if plain {
+        let Response::AgentHandReceipt { id, .. } = d.raise_person_hand(
+            &Principal::Agent { session: sid },
+            sid,
+            ticket,
+            "Which stock?",
+            now_ms(),
+        ) else {
+            panic!("plain hand")
+        };
+        id
+    } else {
+        open_ask(&mut d, sid, ticket, "Which stock?", json!({"kind":"question","why":"Print."}))
+    };
+    let op = Uuid::new_v4();
+    let mut input = answer(&id, "clarify", "Which printer?", None);
+    input.revision = d.board.ticket(ticket).unwrap().open_hands[0].revision;
+    let response = d.send_hand_answers(ticket, op, vec![input]);
+    assert!(matches!(response, Response::HandReceipt { .. }), "{response:?}");
+    let b = d.batch(ticket, op).unwrap();
+    (d, b, rx)
+}
+
+fn hand_submit_report(d: &mut Daemon, sid: Uuid, fid: &str, outcome: &str) {
+    d.on_mod_submit(
+        sid,
+        &HookFrame {
+            session: sid.to_string(),
+            event: "ModSubmit".into(),
+            reason: Some(fid.into()),
+            pane: Some("100:%1".into()),
+            road: Road::Mod,
+            payload: json!({"outcome":outcome}),
+        },
+    );
+}
+
+fn take_hand_submit(d: &mut Daemon, b: &Batch) -> String {
+    let sid = b.dest.session;
+    let pane = d.board.session(sid).unwrap().pane_key.clone();
+    d.answer_probed(b.clone(), pane.clone(), Probe::Native);
+    let frames = d.mod_unhanded(sid);
+    assert_eq!(frames.len(), 1);
+    assert!(matches!(d.mod_next(sid, None, pane, vec!["submit".into()]),
+        Response::ModFrames { frames } if frames.len() == 1));
+    frames[0].clone()
+}
+
+#[test]
+fn refused_hand_submit_releases_the_seat_and_fences_the_guarded_paste_retry() {
+    for outcome in ["rejected", "dropped"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, b, rx) = mod_clarify(dir.path(), false);
+        let sid = b.dest.session;
+        let frame = take_hand_submit(&mut d, &b);
+        hand_submit_report(&mut d, sid, &frame, outcome);
+        assert!(!d.hand_input_reserved(sid), "{outcome} still holds input");
+        assert!(!d.answer_attempts.contains_key(&b.operation));
+        assert_eq!(member_stamps(&d, b.ticket, b.operation)[0], (None, None, "queued".into()));
+        assert!(!d.submits_here(sid));
+        assert!(d.ready_for_answer(&b));
+        d.drain_hand_answers();
+        let Msg::AnswerProbed(retry, pane, probe) =
+            rx.recv_timeout(Duration::from_secs(3)).unwrap()
+        else {
+            panic!("expected guarded composer probe after {outcome}")
+        };
+        assert_eq!(retry.operation, b.operation);
+        assert!(!matches!(probe, Probe::Native));
+        d.finish_answer_probe(retry, pane, Probe::Pane("%1".into()));
+        // Same operation, now owned by the physical worker. Neither a duplicate
+        // refusal nor a late entered report owns this attempt.
+        for old in [outcome, "entered"] {
+            hand_submit_report(&mut d, sid, &frame, old);
+            assert_eq!(member_stamps(&d, b.ticket, b.operation)[0].2, "sending");
+        }
+        d.answer_evidence(sid, Some(&b.words), None, false);
+        assert_eq!(member_stamps(&d, b.ticket, b.operation)[0].2, "waiting");
+    }
+}
+
+#[test]
+fn unread_hand_submit_requires_explicit_resend_and_old_frame_cannot_settle_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, b, _rx) = mod_clarify(dir.path(), false);
+    let sid = b.dest.session;
+    let old = take_hand_submit(&mut d, &b);
+    hand_submit_report(&mut d, sid, &old, "unread");
+    assert_eq!(member_stamps(&d, b.ticket, b.operation)[0].2, "delivery_unknown");
+    assert!(!d.hand_input_reserved(sid));
+    assert!(d.submits_here(sid));
+    d.drain_hand_answers();
+    assert!(d.hand_workers.is_empty() && d.mod_unhanded(sid).is_empty());
+    let op = Uuid::new_v4();
+    assert!(matches!(d.resend_answers(b.ticket, b.operation, op, false), Response::Err { .. }));
+    assert!(matches!(
+        d.resend_answers(b.ticket, b.operation, op, true),
+        Response::HandReceipt { .. }
+    ));
+    let next = d.batch(b.ticket, op).unwrap();
+    let new = take_hand_submit(&mut d, &next);
+    for outcome in ["rejected", "entered", "dropped"] {
+        hand_submit_report(&mut d, sid, &old, outcome);
+        assert_eq!(member_stamps(&d, b.ticket, op)[0].2, "sending");
+        assert!(d.hand_input_reserved(sid) && d.submits_here(sid));
+    }
+    hand_submit_report(&mut d, sid, &new, "entered");
+    assert_eq!(member_stamps(&d, b.ticket, op)[0].2, "waiting");
+}
+
+#[test]
+fn crown_merge_preserves_one_notice_across_a_hand_reservation() {
+    merge_during_hand(false);
+}
+
+#[test]
+fn train_merge_preserves_one_notice_across_a_plain_hand_reservation() {
+    merge_during_hand(true);
+}
+
+fn merge_during_hand(train: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, b, rx) = mod_clarify(dir.path(), train);
+    let (ticket, sid) = (b.ticket, b.dest.session);
+    let repo = d.paths.repo_root.clone();
+    crate::testrepo::init(&repo, ".gitignore", ".mesimon/\n");
+    let base = worktree::branch_tip(&repo, "main");
+    crate::testrepo::run(&repo, &["checkout", "-qb", "topic"]);
+    crate::testrepo::commit(&repo, "work.txt", "work", "work");
+    let tip = worktree::branch_tip(&repo, "topic");
+    crate::testrepo::run(&repo, &["checkout", "-q", "main"]);
+    d.board.merge_into = MergeInto::Main;
+    d.base_branch = Some("main".into());
+    d.worktrees.insert(
+        ticket,
+        Binding::new(
+            dir.path().join("topic"),
+            "topic".into(),
+            base.clone(),
+            tip.clone(),
+            BindingStatus::Attached,
+        ),
+    );
+    d.wt_agg.insert(
+        ticket,
+        worktree::Aggregate {
+            ahead: 1,
+            tip: tip.clone(),
+            base_tip: base.clone(),
+            ..Default::default()
+        },
+    );
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    let client = Arc::new(Mutex::new(socket));
+    let crown_sid = Uuid::new_v4();
+    if train {
+        d.train.arm(&client, true);
+        assert!(d.train_plan().merge.contains(&ticket));
+    } else {
+        let crown = Ulid::new();
+        let mut t = worker_ticket(crown, "IN PROGRESS", "b");
+        t.short_key = "T-2".into();
+        d.board.tickets.push(t);
+        d.board.crown = Some(crown);
+        d.board.crown_mode = CrownMode::Autonomous;
+        let mut s = d.board.sessions[0].clone();
+        s.id = crown_sid;
+        s.ticket = crown;
+        d.board.sessions.push(s);
+    }
+    let crown_merge = |d: &mut Daemon| {
+        d.handle_agent(
+            crown_sid,
+            Command::AgentMergeTicket { key: "T-1".into(), seen: Some(d.seen_token(ticket)) },
+        )
+    };
+    let assert_held = |d: &mut Daemon| {
+        if train {
+            assert!(!d.train_pass(), "train acted while the plain clarify owned the seat");
+            assert_eq!(d.train_seat(ticket), Seat::Busy);
+        } else {
+            let r = crown_merge(d);
+            assert!(matches!(&r, Response::Err { message } if message.contains("hand")), "{r:?}");
+        }
+        assert_eq!(worktree::branch_tip(&repo, "main"), base);
+        assert!(d.mod_unhanded(sid).is_empty());
+    };
+    d.drain_hand_answers();
+    assert_eq!(d.hand_workers[&sid], HandWorker::Probe(b.operation));
+    assert_held(&mut d);
+    let Msg::AnswerProbed(batch, pane, probe) = rx.recv_timeout(Duration::from_secs(3)).unwrap()
+    else {
+        panic!("expected hand probe")
+    };
+    d.finish_answer_probe(batch, pane.clone(), probe);
+    let frame = d.mod_unhanded(sid)[0].clone();
+    assert!(matches!(d.mod_next(sid, None, pane, vec!["submit".into()]),
+        Response::ModFrames { frames } if frames.len() == 1));
+    assert_held(&mut d);
+    hand_submit_report(&mut d, sid, &frame, "entered");
+    assert_eq!(member_stamps(&d, ticket, b.operation)[0].2, "waiting");
+    if train {
+        assert!(d.train_pass(), "a settled plain clarify lets the train merge");
+        d.train_pass();
+    } else {
+        let r = crown_merge(&mut d);
+        assert!(matches!(&r, Response::AgentMerged { notice, .. } if notice == "sent"), "{r:?}");
+        assert!(matches!(crown_merge(&mut d), Response::Err { .. }));
+    }
+    assert_eq!(worktree::branch_tip(&repo, "main"), tip);
+    let owed = &d.owed[&sid];
+    assert!(owed.notice && owed.asked == Some(TurnAsk::Merge));
+    let notice = owed.frame.clone().unwrap();
+    assert_eq!(d.mod_unhanded(sid), vec![notice.clone()]);
+    let pane = d.board.session(sid).unwrap().pane_key.clone();
+    assert!(matches!(d.mod_next(sid, Some(frame), pane.clone(), vec!["submit".into()]),
+        Response::ModFrames { frames } if frames.len() == 1 && frames[0]["id"] == notice));
+    assert!(matches!(d.mod_next(sid, Some(notice), pane, vec!["submit".into()]), Response::Ok));
+}

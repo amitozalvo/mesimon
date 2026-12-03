@@ -59771,3 +59771,21 @@ combined prompt would credit a delivery the provider never confirmed as its own.
 Exact hand evidence, the explicit duplicate-confirmed resend and the six sender
 pairs without a hand keep their existing contracts. The agy rig's
 `crown-wake-clarify` case checks separate native inputs and same-hand renewal.
+
+## A hand delivery can hold a merge before its one-shot notice (T-1677, cold review)
+
+On 8cd1c222 the crown could fast-forward a branch and then fail its only
+merged notice at the hand's pane guard. The train could do the same for a
+plain hand once the person asked back. A merge that will tell the worker
+now waits before fast-forwarding while the hand owns the notice pane.
+The train reads that reservation in its seat and plan, so a transient hold
+does not become a remembered Git refusal. The existing train policy resumes
+when the hand releases input, including a plain clarification in waiting.
+
+A dropped or rejected native hand Submit names the frame the bridge took.
+The writer retires that attempt immediately and sends the same queued answer
+through the ordinary readiness, authority and composer checks. Clearing the
+old frame and delivery stamps fences its callbacks during the retry. An
+unread report reaches the existing delivery-unknown state immediately and
+requires the person's duplicate-confirmed resend. Losing the report entirely
+still uses the ordinary receipt timeout.

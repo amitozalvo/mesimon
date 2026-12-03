@@ -9054,6 +9054,9 @@ impl Daemon {
             }
             return false;
         }
+        if self.hand_submit_failed(id, fid, refused) {
+            return refused;
+        }
         // The crown's wake refused (T-936): owed again, and the seat's next
         // wake goes by the guarded paste road (a person in the pane or a
         // draft waits) until its next prompt. Never pasted from here. Before
@@ -18276,6 +18279,18 @@ impl Daemon {
                 notified: false,
             };
         }
+        // The notice is one-shot after the fast-forward. Wait before changing Git
+        // if this merge will notify a seat that still owns a hand delivery.
+        if self.hand_reserves_merge_pane(id)
+            && (!by.is_human() || self.board.live_agent(id).is_some_and(|s| s.started_by.is_some()))
+            && self.merged_notice_wanted()
+        {
+            return Response::Merge {
+                outcome: MergeOutcome::Refused,
+                detail: "hand answer is being delivered — the merge can run when input is free".into(),
+                notified: false,
+            };
+        }
         let workspace = self.worktrees.get(&id).is_some_and(|b| b.is_workspace());
         // A single-repo branch lands on the root's default branch; a
         // workspace leg on its own base (T-368), so a folder root with no
@@ -19329,11 +19344,17 @@ impl Daemon {
         self.forge.fresh(ticket, turn_end, || self.named_prs(ticket).into_all())
     }
 
+    fn hand_reserves_merge_pane(&self, ticket: ulid::Ulid) -> bool {
+        (!self.hand_workers.is_empty() || !self.answer_attempts.is_empty())
+            && self.board.pane_target(ticket).is_some_and(|s| self.hand_input_reserved(s.id))
+    }
+
     /// The ticket's seat as the train reads it, words owed included: the
     /// one reading the pass, the crown's hold and `get_ticket`'s merge share
     /// (T-809).
     pub(super) fn train_seat(&self, ticket: ulid::Ulid) -> mesimon_core::train::Seat {
-        let owed = self.owed.values().any(|o| o.ticket == ticket);
+        let owed =
+            self.owed_on(ticket) || (self.train.notice() && self.hand_reserves_merge_pane(ticket));
         mesimon_core::train::seat(&self.board, ticket, owed)
     }
 
@@ -19346,8 +19367,11 @@ impl Daemon {
         let conflict_asked = self.train.conflict_asked();
         let fused: std::collections::HashSet<ulid::Ulid> =
             self.train.fused_tickets().copied().collect();
-        let owed: std::collections::HashSet<ulid::Ulid> =
+        let mut owed: std::collections::HashSet<ulid::Ulid> =
             self.owed.values().map(|o| o.ticket).collect();
+        if self.train.notice() {
+            owed.extend(flags.keys().copied().filter(|&t| self.hand_reserves_merge_pane(t)));
+        }
         let mut plan = mesimon_core::train::plan(&mesimon_core::train::Input {
             board: &self.board,
             flags: &flags,
