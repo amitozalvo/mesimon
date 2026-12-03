@@ -24,7 +24,7 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
         return Ok(());
     }
     match protocol {
-        1 | MCP_PROTOCOL => Ok(()),
+        1..=MCP_PROTOCOL => Ok(()),
         0 => match command {
             Command::AgentGetTicket { full } => {
                 *full = true;
@@ -73,13 +73,13 @@ impl Daemon {
         protocol: u32,
         stream: &Arc<Mutex<UnixStream>>,
     ) -> Response {
-        if !matches!(env.principal, Principal::Agent { .. }) {
+        let Principal::Agent { session } = env.principal else {
             return self.handle(env, stream);
-        }
+        };
         if let Err(message) = prepare(protocol, &mut env.command) {
             return Response::Err { message: message.into() };
         }
-        let response = self.handle(env, stream);
+        let response = self.handle_agent_for_reader(session, env.command, protocol);
         if protocol >= 1 {
             return response;
         }
@@ -112,8 +112,7 @@ pub(super) fn wire_reply(
     // A deferred operation can turn into a refusal after its automatic
     // delivery was reserved. Downgrading can likewise turn a receipt into
     // an error. Release either reservation before writing the refusal.
-    let downgrade =
-        |inner| if protocol < MCP_PROTOCOL { downgrade_ambiguous(inner) } else { inner };
+    let downgrade = |inner| if protocol < 2 { downgrade_ambiguous(inner) } else { inner };
     match response {
         Response::CrownRules { rules, notes, inner } => {
             let inner = downgrade(*inner);
@@ -206,11 +205,13 @@ mod tests {
             );
             assert!(!told);
         }
-        let (modern, told) = wire(ambiguous(), MCP_PROTOCOL);
-        assert!(
-            matches!(modern, Response::CrownRules { inner, .. } if matches!(*inner, Response::AgentBoardAskUnknown {..}))
-                && told
-        );
+        for protocol in [2, MCP_PROTOCOL] {
+            let (modern, told) = wire(ambiguous(), protocol);
+            assert!(
+                matches!(modern, Response::CrownRules { inner, .. } if matches!(*inner, Response::AgentBoardAskUnknown {..}))
+                    && told
+            );
+        }
         let (refused, told) = wire(Response::Err { message: "paste failed".into() }, MCP_PROTOCOL);
         assert!(matches!(refused, Response::Err { message } if message == "paste failed") && !told);
     }

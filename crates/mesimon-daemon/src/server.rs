@@ -10963,6 +10963,15 @@ impl Daemon {
     }
 
     fn handle_agent(&mut self, session: uuid::Uuid, cmd: Command) -> Response {
+        self.handle_agent_for_reader(session, cmd, 0)
+    }
+
+    fn handle_agent_for_reader(
+        &mut self,
+        session: uuid::Uuid,
+        cmd: Command,
+        protocol: u32,
+    ) -> Response {
         if !mcp::agent_allows(&cmd) {
             return Response::Err { message: "not available to an agent session".into() };
         }
@@ -11158,7 +11167,7 @@ impl Daemon {
                             self.crown_reads(&mut view, target);
                             if !full {
                                 view.compact();
-                                if target != ticket && view.notes.len() > 5 {
+                                if protocol >= 3 && target != ticket && view.notes.len() > 5 {
                                     let omitted = view.notes.len() - 5;
                                     view.notes.drain(..omitted);
                                     view.notes_omitted = Some(omitted);

@@ -2049,7 +2049,9 @@ pub(in crate::server) mod ledger_tests {
         );
         for full in [false, true] {
             let read = Command::AgentReadTicket { key: "T-2".into(), plan: false, full };
-            let Response::AgentTicket { ticket } = b.d.handle_agent(sid, read) else {
+            let Response::AgentTicket { ticket } =
+                b.d.handle_agent_for_reader(sid, read, mesimon_core::command::MCP_PROTOCOL)
+            else {
                 panic!("crown keyed read")
             };
             assert_eq!(ticket.notes_omitted, (!full).then_some(1));

@@ -87,7 +87,8 @@ pub struct Envelope {
 /// Zero (including an absent field) is the unversioned beta.13 contract.
 /// One adds compact ticket receipts, optional vocabulary and crown-rule blocks.
 /// Two adds `Response::AgentBoardAskUnknown` for ambiguous peer-board sends.
-pub const MCP_PROTOCOL: u32 = 2;
+/// Three understands a shortened note index and its `notes_omitted` count.
+pub const MCP_PROTOCOL: u32 = 3;
 
 /// Per-request capabilities: MCP opens a new socket for every call, and a
 /// daemon can be replaced between calls. Older daemons ignore this field.

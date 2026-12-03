@@ -1294,7 +1294,7 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let mut shim = Shim::start(&h.paths.orch_sock(), sid);
     let mut ids = Vec::new();
-    for count in [0, 5, 179] {
+    for count in [0, 5, 6, 179] {
         while ids.len() < count {
             let text = if ids.is_empty() {
                 "# Brief\n\n## Summary\n- [ ] investigate".into()
@@ -1312,6 +1312,39 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
         let full = shim.call_ok("get_ticket", json!({"key": key, "full": true}));
         let all = full["notes"].as_array().unwrap();
         assert_eq!(json!(all.iter().map(|r| &r["id"]).collect::<Vec<_>>()), json!(ids));
+        if count == 6 {
+            // A surviving pre-tail shim deserializes the daemon reply and drops unknown fields.
+            if let Some(old) = std::env::var_os("MESIMON_TEST_OLD_MCP_BIN") {
+                let mut child = Proc::new(old)
+                    .args(["mcp", "--sock"])
+                    .arg(h.paths.orch_sock())
+                    .args(["--session", &sid.to_string(), "--call", "get_ticket"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(child.stdin.take().unwrap(), "{}", json!({"key": key})).unwrap();
+                let output = child.wait_with_output().unwrap();
+                assert!(output.status.success());
+                let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let old: Value =
+                    serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(old["notes"], full["notes"], "old shim must show all six notes");
+                assert!(old.get("notes_omitted").is_none());
+            }
+            for protocol in [None, Some(1), Some(2)] {
+                let old = compatibility_call(
+                    &mut c,
+                    sid,
+                    Command::AgentReadTicket { key: key.clone(), full: false, plan: false },
+                    protocol,
+                );
+                let read = &old["ticket"];
+                assert_eq!(read["notes"], full["notes"], "protocol {protocol:?}");
+                assert!(read.get("notes_omitted").is_none());
+                assert_eq!(read.get("description").is_some(), protocol.is_none());
+            }
+        }
         let omitted = count.saturating_sub(5);
         assert_eq!(compact["notes"].as_array().unwrap().len(), count - omitted);
         assert_eq!(compact["notes"], json!(all[omitted..]));
@@ -1320,7 +1353,7 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
         for field in ["seen", "asked", "told_hand", "state"] {
             assert_eq!(compact.get(field), full.get(field));
         }
-        if omitted > 0 {
+        if count == 179 {
             assert_eq!(compact["summary"]["rows"][0]["text"], "investigate");
             assert!(matches!(
                 c.request(Command::WriteNote {

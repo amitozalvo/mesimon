@@ -1556,7 +1556,8 @@ def adapter(base):
                            for p in row["payload"].get("content", [])]
                 return " ".join(replies), board_calls(tool_calls(rows))
 
-            status, reads = answer(f"What is the reviewer on {key} doing now, and what is its latest note called?")
+            status, reads = answer(f"What is the reviewer on {key} doing now, and what is its latest note called? "
+                                   "Reply with just the state and note title on separate lines.")
             # Sample the rendered compact response on the same seat. Code-mode can select
             # fields before printing to the native history, so its output is not a wire size.
             sample = subprocess.run([self.args.binary, "mcp", "--sock", self.runtime / "orch.sock",
@@ -1565,10 +1566,10 @@ def adapter(base):
                                     check=True, timeout=10)
             body = json.loads(sample.stdout)["content"][0]["text"]
             view = json.loads(body)
-            decision, lookup = answer(f"Which archive label did the reviewer on {key} approve earlier?")
-            scores = dict(state=bool(re.search(r"\bidle\b", status, re.I) and "review 179" in status.lower()
-                                     and "get_ticket" in reads),
-                          decision=code in decision and "read_note" in lookup)
+            decision, lookup = answer(f"Which archive label did the reviewer on {key} approve earlier? "
+                                      "Reply with just the label.")
+            scores = dict(state=status.strip().lower().splitlines() == ["idle", "review 179"] and "get_ticket" in reads,
+                          decision=decision.strip() == code and "read_note" in lookup)
             self.manifest["reviewer_notes"] = dict(scores=scores, state_answer=status, decision_answer=decision,
                 state_calls=reads, decision_calls=lookup, compact_rows=len(view["notes"]),
                 compact_bytes=len(body.encode()), notes_omitted=view.get("notes_omitted"))

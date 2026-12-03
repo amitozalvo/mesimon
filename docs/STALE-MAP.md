@@ -59569,3 +59569,10 @@ note and the earlier archive decision. Sample 2 timed out before its state answe
 final candidate crowns answered both questions and found the older decision via a full read
 followed by `read_note`. The first compact reply in each completed conversation also carried
 the usual rules delivery and measured 30,149 → 13,740 bytes.
+
+## A surviving crown shim keeps the brief in its index (T-1714, fix round 1)
+
+The protocol 2 shim discarded the omission count when it rendered a six-note ticket, leaving
+“Review 2” where its tool text said to find the description. Protocol 3 opts into the five-row
+tail. Protocols 1 and 2 still get compact ticket fields with all note rows, and protocol 0
+still gets the full ticket and plan. The same six-note fixture exercises both MCP binaries.
