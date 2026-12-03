@@ -611,7 +611,7 @@ export function TicketHands({ store, ticket }) {
   const hands = store.currentHands(ticket) || [];
   const box = useRef();
   const visible = hands.filter(h => !ticket?.agent || h.earlier_conversation ||
-    h.session !== ticket.agent.session || !store.chatShown);
+    h.session !== ticket.agent.session);
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;

@@ -7334,12 +7334,16 @@ async function handsFlow(browser, engineName, size, viewport) {
     assert.match(await page.locator("#needs-sheet").textContent(), /Keep the Hebrew screenshot\?/);
     await page.keyboard.press("Escape");
     await page.locator("#needs-sheet").waitFor({ state: "detached" });
-    // Not on the Chat tab: no bar, and the tab counts what waits.
+    // Terminal shows the preview while Chat keeps the waiting hands.
     await page.locator("#tab-terminal").click();
+    await page.locator("#preview").waitFor();
     await until(page, () => !document.querySelector("#hand-bar"));
+    assert.equal(await page.locator(".pane-transcript [data-hand]").count(), 0, "no raised-hand cards in Terminal");
     assert.equal(await page.locator("#tab-chat .tab-count-hand").textContent(), "4");
     await page.locator("#tab-chat").click();
     await bar.waitFor();
+    await page.locator('.ticket-hands [data-hand="former"]').waitFor();
+    await page.locator('#chat [data-hand="h4"]').waitFor();
     // Lower the rest, leave and come back: no bar, and every lowered hand
     // still in the conversation.
     await page.evaluate(() => {

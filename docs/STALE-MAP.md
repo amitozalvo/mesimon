@@ -59882,3 +59882,12 @@ group 9 as private, which let a receiving board admit a ticket the owner had blo
 
 Undo explains a retained tag against the resulting board. When Undo clears the column rule
 but keeps a tag the person tinted, its receipt names the edit that kept the tag.
+
+## Mesophon keeps raised-hand cards out of Terminal (T-1735, 2026-12-03)
+
+The hand bar already hid on Terminal, but the ticket-level hand list rendered
+five cards there in the phone fixture. The ticket page now mounts those cards
+in Chat and on tickets without an agent. The Chat tab still counts waiting hands
+while Terminal is open. The browser regression switches to Terminal with active
+hands, checks that the preview is visible and the cards are absent, then returns
+to Chat and finds both a current hand and a hand from an earlier session.

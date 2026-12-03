@@ -880,7 +880,7 @@ export function Detail({ store, bp }) {
               ${store.startsAgents && store.live && html`<${HostPick} store=${store} ticket=${ticket} />`}
             </div>`}
             ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
-            <${TicketHands} store=${store} ticket=${ticket} />
+            ${(!agent || store.chatShown) && html`<${TicketHands} store=${store} ticket=${ticket} />`}
             <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} />
             ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
           </div>
