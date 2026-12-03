@@ -1786,6 +1786,8 @@ fn draw_preview(
                             block_words(app, rec.id, *key, rows.len(), last);
                         }
                     }
+                    let y = area.y + transcript_end as u16 - 1;
+                    pill = foot_pill(app, rec.id, *key, vis, area.width as usize).map(|p| (y, p));
                     (shown, true)
                 }
                 Some((key, rows, false)) => {
@@ -1821,23 +1823,13 @@ fn draw_preview(
                 lines.extend(margin(shown));
             }
             lines.resize(transcript_end, Line::default());
-            if let Some((key, rows, true)) = doc.as_ref().filter(|_| !revealing) {
-                let y = area.y + lines.len() as u16 - 1;
-                pill = foot_pill(app, rec.id, *key, rows.len(), area.width as usize)
-                    .map(|p| (y, p));
-            }
         }
         if let Some(w) = word {
             lines[0] = heading(w, sub);
         }
         f.render_widget(Paragraph::new(lines), area);
         if let Some((y, p)) = pill.take().filter(|_| app.rail_hand().is_none()) {
-            // Keep the pill above the pane. When that would cover the
-            // faded row's words, the centre of PREVIEW has room for it.
-            let rect = foot_pill_rect(area, y, &p);
-            let covers_words = has_conversation
-                && (rect.x..rect.right()).any(|x| f.buffer_mut()[(x, y)].symbol() != " ");
-            draw_foot_pill(f, app, area, if covers_words { area.y } else { y }, p);
+            draw_foot_pill(f, app, area, y, p);
         }
         let foot_y = area.bottom() - drawn_n as u16;
         let window_rows = zone_h - top_n;
@@ -2034,10 +2026,9 @@ fn draw_preview(
                     )));
                 }
                 lines.extend(shown);
-                let y = area.y + lines.len() as u16;
-                if drawn && !revealing {
-                    pill = foot_pill(app, rec.id, key, rows.len(), area.width as usize)
-                        .map(|p| (y, p));
+                if drawn {
+                    let y = area.bottom() - reserve as u16;
+                    pill = foot_pill(app, rec.id, key, vis, area.width as usize).map(|p| (y, p));
                 }
                 // The parked transcript reserves its last zone row for the
                 // pill. Anchor the draft below that row, including at the tail
@@ -5124,11 +5115,11 @@ fn foot_pill(
     app: &App,
     rec_id: uuid::Uuid,
     key: u64,
-    total: usize,
+    revealed: usize,
     width: usize,
 ) -> Option<Line<'static>> {
     let messages = app.page_transcripts.get(&rec_id)?.messages();
-    if app.preview.drawn_rows(key).is_none_or(|rows| rows.end >= total) {
+    if app.preview.drawn_rows(key).is_none_or(|rows| rows.end >= revealed) {
         if app.page_unseen.get().is_some_and(|(k, _)| k == key) {
             app.page_unseen.set(None);
         }
@@ -5184,19 +5175,20 @@ fn unseen(messages: &[crate::transcript::Message], mark: (u64, usize)) -> usize 
 /// Draws `pill` centred on row `y` of `area`, over what the zone drew
 /// there, and makes it the `end` key for the mouse. Under the pointer its
 /// ground lightens, as Claude Code's does (`Theme::pill`).
-fn foot_pill_rect(area: Rect, y: u16, pill: &Line<'static>) -> Rect {
+fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'static>) {
     let width = (super::spans_width(&pill.spans) as u16).min(area.width);
     let x = area.x + (area.width - width) / 2;
-    Rect { x, y, width, height: 1 }
-}
-
-fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'static>) {
-    let rect = foot_pill_rect(area, y, &pill);
+    let rect = Rect { x, y, width, height: 1 };
     let hovered = app.prefs.mouse
         && app
             .pointer
             .get()
             .is_some_and(|(x, y)| rect.contains(ratatui::layout::Position { x, y }));
+    // The occupied cells belong to the button, including any link marks
+    // from the transcript passing behind it.
+    for x in rect.left()..rect.right() {
+        f.buffer_mut()[(x, y)].reset();
+    }
     f.render_widget(Paragraph::new(pill.style(app.theme.pill(hovered))), rect);
     app.hits.borrow_mut().record(rect, crate::mouse::Target::PreviewEnd);
 }

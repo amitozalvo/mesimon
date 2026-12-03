@@ -347,6 +347,120 @@ fn a_press_or_a_reader_elsewhere_has_every_row_there_at_once() {
     }
 }
 
+// The foot of the transcript window is the row immediately above tmux's
+// decorative edge. The button's centre is also the mouse target.
+fn live_pill(app: &App, frame: &[String], label: &str) -> (usize, usize) {
+    use crate::mouse::{Hit, Target};
+    let (x, y) = spot_of(frame, label);
+    assert!(matches!(
+        app.hits.borrow().at(x, y),
+        Hit::Spot(spot) if spot.target == Target::PreviewEnd
+    ));
+    let pane = app.live_rect.get().expect("tmux pane");
+    (usize::from(y), usize::from(pane.y - 1))
+}
+
+#[test]
+fn live_jump_pill_stays_at_the_foot_over_long_blank_and_short_rows() {
+    let words = (0..20)
+        .map(|i| {
+            format!(
+                "T-1 Long row {i}: review the sample at T-2 and replay the window.\n\nShort {i}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let jsonl = claude("user", &words);
+    let (mut app, path) = page_on("live-pill-scroll", &jsonl, SessionKind::Claude, true);
+    app.seed_pref(|prefs| prefs.mouse = true);
+    frame_at(&mut app, 0);
+    app.preview.jump(0);
+    let mut positions = Vec::new();
+    let mut content = Vec::new();
+    for step in 0..6 {
+        let frame = frame_at(&mut app, step).0;
+        let (row, foot) = live_pill(&app, &frame, "Jump to bottom");
+        positions.push((row + 1, foot + 1));
+        content.push(frame[foot].chars().take(20).collect::<String>().trim().to_owned());
+        app.preview.scroll(1);
+    }
+    assert!(content.iter().any(|s| s.starts_with("T-1 Long")));
+    assert!(content.iter().any(|s| s.starts_with("Short")));
+    assert!(content.iter().any(String::is_empty));
+    assert!(positions.iter().all(|&(row, foot)| row == foot), "{positions:?}");
+
+    app.preview.jump(0);
+    let frame = frame_at(&mut app, 7).0;
+    let (row, _) = live_pill(&app, &frame, "Jump to bottom");
+    let left = frame[row].find("T-1").unwrap() as u16;
+    let covered = left + "T-1 Long row 00: review the sample at ".len() as u16;
+    app.pointer.set(Some((left, row as u16)));
+    frame_at(&mut app, 8);
+    assert!(app.tip_pointed.borrow().is_some(), "the exposed link still has a hitbox");
+    app.pointer.set(Some((covered, row as u16)));
+    frame_at(&mut app, 9);
+    assert!(app.tip_pointed.borrow().is_none(), "the covered link cannot hang a tip");
+    assert!(matches!(
+        app.hits.borrow().at(covered, row as u16),
+        crate::mouse::Hit::Spot(spot) if spot.target == crate::mouse::Target::PreviewEnd
+    ));
+    app.pointer.set(None);
+
+    ask_field(&mut app, "hold this draft", false);
+    app.preview.jump(0);
+    let frame = frame_at(&mut app, 10).0;
+    let (row, foot) = live_pill(&app, &frame, "Jump to bottom");
+    assert_eq!(row, foot);
+    let draft = spot_of(&frame, "hold this draft");
+    assert!(usize::from(draft.1) > foot);
+    click(&mut app, spot_of(&frame, "Jump to bottom"));
+    let frame = frame_at(&mut app, 11).0;
+    assert!(row_of(&frame, "Jump to bottom").is_none());
+    assert!(row_of(&frame, "Short 19").is_some());
+    assert_eq!(spot_of(&frame, "hold this draft"), draft);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn live_jump_pill_stays_at_the_foot_while_new_rows_arrive() {
+    let jsonl = claude("assistant", &many(40));
+    let (mut app, path) = page_on("live-pill-arrive", &jsonl, SessionKind::Claude, true);
+    app.seed_pref(|prefs| {
+        prefs.card_moves = true;
+        prefs.mouse = true;
+    });
+    frame_at(&mut app, 0);
+    let max = app.preview.view.get().max;
+    app.preview.jump(max - 4);
+    let before = frame_at(&mut app, 1).0;
+    let (row, foot) = live_pill(&app, &before, "Jump to bottom");
+    assert_eq!(row, foot);
+
+    // Page toward the tail, holding the glide's first frame so the reader
+    // is still above it when the new reply begins to reveal.
+    app.preview.page(1, false);
+    let glide = app.preview.glide.get().unwrap();
+    app.preview.glide.set(Some(crate::app::Glide {
+        at: std::time::Instant::now() + crate::app::GLIDE,
+        ..glide
+    }));
+    assert!(app.preview.request.get().is_none());
+    append(&path, &claude("assistant", &many(40).replace("Line", "New line")));
+    reread(&mut app);
+    for ms in [1_000, 1_000 + LINE_MS] {
+        let (frame, next) = frame_at(&mut app, ms);
+        assert!(next.is_some(), "the new rows are still revealing");
+        let (after, pane_foot) = live_pill(&app, &frame, "1 new message");
+        assert_eq!((after, pane_foot), (row, foot));
+    }
+    let (frame, _) = frame_at(&mut app, 1_000 + LINE_MS);
+    click(&mut app, spot_of(&frame, "1 new message"));
+    let frame = frame_at(&mut app, 1_000 + LINE_MS * MAX_STEPS as u64).0;
+    assert!(row_of(&frame, "New line 40").is_some());
+    assert!(row_of(&frame, "1 new message").is_none());
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn a_tip_is_not_hung_from_rows_still_coming_in() {
     let jsonl = claude("user", "fix it") + &claude("assistant", "Looking at T-3.");

@@ -60309,3 +60309,18 @@ no measured RGB. The full-strength endpoint still uses SGR 49. Explicit and
 measured colours retain their existing calculation. The fallback changes
 only the decorative colours, so the captured pane and original edge
 symbols keep their cells.
+
+## Jump to bottom stays at the transcript foot (T-1745)
+
+Checking the characters behind the jump button sent it to PREVIEW as long
+lines crossed its row. The button and its click target now use the transcript
+viewport's foot above the live pane. Its cells cover the transcript marks
+underneath. The full transcript keeps the button at the viewport's foot
+above the Ask editor.
+
+Rows still revealing only affect which end the current frame can reach.
+During a glide the button remains visible while the drawn window has more
+revealed rows below, and clears when it reaches the end. At 120×30 the live
+reproduction previously alternated between rows 5 and 26 and lost the
+button during a reveal. The focused checks pin it on row 26 while the pane
+geometry holds and exercise the click with an open draft.
