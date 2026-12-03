@@ -59818,8 +59818,11 @@ audits were clean. The unit suite passed (4,943), the selected e2es passed
 
 A local merge left a ticket in REVIEW even though MERGED had
 `Moves in when` set to `merged`. The owner chose to keep arrival routing
-forge-only. The destination row now reads “all PRs merged on forge” and
-points local boards to “Branch merged” on the source column. On PR boards
-that source row points back to the destination setting. The alternative of
+forge-only. Settings and setup proposals label the stored `merged` value
+“PR merged on forge, none open”. At least one tracked PR must have merged,
+and a closed, unmerged PR also counts as finished. The first read is a
+baseline. Local boards skip forge arrival processing, even for tracked PRs,
+so the destination footer points to “Branch merged” on the source column.
+On PR boards the footer explains the forge trigger directly. The alternative of
 treating a local merge as an arrival would have introduced a second route
 where the source column already decides the move.

@@ -2409,11 +2409,12 @@ fn golden_column_settings_120() {
 }
 
 #[test]
-fn merged_arrival_names_the_forge_and_points_to_the_local_rule() {
+fn merged_arrival_shows_the_rule_for_the_boards_merge_mode() {
     use mesimon_core::board::{Arrival, MergeInto};
     use mesimon_core::keymap::{column_items, Verb};
 
     for merge_into in [MergeInto::Main, MergeInto::PullRequests] {
+        let through_prs = merge_into.pull_requests();
         let mut board = fixture(false);
         board.merge_into = merge_into;
         let mut merged = Column::new("MERGED", "4");
@@ -2434,11 +2435,30 @@ fn merged_arrival_names_the_forge_and_points_to_the_local_rule() {
             assert!(
                 frame
                     .lines()
-                    .any(|l| l.contains("Moves in when") && l.contains("all PRs merged on forge")),
+                    .any(|l| l.contains("Moves in when")
+                        && l.contains("PR merged on forge, none open")),
                 "{frame}"
             );
+            let detail = if through_prs {
+                "Moves here when at least one tracked PR has merged and none are open."
+            } else {
+                "PR boards only. Local merges use Branch merged on the source column."
+            };
+            assert!(frame.contains(detail), "{frame}");
+        }
+        if through_prs {
+            let row = column_items(&app.ctx())
+                .iter()
+                .position(|m| m.verb == Verb::ColumnOnMerged)
+                .unwrap();
+            if let Mode::ColumnSettings { idx, .. } = &mut app.mode {
+                *idx = row;
+            }
+            let frame = render(&app, 80, 24).join("\n");
             assert!(
-                frame.contains("For local merges, set Branch merged on the source column."),
+                frame.contains(
+                    "local merges only ∙ for PR merges, set Moves in when on the destination"
+                ),
                 "{frame}"
             );
         }

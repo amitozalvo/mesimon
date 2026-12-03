@@ -683,6 +683,7 @@ fn the_settings_table_names_every_field_a_column_has() {
             s.key
         );
     }
+    assert_eq!(word_of("arrives_on", &json!("merged")), "PR merged on forge, none open");
     assert_eq!(setting_word("refuses_new", &full), "off", "the row reads Filed here");
     assert_eq!(setting_word("sleep_after_minutes", &full), "30 min");
     assert_eq!(MOVES.map(|k| spec(k).unwrap().section), ["GOING OUT"; 3]);

@@ -7724,7 +7724,13 @@ static COLUMN_ITEMS: &[MenuItem] = &[
         verb: Verb::ColumnArrives,
         label: |_| "Moves in when".into(),
         detail: |c| match c.col_arrives_word {
-            "merged" => "For local merges, set Branch merged on the source column.".into(),
+            word if word == crate::board::Arrival::Merged.word() => {
+                if c.merge_into.pull_requests() {
+                    "Moves here when at least one tracked PR has merged and none are open.".into()
+                } else {
+                    "PR boards only. Local merges use Branch merged on the source column.".into()
+                }
+            }
             _ if !c.merge_into.pull_requests() => PRS_INERT.into(),
             "nothing" => {
                 "a PR opened, its pipeline passing, every PR merged or a deployment".into()
@@ -8065,7 +8071,6 @@ fn column_value(verb: Verb, c: &Ctx) -> Option<Value> {
             or(c.col_workspace_word, if c.board_worktree { "worktree" } else { "shared checkout" }),
         ),
         Verb::ColumnArrives => Value::Word(match c.col_arrives_word {
-            "merged" => "all PRs merged on forge".into(),
             "deployed to" => format!("deployed to {}", or(&c.col_arrives_env, "…")),
             "" => "nothing".into(),
             w => w.into(),

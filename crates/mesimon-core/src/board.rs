@@ -1731,7 +1731,7 @@ impl Arrival {
             Arrival::Nothing => "nothing",
             Arrival::PrOpened => "PR opened",
             Arrival::PipelinePasses => "pipeline passes",
-            Arrival::Merged => "merged",
+            Arrival::Merged => "PR merged on forge, none open",
             Arrival::Deployed => "deployed to",
         }
     }
