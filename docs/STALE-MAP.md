@@ -60133,3 +60133,13 @@ dark pane, Graphite on a light pane, and both terminal defaults resolved
 under light and dark profiles. The draft also clears dim and reverse video
 from the pane's placeholder. The existing edge and padding tests still
 cover the original geometry.
+
+### The local draft carries both colours over a painted placeholder
+
+Astra's Chalk replay had a dark-on-pale application placeholder. Replacing
+only its foreground left the typed `W` white on `#faf8f4` at 1.06:1.
+The editor paints the pane's full colour pair on the typed span, giving
+white on `#273849` at 12.01:1. An inherited pair explicitly resets both
+channels. The regression checks the highlighted cells immediately beside
+the draft, the original captured row after Escape, and the restored closed
+preview under None, Horizon and Shoreline.

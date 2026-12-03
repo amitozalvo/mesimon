@@ -1018,15 +1018,16 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 }
                 let placeholder =
                     super::card::ask_placeholder(app, ticket_id, accept_plan, queued, tier);
-                // Rows above a dialog can still sit on the page. Within
-                // the pane, pair its ground with its foreground, including Reset.
-                let draft_ink = |row| {
+                let draft_style = |row| {
                     surface
                         .as_ref()
                         .filter(|screen| field_y + row >= screen.pane.y)
-                        .map_or(theme.rest.base, |screen| screen.foreground)
+                        .map_or(Style::default().fg(theme.rest.base), |screen| {
+                            // The typed cells can cover a painted placeholder.
+                            Style::default().fg(screen.foreground).bg(screen.background)
+                        })
                 };
-                let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, draft_ink);
+                let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, draft_style);
                 // The pane's own mark stays as the pane drew it: the row
                 // begins at its words' column; over a dialog, or with a
                 // shell line's `!` over the mark (T-1211), at the mark's.
@@ -2153,10 +2154,9 @@ pub(super) struct Composer {
 }
 
 /// The ask field on the pane's composer (T-1143), a row per line of it
-/// (T-1191), drawn as the agent would draw what is typed: the words in the
-/// pane's ink one space past its words' column (the agent's own is too
-/// close to the mark to read as typed), the placeholder dim where there are
-/// none, nothing painted. The pane's own placeholder under it is covered to
+/// (T-1191). The typed words use a matched colour pair and start one cell
+/// past the pane's words' column. A dim placeholder fills an empty field,
+/// with spaces covering the rest of the pane's own placeholder through
 /// the edge. The rows start at the words' column, after the pane's own
 /// mark, or at the mark's where the page draws one (`bare`). Returns the
 /// rows, the cursor's column offset from their first column and its row.
@@ -2165,7 +2165,7 @@ fn composer_row(
     c: Composer,
     buffer: &crate::text::EditBuffer,
     placeholder: &str,
-    draft_ink: impl Fn(u16) -> Color,
+    draft_style: impl Fn(u16) -> Style,
 ) -> (Vec<Line<'static>>, u16, u16) {
     // A shell line (T-1211): its `!` over the mark, red, the words after it,
     // as the agent's own box draws its shell mode.
@@ -2195,14 +2195,13 @@ fn composer_row(
             let words = if view.as_str().is_empty() {
                 Span::styled(truncate(placeholder, budget), theme.dim3())
             } else {
-                Span::styled(shown, Style::default().fg(draft_ink(i as u16)))
+                Span::styled(shown, draft_style(i as u16))
             };
             let used = lead + words.width();
             spans.push(words);
             spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
-            // The pane's cells keep their attributes under a colour-only
-            // style: the agent's dim placeholder greyed the typed words as
-            // far as it reached (T-1491). The ground stays the pane's.
+            // Clear the captured placeholder's modifiers so its dim and
+            // reverse video stay out of the draft (T-1491).
             Line::from(spans).style(Style::default().remove_modifier(Modifier::all()))
         })
         .collect();
@@ -5866,7 +5865,9 @@ mod composer_tests {
         let dim = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
         buf.set_string(2, 0, "Summarize recent commits", dim);
         let typed = EditBuffer::from_text("a b c d e f g h i j k l m n o p".into(), 256);
-        let (rows, _, _) = composer_row(&theme, c, &typed, "› ask agent", |_| theme.rest.base);
+        let (rows, _, _) = composer_row(&theme, c, &typed, "› ask agent", |_| {
+            Style::default().fg(theme.rest.base)
+        });
         Paragraph::new(rows).render(Rect { x: 2, width: 38, ..area }, &mut buf);
         let cells: Vec<_> = (2..40).map(|x| &buf[(x, 0)]).collect();
         let row: String = cells.iter().map(|c| c.symbol()).collect();

@@ -349,6 +349,65 @@ fn typed_ask_uses_the_live_pane_colour_pair() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
+#[test]
+fn typed_ask_replaces_both_colours_of_a_painted_placeholder() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+
+    let (mut app, path) = app_live("draft-painted-placeholder", false);
+    app.theme = Theme::new(Flavor::Chalk, Profile::TrueColor);
+    let rule = "─".repeat(78);
+    let raw = format!(
+        "{rule}\n❯ \x1b[38;2;34;37;43;48;2;250;248;244mPane placeholder\x1b[0m\n{rule}\n  Pane footer"
+    );
+    let white = Color::Rgb(255, 255, 255);
+    let dark = Color::Rgb(39, 56, 73);
+    let placeholder = (Color::Rgb(34, 37, 43), Color::Rgb(250, 248, 244));
+    let words = "Winter proof";
+    for (fg, bg) in [(white, dark), (Color::Reset, Color::Reset)] {
+        let shot = Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg };
+        app.live = Some(Live::fixed(uuid_n(31), shot.clone()));
+        for style in [AgentScreen::None, AgentScreen::Horizon, AgentScreen::Shoreline] {
+            app.seed_pref(|p| p.screen.style = style);
+            let closed = cells(&app, 120, 30);
+            let closed_rect = app.live_rect.get().expect("the closed preview");
+            ask_field_on(&mut app, ulid_n(3), "", false, false);
+            for c in words.chars() {
+                app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+            }
+            let frame = cells(&app, 120, 30);
+            let (x, y) = lines_of(&frame)
+                .iter()
+                .enumerate()
+                .find_map(|(y, row)| row.find(words).map(|at| (row[..at].width() as u16, y as u16)))
+                .expect("the draft is drawn");
+            let cell = &frame[(x, y)];
+            assert_eq!(cell.symbol(), "W");
+            let (shown_fg, shown_bg) = displayed_colours(cell, white, dark);
+            let ratio = contrast(fixed_rgb(shown_fg).unwrap(), fixed_rgb(shown_bg).unwrap());
+            assert_eq!((cell.fg, cell.bg), (fg, bg), "{style:?}, displayed contrast {ratio:.2}:1");
+            assert!(ratio >= 4.5, "{style:?}: {ratio:.2}:1");
+            for x in x..x + words.width() as u16 {
+                let cell = &frame[(x, y)];
+                assert_eq!((cell.fg, cell.bg), (fg, bg), "{style:?}, draft column {x}");
+            }
+            for x in [x - 1, x + words.width() as u16] {
+                let cell = &frame[(x, y)];
+                assert_eq!((cell.fg, cell.bg), placeholder, "{style:?}, beside the draft");
+            }
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.live_shot(uuid_n(31)).as_deref(), Some(&shot), "original capture");
+            let restored = cells(&app, 120, 30);
+            assert_eq!(app.live_rect.get(), Some(closed_rect));
+            for y in closed_rect.y..closed_rect.bottom() {
+                for x in closed_rect.x..closed_rect.right() {
+                    assert_eq!(restored[(x, y)], closed[(x, y)], "closed preview at {x},{y}");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 fn displayed_colours(cell: &ratatui::buffer::Cell, fg: Color, bg: Color) -> (Color, Color) {
     let resolve = |c, default| match c {
         Color::Reset => default,
