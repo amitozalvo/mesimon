@@ -59867,8 +59867,18 @@ Undo judges removal of a proposal-created tag after the preceding inverse change
 on the candidate board. A proposal that created a tag and added it to DONE now undoes both.
 A second column still using the tag, a ticket wearing it, or a subsequent registry edit keeps it.
 
-Column blocker selections in groups 9 and 10 belong to the local computer. Publishing column
+Column blocker selections in group 10 belong to the local computer. Publishing column
 settings omits them, and receiving an update or a reset preserves them. A signed column record
 that needs a missing shared tag waits in the existing durable dependency queue. The receiving
 board can still save unrelated settings while it waits. Applying the tag vocabulary lets the
 queued column record use the registered identity, whichever record arrived first.
+
+## T-1705 round 2 — shared group 9 and the Undo receipt (2026-12-03)
+
+The shared maximum includes group 9. Column blockers now use that same maximum when sent,
+received and replayed. The receiving board refuses a move into DONE for a ticket carrying a
+shared group 9 blocker. Group 10 blocker selections stay local through updates and resets. Round 1 had counted
+group 9 as private, which let a receiving board admit a ticket the owner had blocked.
+
+Undo explains a retained tag against the resulting board. When Undo clears the column rule
+but keeps a tag the person tinted, its receipt names the edit that kept the tag.

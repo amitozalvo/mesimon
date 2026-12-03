@@ -178,9 +178,9 @@ pub fn digest(value: &impl serde::Serialize) -> String {
     hex::encode(&Sha256::digest(bytes))
 }
 
-/// Groups 9 and 10 can be used for this computer's column entry rules.
+/// Entry gates travel for the same groups as the tickets' tags.
 pub fn shared_blocker_group(group: u8) -> bool {
-    (1..=8).contains(&group)
+    (1..=mesimon_core::team::MAX_SHARED_TAG_GROUP).contains(&group)
 }
 
 /// A column's settings as they cross; `None` when every one is the default.
@@ -410,16 +410,14 @@ mod tests {
             color: None,
             proposal: None,
         });
-        for group in [9, 10] {
-            board.register_tag(group, "Local").unwrap();
+        let hold = TagRef { group: 9, name: "Hold".into() };
+        let private = TagRef { group: 10, name: "Private".into() };
+        for tag in [&hold, &private] {
+            board.register_tag(tag.group, &tag.name).unwrap();
         }
         let mut t = ticket("Tagged");
-        t.tags = vec![TagRef { name: "BUG".into(), group: 1 }];
-        board.columns[0].settings.blocked_tags = vec![
-            t.tags[0].clone(),
-            TagRef { group: 9, name: "Local".into() },
-            TagRef { group: 10, name: "Local".into() },
-        ];
+        t.tags = vec![hold.clone(), private.clone()];
+        board.columns[0].settings.blocked_tags = vec![hold.clone(), private];
         let id = t.id;
         board.tickets.push(t);
         let objects = project(
@@ -433,13 +431,14 @@ mod tests {
         let SharedObject::Columns(c) = &objects[&columns_id()].object else { panic!() };
         let first = c.columns.iter().find(|x| x.name == board.columns[0].name).unwrap();
         assert!(first.requires_ticked);
-        assert_eq!(first.blocked_tags, [TagRef { name: "BUG".into(), group: 1 }]);
+        assert_eq!(first.blocked_tags, [hold.clone()]);
         assert!(c.columns.len() <= board.columns.len());
         assert!(!serde_json::to_string(c).unwrap().contains("worktree"), "how agents run stays");
         assert!(matches!(&objects[&board_id()].object, SharedObject::Board(b) if b.next_key == 12));
         assert!(matches!(&objects[&tags_id()].object, SharedObject::Tags(t) if t.tags.len() == 3));
         let SharedObject::Ticket(shared) = &objects[&ObjectId::from(id)].object else { panic!() };
-        assert_eq!((shared.canonical_key, shared.tainted, shared.tags.len()), (Some(12), true, 1));
+        assert_eq!((shared.canonical_key, shared.tainted), (Some(12), true));
+        assert_eq!(shared.tags, [hold]);
         let plain = with_authority(&objects[&ObjectId::from(id)], Authority::default());
         assert_eq!(Authority::of(&plain), Some(Authority::default()));
     }

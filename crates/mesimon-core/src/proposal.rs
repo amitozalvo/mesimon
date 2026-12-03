@@ -1029,6 +1029,16 @@ pub fn plan_undo(u: &Undo, w: &World<'_>) -> Plan {
     plan_steps(&u.proposal, None, w)
 }
 
+// A tag removal depends on the references left by the preceding inverse changes.
+// Other operations compare their base with the board before the plan.
+fn step_status(p: &Proposal, i: usize, w: &World<'_>, candidate: &Board) -> Status {
+    if matches!(p.changes[i].op, Op::UndoTag { .. }) {
+        status(p, i, &World { board: candidate, ..*w })
+    } else {
+        status(p, i, w)
+    }
+}
+
 fn plan_steps(p: &Proposal, keep: Option<&[bool]>, w: &World<'_>) -> Plan {
     let mut out = Plan {
         verdicts: Vec::with_capacity(p.changes.len()),
@@ -1050,14 +1060,7 @@ fn plan_steps(p: &Proposal, keep: Option<&[bool]>, w: &World<'_>) -> Plan {
             out.verdicts.push(Verdict::Needs(k));
             continue;
         }
-        // An earlier inverse can remove the last column reference to a tag.
-        // Other operations compare their base with the board before the plan.
-        let current = if matches!(p.changes[i].op, Op::UndoTag { .. }) {
-            World { board: &out.board, ..*w }
-        } else {
-            *w
-        };
-        let verdict = match status(p, i, &current) {
+        let verdict = match step_status(p, i, w, &out.board) {
             Status::Held(_) if keep.is_none() => Verdict::Skipped,
             Status::AlreadySo => Verdict::AlreadySo,
             Status::Held(why) => Verdict::Held(why),

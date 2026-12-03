@@ -434,7 +434,7 @@ pub fn undone_words(u: &Undo, plan: &Plan, w: &World<'_>) -> String {
             Some(Verdict::Held(why) | Verdict::Refused(why)) => {
                 left.push(format!("{} ({why})", line(p, i)))
             }
-            _ => match status(p, i, w) {
+            _ => match step_status(p, i, w, &plan.board) {
                 Status::Held(why) => left.push(format!("{} ({why})", line(p, i))),
                 _ => left.push(line(p, i)),
             },

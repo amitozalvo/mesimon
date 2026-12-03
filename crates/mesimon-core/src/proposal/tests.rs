@@ -2242,7 +2242,7 @@ fn tag_proposal_e5_only_a_kept_addition_lands() {
 
 #[test]
 fn undo_removes_a_proposed_tag_after_its_own_blocker_is_cleared() {
-    for independent in [false, true] {
+    for (independent, tinted) in [(false, false), (true, false), (false, true)] {
         let mut fx = Fx::new();
         let tag = crate::board::TagRef { name: "Manual verification".into(), group: 2 };
         let p = fx.proposal(json!([
@@ -2257,12 +2257,20 @@ fn undo_removes_a_proposed_tag_after_its_own_blocker_is_cleared() {
         if independent {
             fx.set("TODO", |s| s.blocked_tags.push(tag.clone()));
         }
+        if tinted {
+            fx.board.set_tag_color(tag.group, &tag.name, 3).unwrap();
+        }
         let u = undo(hand, &p, &[0, 1], &[], &fx.world());
         let back = plan_undo(&u, &fx.world());
         assert!(back.stands());
         assert!(back.board.column("DONE").unwrap().settings.blocked_tags.is_empty());
-        assert_eq!(back.applied(), if independent { 1 } else { 2 });
-        assert_eq!(back.board.tag_def(tag.group, &tag.name).is_some(), independent);
+        assert_eq!(back.applied(), if independent || tinted { 1 } else { 2 });
+        assert_eq!(back.board.tag_def(tag.group, &tag.name).is_some(), independent || tinted);
+        if tinted {
+            let receipt = undone_words(&u, &back, &fx.world());
+            assert!(receipt.contains("Manual verification was edited"), "{receipt}");
+            assert!(!receipt.contains("a column blocks entry"), "{receipt}");
+        }
         assert_eq!(
             back.board.column("TODO").unwrap().settings.blocked_tags.contains(&tag),
             independent

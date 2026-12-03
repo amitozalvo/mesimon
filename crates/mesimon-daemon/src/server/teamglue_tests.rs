@@ -2647,19 +2647,17 @@ fn column_settings_tags_and_ticket_tags_arrive_from_the_owner() {
 }
 
 #[test]
-fn shared_entry_rules_converge_in_either_record_order_and_keep_private_groups() {
+fn group_nine_refuses_entry_in_either_record_order_and_group_ten_stays_local() {
     use mesimon_core::board::{Tag, TagRef};
 
     for columns_first in [true, false] {
         let mut b = Bed::new();
-        let column = b.d.board.columns[0].name.clone();
+        let column = String::from("DONE");
         let names: Vec<_> = b.d.board.columns.iter().map(|c| c.name.clone()).collect();
-        let private = [9, 10].map(|group| TagRef { name: "Private".into(), group });
-        let shared = TagRef { name: "Verify".into(), group: 1 };
-        for tag in &private {
-            b.d.board.register_tag(tag.group, &tag.name).unwrap();
-        }
-        b.d.board.column_mut(&column).unwrap().settings.blocked_tags = private.to_vec();
+        let private = TagRef { name: "Private".into(), group: 10 };
+        let shared = TagRef { name: "Hold".into(), group: 9 };
+        b.d.board.register_tag(private.group, &private.name).unwrap();
+        b.d.board.column_mut(&column).unwrap().settings.blocked_tags = vec![private.clone()];
         let columns = |blockers: Vec<TagRef>| {
             RecordBody::new(SharedObject::Columns(SharedColumns {
                 names: names.clone(),
@@ -2678,14 +2676,14 @@ fn shared_entry_rules_converge_in_either_record_order_and_keep_private_groups() 
                 proposal: None,
             }],
         }));
-        let incoming = columns(vec![shared.clone(), TagRef { name: "Remote".into(), group: 9 }]);
+        let incoming = columns(vec![shared.clone(), TagRef { name: "Remote".into(), group: 10 }]);
         let rules = b.record_by(&b.author, project::columns_id(), 1, 0, incoming);
         let registry = b.record_by(&b.author, project::tags_id(), 1, 0, tags);
         if columns_first {
             assert_eq!(b.d.team_receive_record(rules), ApplyOutcome::Deferred);
             b.restart_state();
             let mut settings = b.d.board.column(&column).unwrap().settings.clone();
-            assert_eq!(settings.blocked_tags, private);
+            assert_eq!(settings.blocked_tags, [private.clone()]);
             settings.collapsed = true;
             assert!(matches!(
                 b.d.set_column_settings(&column, settings),
@@ -2698,13 +2696,22 @@ fn shared_entry_rules_converge_in_either_record_order_and_keep_private_groups() 
             b.apply(rules);
         }
         let settings = &b.d.board.column(&column).unwrap().settings;
-        assert_eq!(settings.blocked_tags, [private[0].clone(), private[1].clone(), shared]);
+        assert_eq!(settings.blocked_tags, [private.clone(), shared.clone()]);
         assert_eq!(settings.collapsed, columns_first);
         assert!(b.state().pending_records.is_empty());
+        let ticket = ulid::Ulid::new();
+        let card = with("Needs verification", |t| t.tags.push(shared.clone()));
+        b.apply(b.record(ticket, 1, 0, card));
+        let move_to_done = |b: &mut Bed| b.d.move_ticket(ticket, column.clone(), None);
+        assert!(matches!(move_to_done(&mut b), mesimon_core::command::Response::Err { message }
+            if message.contains("DONE") && message.contains(&shared.name)));
+        assert_eq!(b.d.board.ticket(ticket).unwrap().column, "TODO");
+
         let reset =
             RecordBody::new(SharedObject::Columns(SharedColumns { names, columns: vec![] }));
         b.apply(b.record_by(&b.author, project::columns_id(), 2, 0, reset));
-        assert_eq!(b.d.board.column(&column).unwrap().settings.blocked_tags, private);
+        assert_eq!(b.d.board.column(&column).unwrap().settings.blocked_tags, [private]);
+        assert!(matches!(move_to_done(&mut b), mesimon_core::command::Response::Ok));
     }
 }
 
