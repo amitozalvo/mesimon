@@ -3329,7 +3329,7 @@ fn conversation_body(
                     app.key_ticket(k).is_none()
                 })
             } else {
-                let clean = mesimon_core::text::scrub_message_cells(text);
+                let clean = crate::peek::reply_source(text);
                 if clean.is_empty() {
                     Vec::new()
                 } else if let Some(sel) = selected_found {
@@ -4661,6 +4661,7 @@ pub(super) fn message_head(
 /// text, or its first dozen characters where the wrap split it; the first
 /// row when neither is found.
 fn row_of(rows: &[Line<'static>], text: &str) -> usize {
+    let text = mesimon_core::text::scrub_cells(text, true);
     let needle: String = text.chars().take(12).collect();
     let find = |needle: &str| {
         rows.iter().position(|line| {
@@ -4668,7 +4669,7 @@ fn row_of(rows: &[Line<'static>], text: &str) -> usize {
             row.contains(needle)
         })
     };
-    find(text).or_else(|| find(&needle)).unwrap_or(0)
+    find(&text).or_else(|| find(&needle)).unwrap_or(0)
 }
 
 /// Draw the application's colours on the pane's defaults. In the context

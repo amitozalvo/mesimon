@@ -23,7 +23,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mesimon_core::board::{SessionKind, SessionRecord};
-use mesimon_core::text::scrub_message_cells;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -34,6 +33,7 @@ pub(crate) use mesimon_daemon::agents::AgentActivity as Doing;
 /// out once per read — a card asks per frame, and they are a markdown parse.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Peek {
+    /// Markdown source for the message reader and link extraction.
     pub text: Option<String>,
     pub activity: Option<Doing>,
     /// The kind of `activity`'s call (T-1467): what the shin acts out.
@@ -162,10 +162,8 @@ impl PeekCache {
                 return Some(Rc::clone(&o.peek));
             }
         }
-        // The file's words are sanitized already; the live ones are compared
-        // and laid in the same cells, so the same sentence is the same text.
-        let clean =
-            mesimon_core::board::Said { text: scrub_message_cells(&said.text), at_ms: said.at_ms };
+        // Compare the file and live words in the same source form.
+        let clean = mesimon_core::board::Said { text: reply_source(&said.text), at_ms: said.at_ms };
         let laid = mesimon_daemon::agents::AgentPreview {
             text: file.text.clone(),
             activity: None,
@@ -209,7 +207,7 @@ impl PeekCache {
     /// `path`, read in place of a transcript the practice board never has.
     pub(crate) fn stage(&self, path: &str, text: &str) {
         let peek = Peek {
-            text: Some(scrub_message_cells(text)),
+            text: Some(reply_source(text)),
             activity: None,
             step: None,
             reply_key: None,
@@ -262,7 +260,7 @@ impl PeekCache {
         });
         let peek = Rc::new(Peek {
             card: raw.text.as_deref().map(|text| card_words(&sanitize(text))),
-            text: raw.text.as_deref().map(scrub_message_cells),
+            text: raw.text.as_deref().map(reply_source),
             activity: raw.activity.as_ref().map(|d| match d {
                 // A step title is a row, never a block: flatten it here.
                 Doing::Tool(t) => Doing::Tool(crate::text::one_line(&sanitize(t))),
@@ -331,6 +329,12 @@ pub(crate) fn preview_path(session: &SessionRecord) -> Option<&str> {
 /// boundary (`text::one_line`), which is where that call belongs.
 pub(crate) fn sanitize(s: &str) -> String {
     mesimon_core::text::scrub_cells(s, true)
+}
+
+/// Remove unsafe controls before reading a message, keeping the source
+/// characters a command or link can name. Rich text scrubs cells at layout.
+pub(crate) fn reply_source(s: &str) -> String {
+    mesimon_core::text::scrub_lines(&s.replace('\t', " "))
 }
 
 /// A reply as a card draws it (T-893): `rich::plain`'s words, with no

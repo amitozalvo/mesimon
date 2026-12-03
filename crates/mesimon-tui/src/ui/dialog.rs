@@ -557,7 +557,11 @@ pub(super) fn draw_links(
             ListRow {
                 lead: " ".into(),
                 lead_ink: None,
-                head: format!("{:<width$} {}", lead(l), crate::text::one_line(&body)),
+                head: format!(
+                    "{:<width$} {}",
+                    lead(l),
+                    crate::text::one_line(&mesimon_core::text::scrub_cells(&body, true))
+                ),
                 right: String::new(),
                 detail: None,
                 heading: false,

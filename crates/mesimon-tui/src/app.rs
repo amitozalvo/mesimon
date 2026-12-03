@@ -22318,8 +22318,8 @@ impl App {
             || self.all_prs().any(|p| p.ticket == ticket)
     }
 
-    /// What that transcript's agent last said, as the peek reads it — the
-    /// same text the card's peek row and the ticket page's PREVIEW show.
+    /// The latest reply's source, including the characters its links and
+    /// commands need when they are copied.
     /// `None` for a ticket with no claude, no transcript, or an unreadable
     /// one.
     fn latest_words(&self, ticket: ulid::Ulid) -> Option<String> {
@@ -22495,7 +22495,8 @@ impl App {
                         }
                         crate::external::Open::Outside(argv) => self.pending_open = Some(argv),
                     }
-                    self.status = format!("{} opens {}", editor.word, link.text);
+                    let display = mesimon_core::text::scrub_cells(&link.text, false);
+                    self.status = format!("{} opens {display}", editor.word);
                 } else {
                     self.open_outside(path.display().to_string());
                 }
@@ -22525,14 +22526,15 @@ impl App {
     }
 
     fn open_outside(&mut self, target: String) {
+        let display = mesimon_core::text::scrub_cells(&target, false);
         if self.practice {
-            self.status = format!("opens {target} ∙ on your own board");
+            self.status = format!("opens {display} ∙ on your own board");
             return;
         }
         match &self.opener {
             Some(prog) => {
                 self.pending_open = Some(crate::opener::host_argv(prog, &target));
-                self.status = format!("opening {target}");
+                self.status = format!("opening {display}");
             }
             None => {
                 self.status = "no opener found ∙ MESIMON_OPEN names one ∙ c copies the link".into()

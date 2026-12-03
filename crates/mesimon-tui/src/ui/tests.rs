@@ -3100,6 +3100,29 @@ fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
+#[test]
+fn transcript_trees_fences_prose_and_dividers_keep_their_cell_layout() {
+    let source = "Layout:\n\n```text\nrepo\n├── crates\n└── docs\nshape: `▂`\n```\n\n\
+                  A plain ▂ mark and `▁▂` sample.\n────────\nAfter the divider.";
+    let (mut app, dir) = linked_transcript("message-structure", &[source], false);
+    press(&mut app, '}');
+    let dialog = render(&app, 120, 30).join("\n");
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app.mode = Mode::Normal;
+    assert!(app.poll_page_transcript());
+    let preview = render(&app, 120, 30).join("\n");
+    for frame in [dialog, preview] {
+        assert!(frame.contains("   crates") && frame.contains("   docs"), "{frame}");
+        assert!(frame.contains("shape: ``"), "{frame}");
+        let rows: Vec<_> = frame.lines().collect();
+        let prose = rows.iter().rposition(|row| row.contains("A plain mark and sample.")).unwrap();
+        assert!(rows[prose + 2].contains("After the divider."), "{frame}");
+        assert!(!frame.contains("U+25"), "{frame}");
+        assert!(!frame.contains(['▂', '▁', '├', '└']), "{frame}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `{ }` on the ticket page turns the preview a quarter page at a time, the way the
 /// diff's hunk pane does. The keys are hinted only while there is a further
 /// page, the window clamps at the last full one, and a reply that changes
@@ -8391,6 +8414,43 @@ fn transcript_commands_are_selected_marked_and_copied() {
     assert_eq!(app.transcript_cursor_link().unwrap().text, "ls src/lib.rs");
     assert_eq!(app.transcript_links().len(), 2);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn selected_transcript_and_links_copy_the_literal_source() {
+    let copied = || crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
+    for (name, message, display, source) in [
+        ("inline", "Run `rg '▂|▁' crates/`.", "rg '|' crates/", "rg '▂|▁' crates/"),
+        ("fence", "```sh\n$ printf '───\\n'\n```", "printf '\\n'", "printf '───\\n'"),
+        (
+            "url",
+            "Open [sample](https://example.test/▂).",
+            "https://example.test/",
+            "https://example.test/▂",
+        ),
+    ] {
+        let (mut app, dir) = linked_transcript(name, &[message], false);
+        press(&mut app, '}');
+        press(&mut app, 'c');
+        assert_eq!(copied().as_deref(), Some(message), "whole {name}");
+        next_link(&mut app);
+        let frame = cells(&app, 120, 30);
+        press(&mut app, 'c');
+        assert_eq!(copied().as_deref(), Some(source), "selected {name}");
+        transcript_mark(&app.theme, &frame, display, display, true);
+
+        app.mode = Mode::Normal;
+        app.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
+        assert!(matches!(app.mode, Mode::Links { .. }));
+        let lines = render(&app, 120, 30).join("\n");
+        assert!(
+            lines.contains(display) && !lines.contains(['▂', '▁']) && !lines.contains("U+25"),
+            "{lines}"
+        );
+        press(&mut app, 'c');
+        assert_eq!(copied().as_deref(), Some(source), "Links {name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]

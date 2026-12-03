@@ -60282,3 +60282,19 @@ version can paint these blocks one or two cells depending on its active
 profile. A multiplexer has a separate width table. A literal path needs
 positive width evidence for the active output path and can be scoped to the
 two reported glyphs in messages.
+
+### Carbon review correction
+
+Expanding every box or block character changed the width and appearance of
+ordinary trees, fences and dividers. Using the same expansion for link
+extraction also changed what selection copied. A message now keeps its
+source through command and link matching. The renderer uses the existing
+cell scrub for prose and literal rows and gives a code-point label only to
+an inline code span containing one box or block character. The Links dialog
+scrubs the displayed label and address while copy uses the original target.
+
+The source-copy regressions drive both TRANSCRIPT and Links for an inline
+command, a fenced command and a URL. The layout tests cover the original
+Codex reply, tree and divider rows, and repaint at the edge of a wrapped row.
+The live thinking block already bypassed the cell scrub on `1199aef4`; its
+transcript-row input and rendering path are outside this fix.

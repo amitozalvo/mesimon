@@ -178,7 +178,7 @@ fn words(
             app,
             key,
             width,
-            || mesimon_core::text::scrub_message_cells(t.text(m)),
+            || crate::peek::reply_source(t.text(m)),
             newline,
             selected.clone(),
         );

@@ -1535,7 +1535,7 @@ pub(crate) fn message_scoped_links(t: &Transcript, m: &Message) -> Vec<ScopedLin
     } else if !t.is_rename(m) {
         let body = t.text(m);
         if !body.is_empty() {
-            for link in extract(&mesimon_core::text::scrub_message_cells(body)) {
+            for link in extract(&crate::peek::reply_source(body)) {
                 push(link, None);
             }
         }

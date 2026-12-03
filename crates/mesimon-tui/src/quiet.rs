@@ -569,19 +569,21 @@ mod tests {
             crate::theme::Profile::TrueColor,
         );
         let mut seen = String::new();
-        for (source, expected) in
-            [("edge `▂`", "edge U+2582|"), ("edge `▁`", "edge U+2581|"), ("edge", "edge       |")]
-        {
-            let text = mesimon_core::text::scrub_message_cells(source);
-            let rows = crate::rich::render_all(&text, 11, &theme, crate::rich::Newline::Space);
+        for (source, expected) in [
+            ("previous edge `▂`", "edge U+2582|"),
+            ("previous edge `▁`", "edge U+2581|"),
+            ("previous edge", "edge       |"),
+        ] {
+            let rows = crate::rich::render_all(source, 11, &theme, crate::rich::Newline::Space);
             assert_eq!(expected.width_cjk(), 12);
             draw(&mut terminal, |f| {
-                f.render_widget(Paragraph::new(rows), Rect::new(0, 0, 11, 1));
+                f.render_widget(Paragraph::new(rows), Rect::new(0, 0, 11, 2));
                 f.render_widget("|", Rect::new(11, 0, 1, 1));
+                f.render_widget("|", Rect::new(11, 1, 1, 1));
             })
             .unwrap();
             seen += &tty.take();
-            assert_eq!(play(&seen, (12, 2))[0], expected);
+            assert_eq!(play(&seen, (12, 2)), ["previous   |", expected]);
         }
     }
 

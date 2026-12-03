@@ -29,6 +29,9 @@
 //! tables, task lists, quotes holding blocks, hard breaks; reference links,
 //! footnotes, setext headings, indented code and HTML (bar `<br>`) are not.
 
+use std::borrow::Cow;
+
+use mesimon_core::text::{is_cell_hazard, scrub_cells};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
@@ -727,7 +730,7 @@ fn blocks(
         let body = trimmed.trim_start();
         let indent = trimmed.len() - body.len();
 
-        if body.is_empty() {
+        if body.chars().all(|c| c.is_whitespace() || is_cell_hazard(c)) {
             flush(&mut pending, &mut out, newline, selected);
             out.push(Block::Blank);
             continue;
@@ -1106,7 +1109,7 @@ fn literal(
         return Vec::new();
     }
     let spans = mark_literal(vec![Span::styled(text.to_string(), style)], selected);
-    fit(spans, text, width, style)
+    fit(spans, width, style)
 }
 
 /// A row of the selected command (T-1141): its indent and prompt as
@@ -1123,18 +1126,28 @@ fn command_row(text: &str, width: usize, style: Style, bang: bool) -> Vec<Span<'
     let (lead, rest) = text.split_at(lead);
     let spans =
         vec![Span::styled(lead.to_string(), style), Span::styled(rest.to_string(), picked(style))];
-    fit(spans, text, width, style)
+    fit(spans, width, style)
+}
+
+/// Keep link and command matching on the source. Only the text that will
+/// occupy cells loses box and block characters under the existing width rule.
+fn cell_text(text: &str) -> Cow<'_, str> {
+    if text.chars().any(is_cell_hazard) {
+        Cow::Owned(scrub_cells(text, true))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// `text`'s styled spans in `width`: whole when they fit, else clipped with
 /// the `~` cut, which is itself marked when a marked span runs past it.
-fn fit(
-    mut spans: Vec<Span<'static>>,
-    text: &str,
-    width: usize,
-    style: Style,
-) -> Vec<Span<'static>> {
-    if text.width() > width {
+fn fit(mut spans: Vec<Span<'static>>, width: usize, style: Style) -> Vec<Span<'static>> {
+    for span in &mut spans {
+        if let Cow::Owned(clean) = cell_text(&span.content) {
+            span.content = clean.into();
+        }
+    }
+    if crate::ui::spans_width(&spans) > width {
         let budget = width - 1;
         let mut end = 0;
         let hidden_selection = spans.iter().any(|span| {
@@ -1254,9 +1267,18 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
                     push_run(&mut out, &mut cur, emph, selected, &chars[..i]);
                     let mut e = emph;
                     e.code = true;
-                    let mut runs = match mesimon_core::links::inline_command(&text) {
-                        Some(command) => command_runs(&text, &command, e, selected),
-                        None => target_runs(&text, e, selected, "", false),
+                    let glyph = text
+                        .chars()
+                        .next()
+                        .filter(|&c| is_cell_hazard(c) && text.len() == c.len_utf8());
+                    // A code span naming one glyph keeps a readable label.
+                    // Commands and links are matched against the source.
+                    let mut runs = if let Some(glyph) = glyph {
+                        vec![Run { text: format!("U+{:04X}", u32::from(glyph)), emph: e }]
+                    } else if let Some(command) = mesimon_core::links::inline_command(&text) {
+                        command_runs(&text, &command, e, selected)
+                    } else {
+                        target_runs(&text, e, selected, "", false)
                     };
                     if let Some(first) = runs.first_mut() {
                         first.emph.code_start = true;
@@ -1590,21 +1612,25 @@ fn words(runs: &[Run], paint: &Paint) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
     let mut open = false; // is the last word still being extended?
     for r in runs {
+        let text = cell_text(&r.text);
+        if text.is_empty() {
+            continue;
+        }
         // Where the profile cannot paint, the marker survives instead.
         let text = if r.emph.code && paint.code_bg.is_none() {
-            format!(
+            Cow::Owned(format!(
                 "{}{}{}",
                 if r.emph.code_start { "`" } else { "" },
-                r.text,
+                text,
                 if r.emph.code_end { "`" } else { "" }
-            )
+            ))
         } else {
-            r.text.clone()
+            text
         };
         // Delimiters affect text, not paint: adjacent pieces of the same
         // code span still share the separator's background.
         let emph = Emph { code_start: false, code_end: false, ..r.emph };
-        let mut rest = text.as_str();
+        let mut rest = text.as_ref();
         while !rest.is_empty() {
             let ws = rest.starts_with(char::is_whitespace);
             let cut = rest
@@ -1902,8 +1928,9 @@ impl Out<'_> {
         use mesimon_core::links::{commands, holds_commands, is_shell, Found};
         let ink = Style::default().fg(self.paint.ink.dim1);
         let dim2 = self.paint.dim2();
+        let display: Vec<_> = rows.iter().map(|row| cell_text(row)).collect();
         let inner =
-            rows.iter().map(|r| r.width()).max().unwrap_or(0).min(self.width.saturating_sub(3));
+            display.iter().map(|r| r.width()).max().unwrap_or(0).min(self.width.saturating_sub(3));
         let loose = info.is_empty();
         let held = if holds_commands(info) {
             let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
@@ -1923,7 +1950,7 @@ impl Out<'_> {
                 } else if held_row {
                     // A command's row is the command's (T-1141): a key in
                     // its arguments is no link, and wears no mark (T-1576).
-                    vec![Span::styled(crate::text::truncate(r, inner), style)]
+                    vec![Span::styled(crate::text::truncate(&display[i], inner), style)]
                 } else {
                     literal(r, inner, style, self.selected)
                 }
