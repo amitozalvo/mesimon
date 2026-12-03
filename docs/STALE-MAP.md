@@ -59584,3 +59584,8 @@ word-boundary rule for those two suffixes. Core's prose link parser and
 the TUI's crown activity header share the possessive check. The header
 previously accepted any word starting with `T-12's`, including `T-12'suffix`.
 The frame tests check each cell of the key and suffix for hover and walk.
+
+Cold review found that a shared board's provisional `P-00000001's shell`
+lost its hover and walk marks. The header now compares the word or its
+possessive stem directly with the key supplied by the board. Only the
+free-text parser requires a numeric `T-` key.

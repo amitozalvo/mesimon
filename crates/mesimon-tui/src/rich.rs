@@ -187,7 +187,7 @@ pub(crate) fn style_target_key(
     let mut start = 0;
     for token in text.split_inclusive(char::is_whitespace) {
         let word = token.trim_end();
-        if word == key || mesimon_core::links::possessive_ticket_key(word) == Some(key) {
+        if word == key || mesimon_core::links::strip_possessive(word) == Some(key) {
             let end = start + key.len();
             let found = mesimon_core::links::Found::Ticket(key.to_string());
             let marked_style = if selected == Some(&found) {
@@ -2131,6 +2131,33 @@ mod tests {
             assert_eq!(marked.len(), 1);
             assert_eq!(marked[0].content, "T-12");
             assert_eq!(spans[0].content, "crown read T-12'suffix then ");
+        }
+    }
+
+    #[test]
+    fn possessive_ticket_keys_in_crown_headers_accept_the_supplied_provisional_key() {
+        let key = "P-00000001";
+        let selected = mesimon_core::links::Found::Ticket(key.into());
+        for suffix in ["", "'s", "’s"] {
+            let head = format!("♛ crown asked to close {key}{suffix} shell");
+            let (hover, targets) =
+                with_marking(|| style_target_key(&head, Some(key), Style::default(), None));
+            assert_eq!(targets, [MarkedLink::Ticket(key.into())], "{head}");
+            let hover_keys: Vec<_> = hover
+                .iter()
+                .filter_map(|span| {
+                    span.style
+                        .underline_color
+                        .and_then(ticket_mark_of)
+                        .map(|mark| (mark, span.content.as_ref()))
+                })
+                .collect();
+            assert_eq!(hover_keys, [(0, key)], "{head}");
+
+            let walk = style_target_key(&head, Some(key), Style::default(), Some(&selected));
+            let picked: Vec<_> =
+                walk.iter().filter(|s| is_picked(s.style)).map(|s| s.content.as_ref()).collect();
+            assert_eq!(picked, [key], "{head}");
         }
     }
 

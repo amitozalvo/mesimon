@@ -714,11 +714,10 @@ pub fn is_ticket_key(word: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The exact key in a possessive prose token, such as `T-12’s,`.
-pub fn possessive_ticket_key(word: &str) -> Option<&str> {
+/// The stem before a possessive suffix, allowing punctuation after the suffix.
+pub fn strip_possessive(word: &str) -> Option<&str> {
     let word = word.trim_end_matches(TRAIL);
-    let key = word.strip_suffix("'s").or_else(|| word.strip_suffix("’s"))?;
-    is_ticket_key(key).then_some(key)
+    word.strip_suffix("'s").or_else(|| word.strip_suffix("’s"))
 }
 
 /// One whitespace-delimited word of prose, or one markdown target: what it
@@ -748,13 +747,9 @@ fn classify(raw: &str, prefix: &str, shorthand: bool, explicit: bool) -> Option<
         let path = &word[word.len() - rest.len()..];
         return path_candidate(path.trim_end_matches(TRAIL));
     }
-    if is_ticket_key(word) {
-        return Some(Found::Ticket(word.to_string()));
-    }
-    if !explicit {
-        if let Some(key) = possessive_ticket_key(word) {
-            return Some(Found::Ticket(key.to_string()));
-        }
+    let key = if explicit { word } else { strip_possessive(word).unwrap_or(word) };
+    if is_ticket_key(key) {
+        return Some(Found::Ticket(key.to_string()));
     }
     if shorthand && word.contains(['#', '!']) && !raw.contains('`') {
         // Underscores are valid project characters. Strip them as inline
