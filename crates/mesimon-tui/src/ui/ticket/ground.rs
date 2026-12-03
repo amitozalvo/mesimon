@@ -46,6 +46,7 @@ fn deep_colour(theme: &Theme, prefs: &Prefs) -> Option<Color> {
 
 pub(super) struct ScreenGround {
     pub(super) pane: Rect,
+    pub(super) foreground: Color,
     pub(super) background: Color,
     page: Color,
     deep: Option<Color>,
@@ -54,9 +55,21 @@ pub(super) struct ScreenGround {
 }
 
 impl ScreenGround {
-    pub(super) fn new(theme: &Theme, prefs: &Prefs, pane: Rect, background: Color) -> Self {
+    pub(super) fn new(
+        theme: &Theme,
+        prefs: &Prefs,
+        pane: Rect,
+        foreground: Color,
+        background: Color,
+    ) -> Self {
+        let (foreground, background) = if theme.has_colour() {
+            (foreground, background)
+        } else {
+            (Color::Reset, Color::Reset)
+        };
         Self {
             pane,
+            foreground,
             background,
             page: theme.bg.unwrap_or(Color::Reset),
             deep: deep_colour(theme, prefs),
@@ -169,7 +182,7 @@ mod tests {
         prefs.screen.reach = 5;
         let pane = Rect::new(1, 52, 151, 2);
         let background = Color::Rgb(39, 56, 73);
-        let ground = ScreenGround::new(&theme, &prefs, pane, background);
+        let ground = ScreenGround::new(&theme, &prefs, pane, Color::Reset, background);
         let mut buf = Buffer::empty(Rect::new(0, 0, 189, 60));
         ground.paint_edge(&mut buf, 0);
         let last = pane.right();
@@ -212,8 +225,13 @@ mod tests {
                 assert_eq!(deep, Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
                 for reach in 0..=10 {
                     prefs.screen.reach = reach;
-                    let ground =
-                        ScreenGround::new(&theme, &prefs, Rect::new(1, 11, 87, 19), Color::Reset);
+                    let ground = ScreenGround::new(
+                        &theme,
+                        &prefs,
+                        Rect::new(1, 11, 87, 19),
+                        Color::Reset,
+                        Color::Reset,
+                    );
                     let (x, y) = (87 - 2 * u16::from(reach), u16::from(reach));
                     assert_eq!(ground.shade(deep, x, y), deep, "{flavor:?} {reach}");
                     if reach > 0 && prefs.screen.depth == 100 {

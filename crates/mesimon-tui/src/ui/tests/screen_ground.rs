@@ -296,7 +296,60 @@ fn queued_and_multiline_editor_rows_use_the_pane_background() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
-fn displayed_key_colours(cell: &ratatui::buffer::Cell, fg: Color, bg: Color) -> (Color, Color) {
+#[test]
+fn typed_ask_uses_the_live_pane_colour_pair() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+
+    let (mut app, path) = app_live("draft-pane-ink", false);
+    ask_field_on(&mut app, ulid_n(3), "", false, false);
+    for c in "Winter proof".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+    }
+    let rule = "─".repeat(78);
+    let raw = format!("{rule}\n❯ \x1b[7;2mPane placeholder\x1b[0m\n{rule}\n  Pane footer");
+    let white = Color::Rgb(255, 255, 255);
+    let black = Color::Rgb(0, 0, 0);
+    let dark = Color::Rgb(39, 56, 73);
+    let light = Color::Rgb(250, 248, 244);
+    for (flavor, fg, bg) in [
+        (Flavor::Chalk, white, dark),
+        (Flavor::Graphite, black, light),
+        (Flavor::Chalk, Color::Reset, Color::Reset),
+    ] {
+        app.theme = Theme::new(flavor, Profile::TrueColor);
+        app.live = Some(Live::fixed(
+            uuid_n(31),
+            Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg },
+        ));
+        for style in [AgentScreen::None, AgentScreen::Horizon, AgentScreen::Shoreline] {
+            app.seed_pref(|p| p.screen.style = style);
+            let frame = cells(&app, 120, 30);
+            let (x, y) = lines_of(&frame)
+                .iter()
+                .enumerate()
+                .find_map(|(y, row)| {
+                    row.find("Winter proof").map(|at| (row[..at].width() as u16, y as u16))
+                })
+                .expect("the draft is drawn");
+            let cell = &frame[(x, y)];
+            assert_eq!(cell.symbol(), "W");
+            for (term_fg, term_bg) in [(white, dark), (black, light)] {
+                let (drawn_fg, drawn_bg) = displayed_colours(cell, term_fg, term_bg);
+                let ratio = contrast(fixed_rgb(drawn_fg).unwrap(), fixed_rgb(drawn_bg).unwrap());
+                assert_eq!(
+                    (cell.fg, cell.bg),
+                    (fg, bg),
+                    "{style:?} {flavor:?}, displayed contrast {ratio:.2}:1"
+                );
+                assert!(ratio >= 4.5, "{style:?} {flavor:?}: {ratio:.2}:1");
+            }
+            assert!(!cell.modifier.intersects(Modifier::REVERSED | Modifier::DIM));
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+fn displayed_colours(cell: &ratatui::buffer::Cell, fg: Color, bg: Color) -> (Color, Color) {
     let resolve = |c, default| match c {
         Color::Reset => default,
         Color::Indexed(i) => crate::live::indexed_rgb(i),
@@ -375,8 +428,8 @@ fn closed_keycaps_match_the_footers_resolved_contrast() {
                     let cell = ticket_key_cell(frame, key, action);
                     let context = format!("{flavor:?}/{profile:?} {style:?} {key} {action}");
                     for (term_fg, term_bg) in [(white, black), (black, white)] {
-                        let reference = displayed_key_colours(footer, term_fg, term_bg);
-                        let pair = displayed_key_colours(cell, term_fg, term_bg);
+                        let reference = displayed_colours(footer, term_fg, term_bg);
+                        let pair = displayed_colours(cell, term_fg, term_bg);
                         if profile == Profile::TrueColor && flavor == Flavor::Chalk {
                             // These colours were sampled from the owner's footer.
                             assert_eq!(

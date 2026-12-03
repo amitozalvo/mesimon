@@ -60119,3 +60119,17 @@ attachment were read through the same truecolour terminal profile. All
 three edge settings matched for `#273849` and the terminal default, for
 the blank tail of a plain row, and for both a highlighted row and a full
 row of highlighted spaces. The default was measured as a terminal reset.
+
+### The local Ask draft uses the pane's foreground
+
+The copied review sampled the typed `W` in “Winter proof” on Chalk at
+120×30. The editor still painted `#22252b` over the pane's `#273849`,
+giving 1.28:1 contrast. The same cell now pairs the pane's `#ffffff`
+with `#273849`, giving 12.01:1. Draft rows over the pane use its foreground
+and leave the background in place. Rows above the pane use the page's ink.
+
+The cell regression checks None, Horizon and Shoreline with Chalk on a
+dark pane, Graphite on a light pane, and both terminal defaults resolved
+under light and dark profiles. The draft also clears dim and reverse video
+from the pane's placeholder. The existing edge and padding tests still
+cover the original geometry.
