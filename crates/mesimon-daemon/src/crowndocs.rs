@@ -34,14 +34,13 @@ struct LoadedDoc {
     path: String,
     text: String,
     disk_bytes: u64,
-    decoded_bytes: usize,
     complete_pre_image: bool,
     empty: bool,
 }
 
 impl LoadedDoc {
     fn exceeds_editor_limit(&self) -> bool {
-        self.disk_bytes > NOTE_MAX_BYTES as u64 || self.decoded_bytes > NOTE_MAX_BYTES
+        self.disk_bytes > NOTE_MAX_BYTES as u64 || self.text.len() > NOTE_MAX_BYTES
     }
 }
 
@@ -265,10 +264,10 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
     let modified_ms = fd_md.modified().ok().and_then(mesimon_core::clock::epoch_ms);
     let meta =
         CrownDocMeta { scope, rev, modified_ms, inline_truncated: mcp::crown_doc_truncated(&text) };
-    let decoded_bytes = raw.len();
     // Undo uses the ordinary document writer. A truncated original must
     // round-trip through its final-newline and blank-file conventions.
-    let complete_pre_image = std::str::from_utf8(&bytes).is_ok()
+    let complete_pre_image = raw.len() <= NOTE_MAX_BYTES
+        && std::str::from_utf8(&bytes).is_ok()
         && raw.as_ref() == sanitized
         && (disk_bytes <= mcp::CROWN_DOC_MAX_BYTES as u64
             || (!text.trim().is_empty() && mesimon_core::crowndoc::written_rev(&text) == rev));
@@ -279,7 +278,6 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
             path: path.display().to_string(),
             text,
             disk_bytes,
-            decoded_bytes,
             complete_pre_image,
             empty,
         }),

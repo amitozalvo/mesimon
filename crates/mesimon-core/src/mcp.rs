@@ -3794,7 +3794,7 @@ mod tests {
     }
 
     #[test]
-    fn crown_view_with_inlines_global_then_board_and_caps_each_at_4_kib() {
+    fn crown_view_with_inlines_global_then_board_and_caps_each_at_16_kib() {
         assert_eq!(crown_view_with(None, None), crown_view());
         assert_eq!(
             crown_view_with(
@@ -3815,6 +3815,12 @@ mod tests {
             .find("Board crown instructions (/repo/.mesimon/CROWN.md):\nRun cargo ut.")
             .unwrap();
         assert!(g > CROWN_ROLE.len() && g < b, "{both}");
+
+        let exact = "x".repeat(CROWN_DOC_MAX_BYTES);
+        let view =
+            crown_view_with(None, Some(CrownDocInput { path: "/board/CROWN.md", text: &exact }));
+        assert!(view.ends_with(&exact));
+        assert!(!crown_doc_truncated(&exact));
 
         // Over-cap multibyte UTF-8 cuts on a char boundary and names the resolved path.
         let long = format!("x{}", "א".repeat(CROWN_DOC_MAX_BYTES));
