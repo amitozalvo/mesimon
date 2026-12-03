@@ -810,3 +810,24 @@ fn an_answer_reaches_an_asker_idle_on_background_tasks_but_not_one_stopped_on_a_
     assert!(d.answer_probes.contains(&op), "the dispatch probe went out");
     assert_eq!(member_stamps(&d, ticket, op)[0].2, "queued");
 }
+
+#[test]
+fn hand_v2_expired_local_submit_leaves_only_the_confirmed_resend() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let id = open_ask(&mut d, sid, ticket, "How many?", json!({"kind":"question","why":"Quote."}));
+    let op = Uuid::new_v4();
+    let input =
+        AnswerInput { id, revision: 1, kind: "answer".into(), text: "Two".into(), note: None };
+    assert!(matches!(d.send_hand_answers(ticket, op, vec![input]), Response::HandReceipt { .. }));
+    d.answer_probed(d.batch(ticket, op).unwrap(), Some("%1".into()), Probe::Native);
+    assert_eq!(d.mod_unhanded(sid).len(), 1);
+    d.answer_attempts.insert(op, Instant::now() - Duration::from_secs(31));
+    d.drain_hand_answers();
+    assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].status, "delivery_unknown");
+    assert!(d.mod_unhanded(sid).is_empty(), "expired Submit is still waiting to be pulled");
+    let again = Uuid::new_v4();
+    assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
+    d.answer_probed(d.batch(ticket, again).unwrap(), Some("%1".into()), Probe::Native);
+    assert_eq!(d.mod_unhanded(sid).len(), 1);
+}

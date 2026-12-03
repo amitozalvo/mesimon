@@ -946,20 +946,9 @@ mod tests {
             write_json(&dispatch::mailbox(&config.snapshot_path, generation), &request).unwrap();
             let socket = UnixListener::bind(dir.path().join("orch.sock")).unwrap();
             let writer = std::thread::spawn(move || {
-                socket.set_nonblocking(true).unwrap();
-                let deadline = Instant::now() + Duration::from_secs(3);
-                let mut peer = loop {
-                    match socket.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                && Instant::now() < deadline =>
-                        {
-                            std::thread::sleep(Duration::from_millis(1))
-                        }
-                        Err(e) => panic!("missing permit request: {e}"),
-                    }
-                };
+                let (mut peer, _) = socket.accept().unwrap();
+                peer.set_nonblocking(false).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut line = String::new();
                 BufReader::new(&peer).read_line(&mut line).unwrap();
                 let envelope: Envelope = serde_json::from_str(&line).unwrap();

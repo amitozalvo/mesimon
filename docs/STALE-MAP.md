@@ -59704,3 +59704,17 @@ checks the current hand when that tap arrives, including when its state changed
 after the last snapshot. Ordinary hands and pages sending `hand_decision_v1`
 keep their existing behavior. A refused board request writes its reason to
 `daemon.log`.
+## Ordinary hand replies from Remote Control (T-1701, slice 2a)
+
+A paired person can send their own answer or question, acknowledge a notice, and
+report a step done with one line of context. Got it closes under the device’s
+name without typing. Delivery belongs to the original conversation on its
+holder. Its parked seat can keep a queued reply until it resumes. A replacement
+conversation never inherits the reply. Only an advertised v2 host receives the
+new requests. Older pages keep their decision and receipt contract.
+
+A local mod Submit used to survive its hand reaching delivery unknown. An
+explicit resend could then meet the old frame in the bridge. Each frame now
+names its operation and leaves the outbox on expiry. A restart recovers an
+unresolved send as unknown. Forge-bound steps and decisions, setup proposals
+and recovery stay on the board.

@@ -894,9 +894,13 @@ impl Control {
         let taken = self.taken_submits.get(&grant);
         // Keep the ordinary replay window as well as the bounded submits.
         while receipts.len() > RECEIPTS_KEPT + taken.map_or(0, |slots| slots.len()) {
-            let Some(oldest) = receipts.keys().copied().find(|k| {
-                !held.contains(k) && !taken.is_some_and(|slots| slots.contains_key(k))
-            }) else { break };
+            let Some(oldest) = receipts
+                .keys()
+                .copied()
+                .find(|k| !held.contains(k) && !taken.is_some_and(|slots| slots.contains_key(k)))
+            else {
+                break;
+            };
             receipts.shift_remove(&oldest);
         }
     }
@@ -1963,6 +1967,7 @@ impl Daemon {
                     "archive",
                     // One open hand for the person lowered by id (phase 1).
                     "hand_decision_v1",
+                    "hand_answers_v2",
                     "lower_hand_by_id",
                     // A crown's setup proposal read, never applied
                     // (T-1573 S4).
@@ -2184,7 +2189,9 @@ impl Daemon {
         let sessionless = read
             || matches!(
                 command.request,
-                api::Request::LowerHandById { .. } | api::Request::AnswerDecision { .. }
+                api::Request::LowerHandById { .. }
+                    | api::Request::AnswerDecision { .. }
+                    | api::Request::AnswerHand { .. }
             );
 
         let mut measured: Option<Option<usize>> = None;
@@ -2213,14 +2220,16 @@ impl Daemon {
                 .control_permission_answer(
                     &by, peer, command.id, &ticket, &session, &request, decision,
                 ),
-            api::Request::BoardSnapshot { hand_decision_v1 } => {
+            api::Request::BoardSnapshot { hand_decision_v1, hand_answers_v2 } => {
+                let hand_decision_v1 = hand_decision_v1 || hand_answers_v2;
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     Reply::Revoked
                 } else {
                     if let Some(p) = self.control.peers.get_mut(peer) {
                         p.hand_decision_v1 = Some(hand_decision_v1);
                     }
-                    let (reply, bytes) = self.control_browser_board(&by, hand_decision_v1);
+                    let (reply, bytes) =
+                        self.control_browser_board(&by, hand_decision_v1, hand_answers_v2);
                     if !hand_decision_v1 {
                         self.remember_legacy_hands(grant, &reply);
                     }
@@ -2228,11 +2237,11 @@ impl Daemon {
                     reply
                 }
             }
-            api::Request::TicketDetail { ticket } => {
-                let legacy =
-                    (snapshot_hands == Some(false)).then(|| self.control_grant(grant)).flatten();
-                let (reply, bytes) = self.control_ticket_detail(&by, &ticket, legacy);
-                if snapshot_hands == Some(false) {
+            api::Request::TicketDetail { ticket, hand_answers_v2 } => {
+                let legacy_page = snapshot_hands == Some(false) && !hand_answers_v2;
+                let legacy = legacy_page.then(|| self.control_grant(grant)).flatten();
+                let (reply, bytes) = self.control_ticket_detail(&by, &ticket, hand_answers_v2, legacy);
+                if legacy_page {
                     self.remember_legacy_hands(grant, &reply);
                 }
                 measured = bytes.map(Some);
@@ -2317,11 +2326,14 @@ impl Daemon {
                 self.control_pictured(grant, &ticket, text, &uploads, start)
             }
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
-            api::Request::HandDetail { ticket, hand } => {
-                self.control_hand_detail(&by, &ticket, &hand)
+            api::Request::HandDetail { ticket, hand, hand_answers_v2 } => {
+                self.control_hand_detail(&by, &ticket, &hand, hand_answers_v2)
+            }
+            api::Request::AnswerHand { ticket, operation, input } => {
+                self.control_answer_hand(&by, &ticket, operation, input, true)
             }
             api::Request::AnswerDecision { ticket, hand, revision, operation, option, note } => {
-                self.control_answer_decision(
+                self.control_answer_hand(
                     &by,
                     &ticket,
                     operation,
@@ -2332,6 +2344,7 @@ impl Daemon {
                         text: option,
                         note,
                     },
+                    false,
                 )
             }
             api::Request::LowerHandById { ticket, hand } => self.control_browser_lower_hand(
@@ -6863,18 +6876,19 @@ impl Daemon {
     }
 
     pub(super) fn control_board(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(true, true, SeatView::None, true, None)
+        self.board_snapshot_for(true, true, SeatView::None, true, false, None)
     }
 
     #[cfg(test)]
     pub(super) fn control_board_for(&self, by: &Principal) -> (Reply, Option<usize>) {
-        self.control_browser_board(by, true)
+        self.control_browser_board(by, true, false)
     }
 
     fn control_browser_board(
         &self,
         by: &Principal,
         hand_decision_v1: bool,
+        hand_answers_v2: bool,
     ) -> (Reply, Option<usize>) {
         let paired_or_local = matches!(by, Principal::Paired { .. } | Principal::Local);
         let seat = match by {
@@ -6887,13 +6901,13 @@ impl Daemon {
             }
             _ => None,
         };
-        self.board_snapshot_for(true, paired_or_local, seat, hand_decision_v1, legacy)
+        self.board_snapshot_for(true, paired_or_local, seat, hand_decision_v1, hand_answers_v2, legacy)
     }
 
     /// The board the shelf holds for paired browsers: the seat's facts on
     /// it, each grant's own pins filled in as it is sealed (T-1620).
     pub(super) fn shelf_board_snapshot(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(false, true, SeatView::Shelf, false, None)
+        self.board_snapshot_for(false, true, SeatView::Shelf, false, false, None)
     }
 
     fn board_snapshot_for(
@@ -6902,6 +6916,7 @@ impl Daemon {
         person: bool,
         seat: SeatView,
         hand_decision_v1: bool,
+        hand_answers_v2: bool,
         legacy: Option<&Grant>,
     ) -> (Reply, Option<usize>) {
         let columns = self.board.sorted_columns();
@@ -6947,7 +6962,7 @@ impl Daemon {
                 .iter()
                 .flat_map(|c| self.board.column_tickets(&c.name))
                 .map(|t| {
-                    let mut row = self.control_ticket_row(t, &book, &order);
+                    let mut row = self.control_ticket_row(t, &book, &order, hand_answers_v2);
                     if !hand_decision_v1
                         && row
                             .person_hands
@@ -6983,6 +6998,7 @@ impl Daemon {
                     if !live {
                         for hand in &mut row.person_hands {
                             hand.action.clear();
+                            hand.actions.clear();
                         }
                         for agent in card_agents(&mut row) {
                             agent.dialog = None;
@@ -7166,6 +7182,7 @@ impl Daemon {
         &self,
         by: &Principal,
         ticket: &str,
+        hand_answers_v2: bool,
         legacy: Option<&Grant>,
     ) -> (Reply, Option<usize>) {
         let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
@@ -7175,7 +7192,8 @@ impl Daemon {
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return (Reply::Revoked, None);
         }
-        let mut row = self.control_ticket_row(t, &self.tier_book(), &self.queue_order());
+        let mut row =
+            self.control_ticket_row(t, &self.tier_book(), &self.queue_order(), hand_answers_v2);
         if matches!(by, Principal::Paired { .. }) {
             self.control_project_holder(&mut row);
         }
@@ -7222,9 +7240,10 @@ impl Daemon {
         t: &Ticket,
         book: &mesimon_core::tier::Book<'_>,
         order: &[usize],
+        hand_answers_v2: bool,
     ) -> api::Ticket {
         let mut row = self.control_card(t, book);
-        row.person_hands = self.control_hand_summaries(t);
+        row.person_hands = self.control_hand_summaries(t, hand_answers_v2);
         if !row.person_hands.is_empty() {
             row.hand_board = self.control.stored.as_ref().map(|s| s.board.to_hex());
         }
@@ -8213,7 +8232,9 @@ impl Daemon {
         let mut rejected = Vec::new();
         self.control.taken_submits.retain(|grant, slots| {
             slots.retain(|command, taken| {
-                if taken.session != id || taken.frame != frame || taken.pane != pane
+                if taken.session != id
+                    || taken.frame != frame
+                    || taken.pane != pane
                     || !delivery.map_or(pane.is_some(), |d| d == taken.delivery)
                 {
                     return true;
@@ -8226,7 +8247,8 @@ impl Daemon {
             !slots.is_empty()
         });
         for (grant, command) in rejected {
-            let stored = self.control.stored.as_ref().and_then(|s| s.grants.iter().find(|g| g.id == grant));
+            let stored =
+                self.control.stored.as_ref().and_then(|s| s.grants.iter().find(|g| g.id == grant));
             if stored.is_some_and(|g| self.control_delivery_grant(grant, g.device)) {
                 self.control.remember(grant, command, Reply::delivery("rejected"));
             }
@@ -9773,6 +9795,7 @@ impl Daemon {
         if me.as_ref() != Some(&device) {
             for h in &mut t.person_hands {
                 h.action.clear();
+                h.actions.clear();
             }
             t.agent = None;
             t.stopped = None;
@@ -9976,7 +9999,9 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         .iter()
         .filter(|c| {
             c.hand.by == by
-                && (c.hand.ask.is_none() || mesimon_core::person_hand::is_change(&c.hand))
+                && (c.hand.ask.is_none()
+                    || c.hand.status == "acknowledged"
+                    || mesimon_core::person_hand::is_change(&c.hand))
         })
         .map(|c| api::HandRow {
             closed_by: Some(if c.closed_by == by { "agent" } else { "person" }.into()),
@@ -16781,7 +16806,7 @@ mod board_fit_tests {
         assert!(agent.hand.is_none());
         assert_eq!(agent.hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["open"]);
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &t.id, None)
+            d.control_ticket_detail(&Principal::Local, &t.id, false, None)
         else {
             panic!("the open ticket's details")
         };
@@ -16906,7 +16931,7 @@ mod board_fit_tests {
             ),
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
-        let (reply, bytes) = d.control_ticket_detail(&Principal::Local, &id.to_string(), None);
+        let (reply, bytes) = d.control_ticket_detail(&Principal::Local, &id.to_string(), false, None);
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -16996,7 +17021,7 @@ mod board_fit_tests {
         assert!(cut > 0);
         let dropped = tickets.iter().find(|t| t.agent.as_ref().unwrap().dialog_omitted).unwrap();
         let (Reply::TicketDetail { ticket }, bytes) =
-            d.control_ticket_detail(&Principal::Local, &dropped.id, None)
+            d.control_ticket_detail(&Principal::Local, &dropped.id, false, None)
         else {
             panic!("the open ticket's details");
         };
@@ -17035,7 +17060,7 @@ mod board_fit_tests {
         agent.dialog = Some(phone_dialog(d.control.dialogs.values().next().unwrap()));
         assert!(measure(&usual).unwrap() > BOARD_MAX_BYTES, "the usual head fits");
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &board_of(&reply).0[0].id, None)
+            d.control_ticket_detail(&Principal::Local, &board_of(&reply).0[0].id, false, None)
         else {
             panic!("the open ticket's details");
         };
@@ -17105,7 +17130,7 @@ mod board_fit_tests {
         let (cards, omitted) = board_of(&usual);
         assert_eq!((cards.len(), omitted), (84, 0));
         let legacy_row = |t: &Ticket| {
-            let row = d.control_ticket_row(t, &d.tier_book(), &[]);
+            let row = d.control_ticket_row(t, &d.tier_book(), &[], false);
             let mut wire = serde_json::to_value(row).unwrap();
             wire["queued"] = serde_json::Value::Null;
             if let Some(agent) = wire.get_mut("agent") {
@@ -17154,7 +17179,7 @@ mod board_fit_tests {
         assert!(finished.detail_omitted);
         assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id, None)
+            d.control_ticket_detail(&Principal::Local, &finished.id, false, None)
         else {
             panic!("the open ticket's details")
         };
@@ -23137,12 +23162,18 @@ mod seat_control_tests {
             note: None,
         };
         assert!(matches!(
-            b.d.control_answer_decision(&paired, &ticket.to_string(), uuid::Uuid::new_v4(), answer),
+            b.d.control_answer_hand(
+                &paired,
+                &ticket.to_string(),
+                uuid::Uuid::new_v4(),
+                answer,
+                false
+            ),
             Reply::Rejected { .. }
         ));
         assert!(b.d.board.ticket(ticket).unwrap().open_hands[0].responses.is_empty());
         let (Reply::TicketDetail { ticket: detail }, _) =
-            b.d.control_ticket_detail(&paired, &ticket.to_string(), None)
+            b.d.control_ticket_detail(&paired, &ticket.to_string(), false, None)
         else {
             panic!("detail")
         };

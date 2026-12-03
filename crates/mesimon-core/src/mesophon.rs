@@ -116,9 +116,13 @@ pub enum Request {
     BoardSnapshot {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hand_decision_v1: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hand_answers_v2: bool,
     },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hand_answers_v2: bool,
         ticket: String,
     },
     /// Read a crown's proposed setup change on a ticket (T-1573 S4): words
@@ -128,7 +132,14 @@ pub enum Request {
         #[serde(default)]
         hand: String,
     },
+    AnswerHand {
+        ticket: String,
+        operation: uuid::Uuid,
+        input: crate::person_hand::AnswerInput,
+    },
     HandDetail {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hand_answers_v2: bool,
         ticket: String,
         hand: String,
     },
@@ -619,7 +630,8 @@ pub struct TagOption {
 impl Request {
     /// Existing native clients request the original compatible board representation.
     #[allow(non_upper_case_globals)]
-    pub const Snapshot: Self = Self::BoardSnapshot { hand_decision_v1: false };
+    pub const Snapshot: Self =
+        Self::BoardSnapshot { hand_decision_v1: false, hand_answers_v2: false };
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -737,6 +749,8 @@ pub struct HandSummary {
     pub row: HandRow,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub receipt_omitted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
     pub session: String,
     pub asker: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1469,6 +1483,10 @@ pub enum Reply {
         ticket: Box<Ticket>,
     },
     HandDetail {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource_url: Option<String>,
         hand: String,
         revision: u64,
         why: String,

@@ -379,7 +379,7 @@ impl Daemon {
         operation: Uuid,
         answers: Vec<AnswerInput>,
     ) -> Response {
-        self.queue_hand_answers(ticket, operation, answers, None)
+        self.queue_hand_answers(ticket, operation, answers, None, false)
     }
 
     pub(in crate::server) fn queue_hand_answers(
@@ -388,6 +388,7 @@ impl Daemon {
         operation: Uuid,
         mut answers: Vec<AnswerInput>,
         paired: Option<PairedHandOrigin>,
+        v2: bool,
     ) -> Response {
         normalise_notes(&mut answers);
         let Some(t) = self.board.ticket(ticket).filter(|t| !t.is_archived()) else {
@@ -395,6 +396,8 @@ impl Daemon {
         };
         let mut hands = t.person_hands();
         let request = match &paired {
+            // Keep the durable v1 fingerprint across a page or host upgrade.
+            // The typed input already includes the kind, revision and exact words.
             Some(origin) => json!(["answer_decision", origin, answers]),
             None => json!(["send", answers]),
         }
@@ -404,9 +407,13 @@ impl Daemon {
         }
         if paired.is_some()
             && (answers.len() != 1
-                || !hands
-                    .open(&answers[0].id)
-                    .is_some_and(|h| self.paired_decision_eligible(ticket, h)))
+                || !hands.open(&answers[0].id).is_some_and(|h| {
+                    if v2 {
+                        self.paired_hand_actions(ticket, h).contains(&answers[0].kind.as_str())
+                    } else {
+                        self.paired_decision_eligible(ticket, h)
+                    }
+                }))
         {
             return error("Answer on the board");
         }
@@ -538,7 +545,11 @@ impl Daemon {
             .operations
             .push(HandOperation { operation, request, receipt: receipt.clone() });
         if let Some(i) = ack {
-            hands.close(i, "local".into(), now);
+            let by = paired.as_ref().map_or(Principal::Local, |o| Principal::Paired {
+                device: o.device.clone(),
+                grant: o.grant.clone(),
+            });
+            hands.close(i, by.note_author(), now);
         }
         match self.save_person_hands(ticket, hands) {
             Ok(()) => Response::HandReceipt { receipt },

@@ -605,8 +605,30 @@ function fixture() {
           // A crown's setup proposal (T-1573 S4): read, never applied.
           if (request.op === "hand_detail") {
             const hand=state.tickets.find(t=>t.id===request.ticket)?.person_hands.find(h=>h.id===request.hand);
+            if (request.hand_answers_v2 && state.handDetails) {
+              const detail = state.handDetails[hand.id];
+              answer(hand.actions?.length && detail
+                ? {result:"hand_detail",hand:hand.id,revision:hand.revision ?? 0,options:[],...detail}
+                : {result:"hand_state",summary:hand});
+              return;
+            }
             answer({result:"hand_detail",hand:hand.id,revision:hand.revision,options:state.decisionOptions,
               recommend:state.decisionOptions[0],why:"QA adds a second reader."});
+          }
+          if (request.op === "answer_hand") {
+            (state.handWrites ||= []).push(request);
+            const input = request.input;
+            const hand = state.tickets.find(t => t.id === request.ticket).person_hands.find(h => h.id === input.id);
+            if (input.text === "/review") {
+              answer({result:"rejected", message:"These words would run a provider command. Edit the answer before sending."});
+              return;
+            }
+            const ack = input.kind === "acknowledge";
+            Object.assign(hand, {status:ack ? "acknowledged" : "queued", waits:false, actions:[], action:"",
+              revision:(hand.revision ?? 0)+1, option:ack ? undefined : input.text, note:input.note,
+              closed_by:ack ? "person" : undefined});
+            answer({result:"hand_decision",hand:hand.id,operation:request.operation,receipt:{status:hand.status},summary:hand});
+            state.update();
           }
           if (request.op === "answer_decision") {
             (state.decisionWrites ||= []).push(request);
@@ -7866,6 +7888,90 @@ async function shortDecisionChat(context, size) {
   } finally { await page.close(); }
 }
 
+async function ordinaryHandWalk(context, size) {
+  for (const kind of ["question", "plain", "step", "notice"]) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    try {
+      await page.goto(origin + "/?answer=" + kind);
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await column.count()) await column.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+      const row = page.locator('#chat [data-hand="reviewer"]');
+      const button = name => row.getByRole("button",{name,exact:true});
+      await button(kind === "plain" ? "Clarify…" : "Answer").click();
+      const shot = async (name, keyboard = false) => {
+        await page.mouse.move(0,0);
+        await page.evaluate(async () => { await document.fonts.ready; await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); });
+        await page.screenshot({path:path.join(output,size+"-hand-"+name+".png"),animations:"disabled",
+          ...(keyboard && {clip:{x:0,y:0,width:390,height:500}})});
+      };
+      const words = kind === "plain" ? "Which phone should I check first?" :
+        kind === "question" ? "Start with the keyboard flow.\nCheck that Send stays visible." : undefined;
+      const action = kind === "plain" ? "Send question" : kind === "question" ? "Send answer" : kind === "notice" ? "Got it" : "Send";
+      let field;
+      if (kind === "step") {
+        await button("I’ve done it").click();
+        field = row.getByRole("textbox",{name:"Optional note"});
+        await field.fill("Checked on the small phone.");
+      } else if (words) {
+        field = row.getByRole("textbox",{name:kind === "plain" ? "Ask codex" : "Your answer"});
+        assert(await button(action).isDisabled());
+        if (kind === "question") {
+          await field.fill("/review");
+          await button(action).click();
+          await row.getByText(/would run a provider command/).waitFor();
+          assert.equal(await field.inputValue(), "/review");
+          assert(await button(action).isDisabled());
+          await row.getByRole("link").waitFor();
+        }
+        await field.fill(words);
+      }
+      await button(action).scrollIntoViewIfNeeded();
+      await shot(kind);
+      if (field && size === "phone") {
+        await field.focus();
+        await page.evaluate(()=>{visualViewport.height=500;visualViewport.dispatchEvent(new Event("resize"));});
+        await until(page,()=>document.documentElement.dataset.keyboard==="up");
+        await until(page,()=> {
+          const editor=document.querySelector(".hand-editor");
+          const rect=editor?.querySelector(".decision-confirm-controls")?.getBoundingClientRect();
+          return rect && rect.top >= editor.closest("#chat").getBoundingClientRect().top-1 && rect.bottom <= 501;
+        });
+        await shot(kind+"-keyboard",true);
+        await page.evaluate(()=>{visualViewport.height=844;visualViewport.dispatchEvent(new Event("resize"));});
+      }
+      if (kind === "question") {
+        await field.focus();
+        const chat=page.locator("#chat");
+        await chat.evaluate(el=>{
+          el.dispatchEvent(new WheelEvent("wheel",{bubbles:true,deltaY:-300}));
+          el.scrollTop=12;
+        });
+        await until(page,()=>document.querySelector("#chat").scrollTop < 25);
+        await page.evaluate(()=>{fixture.tickets[0].person_hands[2].reason="Review on the board";fixture.update();});
+        await page.locator('#chat [data-hand="record"]').getByText("Review on the board",{exact:true}).waitFor({state:"attached"});
+        assert(await chat.evaluate(el=>el.scrollTop < 30), "new snapshot respects deliberate scroll with a focused answer");
+        await field.press("End"); await field.press("!");
+      }
+      assert.equal(await row.getByRole("button",{name:"Copy words"}).count(),0);
+      await button(action).click();
+      await row.getByText(kind === "notice" ? "Acknowledged" : "Queued", {exact:true}).waitFor();
+      assert.equal(await page.locator(".hand-bar-count").textContent(), "1/2",
+        "after sending, prefer the remaining actionable hand to the newer board-only stop");
+      const writes=await page.evaluate(()=>fixture.handWrites);
+      const accepted=writes.filter(r=>r.input.text !== "/review");
+      assert.equal(accepted.length,1);
+      assert.equal(accepted[0].input.kind, {question:"answer",plain:"clarify",step:"done",notice:"acknowledge"}[kind]);
+      assert.equal(accepted[0].input.text, words ? words + (kind === "question" ? "!" : "") : kind === "step" ? "I’ve done it" : "Acknowledge");
+      if (kind === "step") assert.equal(accepted[0].input.note,"Checked on the small phone.");
+      await row.scrollIntoViewIfNeeded(); await shot(kind+"-receipt");
+    } finally { await page.close(); }
+  }
+}
+
 async function decisionFlow(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, deviceScaleFactor:1, hasTouch:size==="phone",
     timezoneId:"UTC", locale:"en-GB", colorScheme:"dark", reducedMotion:"reduce", serviceWorkers:"block" });
@@ -7895,6 +8001,24 @@ async function decisionFlow(browser, engine, size, viewport) {
       Object.assign(last, { kind: "question", action: "", ms: last.ms + 60000 });
       t.agent.state = "working";
     }
+    const kind = new URLSearchParams(location.search).get("answer");
+    if (kind) {
+      f.features.push("hand_answers_v2");
+      const [primary,reason,why] = {
+        question:["answer","What should I verify on the phone?","The next pass starts with your answer."],
+        plain:["clarify","I need a second look at the keyboard.",""],
+        notice:["acknowledge","The review build is ready.","The build is available for the phone check."],
+        step:["done","Can you check the phone keyboard?","Open a hand and check its Send button above the keyboard."],
+      }[kind];
+      const [first, target, board] = t.person_hands;
+      first.actions = ["answer","clarify"];
+      Object.assign(target,{kind,reason,actions:[...new Set([primary,"clarify"])],action:kind === "plain" ? "lower" : ""});
+      if (kind === "plain") delete target.revision; // Native plain hands begin at the omitted zero revision.
+      Object.assign(board,{action:"",actions:[]});
+      f.handDetails = {reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined}};
+      if (kind === "question") f.transcript = Array.from({length:18},(_,i)=>({at:i*10,ms:ms-(18-i)*60000,
+        kind:i%2 ? "reply":"prompt",text:"Review pass "+(i+1)+" checked the keyboard and the ticket panel."}));
+    }
     const snapshot=f.snapshot.bind(f);
     f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
     if (innerWidth===390) {
@@ -7919,6 +8043,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     const card=page.locator('.ticket[data-id="ticket-0"]:visible').first();
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await shortDecisionChat(context, size);
+    await ordinaryHandWalk(context, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await col.count()) await col.click();

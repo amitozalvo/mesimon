@@ -1,4 +1,4 @@
-//! Readable hand state and the paired writer's single local decision.
+//! Readable hand state and the paired writer’s replies to the original local asker.
 use super::*;
 use mesimon_core::person_hand::{is_change, AnswerInput, OpenHand, PairedHandOrigin, ANSWERED};
 use mesimon_core::text::scrub_text;
@@ -34,6 +34,15 @@ impl Daemon {
             .get(&g.id)
             .and_then(|tickets| tickets.get(&ticket))
             .is_some_and(|ids| ids.contains(&h.id));
+        if h.ask.is_none()
+            && h.responses.last().is_some_and(|r| r.kind == "clarify")
+            && matches!(
+                h.status.as_str(),
+                "queued" | "sending" | "waiting" | "delivery_unknown" | "asker_unavailable"
+            )
+        {
+            return true;
+        }
         (h.ask.is_some() && (old_visit || seen))
             || ((h.ask.is_none() || !h.history.is_empty())
                 && !matches!(h.status.as_str(), "" | "open")
@@ -173,24 +182,53 @@ impl Daemon {
     }
 
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        if h.status != "open" || is_change(h) || !self.holds_hand_ticket(ticket) {
-            return false;
+        h.ask.as_ref().is_some_and(|ask| ask.kind == "decision")
+            && h.status == "open"
+            && self.board.live_agent(ticket).is_some_and(|s| s.state.has_pane())
+            && self.paired_hand_actions(ticket, h).contains(&"answer")
+    }
+
+    // This is also the write allowlist. A displayable receipt or context link
+    // confers no right to type in a different seat or to verify a forge target.
+    pub(in crate::server) fn paired_hand_actions(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+    ) -> &'static [&'static str] {
+        if !matches!(h.status.as_str(), "" | "open")
+            || is_change(h)
+            || self.team_viewer_refusal().is_some()
+            || !self.holds_hand_ticket(ticket)
+        {
+            return &[];
         }
-        let Some(ask) = &h.ask else { return false };
-        let Some(s) = self.board.live_agent(ticket) else { return false };
-        ask.kind == "decision"
-            && (2..=9).contains(&ask.options.len())
-            && ask.forge_target.is_none()
-            && ask.url.as_deref().is_none_or(|url| {
-                matches!(
-                    mesimon_core::forge::permission_resource(url),
-                    Err(mesimon_core::forge::ResourceError::OrdinaryLink)
-                )
-            })
-            && s.state.has_pane()
-            && h.by == mesimon_core::person_hand::author(s.id)
-            && !s.observe_only()
-            && self.hand_recipient(s.id).is_some_and(|dest| dest.conversation == h.conversation)
+        let Some(s) = self.board.live_agent(ticket) else { return &[] };
+        if !s.state.is_live()
+            || s.observe_only()
+            || h.by != mesimon_core::person_hand::author(s.id)
+            || self.hand_recipient(s.id).is_none_or(|dest| dest.conversation != h.conversation)
+        {
+            return &[];
+        }
+        let Some(a) = &h.ask else { return &["clarify"] };
+        if matches!(a.kind.as_str(), "decision" | "step")
+            && (a.forge_target.is_some()
+                || a.url.as_deref().is_some_and(|u| {
+                    !matches!(
+                        mesimon_core::forge::permission_resource(u),
+                        Err(mesimon_core::forge::ResourceError::OrdinaryLink)
+                    )
+                }))
+        {
+            return &[];
+        }
+        match a.kind.as_str() {
+            "decision" if (2..=9).contains(&a.options.len()) => &["answer", "clarify"],
+            "question" => &["answer", "clarify"],
+            "notice" => &["acknowledge", "clarify"],
+            "step" => &["done", "clarify"],
+            _ => &[],
+        }
     }
 
     fn hand_summary(
@@ -198,6 +236,7 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
         closed: Option<(&str, u64)>,
+        v2: bool,
     ) -> api::HandSummary {
         let session = h.by.strip_prefix("agent:").unwrap_or("");
         let rec = session.parse().ok().and_then(|id| self.board.session(id));
@@ -256,12 +295,17 @@ impl Daemon {
             .into()
         });
         let response = response.filter(|r| {
-            r.kind == "answer"
-                && h.ask.as_ref().is_some_and(|ask| ask.kind == "decision")
+            (v2 && !setup && matches!(r.kind.as_str(), "answer" | "clarify" | "done")
+                || r.kind == "answer" && h.ask.as_ref().is_some_and(|ask| ask.kind == "decision"))
                 && !matches!(status, "open" | "withdrawn" | "closed")
         });
         api::HandSummary {
             receipt_omitted: false,
+            actions: if closed.is_none() && v2 {
+                self.paired_hand_actions(ticket, h).iter().map(|&a| a.to_owned()).collect()
+            } else {
+                Vec::new()
+            },
             row: api::HandRow {
                 id: h.id.clone(),
                 ms: h.at_ms,
@@ -296,24 +340,28 @@ impl Daemon {
         }
     }
 
-    pub(super) fn control_hand_summaries(&self, t: &Ticket) -> Vec<api::HandSummary> {
-        let mut rows: Vec<_> = t
-            .open_hands
-            .iter()
-            .map(|h| self.hand_summary(t.id, h, None))
-            .chain(
-                t.closed_hands
-                    .iter()
-                    .map(|c| self.hand_summary(t.id, &c.hand, Some((&c.closed_by, c.closed_ms)))),
-            )
-            .collect();
+    pub(super) fn control_hand_summaries(&self, t: &Ticket, v2: bool) -> Vec<api::HandSummary> {
+        let mut rows: Vec<_> =
+            t.open_hands
+                .iter()
+                .map(|h| self.hand_summary(t.id, h, None, v2))
+                .chain(t.closed_hands.iter().map(|c| {
+                    self.hand_summary(t.id, &c.hand, Some((&c.closed_by, c.closed_ms)), v2)
+                }))
+                .collect();
         rows.sort_by(|a, b| {
             mesimon_core::person_hand::raise_order(a.row.ms, &a.row.id)
                 .cmp(&mesimon_core::person_hand::raise_order(b.row.ms, &b.row.id))
         });
         rows
     }
-    pub(super) fn control_hand_detail(&self, by: &Principal, ticket: &str, hand: &str) -> Reply {
+    pub(super) fn control_hand_detail(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        hand: &str,
+        v2: bool,
+    ) -> Reply {
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
             return refused("Ticket unavailable");
         };
@@ -326,30 +374,42 @@ impl Daemon {
                     t.id,
                     &closed.hand,
                     Some((&closed.closed_by, closed.closed_ms)),
+                    v2,
                 );
                 return Reply::HandState { summary: Box::new(summary) };
             }
             return refused("Hand unavailable");
         };
-        if !self.paired_decision_eligible(t.id, h) {
-            return Reply::HandState { summary: Box::new(self.hand_summary(t.id, h, None)) };
+        let actions = self.paired_hand_actions(t.id, h);
+        let eligible =
+            if v2 { !actions.is_empty() } else { self.paired_decision_eligible(t.id, h) };
+        if !eligible {
+            return Reply::HandState { summary: Box::new(self.hand_summary(t.id, h, None, v2)) };
         }
-        let Some(a) = &h.ask else { return refused("Answer on the board") };
+        let ask = h.ask.as_ref();
         Reply::HandDetail {
+            actions: if v2 { actions.iter().map(|&a| a.into()).collect() } else { Vec::new() },
+            resource_url: ask
+                .filter(|a| v2 && a.context_url.is_some())
+                .and_then(|a| a.url.as_deref())
+                .map(scrub_text),
             hand: hand.into(),
             revision: h.revision,
-            why: scrub_text(&a.why),
-            options: a.options.iter().map(|w| scrub_text(w)).collect(),
-            recommend: a.recommend.as_deref().map(scrub_text),
-            context_url: a.context_url.as_ref().or(a.url.as_ref()).map(|w| scrub_text(w)),
+            why: ask.map_or_else(String::new, |a| scrub_text(&a.why)),
+            options: ask.into_iter().flat_map(|a| &a.options).map(|w| scrub_text(w)).collect(),
+            recommend: ask.and_then(|a| a.recommend.as_deref()).map(scrub_text),
+            context_url: ask
+                .and_then(|a| a.context_url.as_ref().or(a.url.as_ref()))
+                .map(|w| scrub_text(w)),
         }
     }
-    pub(super) fn control_answer_decision(
+    pub(super) fn control_answer_hand(
         &mut self,
         by: &Principal,
         ticket: &str,
         operation: Uuid,
         input: AnswerInput,
+        v2: bool,
     ) -> Reply {
         let id = match self.control_gate(by, ticket, &Action::AnswerHand) {
             Ok(id) => id,
@@ -370,10 +430,10 @@ impl Daemon {
             return refused("A note is one readable line of at most 512 bytes");
         }
         let hand = input.id.clone();
-        match self.queue_hand_answers(id, operation, vec![input], Some(origin)) {
+        match self.queue_hand_answers(id, operation, vec![input], Some(origin), v2) {
             Response::HandReceipt { receipt } => {
                 let Some(summary) = self.board.ticket(id).and_then(|t| {
-                    self.control_hand_summaries(t).into_iter().find(|s| s.row.id == hand)
+                    self.control_hand_summaries(t, v2).into_iter().find(|s| s.row.id == hand)
                 }) else {
                     return refused("Hand unavailable");
                 };

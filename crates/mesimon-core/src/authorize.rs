@@ -255,7 +255,7 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
     if *action == Action::AnswerHand {
         return match (principal, resource) {
             (Principal::Paired { .. }, Resource::Ticket { .. }) => Decision::Allow,
-            _ => deny("a paired device answers a decision on one ticket"),
+            _ => deny("a paired device answers a raised hand on one ticket"),
         };
     }
     if *action == Action::LowerHand {

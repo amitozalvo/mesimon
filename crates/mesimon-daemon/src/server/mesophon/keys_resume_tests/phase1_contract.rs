@@ -240,6 +240,9 @@ fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores
     assert_eq!(queued["summary"]["waits"], false);
     assert_eq!(queued["summary"]["note"], "Smoke test first.");
     assert_eq!(phone.send(&mut d, req.clone()), queued);
+    let alias = json!({"op":"answer_hand","ticket":t,"operation":req["operation"],
+        "input":{"id":"pick","revision":1,"kind":"answer","text":"QA","note":"Smoke test first."}});
+    assert_eq!(phone.send(&mut d, alias)["receipt"], queued["receipt"]);
     let mut changed = req.clone();
     changed["option"] = json!("Review");
     assert_eq!(phone.send(&mut d, changed)["result"], "rejected");
@@ -344,7 +347,8 @@ fn legacy_visit_keeps_a_delivery_unknown_step_by_id_in_snapshot_and_detail() {
     let mut step = plain;
     step["ask"] = json!({"kind":"step","why":"Check it"});
     step["status"] = json!("delivery_unknown");
-    seed(&mut d, t, json!([step]));
+    let notice = ordinary_hand(&d, sid, "unread", "notice");
+    seed(&mut d, t, json!([step, notice]));
     // A crowded conversation forces the board and its expanded detail to compact.
     let ticket = d.board.ticket_mut(t).unwrap();
     let mut old = ticket.open_hands[0].clone();
@@ -375,6 +379,11 @@ fn legacy_visit_keeps_a_delivery_unknown_step_by_id_in_snapshot_and_detail() {
         ));
         assert!(reason.contains("delivery_unknown"));
     }
+    let current_detail =
+        phone.send(&mut d, json!({"op":"ticket_detail","ticket":t,"hand_answers_v2":true}));
+    let current_hands = current_detail["ticket"]["person_hands"].as_array().unwrap();
+    let notice = current_hands.iter().find(|h| h["id"] == "unread").unwrap();
+    assert_eq!(notice["actions"], json!(["acknowledge", "clarify"]));
     let current = phone.send(&mut d, json!({"op":"snapshot","hand_decision_v1":true}));
     let row = &current["tickets"][0];
     assert!(!row["agent"]["hands"].as_array().into_iter().flatten().any(|h| h["id"] == "step"));
@@ -548,5 +557,241 @@ fn paired_hand_dispatch_rechecks_the_original_grant_at_each_input_edge() {
             assert_eq!(h.status, "open", "{edge}");
             assert_eq!(h.operations.last().unwrap().receipt.status, "not_sent", "{edge}");
         }
+    }
+}
+
+fn ordinary_hand(d: &Daemon, sid: uuid::Uuid, id: &str, kind: &str) -> Value {
+    json!({"id":id,"by":format!("agent:{sid}"),"at_ms":1,"reason":"Ready?","revision":1,
+        "conversation":d.hand_recipient(sid).unwrap().conversation,"status":"open",
+        "ask":{"kind":kind,"why":"The next pass depends on it."}})
+}
+fn answer_hand(ticket: ulid::Ulid, id: &str, kind: &str, text: &str) -> Value {
+    json!({"op":"answer_hand","ticket":ticket,"operation":uuid::Uuid::new_v4(),
+        "input":{"id":id,"revision":1,"kind":kind,"text":text}})
+}
+#[test]
+fn hand_v2_parked_original_can_hold_words_but_a_replacement_never_takes_them() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let hand = ordinary_hand(&d, sid, "q", "question");
+    seed(&mut d, t, json!([hand]));
+    let mut phone = Phone::connect(&mut d);
+    d.board.sessions[0].state = SessionState::Sleeping;
+    d.board.sessions[0].pane_key = None;
+    let req = answer_hand(t, "q", "answer", "Check the keyboard.");
+    let op = serde_json::from_value(req["operation"].clone()).unwrap();
+    assert_eq!(phone.send(&mut d, req)["summary"]["status"], "queued");
+    d.drain_hand_answers();
+    assert!(d.answer_probes.is_empty());
+    assert!(!d.hand_input_allowed(t, op));
+    d.answer_probed(
+        d.batch(t, op).unwrap(),
+        None,
+        crate::server::person_hands::delivery::Probe::Native,
+    );
+    assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "queued");
+    d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+    d.drain_hand_answers();
+    assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "asker_unavailable");
+    assert!(d.mod_unhanded(sid).is_empty());
+}
+#[test]
+fn hand_v2_forge_steps_and_setup_clarifications_are_board_only() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let mut step = ordinary_hand(&d, sid, "forge", "step");
+    step["ask"]["url"] = json!("https://github.com/org/project/pull/4");
+    let change = ordinary_hand(&d, sid, "setup", mesimon_core::proposal::KIND);
+    seed(&mut d, t, json!([step, change]));
+    let mut phone = Phone::connect(&mut d);
+    for (id, kind, words) in [
+        ("forge", "done", "I’ve done it"),
+        ("forge", "clarify", "Which one?"),
+        ("setup", "clarify", "Which one?"),
+    ] {
+        assert_eq!(phone.send(&mut d, answer_hand(t, id, kind, words))["result"], "rejected");
+    }
+    assert!(d.board.ticket(t).unwrap().open_hands.iter().all(|h| h.responses.is_empty()));
+}
+#[test]
+fn hand_v2_advertised_only_new_reads_offer_the_new_actions() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let h = ordinary_hand(&d, sid, "n", "notice");
+    let mut plain = h.clone();
+    plain.as_object_mut().unwrap().remove("ask");
+    seed(&mut d, t, json!([plain]));
+    let mut phone = Phone::connect(&mut d);
+    let first = phone.send(&mut d, json!({"op":"snapshot"}));
+    assert_eq!(first["tickets"][0]["agent"]["hands"][0]["id"], "n");
+    seed(&mut d, t, json!([h]));
+    assert!(phone.features.as_array().unwrap().contains(&json!("hand_answers_v2")));
+    let v1 = json!({"op":"snapshot","hand_decision_v1":true});
+    assert!(phone.send(&mut d, v1.clone())["tickets"][0]["person_hands"][0]["actions"].is_null());
+    let mut v2 = v1;
+    v2["hand_answers_v2"] = json!(true);
+    assert_eq!(
+        phone.send(&mut d, v2)["tickets"][0]["person_hands"][0]["actions"],
+        json!(["acknowledge", "clarify"])
+    );
+    let req = answer_hand(t, "n", "acknowledge", "Acknowledge");
+    let ack = phone.send(&mut d, req.clone());
+    assert_eq!(ack["summary"]["status"], "acknowledged");
+    assert_eq!(phone.send(&mut d, req), ack);
+    assert_eq!(
+        phone.send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"n"}))["result"],
+        "hand_state"
+    );
+    assert!(d.mod_unhanded(sid).is_empty());
+    assert_eq!(
+        d.board.ticket(t).unwrap().closed_hands[0].closed_by,
+        format!("device:{}", phone.keys.id().to_hex())
+    );
+    let legacy = phone.send(&mut d, json!({"op":"snapshot"}));
+    assert_eq!(legacy["result"], "board");
+    let closed = &legacy["tickets"][0]["agent"]["hands"][0];
+    assert_eq!(closed["id"], "n");
+    assert_eq!(closed["closed_by"], "person");
+    assert_eq!(phone.send(&mut d, select(t, "n"))["result"], "rejected");
+}
+
+#[test]
+fn legacy_page_keeps_a_clarified_plain_hand_marked_and_refuses_lower() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let mut phone = Phone::connect(&mut d);
+    let mut plain = ordinary_hand(&d, sid, "q", "plain");
+    plain.as_object_mut().unwrap().remove("ask");
+    seed(&mut d, t, json!([plain]));
+    let queued = phone.send(&mut d, answer_hand(t, "q", "clarify", "Which phone?"));
+    assert_eq!(queued["summary"]["status"], "queued");
+    // Even a released page paired after the clarification cannot lower it.
+    d.control.stored.as_mut().unwrap().grants[0].paired_ms = now_ms() + 1;
+    for state in ["queued", "sending", "waiting", "delivery_unknown", "asker_unavailable"] {
+        d.board.ticket_mut(t).unwrap().open_hands[0].details.status = state.into();
+        let board = phone.send(&mut d, json!({"op":"snapshot"}));
+        let detail = phone.send(&mut d, json!({"op":"ticket_detail","ticket":t}));
+        for ticket in [&board["tickets"][0], &detail["ticket"]] {
+            let stop = &ticket["agent"]["hands"][0];
+            assert_eq!(stop["id"], "q");
+            assert!(stop["closed_by"].is_null());
+            assert_eq!(stop["reason"], format!("{} ({state})", decisions::LEGACY_HAND_NOTICE));
+        }
+        assert_eq!(phone.send(&mut d, select(t, "q"))["message"], decisions::LEGACY_HAND_NOTICE);
+    }
+}
+
+#[test]
+fn hand_v2_original_conversation_receives_each_reply_once() {
+    use crate::server::person_hands::delivery::Probe;
+    for (kind, mode, words, note) in [
+        ("question", "answer", "Start with the phone.\nThen try desktop.", None),
+        ("plain", "clarify", "Which phone?", None),
+        ("step", "done", "I’ve done it", Some("Checked the phone.")),
+    ] {
+        let (_dir, mut d, _rx, t, sid) = bed(true);
+        d.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+        let mut h = ordinary_hand(&d, sid, "h", kind);
+        if kind == "plain" {
+            h.as_object_mut().unwrap().remove("ask");
+        }
+        seed(&mut d, t, json!([h]));
+        let mut phone = Phone::connect(&mut d);
+        let mut req = answer_hand(t, "h", mode, words);
+        if let Some(note) = note {
+            req["input"]["note"] = json!(note);
+        }
+        let mut bad = req.clone();
+        bad["input"]["note"] = json!("two\nlines");
+        assert_eq!(phone.send(&mut d, bad)["result"], "rejected");
+        let queued = phone.send(&mut d, req.clone());
+        assert_eq!(queued["summary"]["option"], words);
+        assert_eq!(phone.send(&mut d, req.clone()), queued);
+        let op = serde_json::from_value(req["operation"].clone()).unwrap();
+        let batch = d.batch(t, op).unwrap();
+        d.answer_probed(batch.clone(), None, Probe::Native);
+        d.answer_probed(batch, None, Probe::Native);
+        assert_eq!(d.mod_unhanded(sid).len(), 1);
+        let Response::ModFrames { frames } = d.mod_next(sid, None, None, vec!["submit".into()])
+        else {
+            panic!("no hand delivery")
+        };
+        let text = frames[0]["text"].as_str().unwrap();
+        if mode == "clarify" {
+            assert!(text.starts_with("Which phone?\n> Ready?"));
+        } else if note.is_some() {
+            assert_eq!(text, "I’ve done it\nNote: Checked the phone.");
+        } else {
+            assert_eq!(text, words);
+        }
+        let frame = frames[0]["id"].as_str().unwrap();
+        d.answer_evidence(uuid::Uuid::new_v4(), None, Some(frame), false);
+        assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "sending");
+        d.answer_evidence(sid, None, Some(frame), false);
+        let state = phone
+            .send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"h","hand_answers_v2":true}));
+        assert_eq!(
+            state["summary"]["status"],
+            if mode == "clarify" { "waiting" } else { "delivered" }
+        );
+        if mode == "clarify" {
+            assert_eq!(state["summary"]["action"], "lower");
+        }
+        assert_eq!(state["summary"]["option"], words);
+        assert_eq!(phone.send(&mut d, req)["summary"], state["summary"]);
+        assert!(!matches!(
+            d.mod_next(sid, Some(frame.into()), None, vec!["submit".into()]),
+            Response::ModFrames { .. }
+        ));
+    }
+}
+
+#[test]
+fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
+    use crate::server::person_hands::delivery::Probe;
+    for outcome in ["deliver", "revoked", "sending"] {
+        let (_dir, mut before, _rx, t, sid) = bed(true);
+        before.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+        let hand = ordinary_hand(&before, sid, "q", "question");
+        seed(&mut before, t, json!([hand]));
+        let mut phone = Phone::connect(&mut before);
+        let req = answer_hand(t, "q", "answer", "Check the phone.");
+        let op = serde_json::from_value(req["operation"].clone()).unwrap();
+        assert_eq!(phone.send(&mut before, req)["receipt"]["status"], "queued");
+        if outcome == "sending" {
+            before.answer_probed(before.batch(t, op).unwrap(), None, Probe::Native);
+            assert_eq!(before.mod_unhanded(sid).len(), 1);
+        }
+        let (_fresh, mut d, _rx, _, _) = bed(true);
+        d.board.tickets = store::load(&before.paths).unwrap().board.tickets;
+        d.board.sessions = before.board.sessions.clone();
+        d.control.stored = before.control.stored.take();
+        d.team.device = before.team.device.take();
+        d.recover_answers();
+        d.drain_hand_answers();
+        assert!(d.mod_unhanded(sid).is_empty());
+        if outcome == "revoked" {
+            d.control.stored.as_mut().unwrap().grants.clear();
+        }
+        d.control.identity = before.control.identity.take();
+        if outcome == "deliver" {
+            d.answer_probed(d.batch(t, op).unwrap(), None, Probe::Native);
+            let Response::ModFrames { frames } = d.mod_next(sid, None, None, vec!["submit".into()])
+            else {
+                panic!("no delivery")
+            };
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0]["text"], "Check the phone.");
+            let frame = frames[0]["id"].as_str().unwrap();
+            d.answer_evidence(sid, None, Some(frame), false);
+            d.mod_next(sid, Some(frame.into()), None, vec!["submit".into()]);
+            assert_eq!(d.board.ticket(t).unwrap().closed_hands[0].hand.status, "delivered");
+        } else {
+            d.drain_hand_answers();
+            let h = &d.board.ticket(t).unwrap().open_hands[0];
+            assert_eq!(h.status, if outcome == "sending" { "delivery_unknown" } else { "open" });
+            if outcome == "revoked" {
+                assert_eq!(h.operations[0].receipt.status, "not_sent");
+            }
+        }
+        d.drain_hand_answers();
+        assert!(d.answer_probes.is_empty());
+        assert!(d.mod_unhanded(sid).is_empty());
     }
 }

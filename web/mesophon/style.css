@@ -7219,6 +7219,18 @@ a.set-row {
 }
 
 /* An option is selected locally until Send confirms it. */
+.hand-editor { display: grid; gap: 4px; min-width: 0; }
+.hand-actions, .hand-link { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.hand-actions .btn, .hand-link .btn { min-height: 44px; }
+.hand-actions .chat-hand-lower { margin: 0; }
+.hand-actions .btn-quiet, .hand-link .btn-quiet { padding-inline: 6px; color: var(--ink2); }
+.hand-link { font-size: .8125rem; }
+.hand-link a { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; overflow-wrap: anywhere; color: var(--ink); text-underline-offset: 3px; }
+.hand-write.decision-confirm-controls { display: block; }
+.hand-write .field { gap: 5px; }
+.hand-write textarea { min-height: 67px; resize: none; padding: 8px 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--s1); }
+.hand-write .hand-actions { margin-top: 6px; }
+.hand-words { white-space: pre-wrap; overflow-wrap: anywhere; }
 .decision-open { container-type: inline-size; }
 .hand-status, .hand-receipt p { margin: 0; color: var(--ink2); font-size: .875rem; line-height: 1.5; }
 .decision-radios { display: grid; margin-block: 3px 0; }
@@ -7248,7 +7260,7 @@ a.set-row {
 .hand-receipt { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line2); color: var(--ink); }
 .hand-receipt > span { color: var(--ink2); font-size: .8125rem; font-weight: 600; }
 .hand-receipt p { margin-top: 5px; }
-:root[data-keyboard="up"]:has(.decision-confirm input:focus) .composer-area { display: none; }
+:root[data-keyboard="up"]:has(.decision-confirm :is(input,textarea):focus) .composer-area { display: none; }
 /* While reading a hand, place the real jump button on its own row. */
 .output-body:has(.decision-open) { display: flex; flex-direction: column; }
 .output-body:has(.decision-open) #latest { position: static; flex: none; align-self: flex-end; margin: 2px 12px; box-shadow: none; }

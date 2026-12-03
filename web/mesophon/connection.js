@@ -51,6 +51,11 @@ export class Connection {
     if (!this.online || this.socket?.readyState !== WebSocket.OPEN) return;
     if (body.op === "snapshot" && this.features?.includes("hand_decision_v1"))
       body = { ...body, hand_decision_v1: true };
+    const v2 = this.features?.includes("hand_answers_v2");
+    if ((body.op === "answer_hand" && !v2) ||
+        (["answer_decision", "hand_detail"].includes(body.op) && !this.features?.includes("hand_decision_v1"))) return;
+    if (v2 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
+      body = { ...body, hand_answers_v2: true };
     const id = this.next++;
     try {
       this.socket.send(

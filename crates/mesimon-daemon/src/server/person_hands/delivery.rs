@@ -53,6 +53,7 @@ impl Daemon {
         let Some(t) = self.board.ticket(b.ticket) else { return false };
         let mut hands = t.person_hands();
         let mut changed = false;
+        let mut expired_frame = None;
         for h in &mut hands.open_hands {
             if h.status != from {
                 continue;
@@ -61,6 +62,9 @@ impl Daemon {
             else {
                 continue;
             };
+            if from == "sending" && to == "delivery_unknown" {
+                expired_frame.clone_from(&r.frame);
+            }
             if let Some(fid) = frame {
                 r.frame = Some(fid.into());
             }
@@ -79,6 +83,9 @@ impl Daemon {
         // The agent has the answer: the ask is done (T-1661).
         hands.close_answered(now_ms());
         let saved = changed && self.save_person_hands(b.ticket, hands).is_ok();
+        if let Some(id) = expired_frame {
+            self.mod_unqueue(b.dest.session, &id);
+        }
         if saved && from == "sending" && to != "sending" {
             self.awaiting_hand_input.remove(&b.operation);
         }
@@ -193,11 +200,13 @@ impl Daemon {
     }
 
     fn asker_available(&self, b: &Batch) -> bool {
+        self.asker_seated(b)
+            && self.board.session(b.dest.session).is_some_and(|s| s.state.has_pane())
+    }
+
+    fn asker_seated(&self, b: &Batch) -> bool {
         (b.origin.is_none()
-            || self
-                .board
-                .live_agent(b.ticket)
-                .is_some_and(|s| s.id == b.dest.session && s.state.has_pane()))
+            || self.board.live_agent(b.ticket).is_some_and(|s| s.id == b.dest.session))
             && self
                 .board
                 .session(b.dest.session)
@@ -296,7 +305,7 @@ impl Daemon {
             if self.board.session(b.dest.session).is_none() && self.seat_remote_owner(t).is_some() {
                 continue;
             }
-            if !self.asker_available(&b) {
+            if !self.asker_seated(&b) {
                 self.set_batch(&b, "queued", "asker_unavailable", None);
                 continue;
             }
@@ -427,10 +436,10 @@ impl Daemon {
         }
         let rec = self.board.session(id).expect("probed session matched its pane");
         if matches!(probe, Probe::Native) {
-            let guard = b.origin.as_ref().map(|_| (b.ticket, b.operation));
+            let guard = Some((b.ticket, b.operation));
             let frame =
                 self.mod_enqueue_guarded(id, ModCommand::Submit { text: b.words.clone() }, guard);
-            if !self.set_batch(&b, "sending", "sending", Some(&frame)) && guard.is_some() {
+            if !self.set_batch(&b, "sending", "sending", Some(&frame)) {
                 self.mod_unqueue(id, &frame);
             }
         } else if rec.kind == SessionKind::Codex {
@@ -561,8 +570,7 @@ impl Daemon {
                     return;
                 }
                 HandAuthority::Allowed => {
-                    let next =
-                        if self.asker_available(&b) { "queued" } else { "asker_unavailable" };
+                    let next = if self.asker_seated(&b) { "queued" } else { "asker_unavailable" };
                     self.set_batch(&b, "sending", next, None);
                     return;
                 }
