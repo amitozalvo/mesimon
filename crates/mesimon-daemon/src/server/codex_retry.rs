@@ -363,7 +363,24 @@ impl Daemon {
         let ticket = rec.ticket;
         let Some(a) = self.crown_asks.get(&ticket).and_then(|list| list.iter().find(|a|
             a.session == Some(id) && matches!(a.codex, Some(CodexDelivery::Starting(x) | CodexDelivery::Steering(x)) if x == delivery))).cloned()
-        else { return false };
+        else {
+            let Some(o) = self.owed.get(&id).filter(|o| o.codex_dispatch == Some(delivery)) else {
+                return false;
+            };
+            let Some(ask) = o.ask else { return false };
+            let unsupported_steer = *outcome == Outcome::Unsupported && o.parked.is_none()
+                && !rec.codex_plan_owed && !self.control_has_codex_answer(id);
+            let refused_before_write = *outcome == Outcome::Refused
+                && matches!(cause, Some(RefusalCause::TurnEndedBeforeWrite | RefusalCause::RejectedBeforeWrite));
+            if let Some(why) = local {
+                self.crown_ask_dropped(ticket, Some(ask), "board", why);
+            } else if unsupported_steer || refused_before_write {
+                self.crown_ask_dropped(ticket, Some(ask), "agent", "Codex refused the input before delivery");
+            } else if matches!(outcome, Outcome::Unknown | Outcome::Refused) {
+                self.crown_ask_lost(ticket, Some(ask), "Codex did not confirm whether it received the words");
+            }
+            return false; // The ordinary dispatcher still settles the seat and its phone.
+        };
         let start = a.codex == Some(CodexDelivery::Starting(delivery));
         let owns = self.owed.get(&id).is_some_and(|o| o.ask == Some(a.id));
         let success = matches!(outcome, Outcome::Started { client_message, .. } if start && *client_message == delivery)

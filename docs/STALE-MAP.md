@@ -59664,3 +59664,20 @@ records when handover itself filled the slot. A pending delivery beside
 previously refused words supplies no evidence for replaying them. On upgrade,
 ambiguous nonempty words from an older state file stay available for manual
 resend. The generated empty brief retains its existing recovery rule.
+
+### Multiline resends, bare briefs and Codex ask receipts
+
+On Claude's paste road, the prompt hook wraps multiline input in
+`<pasted_content>`. A resend now uses the same envelope reader as a
+board-authored paste. The hook can confirm the exact saved bytes, including
+indentation, so the terminal stops offering words that already ran.
+
+A bare launch brief holds no person's text. A person's next refused prompt
+can replace it. Sending a queued crown ask alongside that brief preserves it
+on both acceptance and refusal.
+
+An ordinary Codex ask with an uncertain delivery now wakes the crown once
+with `Unconfirmed`. A running turn could previously end with its manually
+sent ask still recorded as `sent`. An unpublished or unsupported steer now
+reads `dropped`. A timed-out or abandoned dispatch whose delivery cannot
+be confirmed reads `unknown`. Each receipt names the original ask.

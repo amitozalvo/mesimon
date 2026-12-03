@@ -165,6 +165,8 @@ impl Daemon {
         }
         let path = dispatch::mailbox(&codex::snapshot_path(&self.paths, id), generation);
         let ask = self.bind_codex_ask(id, &action, delivery);
+        let ordinary = self.owed.get(&id).filter(|_| ask.is_none() && !plan && !answer)
+            .and_then(|o| o.ask.map(|ask| (o.ticket, ask)));
         self.persist_sessions();
         self.after_session_save(true, move |d, result| {
             let current = d.board.session(id).is_some_and(|s| {
@@ -173,17 +175,17 @@ impl Daemon {
                     && !s.codex_stopping
                     && s.state.has_pane()
             });
-            if !current {
-                if ask.is_some() {
-                    d.settle_codex_ask(
-                        id,
-                        delivery,
-                        &Outcome::Refused,
-                        None,
-                        Some("the addressed Codex pane changed before publication"),
-                        true,
-                    );
+            // A failed publication belongs to the ask admitted before the save, even
+            // if the current seat or owed entry has changed in the meantime.
+            let before_write = |d: &mut Daemon, why: &str, held| {
+                if let Some((ticket, ask)) = ordinary {
+                    d.crown_ask_dropped(ticket, Some(ask), "board", why);
+                    return false;
                 }
+                d.settle_codex_ask(id, delivery, &Outcome::Refused, None, Some(why), held)
+            };
+            if !current {
+                before_write(d, "the addressed Codex pane changed before publication", true);
                 return;
             }
             // A phone's words the seat holds now (T-1669, Carbon R3) wait in
@@ -241,7 +243,7 @@ impl Daemon {
             });
             if let Err(error) = result {
                 d.journal.line(&error);
-                if !d.settle_codex_ask(id, delivery, &Outcome::Refused, None, Some(&error), false) {
+                if !before_write(d, &error, false) {
                     d.finish_codex_dispatch(id, delivery, Outcome::Refused);
                 }
                 d.persist_and_notify();
@@ -268,19 +270,6 @@ impl Daemon {
             if self.settle_codex_ask(id, outstanding, &r.outcome, r.cause, None, s.observation_hold)
             {
                 return true;
-            }
-            if matches!(r.outcome, Outcome::Refused | Outcome::Unknown) {
-                use dispatch::RefusalCause::{RejectedBeforeWrite, TurnEndedBeforeWrite};
-                if let Some((ticket, ask)) = self.owed.get(&id)
-                    .filter(|o| o.codex_dispatch == Some(outstanding))
-                    .and_then(|o| o.ask.map(|ask| (o.ticket, ask)))
-                {
-                    if matches!(r.cause, Some(TurnEndedBeforeWrite | RejectedBeforeWrite)) {
-                        self.crown_ask_dropped(ticket, Some(ask), "agent", "Codex refused the input before delivery");
-                    } else {
-                        self.crown_ask_unknown(ticket, Some(ask), "Codex did not confirm whether it received the words");
-                    }
-                }
             }
             return self.finish_codex_dispatch(id, outstanding, r.outcome.clone());
         }
@@ -443,7 +432,9 @@ impl Daemon {
                 }
                 let owed = self.drop_owed(id);
                 if matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred) {
-                    self.mark_unsent(id, owed.and_then(|o| o.parked.or(o.sent)));
+                    if let Some(o) = owed {
+                        self.mark_unsent(id, o.person_input(), o.parked.or(o.sent));
+                    }
                     self.wake_not_entered(id);
                     if owned {
                         self.control_unsent(id);

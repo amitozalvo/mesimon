@@ -25240,28 +25240,32 @@ mod seat_control_tests {
         assert!(!b.d.control.taken_submits.contains_key(&b.grant));
     }
 
+    fn paint_empty_claude_composer(b: &mut Bed) {
+        use crate::agents::claude::composer::{self, Composer};
+        let sid = b.d.board.sessions[0].sid16();
+        // The shell draws Claude's empty composer then waits for its input.
+        let script = r"printf '──────────\n❯ \n──────────\033[2;3H'; exec sleep 30";
+        let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+        let pane = b.d.backend.spawn(&sid, b._dir.path(), &argv).unwrap();
+        b.d.board.sessions[0].pane_key = Some(pane);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !b.d.backend
+            .capture_input_screen(&sid)
+            .is_ok_and(|s| composer::read(&s) == Composer::Empty)
+        {
+            assert!(Instant::now() < until, "composer did not paint");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn late_mod_drop_after_a_stop_waits_for_the_paste_and_its_enter() {
-        use crate::agents::claude::composer::{self, Composer};
         for fail_enter in [false, true] {
             let desk = DeviceKeys::generate();
             let (mut b, desk_board, id, frame) = phone_submit(&desk);
             assert!(take(&mut b.d, &current(&desk, desk_board)));
             answer_until_live(&mut b);
-            let sid = b.d.board.sessions[0].sid16();
-            // The shell draws Claude's empty composer then waits for its input.
-            let script = r"printf '──────────\n❯ \n──────────\033[2;3H'; exec sleep 30";
-            let argv = ["/bin/sh".into(), "-c".into(), script.into()];
-            let pane = b.d.backend.spawn(&sid, b._dir.path(), &argv).unwrap();
-            b.d.board.sessions[0].pane_key = Some(pane);
-            let until = Instant::now() + Duration::from_secs(5);
-            while !b.d.backend
-                .capture_input_screen(&sid)
-                .is_ok_and(|s| composer::read(&s) == Composer::Empty)
-            {
-                assert!(Instant::now() < until, "composer did not paint");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            paint_empty_claude_composer(&mut b);
             if fail_enter {
                 // A real paste writes its bytes, then loses the pane before Enter.
                 let status = std::process::Command::new(mesimon_backend_tmux::tmux_bin())
@@ -25732,10 +25736,7 @@ mod seat_control_tests {
     const PERSON_X: &str = "first line β\n  keep these two spaces";
     const CROWN_Y: &str = "the crown's different input";
 
-    // The worker reads the private tmux pane. Stand in for the relay only
-    // after the daemon has published the bound steer in its real mailbox.
-    fn published_steer(b: &mut Bed, id: uuid::Uuid, words: &str) -> uuid::Uuid {
-        use crate::agents::codex::{dispatch, snapshot_path};
+    fn admit_steer(b: &mut Bed) {
         loop {
             match b.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Msg::SteerCheck(session, receipt, look, reply) => {
@@ -25750,6 +25751,13 @@ mod seat_control_tests {
                 _ => {}
             }
         }
+    }
+
+    // The worker reads the private tmux pane. Stand in for the relay only
+    // after the daemon has published the bound steer in its real mailbox.
+    fn published_steer(b: &mut Bed, id: uuid::Uuid, words: &str) -> uuid::Uuid {
+        use crate::agents::codex::{dispatch, snapshot_path};
+        admit_steer(b);
         land_saves(b);
         let path = dispatch::mailbox(&snapshot_path(&b.d.paths, id), 1);
         let request: dispatch::Request =
@@ -25921,6 +25929,174 @@ mod seat_control_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn review_resend_multiline_paste_receipt_consumes_its_own_words() {
+        let (mut b, id, ticket, _) = with_refused_x(SessionKind::Claude);
+        paint_empty_claude_composer(&mut b);
+        assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
+        let frame = b.d.owed[&id].frame.clone().unwrap();
+        assert_eq!(polled(&mut b, id), [frame.clone()]);
+        polled_after(&mut b, id, Some(&frame));
+        submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
+        b.d.backend.kill_server().unwrap();
+        assert!(b.d.owed[&id].frame.is_none(), "the resend took the paste fallback");
+        assert_eq!(b.d.owed[&id].resend_words.as_deref(), Some(PERSON_X));
+        let wrapped = format!("<pasted_content id=1>\n{PERSON_X}\n</pasted_content>");
+        b.d.on_hook(super::super::queued_person_push_tests::prompt_frame(
+            id,
+            mesimon_core::road::Road::Mod,
+            &wrapped,
+        ));
+        assert!(!b.d.owed.contains_key(&id));
+        assert!(b.d.board.session(id).unwrap().unsent.is_none(), "X already ran");
+    }
+
+    #[test]
+    fn review_resend_only_a_persons_refusal_displaces_a_bare_brief() {
+        use mesimon_core::board::Unsent;
+        let bare = Unsent { text: String::new(), brief: true };
+        let mut saved = Vec::new();
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            let (mut b, id, ticket, _) = manual_ask_fixture(kind);
+            b.d.board.sessions[0].unsent = Some(bare.clone());
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+            manual_receipt(&mut b, id, CROWN_Y, false);
+            assert_eq!(b.d.board.session(id).unwrap().unsent.as_ref(), Some(&bare));
+            let r = b.d.prompt_session(ticket, PERSON_X.into(), false, false, false, false, None);
+            assert!(matches!(r, Response::Ok), "{r:?}");
+            manual_receipt(&mut b, id, PERSON_X, false);
+            if kind == SessionKind::Codex {
+                b.d.backend.kill_server().unwrap();
+            }
+            saved.push(b.d.board.session(id).unwrap().unsent.clone());
+        }
+        let x = Some(Unsent { text: PERSON_X.into(), brief: false });
+        assert_eq!(saved, [x.clone(), x]);
+    }
+
+    #[test]
+    fn review_resend_an_accepted_manual_ask_preserves_a_bare_brief() {
+        use mesimon_core::board::Unsent;
+        let bare = Unsent { text: String::new(), brief: true };
+        let mut saved = Vec::new();
+        for kind in [SessionKind::Claude, SessionKind::Codex] {
+            let (mut b, id, ticket, _) = manual_ask_fixture(kind);
+            b.d.board.sessions[0].unsent = Some(bare.clone());
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+            manual_receipt(&mut b, id, CROWN_Y, true);
+            if kind == SessionKind::Codex {
+                b.d.backend.kill_server().unwrap();
+            }
+            saved.push(b.d.board.session(id).unwrap().unsent.clone());
+        }
+        assert_eq!(saved, [Some(bare.clone()), Some(bare)]);
+    }
+
+    #[test]
+    fn review_resend_uncertain_idle_codex_ask_wakes_its_crown_once() {
+        use crate::agents::codex::dispatch::{Outcome, Receipt};
+        let (mut b, id, ticket, reader) = manual_ask_fixture(SessionKind::Codex);
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.board.sessions.iter_mut().find(|s| s.id == reader).unwrap().state =
+            SessionState::Running;
+        park_manual_ask(&mut b, id, ticket, CROWN_Y);
+        assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+        let ask = b.d.owed[&id].ask.unwrap();
+        let sid = b.d.board.sessions[0].sid16();
+        b.d.screens.get_mut(&sid).unwrap().0 = now_ms();
+        if b.d.board.sessions[0].codex_dispatch.is_none() {
+            assert!(b.d.drive_codex_inputs(now_ms()));
+        }
+        land_saves(&mut b);
+        let delivery = b.d.board.sessions[0].codex_dispatch.unwrap();
+        assert!(b.d.board.sessions[0].codex_dispatch_start);
+        assert!(b.d.crown_ask_mut(ticket, ask).unwrap().codex.is_none());
+        b.d.backend.kill_server().unwrap();
+        let receipt = Receipt { id: delivery, outcome: Outcome::Unknown, cause: None };
+        assert!(apply_steer_receipt(&mut b, id, receipt.clone()));
+        assert!(!apply_steer_receipt(&mut b, id, receipt));
+        b.d.settle_crown_asks();
+        assert_eq!(
+            b.d.crown_wakes
+                .iter()
+                .filter(|w| w
+                    .unconfirmed
+                    .as_ref()
+                    .is_some_and(|u| u.ask == ask && !u.why.is_empty()))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn review_resend_running_codex_ask_has_a_final_receipt() {
+        use crate::agents::codex::{dispatch, snapshot_path};
+        let mut statuses = Vec::new();
+        for path in [
+            "publication",
+            "target changed before publication",
+            "timeout",
+            "unsupported",
+            "abandoned",
+        ] {
+            let (mut b, id, ticket, reader) = with_refused_x(SessionKind::Codex);
+            park_manual_ask(&mut b, id, ticket, CROWN_Y);
+            assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+            let ask = b.d.owed[&id].ask.unwrap();
+            admit_steer(&mut b);
+            let delivery = b.d.board.sessions[0].codex_dispatch.unwrap();
+            assert!(b.d.crown_ask_mut(ticket, ask).unwrap().codex.is_none());
+            let mailbox = dispatch::mailbox(&snapshot_path(&b.d.paths, id), 1);
+            if path == "publication" {
+                std::fs::remove_file(&mailbox).unwrap(); // X's earlier dispatch
+                std::fs::create_dir_all(&mailbox).unwrap();
+            } else if path == "target changed before publication" {
+                b.d.board.sessions[0].codex_stopping = true;
+            }
+            land_saves(&mut b);
+            b.d.backend.kill_server().unwrap();
+            if path == "timeout" {
+                b.d.board.sessions[0].codex_dispatch_since = now_ms() - 30_001;
+                let snapshot = serde_json::from_value(serde_json::json!({
+                    "session": id, "generation": 1, "sequence": 2, "heartbeat_ms": now_ms(),
+                    "thread_id": "main", "turn_id": "active", "state": SessionState::Running,
+                    "observation_hold": true
+                }))
+                .unwrap();
+                assert!(b.d.codex_receipt(id, &snapshot));
+            } else if path == "unsupported" {
+                let receipt = dispatch::Receipt {
+                    id: delivery,
+                    outcome: dispatch::Outcome::Unsupported,
+                    cause: None,
+                };
+                assert!(apply_steer_receipt(&mut b, id, receipt));
+            } else if path == "abandoned" {
+                assert!(b.d.abandon_codex_dispatch(0, id, None));
+            }
+            b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+            b.d.crown_ask_turn_ended(ticket, None);
+            b.d.settle_crown_asks();
+            let response = b.d.handle_agent(
+                reader,
+                Command::AgentReadTicket { key: "T-1".into(), full: false, plan: false },
+            );
+            let Response::AgentTicket { ticket: view } = response else {
+                panic!("{response:?}");
+            };
+            let asked = view.asked.unwrap();
+            assert_eq!(asked.ask, ask.to_string());
+            assert_eq!(b.d.board.session(id).unwrap().unsent_words().unwrap().text, PERSON_X);
+            statuses.push((asked.status, !asked.why.is_empty()));
+        }
+        assert_eq!(
+            statuses,
+            ["dropped", "dropped", "unknown", "dropped", "unknown"].map(|s| (s.to_owned(), true))
+        );
     }
 
     #[test]
@@ -26103,7 +26279,7 @@ mod seat_control_tests {
                 let (mut b, id, ticket, _) = manual_ask_fixture(kind);
                 let words = |text: &str| Parked { text: text.into(), brief: false, title: false };
                 if occupied {
-                    assert!(b.d.mark_unsent(id, Some(words(PERSON_X))).is_some());
+                    assert!(b.d.mark_unsent(id, true, Some(words(PERSON_X))).is_some());
                 }
                 b.d.park(id, ticket, words(CROWN_Y), Ack::QUEUED);
                 assert!(b.d.board.sessions[0].pending_submit);
