@@ -1905,9 +1905,11 @@ fn draw_preview(
         if top_n >= 2 {
             let hand_window = if let Some((key, rows, true)) = &doc {
                 let span = picked.clone();
-                let viewport = span
-                    .is_none()
-                    .then_some(HandViewport { total: rows.len(), bottom_aligned: true });
+                let viewport = span.is_none().then_some(HandViewport {
+                    total: rows.len(),
+                    height: zone_h,
+                    bottom_aligned: true,
+                });
                 reveal_hand(app, rec.ticket, *key, top_n, false, viewport, |id| {
                     hand_run(app, rec.id, id).or(span)
                 })
@@ -2178,7 +2180,11 @@ fn draw_preview(
             };
             if tail {
                 let hand_window = key.zip(record).and_then(|(key, rec)| {
-                    let viewport = HandViewport { total: rows.len(), bottom_aligned: false };
+                    let viewport = HandViewport {
+                        total: rows.len(),
+                        height: area.height as usize,
+                        bottom_aligned: false,
+                    };
                     reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |id| {
                         hand_run(app, rec.id, id)
                     })
@@ -4046,7 +4052,7 @@ fn narrow_hand_preview(
     let asker = app.hand_asker(ticket, hand);
     match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
         Some((rec, (key, rows))) => {
-            let viewport = HandViewport { total: rows.len(), bottom_aligned: false };
+            let viewport = HandViewport { total: rows.len(), height: room, bottom_aligned: false };
             let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |id| {
                 hand_run(app, rec.id, id)
             });
@@ -4410,6 +4416,8 @@ fn hand_run(app: &App, session: uuid::Uuid, id: &str) -> Option<std::ops::Range<
 
 struct HandViewport {
     total: usize,
+    /// Room before a live capture takes its share of the preview.
+    height: usize,
     bottom_aligned: bool,
 }
 
@@ -4424,7 +4432,7 @@ struct HandWindow {
 /// leaving the row keeps), and a row first landed on moves the window to
 /// its head, with what led up to it above (`at`: its head to the foot of
 /// the answer under it). Once its head is laid out; until then the landing
-/// waits. For an open hand in a conversation, the window can leave blank
+/// waits. For the selected hand in a conversation, the window can leave blank
 /// rows above or below the text to hold the hand's screen position.
 fn reveal_hand(
     app: &App,
@@ -4485,28 +4493,40 @@ fn reveal_hand(
     if end > start + budget {
         start = end.saturating_sub(budget).min(spliced.map_or(head, |sp| sp.head));
     }
-    let Some(viewport) = viewport.filter(|_| app.open_hand(&id).is_some()) else {
+    let Some(viewport) = viewport else {
         pin.placement = None;
         app.preview.request.set(Some((key, start)));
         return None;
     };
     let run = end - head;
-    let placement = match &pin.placement {
+    let (preferred_row, row) = match &pin.placement {
         Some(p)
-            if p.width == width && p.run == run && p.bottom_aligned == viewport.bottom_aligned =>
+            if p.width == width
+                && p.height == viewport.height
+                && p.bottom_aligned == viewport.bottom_aligned =>
         {
-            p.row
+            // A shorter hand can use the rows it freed to return toward its
+            // reveal position. Extra room from the live pane alone leaves the
+            // eye where it was, so a transcript flush cannot bounce the hand.
+            (p.preferred_row, p.preferred_row.min(p.row + p.run.saturating_sub(run)))
         }
         _ => {
             let offset = start.min(viewport.total.saturating_sub(budget));
             let pad =
                 if viewport.bottom_aligned { budget.saturating_sub(viewport.total) } else { 0 };
-            pad + head.saturating_sub(offset)
+            let row = pad + head.saturating_sub(offset);
+            (row, row)
         }
     };
-    pin.placement =
-        Some(HandPlacement { row: placement, width, run, bottom_aligned: viewport.bottom_aligned });
-    let row = placement.min(budget.saturating_sub(run));
+    let row = row.min(budget.saturating_sub(run));
+    pin.placement = Some(HandPlacement {
+        preferred_row,
+        row,
+        run,
+        width,
+        height: viewport.height,
+        bottom_aligned: viewport.bottom_aligned,
+    });
     let start = head.saturating_sub(row);
     let pad = if viewport.bottom_aligned { row.saturating_sub(head) } else { 0 };
     let mut budget = budget - pad;

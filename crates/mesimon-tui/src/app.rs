@@ -1414,9 +1414,11 @@ pub(crate) struct HandPin {
 
 /// The head's row in the preview after the pager's clamp and any live-pane padding.
 pub(crate) struct HandPlacement {
+    pub preferred_row: usize,
     pub row: usize,
-    pub width: u16,
     pub run: usize,
+    pub width: u16,
+    pub height: usize,
     pub bottom_aligned: bool,
 }
 

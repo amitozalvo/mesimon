@@ -1200,38 +1200,51 @@ fn a_picked_link_owns_enter_in_the_open_hand() {
 
 // ---- the transcript the hands came from (T-1633) ---------------------------
 
-#[test]
-fn appended_output_keeps_a_focused_hand_and_its_draft_in_place() {
+fn agy_reply(index: u64, ms: u64, words: &str) -> Value {
+    json!({"step_index":index,"source":"MODEL","type":"PLANNER_RESPONSE",
+           "status":"DONE","created_at":iso(ms),"content":words})
+}
+
+fn append_reply(p: &mut Page, path: &std::path::Path, index: u64, words: &str) {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    let append = |p: &mut Page, path: &std::path::Path, index: u64, words: &str| {
-        let reply = json!({"step_index":index,"source":"MODEL","type":"PLANNER_RESPONSE",
-            "status":"DONE","created_at":iso(T1 + 1000 * index),"content":words});
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        writeln!(file, "{reply}").unwrap();
-        let until = Instant::now() + Duration::from_secs(4);
-        loop {
-            p.app.poll_page_transcript();
-            let doc = &p.app.page_transcripts[&uuid_n(51)];
-            if doc.messages().iter().any(|m| doc.text(m).contains(words)) {
-                break;
-            }
-            assert!(Instant::now() < until, "native transcript did not deliver {words}");
-            std::thread::sleep(Duration::from_millis(5));
+    let reply = agy_reply(index, T1 + 1000 * index, words);
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{reply}").unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    loop {
+        p.app.poll_page_transcript();
+        let doc = &p.app.page_transcripts[&uuid_n(51)];
+        if doc.messages().iter().any(|m| doc.text(m).contains(words)) {
+            break;
         }
-    };
-    let draft = "Give the shop hours";
-    let path = write_transcript("focused-hand-growth", &format!("{}\n", agy_call(0, T1, PAPER)));
-    let mut board = snapshot(vec![paper()]);
+        assert!(Instant::now() < until, "native transcript did not deliver {words}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn follow_board(hands: Vec<Value>, path: &std::path::Path) -> Board {
+    let mut board = snapshot(hands);
     let rec = board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
     rec.transcript_path = Some(path.display().to_string());
-    let mut p = Page::new(board, (120, 30));
+    board
+}
+
+fn heading_row(p: &Page) -> u16 {
+    spot_of(&p.lines(), "agy raised a hand").1
+}
+
+#[test]
+fn appended_output_keeps_a_focused_hand_and_its_draft_in_place() {
+    let draft = "Give the shop hours";
+    let path = write_transcript("focused-hand-growth", &format!("{}\n", agy_call(0, T1, PAPER)));
+    let mut p = Page::new(follow_board(vec![paper()], &path), (120, 30));
     p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
     let head = |p: &Page| spot_of(&p.lines(), "▎ ! agy raised a hand");
 
     let reading = head(&p);
-    append(&mut p, &path, 1, "Checking the printer's quote.");
+    append_reply(&mut p, &path, 1, "Checking the printer's quote.");
     assert_eq!(head(&p), reading, "the folded hand stays where it was read");
     p.enter();
     p.press(KeyCode::Char('n'));
@@ -1239,7 +1252,7 @@ fn appended_output_keeps_a_focused_hand_and_its_draft_in_place() {
     let before = p.lines();
     let writing = spot_of(&before, draft);
     let proofs: Vec<_> = (2..=20).map(|i| format!("- Checked proof page {i}.")).collect();
-    append(&mut p, &path, 2, &proofs.join("\n"));
+    append_reply(&mut p, &path, 2, &proofs.join("\n"));
     let after = p.lines();
     assert_eq!(spot_of(&after, draft), writing, "the unsent draft stays in place");
     assert_eq!(spot_of(&after, "▎ ! agy raised a hand"), spot_of(&before, "▎ ! agy raised a hand"));
@@ -1251,12 +1264,131 @@ fn appended_output_keeps_a_focused_hand_and_its_draft_in_place() {
     p.press(KeyCode::Esc);
     select_first_session(&mut p.app);
     assert!(p.text().contains("Checked proof page 20."));
-    append(&mut p, &path, 21, "Finished checking the proofs.");
+    append_reply(&mut p, &path, 21, "Finished checking the proofs.");
     p.frame();
     p.app.land_arrivals();
     assert!(p.text().contains("Finished checking the proofs."));
     p.press(KeyCode::Char('{'));
     assert!(p.app.preview.view.get().offset < p.app.preview.view.get().max);
+}
+
+#[test]
+fn streamed_output_keeps_the_hand_anchored_when_the_draft_changes_height() {
+    let ask = "What should the back cover say?";
+    let h = hand("back", ask, json!({"kind":"question","why":"The printer needs it today."}), T1);
+    let path = write_transcript("hand-draft-height", &format!("{}\n", agy_call(0, T1, ask)));
+    let mut p = Page::new(follow_board(vec![h], &path), (120, 30));
+    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+    let folded = heading_row(&p);
+    let lines: Vec<_> = (1..=24).map(|i| format!("- Rechecked plate {i}.")).collect();
+    append_reply(&mut p, &path, 1, &lines.join("\n"));
+    assert_eq!(heading_row(&p), folded);
+
+    p.enter();
+    p.typed("Include the shop hours.");
+    let one_line = heading_row(&p);
+    assert!(one_line <= folded && folded - one_line < 7, "opening only lifts to fit");
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.typed("Or list the opening time.");
+    let two_lines = heading_row(&p);
+    assert!(two_lines <= one_line && one_line - two_lines <= 1, "one added draft row");
+    assert_eq!(
+        spot_of(&p.lines(), "Or list the opening time.").1,
+        spot_of(&p.lines(), "Include the shop hours.").1 + 1
+    );
+    p.app.on_paste(" The print order includes a prepaid return envelope so readers can reply directly to the shop.").unwrap();
+    let wrapped = heading_row(&p);
+    assert!(wrapped <= two_lines && two_lines - wrapped <= 1, "one wrapped draft row");
+    assert!(p.text().contains("reply directly to the shop."));
+    p.press(KeyCode::Esc);
+    assert_eq!(heading_row(&p), folded, "folding restores the reading position");
+    p.enter();
+    assert_eq!(heading_row(&p), wrapped, "reopening restores the wrapped draft");
+    assert!(p.text().contains("reply directly to the shop."));
+    p.untouched();
+}
+
+#[test]
+fn streaming_and_delivery_keep_the_recent_hand_at_its_clamped_reading_row() {
+    let earlier: Vec<_> = (1..=13).map(|i| format!("- Earlier proof page {i}.")).collect();
+    let path = write_transcript(
+        "hand-delivery-position",
+        &format!("{}\n{}\n", agy_reply(0, T1 - 3000, &earlier.join("\n")), agy_call(1, T1, PAPER)),
+    );
+    let mut p = Page::new(follow_board(vec![paper(), run()], &path), (120, 34));
+    let focused_row = heading_row(&p);
+    let fresh: Vec<_> = (1..=25).map(|i| format!("- Checked catalogue sheet {i}.")).collect();
+    append_reply(&mut p, &path, 2, &fresh.join("\n"));
+    assert_eq!(heading_row(&p), focused_row);
+    p.enter();
+    assert_eq!(heading_row(&p), focused_row, "the sheet fits at the reading row");
+    p.enter();
+    p.sent(json!([answer("paper", "answer", MATTE)]));
+    assert_eq!(heading_row(&p), focused_row, "send folds in place");
+
+    let (sending, closed) = answered(paper(), json!({"kind":"answer","text":MATTE}));
+    p.refresh(follow_board(vec![sending, run()], &path));
+    assert_eq!(heading_row(&p), focused_row, "sending stays in place");
+    let mut board = follow_board(vec![run()], &path);
+    board.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+        serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(board);
+    assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("paper"));
+    assert_eq!(heading_row(&p), focused_row, "delivery keeps the selected hand in place");
+    assert!(p.text().contains("▸ Your answer"));
+    append_reply(&mut p, &path, 3, "The printer has the selected paper.");
+    assert_eq!(heading_row(&p), focused_row, "follow-up output keeps the answered hand in place");
+    p.press(KeyCode::Down);
+    assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("run"));
+    select_first_session(&mut p.app);
+    assert!(p.text().contains("The printer has the selected paper."));
+}
+
+fn follow_pane(output: &str) -> crate::live::Shot {
+    let rule = "─".repeat(78);
+    let rows = crate::live::parse(&format!("{output}\n\n{rule}\n❯ \n{rule}"));
+    let cursor = Some((2, (rows.len() - 2) as u16));
+    crate::live::Shot { rows, cols: 80, cursor }
+}
+
+#[test]
+fn a_live_hand_does_not_bounce_when_the_transcript_catches_up_with_the_pane() {
+    let first = "The printer quoted for two paper weights.";
+    let path = write_transcript(
+        "hand-fade-position",
+        &format!("{}\n{}\n", agy_call(0, T1, PAPER), agy_reply(1, T1 + 1000, first)),
+    );
+    let mut p = Page::new(follow_board(vec![paper()], &path), (120, 30));
+    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), follow_pane(first)));
+    let folded = heading_row(&p);
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    p.typed("Use the thicker stock.");
+    let editing = heading_row(&p);
+    assert!(editing < folded, "the editor needs room near the seam");
+    let streaming = "- The matte stock is in the warehouse.\n- The silk stock ships from the printer.\n- Both can arrive on Friday.\n- The proof is ready for pickup.";
+    p.app.live.as_mut().unwrap().update_shot(follow_pane(streaming));
+    let lifted = heading_row(&p);
+    assert!(lifted < editing, "fresh pane rows take room from the draft");
+    let draft_row = spot_of(&p.lines(), "Use the thicker stock.").1;
+    append_reply(&mut p, &path, 2, streaming);
+    assert_eq!(heading_row(&p), lifted, "flushing the pane's lines does not bounce the hand");
+    assert_eq!(spot_of(&p.lines(), "Use the thicker stock.").1, draft_row);
+    p.untouched();
+}
+
+#[test]
+fn a_height_only_resize_reflows_a_short_hand_to_the_live_pane() {
+    let path = write_transcript("hand-resize-height", &format!("{}\n", agy_call(0, T1, PAPER)));
+    let mut p = Page::new(follow_board(vec![paper()], &path), (120, 24));
+    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+    let short = heading_row(&p);
+    p.size = (120, 36);
+    assert!(p.app.on_event(ratatui::crossterm::event::Event::Resize(120, 36)).unwrap());
+    assert_eq!(heading_row(&p), short + 12, "the short conversation still meets the pane");
+    p.size = (120, 24);
+    assert!(p.app.on_event(ratatui::crossterm::event::Event::Resize(120, 24)).unwrap());
+    assert_eq!(heading_row(&p), short);
 }
 
 /// The paper ask's agent with a conversation long enough to scroll, its

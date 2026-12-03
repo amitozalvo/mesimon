@@ -59936,3 +59936,20 @@ appeared at the tail, `{` scrolled back, and End restored the tail.
 T-1730's `f56c9451` handles selection after a send. Its patch applies alongside this change
 apart from the two appended STALE-MAP entries, which can both be kept. The T-1729 trial
 stays on its own branch.
+
+## T-1733 round 1 · Keep the anchor through editing, delivery, and pane updates
+
+The first pin used the hand's rendered height as part of its identity. After the transcript
+grew, opening the editor could recalculate the reveal against the new tail and jump several
+rows. Delivery took the answered hand out of the pin even while T-1730 kept it selected.
+
+The pin keeps the reveal row and the last fitted row. A growing editor lifts only by the
+space it needs. A shorter hand can reclaim the rows it freed up to the reveal row. When the
+live pane temporarily takes more room, the fitted row stays put as those rows enter the
+transcript. A genuine change to the preview's dimensions takes a fresh reading position.
+The selected hand keeps its pin through send, delivery, and subsequent replies.
+
+Four frame tests reproduced the failures on the earlier patch. They cover opening after
+output, a newline and wrapped draft, folding and reopening, an actual send with sending and
+delivered snapshots, live capture catching up during an edit, and a 120×24 → 120×36 → 120×24
+resize. The existing reading tests check tail following, paging, and navigation.
