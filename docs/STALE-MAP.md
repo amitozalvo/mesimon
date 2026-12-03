@@ -60046,3 +60046,8 @@ Teams chunk proposal would have changed hand routing or widened the audience of 
 private screenshot. Existing recipient selection and private hand replication suffice
 for this change. The hand-picture Codex rig reads the same PNG from a hand note and a
 normal prompt through the recipient's own read_attachment tool.
+
+The in-place revision review now reopens the folded draft. Copying only the fields
+left a visible image marker that sent zero uploads. The regression revises an open
+hand, chooses “See the new ask”, and checks the uploaded bytes and linked response
+on revision 2 for Write, Clarify and an attached Note with an unfinished edit.

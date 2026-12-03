@@ -810,12 +810,8 @@ impl App {
                 }
             }
             Act::Review => {
-                let words = (s.field.clone(), s.clarify.clone(), s.note.clone(), s.note_on.clone());
-                self.answers.sheet = None;
+                self.fold_sheet();
                 self.open_sheet(&h);
-                if let Some(sh) = self.answers.sheet.as_mut() {
-                    (sh.field, sh.clarify, sh.note, sh.note_on) = words;
-                }
             }
             Act::Lower => {
                 // Never while the person's question back is on its way.

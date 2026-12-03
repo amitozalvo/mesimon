@@ -2086,10 +2086,8 @@ fn pictured_hand_fields_keep_their_drafts_and_send_only_the_selected_words() {
         ("clarify", KeyModifiers::CONTROL),
         ("note", KeyModifiers::ALT),
     ] {
-        let mut p = Page::new(
-            snapshot(vec![if field == "answer" { question() } else { paper() }]),
-            (80, 24),
-        );
+        let mut hand = if field == "answer" { question() } else { paper() };
+        let mut p = Page::new(snapshot(vec![hand.clone()]), (80, 24));
         if field == "clarify" {
             p.key(KeyCode::Enter, KeyModifiers::SHIFT);
         } else {
@@ -2112,15 +2110,36 @@ fn pictured_hand_fields_keep_their_drafts_and_send_only_the_selected_words() {
             p.enter();
         }
         assert!(p.text().contains("[Image #1]"));
+        if field == "note" {
+            // Only the attached note belongs to the new ask, even with an edit in progress.
+            p.press(KeyCode::Char('n'));
+            TEST_CLIPBOARD.set(Some(Pasted::Image(vec![4, 5, 6])));
+            p.key(KeyCode::Char('v'), modifier);
+            p.app.pump().unwrap();
+            assert!(p.text().contains("[Image #2]"));
+        }
+        hand["revision"] = json!(2);
+        p.refresh(snapshot(vec![hand]));
+        assert!(p.text().contains("See the new ask"));
+        p.enter();
+        assert!(p.app.answers.sheet.as_ref().unwrap().note_edit.is_none());
+        if field == "clarify" {
+            p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        }
         *p.refuse.borrow_mut() = Some("retry".into());
         p.enter();
         assert!(p.text().contains("[Image #1]"));
         *p.refuse.borrow_mut() = None;
         p.enter();
         let writes = p.writes.borrow();
+        let uploaded: Vec<_> = writes.iter().filter(|c| c["cmd"] == "upload_attachment").collect();
+        assert_eq!(uploaded.len(), 2, "both attempts must upload the retained picture ({field})");
+        assert!(uploaded.iter().all(|c| c["data"] == "AQID" && c["complete"] == true));
         let sends: Vec<_> = writes.iter().filter(|c| c["cmd"] == "send_hand_answers").collect();
         assert_eq!(sends.len(), 2);
         for send in sends {
+            assert_eq!(send["answers"][0]["revision"], 2);
+            assert_eq!(send["uploads"].as_array().unwrap().len(), 1);
             let upload = send["uploads"][0].as_str().unwrap();
             assert_eq!(
                 send["answers"][0][if field == "note" { "note" } else { "text" }],
