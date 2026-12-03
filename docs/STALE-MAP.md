@@ -59732,3 +59732,10 @@ survives a restart. A fresh personal prompt supersedes it, including when the
 person's new words are themselves refused. Personal words and older records
 whose owner is unknown keep their existing protection. A failed explicit
 resend keeps the original owner.
+
+A worker can also finish a turn while the crown's resend offer is still on
+the card. Counting that offer as pending words suppressed the finish wake.
+The wake, the merge train's composer check and Codex's turn-miss retry now
+check who owns the words. At handover, each parked or untaken input carries
+its source into the saved slot, so a person's parked prompt can replace a
+refused crown ask and a parked crown ask retains its origin.

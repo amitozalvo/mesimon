@@ -8261,7 +8261,7 @@ impl Daemon {
     /// `drive_codex_inputs` parks them here until its paste, so parked words
     /// are words no box holds.
     fn hand_over_owed(&mut self) -> bool {
-        let owed: Vec<(uuid::Uuid, Parked)> = self
+        let owed: Vec<_> = self
             .owed
             .iter()
             .filter_map(|(id, o)| {
@@ -8273,12 +8273,12 @@ impl Daemon {
                     return None;
                 }
                 let untaken = o.sent.clone().filter(|_| o.frame.is_some() && !o.taken);
-                o.parked.clone().or(untaken).map(|words| (*id, words))
+                o.parked.clone().or(untaken).map(|words| (*id, o.unsent_source(), words))
             })
             .collect();
         let mut changed = false;
-        for (id, words) in owed {
-            if let Some(rec) = self.mark_unsent(id, UnsentSource::Other, Some(words)) {
+        for (id, source, words) in owed {
+            if let Some(rec) = self.mark_unsent(id, source, Some(words)) {
                 rec.unsent_handed_over = true;
                 changed = true;
             }

@@ -122,7 +122,7 @@ impl Daemon {
         if target.thread != seat.thread || target.generation != seat.generation {
             return Some("the Codex thread addressed by the ask changed");
         }
-        if self.board.session(id).is_some_and(|s| s.unsent.is_some()) {
+        if self.board.session(id).and_then(|s| s.unsent.as_ref()).is_some_and(|u| !u.from_crown_ask) {
             return Some("a person's unsent prompt is waiting in the pane");
         }
         if a.stage != Stage::Queued && self.queued.iter().any(|q| q.ticket == ticket) {
@@ -539,6 +539,24 @@ mod tests {
     fn refused(b: &mut Bed, delivery: uuid::Uuid, cause: Option<RefusalCause>, held: bool) -> bool {
         b.d.settle_codex_ask(b.seat, delivery, &Outcome::Refused, cause, None, held)
     }
+    #[test]
+    fn a_saved_crown_ask_allows_a_proven_turn_miss_to_retry() {
+        let (mut b, ask, steer) = sent("saved-crown-ask");
+        frame(&mut b);
+        b.d.board.sessions[0].unsent = Some(mesimon_core::board::Unsent {
+            text: "previously refused".into(),
+            from_crown_ask: true,
+            ..Default::default()
+        });
+        assert!(refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false));
+        idle(&mut b);
+        sample(&mut b, "› ");
+        assert!(b.d.drain_queue());
+        assert!(matches!(frame(&mut b).action, Input::Start { text, .. } if text == WORDS));
+        assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
+        assert!(b.d.board.sessions[0].unsent.as_ref().unwrap().from_crown_ask);
+    }
+
     #[test]
     fn codex_retry_r2_slot_and_recipient_at_each_writer_boundary() {
         for change in ["slot", "pane", "thread", "generation", "permission", "native"] {

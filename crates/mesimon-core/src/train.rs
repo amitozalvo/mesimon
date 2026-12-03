@@ -142,7 +142,7 @@ fn at_composer(s: &crate::board::SessionRecord) -> bool {
             matches!(s.confidence, Confidence::High | Confidence::Medium)
         }
         SessionState::Idle { stop_reason: StopReason::Unknown } => {
-            s.confidence == Confidence::High && s.unsent.is_none()
+            s.confidence == Confidence::High && s.unsent.as_ref().is_none_or(|u| u.from_crown_ask)
         }
         _ => false,
     }
@@ -781,6 +781,23 @@ mod tests {
             let free = want == Seat::Idle;
             assert_eq!(read(false).merge.is_empty(), !free, "merges: {case}");
             assert_eq!(read(true).rebase.is_empty(), !free, "rebase asked: {case}");
+        }
+    }
+
+    #[test]
+    fn a_saved_crown_ask_leaves_the_relaunched_composer_free() {
+        let mut b = board();
+        let id = ulid::Ulid(1);
+        b.tickets.push(ticket(1, REVIEW, "a"));
+        let state = SessionState::Idle { stop_reason: StopReason::Unknown };
+        b.sessions.push(claude(1, state, Confidence::High));
+        for (from_crown_ask, expected) in [(false, Seat::Busy), (true, Seat::Idle)] {
+            b.sessions[0].unsent = Some(crate::board::Unsent {
+                text: "same words".into(),
+                from_crown_ask,
+                ..Default::default()
+            });
+            assert_eq!(seat(&b, id, false), expected);
         }
     }
 

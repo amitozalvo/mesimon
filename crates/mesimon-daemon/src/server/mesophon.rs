@@ -26373,6 +26373,42 @@ mod seat_control_tests {
     }
 
     #[test]
+    fn handover_replaces_a_saved_crown_ask_with_parked_personal_words() {
+        let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
+        park_manual_ask(&mut b, id, ticket, CROWN_Y);
+        assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
+        manual_receipt(&mut b, id, CROWN_Y, false);
+        assert!(b.d.board.session(id).unwrap().unsent_words().unwrap().from_crown_ask);
+
+        let words = Parked { text: PERSON_X.into(), brief: false, title: false };
+        b.d.park(id, ticket, words, Ack::PROMPT);
+        assert!(b.d.hand_over_owed());
+        let restored = restore_seats(&mut b);
+        let seat = restored.d.board.session(id).unwrap();
+        assert!(seat.unsent_handed_over);
+        let saved = seat.unsent_words().unwrap();
+        assert_eq!(saved.text, PERSON_X);
+        assert!(!saved.from_crown_ask);
+    }
+
+    #[test]
+    fn handover_preserves_the_origin_of_a_saved_crown_ask() {
+        let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
+        let words = Parked { text: CROWN_Y.into(), brief: false, title: false };
+        b.d.park(id, ticket, words, Ack::QUEUED);
+        b.d.crown_ask_queued(ticket, b.d.board.crown.unwrap());
+        b.d.crown_ask_sent(ticket, id, false, Some(CROWN_Y.into()));
+        assert!(b.d.owed[&id].ask.is_some());
+        assert!(b.d.hand_over_owed());
+        let restored = restore_seats(&mut b);
+        let seat = restored.d.board.session(id).unwrap();
+        assert!(seat.unsent_handed_over);
+        let saved = seat.unsent_words().unwrap();
+        assert_eq!(saved.text, CROWN_Y);
+        assert!(saved.from_crown_ask);
+    }
+
+    #[test]
     fn manual_ask_handover_keeps_saved_x_out_of_ys_recovery() {
         use super::super::{Ack, Parked};
         for kind in [SessionKind::Codex, SessionKind::Claude] {

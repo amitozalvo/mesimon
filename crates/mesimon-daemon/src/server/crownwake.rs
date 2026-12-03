@@ -2512,7 +2512,7 @@ impl Daemon {
             words: owed(false)
                 || self.board.ticket(worker).is_some_and(|t| t.answer_pending())
                 || self.queued.iter().any(|q| q.ticket == worker)
-                || agent.is_some_and(|s| s.unsent_words().is_some()),
+                || agent.and_then(SessionRecord::unsent_words).is_some_and(|u| !u.from_crown_ask),
             turn: working && !dialog,
             hand: self.board.ticket(worker).is_some_and(|t| t.hand_raised()),
             dialog,
@@ -8937,6 +8937,24 @@ pub(in crate::server) mod tests {
         rec.transcript_path = Some(dir.join("never-written.jsonl").display().to_string());
         rec.kind = SessionKind::Codex;
         assert!(!found_dead_at_launch(true, rec), "a Codex seat has no never-prompted read");
+    }
+
+    #[test]
+    fn a_saved_crown_ask_leaves_a_finished_wake_due() {
+        let mut b = crate::server::crownask::ledger_tests::bed("saved-ask-finished");
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        for (from_crown_ask, expected) in
+            [(false, Due::Silent), (true, Due::Wake(WakeCause::Finished))]
+        {
+            b.d.board.sessions[0].unsent = Some(mesimon_core::board::Unsent {
+                text: "same words".into(),
+                from_crown_ask,
+                ..Default::default()
+            });
+            let pending = b.d.pending_on(b.worker, None);
+            assert_eq!(due(Some(WakeCause::Finished), None, &pending), expected);
+            assert_eq!(pending.words, !from_crown_ask);
+        }
     }
 
     /// T-1220, T-1217's second loss: the launch's words stayed owed to the
