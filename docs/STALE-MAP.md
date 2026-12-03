@@ -59589,3 +59589,10 @@ Cold review found that a shared board's provisional `P-00000001's shell`
 lost its hover and walk marks. The header now compares the word or its
 possessive stem directly with the key supplied by the board. Only the
 free-text parser requires a numeric `T-` key.
+## The shin keeps watching the test bar (T-1719, 2026-12-03)
+
+The 400 ms smile kept in T-1575 still bothered the person. Removing that
+beat brings the loop to 2.8 s. The full bar now turns green as it fills
+its last segment, and the shin watches it reset with the same flat mouth.
+`testing_keeps_watching_as_the_bar_passes` checks the face throughout the
+loop and the green full bar at every size.

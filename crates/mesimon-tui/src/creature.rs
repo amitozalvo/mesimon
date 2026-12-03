@@ -903,16 +903,13 @@ const READING: &[Frame] =
 const fn bar(ms: u32, filled: u8, passed: bool) -> Frame {
     f(ms).look(1, 0).mouth(Mouth::Flat).scene(Scene::Screen(Screen::Bar { filled, passed }))
 }
-/// Tests running: the bar fills, then turns green and the shin smiles a
-/// moment. Its long smile after that is cut (T-1575, the author: "and also
-/// the long smile of test animation end").
+/// The shin watches the test bar fill, turn green and reset.
 const TESTING: &[Frame] = &[
     bar(500, 0, false),
     bar(500, 1, false),
     bar(500, 2, false),
     bar(500, 3, false),
-    bar(500, 4, false),
-    bar(400, 4, true).look(0, 0).eyes(Eyes::Happy).mouth(Mouth::Smile),
+    bar(500, 4, true),
     bar(300, 0, false),
 ];
 
@@ -2724,6 +2721,19 @@ mod tests {
     fn frames(size: Size, anim: Anim) -> Vec<&'static Frame> {
         let (intro, cycle) = anim.timeline(size);
         intro.iter().chain(cycle).collect()
+    }
+
+    #[test]
+    fn testing_keeps_watching_as_the_bar_passes() {
+        for size in SIZES {
+            let frames = frames(size, Anim::Testing);
+            assert!(frames.iter().any(|fr| {
+                matches!(fr.scene, Some(Scene::Screen(Screen::Bar { filled: 4, passed: true })))
+            }));
+            for fr in frames {
+                assert_eq!((fr.eyes, fr.mouth, fr.look), (Eyes::Open, Mouth::Flat, (1, 0)));
+            }
+        }
     }
 
     /// `stage_rows` is every stage's envelope (T-1605): no animation, beat,
