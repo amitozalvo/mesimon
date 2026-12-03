@@ -1405,6 +1405,21 @@ pub struct Pager {
     pub moved: Cell<bool>,
 }
 
+pub(crate) struct HandPin {
+    pub key: u64,
+    pub id: String,
+    pub lead: usize,
+    pub placement: Option<HandPlacement>,
+}
+
+/// The head's row in the preview after the pager's clamp and any live-pane padding.
+pub(crate) struct HandPlacement {
+    pub row: usize,
+    pub width: u16,
+    pub run: usize,
+    pub bottom_aligned: bool,
+}
+
 impl Pager {
     /// `j`/`k`: one row (or `delta`) from where the eye IS — mid-glide,
     /// that is partway to the last target — and the glide is dropped, so
@@ -3002,11 +3017,9 @@ pub struct App {
     pub(crate) hand_restore: std::cell::Cell<Option<(u64, usize, u16)>>,
     /// The ticket page's width in the last frame it drew.
     pub(crate) page_width: std::cell::Cell<u16>,
-    /// The hand whose raise the page holds in view (phase 1): the document's
-    /// pager key, the hand's id, and how many rows over its head the window
-    /// starts. Rows landing below the raise or around it keep the head
-    /// there; the reader's own paging, End or a jump lets it go.
-    pub(crate) hand_pin: std::cell::RefCell<Option<(u64, String, usize)>>,
+    /// The hand whose raise the page holds in view (phase 1).
+    /// The reader's own paging, End or a jump lets it go.
+    pub(crate) hand_pin: std::cell::RefCell<Option<HandPin>>,
     /// Where the page returns its reader when the cursor leaves the hands
     /// (T-1633): taken at the visit's first hand reveal, before its pin. The
     /// conversation's pager key, and the bottom (`None`) or the message the

@@ -26,7 +26,9 @@ use mesimon_core::keymap;
 use mesimon_core::person_hand::{HandResponse, OpenHand};
 
 use crate::app::launch::{self, Launch, Step};
-use crate::app::{App, AskTarget, InputPurpose, Mode, RailRow, TailKey, View};
+use crate::app::{
+    App, AskTarget, HandPin, HandPlacement, InputPurpose, Mode, RailRow, TailKey, View,
+};
 use crate::creature::{self, Anim, Size};
 use crate::glyphs;
 use crate::live;
@@ -1901,12 +1903,17 @@ fn draw_preview(
         // reads into the pane rather than hanging under the heading; two
         // rows or fewer is a heading over nothing.
         if top_n >= 2 {
-            if let Some((key, _, true)) = &doc {
+            let hand_window = if let Some((key, rows, true)) = &doc {
                 let span = picked.clone();
-                reveal_hand(app, rec.ticket, *key, top_n, false, |id| {
-                    hand_run(app, rec.id, id).or(span.clone())
-                });
-            }
+                let viewport = span
+                    .is_none()
+                    .then_some(HandViewport { total: rows.len(), bottom_aligned: true });
+                reveal_hand(app, rec.ticket, *key, top_n, false, viewport, |id| {
+                    hand_run(app, rec.id, id).or(span)
+                })
+            } else {
+                None
+            };
             let mut revealing = false;
             let (shown, gutter) = match &doc {
                 Some((key, rows, true)) if picked.is_some() => {
@@ -1925,8 +1932,15 @@ fn draw_preview(
                     // (T-1601).
                     let vis = arriving(app, *key, rows.len(), width + GUTTER.len());
                     revealing = vis < rows.len();
-                    let (mut shown, at) =
-                        window_at(app, Some(*key), &rows[..vis], top_n, width + GUTTER.len(), true);
+                    let budget = hand_window.map_or(top_n, |w| w.budget);
+                    let (mut shown, at) = window_at(
+                        app,
+                        Some(*key),
+                        &rows[..vis],
+                        budget,
+                        width + GUTTER.len(),
+                        true,
+                    );
                     if !revealing && at + shown.len() == rows.len() {
                         if let Some(last) = shown.last_mut() {
                             block_words(app, rec.id, *key, rows.len(), last);
@@ -1957,12 +1971,15 @@ fn draw_preview(
                 // the same room.
                 doc_tip_area(app, area, lines.len(), top_n, rendered_keys(app));
             }
-            lines.extend((shown.len()..top_n).map(|_| Line::default()));
+            let end = lines.len() + top_n;
+            let pad = hand_window.map_or(top_n - shown.len(), |w| w.pad);
+            lines.resize(lines.len() + pad, Line::default());
             if gutter {
                 lines.extend(shown);
             } else {
                 lines.extend(margin(shown));
             }
+            lines.resize(end, Line::default());
             if let Some((key, _, true)) = &doc {
                 let y = area.y + lines.len() as u16 - 1;
                 pill = foot_pill(app, rec.id, *key, area.width as usize).map(|p| (y, p));
@@ -2160,11 +2177,13 @@ fn draw_preview(
                 }
             };
             if tail {
-                if let (Some(key), Some(rec)) = (key, record) {
-                    reveal_hand(app, rec.ticket, key, budget, false, |id| {
+                let hand_window = key.zip(record).and_then(|(key, rec)| {
+                    let viewport = HandViewport { total: rows.len(), bottom_aligned: false };
+                    reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |id| {
                         hand_run(app, rec.id, id)
-                    });
-                }
+                    })
+                });
+                let budget = hand_window.map_or(budget, |w| w.budget);
                 let first_y = area.y + lines.len() as u16;
                 // New rows come in line by line under the ones above
                 // (T-1601).
@@ -2246,7 +2265,7 @@ fn draw_preview(
         let budget = (area.height as usize).saturating_sub(lines.len());
         app.answers.room.set(budget);
         let rows = alone_rows(app, ticket, hand, None, width, key);
-        reveal_hand(app, ticket, key, budget, false, |_| Some(0..rows.len()));
+        reveal_hand(app, ticket, key, budget, false, None, |_| Some(0..rows.len()));
         let shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), false);
         doc_tip_area(app, area, lines.len(), budget, page_keys(app));
         lines.extend(shown);
@@ -4027,13 +4046,17 @@ fn narrow_hand_preview(
     let asker = app.hand_asker(ticket, hand);
     match asker.and_then(|rec| conversation(app, rec, width).map(|doc| (rec, doc))) {
         Some((rec, (key, rows))) => {
-            reveal_hand(app, ticket, key, budget, true, |id| hand_run(app, rec.id, id));
+            let viewport = HandViewport { total: rows.len(), bottom_aligned: false };
+            let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |id| {
+                hand_run(app, rec.id, id)
+            });
+            let budget = hand_window.map_or(budget, |w| w.budget);
             out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), true));
         }
         None => {
             let key = crate::text::hash64((ticket, "hand", &hand.id));
             let rows = alone_rows(app, ticket, hand, asker, width, key);
-            reveal_hand(app, ticket, key, budget, true, |_| Some(0..rows.len()));
+            reveal_hand(app, ticket, key, budget, true, None, |_| Some(0..rows.len()));
             out.extend(window(app, Some(key), &rows, budget, width + GUTTER.len(), false));
         }
     }
@@ -4385,23 +4408,35 @@ fn hand_run(app: &App, session: uuid::Uuid, id: &str) -> Option<std::ops::Range<
     composed.get(&session)?.heads.iter().find(|(h, _)| h == id).map(|(_, at)| at.clone())
 }
 
+struct HandViewport {
+    total: usize,
+    bottom_aligned: bool,
+}
+
+#[derive(Clone, Copy)]
+struct HandWindow {
+    pad: usize,
+    budget: usize,
+}
+
 /// The page is reading the cursor's hand (phase 1), open or lowered, in
 /// the document drawn under pager `key`: the frame says so (`read_at`, what
 /// leaving the row keeps), and a row first landed on moves the window to
 /// its head, with what led up to it above (`at`: its head to the foot of
 /// the answer under it). Once its head is laid out; until then the landing
-/// waits.
+/// waits. For an open hand in a conversation, the window can leave blank
+/// rows above or below the text to hold the hand's screen position.
 fn reveal_hand(
     app: &App,
     ticket: ulid::Ulid,
     key: u64,
     budget: usize,
     narrow: bool,
-    at: impl Fn(&str) -> Option<std::ops::Range<usize>>,
-) {
-    let Some(id) = app.reading_hand(ticket) else { return };
+    viewport: Option<HandViewport>,
+    at: impl FnOnce(&str) -> Option<std::ops::Range<usize>>,
+) -> Option<HandWindow> {
+    let id = app.reading_hand(ticket)?;
     let run = at(&id);
-    let head = run.as_ref().map(|r| r.start);
     let width = app.page_width.get();
     // Where a reveal puts the head in a window of `budget` rows: two rows
     // down on the narrow page (none on a tiny one), a third down on the wide.
@@ -4430,34 +4465,58 @@ fn reveal_hand(
                 app.hand_reveal.set(false);
                 app.hand_pin.borrow_mut().take();
                 app.preview.request.set(Some((key, offset)));
-                return;
+                return None;
             }
         }
-        let Some(head) = head else { return };
+        let head = run.as_ref()?.start;
         app.hand_reveal.set(false);
-        *app.hand_pin.borrow_mut() = Some((key, id.clone(), lead.min(head)));
+        *app.hand_pin.borrow_mut() =
+            Some(HandPin { key, id: id.clone(), lead: lead.min(head), placement: None });
     }
-    // A pinned raise keeps its head where the reveal put it, whatever lands
-    // below it or around it: the window follows the head, not the tail. A
-    // window made shorter (a resize to the narrow page) holds it no lower
-    // than its own reveal would, so the head stays inside it.
-    let pin = app.hand_pin.borrow().clone();
-    if let (Some((k, pinned, rel)), Some(head)) = (pin, head) {
-        if k == key && pinned == id {
-            let mut start = head.saturating_sub(rel.min(lead));
-            // Keep the open hand's rows (T-1633) or the answered hand and its
-            // reply (T-1666) together. Move the hand up to fit its last row
-            // while keeping its head in view.
-            let spliced = app.answers.spliced.get().filter(|sp| sp.key == key);
-            let end =
-                spliced.map(|sp| sp.head + sp.run).into_iter().chain(run.map(|r| r.end)).max();
-            if let Some(end) = end.filter(|&end| end > start + budget) {
-                let top = spliced.map_or(head, |sp| sp.head);
-                start = end.saturating_sub(budget).min(top);
-            }
-            app.preview.request.set(Some((key, start)));
+    let mut pin = app.hand_pin.borrow_mut();
+    let pin = pin.as_mut().filter(|pin| pin.key == key && pin.id == id)?;
+    let run = run?;
+    let head = run.start;
+    // Keep the open hand or the answered hand and its reply together.
+    // After a resize the reveal lead is limited by the current window.
+    let spliced = app.answers.spliced.get().filter(|sp| sp.key == key);
+    let end = spliced.map_or(run.end, |sp| run.end.max(sp.head + sp.run));
+    let mut start = head.saturating_sub(pin.lead.min(lead));
+    if end > start + budget {
+        start = end.saturating_sub(budget).min(spliced.map_or(head, |sp| sp.head));
+    }
+    let Some(viewport) = viewport.filter(|_| app.open_hand(&id).is_some()) else {
+        pin.placement = None;
+        app.preview.request.set(Some((key, start)));
+        return None;
+    };
+    let run = end - head;
+    let placement = match &pin.placement {
+        Some(p)
+            if p.width == width && p.run == run && p.bottom_aligned == viewport.bottom_aligned =>
+        {
+            p.row
         }
+        _ => {
+            let offset = start.min(viewport.total.saturating_sub(budget));
+            let pad =
+                if viewport.bottom_aligned { budget.saturating_sub(viewport.total) } else { 0 };
+            pad + head.saturating_sub(offset)
+        }
+    };
+    pin.placement =
+        Some(HandPlacement { row: placement, width, run, bottom_aligned: viewport.bottom_aligned });
+    let row = placement.min(budget.saturating_sub(run));
+    let start = head.saturating_sub(row);
+    let pad = if viewport.bottom_aligned { row.saturating_sub(head) } else { 0 };
+    let mut budget = budget - pad;
+    // If new history arrived above the hand, the anchored window may end
+    // with blank rows. Keep those out of the pager's clamp.
+    if start > 0 {
+        budget = budget.min(viewport.total.saturating_sub(start));
     }
+    app.preview.request.set(Some((key, start)));
+    Some(HandWindow { pad, budget })
 }
 
 /// The page's one rule for the selected hand (phase 1): whatever shares

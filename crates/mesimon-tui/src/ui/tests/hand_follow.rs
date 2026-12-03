@@ -119,6 +119,18 @@ fn fresh_output_and_a_third_raise_keep_the_followed_second_raise_in_view() {
     transcript_head(&after_third_raise, STEP_TWO);
 }
 
+#[test]
+fn a_reply_keeps_the_focused_raise_on_the_same_screen_row_without_a_live_pane() {
+    for (w, h) in SIZES {
+        let (mut app, history) = csv("csv-append-position", 6, 2);
+        select_open_hand(&mut app, "h2");
+        let before = transcript_head(&preview(&cells(&app, w, h)), STEP_TWO);
+        append(&mut app, &history, 6, 7, "Invoice 1018");
+        let after = transcript_head(&preview(&cells(&app, w, h)), STEP_TWO);
+        assert_eq!(after, before, "{w}×{h}");
+    }
+}
+
 fn check_clamped_foot(wheel: bool) {
     use ratatui::crossterm::event::MouseEventKind::ScrollDown;
     let (mut app, history) = csv(if wheel { "csv-wheel-edge" } else { "csv-brace-edge" }, 6, 2);

@@ -59915,3 +59915,24 @@ Its matching receipt clears it. A draft or unavailable target keeps the offer
 for the person, and a deferred resend leaves no input parked for a later idle.
 The original empty launch brief still reparks after clean handover. An empty
 brief already attempted by explicit resend keeps its separate recovery history.
+
+## T-1733 · A focused hand stays in place as its transcript grows (2026-12-03)
+
+The hand pin kept the document row in view, but the pager still clamped its offset against the
+tail and the live preview filled the blank rows above short conversations. One agy reply
+moved the selected heading from row 18 to row 15 in the regression fixture.
+
+The pin now records the head's drawn row, including the effect of the clamp and padding.
+While the hand stays open, the preview uses that position and can leave blank rows around a
+short window. Opening the editor, changing its rendered height, or resizing still lets the
+hand fit its new room. Leaving the hand uses the existing return and scroll logic.
+
+The regressions append native transcript records without closing the hand. They check the
+heading at 80×24 and 120×30, the draft's position beside a live pane, continued typing, and
+scrolling after leaving. In the 120×30 scripted tmux walk, the folded heading stayed at row
+15, the editing heading at row 18, and the draft at row 22. After leaving, another reply
+appeared at the tail, `{` scrolled back, and End restored the tail.
+
+T-1730's `f56c9451` handles selection after a send. Its patch applies alongside this change
+apart from the two appended STALE-MAP entries, which can both be kept. The T-1729 trial
+stays on its own branch.

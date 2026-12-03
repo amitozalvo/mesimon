@@ -1200,6 +1200,65 @@ fn a_picked_link_owns_enter_in_the_open_hand() {
 
 // ---- the transcript the hands came from (T-1633) ---------------------------
 
+#[test]
+fn appended_output_keeps_a_focused_hand_and_its_draft_in_place() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let append = |p: &mut Page, path: &std::path::Path, index: u64, words: &str| {
+        let reply = json!({"step_index":index,"source":"MODEL","type":"PLANNER_RESPONSE",
+            "status":"DONE","created_at":iso(T1 + 1000 * index),"content":words});
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "{reply}").unwrap();
+        let until = Instant::now() + Duration::from_secs(4);
+        loop {
+            p.app.poll_page_transcript();
+            let doc = &p.app.page_transcripts[&uuid_n(51)];
+            if doc.messages().iter().any(|m| doc.text(m).contains(words)) {
+                break;
+            }
+            assert!(Instant::now() < until, "native transcript did not deliver {words}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let draft = "Give the shop hours";
+    let path = write_transcript("focused-hand-growth", &format!("{}\n", agy_call(0, T1, PAPER)));
+    let mut board = snapshot(vec![paper()]);
+    let rec = board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    rec.transcript_path = Some(path.display().to_string());
+    let mut p = Page::new(board, (120, 30));
+    p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
+    let head = |p: &Page| spot_of(&p.lines(), "▎ ! agy raised a hand");
+
+    let reading = head(&p);
+    append(&mut p, &path, 1, "Checking the printer's quote.");
+    assert_eq!(head(&p), reading, "the folded hand stays where it was read");
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    p.typed(draft);
+    let before = p.lines();
+    let writing = spot_of(&before, draft);
+    let proofs: Vec<_> = (2..=20).map(|i| format!("- Checked proof page {i}.")).collect();
+    append(&mut p, &path, 2, &proofs.join("\n"));
+    let after = p.lines();
+    assert_eq!(spot_of(&after, draft), writing, "the unsent draft stays in place");
+    assert_eq!(spot_of(&after, "▎ ! agy raised a hand"), spot_of(&before, "▎ ! agy raised a hand"));
+    p.press(KeyCode::Char('!'));
+    assert!(p.text().contains("Give the shop hours!"));
+    p.untouched();
+
+    p.press(KeyCode::Esc);
+    p.press(KeyCode::Esc);
+    select_first_session(&mut p.app);
+    assert!(p.text().contains("Checked proof page 20."));
+    append(&mut p, &path, 21, "Finished checking the proofs.");
+    p.frame();
+    p.app.land_arrivals();
+    assert!(p.text().contains("Finished checking the proofs."));
+    p.press(KeyCode::Char('{'));
+    assert!(p.app.preview.view.get().offset < p.app.preview.view.get().max);
+}
+
 /// The paper ask's agent with a conversation long enough to scroll, its
 /// raise early, `extra` more replies after it.
 fn long_board(extra: usize) -> Board {
