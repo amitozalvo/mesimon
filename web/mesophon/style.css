@@ -4748,43 +4748,6 @@ button.sent-bubble:hover {
   transition: none;
 }
 
-/* ---- awareness: an alert from another ticket, above everything ------------------ */
-#awareness {
-  position: fixed;
-  top: calc(12px + env(safe-area-inset-top));
-  left: 50%;
-  z-index: 50;
-  width: min(560px, calc(100% - 24px));
-  display: flex;
-  gap: 6px;
-  padding: 6px;
-  border-radius: 18px;
-  background: var(--s3);
-  box-shadow: var(--shadow);
-  transform: translateX(-50%);
-  animation: drop 0.3s ease-out;
-}
-#awareness button {
-  min-height: 44px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 14px;
-  background: transparent;
-  color: var(--ink2);
-  font-size: 0.875rem;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-#awareness button:first-child {
-  flex: 1;
-  color: var(--ink);
-  font-weight: 500;
-}
-#awareness button:hover {
-  background: var(--s2);
-}
-
 /* ---- desktop: the board's columns take the width; a card opens a side panel ------ */
 @media (min-width: 1101px) {
   /* The sidebar folds to a rail of icons (T-506): the shin, Now / Board /

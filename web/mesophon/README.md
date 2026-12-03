@@ -114,9 +114,10 @@ can continue using older M1 hosts without sending unknown operations.
 
 Awareness travels through the existing authenticated encrypted channel. Ordinary
 alerts are suppressed while any paired browser foregrounds the ticket; presence
-expires after 15 seconds without renewal. In-page alerts work without system
-notification support; each links to its originating ticket. Browser notification permission is
-requested only by the alerts button. Closed-browser Web Push is not implemented.
+expires after 15 seconds without renewal. Updates appear on the board and
+requests for attention appear in Needs You. Optional system notifications link
+to their originating tickets. The alerts button requests browser notification
+permission. Closed-browser Web Push is not implemented.
 
 Tickets from the browser use the `create` op, advertised as the `create`
 feature so a browser never sends it to an older host. The daemon files the

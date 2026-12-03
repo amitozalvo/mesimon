@@ -313,18 +313,12 @@ test("awareness alerts follow daemon phases and silence the visible ticket", asy
   const { shouldAlert } = await import("./awareness.js");
   const event = { result: "awareness", ticket: "one", alert: true, awareness: { phase: "completed" } };
   assert.equal(shouldAlert(event, "one"), false);
-  assert.equal(shouldAlert(event, "two"), true);
   assert.equal(shouldAlert({ ...event, alert: false }, "two"), false);
+  for (const phase of ["completed", "waiting_for_approval", "waiting_for_input", "failed"]) {
+    assert.equal(shouldAlert({ ...event, awareness: { phase } }, "two"), true, phase);
+  }
   for (const phase of ["running", "starting", "stale"]) {
     assert.equal(shouldAlert({ ...event, awareness: { phase } }, null), false);
-  }
-});
-
-test("a finished turn's banner passes by itself; a call for the person stays (T-1268)", async () => {
-  const { passes } = await import("./awareness.js");
-  assert.equal(passes("completed"), true);
-  for (const phase of ["waiting_for_approval", "waiting_for_input", "failed"]) {
-    assert.equal(passes(phase), false, phase);
   }
 });
 
@@ -5077,9 +5071,7 @@ test("a proposal read is dropped with its computer, its board or the page, and i
   assert.equal(store.proposalOf("p1").sheet.count, 2);
   store.openProposal(ticket(), "p1");
   assert.ok(store.proposalOpen);
-  // What `forget` touches beyond this page's state: the banner, the
-  // identity and its storage.
-  globalThis.document.getElementById = () => ({ hidden: false, replaceChildren() {} });
+  // Forget also resets the identity and its storage.
   store.Browser = class { seed() { return "seed"; } free() {} };
   store.save = async () => {};
   store.storage = { dropBoards: async () => {} };

@@ -31,7 +31,7 @@ function ticketDetailKey(ticket) {
     agent?.dialog_omitted, agent?.permission?.request, agent?.permission_omitted, agent?.hands,
   ]]);
 }
-// Why a ticket needs you, in the words of the banner for the same thing.
+// Why a ticket appears in Needs You.
 function needWhy(t) {
   const agent = t.agent;
   if (agent?.state === "needs attention")
@@ -3788,8 +3788,8 @@ export class Store {
   }
   onLost() {
     this.live = false;
-    // The next board is a baseline again (T-1598): what was raised meanwhile
-    // its cards and the pill's counts say, never a banner each.
+    // The next board is a baseline again (T-1598). Its cards and counts
+    // already reflect any hands raised while disconnected.
     this.handCounts = undefined;
     this.ticketDetail = this.detailAsked = undefined;
     // A read in flight is not answered now; the next board asks again.
@@ -4059,10 +4059,8 @@ export class Store {
     entry.handPin = { id: ask.id, top: shown.top };
     this.emit();
   }
-  // A ticket's hands rising on a board after the connection's first
-  // (T-1598): a banner for each ticket, unless it is the conversation on
-  // screen, where the bar says it. A rise the conversation does not account
-  // for is another session's on this ticket.
+  // System notifications cover new hands outside the conversation on
+  // screen. The hand bar covers the conversation's own hands (T-1598).
   noticeHands(board) {
     const counts = handCounts(this.board.tickets);
     const before = this.handCounts?.board === board ? this.handCounts.counts : undefined;
@@ -4613,14 +4611,14 @@ export class Store {
   }
   async enableAlerts() {
     if (typeof Notification === "undefined") {
-      this.alertStatus = "Updates appear here while connected. System notifications are unavailable in this browser.";
+      this.alertStatus = "System notifications are unavailable in this browser.";
       this.emit();
       return;
     }
     const permission = await Notification.requestPermission();
     this.alertStatus = permission === "granted"
       ? "Alerts enabled while this browser stays connected."
-      : "Updates appear here while connected. System notifications are disabled in browser settings.";
+      : "System notifications are disabled in browser settings.";
     this.emit();
   }
 

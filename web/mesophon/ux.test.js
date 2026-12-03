@@ -6945,58 +6945,33 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.tickets[0].queue = undefined;
       fixture.update();
     });
-    // Connected phone browsers still receive an in-page alert when the
-    // platform cannot construct a system Notification.
-    await page.evaluate(async () => {
-      const { showAlert } = await import("./awareness.js");
-      showAlert({ result: "awareness", ticket: "other", alert: true,
-        awareness: { phase: "completed", headline: "T-OTHER · <script>inert</script>", deepLink: "#ticket=other" } },
-        "m2", (ticket) => { fixture.alertTarget = ticket; });
+    // Live awareness refreshes the board quietly and can send an opted-in
+    // system notification that opens the originating ticket.
+    await page.evaluate(() => {
+      window.Notification = class {
+        static permission = "denied";
+        constructor(title, options) {
+          Object.assign(this, { title, ...options });
+          fixture.notice = this;
+        }
+        close() {}
+      };
+      fixture.tickets.push({ id: "other", key: "T-OTHER", title: "The other ticket", column: "TODO", agent: null, created: Date.now() });
+      fixture.awareness = { result: "awareness", ticket: "other", alert: true,
+        awareness: { phase: "completed", headline: "The other turn finished", deepLink: "#ticket=other" } };
+      fixture.reply(fixture.awareness);
     });
-    assert.equal(await page.locator("#awareness script").count(), 0);
-    await page.locator("#awareness button").first().click();
-    assert.equal(await page.evaluate(() => fixture.alertTarget), "other");
-    assert(await page.locator("#awareness").isHidden());
-    // Swiped away like a phone's own notification (T-628): sideways or
-    // up, and the button pressed under the finger opens nothing.
-    const alertOther = () => page.evaluate(async () => {
-      const { showAlert } = await import("./awareness.js");
-      fixture.alertTarget = undefined;
-      showAlert({ result: "awareness", ticket: "other", alert: true,
-        awareness: { phase: "completed", headline: "T-OTHER · done", deepLink: "#ticket=other" } },
-        "m2", (ticket) => { fixture.alertTarget = ticket; });
+    await page.locator('#tickets [data-id="other"]').waitFor({ state: "attached" });
+    assert.equal(await page.locator("#awareness").count(), 0);
+    assert.equal(await page.getByText("The other turn finished").count(), 0);
+    assert.equal(await page.evaluate(() => fixture.notice), undefined);
+    await page.evaluate(() => {
+      Notification.permission = "granted";
+      fixture.reply(fixture.awareness);
     });
-    const banner = page.locator("#awareness");
-    await alertOther();
-    await swipe(page, banner, 24, 4);
-    assert(await banner.isVisible(), "a short drag snaps back");
-    assert.equal(await banner.evaluate((el) => el.style.translate), "");
-    await swipe(page, banner, 260, 6);
-    await until(page, () => document.querySelector("#awareness").hidden);
-    assert.equal(await page.evaluate(() => fixture.alertTarget), undefined);
-    await alertOther();
-    assert.equal(await banner.evaluate((el) => el.style.translate), "", "the last flight is undone");
-    await swipe(page, banner, 0, -60);
-    await until(page, () => document.querySelector("#awareness").hidden);
-    assert.equal(await page.evaluate(() => fixture.alertTarget), undefined);
-    // A finished turn goes by itself after a few seconds (T-1268); a
-    // call for the person's input stays until it is answered or put away.
-    // The phone alone: the wait is the same at every size.
-    if (size === "phone") {
-    await alertOther();
-    await page.waitForTimeout(5400);
-    assert(await banner.isHidden(), "a finished turn's banner passes");
-    await page.evaluate(async () => {
-      const { showAlert } = await import("./awareness.js");
-      showAlert({ result: "awareness", ticket: "other", alert: true,
-        awareness: { phase: "waiting_for_input", headline: "T-OTHER · asks", deepLink: "#ticket=other" } },
-        "m2", () => {});
-    });
-    await page.waitForTimeout(5400);
-    assert(await banner.isVisible(), "a call for input stays");
-    await page.locator("#awareness button").nth(1).click();
-    assert(await banner.isHidden());
-    }
+    await until(page, () => fixture.notice?.title === "Turn completed" && fixture.notice.body === "The other turn finished");
+    await page.evaluate(() => fixture.notice.onclick());
+    await until(page, () => document.querySelector("#selection")?.textContent.includes("The other ticket"));
     // Zero and one ticket snapshots; selected identity falls back cleanly.
     await page.evaluate(() => {
       fixture.tickets = [];
@@ -7062,9 +7037,8 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
 // It starts on the newest; the steps walk older and newer and stop at the
 // ends; a press shows the hand in the conversation, rings it and holds the
 // reader there through the agent's next words. A lowered hand stays in the
-// bar until the page is left and in the conversation for good. A hand
-// raised on another ticket, or by another session on this one, is a banner
-// at the top and the header's mark, whose list opens the other ticket.
+// bar until the page is left and in the conversation for good. The header's
+// mark and list cover other tickets and other sessions on this ticket.
 function handsFixture() {
   window.fixture.features.push("transcript", "lower_hand_by_id");
   const t0 = Date.now() - 3600000;
@@ -7296,7 +7270,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.locator("#hand-newer").click();
     await until(page, () => document.querySelector('#chat [data-hand="h3"]')?.classList.contains("chat-hand-target"));
     assert.match(await main.textContent(), /2\/2/);
-    // A new hand here joins the end, said aloud, and makes no banner.
+    // A new hand here joins the end and is said aloud.
     await page.evaluate(() => {
       fixture.tickets[0].agent.hands.push({ id: "h4", ms: Date.now(), reason: "Delete the old proof note?" });
       fixture.tickets[0].hand.more += 1;
@@ -7304,29 +7278,23 @@ async function handsFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => /2\/3/.test(document.querySelector("#hand-bar-main").textContent));
     assert.match(await page.locator("#hand-said").textContent(), /A new hand: Delete the old proof note\?/);
-    assert(await page.locator("#awareness").isHidden(), "the conversation's own hand is the bar's to say");
-    // Another ticket raises its first hand: a banner that stays, and the mark.
+    // Another ticket raises its first hand and increments the header's mark.
     const marked = async () => Number(((await page.locator("#needs-mark").textContent().catch(() => "!0")) || "!0").slice(1));
-    const before5 = await marked();
+    const beforeMark = await marked();
     const other = await page.evaluate(() => fixture.tickets.findIndex((t, i) => i > 0 && t.agent?.state !== "needs attention" && !t.hand));
     await page.evaluate((i) => {
       fixture.tickets[i].hand = { reason: "Keep the Hebrew screenshot?", more: 0 };
       fixture.update();
     }, other);
-    await until(page, () => !document.querySelector("#awareness").hidden);
-    assert.match(await page.locator("#awareness button").first().textContent(), /^Hand raised · .+ · Keep the Hebrew screenshot\?$/);
-    await page.waitForTimeout(5500);
-    assert(await page.locator("#awareness").isVisible(), "a hand's banner stays until it is dealt with");
-    assert.equal(await marked(), before5 + 1);
-    await page.locator("#awareness button").nth(1).click();
-    // Another session on this ticket: its own banner, and a row in the list.
+    await until(page, (count) => document.querySelector("#needs-mark")?.textContent === `!${count}`, beforeMark + 1);
+    assert.equal(await page.getByText(/Hand raised · .*Keep the Hebrew screenshot/).count(), 0);
+    // A hand on another session of this ticket adds a row to the list.
     await page.evaluate(() => {
       fixture.tickets[0].handElsewhere = 1;
       fixture.tickets[0].hand.more += 1;
       fixture.update();
     });
-    await until(page, () => /another session of this ticket/.test(document.querySelector("#awareness")?.textContent || ""));
-    await page.locator("#awareness button").nth(1).click();
+    await until(page, (count) => document.querySelector("#needs-mark")?.textContent === `!${count}`, beforeMark + 2);
     await page.locator("#needs-mark").click();
     await page.locator("#needs-sheet").waitFor();
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-sheet.png`) });
@@ -7388,7 +7356,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     await until(page, (i) => document.querySelector("#selection")?.textContent.includes(fixture.tickets[i].title), other);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands.png`) });
     assert.deepEqual(errors, []);
-    console.log(`${engineName} ${size}: the hand bar, its steps, Lower, banners and the needs-you list passed`);
+    console.log(`${engineName} ${size}: the hand bar, its steps, Lower and the needs-you list passed`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-failure.png`) });
     throw error;
@@ -8167,8 +8135,6 @@ async function decisionFlow(browser, engine, size, viewport) {
     await previous.getByText("Answer on the board",{exact:true}).waitFor();
     assert.equal(await previous.getByRole("button").count(),0);
     await until(page, () => document.querySelector("#tab-chat")?.getAttribute("aria-selected") === "true");
-    const banner = page.getByRole("button", { name: "Dismiss", exact: true });
-    if (await banner.isVisible()) await banner.click();
     await previous.getByText("Answer on the board", { exact: true }).scrollIntoViewIfNeeded();
     assert(await previous.isVisible());
     await shot("answer-on-the-board");

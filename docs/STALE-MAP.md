@@ -60091,3 +60091,11 @@ resumes following the conversation.
 The rebase keeps the closing brace's separate hand-release binding and the
 collection-aware `c` dispatch. The added keymap regression resolves `]` to
 `Foot` on a scrollable ticket preview, where the main keymap had no binding.
+
+## Remove Mesophon's top update snackbar (T-1737, 2026-12-03)
+
+The five-second timeout from T-1268 still interrupted the reader each time a turn
+finished. Mesophon removes the top awareness snackbar for agent updates and raised
+hands. Awareness messages still refresh the board. Needs You, the ticket's hand bar
+and optional system notifications still surface requests for attention. Action feedback
+continues to use the bottom toast or a conversation line.
