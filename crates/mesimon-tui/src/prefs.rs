@@ -237,8 +237,8 @@ pref_words!(ring SummaryShow {
 });
 
 /// How the board lays its tickets out (T-1240): its columns side by side,
-/// or a table, one row per ticket under its column's header. `b` on the
-/// board flips it for that board alone.
+/// or a table, one row per ticket under its column's header. Appearance
+/// keeps the choice in the board's preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BoardView {
     #[default]
@@ -538,8 +538,6 @@ pub(crate) struct Prefs {
     /// A card's second line names its pull requests (T-739); always, by
     /// default.
     pub card_prs: CardPrs,
-    /// The board's columns or its table (T-1240); a board may set its own.
-    pub board_view: BoardView,
     /// The editor `^g` opens (T-864): one by name, or `None` for `auto`,
     /// the ladder `external::Editors` reads. Per machine.
     pub editor: Option<&'static str>,
@@ -603,7 +601,6 @@ impl Default for Prefs {
             new_replies: true,
             fetch_every: FetchEvery::Off,
             card_prs: CardPrs::Always,
-            board_view: BoardView::Columns,
             editor: None,
             doc: Map::new(),
         }
@@ -846,9 +843,6 @@ impl Prefs {
         if let Some(v) = board.word(PrefKey::FetchEvery).and_then(FetchEvery::from_key) {
             p.fetch_every = v;
         }
-        if let Some(v) = board.word(PrefKey::BoardView).and_then(BoardView::from_key) {
-            p.board_view = v;
-        }
         p
     }
 
@@ -916,7 +910,7 @@ impl Prefs {
             PrefKey::Summary => self.summary.key(),
             PrefKey::FetchEvery => self.fetch_every.key(),
             PrefKey::CardPrs => self.card_prs.key(),
-            PrefKey::BoardView => self.board_view.key(),
+            PrefKey::BoardView => "", // Kept only in BoardPrefs.
             PrefKey::Editor => self.editor.unwrap_or(AUTO),
             PrefKey::ReleaseChannel => self.release_channel().word(),
         }
@@ -929,6 +923,7 @@ impl Prefs {
 
     fn body(&self) -> String {
         let mut doc = self.doc.clone();
+        doc.remove(BOARD_VIEW_KEY);
         doc.insert("schema_version".into(), Value::from(SCHEMA));
         for (key, f) in [("dark", self.dark), ("light", self.light)] {
             // A name this build does not know is a newer build's pick for
@@ -1064,13 +1059,6 @@ impl Prefs {
         {
             doc.insert(CARD_PRS_KEY.into(), Value::from(self.card_prs.key()));
         }
-        if !doc
-            .get(BOARD_VIEW_KEY)
-            .and_then(Value::as_str)
-            .is_some_and(|v| BoardView::from_key(v).is_none())
-        {
-            doc.insert(BOARD_VIEW_KEY.into(), Value::from(self.board_view.key()));
-        }
         for (key, s) in [
             (NOTIFY_SOUND_NEEDS_YOU_KEY, self.notify_sound_needs_you),
             (NOTIFY_SOUND_DONE_KEY, self.notify_sound_done),
@@ -1125,7 +1113,8 @@ pub(crate) struct Loaded {
 /// One board's overrides of the machine's preferences (T-361):
 /// `~/.local/state/mesimon/<proj16>/prefs.json`, the TUI's second file.
 /// SPARSE — it holds only the keys this board sets, and an absent key means
-/// "inherit the machine's". Kept as the loaded document, like `Prefs::doc`,
+/// "inherit the machine's" for a shared preference. Board view defaults
+/// to columns. Kept as the loaded document, like `Prefs::doc`,
 /// so a key this build does not know survives a save; a value this build
 /// cannot parse (a newer build's theme name, say) reads as inherit and is
 /// not written over until a pick of that key replaces it. A machine-only key
@@ -1139,6 +1128,14 @@ pub(crate) struct BoardPrefs {
 pub(crate) const BOARD_SCHEMA: u64 = 1;
 
 impl BoardPrefs {
+    pub(crate) fn board_view(&self) -> BoardView {
+        self.word(PrefKey::BoardView).and_then(BoardView::from_key).unwrap_or_default()
+    }
+
+    pub(crate) fn set_board_view(&mut self, view: BoardView) {
+        self.set_word(PrefKey::BoardView, view.key());
+    }
+
     pub(crate) fn bool(&self, key: PrefKey) -> Option<bool> {
         if !key.board_overridable() {
             return None;
@@ -1260,7 +1257,11 @@ impl BoardPrefs {
     }
 
     pub(crate) fn overridden(&self) -> Vec<PrefKey> {
-        PrefKey::ALL.iter().copied().filter(|k| self.is_set(*k)).collect()
+        PrefKey::ALL
+            .iter()
+            .copied()
+            .filter(|k| *k != PrefKey::BoardView && self.is_set(*k))
+            .collect()
     }
 
     fn body(&self) -> String {
@@ -1334,28 +1335,33 @@ pub(crate) fn save_board(path: &Path, prefs: &BoardPrefs) -> anyhow::Result<()> 
     mesimon_daemon::store::write_atomic(path, &prefs.body(), 0o644)
 }
 
-/// `mesimon doctor`'s `board prefs` line (T-361): which machine preferences
-/// this repo's board overrides, and what the machine holds for each.
+/// `mesimon doctor`'s `board prefs` line (T-361): the board's layout and
+/// overrides, with the machine's values for the shared preferences.
 pub fn board_doctor_line(repo: &Path) -> String {
     let Some(path) = board_prefs_path(repo) else {
         return "none (the repo path does not resolve)".into();
     };
     let loaded = load_board(&path);
     let set = loaded.prefs.overridden();
-    let mut line = if set.is_empty() {
-        "none ∙ Settings ∙ b sets one for this board".to_string()
-    } else {
+    let mut parts = Vec::new();
+    if loaded.prefs.is_set(PrefKey::BoardView) {
+        parts.push(format!("board_view: {}", loaded.prefs.board_view().key()));
+    }
+    if !set.is_empty() {
         let machine = load_home().prefs;
         let resolved = machine.overlay(&loaded.prefs);
         let ours: Vec<String> =
             set.iter().map(|k| format!("{}: {}", k.name(), resolved.word(*k))).collect();
         let theirs: Vec<&str> = set.iter().map(|k| machine.word(*k)).collect();
-        format!("{} ∙ (machine: {})", ours.join(" ∙ "), theirs.join(", "))
-    };
-    if let Some(n) = loaded.notice {
-        line = format!("{line} ∙ {n}");
+        parts.push(format!("{} ∙ (machine: {})", ours.join(" ∙ "), theirs.join(", ")));
     }
-    line
+    if parts.is_empty() {
+        parts.push("none ∙ Settings ∙ b sets one for this board".into());
+    }
+    if let Some(n) = loaded.notice {
+        parts.push(n);
+    }
+    parts.join(" ∙ ")
 }
 
 /// `~/.local/state/mesimon/prefs.json` — keyed off `HOME` rather than
@@ -1481,13 +1487,23 @@ pub(crate) fn load_home() -> Loaded {
 }
 
 pub(crate) fn load(path: &Path) -> Loaded {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
+    let (text, legacy) = match std::fs::read_to_string(path) {
+        Ok(t) => (t, path.extension().is_some_and(|ext| ext == "toml")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::read_to_string(path.with_extension("toml")) {
+                Ok(t) => (t, true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
+                Err(_) => return unreadable(),
+            }
+        }
         Err(_) => return unreadable(),
     };
-    let Ok(raw) = serde_json::from_str::<Value>(&text) else { return unreadable() };
-    let Value::Object(doc) = raw else {
+    let raw = if legacy {
+        toml::from_str::<toml::Table>(&text).ok().and_then(|doc| serde_json::to_value(doc).ok())
+    } else {
+        serde_json::from_str::<Value>(&text).ok()
+    };
+    let Some(Value::Object(doc)) = raw else {
         return unreadable();
     };
     let schema = doc.get("schema_version").and_then(Value::as_u64).unwrap_or(0);
@@ -1591,11 +1607,6 @@ pub(crate) fn load(path: &Path) -> Loaded {
         .and_then(Value::as_str)
         .and_then(CardPrs::from_key)
         .unwrap_or_default();
-    let board_view = doc
-        .get(BOARD_VIEW_KEY)
-        .and_then(Value::as_str)
-        .and_then(BoardView::from_key)
-        .unwrap_or_default();
     let editor = doc.get(EDITOR_KEY).and_then(Value::as_str).and_then(crate::external::known_word);
     let prefs = Prefs {
         dark: slot("dark", Flavor::Graphite),
@@ -1655,7 +1666,6 @@ pub(crate) fn load(path: &Path) -> Loaded {
         summary,
         fetch_every,
         card_prs,
-        board_view,
         editor,
         doc,
     };
@@ -2666,26 +2676,45 @@ mod tests {
         assert_eq!(load(&p).prefs.word(PrefKey::Peek), "cursor");
     }
 
-    /// T-1240: the board's view is the columns by default, a board's own
-    /// file sets it over the machine's, and a word a newer build wrote
-    /// inherits.
     #[test]
-    fn board_view_round_trips_and_a_board_sets_its_own() {
+    fn board_view_round_trips_in_the_board_file_only() {
         let p = scratch("board-view");
-        let l = load(&p);
-        assert_eq!(l.prefs.board_view, BoardView::Columns, "absent is the columns");
-        let mut machine = l.prefs;
-        machine.board_view = BoardView::Table;
-        save(&p, &machine).unwrap();
-        assert_eq!(load(&p).prefs.board_view, BoardView::Table);
-        assert_eq!(load(&p).prefs.word(PrefKey::BoardView), "table");
-        let mut board = BoardPrefs::default();
-        board.set_word(PrefKey::BoardView, "columns");
-        assert!(board.is_set(PrefKey::BoardView));
-        assert_eq!(machine.overlay(&board).board_view, BoardView::Columns, "the board's own");
+        let board_path = p.with_file_name("board.json");
+        let mut board = load_board(&board_path).prefs;
+        assert_eq!(board.board_view(), BoardView::Columns);
+        board.set_board_view(BoardView::Table);
+        save_board(&board_path, &board).unwrap();
+        let loaded = load_board(&board_path).prefs;
+        assert_eq!(loaded.board_view(), BoardView::Table);
+        assert!(loaded.is_set(PrefKey::BoardView));
+        assert!(loaded.overridden().is_empty());
+
         board.set_word(PrefKey::BoardView, "grid");
-        assert!(!board.is_set(PrefKey::BoardView), "a foreign word is no override");
-        assert_eq!(machine.overlay(&board).board_view, BoardView::Table, "and inherits");
+        assert_eq!(board.board_view(), BoardView::Columns);
+        assert!(!board.is_set(PrefKey::BoardView));
+    }
+
+    #[test]
+    fn legacy_machine_board_view_is_accepted_and_dropped_on_save() {
+        let p = scratch("legacy-machine-board-view");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let toml = p.with_extension("toml");
+        std::fs::write(&toml, "board_view = \"table\"\ncard_moves = false\n").unwrap();
+        let loaded = load(&p);
+        assert!(loaded.notice.is_none() && !loaded.write_barred);
+        assert!(!loaded.prefs.card_moves, "other legacy preferences still load");
+        save(&p, &loaded.prefs).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(doc.get(BOARD_VIEW_KEY).is_none());
+        assert_eq!(doc[CARD_MOVES_KEY], false);
+
+        std::fs::write(&p, r#"{"board_view":"table","card_moves":true}"#).unwrap();
+        let loaded = load(&p);
+        assert!(loaded.notice.is_none() && loaded.prefs.card_moves);
+        save(&p, &loaded.prefs).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(doc.get(BOARD_VIEW_KEY).is_none());
+        assert_eq!(doc[CARD_MOVES_KEY], true);
     }
 
     #[test]

@@ -799,9 +799,8 @@ pub enum Verb {
     /// `$` on the board, and the Usage settings' last row: a card's corner
     /// shows the ticket's estimated cost rather than its age.
     CardCorner,
-    /// `b` on the board, and the Appearance row (T-1240): the board's
-    /// columns side by side, or a table, one row per ticket under its
-    /// column's header. The key sets it for this board alone.
+    /// The Appearance row for this board's layout (T-1240): columns side
+    /// by side or a table with one row per ticket under its column's header.
     BoardView,
     /// The Appearance row for a ticket's summary on its card (T-696): the
     /// underline and the rows, the rows alone, or nothing. `prefs.json`,
@@ -7466,8 +7465,8 @@ pub fn theme_detail(c: &Ctx) -> String {
     }
 }
 
-/// The preference a Settings row edits (T-361), or `None` for a door and
-/// for board state (`columns.toml` rows are the board's in every scope).
+/// The machine preference a Settings row edits (T-361), possibly through
+/// a board override. Doors and board-only rows have no machine preference.
 pub fn pref_key(verb: Verb) -> Option<PrefKey> {
     Some(match verb {
         Verb::SnoozeQuiet => PrefKey::SnoozeNeedsYou,
@@ -7515,7 +7514,6 @@ pub fn pref_key(verb: Verb) -> Option<PrefKey> {
         Verb::UsageCodex => PrefKey::UsageCodex,
         Verb::UsageAgy => PrefKey::UsageAgy,
         Verb::CardCorner => PrefKey::CardCorner,
-        Verb::BoardView => PrefKey::BoardView,
         Verb::Peek => PrefKey::Peek,
         Verb::SummaryShow => PrefKey::Summary,
         Verb::NewReplies => PrefKey::NewReplies,
@@ -7553,6 +7551,9 @@ pub fn scope_word(item: &MenuItem, c: &Ctx) -> Option<&'static str> {
 /// words join a detail, so no row's own `detail` knows about scopes.
 pub fn item_detail(item: &MenuItem, c: &Ctx) -> String {
     let base = (item.detail)(c);
+    if item.verb == Verb::BoardView {
+        return format!("this board only ∙ {base}");
+    }
     let Some(key) = pref_key(item.verb).filter(|k| k.board_overridable()) else {
         return base;
     };
@@ -13938,7 +13939,10 @@ mod tests {
             };
             let row = settings_items(&ctx).into_iter().find(|m| m.verb == Verb::BoardView).unwrap();
             assert!(row.key.is_empty());
-            assert_eq!(item_detail(row, &ctx), detail);
+            assert_eq!(item_detail(row, &ctx), format!("this board only ∙ {detail}"));
+            let board_scope = Ctx { pref_scope_board: true, ..ctx.clone() };
+            assert_eq!(item_detail(row, &board_scope), item_detail(row, &ctx));
+            assert_eq!(scope_word(row, &board_scope), None);
             assert!(footer_items(Scope::Board, &ctx).iter().all(|b| b.show != "b"));
             assert!(overlay(Scope::Board, &ctx)
                 .into_iter()
@@ -13964,7 +13968,6 @@ mod tests {
     #[test]
     fn every_preference_row_has_a_pref_key() {
         let prefs = [
-            Verb::BoardView,
             Verb::StatusLine,
             Verb::CrownLightning,
             Verb::ShinDetail,
@@ -14015,6 +14018,7 @@ mod tests {
             assert!(pref_key(item.verb).is_some(), "{:?}", item.verb);
         }
         assert_eq!(pref_key(Verb::Tiers), None, "a door");
+        assert_eq!(pref_key(Verb::BoardView), None, "board-only preference");
         assert_eq!(pref_key(Verb::McpTools), None, "board state");
         assert_eq!(pref_key(Verb::MergeInto), None, "board state");
     }

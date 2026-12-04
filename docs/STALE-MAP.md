@@ -60498,4 +60498,12 @@ still uses `b` to choose machine or board scope.
 Drawing the transition behind Appearance hid the moving card rows. A change
 to the effective layout now gives the existing transition the board viewport
 and returns to the selected settings row when the cards land. The preview
-follows Card moves, and both scopes use the existing preference files.
+follows Card moves.
+
+The live review showed why the machine scope could leave the board still:
+an existing board override masked the machine change. Board view now flips
+and saves this board's layout directly, with columns as its default. Its
+detail names the board-only scope and the scope key applies to the other
+rows. Legacy machine preferences load with their layout value ignored, and
+subsequent machine saves omit the key. The ticket-page preview resets its
+destination scroll after measuring the source layout.

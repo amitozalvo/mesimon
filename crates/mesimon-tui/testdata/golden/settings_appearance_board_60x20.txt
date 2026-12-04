@@ -1,7 +1,7 @@
  BOARD   mesimon › kanban-tui   6 tickets
   ╭─ SETTINGS ∙ APPEARANCE ∙ THIS BOARD ─────────────────╮
   │                                                      │
-  │  Board view               columns         inherited  │
+  │  Board view               ● columns     ○ table      │
   │  Status line              bottom            machine  │
   │  Crown's actions          lightning         machine  │
   │  Mascot                   high-res          machine  │

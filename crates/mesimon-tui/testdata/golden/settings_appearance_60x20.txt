@@ -1,5 +1,5 @@
  BOARD   mesimon › kanban-tui   6 tickets
-  ╭─ SETTINGS ∙ APPEARANCE ∙ MACHINE ────────────────────╮
+  ╭─ SETTINGS ∙ APPEARANCE ──────────────────────────────╮
   │                                                      │
   │  Board view               ● columns     ○ table      │
   │  Status line              ○ top         ● bottom     │
@@ -15,6 +15,6 @@
   │  Agent screen             horizon                    │
   │                                                      │
   │                                                      │
-  │ the columns side by side                             │
-  ╰──────────── jk select ∙ enter change ∙ b this board ─╯
+  │ this board only ∙ the columns side by side           │
+  ╰──────────── jk select ∙ enter change ∙ esc sections ─╯
  SETTINGS                                            ? keys

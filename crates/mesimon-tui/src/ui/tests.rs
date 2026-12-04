@@ -615,7 +615,7 @@ fn only_visible_card_clocks_wake_the_board() {
     let mut app = app_graphite(b);
     let next = |app: &App| crate::frame_clock::collect(|| render(app, 120, 30)).1;
     for view in [crate::prefs::BoardView::Columns, crate::prefs::BoardView::Table] {
-        app.prefs.board_view = view;
+        app.board_prefs.set_board_view(view);
         assert_eq!(next(&app), None, "a spinner below the viewport stays asleep");
         app.board_mut().sessions[0].ticket = ulid_n(1);
         assert!(next(&app).is_some_and(|d| d <= std::time::Duration::from_millis(100)));
@@ -1569,6 +1569,43 @@ fn golden_settings_appearance_board_60() {
     app.settings_board_scope = true;
     app.mode = Mode::Settings { idx: app.settings_row(mesimon_core::keymap::Verb::StatusLine) };
     golden("settings_appearance_board_60x20", &render(&app, 60, 20));
+}
+
+#[test]
+fn appearance_board_view_has_fixed_scope_chrome() {
+    use mesimon_core::keymap::Verb;
+
+    for (w, h) in [(60, 20), (120, 30)] {
+        let mut app = app_graphite(fixture_archived());
+        press(&mut app, ',');
+        press(&mut app, 'j');
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let assert_board_only = |app: &App| {
+            let frame = render(app, w, h).join("\n");
+            assert!(frame.contains("this board only ∙"));
+            for word in ["∙ MACHINE", "∙ THIS BOARD", "b this board", "b machine", "set here"] {
+                assert!(!frame.contains(word), "{word:?}: {frame}");
+            }
+        };
+        assert_board_only(&app);
+        press(&mut app, 'b');
+        assert!(!app.settings_board_scope);
+
+        press(&mut app, 'j');
+        assert_eq!(app.mode, Mode::Settings { idx: app.settings_row(Verb::StatusLine) });
+        let machine = render(&app, w, h).join("\n");
+        assert!(machine.contains("∙ MACHINE") && machine.contains("b this board"));
+        press(&mut app, 'b');
+        let board = render(&app, w, h).join("\n");
+        assert!(board.contains("∙ THIS BOARD") && board.contains("b machine"));
+
+        press(&mut app, 'k');
+        assert_board_only(&app);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.table_view() && app.view_shifting());
+        press(&mut app, 'j');
+        assert!(app.settings_board_scope, "the scope for other rows is kept");
+    }
 }
 
 /// The notifications list in board scope: the master switch set for this
@@ -7263,7 +7300,7 @@ fn table_board(tag: &str) -> App {
     let mut b = fixture(false);
     attach_transcript(&mut b, &path);
     let mut app = app_graphite(b);
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
     app.cursor_col = 1;
     app.cursor_row = Some(0);
     app
@@ -7301,7 +7338,7 @@ fn table_rows_open_one_line_at_most() {
 fn table_rows_wear_both_tags_as_thin_stripes() {
     for selected in [false, true] {
         let mut app = app_graphite(fixture_tagged());
-        app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+        app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
         app.cursor_col = if selected { 1 } else { 0 };
         app.cursor_row = Some(0);
         let at = |group, name| tag_tint(&app, group, name);
@@ -7327,7 +7364,7 @@ fn table_rows_wear_both_tags_as_thin_stripes() {
 fn an_untagged_row_wears_the_main_tags_shape() {
     for selected in [false, true] {
         let mut app = app_graphite(fixture(false));
-        app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+        app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
         app.cursor_col = if selected { 1 } else { 0 };
         app.cursor_row = Some(0);
         let lines = render(&app, 120, 30);
@@ -7350,7 +7387,7 @@ fn an_untagged_row_wears_the_main_tags_shape() {
 #[test]
 fn a_table_header_under_the_cursor_wears_the_thin_bar() {
     let mut app = app_graphite(fixture(false));
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
     app.cursor_col = 1;
     app.cursor_row = None;
     assert!(app.on_column_header());
@@ -7367,7 +7404,7 @@ fn a_table_header_under_the_cursor_wears_the_thin_bar() {
 fn a_table_row_being_typed_wears_the_thin_bar() {
     for tagged in [false, true] {
         let mut app = app_graphite(if tagged { fixture_tagged() } else { fixture(false) });
-        app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+        app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
         app.cursor_col = 1;
         app.cursor_row = Some(0);
         press(&mut app, 'r');
@@ -7380,7 +7417,7 @@ fn a_table_row_being_typed_wears_the_thin_bar() {
         }
     }
     let mut app = app_graphite(fixture(false));
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
     app.cursor_col = 0;
     app.cursor_row = Some(0);
     press(&mut app, 'o');
@@ -7399,7 +7436,7 @@ fn a_table_row_being_typed_wears_the_thin_bar() {
 #[test]
 fn table_rows_name_their_tier() {
     let mut app = tier_app();
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
     let lines = render(&app, 120, 30);
     let row = |title: &str| lines.iter().find(|l| l.contains(title)).expect(title).clone();
     assert!(row("Decay treatments").contains(" coder "), "{}", row("Decay treatments"));
@@ -7413,7 +7450,7 @@ fn table_rows_name_their_tier() {
 #[test]
 fn golden_table_switch_mid_flight() {
     let mut app = table_board("golden_table_switch_mid_flight");
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Columns);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Columns);
     app.now = || 1_000_000;
     press(&mut app, ',');
     press(&mut app, 'j');
@@ -11254,7 +11291,7 @@ fn test_no_drawn_structure() {
             let mut table = app_graphite(b);
             table.remember_note(ulid_n(90), 1, Some(crate::peek::sanitize(SUMMARY_NOTE)));
             table.summary_pulses.clear();
-            table.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+            table.board_prefs.set_board_view(crate::prefs::BoardView::Table);
             let lines = sweep(&table);
             let row = lines.iter().find(|l| l.contains("Fix OSC-11")).expect("the row");
             assert!(row.starts_with("▋▎"), "both stripes ON SCREEN: {row}");
@@ -22071,7 +22108,7 @@ fn golden_collected_board_120() {
 fn golden_collected_table_80() {
     let mut app =
         collected_on(fixture_tagged(), &[(0, 0)], Theme::new(Flavor::Graphite, Profile::TrueColor));
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
     let buf = cells(&app, 80, 24);
     let lines = lines_of(&buf);
     let row = lines.iter().position(|l| l.contains("Decay treatments")).unwrap();
@@ -22240,7 +22277,7 @@ fn golden_board_held_crown_wake() {
     assert!(render(&app, 80, 24).iter().any(|r| r.contains(Turn.words())));
     for table in [false, true] {
         if table {
-            app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+            app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
         }
         std::sync::Arc::make_mut(&mut app.board)
             .sessions
@@ -22275,7 +22312,7 @@ fn golden_board_held_crown_wake() {
 #[test]
 fn golden_board_wake_table() {
     let mut app = wake_board(fixture_tagged());
-    app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Table);
+    app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
     app.cursor_col = 1;
     app.cursor_row = Some(0);
     for (w, h) in [(120u16, 30u16), (80, 24)] {

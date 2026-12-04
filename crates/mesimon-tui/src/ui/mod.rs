@@ -314,6 +314,7 @@ fn draw_view_shift(f: &mut Frame, app: &App, area: Rect) {
         draw_board_view(f, app, area, view == BoardView::Table);
         *app.view_shift.borrow_mut() =
             Some(crate::viewshift::ViewShift::from_spots(&app.spots.take(), (app.now)()));
+        app.scroll_row.set(0);
         f.render_widget(Clear, area);
         if let Some(bg) = app.theme.bg {
             f.buffer_mut().set_style(area, Style::default().bg(bg));

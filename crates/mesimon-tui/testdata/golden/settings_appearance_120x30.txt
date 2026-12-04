@@ -1,6 +1,6 @@
  BOARD   mesimon › kanban-tui   6 tickets
 
-   TOD╭─ SETTINGS ∙ MACHINE ─────────────────────────────────────────────────────────────────────────────────────╮   0
+   TOD╭─ SETTINGS ───────────────────────────────────────────────────────────────────────────────────────────────╮   0
       │                                                                                                          │
    Dec│  Theme              the cursor's card           another card                                             │
       │                                                                              ╭─ an agent's pane ───────╮ │
@@ -24,7 +24,7 @@
       │                                                                                                          │
       │                                                                                                          │
       │                                                                                                          │
-      │                     the columns side by side                                                             │
-      ╰───────────────────────────────────────────────── jk select ∙ enter change ∙ b this board ∙ esc sections ─╯
+      │                     this board only ∙ the columns side by side                                           │
+      ╰──────────────────────────────────────────────────────────────── jk select ∙ enter change ∙ esc sections ─╯
 
  SETTINGS                                                                                                        ? keys

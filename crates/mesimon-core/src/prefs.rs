@@ -152,10 +152,8 @@ pub enum PrefKey {
     /// Which release channel the update check follows (T-946): `stable` or
     /// `unstable`. About the machine's install, so per machine.
     ReleaseChannel,
-    /// How the board lays its tickets out (T-1240): `columns` (the
-    /// default) or a `table`, one row per ticket under its column's
-    /// header. `b` on the board flips it for that board alone, so a board
-    /// may set its own.
+    /// This board's layout (T-1240): `columns` by default or `table`, one
+    /// row per ticket under its column's header. Set in Appearance.
     BoardView,
 }
 

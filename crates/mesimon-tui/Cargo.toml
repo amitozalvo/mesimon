@@ -19,6 +19,7 @@ mesimon-backend-tmux = { path = "../mesimon-backend-tmux" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 ulid.workspace = true
 uuid.workspace = true
 unicode-width.workspace = true
