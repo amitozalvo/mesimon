@@ -60507,3 +60507,7 @@ detail names the board-only scope and the scope key applies to the other
 rows. Legacy machine preferences load with their layout value ignored, and
 subsequent machine saves omit the key. The ticket-page preview resets its
 destination scroll after measuring the source layout.
+
+Cold review confirmed that machine preferences have always been JSON. The
+loader reads only `prefs.json`, and the doctor check covers the board's
+layout on its own and with a shared preference override.

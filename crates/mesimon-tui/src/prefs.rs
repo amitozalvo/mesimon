@@ -1341,14 +1341,18 @@ pub fn board_doctor_line(repo: &Path) -> String {
     let Some(path) = board_prefs_path(repo) else {
         return "none (the repo path does not resolve)".into();
     };
-    let loaded = load_board(&path);
+    board_doctor_line_at(&path, || load_home().prefs)
+}
+
+fn board_doctor_line_at(path: &Path, machine_prefs: impl FnOnce() -> Prefs) -> String {
+    let loaded = load_board(path);
     let set = loaded.prefs.overridden();
     let mut parts = Vec::new();
     if loaded.prefs.is_set(PrefKey::BoardView) {
         parts.push(format!("board_view: {}", loaded.prefs.board_view().key()));
     }
     if !set.is_empty() {
-        let machine = load_home().prefs;
+        let machine = machine_prefs();
         let resolved = machine.overlay(&loaded.prefs);
         let ours: Vec<String> =
             set.iter().map(|k| format!("{}: {}", k.name(), resolved.word(*k))).collect();
@@ -1487,23 +1491,12 @@ pub(crate) fn load_home() -> Loaded {
 }
 
 pub(crate) fn load(path: &Path) -> Loaded {
-    let (text, legacy) = match std::fs::read_to_string(path) {
-        Ok(t) => (t, path.extension().is_some_and(|ext| ext == "toml")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::read_to_string(path.with_extension("toml")) {
-                Ok(t) => (t, true),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
-                Err(_) => return unreadable(),
-            }
-        }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(_) => return unreadable(),
     };
-    let raw = if legacy {
-        toml::from_str::<toml::Table>(&text).ok().and_then(|doc| serde_json::to_value(doc).ok())
-    } else {
-        serde_json::from_str::<Value>(&text).ok()
-    };
-    let Some(Value::Object(doc)) = raw else {
+    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else {
         return unreadable();
     };
     let schema = doc.get("schema_version").and_then(Value::as_u64).unwrap_or(0);
@@ -2698,23 +2691,36 @@ mod tests {
     fn legacy_machine_board_view_is_accepted_and_dropped_on_save() {
         let p = scratch("legacy-machine-board-view");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        let toml = p.with_extension("toml");
-        std::fs::write(&toml, "board_view = \"table\"\ncard_moves = false\n").unwrap();
+        std::fs::write(&p, r#"{"board_view":"table","card_moves":false}"#).unwrap();
         let loaded = load(&p);
         assert!(loaded.notice.is_none() && !loaded.write_barred);
-        assert!(!loaded.prefs.card_moves, "other legacy preferences still load");
+        assert!(!loaded.prefs.card_moves);
         save(&p, &loaded.prefs).unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert!(doc.get(BOARD_VIEW_KEY).is_none());
         assert_eq!(doc[CARD_MOVES_KEY], false);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
 
-        std::fs::write(&p, r#"{"board_view":"table","card_moves":true}"#).unwrap();
-        let loaded = load(&p);
-        assert!(loaded.notice.is_none() && loaded.prefs.card_moves);
-        save(&p, &loaded.prefs).unwrap();
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert!(doc.get(BOARD_VIEW_KEY).is_none());
-        assert_eq!(doc[CARD_MOVES_KEY], true);
+    #[test]
+    fn board_doctor_line_reports_layout_alone_and_with_an_override() {
+        let path = scratch("board-doctor-view");
+        let mut board = BoardPrefs::default();
+        board.set_board_view(BoardView::Table);
+        save_board(&path, &board).unwrap();
+        assert_eq!(
+            board_doctor_line_at(&path, || panic!("board view has no machine value")),
+            "board_view: table"
+        );
+
+        board.set_bool(PrefKey::MergeTrain, false);
+        save_board(&path, &board).unwrap();
+        let machine = Prefs { merge_train: true, ..Prefs::default() };
+        assert_eq!(
+            board_doctor_line_at(&path, || machine),
+            "board_view: table ∙ merge_train: off ∙ (machine: on)"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

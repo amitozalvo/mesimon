@@ -978,7 +978,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "terminal-colorsaurus",
- "toml",
  "ulid",
  "unicode-segmentation",
  "unicode-width",
