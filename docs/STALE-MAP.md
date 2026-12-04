@@ -60412,3 +60412,21 @@ preview kept its body cell positions before and after Page Up, including against
 the renderer at `06d7a571`. Both rows took `#273849` with a reported pane
 background of `#482718`, and both used the terminal background selector in the
 inherited case. The reverse-video selection retained its original colors.
+
+### Keep pane defaults and reverse input readable
+
+The pane's reported foreground supplies both unstyled capture text and the
+local Ask draft. A terminal foreground reset on explicit sampled paint uses a
+readable replacement. On Chalk and `#3b4252`, the pane's reported `#eeeeee`
+restores 8.67:1 contrast for plain text. With a terminal reset over the same
+sample, the replacement gives 10.06:1 for plain and typed text.
+The existing startup palette reply still supplies RGB for the body contrast
+check when the sample is inherited. The fixed edge uses the sample selector.
+
+The reverse bit used to represent a terminal-owned background cannot be
+inherited by a control's foreground or stripped from an editor's padding.
+The live control rows now apply their paint in the same color channels as the
+body. Keycaps retain their own color pair. Closed, empty, and typed preview
+captures verify the rule, draft padding, and delivery row with both terminal
+and explicit reverse-video samples. The ordinary replay kept its cell symbols
+and colors, and the native captures were byte-identical before and after.

@@ -249,7 +249,7 @@ fn the_pane_fallback_fills_painted_and_empty_rows() {
     app.theme = Theme::new(Flavor::Chalk, Profile::TrueColor);
     let fg = Color::Rgb(238, 238, 238);
     let raw = format!(
-        "\x1b[48;2;140;40;30mold surface{}\n{}\n\x1b[49;38;2;238;238;238mpane default",
+        "\x1b[48;2;140;40;30mold surface{}\n{}\n\x1b[49mpane default",
         " ".repeat(77),
         " ".repeat(88),
     );
@@ -585,6 +585,126 @@ fn displayed_colours(cell: &ratatui::buffer::Cell, fg: Color, bg: Color) -> (Col
     } else {
         pair
     }
+}
+
+#[test]
+fn pane_default_and_draft_ink_follow_the_sample_across_theme_polarities() {
+    use crate::live::{contrast, fixed_rgb, Live, Shot};
+
+    let (mut app, path) = app_live("opposite-preview-ink", false);
+    let slate = Color::Rgb(59, 66, 82);
+    let paper = Color::Rgb(250, 248, 244);
+    let white = Color::Rgb(238, 238, 238);
+    let black = Color::Rgb(0, 0, 0);
+    let rule = "─".repeat(78);
+    for (flavor, fg, paint, sample, terminal_rgb, terminal_fg) in [
+        (Flavor::Chalk, white, "", Color::Reset, slate, white),
+        (Flavor::Chalk, white, "\x1b[48;2;59;66;82m", slate, paper, black),
+        (Flavor::Chalk, Color::Reset, "\x1b[48;2;59;66;82m", slate, paper, black),
+        (Flavor::Graphite, Color::Reset, "\x1b[48;2;250;248;244m", paper, slate, white),
+    ] {
+        app.theme = Theme::new(flavor, Profile::TrueColor);
+        app.terminal_background = Some(terminal_rgb);
+        let raw =
+            format!("{rule}\n{paint}{:<78}\n{rule}\n{:<78}", "❯ Pane placeholder", "Pane default");
+        app.live = Some(Live::fixed(
+            uuid_n(31),
+            Shot {
+                rows: crate::live::parse(&raw),
+                cursor: Some((2, 1)),
+                cols: 78,
+                fg,
+                bg: Color::Reset,
+            },
+        ));
+        ask_field_on(&mut app, ulid_n(3), "Local draft", false, false);
+        let frame = cells(&app, 120, 30);
+        let lines = lines_of(&frame);
+        for label in ["Pane default", "Local draft"] {
+            let (y, x) = lines
+                .iter()
+                .enumerate()
+                .find_map(|(y, row)| row.find(label).map(|at| (y as u16, row[..at].width() as u16)))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let cell = &frame[(x, y)];
+            assert_eq!(cell.bg, sample, "{flavor:?} {label}");
+            if fg != Color::Reset {
+                assert_eq!(cell.fg, fg, "{flavor:?} {label}");
+            }
+            let (fg, bg) = displayed_colours(cell, terminal_fg, terminal_rgb);
+            let ratio = contrast(fixed_rgb(fg).unwrap(), fixed_rgb(bg).unwrap());
+            assert!(ratio >= 4.5, "{flavor:?} {label}: {ratio:.2}:1");
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reverse_input_keeps_the_controls_chips_and_whole_draft_on_their_grounds() {
+    use crate::live::{Live, Shot};
+
+    let (mut app, path) = app_live("reverse-preview", false);
+    app.theme = Theme::new(Flavor::Chalk, Profile::TrueColor);
+    app.rich_keys = true;
+    app.seed_pref(|p| p.agent_screen = AgentScreen::Shoreline);
+    let rule = "─".repeat(78);
+    let raw = format!(
+        "{rule}\n\x1b[7m{:<78}\n{rule}\n{:<78}\x1b[0m",
+        "❯ Pane placeholder", "Pane footer"
+    );
+    let term_fg = Color::Rgb(22, 22, 22);
+    let term_bg = Color::Rgb(255, 255, 255);
+    for fg in [Color::Reset, term_fg] {
+        app.live = Some(Live::fixed(
+            uuid_n(31),
+            Shot {
+                rows: crate::live::parse(&raw),
+                cursor: Some((2, 1)),
+                cols: 78,
+                fg,
+                bg: Color::Reset,
+            },
+        ));
+        let closed = cells(&app, 120, 30);
+        let chip = ticket_key_cell(&closed, "shift+enter", "ask agent");
+        let style = app.theme.ticket_keycap();
+        assert_eq!((chip.fg, chip.bg), (style.fg.unwrap(), style.bg.unwrap()));
+        assert!(!chip.modifier.contains(Modifier::REVERSED));
+        let on_ground = |frame: &ratatui::buffer::Buffer, label: &str, start| {
+            let y = lines_of(frame)
+                .iter()
+                .position(|line| line.contains(label))
+                .unwrap_or_else(|| panic!("missing {label}")) as u16;
+            for x in start..79 {
+                let cell = &frame[(x, y)];
+                assert_eq!(displayed_colours(cell, term_fg, term_bg).1, term_fg, "{label} at {x}");
+            }
+        };
+        on_ground(&closed, "ask agent --", 16);
+
+        app.pending = vec![queued_words(3, &["T-3"], "Saved draft")];
+        let queued = cells(&app, 120, 30);
+        on_ground(&queued, "Saved draft", 1);
+
+        ask_field_on(&mut app, ulid_n(3), "", true, false);
+        let empty = cells(&app, 120, 30);
+        let prompt = lines_of(&empty)
+            .iter()
+            .position(|line| line.starts_with(" ❯") && line.contains("enter drops"))
+            .unwrap() as u16;
+        for x in 1..79 {
+            assert_eq!(displayed_colours(&empty[(x, prompt)], term_fg, term_bg).1, term_fg);
+        }
+
+        ask_field_on(&mut app, ulid_n(3), "First draft line\nSecond draft line", true, false);
+        let open = cells(&app, 120, 30);
+        for (label, start) in [("First draft line", 1), ("Second draft line", 3), ("queued", 1)] {
+            on_ground(&open, label, start);
+        }
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        app.pending.clear();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 /// The whole chip, including the padding on each side, is one style.

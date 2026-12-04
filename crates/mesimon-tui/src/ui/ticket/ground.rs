@@ -3,6 +3,7 @@ use ratatui::{
     buffer::{Buffer, Cell},
     layout::Rect,
     style::{Color, Modifier, Style},
+    text::Line,
 };
 
 use crate::{
@@ -21,7 +22,7 @@ const LEFT: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '
 
 pub(super) struct ScreenGround {
     pub(super) pane: Rect,
-    pub(super) foreground: Color,
+    foreground: Color,
     page: Color,
     edge: Background,
     terminal_background: Option<Color>,
@@ -65,6 +66,23 @@ impl ScreenGround {
         }
     }
 
+    /// Page controls use the body ground except where the page paints a
+    /// chip or its own row. The reverse bit on the cell belongs to the pane.
+    pub(super) fn control_line(&self, mut line: Line<'static>) -> Line<'static> {
+        let base = std::mem::take(&mut line.style);
+        for span in &mut line.spans {
+            let style = base.patch(span.style);
+            span.style = if style.add_modifier.contains(Modifier::REVERSED) {
+                style
+            } else if style.bg.is_some() {
+                style.remove_modifier(Modifier::REVERSED)
+            } else {
+                self.body_style(style.remove_modifier(Modifier::REVERSED))
+            };
+        }
+        line
+    }
+
     pub(super) fn body_rgb(&self) -> Option<(u8, u8, u8)> {
         match self.edge {
             Background::Colour(Color::Reset) => self.terminal_background.and_then(fixed_rgb),
@@ -73,15 +91,22 @@ impl ScreenGround {
         }
     }
 
-    pub(super) fn body_ink(&self, theme: &Theme, ink: Color) -> Color {
+    pub(super) fn body_ink(&self, theme: &Theme, authored: Option<Color>) -> Color {
+        // T-1198 keeps intentionally faint pane ink. Any replacement ink
+        // needs to read on the sampled surface.
+        const READABLE: f32 = 4.5;
+        let (ink, minimum) = match authored.unwrap_or(self.foreground) {
+            Color::Reset if matches!(self.edge, Background::Colour(bg) if bg != Color::Reset) => {
+                (theme.rest.base, READABLE)
+            }
+            ink => (ink, 1.5),
+        };
         let Some((fg, bg)) = fixed_rgb(ink).zip(self.body_rgb()) else { return ink };
-        // T-1198 keeps intentionally faint ink and replaces ink lost on the ground.
-        const LIVE_CONTRAST: f32 = 1.5;
-        if contrast(fg, bg) >= LIVE_CONTRAST {
+        if contrast(fg, bg) >= minimum {
             return ink;
         }
         let base = theme.rest.base;
-        if fixed_rgb(base).is_none_or(|rgb| contrast(rgb, bg) >= LIVE_CONTRAST) {
+        if fixed_rgb(base).is_none_or(|rgb| contrast(rgb, bg) >= READABLE) {
             return base;
         }
         // The sampled ground can be from the opposite theme family.

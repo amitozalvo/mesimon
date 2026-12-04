@@ -15,7 +15,7 @@
 //! dark, and which theme sits on each is the user's (`prefs.rs`, two slots).
 //! Resolving one to the other is `lib.rs`'s job at startup and
 //! `App::follow_appearance`'s afterwards. The same startup answer also
-//! supplies RGB for the live preview’s inherited body background.
+//! supplies RGB for the live preview's inherited body background.
 //!
 //! Deferred rungs, deliberately: `CSI ? 996 n` + `CSI ? 2031` (one Contour
 //! extension; with 2031 never armed there is no unsolicited DSR to disarm

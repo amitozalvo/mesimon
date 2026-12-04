@@ -1019,10 +1019,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let draft_style = |row| {
                     surface.as_ref().filter(|screen| field_y + row >= screen.pane.y).map_or(
                         Style::default().fg(theme.rest.base),
-                        |screen| {
-                            let ink = screen.body_ink(theme, screen.foreground);
-                            screen.body_style(Style::default().fg(ink))
-                        },
+                        |screen| Style::default().fg(screen.body_ink(theme, None)),
                     )
                 };
                 let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, draft_style);
@@ -1032,6 +1029,14 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let x = if c.bare || buf.as_str().starts_with('!') { c.x } else { c.words_x };
                 let n = rows.len() as u16;
                 let rect = Rect { x, y: field_y, width: c.right - x, height: n };
+                let rows: Vec<_> = rows
+                    .into_iter()
+                    .zip(field_y..)
+                    .map(|(line, y)| match &surface {
+                        Some(screen) if y >= screen.pane.y => screen.control_line(line),
+                        _ => line,
+                    })
+                    .collect();
                 f.render_widget(Paragraph::new(rows), rect);
                 let at = (x + cx.min(rect.width.saturating_sub(1)), field_y + cy);
                 f.set_cursor_position(at);
@@ -1059,6 +1064,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     let shell = App::shell_line(buf.as_str());
                     let line =
                         delivery_row(theme, c, word, tier_word.as_deref(), cycles, lit, shell);
+                    let line = match &surface {
+                        Some(screen) if under >= screen.pane.y => screen.control_line(line),
+                        _ => line,
+                    };
                     let rect = Rect { x: c.x, y: under, width: c.right - c.x, height: 1 };
                     f.render_widget(Paragraph::new(line), rect);
                 }
@@ -1866,15 +1875,15 @@ fn draw_preview(
             // draws the pane's rows around the local editor.
             for &i in &view[live_from..] {
                 if trust_keys == Some(i) {
-                    raw.push(trust_rule(app, box_w, rule_ink));
+                    raw.push(ground.control_line(trust_rule(app, box_w, rule_ink)));
                 } else if let Some((_, row)) = spinner.as_ref().filter(|(rows, _)| rows.start == i)
                 {
                     raw.push(pane_line(theme, &ground, shot, row, 1.0));
                 } else if closed && boxed.is_some_and(|(top, ..)| i == top) {
                     if let Some(queued) = &layout.queued {
-                        raw.extend(queued.iter().cloned());
+                        raw.extend(queued.iter().cloned().map(|line| ground.control_line(line)));
                     } else {
-                        raw.push(closed_rule(app, 0, box_w, rule_ink));
+                        raw.push(ground.control_line(closed_rule(app, 0, box_w, rule_ink)));
                     }
                 } else if !closed
                     || boxed.is_none_or(|(top, _, bottom)| !(top..=bottom).contains(&i))
@@ -4689,9 +4698,6 @@ fn pane_line(
         return Line::from(Span::styled(row.text.clone(), ground.body_style(theme.dim2())));
     }
     let background = ground.body_rgb();
-    // When the ground belongs to the terminal, its normal ink is the
-    // fallback. With known paint, use the page's base ink.
-    let base = if background.is_some() { theme.rest.base } else { shot.fg };
     let spans = row
         .runs
         .iter()
@@ -4703,7 +4709,7 @@ fn pane_line(
             } else if style.add_modifier.contains(Modifier::REVERSED) {
                 style = style.fg(style.fg.unwrap_or(shot.fg)).bg(style.bg.unwrap_or(shot.bg));
             } else {
-                let ink = ground.body_ink(theme, style.fg.unwrap_or(base));
+                let ink = ground.body_ink(theme, style.fg);
                 style = style.fg(ink);
                 if keep < 1.0 {
                     style = style.remove_modifier(Modifier::BOLD);
