@@ -36,10 +36,10 @@ pub(crate) use card::{CrownMark, Land};
 pub(crate) use ticket::notes_window;
 pub(crate) use tip::TipArea;
 
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{App, Mode, Screen};
@@ -188,7 +188,8 @@ fn draw_screen(f: &mut Frame, app: &App) {
         }
         return;
     }
-    if let Screen::Ticket { ticket, rail_idx } = &app.screen {
+    let shifting = app.view_shifting();
+    if let (Screen::Ticket { ticket, rail_idx }, false) = (&app.screen, shifting) {
         ticket::draw(f, app, *ticket, *rail_idx);
         // `^t` is bound on this screen too, so the panel has to reach it.
         // `,` opens Settings here as on the board (T-717), so its dialogs
@@ -201,9 +202,11 @@ fn draw_screen(f: &mut Frame, app: &App) {
         }
         return;
     }
-    // Off the ticket page: its NEEDS YOU rows for that visit are gone
-    // (phase 1), and the next visit lists only the open hands.
-    app.end_visit();
+    // The layout preview can temporarily show the board from a ticket page.
+    // Otherwise the visit is over, and the next visit lists only open hands.
+    if !shifting {
+        app.end_visit();
+    }
     if matches!(app.screen, Screen::Diff) {
         diff::draw(f, app);
         if app.help {
@@ -235,14 +238,15 @@ fn draw_screen(f: &mut Frame, app: &App) {
         .split(f.area());
 
     chrome::draw_header(f, outer[0], app, None);
-    // The board's columns, or its table (T-1240), and the switch between
-    // them while it plays.
-    if app.table_view() {
-        board::draw_table(f, outer[2], app);
-    } else {
-        board::draw_columns(f, outer[2], app);
+    if shifting {
+        draw_view_shift(f, app, outer[2]);
+        chrome::draw_footer(f, outer[5], app);
+        // The preview has no mouse targets. The settings row keeps focus.
+        app.hits.borrow_mut().clear(f.area());
+        crate::mouse::forget_hints();
+        return;
     }
-    crate::viewshift::draw(f, app, outer[2]);
+    draw_board_view(f, app, outer[2], app.table_view());
     crate::arcade::draw(f, app, outer[2], outer[1]);
     // The crown's bolts (T-544), over the cards and under every dialog.
     crate::strike::draw(f, app, outer[0], outer[2]);
@@ -290,6 +294,33 @@ fn draw_screen(f: &mut Frame, app: &App) {
     if app.help {
         help::draw(f, app);
     }
+}
+
+fn draw_board_view(f: &mut Frame, app: &App, area: Rect, table: bool) {
+    if table {
+        board::draw_table(f, area, app);
+    } else {
+        board::draw_columns(f, area, app);
+    }
+}
+
+fn draw_view_shift(f: &mut Frame, app: &App, area: Rect) {
+    use crate::prefs::BoardView;
+
+    let source = app.view_shift.borrow_mut().as_mut().and_then(|shift| shift.source_view.take());
+    if let Some(view) = source {
+        // A ticket page supplies no board positions. Lay out the source
+        // first, then reuse the same area for the animated destination.
+        draw_board_view(f, app, area, view == BoardView::Table);
+        *app.view_shift.borrow_mut() =
+            Some(crate::viewshift::ViewShift::from_spots(&app.spots.take(), (app.now)()));
+        f.render_widget(Clear, area);
+        if let Some(bg) = app.theme.bg {
+            f.buffer_mut().set_style(area, Style::default().bg(bg));
+        }
+    }
+    draw_board_view(f, app, area, app.table_view());
+    crate::viewshift::draw(f, app, area);
 }
 
 /// The `^t` picker over the whole screen, with the footer redrawn on

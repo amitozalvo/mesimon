@@ -60489,3 +60489,13 @@ margin. Removing that paint and excluding the extra cell from the preview
 bounds keeps tmux fitting and the last filled column in place. Cell tests
 cover narrow and wide Blue and Void previews with explicit and inherited
 backgrounds, plus the margin dimming under a selected hand.
+## Board view moves to Appearance (T-1754)
+
+Settings › Appearance › Board view is the only layout control. The shared
+keymap drops the board's `b` shortcut and the row's shortcut tip. Settings
+still uses `b` to choose machine or board scope.
+
+Drawing the transition behind Appearance hid the moving card rows. A change
+to the effective layout now gives the existing transition the board viewport
+and returns to the selected settings row when the cards land. The preview
+follows Card moves, and both scopes use the existing preference files.

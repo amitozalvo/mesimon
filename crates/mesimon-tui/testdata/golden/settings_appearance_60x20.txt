@@ -15,6 +15,6 @@
   │  Agent screen             horizon                    │
   │                                                      │
   │                                                      │
-  │ the columns side by side ∙ b on the board            │
+  │ the columns side by side                             │
   ╰──────────── jk select ∙ enter change ∙ b this board ─╯
  SETTINGS                                            ? keys

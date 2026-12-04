@@ -1,8 +1,7 @@
-//! The board turning into its table and back, played (T-1240). `b` used to
-//! be one frame: the columns gone and the rows already there, with nothing
-//! to say where a card went. Now each card's title row slides from where it
-//! stood to where it lands, a column a little after the one before it and a
-//! card a little after the one above it, and the headers with them. While
+//! The board turning into its table and back, played (T-1240). Each card's
+//! title row slides from its former place to its new one, a column a little
+//! after the one before it and a card a little after the one above it, with
+//! the headers moving too. While
 //! they travel nothing else is drawn under the board's top row: the open
 //! card's rows, a field, the cues come once everything has landed.
 //!
@@ -41,6 +40,8 @@ pub(crate) struct ViewShift {
     pub at: u64,
     pub cards: HashMap<ulid::Ulid, Rect>,
     pub heads: HashMap<String, Rect>,
+    /// Draw the old layout once if Settings was opened from a ticket page.
+    pub source_view: Option<crate::prefs::BoardView>,
 }
 
 impl ViewShift {
@@ -54,6 +55,7 @@ impl ViewShift {
                 .map(|c| (c.id, Rect { x: c.x, y: c.y, width: c.width, height: 1 }))
                 .collect(),
             heads: spots.head_rows.iter().cloned().collect(),
+            source_view: None,
         }
     }
 

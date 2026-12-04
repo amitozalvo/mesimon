@@ -12,16 +12,16 @@
    │   enter     ticket                > <       move card, stay on original column      !         terminal         │
    │   space     ticket                HJKL      move card                               P         show every reply │
    │   /         search                O         new column                              $         show costs       │
-   │                                   r         rename                                  b         table            │
-   │                                   ^o        crown                                                              │
-   │                                   tab       description                           APP                          │
-   │                                   n         note                                    ,         settings         │
-   │                                   ^t        tags                                    esc       menu             │
-   │                                   a         archive                                 q         quit             │
-   │                                   z         snooze                                  ?         keys             │
-   │                                   d         delete                                  ^L        redraw           │
-   │                                                                                     ^Z        suspend mesimon  │
+   │                                   r         rename                                                             │
+   │                                   ^o        crown                                 APP                          │
+   │                                   tab       description                             ,         settings         │
+   │                                   n         note                                    esc       menu             │
+   │                                   ^t        tags                                    q         quit             │
+   │                                   a         archive                                 ?         keys             │
+   │                                   z         snooze                                  ^L        redraw           │
+   │                                   d         delete                                  ^Z        suspend mesimon  │
    ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
 
 
 

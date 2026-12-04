@@ -1969,7 +1969,7 @@ pub struct Ctx {
     pub usage_reading: bool,
     /// The cards' corner shows each ticket's cost, not its age (`$`).
     pub card_cost: bool,
-    /// The board is drawn as a table (T-1240, `b`).
+    /// The board is drawn as a table (T-1240).
     pub board_table: bool,
     pub agent_screen: &'static str,
     /// How a ticket's summary shows on its card (T-696): `full`, `hover`
@@ -3487,21 +3487,6 @@ static BOARD: &[Binding] = &[
         verb: Verb::CardCorner,
         show: "$",
         hint: |c| if c.card_cost { "show ages" } else { "show costs" },
-        avail: always,
-        class: Class::Plain,
-        group: Group::View,
-        mutates: false,
-        prio: 0,
-    },
-    Binding {
-        // The board as a table and back (T-1240): every ticket a row under
-        // its column's header, as wide as the screen, so a long title reads
-        // whole. Overlay-only like `$`: a view of the same board, saved for
-        // this board alone, and the board shows which one it is in.
-        keys: &[Key::Char('b')],
-        verb: Verb::BoardView,
-        show: "b",
-        hint: |c| if c.board_table { "columns" } else { "table" },
         avail: always,
         class: Class::Plain,
         group: Group::View,
@@ -6372,13 +6357,13 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         label: |_| "Board view".into(),
         detail: |c| {
             if c.board_table {
-                "a row per ticket under its column ∙ b on the board".into()
+                "a row per ticket under its column".into()
             } else {
-                "the columns side by side ∙ b on the board".into()
+                "the columns side by side".into()
             }
         },
         avail: always,
-        key: "b",
+        key: "",
     },
     MenuItem {
         verb: Verb::CardCorner,
@@ -13933,12 +13918,33 @@ mod tests {
         assert_eq!(board.count(), 5, "Theme, Appearance, Notifications, Behaviour, Agents");
         assert_eq!(resolve(Scope::Settings, Key::Char('b'), &not), None);
         assert_eq!(resolve(Scope::Prompts, Key::Char('b'), &not), None);
-        // On the board `b` is the board's own view (T-1240), never the scope.
-        assert_eq!(resolve(Scope::Board, Key::Char('b'), &offered), Some(Verb::BoardView));
+        assert_eq!(resolve(Scope::Board, Key::Char('b'), &offered), None);
         assert_eq!(hint_for(Scope::Settings, Verb::PrefScope, &offered), Some(("b", "this board")));
         let on = Ctx { pref_scope_board: true, ..offered };
         assert_eq!(hint_for(Scope::Settings, Verb::PrefScope, &on), Some(("b", "machine")));
         assert!(hint_for(Scope::Settings, Verb::PrefScope, &not).is_none());
+    }
+
+    #[test]
+    fn the_board_view_has_only_an_appearance_row() {
+        assert!(Scope::ALL.into_iter().flat_map(bindings).all(|b| b.verb != Verb::BoardView));
+        for (board_table, detail) in
+            [(false, "the columns side by side"), (true, "a row per ticket under its column")]
+        {
+            let ctx = Ctx {
+                settings_section: SettingsSection::Appearance,
+                board_table,
+                ..Default::default()
+            };
+            let row = settings_items(&ctx).into_iter().find(|m| m.verb == Verb::BoardView).unwrap();
+            assert!(row.key.is_empty());
+            assert_eq!(item_detail(row, &ctx), detail);
+            assert!(footer_items(Scope::Board, &ctx).iter().all(|b| b.show != "b"));
+            assert!(overlay(Scope::Board, &ctx)
+                .into_iter()
+                .flat_map(|(_, rows)| rows)
+                .all(|(key, _)| key != "b"));
+        }
     }
 
     /// The cursor grow row sits behind the column widths switch (T-1135,

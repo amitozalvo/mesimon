@@ -6997,7 +6997,7 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, ev: MouseEvent) -> Result<bool> {
-        if !self.prefs.mouse {
+        if !self.prefs.mouse || self.view_shifting() {
             return Ok(false);
         }
         if self.arcade.borrow().is_some()
@@ -9337,10 +9337,8 @@ impl App {
             // The board's view (T-1240), the same ring as the fetch's.
             PrefKey::BoardView => {
                 use crate::prefs::BoardView;
-                let was = self.prefs.board_view;
                 let words: Vec<_> = BoardView::ALL.iter().map(|v| (v.key(), v.key())).collect();
                 self.step_board_word(key, label, &words);
-                self.view_switched(was);
             }
             // A named value (T-739): `inherit → each word → inherit`.
             PrefKey::FetchEvery => {
@@ -12375,6 +12373,8 @@ impl App {
     /// verb it returns is matched exhaustively below — so a binding with no
     /// handler is a compile error, not a dead key.
     pub fn handle_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        // The settings row still has the keys during the layout preview.
+        self.view_shift.get_mut().take();
         // Phase 1: what the last frame showed of the selected hand holds for
         // an `X` alone; any other key may move the view, so until the next
         // frame draws it, nothing is shown. The cursor landing on a hand row
@@ -12866,22 +12866,13 @@ impl App {
                 self.mode = Mode::Usage { idx: 0 };
                 self.refresh_usage(true);
             }
-            // `b` on the board (T-1240) flips this board's view and saves it
-            // in this board's file; the Appearance row's Enter, which comes
-            // here as Enter, sets the machine's.
             Verb::BoardView => {
-                let was = self.prefs.board_view;
-                let v = was.next();
+                let v = self.machine_prefs.board_view.next();
                 let word = match v {
                     crate::prefs::BoardView::Table => "the board is a table",
                     crate::prefs::BoardView::Columns => "the board is its columns",
                 };
-                if key == Key::Enter {
-                    self.set_pref(word, |p| p.board_view = v);
-                } else {
-                    self.set_board_pref(word, |b| b.set_word(PrefKey::BoardView, v.key()));
-                }
-                self.view_switched(was);
+                self.set_pref(word, |p| p.board_view = v);
             }
             Verb::CardCorner => {
                 let v = self.prefs.card_corner.next();
@@ -15403,11 +15394,15 @@ impl App {
                     return Ok(());
                 };
                 let verb = item.verb;
+                let was = self.prefs.board_view;
                 let done = if self.board_scope_takes(verb) {
                     Ok(())
                 } else {
                     self.machine_scope_takes(verb, &ctx)
                 };
+                if verb == Verb::BoardView {
+                    self.view_switched(was);
+                }
                 // Turned to lightning: the preview shows what that means,
                 // once (T-717).
                 if verb == Verb::CrownLightning && self.motion() {
@@ -16104,8 +16099,14 @@ impl App {
         }
         self.scroll_row.set(0);
         self.table_rows.clear();
-        let shift = (self.prefs.card_moves && matches!(self.screen, Screen::Board))
-            .then(|| crate::viewshift::ViewShift::from_spots(&self.spots.borrow(), (self.now)()));
+        let shift = self.prefs.card_moves.then(|| {
+            let mut shift =
+                crate::viewshift::ViewShift::from_spots(&self.spots.borrow(), (self.now)());
+            if !matches!(self.screen, Screen::Board) {
+                shift.source_view = Some(was);
+            }
+            shift
+        });
         *self.view_shift.borrow_mut() = shift;
     }
 
@@ -41105,21 +41106,63 @@ mod tests {
         (app, sent)
     }
 
-    /// `b` turns the board into its table and back, saved for this board
-    /// alone: the machine's view stays the columns.
     #[test]
-    fn b_turns_the_board_into_a_table_for_this_board() {
+    fn b_leaves_both_board_layouts_alone() {
+        for (mut app, table) in
+            [(app_three_columns(), false), (table_app(board_three_columns()).0, true)]
+        {
+            press(&mut app, 'b');
+            assert_eq!(app.table_view(), table);
+            assert_eq!(app.mode, Mode::Normal);
+            assert!(!app.view_shifting());
+            assert!(!app.board_prefs.is_set(PrefKey::BoardView));
+        }
+    }
+
+    #[test]
+    fn appearance_board_view_survives_reopen_and_reload_in_both_scopes() {
+        use crate::prefs::{self, BoardView};
+        use keymap::SettingsSection::Appearance;
+
+        let (machine, board) = pref_scratch("board-view");
         let mut app = app_three_columns();
-        assert!(!app.table_view(), "the columns by default");
-        press(&mut app, 'b');
+        app.prefs_path = Some(machine.clone());
+        app.board_prefs_path = Some(board.clone());
+        open_section(&mut app, Appearance);
+        let row = Mode::Settings { idx: app.settings_row(Verb::BoardView) };
+        assert_eq!(app.mode, row);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, row);
+        assert!(app.table_view() && app.view_shifting());
+        assert_eq!(prefs::load(&machine).prefs.board_view, BoardView::Table);
+
+        for _ in 0..3 {
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        }
+        assert_eq!(app.mode, Mode::Normal);
+        open_section(&mut app, Appearance);
+        assert_eq!(app.mode, row);
         assert!(app.table_view());
-        assert_eq!(app.board_prefs.word(PrefKey::BoardView), Some("table"), "this board's file");
-        assert_eq!(app.machine_prefs.board_view, crate::prefs::BoardView::Columns);
-        assert!(app.status.starts_with("the board is a table"), "{}", app.status);
-        assert!(app.view_shifting(), "the switch plays");
+
+        let mut restarted = app_three_columns();
+        restarted.machine_prefs = prefs::load(&machine).prefs;
+        restarted.resolve_prefs();
+        assert!(restarted.table_view());
+
         press(&mut app, 'b');
-        assert!(!app.table_view());
-        assert_eq!(app.board_prefs.word(PrefKey::BoardView), Some("columns"));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, row);
+        assert!(!app.table_view() && app.view_shifting());
+        restarted.board_prefs = prefs::load_board(&board).prefs;
+        restarted.resolve_prefs();
+        assert!(!restarted.table_view());
+        assert_eq!(restarted.machine_prefs.board_view, BoardView::Table);
+
+        press(&mut app, 'b');
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(!app.table_view() && !app.view_shifting(), "the override still holds");
+        assert_eq!(prefs::load(&machine).prefs.board_view, BoardView::Columns);
+        std::fs::remove_dir_all(machine.parent().unwrap()).unwrap();
     }
 
     /// The switch holds still with card moves off.
@@ -41127,7 +41170,8 @@ mod tests {
     fn the_switch_holds_still_without_card_moves() {
         let mut app = app_three_columns();
         app.seed_pref(|p| p.card_moves = false);
-        press(&mut app, 'b');
+        open_section(&mut app, keymap::SettingsSection::Appearance);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(app.table_view());
         assert!(!app.view_shifting());
     }

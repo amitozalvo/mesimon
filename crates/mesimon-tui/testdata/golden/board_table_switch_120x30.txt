@@ -4,11 +4,7 @@
 ▋ Decay treatments      IN PROGRESS  2
                                                             ▋ ✓ Grapheme truncation        ▋ z Painted accent bar
  ▋ Keymap validator      ▋ ⠋ Fix OSC-11 detection
-                                                             ▋ x Flaky e2e on runner
-
-
-
-                           ▋ ⠋ Adopt drawer import
+                           ▋ ⠋ Adopt drawer import           ▋ x Flaky e2e on runner
 
 
 
@@ -26,5 +22,9 @@
 
 
 
- T-3 Fix OSC-11 detection ∙ created >1y ago
+
+
+
+
+
  the board is a table for this session

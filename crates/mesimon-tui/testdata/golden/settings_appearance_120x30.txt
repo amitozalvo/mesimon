@@ -24,7 +24,7 @@
       │                                                                                                          │
       │                                                                                                          │
       │                                                                                                          │
-      │                     the columns side by side ∙ b on the board                                            │
+      │                     the columns side by side                                                             │
       ╰───────────────────────────────────────────────── jk select ∙ enter change ∙ b this board ∙ esc sections ─╯
 
  SETTINGS                                                                                                        ? keys

@@ -7415,13 +7415,49 @@ fn golden_table_switch_mid_flight() {
     let mut app = table_board("golden_table_switch_mid_flight");
     app.seed_pref(|p| p.board_view = crate::prefs::BoardView::Columns);
     app.now = || 1_000_000;
-    let _ = render(&app, 120, 30);
-    press(&mut app, 'b');
+    press(&mut app, ',');
+    press(&mut app, 'j');
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let settings = render(&app, 120, 30);
+    assert!(settings.iter().any(|row| row.contains("Board view")));
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert!(app.table_view());
-    let shift = app.view_shift.borrow().clone().expect("the switch plays");
-    *app.view_shift.borrow_mut() =
-        Some(crate::viewshift::ViewShift { at: 1_000_000 - 180, ..shift });
-    golden("board_table_switch_120x30", &render(&app, 120, 30));
+    assert!(app.view_shifting());
+    let first = render(&app, 120, 30);
+    app.now = || 1_000_180;
+    let mid = render(&app, 120, 30);
+    assert!(!mid.iter().any(|row| row.contains("SETTINGS")));
+    assert_ne!(&mid[2..27], &first[2..27], "the card rows move across the board");
+    golden("board_table_switch_120x30", &mid);
+    app.now = || 1_000_000 + crate::viewshift::SHIFT_MS;
+    let landed = render(&app, 120, 30);
+    assert!(landed.iter().any(|row| row.contains("Board view")));
+    assert_eq!(app.mode, Mode::Settings { idx: 0 });
+}
+
+#[test]
+fn the_layout_preview_from_a_ticket_returns_to_its_appearance_page() {
+    let mut app = table_board("layout-preview-ticket");
+    let screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    app.screen = screen.clone();
+    app.now = || 1_000_000;
+    press(&mut app, ',');
+    press(&mut app, 'j');
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    let settings = render(&app, 80, 24);
+    assert!(settings.iter().any(|row| row.contains("Board view")));
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(!app.table_view());
+    let first = render(&app, 80, 24);
+    app.now = || 1_000_180;
+    let mid = render(&app, 80, 24);
+    assert!(!mid.iter().any(|row| row.contains("SETTINGS")));
+    assert_ne!(&mid[2..21], &first[2..21], "the card rows move across the board");
+    app.now = || 1_000_000 + crate::viewshift::SHIFT_MS;
+    let landed = render(&app, 80, 24);
+    assert!(landed.iter().any(|row| row.contains("Board view")));
+    assert_eq!(app.mode, Mode::Settings { idx: 0 });
+    assert_eq!(app.screen, screen);
 }
 
 #[test]
