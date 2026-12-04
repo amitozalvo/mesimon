@@ -5,6 +5,14 @@ use super::Edit;
 use crate::server::queued_person_push_tests::{daemon, prompt_frame, worker_ticket};
 use serde_json::{json, Value};
 
+/// One wire command through the writer's `handle`, its answer as JSON.
+fn call(d: &mut Daemon, principal: Principal, wire: Value) -> Value {
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let command = serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{wire}: {e}"));
+    serde_json::to_value(d.handle(Envelope { principal, command }, &Arc::new(Mutex::new(stream))))
+        .unwrap()
+}
+
 fn with_hand(f: impl FnOnce(&mut Daemon, ulid::Ulid, uuid::Uuid)) {
     let dir = tempfile::Builder::new().prefix("ph").tempdir_in("/tmp").unwrap();
     let (mut d, _, _rx) = daemon(dir.path());

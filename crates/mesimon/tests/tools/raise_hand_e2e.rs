@@ -59,9 +59,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     };
 
     // ---- the tool, through the real shim ---------------------------------
-    let mut shim = Shim::start(&sock, sid);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&sock, sid);
     assert_eq!(
         c.board().needs_you_count(mesimon_core::clock::now_ms()),
         0,
@@ -280,9 +278,7 @@ fn a_raised_hand_comes_down_with_the_dialog_it_stood_for() {
         Response::Spawned { id, .. } => id,
         other => panic!("spawn: {other:?}"),
     };
-    let mut shim = Shim::start(&sock, sid);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&sock, sid);
 
     let s = sid.to_string();
     let state_is = |c: &mut TestClient, want: &SessionState| {
@@ -384,9 +380,7 @@ fn a_raised_hand_comes_down_when_the_person_steps_in_or_parks_the_agent() {
         Response::Spawned { id, .. } => id,
         other => panic!("spawn: {other:?}"),
     };
-    let mut shim = Shim::start(&sock, sid);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&sock, sid);
     let raised = |c: &mut TestClient| c.board().ticket(ticket).unwrap().hand_raised();
 
     // ---- stepping into the pane -------------------------------------------

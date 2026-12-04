@@ -153,14 +153,7 @@ impl Sheet {
 
     /// The field the keys type into, if any.
     pub(crate) fn typing(&mut self) -> Option<&mut EditBuffer> {
-        if let Some(n) = self.note_edit.as_mut() {
-            return Some(n);
-        }
-        match self.step {
-            Step::Write => Some(&mut self.field),
-            Step::Clarify(_) => Some(&mut self.clarify),
-            _ => None,
-        }
+        self.picture_field().map(|(field, _)| field)
     }
 
     pub(super) fn picture_field(&mut self) -> Option<(&mut EditBuffer, &mut Vec<DraftImage>)> {
@@ -172,6 +165,11 @@ impl Sheet {
             Step::Clarify(_) => Some((&mut self.clarify, &mut self.pictures.clarify)),
             Step::Choose => None,
         }
+    }
+
+    /// The row under the cursor, the last one past the end.
+    pub(crate) fn cursor_row<'a>(&self, rows: &'a [Row]) -> Option<&'a Row> {
+        rows.get(self.cursor.min(rows.len().saturating_sub(1)))
     }
 
     pub(crate) fn is_typing(&self) -> bool {
@@ -198,7 +196,7 @@ impl Sheet {
 
 /// One drawn line of the open hand's rows: its row (for the pointer) and,
 /// on the foot row, where its `ask … first` stands (cells from the bar).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct DrawnLine {
     pub row: Option<usize>,
     pub clarify: Option<(u16, u16)>,
@@ -288,7 +286,12 @@ fn reply_edit_key(buf: &mut EditBuffer, code: KeyCode, mods: KeyModifiers) {
 impl App {
     /// An open hand on the page, typed or not, by id.
     pub(crate) fn open_hand(&self, id: &str) -> Option<&OpenHand> {
-        self.board.ticket(self.ticket_page()?)?.open_hands.iter().find(|h| h.id == id)
+        self.ticket_hand(self.ticket_page()?, id)
+    }
+
+    /// `ticket`'s open hand `id`.
+    pub(crate) fn ticket_hand(&self, ticket: Ulid, id: &str) -> Option<&OpenHand> {
+        self.board.ticket(ticket)?.open_hands.iter().find(|h| h.id == id)
     }
 
     /// The word the page names a hand's agent by.
@@ -466,25 +469,23 @@ impl App {
     /// An ask's own rows on its first step: a decision's choices, a
     /// notice's `Got it`, a step's `I’ve done it`.
     fn choice_rows(&self, spec: &mesimon_core::person_hand::AskSpec) -> Vec<Row> {
-        {
-            match spec.kind.as_str() {
-                "decision" => spec
-                    .options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, o)| {
-                        let mut r = Row::new(o.clone(), Act::Choose(i));
-                        r.digit = Some(i + 1);
-                        if spec.recommend.as_deref() == Some(o.as_str()) {
-                            r.detail = "recommended".into();
-                        }
-                        r
-                    })
-                    .collect(),
-                "notice" => vec![Row::new("Got it", Act::GotIt)],
-                "step" => vec![Row::new(DONE_WORDS, Act::Done)],
-                _ => Vec::new(),
-            }
+        match spec.kind.as_str() {
+            "decision" => spec
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let mut r = Row::new(o.clone(), Act::Choose(i));
+                    r.digit = Some(i + 1);
+                    if spec.recommend.as_deref() == Some(o.as_str()) {
+                        r.detail = "recommended".into();
+                    }
+                    r
+                })
+                .collect(),
+            "notice" => vec![Row::new("Got it", Act::GotIt)],
+            "step" => vec![Row::new(DONE_WORDS, Act::Done)],
+            _ => Vec::new(),
         }
     }
 
@@ -503,9 +504,7 @@ impl App {
     /// alone.
     pub(crate) fn note_row(s: &Sheet, h: &OpenHand, rows: &[Row]) -> bool {
         Self::sheet_notes(s, h)
-            && rows
-                .get(s.cursor.min(rows.len().saturating_sub(1)))
-                .is_some_and(|r| matches!(r.act, Act::Choose(_) | Act::Done))
+            && s.cursor_row(rows).is_some_and(|r| matches!(r.act, Act::Choose(_) | Act::Done))
     }
 
     /// The open hand's words outlived it: its revision changed, it closed,
@@ -543,9 +542,7 @@ impl App {
         };
         let rows = self.sheet_rows(s, h);
         c.answer_notes = Self::note_row(s, h, &rows);
-        c.answer_on_clarify = rows
-            .get(s.cursor.min(rows.len().saturating_sub(1)))
-            .is_some_and(|r| r.act == Act::Clarify);
+        c.answer_on_clarify = s.cursor_row(&rows).is_some_and(|r| r.act == Act::Clarify);
         c.answer_clarifiable = live && Self::clarifiable(h);
         c.answer_writing = s.step == Step::Write;
         c.answer_field_empty = s.field.as_str().trim().is_empty();
@@ -591,7 +588,8 @@ impl App {
         Some(self.answers.drafts.remove(at))
     }
 
-    /// Folds the open hand, its unsent words kept for its next opening.
+    /// Folds the open hand, its unsent words kept for its next opening; one
+    /// closed under them is dropped.
     fn fold_sheet(&mut self) {
         let Some(mut s) = self.answers.sheet.take() else { return };
         if s.closed.is_some() {
@@ -802,13 +800,8 @@ impl App {
                 self.send_answer(a);
             }
             Act::Clarify => self.open_clarify(&h, Back::Choose),
-            Act::Close => {
-                if s.closed.is_some() {
-                    self.answers.sheet = None;
-                } else {
-                    self.fold_sheet();
-                }
-            }
+            // A hand closed under the person's words folds away whole.
+            Act::Close => self.fold_sheet(),
             Act::Review => {
                 self.fold_sheet();
                 self.open_sheet(&h);
@@ -869,13 +862,8 @@ impl App {
                 // Folded: the next Enter opens it at its first step anyway.
                 self.fold_sheet();
             }
-            Step::Choose | Step::Write => {
-                if sh.closed.is_some() {
-                    self.answers.sheet = None;
-                } else {
-                    self.fold_sheet();
-                }
-            }
+            // A hand closed under the person's words folds away whole.
+            Step::Choose | Step::Write => self.fold_sheet(),
         }
     }
 
@@ -1053,10 +1041,7 @@ impl App {
             Some(super::change_sheet::Item::Apply) => Some("apply".to_string()),
             Some(super::change_sheet::Item::Reject) => Some("reject".to_string()),
             Some(_) => None,
-            None => {
-                let rows = self.sheet_rows(&s, &h);
-                rows.get(s.cursor.min(rows.len().saturating_sub(1))).map(|r| r.label.clone())
-            }
+            None => s.cursor_row(&self.sheet_rows(&s, &h)).map(|r| r.label.clone()),
         };
         let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
         // The note's field: one line.
@@ -1200,7 +1185,7 @@ impl App {
                 sh.armed = false;
             }
             KeyCode::Enter if mods.is_empty() => {
-                if let Some(row) = rows.get(s.cursor.min(n - 1)) {
+                if let Some(row) = s.cursor_row(&rows) {
                     self.act_row(row.act.clone())?;
                 }
             }
@@ -1216,7 +1201,6 @@ impl App {
             KeyCode::Char('n') if mods.is_empty() && Self::note_row(&s, &h, &rows) => {
                 // The field opens on this option's note, or on a note no
                 // option of this revision holds; never on another option's.
-                let rows = self.sheet_rows(&s, &h);
                 let held = s.note_on.as_ref().is_some_and(|w| rows.iter().any(|r| &r.label == w));
                 if let Some(sh) = self.answers.sheet.as_mut() {
                     let seed = if !held || sh.note_on == cursor_words {

@@ -184,6 +184,28 @@ fn delivered_word(seat: &QueuedSeat) -> &'static str {
 }
 const GATE_SESSION: &str = "msmn-gate";
 
+/// A `pending_items` row of `action` on `ticket` with nothing else said:
+/// no words, no wait, no author, delivered when idle.
+fn pending_row(ticket: ulid::Ulid, action: PendingAction) -> Pending {
+    Pending {
+        ticket,
+        action,
+        waits_on: Vec::new(),
+        asking: Vec::new(),
+        text: None,
+        in_flight: false,
+        by: None,
+        sends: false,
+        accept_plan: false,
+        held: None,
+        plan: false,
+        deliver: Deliver::Idle,
+        person: None,
+        from_board: None,
+        news_from: Vec::new(),
+    }
+}
+
 /// Who a park is for (T-874). A deliberate one is somebody dealing with the
 /// agent (a person's `x`, the crown's `sleep_agent`, leaving the session), and
 /// its raised hand comes down with it (T-861); an automatic one is the
@@ -3480,6 +3502,17 @@ enum UnsentSource {
 }
 
 impl Owed {
+    /// Its sent words parked again (the first park kept), unsent, with no
+    /// give-up clock (T-1674): a hold spends none.
+    fn repark(&mut self) {
+        if self.parked.is_none() {
+            self.parked = self.sent.take();
+        }
+        self.sent = None;
+        self.sent_at = None;
+        self.expires = None;
+    }
+
     fn unsent_source(&self) -> UnsentSource {
         if self.ask.is_some() {
             UnsentSource::CrownAsk
@@ -3803,23 +3836,15 @@ impl QueuedAsk {
         board: &Board,
         root: &std::path::Path,
     ) -> Option<Self> {
-        let staged_at = match e.seat {
-            crate::askqueue::PersistedSeat::Staged { launched_at, .. } => Some(launched_at),
-            _ => None,
-        };
-        let recipient = match &e.seat {
-            crate::askqueue::PersistedSeat::Staged { recipient, .. } => recipient.clone(),
-            _ => None,
-        };
-        let mut held = staged_at.map(|_| {
-            if recipient.is_some() {
-                "review delivery after restart"
-            } else {
-                "review after restart"
-            }
-        });
+        let (mut staged_at, mut recipient, mut held) = (None, None, None);
         let (seat, cwd) = match e.seat {
-            crate::askqueue::PersistedSeat::Staged { session, launched_at, .. } => {
+            crate::askqueue::PersistedSeat::Staged { session, launched_at, recipient: r } => {
+                held = Some(if r.is_some() {
+                    "review delivery after restart"
+                } else {
+                    "review after restart"
+                });
+                (staged_at, recipient) = (Some(launched_at), r);
                 let cwd = board
                     .session(session)
                     .filter(|r| r.ticket == e.ticket && r.launched_at == Some(launched_at))
@@ -7338,7 +7363,7 @@ impl Daemon {
                     continue;
                 }
                 if shell && board_words {
-                    self.release_codex_shell(id, ticket);
+                    self.release_codex_paste(id, ticket);
                     dirty = true;
                     continue;
                 }
@@ -7379,7 +7404,7 @@ impl Daemon {
                 if crate::agents::codex::composer_holds_text(&screen)
                     || self.backend.paste_after_literal(&sid, "!", &text[1..]).is_err()
                 {
-                    self.release_codex_shell(id, ticket);
+                    self.release_codex_paste(id, ticket);
                     dirty = true;
                     continue;
                 }
@@ -7528,17 +7553,13 @@ impl Daemon {
         dirty
     }
 
-    /// A shell line that could not be entered leaves the pane to the person,
-    /// including its remote keys. Never press or re-paste the command.
-    fn release_codex_shell(&mut self, id: uuid::Uuid, ticket: ulid::Ulid) {
-        self.release_codex_paste(id, ticket);
-    }
-
     /// Words pasted into a Codex box and not seen through (T-1623): the box
     /// never showed them for their Enter, the Enter failed, or a `/new`'s
     /// thread never switched. The pane is the person's from here, nothing is
     /// pressed or pasted again, the seat is free for the next words, and a
-    /// crown's ask on them is unknown, never `sent` for good.
+    /// crown's ask on them is unknown, never `sent` for good. A shell line
+    /// that could not be entered is released the same way, its remote keys
+    /// included: the command is never pressed or re-pasted.
     fn release_codex_paste(&mut self, id: uuid::Uuid, ticket: ulid::Ulid) {
         self.codex_input_due.remove(&id);
         if self.control_owns(id) {
@@ -11597,24 +11618,16 @@ impl Daemon {
             // budget and the seat rule are the daemon's; the agent names a
             // ticket and nothing else — no kind, no prompt, no session.
             Command::AgentAskTicket { key, text, seen, plan, deliver, expect_secs } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket; ask_agent is for another ticket"
-                        ),
-                    };
-                }
-                let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    "; ask_agent is for another ticket",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 // A seat to receive the words: a pane or a parked agent. An
                 // empty seat is `start_agent`'s (T-412), never a start on
                 // the crown's words — the title is the person's prompt.
@@ -11891,25 +11904,16 @@ impl Daemon {
             // receipt waits for the hook edge: this arm queues the walk and
             // the writer parks the call's reply with it (`answer_waits`).
             Command::AgentAnswerTicket { key, seen, request, index, text, answers } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket; answer_agent is for another \
-                             ticket's agent"
-                        ),
-                    };
-                }
-                let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    "; answer_agent is for another ticket's agent",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 let key = self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key);
                 let answer = match (index, text, answers) {
                     (Some(index), None, None) => mesophon::CrownAnswer::Index(index),
@@ -11946,25 +11950,16 @@ impl Daemon {
             // waits for the hook edge: the writer parks the call's reply
             // with the press (`plan_waits`).
             Command::AgentAcceptPlan { key, seen, request } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket; accept_plan is for another \
-                             ticket's agent"
-                        ),
-                    };
-                }
-                let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    "; accept_plan is for another ticket's agent",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 let key = self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key);
                 match self.crown_accept_plan(ticket, session, target, &key, &request) {
                     Ok(id) => {
@@ -11988,25 +11983,16 @@ impl Daemon {
             // leave: the writer parks the call's reply with the walk
             // (`answer_waits`).
             Command::AgentRevisePlan { key, seen, request, text } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket; accept_plan is for another \
-                             ticket's agent"
-                        ),
-                    };
-                }
-                let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    "; accept_plan is for another ticket's agent",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 let key = self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key);
                 match self.crown_plan_revise(ticket, session, target, &key, &request, text) {
                     Ok(id) => {
@@ -12022,25 +12008,17 @@ impl Daemon {
                 }
             }
             Command::AgentStartTicket { key, seen, plan, tier, workspace, expect_secs } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket, which already runs; start_agent \
-                             is for another ticket"
-                        ),
-                    };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    ", which already runs; start_agent is for another ticket",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
                 // Where it works is the crown's to decide on every start
                 // (T-583): a shim from before the field sends none.
                 let Some(word) = workspace else {
@@ -12192,25 +12170,17 @@ impl Daemon {
             // keyed call is as deliberate as a keypress — and the scope is
             // `started_by`: a person's agent is the person's to park.
             Command::AgentSleepTicket { key, seen } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket; sleep_agent is for an agent \
-                             the crown started"
-                        ),
-                    };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    "; sleep_agent is for an agent the crown started",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
                 let (sid, kind) = match self.crown_sleep_target(target, &key) {
                     Ok(pair) => pair,
                     Err(message) => return Response::Err { message },
@@ -12322,25 +12292,17 @@ impl Daemon {
             // is (the board's crown mode) and whether the branch is one a
             // merge can take, each refusal in words naming the next step.
             Command::AgentMergeTicket { key, seen } => {
-                let (target, write) =
-                    match self.keyed_target(ticket, Some(&key), seen.as_deref(), false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    };
-                if target == ticket {
-                    return Response::Err {
-                        message: format!(
-                            "{key} is this session's own ticket; merge_ticket is for a worker's \
-                             branch, and this one is the board's to merge"
-                        ),
-                    };
-                }
+                let (target, write) = match self.other_target(
+                    ticket,
+                    session,
+                    &key,
+                    seen.as_deref(),
+                    "; merge_ticket is for a worker's branch, and this one is the board's to merge",
+                ) {
+                    Ok(t) => t,
+                    Err(message) => return Response::Err { message },
+                };
                 let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
                 // Fed as the merge road's own refusal is (T-782): T-778 moved
                 // the forge's refusal here, and the feed lost the attempt.
                 // Before refusing, read this branch if the board is still
@@ -12850,6 +12812,30 @@ impl Daemon {
         }
         self.check_seen(target, seen)?;
         Ok((target, self.receipt_write(target, seen)))
+    }
+
+    /// `keyed_target` for a crown tool that acts on ANOTHER ticket's agent:
+    /// a key naming the caller's own ticket is refused, `own_tail` finishing
+    /// the sentence, and the agent principal must be let mutate the target.
+    fn other_target(
+        &self,
+        own: ulid::Ulid,
+        session: uuid::Uuid,
+        key: &str,
+        seen: Option<&str>,
+        own_tail: &str,
+    ) -> std::result::Result<(ulid::Ulid, crownreceipt::Write), String> {
+        let (target, write) = self.keyed_target(own, Some(key), seen, false)?;
+        if target == own {
+            return Err(format!("{key} is this session's own ticket{own_tail}"));
+        }
+        let by = Principal::Agent { session };
+        if let Decision::Deny { reason } =
+            authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
+        {
+            return Err(format!("denied: {reason}"));
+        }
+        Ok((target, write))
     }
 
     /// The words an uncrowned agent reads when it reaches for another
@@ -16274,23 +16260,7 @@ impl Daemon {
             .collect();
         for o in self.owed.values() {
             if o.ack.word == Ack::QUEUED.word && o.staged_queue.is_none() {
-                out.push(Pending {
-                    ticket: o.ticket,
-                    action: PendingAction::Ask,
-                    waits_on: Vec::new(),
-                    asking: Vec::new(),
-                    text: None,
-                    in_flight: true,
-                    by: None,
-                    sends: false,
-                    accept_plan: false,
-                    held: None,
-                    plan: false,
-                    deliver: Deliver::Idle,
-                    person: None,
-                    from_board: None,
-                    news_from: Vec::new(),
-                });
+                out.push(Pending { in_flight: true, ..pending_row(o.ticket, PendingAction::Ask) });
             }
         }
         // The wake the crown is owed (T-414), after the queue's rows so a
@@ -16321,10 +16291,7 @@ impl Daemon {
                 .or(entering.is_some().then_some(WAKE_SENDING))
                 .map(String::from);
             out.push(Pending {
-                ticket: crown,
-                action: PendingAction::CrownWake,
                 waits_on,
-                asking: Vec::new(),
                 text: Some(if agy.is_some_and(|w| w.expires_ms.is_none()) {
                     self.crown_agy_wakes
                         .iter()
@@ -16337,16 +16304,9 @@ impl Daemon {
                 } else {
                     entering.unwrap_or_else(|| self.crown_wake_text())
                 }),
-                in_flight: false,
-                by: None,
-                sends: false,
-                accept_plan: false,
                 held,
-                plan: false,
-                deliver: Deliver::Idle,
-                person: None,
-                from_board: None,
                 news_from: self.crown_news_from(),
+                ..pending_row(crown, PendingAction::CrownWake)
             });
         }
         // What the train will do once its gate is clear — said before it
@@ -16367,40 +16327,15 @@ impl Daemon {
             for t in plan.merge {
                 let tip = self.wt_agg.get(&t).map(|a| a.tip.clone()).unwrap_or_default();
                 out.push(Pending {
-                    ticket: t,
-                    action: PendingAction::Merge,
                     waits_on: waits_on.clone(),
-                    asking: Vec::new(),
                     text: self.train.refusal(t, &tip, self.base_tip_of(t)).map(String::from),
-                    in_flight: false,
-                    by: None,
-                    sends: false,
-                    accept_plan: false,
-                    held: None,
-                    plan: false,
-                    deliver: Deliver::Idle,
-                    person: None,
-                    from_board: None,
-                    news_from: Vec::new(),
+                    ..pending_row(t, PendingAction::Merge)
                 });
             }
             for t in plan.rebase {
                 out.push(Pending {
-                    ticket: t,
-                    action: PendingAction::Rebase,
                     waits_on: rebase_waits_on.clone(),
-                    asking: Vec::new(),
-                    text: None,
-                    in_flight: false,
-                    by: None,
-                    sends: false,
-                    accept_plan: false,
-                    held: None,
-                    plan: false,
-                    deliver: Deliver::Idle,
-                    person: None,
-                    from_board: None,
-                    news_from: Vec::new(),
+                    ..pending_row(t, PendingAction::Rebase)
                 });
             }
             // What the train does once a worker's own turn ends (T-822):
@@ -16416,23 +16351,7 @@ impl Daemon {
                 waits.extend(
                     rest.iter().filter(|k| !waits.contains(k)).cloned().collect::<Vec<_>>(),
                 );
-                out.push(Pending {
-                    ticket: t,
-                    action,
-                    waits_on: waits,
-                    asking: Vec::new(),
-                    text: None,
-                    in_flight: false,
-                    by: None,
-                    sends: false,
-                    accept_plan: false,
-                    held: None,
-                    plan: false,
-                    deliver: Deliver::Idle,
-                    person: None,
-                    from_board: None,
-                    news_from: Vec::new(),
-                });
+                out.push(Pending { waits_on: waits, ..pending_row(t, action) });
             }
         }
         out

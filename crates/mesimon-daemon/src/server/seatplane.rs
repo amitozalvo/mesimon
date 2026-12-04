@@ -59,6 +59,16 @@ pub(crate) fn seat_control_fits(c: &SharedSeatControl) -> bool {
         .is_ok_and(|b| b.len() <= SEAT_CONTROL_LIMIT)
 }
 
+/// Whether a worktree binding holds its ticket on this computer.
+fn holds_ticket(b: &worktree::Binding) -> bool {
+    matches!(
+        b.status,
+        worktree::BindingStatus::Attached
+            | worktree::BindingStatus::Provisioning
+            | worktree::BindingStatus::Queued
+    )
+}
+
 impl Daemon {
     fn seat_me(&self) -> Option<DeviceId> {
         self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id())
@@ -147,14 +157,7 @@ impl Daemon {
             .sessions
             .iter()
             .any(|s| s.ticket == ticket && s.kind.is_agent() && s.state.is_live());
-        let worktree = self.worktrees.get(&ticket).is_some_and(|b| {
-            matches!(
-                b.status,
-                worktree::BindingStatus::Attached
-                    | worktree::BindingStatus::Provisioning
-                    | worktree::BindingStatus::Queued
-            )
-        });
+        let worktree = self.worktrees.get(&ticket).is_some_and(holds_ticket);
         (session || worktree).then(|| {
             self.team
                 .state
@@ -255,15 +258,7 @@ impl Daemon {
                 since_ms: 0,
             });
         }
-        for (ticket, b) in &self.worktrees {
-            if !matches!(
-                b.status,
-                worktree::BindingStatus::Attached
-                    | worktree::BindingStatus::Provisioning
-                    | worktree::BindingStatus::Queued
-            ) {
-                continue;
-            }
+        for (ticket, _) in self.worktrees.iter().filter(|(_, b)| holds_ticket(b)) {
             match runs.iter_mut().find(|r| r.ticket == *ticket) {
                 Some(r) => r.has_worktree = true,
                 None => runs.push(SharedSeatRun {
@@ -318,9 +313,11 @@ impl Daemon {
             SharedObject::SeatCrownDoc(d) => digest_of(&d.body),
             SharedObject::SeatHands(h) => digest_of(h),
             SharedObject::SeatPresence(p) => digest_of(&(&p.display_name, &p.tickets, p.overflow)),
-            SharedObject::SeatControl(c) => digest_of(
-                &self.seat_control_own_part(&normalise_control(c.clone()), self.seat_me()?),
-            ),
+            SharedObject::SeatControl(c) => {
+                let me = self.seat_me()?;
+                let own = self.control_seat_snapshot();
+                digest_of(&seat_control_own_part(&normalise_control(c.clone()), me, &own))
+            }
             _ => return None,
         })
     }
@@ -517,8 +514,7 @@ impl Daemon {
             );
             self.team.error = Some("the seat's Remote Control is larger than it may be".into());
         } else if !snapshot.hosts.is_empty() || !snapshot.peers.is_empty() {
-            let own = self.seat_control_own_part(&snapshot, me);
-            let digest = digest_of(&own);
+            let digest = digest_of(&seat_control_own_part(&snapshot, me, &snapshot));
             self.seat_offer(
                 ObjectId(SEAT_CONTROL_OBJECT),
                 digest,
@@ -540,41 +536,6 @@ impl Daemon {
         state.seat_presence.values().filter(|p| !seat_plane::awake(p, now)).count()
     }
 
-    /// This computer's own part of the seat's Remote Control: its host entry,
-    /// the grants it issued and every withdrawal. A sibling's object that
-    /// says otherwise of it is answered with this computer's own.
-    fn seat_control_own_part(&self, c: &SharedSeatControl, me: DeviceId) -> SharedSeatControl {
-        let me = me.to_hex();
-        // The grants this computer holds (T-1665, Carbon R6).
-        let mine: Vec<String> = self
-            .control_seat_snapshot()
-            .hosts
-            .iter()
-            .filter(|h| h.host == me)
-            .flat_map(|h| h.grants.clone())
-            .collect();
-        SharedSeatControl {
-            hosts: c
-                .hosts
-                .iter()
-                .filter(|h| h.host == me)
-                .cloned()
-                .collect::<Vec<SharedControlHost>>(),
-            peers: c
-                .peers
-                .iter()
-                .filter(|p| p.revoked || mine.contains(&p.grant))
-                .cloned()
-                .collect(),
-            // Every withdrawal by its maker (T-1653) and every sweep
-            // (T-1665); its own host entry above carries what it
-            // acknowledges.
-            withdrawals: c.withdrawals.clone(),
-            sweeps: c.sweeps.clone(),
-            ..Default::default()
-        }
-    }
-
     /// Whether the seat holds this computer's own part of `snapshot` as it
     /// stands (T-1665): what an accepted put or a sibling's copy left.
     pub(crate) fn seat_control_told(&self, snapshot: &SharedSeatControl) -> bool {
@@ -589,7 +550,8 @@ impl Daemon {
     /// The digest the seat keeps of this computer's own part of `snapshot`.
     pub(crate) fn seat_control_own_digest(&self, snapshot: &SharedSeatControl) -> Option<String> {
         let me = self.seat_me()?;
-        Some(digest_of(&self.seat_control_own_part(&normalise_control(snapshot.clone()), me)))
+        let own = self.control_seat_snapshot();
+        Some(digest_of(&seat_control_own_part(&normalise_control(snapshot.clone()), me, &own)))
     }
 
     fn seat_presence_changed(&mut self) {
@@ -857,9 +819,9 @@ impl Daemon {
         }
         let Some(me) = self.seat_me() else { return Ok(()) };
         let theirs = normalise_control(theirs.clone());
-        let said = digest_of(&self.seat_control_own_part(&theirs, me));
         let mine = normalise_control(self.control_seat_snapshot());
-        let own = digest_of(&self.seat_control_own_part(&mine, me));
+        let said = digest_of(&seat_control_own_part(&theirs, me, &mine));
+        let own = digest_of(&seat_control_own_part(&mine, me, &mine));
         if said == own {
             self.seat_mark(hex, own);
             self.control_note_advertised();
@@ -893,6 +855,30 @@ impl Daemon {
             session,
             conversation: conversation.to_owned(),
         })
+    }
+}
+
+/// This computer's (`me`) own part of the seat's Remote Control `c`: its host
+/// entry, the grants it issued and every withdrawal. A sibling's object that
+/// says otherwise of it is answered with this computer's own. `own` is this
+/// computer's snapshot (`control_seat_snapshot`), whose grants are its own.
+fn seat_control_own_part(
+    c: &SharedSeatControl,
+    me: DeviceId,
+    own: &SharedSeatControl,
+) -> SharedSeatControl {
+    let me = me.to_hex();
+    // The grants this computer holds (T-1665, Carbon R6).
+    let mine: Vec<&String> =
+        own.hosts.iter().filter(|h| h.host == me).flat_map(|h| &h.grants).collect();
+    SharedSeatControl {
+        hosts: c.hosts.iter().filter(|h| h.host == me).cloned().collect::<Vec<SharedControlHost>>(),
+        peers: c.peers.iter().filter(|p| p.revoked || mine.contains(&&p.grant)).cloned().collect(),
+        // Every withdrawal by its maker (T-1653) and every sweep (T-1665);
+        // its own host entry above carries what it acknowledges.
+        withdrawals: c.withdrawals.clone(),
+        sweeps: c.sweeps.clone(),
+        ..Default::default()
     }
 }
 

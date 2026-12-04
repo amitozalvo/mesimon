@@ -11,9 +11,7 @@ fn worker(name: &str) -> (Harness, TestClient, ulid::Ulid, uuid::Uuid, Shim) {
     client.open_to_new("TODO");
     let t = client.create_ticket("Hands on this ticket");
     let s = client.spawn_claude(t);
-    let mut shim = Shim::start(&h.paths.orch_sock(), s);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let shim = Shim::ready(&h.paths.orch_sock(), s);
     (h, client, t, s, shim)
 }
 
@@ -60,9 +58,7 @@ fn shim_receipts_duplicate_has_no_effect_and_restart_preserves_both_ids() {
     drop(shim);
     drop(c);
     h.restart();
-    let mut shim = Shim::start(&h.paths.orch_sock(), s);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), s);
     let own = shim.call_ok("get_ticket", json!({}));
     let mut list = own["open_hands"].as_array().expect("own open hands").clone();
     for item in &mut list {

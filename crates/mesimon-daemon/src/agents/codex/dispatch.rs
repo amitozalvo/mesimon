@@ -93,6 +93,15 @@ pub enum Outcome {
     Answered,
 }
 
+/// The relay refused before writing anything upstream: the words never crossed.
+pub(crate) fn refused_before_write(outcome: &Outcome, cause: Option<RefusalCause>) -> bool {
+    *outcome == Outcome::Refused
+        && matches!(
+            cause,
+            Some(RefusalCause::TurnEndedBeforeWrite | RefusalCause::RejectedBeforeWrite)
+        )
+}
+
 pub(crate) fn mailbox(snapshot: &Path, generation: u64) -> PathBuf {
     snapshot.with_extension(format!("{generation:x}.input"))
 }

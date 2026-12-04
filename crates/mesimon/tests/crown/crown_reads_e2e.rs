@@ -169,9 +169,7 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
     append(&crown_transcript, &reply("k1", 400_000));
     turn_read(&h, sa, &crown_transcript);
     let ka = c.key_of(a);
-    let mut worker = Shim::start(&h.paths.orch_sock(), sw);
-    worker.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    worker.notify("notifications/initialized");
+    let mut worker = Shim::ready(&h.paths.orch_sock(), sw);
     for args in [json!({}), json!({ "key": kw })] {
         let answer = worker.call_ok("get_ticket", args.clone());
         assert_eq!(answer["key"], json!(kw), "{args}");
@@ -179,9 +177,7 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
             assert!(answer.get(f).is_none(), "a worker's {args} read carries {f}: {answer}");
         }
     }
-    let mut crown = Shim::start(&h.paths.orch_sock(), sa);
-    crown.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    crown.notify("notifications/initialized");
+    let mut crown = Shim::ready(&h.paths.orch_sock(), sa);
     let compact = crown.call_ok("get_ticket", json!({"key": ka}));
     assert_eq!(compact["context"]["tokens"], json!(400_000));
     assert!(compact.get("cost").is_some());

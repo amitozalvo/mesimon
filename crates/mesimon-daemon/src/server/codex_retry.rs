@@ -3,7 +3,7 @@
 use super::*;
 use crate::agents::codex::{
     self,
-    dispatch::{Action as Input, Outcome, RefusalCause},
+    dispatch::{self, Action as Input, Outcome, RefusalCause},
 };
 use crownask::{CodexDelivery, CodexTarget, CrownAsk, Stage};
 
@@ -12,14 +12,18 @@ pub(super) const TURN_MISSED: &str = "The turn ended before Codex received the w
 pub(super) const HANDOVER_UNKNOWN: &str =
     "the board restarted without confirmation that Codex received the words";
 
-fn clear_unpublished(rec: &mut SessionRecord, held: bool) {
-    rec.codex_dispatch = None;
-    rec.codex_dispatch_start = false;
-    rec.codex_dispatch_since = 0;
-    rec.observation_hold = held;
-}
+const UNCONFIRMED: &str = "Codex did not confirm whether it received the words";
+
+const REFUSED_UNSENT: &str = "Codex refused the input before delivery";
 
 impl Daemon {
+    /// The ask's fate is unknown across a board restart: it never retries.
+    fn crown_ask_lost_in_handover(&mut self, ticket: ulid::Ulid, ask: ulid::Ulid) {
+        self.crown_ask_lost(ticket, Some(ask), HANDOVER_UNKNOWN);
+        self.crown_ask_mut(ticket, ask).expect("lost ask stays in the ledger").codex =
+            Some(CodexDelivery::UnconfirmedAfterRestart);
+    }
+
     /// Never create a fresh mailbox request on restore. Reattach only to an
     /// exact durable dispatch, so the ordinary observer can consume its reply.
     pub(super) fn reconcile_codex_asks_after_restart(&mut self) {
@@ -68,9 +72,7 @@ impl Daemon {
                 owed.expires = None;
                 self.owed.insert(id, owed);
             } else {
-                self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
-                self.crown_ask_mut(ticket, a.id).expect("lost ask stays in the ledger").codex =
-                    Some(CodexDelivery::UnconfirmedAfterRestart);
+                self.crown_ask_lost_in_handover(ticket, a.id);
             }
         }
     }
@@ -122,7 +124,8 @@ impl Daemon {
         if target.thread != seat.thread || target.generation != seat.generation {
             return Some("the Codex thread addressed by the ask changed");
         }
-        if self.board.session(id).and_then(|s| s.unsent.as_ref()).is_some_and(|u| !u.from_crown_ask) {
+        if self.board.session(id).and_then(|s| s.unsent.as_ref()).is_some_and(|u| !u.from_crown_ask)
+        {
             return Some("a person's unsent prompt is waiting in the pane");
         }
         if a.stage != Stage::Queued && self.queued.iter().any(|q| q.ticket == ticket) {
@@ -286,9 +289,7 @@ impl Daemon {
         ask: ulid::Ulid,
         delivery: uuid::Uuid,
     ) -> bool {
-        let Some(a) =
-            self.crown_asks.get(&ticket).and_then(|l| l.iter().find(|a| a.id == ask)).cloned()
-        else {
+        let Some(a) = self.crown_ask(ticket, ask).cloned() else {
             return false;
         };
         if a.codex != Some(CodexDelivery::Starting(delivery))
@@ -297,7 +298,8 @@ impl Daemon {
             return false;
         }
         let cwd = &self.board.session(id).expect("validated retry has a session").cwd;
-        let held = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold)
+        let runtime_hold = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold);
+        let held = runtime_hold
             || self.codex_retry_hold(ticket, &a).is_some()
             || self.checkout_unresolved(cwd)
             || self
@@ -307,10 +309,10 @@ impl Daemon {
         if !held {
             return false;
         }
-        let runtime_hold = self.codex_input_seat(id).is_none_or(|s| s.runtime_hold);
         self.drop_owed(id);
         let rec = self.board.sessions.iter_mut().find(|r| r.id == id).expect("just read the seat");
-        clear_unpublished(rec, runtime_hold);
+        codex_input::release_dispatch(rec);
+        rec.observation_hold = runtime_hold;
         self.queue_missed_codex_ask(ticket, id, a);
         self.persist_crown();
         true
@@ -321,8 +323,7 @@ impl Daemon {
         ticket: ulid::Ulid,
         ask: ulid::Ulid,
     ) -> Option<&'static str> {
-        let Some(a) = self.crown_asks.get(&ticket).and_then(|l| l.iter().find(|a| a.id == ask))
-        else {
+        let Some(a) = self.crown_ask(ticket, ask) else {
             return Some("the ask no longer owns this delivery");
         };
         if !self.crown_saved() {
@@ -371,21 +372,18 @@ impl Daemon {
             let Some(ask) = o.ask else { return false };
             let unsupported_steer = *outcome == Outcome::Unsupported && o.parked.is_none()
                 && !rec.codex_plan_owed && !self.control_has_codex_answer(id);
-            let refused_before_write = *outcome == Outcome::Refused
-                && matches!(cause, Some(RefusalCause::TurnEndedBeforeWrite | RefusalCause::RejectedBeforeWrite));
             if let Some(why) = local {
                 self.crown_ask_dropped(ticket, Some(ask), "board", why);
-            } else if unsupported_steer || refused_before_write {
-                self.crown_ask_dropped(ticket, Some(ask), "agent", "Codex refused the input before delivery");
+            } else if unsupported_steer || dispatch::refused_before_write(outcome, cause) {
+                self.crown_ask_dropped(ticket, Some(ask), "agent", REFUSED_UNSENT);
             } else if matches!(outcome, Outcome::Unknown | Outcome::Refused) {
-                self.crown_ask_lost(ticket, Some(ask), "Codex did not confirm whether it received the words");
+                self.crown_ask_lost(ticket, Some(ask), UNCONFIRMED);
             }
             return false; // The ordinary dispatcher still settles the seat and its phone.
         };
         let start = a.codex == Some(CodexDelivery::Starting(delivery));
         let owns = self.owed.get(&id).is_some_and(|o| o.ask == Some(a.id));
-        let success = matches!(outcome, Outcome::Started { client_message, .. } if start && *client_message == delivery)
-            || (!start && *outcome == Outcome::Steered);
+        let success = codex_input::confirms_delivery(delivery, start, outcome);
         if success && owns {
             return false;
         } // ordinary named receipt settles the ask
@@ -398,9 +396,7 @@ impl Daemon {
             .iter_mut()
             .find(|s| s.id == id && s.codex_dispatch == Some(delivery))
         {
-            rec.codex_dispatch = None;
-            rec.codex_dispatch_start = false;
-            rec.codex_dispatch_since = 0;
+            codex_input::release_dispatch(rec);
             rec.pending_submit = self.owed.contains_key(&id);
             rec.observation_hold = independent_hold || rec.pending_submit;
         }
@@ -414,15 +410,9 @@ impl Daemon {
             self.crown_ask_handed(ticket, a.id);
         } else if !unwritten {
             if a.target.is_none() {
-                self.crown_ask_lost(ticket, Some(a.id), HANDOVER_UNKNOWN);
-                self.crown_ask_mut(ticket, a.id).expect("lost ask stays in the ledger").codex =
-                    Some(CodexDelivery::UnconfirmedAfterRestart);
+                self.crown_ask_lost_in_handover(ticket, a.id);
             } else {
-                self.crown_ask_lost(
-                    ticket,
-                    Some(a.id),
-                    "Codex did not confirm whether it received the words",
-                );
+                self.crown_ask_lost(ticket, Some(a.id), UNCONFIRMED);
             }
         } else {
             let reason = local.or_else(|| self.retry_invalid(ticket, &a)).or_else(|| {
@@ -434,12 +424,7 @@ impl Daemon {
             } else if missed && !start {
                 self.queue_missed_codex_ask(ticket, id, a);
             } else {
-                self.crown_ask_dropped(
-                    ticket,
-                    Some(a.id),
-                    "board",
-                    "Codex refused the input before delivery",
-                );
+                self.crown_ask_dropped(ticket, Some(a.id), "board", REFUSED_UNSENT);
             }
         }
         self.persist_crown();
@@ -471,7 +456,6 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codex::dispatch;
     use crownask::ledger_tests::{bed, Bed};
 
     const WORDS: &str = "keep the same words";

@@ -15,8 +15,41 @@ pub(in crate::server) enum AnswerSource<'a> {
     Reviewed(PairedHandOrigin, &'a str),
 }
 
-pub(super) fn error(message: impl Into<String>) -> Response {
+pub(in crate::server) fn error(message: impl Into<String>) -> Response {
     Response::Err { message: message.into() }
+}
+
+/// The hand at `idx` at its next revision: renewed when it waited on its
+/// agent after the person's question back (T-1633: the latest raise, its
+/// earlier occurrence kept), otherwise revised in place. Its new index.
+pub(in crate::server) fn revise(hands: &mut PersonHands, idx: usize, now: u64) -> usize {
+    if hands.open_hands[idx].waiting() {
+        hands.renew(idx, now)
+    } else {
+        hands.open_hands[idx].details.revision += 1;
+        idx
+    }
+}
+
+/// The agent's ask laid on hand `idx` at its next revision, open to the
+/// person (`revise`): `renewed` or `updated`.
+fn lay_ask(
+    hands: &mut PersonHands,
+    idx: usize,
+    now: u64,
+    reason: String,
+    ask: AskSpec,
+) -> Result<(usize, &'static str), Response> {
+    let renewed = hands.open_hands[idx].waiting();
+    if renewed && hands.full() {
+        return Err(error("nine hands are open"));
+    }
+    let index = revise(hands, idx, now);
+    let h = &mut hands.open_hands[index];
+    h.reason = reason;
+    h.details.ask = Some(ask);
+    h.details.status = "open".into();
+    Ok((index, if renewed { "renewed" } else { "updated" }))
 }
 
 fn valid_words(words: &str, max: usize) -> bool {
@@ -213,24 +246,10 @@ impl Daemon {
                 return error("this revision already has a response");
             }
             if let Some(a) = edit.ask {
-                let renewed = h.waiting();
-                if renewed
-                    && hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
-                {
-                    return error("nine hands are open");
+                match lay_ask(&mut hands, idx, now, reason, a) {
+                    Ok(laid) => laid,
+                    Err(r) => return r,
                 }
-                // Renewed: the latest raise, its earlier occurrence kept.
-                let index = if renewed {
-                    hands.renew(idx, now)
-                } else {
-                    hands.open_hands[idx].details.revision += 1;
-                    idx
-                };
-                let h = &mut hands.open_hands[index];
-                h.reason = reason;
-                h.details.ask = Some(a);
-                h.details.status = "open".into();
-                (index, if renewed { "renewed" } else { "updated" })
             } else {
                 let h = &mut hands.open_hands[idx];
                 h.details.withdrawal_reason = reason;
@@ -254,15 +273,10 @@ impl Daemon {
             } else if let Some(idx) = hands.waiting_for(session, &recipient.conversation) {
                 // A hand of words alone waiting on this conversation after
                 // the person's question back: the ask renews it (T-1633).
-                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
-                    return error("nine hands are open");
+                match lay_ask(&mut hands, idx, now, reason, a) {
+                    Ok(laid) => laid,
+                    Err(r) => return r,
                 }
-                let index = hands.renew(idx, now);
-                let h = &mut hands.open_hands[index];
-                h.reason = reason;
-                h.details.ask = Some(a);
-                h.details.status = "open".into();
-                (index, "renewed")
             } else if self.hand_is_the_crowns(ticket) {
                 let mut words = format!("{reason} {}", a.why);
                 for option in &a.options {
@@ -285,7 +299,7 @@ impl Daemon {
                     },
                 };
             } else {
-                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
+                if hands.full() {
                     return error("nine hands are open");
                 }
                 let idx = hands.open_hands.len();

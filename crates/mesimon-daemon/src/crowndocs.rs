@@ -17,6 +17,7 @@ use rustix::fs::{
 
 use mesimon_core::board::{note_size_error, sanitize_note, NOTE_MAX_BYTES};
 use mesimon_core::command::{CrownDocMeta, CrownScope, Response};
+use mesimon_core::crowndoc::disk_rev;
 use mesimon_core::mcp::{self, CrownDocInput};
 use mesimon_core::text::fnv1a;
 
@@ -130,10 +131,6 @@ fn digest_view(view: &str, docs: &[Option<LoadedDoc>; 2]) -> String {
         })
     });
     format!("{:016x}", fnv1a(view.bytes().chain(tail)))
-}
-
-fn disk_rev(bytes: &[u8], disk_bytes: u64) -> u64 {
-    mesimon_core::crowndoc::disk_rev(bytes, disk_bytes)
 }
 
 /// The board doc's directory, `<repo>/.mesimon`, is a real directory or not
@@ -451,13 +448,9 @@ impl Sampler {
                 Some((Ok(None), _)) => {
                     Response::Err { message: format!("{} is absent", scope.rail_label()) }
                 }
-                Some((Ok(Some(kind)), p)) if kind != FileType::RegularFile => Response::Err {
-                    message: format!(
-                        "{} is not a regular file; edit or remove {} directly on disk",
-                        scope.rail_label(),
-                        p.display()
-                    ),
-                },
+                Some((Ok(Some(kind)), p)) if kind != FileType::RegularFile => {
+                    not_regular(scope, &p)
+                }
                 Some((Ok(_), p)) => Response::Err {
                     message: format!(
                         "could not read {}; check {}'s permissions",
@@ -530,16 +523,7 @@ impl Sampler {
                     merge_refresh(pre, post),
                 )
             }
-            Err(CreateErr::NotRegular) => (
-                Response::Err {
-                    message: format!(
-                        "{} is not a regular file; edit or remove {} directly on disk",
-                        scope.rail_label(),
-                        path.display()
-                    ),
-                },
-                pre,
-            ),
+            Err(CreateErr::NotRegular) => (not_regular(scope, &path), pre),
             Err(CreateErr::Io(e)) => (
                 Response::Err { message: format!("could not write {}: {e}", scope.rail_label()) },
                 pre,
@@ -603,16 +587,7 @@ impl Sampler {
         let stat = DocDir::open(scope, &path, false).ok().flatten().and_then(|d| d.stat().ok());
         if let Some(Some((kind, len))) = stat {
             if kind != FileType::RegularFile {
-                return (
-                    Response::Err {
-                        message: format!(
-                            "{} is not a regular file; edit or remove {} directly on disk",
-                            scope.rail_label(),
-                            path.display()
-                        ),
-                    },
-                    pre,
-                );
+                return (not_regular(scope, &path), pre);
             }
             if len > NOTE_MAX_BYTES as u64
                 || self.docs[idx(scope)].as_ref().is_some_and(LoadedDoc::exceeds_editor_limit)
@@ -695,6 +670,16 @@ impl Sampler {
         });
         (Response::CrownDocWritten { scope, deleted: false, meta }, merge_refresh(pre, post))
     }
+}
+
+/// The refusal for a `CROWN.md` that is there and is not a regular file.
+fn not_regular(scope: CrownScope, path: &Path) -> Response {
+    let message = format!(
+        "{} is not a regular file; edit or remove {} directly on disk",
+        scope.rail_label(),
+        path.display()
+    );
+    Response::Err { message }
 }
 
 fn merge_refresh(a: Refresh, b: Refresh) -> Refresh {

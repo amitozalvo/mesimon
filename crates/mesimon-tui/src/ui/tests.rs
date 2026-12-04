@@ -2986,6 +2986,19 @@ fn reply_record(text: &str) -> String {
     format!("{v}\n")
 }
 
+/// The person's words as one Claude transcript record, keyed by them.
+fn user_line(text: &str) -> String {
+    serde_json::json!({ "uuid": text, "type": "user", "message": { "role": "user", "content": text } })
+        .to_string()
+}
+
+/// The agent's words as one Claude transcript record, keyed by them.
+fn said_line(text: &str) -> String {
+    serde_json::json!({ "uuid": text, "type": "assistant", "message": { "role": "assistant",
+        "content": [{ "type": "text", "text": text }] } })
+    .to_string()
+}
+
 fn attach_transcript(b: &mut Board, path: &std::path::Path) {
     b.sessions.iter_mut().find(|s| s.id == uuid_n(31)).expect("session 31").transcript_path =
         Some(path.to_string_lossy().into_owned());
@@ -7904,15 +7917,6 @@ fn app_transcript(name: &str) -> (App, std::path::PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("transcript dir");
     let path = dir.join("t.jsonl");
-    let user = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "user", "message": { "role": "user", "content": text } })
-            .to_string()
-    };
-    let said = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "assistant", "message": { "role": "assistant",
-            "content": [{ "type": "text", "text": text }] } })
-        .to_string()
-    };
     let tool = |name: &str, command: &str| {
         serde_json::json!({ "uuid": command, "type": "assistant", "message": { "role": "assistant",
             "content": [{ "type": "tool_use", "id": command, "name": name,
@@ -7930,13 +7934,13 @@ fn app_transcript(name: &str) -> (App, std::path::PathBuf) {
                  ```\n$ cargo test -p mesimon-tui ground\ntest result: ok. 2 passed\n```\n\n\
                  Running the golden tests next.";
     let lines = [
-        user("Fix OSC-11 detection. The board starts in the light theme on a dark terminal."),
-        said("Reading how the board asks the terminal for its background."),
+        user_line("Fix OSC-11 detection. The board starts in the light theme on a dark terminal."),
+        said_line("Reading how the board asks the terminal for its background."),
         tool("Read", "src/theme.rs"),
         tool("Grep", "detect_ground"),
         tool("Read", "src/lib.rs"),
-        user("Go ahead. Don't touch the ground watch."),
-        said(reply),
+        user_line("Go ahead. Don't touch the ground watch."),
+        said_line(reply),
     ];
     let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
     std::fs::write(&path, body).expect("transcript");
@@ -16575,24 +16579,15 @@ fn live_shot(dialog: bool) -> crate::live::Shot {
 /// in each reply — the first one's far enough up the document to be off a
 /// 30-row screen, the last one's on it.
 fn live_conversation() -> String {
-    let user = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "user", "message": { "role": "user", "content": text } })
-            .to_string()
-    };
-    let said = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "assistant", "message": { "role": "assistant",
-            "content": [{ "type": "text", "text": text }] } })
-        .to_string()
-    };
     let first = format!(
         "Starting from the research note at https://mesimon.dev/research and the layout.\n\n{}",
         (1..=12).map(|i| format!("- step {i} of the plan")).collect::<Vec<_>>().join("\n")
     );
     let lines = [
-        user("Research the hybrid view and write it up."),
-        said(&first),
-        user("Go on; measure the pane sizes too."),
-        said(
+        user_line("Research the hybrid view and write it up."),
+        said_line(&first),
+        user_line("Go on; measure the pane sizes too."),
+        said_line(
             "Research is mostly done, the write-up is at https://mesimon.dev/proposal. \
               Measured facts so far: every agent pane is on tmux's alternate screen, an \
               unattached pane sits at 80×24 while an attached one is 187×52.",
@@ -18112,20 +18107,11 @@ fn earlier_messages_landing_keep_a_paged_back_place() {
 /// (T-1231).
 #[test]
 fn a_link_cited_twice_is_walked_twice() {
-    let said = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "assistant", "message": { "role": "assistant",
-            "content": [{ "type": "text", "text": text }] } })
-        .to_string()
-    };
-    let user = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "user", "message": { "role": "user", "content": text } })
-            .to_string()
-    };
     let jsonl: String = [
-        user("Write it up."),
-        said("See https://mesimon.dev/a and https://mesimon.dev/b first."),
-        user("And then?"),
-        said("Back to https://mesimon.dev/a, then https://mesimon.dev/c."),
+        user_line("Write it up."),
+        said_line("See https://mesimon.dev/a and https://mesimon.dev/b first."),
+        user_line("And then?"),
+        said_line("Back to https://mesimon.dev/a, then https://mesimon.dev/c."),
     ]
     .iter()
     .map(|l| format!("{l}\n"))

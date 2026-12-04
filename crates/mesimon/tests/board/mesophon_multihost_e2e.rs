@@ -12,107 +12,18 @@ use mesimon_team::control::{self, Auth, Channel, Registration, Welcome, Wire};
 use mesimon_team::crypto::{BoardId, DeviceId, DeviceKeys, DevicePublic, ObjectId};
 use mesimon_team::invite::InviteCode;
 use mesimon_team::wire::Credential;
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::time::Duration;
 
 const SEAT_WAIT: Duration = Duration::from_secs(60);
 
-/// A browser's socket to the relay's `/control`.
-struct Socket(TcpStream);
+/// The next frame off the relay, read as its wire.
+trait WireRead {
+    fn wire(&mut self) -> Wire;
+}
 
-impl Socket {
-    fn open(http_port: u16) -> Self {
-        let mut sock = TcpStream::connect(("127.0.0.1", http_port)).unwrap();
-        sock.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
-        sock.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
-        write!(
-            sock,
-            "GET /control HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nUpgrade: websocket\r\n\
-             Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        .unwrap();
-        sock.flush().unwrap();
-        let mut hdr = Vec::new();
-        let mut byte = [0u8; 1];
-        while !hdr.ends_with(b"\r\n\r\n") {
-            sock.read_exact(&mut byte).unwrap();
-            hdr.push(byte[0]);
-        }
-        assert!(String::from_utf8_lossy(&hdr).starts_with("HTTP/1.1 101"));
-        Self(sock)
-    }
-
-    fn write(&mut self, wire: &impl serde::Serialize) {
-        let payload = serde_json::to_vec(wire).unwrap();
-        let n = payload.len();
-        let mut frame = vec![0x81];
-        if n < 126 {
-            frame.push(0x80 | n as u8);
-        } else if n < 65536 {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(n as u16).to_be_bytes());
-        } else {
-            frame.push(0x80 | 127);
-            frame.extend_from_slice(&(n as u64).to_be_bytes());
-        }
-        frame.extend_from_slice(&[0, 0, 0, 0]);
-        frame.extend_from_slice(&payload);
-        self.0.write_all(&frame).unwrap();
-        self.0.flush().unwrap();
-    }
-
-    /// The next text frame, or `None` once the relay closed the socket.
-    fn read(&mut self) -> Option<String> {
-        loop {
-            let mut h = [0u8; 2];
-            self.0.read_exact(&mut h).ok()?;
-            let opcode = h[0] & 0x0f;
-            let mut len = (h[1] & 0x7f) as usize;
-            if len == 126 {
-                let mut b = [0u8; 2];
-                self.0.read_exact(&mut b).ok()?;
-                len = u16::from_be_bytes(b) as usize;
-            } else if len == 127 {
-                let mut b = [0u8; 8];
-                self.0.read_exact(&mut b).ok()?;
-                len = u64::from_be_bytes(b) as usize;
-            }
-            let mut data = vec![0u8; len];
-            self.0.read_exact(&mut data).ok()?;
-            match opcode {
-                0x1 => return Some(String::from_utf8(data).unwrap()),
-                0x8 => return None,
-                _ => {}
-            }
-        }
-    }
-
-    /// Whether the relay closed the socket: read to its end, a silence of
-    /// five seconds being no close.
-    fn closed(&mut self) -> bool {
-        self.0.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut buf = [0u8; 4096];
-        loop {
-            match self.0.read(&mut buf) {
-                Ok(0) => return true,
-                Ok(_) => continue,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    return false
-                }
-                Err(_) => return true,
-            }
-        }
-    }
-
+impl WireRead for WsSocket {
     fn wire(&mut self) -> Wire {
-        serde_json::from_str(&self.read().expect("the relay closed the socket")).unwrap()
+        self.read_json()
     }
 }
 
@@ -125,7 +36,7 @@ struct Phone {
 
 /// A live channel to one computer.
 struct Link {
-    sock: Socket,
+    sock: WsSocket,
     channel: Channel,
     incarnation: String,
     next: u64,
@@ -139,7 +50,7 @@ impl Phone {
         Self { keys: DeviceKeys::generate(), credential: None }
     }
 
-    fn authenticate(&mut self, sock: &mut Socket) {
+    fn authenticate(&mut self, sock: &mut WsSocket) {
         let auth = Auth {
             credential: self.credential.clone(),
             register: self
@@ -147,7 +58,7 @@ impl Phone {
                 .is_none()
                 .then(|| Registration { name: "Phone".into(), public: self.keys.public() }),
         };
-        sock.write(&auth);
+        sock.send_json(&auth);
         let Wire::Authenticated { credential, .. } = sock.wire() else { panic!("authenticated") };
         if let Some(c) = credential {
             self.credential = Some(c);
@@ -162,7 +73,7 @@ impl Phone {
             panic!("pair")
         };
         let invite = InviteCode::parse(&info.code.expect("an invite code")).unwrap();
-        let mut sock = Socket::open(http_port);
+        let mut sock = WsSocket::open(http_port);
         self.authenticate(&mut sock);
         let challenge = ObjectId::random();
         let pair = Wire::Pair {
@@ -175,7 +86,7 @@ impl Phone {
         // until then the relay knows no computer for it.
         let deadline = std::time::Instant::now() + LONG;
         let welcome = loop {
-            sock.write(&pair);
+            sock.send_json(&pair);
             match sock.wire() {
                 Wire::Welcome { welcome, .. } => break welcome,
                 Wire::Error { code } if code == "offline" => {
@@ -193,10 +104,10 @@ impl Phone {
     fn connect(&mut self, http_port: u16, pin: &PeerHost) -> Link {
         let host = DeviceId::parse(&pin.device).unwrap();
         let board = BoardId::parse(pin.control_board.as_deref().unwrap()).unwrap();
-        let mut sock = Socket::open(http_port);
+        let mut sock = WsSocket::open(http_port);
         self.authenticate(&mut sock);
         let challenge = ObjectId::random();
-        sock.write(&Wire::Connect { challenge, host, board, public: self.keys.public() });
+        sock.send_json(&Wire::Connect { challenge, host, board, public: self.keys.public() });
         let welcome = loop {
             match sock.wire() {
                 Wire::Welcome { welcome, .. } => break *welcome,
@@ -213,7 +124,7 @@ impl Phone {
         self.link(sock, welcome, challenge)
     }
 
-    fn link(&self, sock: Socket, welcome: Welcome, challenge: ObjectId) -> Link {
+    fn link(&self, sock: WsSocket, welcome: Welcome, challenge: ObjectId) -> Link {
         assert_eq!(welcome.connection, challenge);
         let (channel, ready) = Channel::client(&welcome, &self.keys).unwrap();
         let Answer { reply: Reply::Ready { incarnation, next, .. }, .. } =
@@ -239,7 +150,7 @@ impl Link {
         self.next += 1;
         let cmd = api::Command { incarnation: self.incarnation.clone(), id, request };
         let record = self.channel.seal(keys, serde_json::to_value(&cmd).unwrap()).unwrap();
-        self.sock.write(&Wire::Packet { peer: String::new(), record });
+        self.sock.send_json(&Wire::Packet { peer: String::new(), record });
         loop {
             let Wire::Packet { record, .. } = self.sock.wire() else { continue };
             let ans: Answer = serde_json::from_value(self.channel.open(&record).unwrap()).unwrap();
@@ -310,7 +221,7 @@ fn mesophon_multihost_and_sleeping_revoke_e2e() {
         return;
     }
     let rig = Rig::new("mesophon-multihost");
-    let http_port = rig.http_port();
+    let http_port = rig.relay.http_port;
     let (mut a, mut b) = linked_seat(&rig, "Studio", "Laptop");
     let a_dev = device_id(&mut a);
     let b_dev = device_id(&mut b);
@@ -371,7 +282,7 @@ fn mesophon_multihost_and_sleeping_revoke_e2e() {
         control::seal_mail(on_b.welcome_board, on_b.welcome_grant, &phone.keys, &on_b.host, letter)
             .unwrap();
     let id = envelope.id;
-    on_b.sock.write(&Wire::Deposit { board: on_b.welcome_board, envelope: Box::new(envelope) });
+    on_b.sock.send_json(&Wire::Deposit { board: on_b.welcome_board, envelope: Box::new(envelope) });
     loop {
         match on_b.sock.wire() {
             Wire::Deposited { id: kept } if kept == id => break,
@@ -382,7 +293,7 @@ fn mesophon_multihost_and_sleeping_revoke_e2e() {
     wait_until(LONG, "the relay keeps the letter for the laptop", || {
         control(&rig)[&b_board]["mail"].as_array().is_some_and(|m| m.len() == 1)
     });
-    on_b.sock.write(&Wire::Withdraw { board: on_b.welcome_board, id });
+    on_b.sock.send_json(&Wire::Withdraw { board: on_b.welcome_board, id });
     loop {
         if let Wire::Withdrawn { id: w, removed } = on_b.sock.wire() {
             assert_eq!(w, id);

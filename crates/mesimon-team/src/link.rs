@@ -19,12 +19,12 @@
 //! A `LINK-` code is never an invite code: the prefix is required, and an
 //! invite code's parser refuses one (`L`, `I`, `N`, `K` push it past 32).
 use crate::crypto::{BoardId, DevicePublic, Transcript};
+use crate::invite::{decode_groups, encode_groups, ALPHABET};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const PREFIX: &str = "LINK";
 
 /// How long a minted link code stays claimable.
@@ -131,21 +131,8 @@ impl LinkCode {
     pub fn encode(&self) -> String {
         let mut out = String::with_capacity(PREFIX.len() + 40);
         out.push_str(PREFIX);
-        let mut acc: u32 = 0;
-        let mut bits = 0;
-        let mut written = 0;
-        for byte in self.secret {
-            acc = (acc << 8) | u32::from(byte);
-            bits += 8;
-            while bits >= 5 {
-                bits -= 5;
-                if written % 4 == 0 {
-                    out.push('-');
-                }
-                out.push(ALPHABET[((acc >> bits) & 31) as usize] as char);
-                written += 1;
-            }
-        }
+        out.push('-');
+        encode_groups(&self.secret, &mut out);
         out
     }
 
@@ -158,39 +145,10 @@ impl LinkCode {
         if !head.eq_ignore_ascii_case(PREFIX) {
             return Err(LinkError::Malformed);
         }
-        let mut acc: u32 = 0;
-        let mut bits = 0;
-        let mut bytes = Vec::with_capacity(20);
-        let mut count = 0;
-        for c in text[PREFIX.len()..].chars() {
-            if c == '-' || c.is_whitespace() {
-                continue;
-            }
-            let c = match c.to_ascii_uppercase() {
-                'O' => '0',
-                'I' | 'L' => '1',
-                c => c,
-            };
-            let value =
-                ALPHABET.iter().position(|a| *a as char == c).ok_or(LinkError::Malformed)?;
-            acc = (acc << 5) | value as u32;
-            bits += 5;
-            count += 1;
-            if bits >= 8 {
-                bits -= 8;
-                bytes.push(((acc >> bits) & 0xff) as u8);
-            }
-        }
-        let secret = <[u8; 20]>::try_from(bytes.as_slice());
-        bytes.zeroize();
-        match secret {
-            Ok(mut secret) if count == 32 => {
-                let code = Self::from_secret(secret);
-                secret.zeroize();
-                Ok(code)
-            }
-            _ => Err(LinkError::Malformed),
-        }
+        let mut secret = decode_groups(&text[PREFIX.len()..]).ok_or(LinkError::Malformed)?;
+        let code = Self::from_secret(secret);
+        secret.zeroize();
+        Ok(code)
     }
 
     fn mac(&self, transcript: &[u8]) -> Hmac<Sha256> {

@@ -27,7 +27,8 @@ fn has_dispatch(rec: &SessionRecord) -> bool {
         || rec.codex_plan_required
 }
 
-fn confirms_resend(delivery: uuid::Uuid, start: bool, outcome: &Outcome) -> bool {
+/// The outcome is the runtime's receipt of exactly this delivery.
+pub(super) fn confirms_delivery(delivery: uuid::Uuid, start: bool, outcome: &Outcome) -> bool {
     if start {
         matches!(outcome, Outcome::Started { client_message, .. } if *client_message == delivery)
     } else {
@@ -35,13 +36,18 @@ fn confirms_resend(delivery: uuid::Uuid, start: bool, outcome: &Outcome) -> bool
     }
 }
 
+/// Forget the outstanding delivery id; the turn and submit facts stay.
+pub(super) fn release_dispatch(rec: &mut SessionRecord) {
+    rec.codex_dispatch = None;
+    rec.codex_dispatch_start = false;
+    rec.codex_dispatch_since = 0;
+}
+
 pub(super) fn clear_dispatch(rec: &mut SessionRecord) {
     if !has_dispatch(rec) {
         return;
     }
-    rec.codex_dispatch = None;
-    rec.codex_dispatch_start = false;
-    rec.codex_dispatch_since = 0;
+    release_dispatch(rec);
     rec.codex_dispatch_turn = None;
     rec.codex_plan_required = false;
     rec.pending_submit = false;
@@ -66,7 +72,8 @@ impl Daemon {
             // or switches threads. Consume its offer before retiring the target.
             let rec = &mut self.board.sessions[at];
             if receipt.is_some_and(|r| {
-                r.id == dispatch && confirms_resend(dispatch, rec.codex_dispatch_start, &r.outcome)
+                r.id == dispatch
+                    && confirms_delivery(dispatch, rec.codex_dispatch_start, &r.outcome)
             }) {
                 rec.unsent.take_if(|u| u.codex_resend == Some(dispatch));
             }
@@ -75,15 +82,7 @@ impl Daemon {
                 asks.iter().any(|a| a.target.as_ref().and_then(|t| t.unpublished) == Some(dispatch))
             });
             let refused_before_write = receipt.is_some_and(|r| {
-                r.id == dispatch
-                    && r.outcome == Outcome::Refused
-                    && matches!(
-                        r.cause,
-                        Some(
-                            dispatch::RefusalCause::TurnEndedBeforeWrite
-                                | dispatch::RefusalCause::RejectedBeforeWrite
-                        )
-                    )
+                r.id == dispatch && dispatch::refused_before_write(&r.outcome, r.cause)
             });
             let why = (unpublished || refused_before_write)
                 .then_some("the addressed Codex pane or thread is no longer available");
@@ -427,28 +426,27 @@ impl Daemon {
         let ticket = rec.ticket;
         let start = rec.codex_dispatch_start;
         let plan = rec.codex_plan_owed;
-        rec.codex_dispatch = None;
-        rec.codex_dispatch_start = false;
-        rec.codex_dispatch_since = 0;
+        // Nothing crossed the relay, so the words are still the seat's.
+        let unwritten =
+            matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred);
+        release_dispatch(rec);
         let resend = rec.unsent.as_ref().is_some_and(|u| u.codex_resend == Some(delivery));
         if resend {
-            if confirms_resend(delivery, start, &outcome) {
+            if confirms_delivery(delivery, start, &outcome) {
                 rec.unsent = None;
             } else {
                 rec.pending_submit = false;
                 if self.owed.get(&id).is_some_and(|o| o.codex_dispatch == Some(delivery)) {
                     self.owed.remove(&id);
                 }
-                let unknown =
-                    !matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred);
                 self.feed.board_outcome(
                     "daemon",
-                    if unknown { "prompt_submit_unreceived" } else { "prompt_submit_refused" },
+                    if unwritten { "prompt_submit_refused" } else { "prompt_submit_unreceived" },
                     Some(ticket),
-                    if unknown {
-                        "delivery unconfirmed ∙ check the Codex pane before resending"
-                    } else {
+                    if unwritten {
                         "Codex did not receive the prompt ∙ resend available"
+                    } else {
+                        "delivery unconfirmed ∙ check the Codex pane before resending"
                     },
                 );
                 return true;
@@ -521,15 +519,9 @@ impl Daemon {
                 // B3), so the seat's idle input sends them once it may.
                 rec.observation_hold = false;
                 if let Some(owed) = self.owed.get_mut(&id) {
-                    if owed.parked.is_none() {
-                        owed.parked = owed.sent.take();
-                    }
-                    owed.sent = None;
-                    owed.sent_at = None;
+                    owed.repark();
                     owed.steer = None;
                     owed.next_press = None;
-                    // Parked, no give-up clock (T-1674): the hold spends none.
-                    owed.expires = None;
                 }
             }
             Outcome::Unsupported
@@ -572,7 +564,7 @@ impl Daemon {
                     return true;
                 }
                 let owed = self.drop_owed(id);
-                if matches!(outcome, Outcome::Refused | Outcome::Unsupported | Outcome::Deferred) {
+                if unwritten {
                     if let Some(o) = owed {
                         self.mark_unsent(id, o.unsent_source(), o.parked.or(o.sent));
                     }
@@ -591,14 +583,7 @@ impl Daemon {
                 }
                 self.feed.board(
                     "daemon",
-                    if matches!(
-                        outcome,
-                        Outcome::Refused | Outcome::Unsupported | Outcome::Deferred
-                    ) {
-                        "prompt_submit_refused"
-                    } else {
-                        "prompt_submit_unreceived"
-                    },
+                    if unwritten { "prompt_submit_refused" } else { "prompt_submit_unreceived" },
                     Some(ticket),
                 );
             }

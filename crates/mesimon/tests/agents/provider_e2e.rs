@@ -252,9 +252,7 @@ fn codex_continuations_refresh_ticket_reads_and_hourly_cost_across_handover() {
                 Response::AgentTicket { ticket } if ticket.context.as_ref().and_then(|v| v.pct) == Some(pct)
                     && ticket.cost.as_ref().is_some_and(|v| v.tokens == total && v.unpriced == 0))
         });
-        let mut shim = Shim::start(&h.paths.orch_sock(), sa);
-        shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-        shim.notify("notifications/initialized");
+        let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
         let answer = shim.call_ok("get_ticket", json!({"key":key}));
         assert_eq!(answer["context"]["pct"], json!(pct));
         assert_eq!(answer["cost"]["tokens"], json!(total));
@@ -1424,21 +1422,7 @@ fn daemon_handover_keeps_sent_codex_prompt_held_without_pressing_enter_again() {
     h.codex_ready(&mut c, id);
     h.control(id, json!({"ack":false}));
     std::thread::sleep(Duration::from_millis(250));
-    assert!(matches!(
-        c.request(Command::PromptSession {
-            ticket,
-            text: "send exactly once".into(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: false,
-            uploads: Vec::new(),
-        }),
-        Response::Ok
-    ));
+    assert!(matches!(c.prompt(ticket, "send exactly once"), Response::Ok));
     wait_until(Duration::from_secs(10), "submitted native Enter awaiting acknowledgement", || {
         let record = session(&mut c, id);
         record.pending_submit && record.codex_submit_sent
@@ -1469,21 +1453,6 @@ fn fed(h: &Fixture, cmd: &str, ticket: ulid::Ulid) -> usize {
         .lines()
         .filter(|l| l.contains(&needle) && l.contains(&ticket.to_string()))
         .count()
-}
-
-fn steer(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> Response {
-    c.request(Command::PromptSession {
-        ticket,
-        text: text.into(),
-        queued: false,
-        immediately: false,
-        accept_plan: false,
-        plan: false,
-        tier: None,
-        recipient: None,
-        resend: false,
-        uploads: Vec::new(),
-    })
 }
 
 #[test]
@@ -1581,7 +1550,7 @@ fn codex_legacy_paste_and_enter_each_reach_side_after_the_last_screen_check() {
         });
         let armed = h.owner.dir.join("legacy-focus-arm");
         std::fs::write(&armed, phase).unwrap();
-        assert!(matches!(steer(&mut c, ticket, "LEGACY_WORDS"), Response::Ok));
+        assert!(matches!(c.prompt(ticket, "LEGACY_WORDS"), Response::Ok));
         let entered = h.owner.dir.join("legacy-focus-entered");
         wait_until(Duration::from_secs(5), "old writer is past its final sample", || {
             std::fs::read_to_string(&entered).is_ok_and(|s| s == phase)
@@ -1660,7 +1629,7 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
         session(&mut c, id).codex_has_side_chats
     });
     let before = bytes();
-    assert!(matches!(steer(&mut c, ticket, "BOUND_START"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "BOUND_START"), Response::Ok));
     // The file is published only after the daemon accepted the main screen
     // and saved the action. The relay cannot consume it until we release it.
     wait_until(Duration::from_secs(8), "accepted sample before start dispatch", || {
@@ -1675,7 +1644,7 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
     assert!(!session(&mut c, id).pending_submit);
     let turn = session(&mut c, id).codex_turn_id.unwrap();
     paint("main-before-steer", false, false, Some(&turn));
-    assert!(matches!(steer(&mut c, ticket, "BOUND_STEER"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "BOUND_STEER"), Response::Ok));
     wait_until(Duration::from_secs(8), "accepted sample before steer dispatch", || {
         mailbox.exists()
     });
@@ -1685,7 +1654,7 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
     });
     // This command is admitted with the narrow side chat already on screen.
     paint("side-before-steady-steer", true, true, Some(&turn));
-    assert!(matches!(steer(&mut c, ticket, "BOUND_STEADY_SIDE"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "BOUND_STEADY_SIDE"), Response::Ok));
     wait_until(Duration::from_secs(8), "steady side steer reached the bound turn", || {
         std::fs::read_to_string(&rpc).is_ok_and(|seen| seen.contains("BOUND_STEADY_SIDE"))
             && !session(&mut c, id).pending_submit
@@ -1701,7 +1670,7 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
     wait_until(Duration::from_secs(8), "main dialog painted", || {
         std::fs::read_to_string(&paints).is_ok_and(|seen| seen == "main-dialog-before-steer")
     });
-    match steer(&mut c, ticket, "BLOCKED_BY_MAIN_DIALOG") {
+    match c.prompt(ticket, "BLOCKED_BY_MAIN_DIALOG") {
         Response::Err { message } => {
             assert_eq!(message, mesimon_core::command::ANSWER_IN_PANE_FIRST)
         }
@@ -1710,7 +1679,7 @@ fn codex_bound_input_survives_a_focus_flip_after_the_accepted_main_sample() {
     paint("main-before-idle-shell", false, false, None);
     c.await_state(id, "idle again", |s| matches!(s, SessionState::Idle { .. }));
     let before_column = c.board().ticket(ticket).unwrap().column.clone();
-    assert!(matches!(steer(&mut c, ticket, "!pwd"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "!pwd"), Response::Ok));
     wait_until(Duration::from_secs(8), "accepted sample before shell dispatch", || {
         mailbox.exists()
     });
@@ -2084,8 +2053,8 @@ fn an_edited_codex_shell_line_releases_terminal_input_without_an_enter() {
     let ticket = ticket(&mut c, "shell input", None);
     let id = c.spawn_claude(ticket);
     h.codex_ready(&mut c, id);
-    assert!(matches!(steer(&mut c, ticket, "!"), Response::Err { .. }));
-    assert!(matches!(steer(&mut c, ticket, "!pwd"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "!"), Response::Err { .. }));
+    assert!(matches!(c.prompt(ticket, "!pwd"), Response::Ok));
     wait_until(Duration::from_secs(10), "command pasted", || input(&h, id).contains("pwd"));
     h.control(id, json!({"screen":"! pwd -P","cursor":[8,0]}));
     wait_until(Duration::from_secs(10), "the changed command returned to the person", || {
@@ -2116,7 +2085,7 @@ fn a_steer_goes_into_a_running_codex_turn_and_is_acked_by_the_runtime() {
         Response::AgentRaised { .. }
     ));
     let before = submits(&h, id);
-    assert!(matches!(steer(&mut c, ticket, "also check the docs"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "also check the docs"), Response::Ok));
     wait_until(Duration::from_secs(10), "the steer taken by the running turn", || {
         fed(&h, "codex_steered", ticket) == 1
     });
@@ -2130,7 +2099,7 @@ fn a_steer_goes_into_a_running_codex_turn_and_is_acked_by_the_runtime() {
     assert_eq!(record.codex_turn_id.as_deref(), Some("long-turn"));
     assert!(!record.pending_submit, "nothing parked for the turn's end");
     // The seat is free for the next steer straight away.
-    assert!(matches!(steer(&mut c, ticket, "and the changelog"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "and the changelog"), Response::Ok));
     wait_until(Duration::from_secs(10), "the second steer", || {
         fed(&h, "codex_steered", ticket) == 2
     });
@@ -2155,7 +2124,7 @@ fn a_steer_reads_past_a_redraw_and_a_missing_box_is_no_dialog() {
     );
     c.await_state(id, "the turn running", |s| *s == SessionState::Running);
     std::thread::sleep(Duration::from_millis(300));
-    match steer(&mut c, ticket, "words with no box") {
+    match c.prompt(ticket, "words with no box") {
         Response::Err { message } => {
             assert_eq!(message, mesimon_core::command::COMPOSER_NOT_FOUND)
         }
@@ -2172,7 +2141,7 @@ fn a_steer_reads_past_a_redraw_and_a_missing_box_is_no_dialog() {
     wait_until(Duration::from_secs(10), "the frame drawn with its cursor hidden", || {
         hidden.exists()
     });
-    assert!(matches!(steer(&mut c, ticket, "words past the redraw"), Response::Ok));
+    assert!(matches!(c.prompt(ticket, "words past the redraw"), Response::Ok));
     wait_until(Duration::from_secs(10), "the steer taken by the running turn", || {
         fed(&h, "codex_steered", ticket) == 1
     });
@@ -2199,7 +2168,7 @@ fn a_codex_dialog_refuses_a_steer_in_the_boards_words() {
     );
     c.await_state(id, "the turn running", |s| *s == SessionState::Running);
     std::thread::sleep(Duration::from_millis(300));
-    match steer(&mut c, ticket, "words for the box") {
+    match c.prompt(ticket, "words for the box") {
         Response::Err { message } => {
             assert_eq!(message, mesimon_core::command::ANSWER_IN_PANE_FIRST)
         }
@@ -2225,8 +2194,8 @@ fn an_unacked_codex_steer_is_pressed_once_and_given_up() {
     h.control(id, json!({"state":{"state":"running"},"turn_id":"quiet-turn","steer_ack":false}));
     c.await_state(id, "the turn running", |s| *s == SessionState::Running);
     let before = submits(&h, id);
-    assert!(matches!(steer(&mut c, ticket, "are you there"), Response::Ok));
-    match steer(&mut c, ticket, "a second while the first is owed") {
+    assert!(matches!(c.prompt(ticket, "are you there"), Response::Ok));
+    match c.prompt(ticket, "a second while the first is owed") {
         Response::Err { message } => assert!(message.contains("already waiting"), "{message}"),
         response => panic!("a second steer: {response:?}"),
     }
@@ -2334,21 +2303,7 @@ fn daemon_handover_keeps_unpasted_codex_words_and_sends_them_once() {
     wait_until(Duration::from_secs(10), "observation gates input", || {
         session(&mut c, id).observation_hold
     });
-    assert!(matches!(
-        c.request(Command::PromptSession {
-            ticket,
-            text: "handed over words".into(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: false,
-            uploads: Vec::new(),
-        }),
-        Response::Ok
-    ));
+    assert!(matches!(c.prompt(ticket, "handed over words"), Response::Ok));
     assert!(session(&mut c, id).pending_submit);
     c = h.restart(&mut c);
     let record = session(&mut c, id);
@@ -3133,9 +3088,7 @@ fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
     h.control(id,json!({"state":{"state":"idle","stop_reason":"end_turn"},"screen":"Original conversation\r\n› Ask Codex to do anything","cursor":[2,1]}));
     c.await_state(id, "original thread idle", |s| matches!(s, SessionState::Idle { .. }));
     let original = session(&mut c, id).codex_thread_id.unwrap();
-    let mut shim = Shim::start(&h.paths.orch_sock(), id);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), id);
     let raised=shim.call_ok("raise_hand",json!({"reason":"Which stock?","ask":{"kind":"question","why":"The total depends on the paper."},"operation":uuid::Uuid::new_v4()}));
     let words = "What does each paper cost?";
     let command = serde_json::from_value(

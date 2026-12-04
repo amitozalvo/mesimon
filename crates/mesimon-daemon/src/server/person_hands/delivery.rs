@@ -1,5 +1,6 @@
 //! An accepted batch lives on the ticket. Only the writer advances its state.
 //! The worker reads the named forge and pane before asking for permission to paste.
+use crate::server::mesophon::decisions::HandAuthority;
 use crate::server::*;
 use mesimon_core::person_hand::{AnswerInput, AskSpec, HandOperation, HandReceipt, Recipient};
 use ulid::Ulid;
@@ -148,13 +149,25 @@ impl Daemon {
         }
         for (t, op, _) in self.answer_operations("sending") {
             if let Some(b) = self.batch(t, op) {
-                if self.batch_authority(&b)
-                    != super::super::mesophon::decisions::HandAuthority::Elsewhere
-                {
+                if self.batch_authority(&b) != HandAuthority::Elsewhere {
                     self.set_batch(&b, "sending", "delivery_unknown", None);
                 }
             }
         }
+    }
+
+    /// Whether the batch's hands still stand at `status`.
+    fn batch_at(&self, ticket: Ulid, op: Uuid, status: &str) -> bool {
+        self.board.ticket(ticket).is_some_and(|t| {
+            t.open_hands.iter().any(|h| {
+                h.status == status && h.responses.last().is_some_and(|r| r.operation == op)
+            })
+        })
+    }
+
+    /// The batch a parked Codex answer owes `id`, if any.
+    fn owed_hand_op(&self, id: Uuid) -> Option<Uuid> {
+        self.owed.get(&id)?.hand_answer.as_ref().map(|(op, _)| *op)
     }
 
     fn answer_operations(&self, status: &str) -> Vec<(Ulid, Uuid, u64)> {
@@ -173,11 +186,24 @@ impl Daemon {
         ops
     }
 
-    fn batch_authority(&self, b: &Batch) -> super::super::mesophon::decisions::HandAuthority {
-        use super::super::mesophon::decisions::HandAuthority;
+    fn batch_authority(&self, b: &Batch) -> HandAuthority {
         b.origin
             .as_ref()
             .map_or(HandAuthority::Allowed, |origin| self.paired_hand_authority(b.ticket, origin))
+    }
+
+    /// Whether a queued batch may go from here now. A revoked one is given
+    /// back to the person (`revoke_hand_answer`); a held one, or another
+    /// computer's, waits.
+    fn queued_batch_allowed(&mut self, b: &Batch) -> bool {
+        match self.batch_authority(b) {
+            HandAuthority::Allowed => true,
+            HandAuthority::Revoked => {
+                self.revoke_hand_answer(b, "queued");
+                false
+            }
+            HandAuthority::Held | HandAuthority::Elsewhere => false,
+        }
     }
 
     // Restore a queued, revoked decision to the person. Keep the old operation
@@ -223,13 +249,10 @@ impl Daemon {
         {
             return false;
         }
-        self.board.ticket(ticket).is_some_and(|t| {
-            t.open_hands.iter().any(|h| {
-                h.status == "sending" && h.responses.last().is_some_and(|r| r.operation == op)
-            })
-        }) && self.asker_available(&b)
+        self.batch_at(ticket, op, "sending")
+            && self.asker_available(&b)
             && self.board.session(b.dest.session).is_some_and(|s| s.pane_key == b.pane)
-            && self.batch_authority(&b) == super::super::mesophon::decisions::HandAuthority::Allowed
+            && self.batch_authority(&b) == HandAuthority::Allowed
     }
 
     pub(in crate::server) fn paired_owed_hand(&self, session: Uuid) -> Option<(Ulid, Uuid)> {
@@ -314,7 +337,6 @@ impl Daemon {
         for (t, op, _) in self.answer_operations("sending") {
             let Some(b) = self.batch(t, op) else { continue };
             let expired = !self.answer_in_window(op);
-            use super::super::mesophon::decisions::HandAuthority;
             let authority = self.batch_authority(&b);
             if matches!(authority, HandAuthority::Elsewhere | HandAuthority::Held) {
                 // A held remote operation keeps its durable status. Once the
@@ -363,14 +385,8 @@ impl Daemon {
         }
         for (t, op, _) in self.answer_operations("queued") {
             let Some(b) = self.batch(t, op) else { continue };
-            use super::super::mesophon::decisions::HandAuthority;
-            match self.batch_authority(&b) {
-                HandAuthority::Allowed => {}
-                HandAuthority::Revoked => {
-                    self.revoke_hand_answer(&b, "queued");
-                    continue;
-                }
-                HandAuthority::Held | HandAuthority::Elsewhere => continue,
+            if !self.queued_batch_allowed(&b) {
+                continue;
             }
             // The asker runs on another of the person's computers (T-1612
             // D2): the answer is that computer's to deliver.
@@ -412,13 +428,8 @@ impl Daemon {
     pub(in crate::server) fn answer_targets_read(&mut self, b: Batch, ok: bool) {
         self.answer_forge_reads.remove(&(b.dest.session, b.operation));
         if !self.ready_for_answer(&b)
-            || !self.board.ticket(b.ticket).is_some_and(|t| {
-                t.open_hands.iter().any(|h| {
-                    h.status == "queued"
-                        && h.responses.last().is_some_and(|r| r.operation == b.operation)
-                })
-            })
-            || self.batch_authority(&b) != super::super::mesophon::decisions::HandAuthority::Allowed
+            || !self.batch_at(b.ticket, b.operation, "queued")
+            || self.batch_authority(&b) != HandAuthority::Allowed
         {
             return;
         }
@@ -496,23 +507,12 @@ impl Daemon {
     }
 
     pub(in crate::server) fn answer_probed(&mut self, b: Batch, key: Option<String>, probe: Probe) {
-        if !self.board.ticket(b.ticket).is_some_and(|t| {
-            t.open_hands.iter().any(|h| {
-                h.status == "queued"
-                    && h.responses.last().is_some_and(|r| r.operation == b.operation)
-            })
-        }) {
+        if !self.batch_at(b.ticket, b.operation, "queued") {
             return;
         }
         let id = b.dest.session;
-        use super::super::mesophon::decisions::HandAuthority;
-        match self.batch_authority(&b) {
-            HandAuthority::Allowed => {}
-            HandAuthority::Revoked => {
-                self.revoke_hand_answer(&b, "queued");
-                return;
-            }
-            HandAuthority::Held | HandAuthority::Elsewhere => return,
+        if !self.queued_batch_allowed(&b) {
+            return;
         }
         if !self.ready_for_answer(&b) || self.board.session(id).is_none_or(|s| s.pane_key != key) {
             return;
@@ -619,9 +619,7 @@ impl Daemon {
 
     fn cancel_codex_answer(&mut self, b: &Batch) {
         let id = b.dest.session;
-        if self.owed.get(&id).and_then(|o| o.hand_answer.as_ref().map(|(op, _)| *op))
-            == Some(b.operation)
-        {
+        if self.owed_hand_op(id) == Some(b.operation) {
             self.codex_input_due.remove(&id);
             self.drop_owed(id);
             if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == id) {
@@ -646,7 +644,6 @@ impl Daemon {
             self.drop_owed(id);
             return false;
         };
-        use super::super::mesophon::decisions::HandAuthority;
         let authority = self.batch_authority(&b);
         if authority == HandAuthority::Held {
             return false;
@@ -671,10 +668,7 @@ impl Daemon {
     }
 
     pub(in crate::server) fn fail_parked_answer(&mut self, id: Uuid) -> bool {
-        let Some(op) = self.owed.get(&id).and_then(|o| o.hand_answer.as_ref().map(|(op, _)| *op))
-        else {
-            return false;
-        };
+        let Some(op) = self.owed_hand_op(id) else { return false };
         let Some(b) = self.owed.get(&id).and_then(|o| self.batch(o.ticket, op)) else {
             return false;
         };
@@ -685,7 +679,6 @@ impl Daemon {
     }
 
     pub(in crate::server) fn answer_unknown(&mut self, b: Batch) {
-        use super::super::mesophon::decisions::HandAuthority;
         if self.awaiting_hand_input.contains(&b.operation) {
             match self.batch_authority(&b) {
                 HandAuthority::Revoked => {
@@ -774,11 +767,7 @@ impl Daemon {
                             })
                         })
                 });
-            if exact
-                || (codex
-                    && self.owed.get(&id).and_then(|o| o.hand_answer.as_ref().map(|(op, _)| *op))
-                        == Some(op))
-            {
+            if exact || (codex && self.owed_hand_op(id) == Some(op)) {
                 self.set_batch(&b, "sending", "received", None);
                 self.answer_attempts.remove(&op);
             }

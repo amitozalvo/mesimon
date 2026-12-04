@@ -124,10 +124,29 @@ impl ChangeSheet {
         out
     }
 
+    /// Whether change `i`'s file is not read yet (`pending`).
+    pub fn waits(&self, i: usize) -> bool {
+        self.pending.get(i).copied().unwrap_or(false)
+    }
+
+    /// Whether Apply would keep change `i` (`keep`).
+    pub fn kept(&self, i: usize) -> bool {
+        self.keep.get(i).copied().unwrap_or(false)
+    }
+
+    /// The changes Space on `item` reaches: a group's, or one change.
+    pub fn reach(&self, item: Option<Item>) -> Option<Vec<usize>> {
+        match item? {
+            Item::Group(g) => Some(self.groups[g].changes.clone()),
+            Item::Change(i) => Some(vec![i]),
+            _ => None,
+        }
+    }
+
     /// Change `i`'s status, `Open` while its file is not read: a file
     /// never read has not changed since.
     pub fn status(&self, i: usize, w: &proposal::World<'_>) -> Status {
-        if self.pending.get(i).copied().unwrap_or(false) {
+        if self.waits(i) {
             Status::Open
         } else {
             proposal::status(&self.proposal, i, w)
@@ -147,7 +166,7 @@ impl ChangeSheet {
         if matches!(status, Status::Held(_)) {
             return Tick::Held;
         }
-        if self.pending.get(i).copied().unwrap_or(false) {
+        if self.waits(i) {
             return if self.proposal.is_skipped(i) { Tick::Skipped } else { Tick::Kept };
         }
         match self.verdict(i) {
@@ -161,7 +180,7 @@ impl ChangeSheet {
     /// Whether Space reaches change `i`: never one the board holds, nor
     /// one leaning on a change that is not applied (W6).
     pub fn tickable(&self, i: usize, status: &Status) -> bool {
-        if self.pending.get(i).copied().unwrap_or(false) {
+        if self.waits(i) {
             return true;
         }
         !matches!(status, Status::Held(_))
@@ -173,7 +192,7 @@ impl ChangeSheet {
     /// skipped one included, so the crown hears them as skipped.
     pub fn keep_keys(&self) -> Vec<String> {
         (0..self.proposal.changes.len())
-            .filter(|i| self.keep.get(*i).copied().unwrap_or(false))
+            .filter(|&i| self.kept(i))
             .map(|i| self.proposal.key(i))
             .collect()
     }
@@ -185,7 +204,7 @@ impl ChangeSheet {
         for (i, v) in self.plan.verdicts.iter().enumerate() {
             match v {
                 // A file not read yet holds nothing: it is checked once read.
-                Verdict::Held(_) if self.pending.get(i).copied().unwrap_or(false) => c.0 += 1,
+                Verdict::Held(_) if self.waits(i) => c.0 += 1,
                 Verdict::Apply | Verdict::AlreadySo => c.0 += 1,
                 // Left out by the board, not the person: held.
                 Verdict::Skipped if !self.proposal.is_skipped(i) => c.2 += 1,
@@ -270,11 +289,7 @@ impl App {
             self.change_replan();
             return;
         }
-        let Some(h) =
-            self.board.ticket(ticket).and_then(|t| t.open_hands.iter().find(|h| h.id == id))
-        else {
-            return;
-        };
+        let Some(h) = self.ticket_hand(ticket, &id) else { return };
         if !proposals::live(h) || h.revision != revision {
             return;
         }
@@ -302,13 +317,12 @@ impl App {
         let c = s.change.as_ref()?;
         c.groups.iter().position(|g| {
             g.doc()
-                && g.changes.iter().any(|i| {
-                    let pending = c.pending.get(*i).copied().unwrap_or(false);
+                && g.changes.iter().any(|&i| {
                     // A file already as proposed has nothing to read.
-                    c.keep.get(*i).copied().unwrap_or(false)
-                        && (pending
-                            || (!matches!(c.verdict(*i), Some(Verdict::AlreadySo))
-                                && !self.change_read(s, *i)))
+                    c.kept(i)
+                        && (c.waits(i)
+                            || (!matches!(c.verdict(i), Some(Verdict::AlreadySo))
+                                && !self.change_read(s, i)))
                 })
         })
     }
@@ -357,12 +371,8 @@ impl App {
     /// What Space does on the cursor's row: `skip`, `keep`, or nothing.
     pub(crate) fn change_space_word(&self, s: &Sheet) -> &'static str {
         let Some(c) = s.change.as_ref() else { return "" };
+        let Some(reach) = c.reach(Self::change_item(s)) else { return "" };
         let w = self.proposal_world();
-        let reach: Vec<usize> = match Self::change_item(s) {
-            Some(Item::Group(g)) => c.groups[g].changes.clone(),
-            Some(Item::Change(i)) => vec![i],
-            _ => return "",
-        };
         let tickable: Vec<usize> =
             reach.into_iter().filter(|i| c.tickable(*i, &c.status(*i, &w))).collect();
         if tickable.is_empty() {
@@ -383,12 +393,8 @@ impl App {
             return;
         }
         let Some(c) = s.change.as_ref() else { return };
+        let Some(reach) = c.reach(Self::change_item(s)) else { return };
         let w = self.proposal_world();
-        let reach: Vec<usize> = match Self::change_item(s) {
-            Some(Item::Group(g)) => c.groups[g].changes.clone(),
-            Some(Item::Change(i)) => vec![i],
-            _ => return,
-        };
         let mut next = c.proposal.clone();
         if word == "skip" {
             for i in reach {
@@ -401,8 +407,7 @@ impl App {
             // comes back with it (a new column and its settings).
             let mut kept_now = std::collections::BTreeSet::new();
             for i in reach {
-                let pending = c.pending.get(i).copied().unwrap_or(false);
-                let free = pending || !matches!(c.status(i, &w), Status::Held(_));
+                let free = c.waits(i) || !matches!(c.status(i, &w), Status::Held(_));
                 let parents = proposal::parents(&c.proposal, i)
                     .into_iter()
                     .all(|k| c.lands(k) || kept_now.contains(&k));

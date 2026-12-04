@@ -3,13 +3,6 @@
 //! lit), and the agent's next raise renews it under its id, however made.
 use super::*;
 
-fn call(d: &mut Daemon, principal: Principal, wire: Value) -> Value {
-    let (stream, _peer) = UnixStream::pair().unwrap();
-    let command = serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{wire}: {e}"));
-    serde_json::to_value(d.handle(Envelope { principal, command }, &Arc::new(Mutex::new(stream))))
-        .unwrap()
-}
-
 fn clarify(t: ulid::Ulid, id: &str, revision: u64, note: Option<&str>) -> Value {
     let mut a = json!({"id":id,"revision":revision,"kind":"clarify","text":"Which warehouse?"});
     if let Some(n) = note {
@@ -35,6 +28,13 @@ fn hand<'a>(d: &'a Daemon, t: ulid::Ulid, id: &str) -> &'a mesimon_core::person_
     d.board.ticket(t).unwrap().open_hands.iter().find(|h| h.id == id).expect("open")
 }
 
+/// The question back arrived: the hand waits on its agent.
+fn arrived(d: &mut Daemon, t: ulid::Ulid, id: &str) {
+    let mut hands = d.board.ticket(t).unwrap().person_hands();
+    hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = "waiting".into();
+    d.save_person_hands(t, hands).unwrap();
+}
+
 #[test]
 fn a_question_back_gives_a_plain_hand_to_its_agent_and_its_raise_renews_it() {
     with_hand(|d, t, s| {
@@ -54,9 +54,7 @@ fn a_question_back_gives_a_plain_hand_to_its_agent_and_its_raise_renews_it() {
         let lower = json!({"cmd":"lower_hand_by_id","ticket":t,"hand":id});
         failed(&call(d, Principal::Local, lower), "on the way");
         // Arrived: the agent holds it; the same words raised again renew it.
-        let mut hands = d.board.ticket(t).unwrap().person_hands();
-        hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = "waiting".into();
-        d.save_person_hands(t, hands).unwrap();
+        arrived(d, t, &id);
         let r = d.edit_person_hand(
             &Principal::Agent { session: s },
             t,
@@ -93,10 +91,7 @@ fn an_ask_renews_a_waiting_plain_hand_into_itself_and_new_words_renew_it_too() {
         for typed in [false, true] {
             let id = plain(d, t, s, &format!("Ship? {typed}"));
             assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
-            let mut hands = d.board.ticket(t).unwrap().person_hands();
-            hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status =
-                "waiting".into();
-            d.save_person_hands(t, hands).unwrap();
+            arrived(d, t, &id);
             let renewed = if typed {
                 call(
                     d,
@@ -135,9 +130,7 @@ fn a_crown_watching_since_the_raise_never_takes_its_renewal() {
         d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
         let id = plain(d, t, s, "Ship?");
         assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
-        let mut hands = d.board.ticket(t).unwrap().person_hands();
-        hands.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = "waiting".into();
-        d.save_person_hands(t, hands).unwrap();
+        arrived(d, t, &id);
         // The crown watches the ticket now: a fresh raise would be its, but
         // the renewal of the person's hand stays the person's.
         let crown = ulid::Ulid::from(2u128);

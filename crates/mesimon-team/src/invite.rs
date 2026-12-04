@@ -17,7 +17,57 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// Crockford base32: the letters an invite or a link code is typed in.
+pub(crate) const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Twenty bytes as 32 letters in groups of four, dash between groups.
+pub(crate) fn encode_groups(bytes: &[u8; 20], out: &mut String) {
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    let mut written = 0;
+    for &byte in bytes {
+        acc = (acc << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            if written > 0 && written % 4 == 0 {
+                out.push('-');
+            }
+            out.push(ALPHABET[((acc >> bits) & 31) as usize] as char);
+            written += 1;
+        }
+    }
+}
+
+/// The twenty bytes of exactly 32 letters, lenient on what people type:
+/// case, dashes, spaces, and the Crockford look-alikes (`O`→`0`, `I`/`L`→`1`).
+pub(crate) fn decode_groups(text: &str) -> Option<[u8; 20]> {
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    let mut bytes = Vec::with_capacity(20);
+    let mut count = 0;
+    for c in text.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        let c = match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        let value = ALPHABET.iter().position(|a| *a as char == c)?;
+        acc = (acc << 5) | value as u32;
+        bits += 5;
+        count += 1;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    let out = <[u8; 20]>::try_from(bytes.as_slice()).ok().filter(|_| count == 32);
+    bytes.zeroize();
+    out
+}
 
 /// The relay computes this over a redeemed claim id to find the invite.
 pub fn hash_secret(claim_id: &[u8; 12]) -> [u8; 32] {
@@ -110,53 +160,14 @@ impl InviteCode {
         bytes[..12].copy_from_slice(&self.secret);
         bytes[12..].copy_from_slice(&self.owner_hint);
         let mut out = String::with_capacity(39);
-        let mut acc: u32 = 0;
-        let mut bits = 0;
-        let mut written = 0;
-        for byte in bytes {
-            acc = (acc << 8) | u32::from(byte);
-            bits += 8;
-            while bits >= 5 {
-                bits -= 5;
-                if written > 0 && written % 4 == 0 {
-                    out.push('-');
-                }
-                out.push(ALPHABET[((acc >> bits) & 31) as usize] as char);
-                written += 1;
-            }
-        }
+        encode_groups(&bytes, &mut out);
         out
     }
 
     /// Lenient on what people type: case, dashes, spaces, and the Crockford
     /// look-alikes (`O`→`0`, `I`/`L`→`1`) are all accepted.
     pub fn parse(text: &str) -> Result<Self, InviteError> {
-        let mut acc: u32 = 0;
-        let mut bits = 0;
-        let mut bytes = Vec::with_capacity(20);
-        let mut count = 0;
-        for c in text.chars() {
-            if c == '-' || c.is_whitespace() {
-                continue;
-            }
-            let c = match c.to_ascii_uppercase() {
-                'O' => '0',
-                'I' | 'L' => '1',
-                c => c,
-            };
-            let value =
-                ALPHABET.iter().position(|a| *a as char == c).ok_or(InviteError::Malformed)?;
-            acc = (acc << 5) | value as u32;
-            bits += 5;
-            count += 1;
-            if bits >= 8 {
-                bits -= 8;
-                bytes.push(((acc >> bits) & 0xff) as u8);
-            }
-        }
-        if count != 32 || bytes.len() != 20 {
-            return Err(InviteError::Malformed);
-        }
+        let mut bytes = decode_groups(text).ok_or(InviteError::Malformed)?;
         let mut secret = [0u8; 12];
         let mut owner_hint = [0u8; 8];
         secret.copy_from_slice(&bytes[..12]);

@@ -20,11 +20,7 @@ pub const HEARTBEAT_MS: u64 = 30_000;
 pub const MAX_RUNS: usize = 256;
 pub const MAX_OBJECT_BYTES: usize = 32 * 1024;
 
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+pub use mesimon_core::clock::now_ms;
 
 /// The computer wrote its presence in the last 90 seconds. A clock ahead of
 /// this one's reads awake, never as a presence from the future that would

@@ -164,18 +164,23 @@ pub(crate) fn artifact_view(screen: &str, request: &str) -> Option<ArtifactView>
 /// rule, a panel, a busy footer or a mode that does not review. Read from
 /// the tail, so an older composer box in scrollback cannot stand in for it.
 pub(crate) fn survey_has_review(screen: &str) -> bool {
-    let rows: Vec<_> = screen.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
-    survey_at_tail(&rows)
-        .is_some_and(|i| i > 0 && rows[i - 1] == "1 artifact · /artifact to review")
+    survey_over_review(&rows(screen)).is_some()
 }
 
 fn survey_view(screen: &str) -> Option<ArtifactView> {
-    let rows: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let at = survey_at_tail(&rows)?;
-    (at > 0
-        && rows[at - 1] == "1 artifact · /artifact to review"
-        && !has_non_review_mode_badge(&rows[at + 2..]))
-    .then_some(ArtifactView::Survey)
+    let rows = rows(screen);
+    let at = survey_over_review(&rows)?;
+    (!has_non_review_mode_badge(&rows[at + 2..])).then_some(ArtifactView::Survey)
+}
+
+/// A screen's non-blank rows, trimmed.
+fn rows(screen: &str) -> Vec<&str> {
+    screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+}
+
+/// `survey_at_tail` under the one review's count.
+fn survey_over_review(rows: &[&str]) -> Option<usize> {
+    survey_at_tail(rows).filter(|&i| i > 0 && rows[i - 1] == "1 artifact · /artifact to review")
 }
 
 /// The survey's two rows at the very end of the screen with at most three
@@ -206,8 +211,7 @@ fn survey_at_tail(rows: &[&str]) -> Option<usize> {
 /// eaten, and its `0` skips it). Any mode badge may stand under it: an
 /// idle seat is in any mode.
 pub(crate) fn survey_on_screen(screen: &str) -> bool {
-    let rows: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    survey_at_tail(&rows).is_some()
+    survey_at_tail(&rows(screen)).is_some()
 }
 
 fn composer_view(screen: &str, request: &str) -> Option<ArtifactView> {

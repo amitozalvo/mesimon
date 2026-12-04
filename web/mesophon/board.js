@@ -1,5 +1,5 @@
 // The bounded host projection and local list preferences, one instance per board.
-import { LEDGER, TIES, claimsHolder, claimsOf, ledgerOf, withClaims } from "./cluster.js";
+import { LEDGER, TIES, claimsHolder, claimsOf, isMoment, ledgerOf, withClaims } from "./cluster.js";
 // A remembered crown carries only this board-owned vocabulary. No pane or
 // ticket text and no clock enter saved storage with the reason.
 const wakeReasons = new Set([
@@ -316,12 +316,12 @@ export class BoardState {
         // Which computer holds its session (T-1628), so a cold reload
         // routes as the daemons said.
         ...(typeof holder_device === "string" && /^[0-9a-f]+$/i.test(holder_device) && { holder_device }),
-        ...(Number.isFinite(holder_since_ms) && holder_since_ms > 0 && { holder_since_ms }),
+        ...(isMoment(holder_since_ms) && { holder_since_ms }),
         // When that claim was observed (T-1670), where another memory lent it.
-        ...(Number.isFinite(holder_at) && holder_at > 0 && { holder_at }),
+        ...(isMoment(holder_at) && { holder_at }),
         // When its seat or worktree was observed (T-1678, T-1682), where not
         // when its claim was.
-        ...(agent && Number.isFinite(seat_at) && seat_at > 0 && { seat_at }),
+        ...(agent && isMoment(seat_at) && { seat_at }),
         ...keptWorkspaceTime(workspace, workspace_at, seat_at),
         ...keptTies(holder_ties),
         // Who wears the crown is a fact of the board (T-623); what it last
@@ -347,15 +347,15 @@ export class BoardState {
 
 // A legacy seatless card can carry a workspace dated only by seat_at.
 const keptWorkspaceTime = (workspace, timestamp, legacy) => {
-  const at = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : legacy;
-  return workspace && Number.isFinite(at) && at > 0 ? { workspace_at: at } : {};
+  const at = isMoment(timestamp) ? timestamp : legacy;
+  return workspace && isMoment(at) ? { workspace_at: at } : {};
 };
 
 const keptClaim = (c) => ({
   holder_device: c.holder_device,
-  ...(Number.isFinite(c.holder_since_ms) && c.holder_since_ms > 0 && { holder_since_ms: c.holder_since_ms }),
-  ...(Number.isFinite(c.holder_at) && c.holder_at > 0 && { holder_at: c.holder_at }),
-  ...((c.agent || c.stopped) && Number.isFinite(c.seat_at) && c.seat_at > 0 && { seat_at: c.seat_at }),
+  ...(isMoment(c.holder_since_ms) && { holder_since_ms: c.holder_since_ms }),
+  ...(isMoment(c.holder_at) && { holder_at: c.holder_at }),
+  ...((c.agent || c.stopped) && isMoment(c.seat_at) && { seat_at: c.seat_at }),
   ...keptWorkspaceTime(c.workspace, c.workspace_at, c.seat_at),
   // In the seat's order (`SEAT`), as a claim is recorded.
   ...((c.agent || c.stopped) && { agent: keptAgent(c.agent || c.stopped) }),

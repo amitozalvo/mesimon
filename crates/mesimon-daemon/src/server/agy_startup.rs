@@ -699,15 +699,10 @@ impl Daemon {
             // seat serves; the phone's delivery is kept.
             rec.pending_submit = true;
             if let Some(owed) = self.owed.get_mut(&id) {
-                if owed.parked.is_none() {
-                    owed.parked = owed.sent.take();
-                }
-                owed.sent = None;
-                owed.sent_at = None;
                 // Parked words have no give-up clock (T-1674, Astra round 8
                 // H4a), as a launch entry's: the paste's would drop them, and
                 // the phone's delivery with them, while the seat still holds.
-                owed.expires = None;
+                owed.repark();
                 let now = now_ms();
                 owed.next_press = Some(now + SUBMIT_RETRY_MS);
                 owed.ready_by = Some(now + composer_wait_ms());

@@ -4322,20 +4322,16 @@ impl App {
             &self.crown_acts.all(),
             ticket,
             |id| {
-                self.board
-                    .ticket(id)
-                    .map(|t| crate::transcript::ResolvedSubject {
-                        key: t.short_key.clone(),
-                        title: t.title.clone(),
-                        show_title: false,
-                    })
-                    .or_else(|| {
-                        self.cached_ticket(id).map(|k| crate::transcript::ResolvedSubject {
-                            key: k.key.clone(),
-                            title: k.title.clone(),
-                            show_title: false,
-                        })
-                    })
+                // The board's ticket, else an archived one the key cache found.
+                let (key, title) = match self.board.ticket(id) {
+                    Some(t) => (&t.short_key, &t.title),
+                    None => self.cached_ticket(id).map(|k| (&k.key, &k.title))?,
+                };
+                Some(crate::transcript::ResolvedSubject {
+                    key: key.clone(),
+                    title: title.clone(),
+                    show_title: false,
+                })
             },
         )
     }
@@ -4891,48 +4887,38 @@ impl App {
     pub(crate) fn shin_crown(&self, ticket: ulid::Ulid) -> crate::creature::Crown {
         use crate::creature::{Crown, CROWN_ACT_MS, CROWN_STRUCK_MS};
         let now = (self.now)();
+        // The age of the newest of `seen` still within `course`.
+        let newest = |seen: &mut dyn Iterator<Item = u64>, course: u64| {
+            seen.map(|seen| now.saturating_sub(seen)).filter(|&ms| ms < course).min()
+        };
+        let mut touched = self
+            .strikes
+            .iter()
+            .filter(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket))
+            .map(|s| s.seen);
         if !self.board.is_crowned(ticket) {
             if let Some(ms) = self.uncrowning_ms(ticket) {
                 return Crown::Going(ms);
             }
             // The crown's touch strikes a worker's shin (T-1575).
-            return self
-                .strikes
-                .iter()
-                .filter(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket))
-                .map(|s| now.saturating_sub(s.seen))
-                .filter(|&ms| ms < CROWN_STRUCK_MS)
-                .min()
-                .map_or(Crown::Off, Crown::Hit);
+            return newest(&mut touched, CROWN_STRUCK_MS).map_or(Crown::Off, Crown::Hit);
         }
         if let Some(ms) = self.crowning_ms(ticket) {
             return Crown::Coming(ms);
         }
-        let thrown = self
+        let mut thrown = self
             .strikes
             .iter()
             .filter(|s| s.from == Some(ticket) && s.target != ticket)
             .map(|s| s.seen)
-            .chain(self.link_strikes.iter().filter(|s| s.up).map(|s| s.seen))
-            .map(|seen| now.saturating_sub(seen))
-            .filter(|&ms| ms < CROWN_ACT_MS)
-            .min()
-            .map(Crown::Acting);
-        let struck = self
-            .strikes
-            .iter()
-            .filter(|s| s.target == ticket && s.from.is_some_and(|f| f != ticket))
-            .map(|s| s.seen)
-            .chain(self.link_strikes.iter().filter(|s| !s.up).map(|s| s.seen))
-            .map(|seen| now.saturating_sub(seen))
-            .filter(|&ms| ms < CROWN_STRUCK_MS)
-            .min()
-            .map(Crown::Struck);
-        let age = |c: &Crown| match *c {
-            Crown::Acting(ms) | Crown::Struck(ms) => ms,
-            _ => u64::MAX,
-        };
-        thrown.into_iter().chain(struck).min_by_key(age).unwrap_or(Crown::On)
+            .chain(self.link_strikes.iter().filter(|s| s.up).map(|s| s.seen));
+        let mut struck = touched.chain(self.link_strikes.iter().filter(|s| !s.up).map(|s| s.seen));
+        match (newest(&mut thrown, CROWN_ACT_MS), newest(&mut struck, CROWN_STRUCK_MS)) {
+            (Some(thrown), Some(struck)) if struck < thrown => Crown::Struck(struck),
+            (Some(thrown), _) => Crown::Acting(thrown),
+            (None, Some(struck)) => Crown::Struck(struck),
+            (None, None) => Crown::On,
+        }
     }
 
     /// A ticket page's shin plays a bolt's jolt (T-1575): the page's fast
@@ -11670,10 +11656,9 @@ impl App {
             }
             _ => String::new(),
         };
-        let shared_cs = col
-            .and_then(|c| self.pair_upper_of(&c.name))
-            .map_or_else(|| cs.clone(), |u| u.settings.clone());
+        let shared_cs = col.and_then(|c| self.pair_upper_of(&c.name)).map_or(&cs, |u| &u.settings);
         let col_tickets = col.map(|c| self.board.column_tickets(&c.name)).unwrap_or_default();
+        let (crown_ghost_previewed, crown_ghost_refused) = self.ghost_hints();
         // The picker, when it is up: how many rows it has and which half of
         // the board it is over. Every `Scope::Search` binding gates on
         // `searching`, so a bare `Ctx` hints none of them.
@@ -11858,8 +11843,8 @@ impl App {
                 if n.artifact.as_ref().and_then(|a| a.opens.agy_file()).is_some()),
             sel_crown_doc: matches!(row, Some(RailRow::CrownDoc(_))),
             sel_crown_ghost: matches!(row, Some(RailRow::CrownGhost(_))),
-            crown_ghost_previewed: self.ghost_hints().0,
-            crown_ghost_refused: self.ghost_hints().1,
+            crown_ghost_previewed,
+            crown_ghost_refused,
             // A start parked behind its worktree (T-1156) has had its press:
             // the row's Enter waits for the agent the launch is making.
             sel_new_agent: matches!(row, Some(RailRow::NewAgent)) && !launching,
@@ -21904,7 +21889,6 @@ impl App {
                 c.place(v.offset)
             })
             .flatten();
-        self.return_dropped.set(false);
         // A move made before the hands is not one made on them.
         self.preview.moved.set(false);
         if follows || at.is_some() {
@@ -22378,11 +22362,7 @@ impl App {
                     }
                     LinkTarget::File { path: full, line }
                 }
-                pr_preview::Resolution::Plain => return None,
-                pr_preview::Resolution::Resolved(id) => LinkTarget::Url(id.url()),
-                pr_preview::Resolution::Unresolved(reason) => {
-                    LinkTarget::UnresolvedPr { spelling: reference.spelling.clone(), reason }
-                }
+                resolution => resolution.target(reference)?,
             },
             Found::Ticket(key) => {
                 // The board's ticket, else an archived one the key cache

@@ -22,6 +22,7 @@ use mesimon_core::team::{
     ATTACHMENT_CHUNK_BYTES,
 };
 use mesimon_team::crypto::{DeviceId, ObjectId};
+use mesimon_team::hex;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -92,7 +93,7 @@ pub fn manifest(meta: &Attachment, bytes: &[u8]) -> SharedAttachmentManifest {
         name,
         content_type,
         size: bytes.len() as u64,
-        sha256: encode_hex(&Sha256::digest(bytes)),
+        sha256: hex::encode(&Sha256::digest(bytes)),
         chunks: chunk_count(bytes.len()),
     }
 }
@@ -111,7 +112,7 @@ pub fn read_manifest(m: &SharedAttachmentManifest) -> Option<Named> {
     if size > MAX_BYTES || m.chunks == 0 || m.chunks > MAX_CHUNKS || m.chunks != chunk_count(size) {
         return None;
     }
-    let sha256 = decode_hex(&m.sha256).and_then(|b| <[u8; 32]>::try_from(b).ok())?;
+    let sha256 = hex::decode_vec(&m.sha256).and_then(|b| <[u8; 32]>::try_from(b).ok())?;
     let (id, file) = match m.name.split_once('/') {
         Some((id, name)) => {
             let name = name.to_owned();
@@ -137,7 +138,7 @@ pub fn chunk_body(m: &SharedAttachmentManifest, bytes: &[u8], index: u16) -> Rec
     RecordBody::new(SharedObject::AttachmentChunk(SharedAttachmentChunk {
         manifest: m.sha256.clone(),
         index,
-        data: encode_hex(&bytes[start.min(end)..end]),
+        data: hex::encode(&bytes[start.min(end)..end]),
     }))
 }
 
@@ -158,9 +159,9 @@ pub fn stage(
     author: DeviceId,
     chunk: &SharedAttachmentChunk,
 ) -> Result<()> {
-    let data = decode_hex(&chunk.data).context("a chunk's bytes are not hex")?;
+    let data = hex::decode_vec(&chunk.data).context("a chunk's bytes are not hex")?;
     anyhow::ensure!(data.len() <= ATTACHMENT_CHUNK_BYTES, "a chunk is too large");
-    let sha = decode_hex(&chunk.manifest)
+    let sha = hex::decode_vec(&chunk.manifest)
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
         .context("a chunk names no digest")?;
     let mut bytes = Vec::with_capacity(16 + 32 + 2 + data.len());
@@ -244,32 +245,6 @@ pub fn discard(dir: &Path, note_author: DeviceId, m: &SharedAttachmentManifest) 
     }
 }
 
-pub fn encode_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(DIGITS[usize::from(b >> 4)]);
-        out.push(DIGITS[usize::from(b & 15)]);
-    }
-    String::from_utf8(out).expect("hex is ascii")
-}
-
-pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    fn nibble(c: u8) -> Option<u8> {
-        match c {
-            b'0'..=b'9' => Some(c - b'0'),
-            b'a'..=b'f' => Some(c - b'a' + 10),
-            b'A'..=b'F' => Some(c - b'A' + 10),
-            _ => None,
-        }
-    }
-    let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
-    if !remainder.is_empty() {
-        return None;
-    }
-    pairs.iter().map(|&[hi, lo]| Some(nibble(hi)? << 4 | nibble(lo)?)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,7 +313,7 @@ mod tests {
         );
         // Bytes that do not hash to the manifest are refused.
         let mut forged = c.clone();
-        forged.data = encode_hex(&vec![7u8; ATTACHMENT_CHUNK_BYTES]);
+        forged.data = hex::encode(&vec![7u8; ATTACHMENT_CHUNK_BYTES]);
         stage(dir.path(), chunk_object(author, &named.sha256, 0), author, &forged).unwrap();
         assert!(assemble(dir.path(), author, &m, |_| false).is_err());
     }
@@ -356,7 +331,7 @@ mod tests {
         ] {
             assert!(read_manifest(&bad).is_none(), "{bad:?}");
         }
-        assert_eq!(decode_hex(&encode_hex(&[0, 1, 254, 255])), Some(vec![0, 1, 254, 255]));
+        assert_eq!(hex::decode_vec(&hex::encode(&[0, 1, 254, 255])), Some(vec![0, 1, 254, 255]));
     }
 
     /// FABLE-M5 (T-1627): what one author has waiting is measured by its

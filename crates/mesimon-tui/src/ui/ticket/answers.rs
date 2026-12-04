@@ -28,8 +28,34 @@ pub(crate) fn bar_char(theme: &crate::theme::Theme) -> char {
 /// faded once it does not (T-1633): the one saturated colour is never on a
 /// hand that needs no one.
 fn bar_style(theme: &crate::theme::Theme, needs: bool) -> Style {
-    let ink = if needs { theme.attn_text() } else { theme.attn_faded() };
-    ink.add_modifier(Modifier::BOLD)
+    attn_ink(theme, needs).add_modifier(Modifier::BOLD)
+}
+
+/// The needs-you ink, faded once the hand needs no one.
+fn attn_ink(theme: &crate::theme::Theme, needs: bool) -> Style {
+    if needs {
+        theme.attn_text()
+    } else {
+        theme.attn_faded()
+    }
+}
+
+/// The cursor's mark and the cell after it.
+fn cursor_mark(theme: &crate::theme::Theme) -> &'static str {
+    if theme.glyph_tier() == crate::glyphs::Tier::Ascii {
+        "> "
+    } else {
+        "❯ "
+    }
+}
+
+/// A row's words, in the pick's ink while the cursor is on it.
+fn label_style(theme: &crate::theme::Theme, selected: bool) -> Style {
+    if selected {
+        Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+    } else {
+        theme.base()
+    }
 }
 
 /// The bar span that takes a lit row's gutter.
@@ -88,10 +114,10 @@ pub(super) fn change_trailer(app: &App, id: &str) -> Option<&'static str> {
 
 /// What a folded lit hand's head says Enter finds, and the key at its right.
 fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
-    let who = app.asker_word(h);
     if mesimon_core::person_hand::is_change(h) {
         return change_words(app, h);
     }
+    let who = app.asker_word(h);
     let Some(spec) = &h.ask else {
         return match h.status.as_str() {
             "" | "open" => (String::new(), "enter answer"),
@@ -175,10 +201,9 @@ fn open_words(s: &Sheet, h: &OpenHand) -> String {
         return "changed".into();
     }
     match h.status.as_str() {
-        "unsafe_input" => "held: edit your answer".into(),
-        "delivery_unknown" => "delivery unknown".into(),
-        "asker_unavailable" => "undelivered".into(),
-        "stale" => "target changed".into(),
+        status @ ("unsafe_input" | "delivery_unknown" | "asker_unavailable" | "stale") => {
+            status_words(status, "").0
+        }
         _ => String::new(),
     }
 }
@@ -500,6 +525,13 @@ fn bar_row(
     Line::from(out)
 }
 
+/// Lines no click reaches as a row.
+fn unclickable(lines: &mut [Built]) {
+    for b in lines {
+        b.row = None;
+    }
+}
+
 fn blank(theme: &crate::theme::Theme, lit: bool) -> Built {
     Built::of(Line::from(vec![bar(theme, lit)]))
 }
@@ -551,10 +583,10 @@ fn note_spans(
     beside: bool,
 ) -> Option<(Vec<Span<'static>>, Option<u16>)> {
     let theme = &app.theme;
-    let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
+    let mark = cursor_mark(theme);
     match extra {
         Extra::Field(buf) => {
-            let lead = format!("Note {mark} ");
+            let lead = format!("Note {mark}");
             // Beside the option only with room to write in; else under it.
             let least = if beside { 40 } else { 8 };
             let field = room.checked_sub(lead.width() + 1).filter(|w| *w >= least)?;
@@ -562,7 +594,7 @@ fn note_spans(
                 crate::text::edit_window(buf.as_str(), buf.width_before_cursor(), field);
             let spans = vec![
                 Span::styled("Note ".to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
-                Span::styled(format!("{mark} "), theme.dim2()),
+                Span::styled(mark, theme.dim2()),
                 Span::styled(shown, theme.base()),
             ];
             Some((spans, Some(lead.width() as u16 + x)))
@@ -594,14 +626,9 @@ fn row_lines(
     extra: Extra,
 ) -> (Vec<Built>, Option<(usize, u16)>) {
     let theme = &app.theme;
-    let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
-    let lead = if selected { format!("{mark} ") } else { "  ".to_string() };
+    let lead = if selected { cursor_mark(theme) } else { "  " };
     let num = row.digit.map_or(String::new(), |d| format!("{d}  "));
-    let label_style = if selected {
-        Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-    } else {
-        theme.base()
-    };
+    let label_style = label_style(theme, selected);
     let ground = if selected { theme.selected_row() } else { Style::default() };
     let right = match (&extra, row.key.is_empty()) {
         (Extra::Hint(h), true) => h.to_string(),
@@ -622,7 +649,7 @@ fn row_lines(
     let mut out = Vec::new();
     for (i, w) in words.iter().enumerate() {
         let mut spans = vec![
-            Span::styled(if i == 0 { lead.clone() } else { "  ".into() }, label_style),
+            Span::styled(if i == 0 { lead } else { "  " }, label_style),
             Span::styled(
                 if i == 0 { num.clone() } else { " ".repeat(num.width()) },
                 if selected { label_style } else { theme.dim2() },
@@ -650,22 +677,15 @@ fn row_lines(
             spans.push(Span::styled(right.clone(), theme.dim2()));
             spans.push(Span::raw(" "));
         }
-        out.push(Built {
-            line: bar_row(theme, lit, spans, width, ground),
-            row: Some(idx),
-            clarify: None,
-            read: None,
-        });
+        out.push(Built { row: Some(idx), ..Built::of(bar_row(theme, lit, spans, width, ground)) });
     }
     if !inline_detail && !detail.is_empty() {
         let pad = " ".repeat(lead.width() + num.width());
         for w in crate::peek::wrap(&detail, room.max(1), usize::MAX) {
             let spans = vec![Span::raw(pad.clone()), Span::styled(w, theme.dim2())];
             out.push(Built {
-                line: bar_row(theme, lit, spans, width, ground),
                 row: Some(idx),
-                clarify: None,
-                read: None,
+                ..Built::of(bar_row(theme, lit, spans, width, ground))
             });
         }
     }
@@ -679,10 +699,8 @@ fn row_lines(
             let mut spans = vec![Span::raw(pad)];
             spans.extend(note);
             out.push(Built {
-                line: bar_row(theme, lit, spans, width, ground),
                 row: Some(idx),
-                clarify: None,
-                read: None,
+                ..Built::of(bar_row(theme, lit, spans, width, ground))
             });
         }
     }
@@ -700,38 +718,26 @@ fn field_lines(
     width: usize,
 ) -> (Vec<Built>, (usize, u16)) {
     let theme = &app.theme;
-    let mark = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { '>' } else { '❯' };
-    let lead = format!("  {label} {mark} ");
+    let mark = cursor_mark(theme);
+    let lead = format!("  {label} {mark}");
     let pad = " ".repeat(lead.width());
     let (rows, cx, cy) =
         crate::text::edit_rows(buf, width.saturating_sub(lead.width() + 1).max(1), 5);
+    let head = || {
+        vec![
+            Span::raw("  "),
+            Span::styled(label.to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {mark}"), theme.dim2()),
+        ]
+    };
     let mut out = Vec::new();
     for (i, r) in rows.into_iter().enumerate() {
-        let head = if i == 0 {
-            vec![
-                Span::raw("  "),
-                Span::styled(label.to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {mark} "), theme.dim2()),
-            ]
-        } else {
-            vec![Span::raw(pad.clone())]
-        };
-        let mut spans = head;
+        let mut spans = if i == 0 { head() } else { vec![Span::raw(pad.clone())] };
         spans.push(Span::styled(r, theme.base()));
         out.push(Built::of(bar_row(theme, lit, spans, width, Style::default())));
     }
     if out.is_empty() {
-        out.push(Built::of(bar_row(
-            theme,
-            lit,
-            vec![
-                Span::raw("  "),
-                Span::styled(label.to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {mark} "), theme.dim2()),
-            ],
-            width,
-            Style::default(),
-        )));
+        out.push(Built::of(bar_row(theme, lit, head(), width, Style::default())));
     }
     // The bar takes two cells before the lead.
     (out, (cy, 2 + lead.width() as u16 + cx))
@@ -869,9 +875,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
             // While the note is written the rows take no click: one would
             // send an option and drop the words (T-1633).
             if s.note_edit.is_some() {
-                for b in &mut lines {
-                    b.row = None;
-                }
+                unclickable(&mut lines);
             }
             if let Some((y, x)) = at {
                 *caret = Some((out.len() + y, x));
@@ -1119,7 +1123,7 @@ pub(super) fn splice(
         let mut meta = Vec::new();
         if top_cut {
             out.push(cue(from, true));
-            meta.push(DrawnLine { row: None, clarify: None, read: None });
+            meta.push(DrawnLine::default());
         }
         let stop = (from + shown_n).min(all.len());
         for (i, b) in all.iter().enumerate().take(stop).skip(from) {
@@ -1133,7 +1137,7 @@ pub(super) fn splice(
         }
         if stop < all.len() {
             out.push(cue(all.len() - stop, false));
-            meta.push(DrawnLine { row: None, clarify: None, read: None });
+            meta.push(DrawnLine::default());
         }
         drawn.lines = meta;
         (out, body)

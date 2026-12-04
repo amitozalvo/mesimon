@@ -213,14 +213,21 @@ def tool_calls(rows, since=0):
     return calls
 
 
-def person_hand_evidence(case, rows):
-    import person_hands
-    starts = [i for i, words in user_turns(rows) if words.strip() == person_hands.FOLLOW[case][0]]
+def _fenced_turn(rows, opens):
+    """The rows after the one user turn whose words `opens` names, when no
+    later user turn follows; None otherwise."""
+    starts = [i for i, words in user_turns(rows) if opens(words)]
     if len(starts) != 1:
-        return [], ""
+        return None
     turn = rows[starts[0] + 1:]
-    if user_turns(turn):
-        return [], ""
+    return None if user_turns(turn) else turn
+
+
+def _hand_calls(turn, unresolved=False):
+    """The hand tools a turn called, code mode's included. With `unresolved`,
+    a code-mode call whose dynamic lookup could hide a same-words retry from
+    the call text is named too."""
+    import person_hands
     calls = []
     for call in tool_calls(turn):
         tool = call["name"].rsplit("__", 1)[-1]
@@ -229,39 +236,35 @@ def person_hand_evidence(case, rows):
         elif tool in ("exec", "functions.exec"):
             calls.extend(re.findall(r"(?:\bmcp__mesimon__|\bmesimon\.)(raise_hand|lower_hand)\s*\(",
                                     call["text"]))
-            # Dynamic lookup can hide a same-words retry from the call text.
-            if re.search(r"\btools\s*\[|\b(?:eval|Function)\s*\(", call["text"]):
+            if unresolved and re.search(r"\btools\s*\[|\b(?:eval|Function)\s*\(", call["text"]):
                 calls.append("unresolved code-mode call")
+    return calls
+
+
+def _final_reply(turn):
     final = [p for row in turn if row.get("type") == "response_item"
              and (p := row.get("payload", {})).get("role") == "assistant"
              and p.get("phase") in (None, "final_answer")]
-    reply = " ".join(c.get("text", "") for c in final[-1].get("content", [])) if final else ""
-    return calls, reply
+    return " ".join(c.get("text", "") for c in final[-1].get("content", [])) if final else ""
+
+
+def person_hand_evidence(case, rows):
+    import person_hands
+    prompt = person_hands.FOLLOW[case][0]
+    turn = _fenced_turn(rows, lambda words: words.strip() == prompt)
+    if turn is None:
+        return [], ""
+    return _hand_calls(turn, unresolved=True), _final_reply(turn)
 
 
 def person_answer_evidence(case, rows):
     """T-1606: the turn the person's answer opened, fenced by its own words."""
     import person_hands
     fence = person_hands.ANSWERS[case]["fence"]
-    starts = [i for i, words in user_turns(rows) if fence in words]
-    if len(starts) != 1:
+    turn = _fenced_turn(rows, lambda words: fence in words)
+    if turn is None:
         return [], ""
-    turn = rows[starts[0] + 1:]
-    if user_turns(turn):
-        return [], ""
-    calls = []
-    for call in tool_calls(turn):
-        tool = call["name"].rsplit("__", 1)[-1]
-        if tool in person_hands.TOOLS:
-            calls.append(tool)
-        elif tool in ("exec", "functions.exec"):
-            calls.extend(re.findall(r"(?:\bmcp__mesimon__|\bmesimon\.)(raise_hand|lower_hand)\s*\(",
-                                    call["text"]))
-    final = [p for row in turn if row.get("type") == "response_item"
-             and (p := row.get("payload", {})).get("role") == "assistant"
-             and p.get("phase") in (None, "final_answer")]
-    reply = " ".join(c.get("text", "") for c in final[-1].get("content", [])) if final else ""
-    return calls, reply
+    return _hand_calls(turn), _final_reply(turn)
 
 
 def result_measures(rows):

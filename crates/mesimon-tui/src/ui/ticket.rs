@@ -1015,10 +1015,12 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let placeholder =
                     super::card::ask_placeholder(app, ticket_id, accept_plan, queued, tier);
                 let draft_style = |row| {
-                    surface.as_ref().filter(|screen| field_y + row >= screen.pane.y).map_or(
-                        Style::default().fg(theme.rest.base),
-                        |screen| Style::default().fg(screen.body_ink(theme, None)),
-                    )
+                    surface
+                        .as_ref()
+                        .filter(|screen| field_y + row >= screen.pane.y)
+                        .map_or(Style::default().fg(theme.rest.base), |screen| {
+                            Style::default().fg(screen.body_ink(theme, None))
+                        })
                 };
                 let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, draft_style);
                 // The pane's own mark stays as the pane drew it: the row
@@ -1528,14 +1530,7 @@ fn draw_preview(
                 let foot_n = foot_rows(app, ticket, area, ask_boxed).len();
                 // A blank row parts it from the list, and one from the box.
                 let room = (area.height as usize).saturating_sub(foot_n + lines.len() + 2);
-                if room >= 1 {
-                    let shown = muted_conversation(app, rec, area, room);
-                    if !shown.is_empty() {
-                        lines.push(Line::default());
-                        lines.extend((shown.len()..room).map(|_| Line::default()));
-                        lines.extend(shown);
-                    }
-                }
+                push_muted_conversation(app, rec, area, room, &mut lines);
             }
         }
     } else if let Some((rec, shot)) = record.and_then(|r| app.live_shot(r.id).map(|s| (r, s))) {
@@ -1600,16 +1595,8 @@ fn draw_preview(
             None if !hands.hands.is_empty() => {
                 let key = crate::text::hash64((rec.id, "hands", &hands.hands));
                 let layout = hand_blocks_picked(app, rec, width, usize::MAX);
-                picked = layout.span;
-                let row_table = vec![0; layout.rows.len()];
-                *app.page_doc.borrow_mut() = Some(crate::app::PageDoc {
-                    key,
-                    links: Rc::new(layout.links),
-                    first: (0, 0),
-                    tables: Rc::new(vec![Rc::new(layout.keys)]),
-                    row_table: Rc::new(row_table),
-                });
-                Some((key, Rc::new(layout.rows), true))
+                picked = layout.span.clone();
+                Some((key, Rc::new(bind_layout(app, key, layout)), true))
             }
             None => reply.map(|text| {
                 let key = doc_key(rec.id, Some(text));
@@ -1947,14 +1934,7 @@ fn draw_preview(
         // conversation's does.
         if let Some(rec) = record.filter(|r| app.just_woke(r.ticket)) {
             let room = (area.height as usize).saturating_sub(lines.len() + 2);
-            if room >= 1 {
-                let shown = muted_conversation(app, rec, area, room);
-                if !shown.is_empty() {
-                    lines.push(Line::default());
-                    lines.extend((shown.len()..room).map(|_| Line::default()));
-                    lines.extend(shown);
-                }
-            }
+            push_muted_conversation(app, rec, area, room, &mut lines);
         }
     } else if reply.is_some() || thinking_only || held {
         word = Some("PREVIEW");
@@ -2323,11 +2303,15 @@ const SAID_ROWS: usize = 120;
 /// The zone's reading rows two columns in (T-1143: the author asked for
 /// flush with the pane, then one column, then one more).
 fn margin(rows: Vec<Line<'static>>) -> impl Iterator<Item = Line<'static>> {
-    rows.into_iter().map(|row| {
-        let mut spans = vec![Span::raw(GUTTER)];
-        spans.extend(row.spans);
-        Line::from(spans)
-    })
+    rows.into_iter().map(guttered)
+}
+
+/// `line`'s spans behind the two-column gutter the pane's own marks stand
+/// in, so the words line up with the pane's.
+fn guttered(line: Line<'static>) -> Line<'static> {
+    let mut spans = vec![Span::raw(GUTTER)];
+    spans.extend(line.spans);
+    Line::from(spans)
 }
 
 /// The working indicator: what the agent is DOING, not just that it is —
@@ -2658,20 +2642,25 @@ fn foot_rows(
         .unwrap_or_else(|| foot_box(app, area.width as usize, open))
 }
 
-/// The conversation while its agent wakes (T-1611): the last `budget` of
+/// The conversation while its agent wakes (T-1611): the last `room` of
 /// its rows, as the page lays them out, in one muted ink — a picture until
 /// the agent is back, so nothing in it is a link, a tip's key or an ask the
 /// pointer takes. `{ }` still page it: the window is the conversation's own.
-/// Empty where the page holds no conversation for the record yet.
-fn muted_conversation(
+/// Pushed onto `lines` under a blank, at the foot of `room` rows; nothing
+/// where the page holds no conversation for the record yet.
+fn push_muted_conversation(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
     area: Rect,
-    budget: usize,
-) -> Vec<Line<'static>> {
+    room: usize,
+    lines: &mut Vec<Line<'static>>,
+) {
+    if room == 0 {
+        return;
+    }
     let width = (area.width as usize).saturating_sub(3);
-    let Some((key, rows)) = conversation(app, rec, width) else { return Vec::new() };
-    let mut shown = window(app, Some(key), &rows, budget, width + GUTTER.len(), true);
+    let Some((key, rows)) = conversation(app, rec, width) else { return };
+    let mut shown = window(app, Some(key), &rows, room, width + GUTTER.len(), true);
     // The layout's links and ticket keys are not on screen as such: no
     // `^n` walks them, no Enter opens one, no tip hangs from one.
     *app.page_doc.borrow_mut() = None;
@@ -2690,7 +2679,11 @@ fn muted_conversation(
             span.style = theme.muted(span.style);
         }
     }
-    shown
+    if !shown.is_empty() {
+        lines.push(Line::default());
+        lines.extend((shown.len()..room).map(|_| Line::default()));
+        lines.extend(shown);
+    }
 }
 
 /// The launch's rows (T-1156): `starting the agent`, then one row a step —
@@ -3169,7 +3162,8 @@ pub(super) fn conversation(
     let theme = &app.theme;
     let key = crate::text::hash64((8u8, rec.id));
     let base = body.map(|(_, rows)| rows).unwrap_or_default();
-    let words = truncate(&crate::text::one_line(&text), width);
+    let whole = crate::text::one_line(&text);
+    let words = truncate(&whole, width);
     let agent = crate::transcript::agent_word(t.kind);
     let rows = app.page_arrive.borrow_mut().block_doc(&base, &words, width, !live, || {
         let mut out = Vec::with_capacity(3);
@@ -3197,7 +3191,6 @@ pub(super) fn conversation(
             });
         }
     }
-    let whole = crate::text::one_line(&text);
     app.page_arrive.borrow_mut().drawn_block = Some((key, rows.len(), words, live, whole));
     Some((key, rows))
 }
@@ -3307,14 +3300,6 @@ fn conversation_body(
             return Some((key, Rc::clone(&c.rows)));
         }
     }
-    // Every row carries the two-column gutter the pane's own marks stand
-    // in, so the words line up with the pane's; a person's wear their mark
-    // there (`persons_row`).
-    let gutter = |line: Line<'static>| {
-        let mut spans = vec![Span::raw(GUTTER)];
-        spans.extend(line.spans);
-        Line::from(spans)
-    };
     // A message's body rows and cause line as the zone draws them: in the
     // message's ink, behind the gutter, a person's on the raised surface,
     // marked together under one `MarkedLink` table.
@@ -3349,11 +3334,11 @@ fn conversation_body(
                 .map(|(r, mut line)| {
                     ink_message(theme, m, &mut line);
                     if !prompt {
-                        return gutter(line);
+                        return guttered(line);
                     }
                     persons_row(theme, line, r == 0, body_width + GUTTER.len())
                 })
-                .chain(cause.map(gutter))
+                .chain(cause.map(guttered))
                 .collect()
         })
     };
@@ -3450,7 +3435,7 @@ fn conversation_body(
         } else if hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str())) {
             rows.push(picked_row(theme, lower_hint(theme, head)));
         } else {
-            rows.push(gutter(head));
+            rows.push(guttered(head));
         }
         row_table.resize(head_at, NO_TABLE);
         if head_keys.is_empty() {
@@ -3544,17 +3529,7 @@ fn conversation_body(
     // conversation, other asks included, is muted, still readable, its
     // links too (T-1595).
     if let Some(focus) = focus {
-        for l in &mut links {
-            l.muted = !focus.contains(&l.row);
-        }
-        // A lit ask's page recedes as it is drawn (`answers::overlay`).
-        for (i, row) in rows.iter_mut().enumerate().filter(|_| lit.is_none()) {
-            if !focus.contains(&i) {
-                for span in &mut row.spans {
-                    span.style = span.style.add_modifier(Modifier::DIM);
-                }
-            }
-        }
+        mute_outside(&focus, &mut rows, &mut links, lit.is_some());
     }
     let rows = Rc::new(rows);
     row_table.resize(rows.len(), NO_TABLE);
@@ -3866,13 +3841,7 @@ fn narrow_hand_preview(
     if room < 3 {
         return (Vec::new(), 0);
     }
-    let theme = &app.theme;
-    // The heading and the blank under it.
-    let mut out =
-        vec![Line::from(Span::styled(" PREVIEW", theme.dim1().add_modifier(Modifier::BOLD)))];
-    if room >= 6 {
-        out.push(Line::default());
-    }
+    let mut out = narrow_heading(&app.theme, room);
     let budget = room - out.len();
     app.answers.room.set(budget);
     let asker = app.hand_asker(ticket, hand);
@@ -3903,6 +3872,17 @@ fn narrow_hand_preview(
     (out, heading)
 }
 
+/// The narrow preview's `PREVIEW` heading, and the blank under it where
+/// `room` has one.
+fn narrow_heading(theme: &crate::theme::Theme, room: usize) -> Vec<Line<'static>> {
+    let mut out =
+        vec![Line::from(Span::styled(" PREVIEW", theme.dim1().add_modifier(Modifier::BOLD)))];
+    if room >= 6 {
+        out.push(Line::default());
+    }
+    out
+}
+
 /// The narrow page's reading of a session reached by scrolling an ask's
 /// conversation (phase 1): `narrow_hand_preview`'s heading and window on
 /// the same document, so the move lands where it was asked, with nothing
@@ -3916,12 +3896,7 @@ fn narrow_reading_preview(
     if room < 3 {
         return (Vec::new(), 0);
     }
-    let theme = &app.theme;
-    let mut out =
-        vec![Line::from(Span::styled(" PREVIEW", theme.dim1().add_modifier(Modifier::BOLD)))];
-    if room >= 6 {
-        out.push(Line::default());
-    }
+    let mut out = narrow_heading(&app.theme, room);
     let budget = room - out.len();
     let Some((key, rows)) = conversation(app, rec, width) else {
         return (out, room - budget);
@@ -3996,14 +3971,18 @@ fn alone_rows(
     width: usize,
     key: u64,
 ) -> Vec<Line<'static>> {
-    let layout = alone_layout(app, ticket, hand, asker, width);
-    let row_table = vec![0; layout.rows.len()];
+    bind_layout(app, key, alone_layout(app, ticket, hand, asker, width))
+}
+
+/// A hand layout's rows as the document drawn under pager `key`: its links,
+/// and its keys as the one table every row reads.
+fn bind_layout(app: &App, key: u64, layout: HandLayout) -> Vec<Line<'static>> {
     *app.page_doc.borrow_mut() = Some(crate::app::PageDoc {
         key,
         links: Rc::new(layout.links),
         first: (0, 0),
         tables: Rc::new(vec![Rc::new(layout.keys)]),
-        row_table: Rc::new(row_table),
+        row_table: Rc::new(vec![0; layout.rows.len()]),
     });
     layout.rows
 }
@@ -4096,9 +4075,7 @@ fn hand_rows(
             } else if selected {
                 rows.push(picked_row(theme, lower_hint(theme, head)));
             } else {
-                let mut spans = vec![Span::raw(GUTTER)];
-                spans.extend(head.spans);
-                rows.push(Line::from(spans));
+                rows.push(guttered(head));
             }
             let clean = crate::peek::sanitize(&h.reason);
             let found = app.page_links(ticket, &clean);
@@ -4167,7 +4144,7 @@ fn hand_rows(
         }
     });
     // The open hand the person is on stands out; the others are muted,
-    // their links too (T-1595). A lit ask's page recedes as it is drawn.
+    // their links too (T-1595).
     let lit = app.lit_hand().is_some();
     // The open hand's rows, spliced under its words (T-1633).
     if let Some((spliced, sp)) = answers::splice(app, 0, &rows, width) {
@@ -4183,18 +4160,33 @@ fn hand_rows(
         focus = focus.map(grow);
     }
     if let Some(focus) = focus {
-        for l in &mut doc_links {
-            l.muted = !focus.contains(&l.row);
-        }
-        for (i, row) in rows.iter_mut().enumerate().filter(|_| !lit) {
-            if !focus.contains(&i) {
-                for s in &mut row.spans {
-                    s.style = s.style.add_modifier(Modifier::DIM);
-                }
+        mute_outside(&focus, &mut rows, &mut doc_links, lit);
+    }
+    HandLayout { rows, span, links: doc_links, keys }
+}
+
+/// The rows and links outside `focus` muted (T-1595): the links always, the
+/// rows dimmed unless a hand is lit, whose page recedes as it is drawn
+/// (`answers::overlay`).
+fn mute_outside(
+    focus: &std::ops::Range<usize>,
+    rows: &mut [Line<'static>],
+    links: &mut [crate::app::PageLink],
+    lit: bool,
+) {
+    for l in links {
+        l.muted = !focus.contains(&l.row);
+    }
+    if lit {
+        return;
+    }
+    for (i, row) in rows.iter_mut().enumerate() {
+        if !focus.contains(&i) {
+            for span in &mut row.spans {
+                span.style = span.style.add_modifier(Modifier::DIM);
             }
         }
     }
-    HandLayout { rows, span, links: doc_links, keys }
 }
 
 fn bind_hand_view(
@@ -4204,17 +4196,7 @@ fn bind_hand_view(
     room: usize,
     foot: bool,
 ) -> Vec<Line<'static>> {
-    let mut top_cut = 0usize;
-    if let Some(span) = &layout.span {
-        if foot {
-            if layout.rows.len() > room && span.start < layout.rows.len() - room {
-                layout.rows.truncate((span.start + room).min(layout.rows.len()).max(span.end));
-            }
-        } else if span.end > room {
-            top_cut = (span.end - room).min(span.start);
-            layout.rows.drain(..top_cut);
-        }
-    }
+    let top_cut = keep_in_view(&mut layout.rows, layout.span.clone(), room, foot);
     let mut shown = layout.rows;
     let max_len = shown.len().min(room);
     shown.truncate(max_len);
@@ -4399,16 +4381,31 @@ fn in_view(
     room: usize,
     foot: bool,
 ) -> Vec<Line<'static>> {
-    let Some(span) = span else { return rows };
+    keep_in_view(&mut rows, span, room, foot);
+    rows
+}
+
+/// `in_view` in place: the rows cut from the top.
+fn keep_in_view(
+    rows: &mut Vec<Line<'static>>,
+    span: Option<std::ops::Range<usize>>,
+    room: usize,
+    foot: bool,
+) -> usize {
+    let Some(span) = span else { return 0 };
     if foot {
         // The last `room` rows show: end the rows where the hand is in them.
         if rows.len() > room && span.start < rows.len() - room {
             rows.truncate((span.start + room).min(rows.len()).max(span.end));
         }
+        0
     } else if span.end > room {
-        rows.drain(..(span.end - room).min(span.start));
+        let cut = (span.end - room).min(span.start);
+        rows.drain(..cut);
+        cut
+    } else {
+        0
     }
-    rows
 }
 
 /// A conversation's hands as `hand_blocks` draws them: the person's, and

@@ -83,21 +83,7 @@ fn asking_again_after_parking_by_hand_moves_the_card_to_in_progress() {
 
     // Shift+Enter from TODO: the prompt lands and the agent runs. The card
     // must go with it — this is the edge the gate refused before.
-    assert!(matches!(
-        c.request(Command::PromptSession {
-            ticket,
-            text: "again".into(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: false,
-            uploads: Vec::new(),
-        }),
-        Response::Ok
-    ));
+    assert!(matches!(c.prompt(ticket, "again"), Response::Ok));
     hook_send(&hook_sock, &sid_s, "UserPromptSubmit", r#"{"session_id":"x"}"#);
     wait_for_column(&mut c, ticket, "IN PROGRESS", "the ask after the park");
 }

@@ -12,7 +12,6 @@ use super::*;
 use crate::boards::Source;
 use mesimon_core::structure::{self, Parts, Stranded};
 use mesimon_core::text::scrub_cells;
-use unicode_width::UnicodeWidthStr;
 
 /// How old the open boards may be before the Behaviour page looks again.
 const IMPORT_FRESH_MS: u64 = 5_000;
@@ -56,23 +55,10 @@ impl App {
                     "no other board is open".into(),
                     "open it in mesimon, then come back".into(),
                 )],
-                Some(list) => {
-                    let names: Vec<String> =
-                        list.iter().map(|b| scrub_cells(&b.name, false)).collect();
-                    let w = names.iter().map(|n| n.width()).max().unwrap_or(0);
-                    list.iter()
-                        .zip(&names)
-                        .map(|(b, name)| {
-                            let label = format!(
-                                "{name}{}  {} ∙ {}",
-                                " ".repeat(w - name.width()),
-                                structure::summary(&b.board),
-                                super::tilde_home(&b.path)
-                            );
-                            (label, line.clone())
-                        })
-                        .collect()
-                }
+                Some(list) => crate::setup::source_rows(list)
+                    .into_iter()
+                    .map(|(name, what)| (format!("{name}  {what}"), line.clone()))
+                    .collect(),
             };
             let gaps = vec![false; rows.len()];
             return ("IMPORT".into(), rows, gaps);
@@ -114,28 +100,25 @@ impl App {
             (n, 1) => format!("adds {n} ∙ {} keeps its colour", kept[0]),
             (n, _) => format!("adds {n} ∙ {} keep their colour", kept.join(", ")),
         };
-        let rows = vec![
-            (columns, String::new()),
-            (format!("{} Tags            {tags}", dot(p.tags)), String::new()),
-            (
-                format!(
-                    "{} Board settings  {}",
-                    dot(p.settings),
-                    crate::boards::settings_words(b, false)
-                ),
-                String::new(),
+        let labels = [
+            columns,
+            format!("{} Tags            {tags}", dot(p.tags)),
+            format!(
+                "{} Board settings  {}",
+                dot(p.settings),
+                crate::boards::settings_words(b, false)
             ),
-            (String::new(), String::new()),
-            ("Import".into(), String::new()),
+            String::new(),
+            "Import".into(),
         ];
         let line = if stranded.is_some() && (p.tags || p.settings) {
-            "imports tags and settings ∙ this board keeps its columns".to_string()
+            "imports tags and settings ∙ this board keeps its columns"
         } else if stranded.is_some() || !p.any() {
-            "nothing is switched on".to_string()
+            "nothing is switched on"
         } else {
-            "no ticket moves ∙ the crown and Remote Control stay as they are".to_string()
+            "no ticket moves ∙ the crown and Remote Control stay as they are"
         };
-        let rows = rows.into_iter().map(|(label, _)| (label, line.clone())).collect();
+        let rows = labels.into_iter().map(|label| (label, line.to_string())).collect();
         let mut gaps = vec![false; GO + 1];
         gaps[GAP] = true;
         (format!("IMPORT FROM {}", name.to_uppercase()), rows, gaps)
@@ -281,14 +264,7 @@ impl App {
             }
             _ => {
                 self.refresh_soon()?;
-                let brought: Vec<&str> = [
-                    (parts.columns, "columns"),
-                    (parts.tags, "tags"),
-                    (parts.settings, "settings"),
-                ]
-                .into_iter()
-                .filter_map(|(on, w)| on.then_some(w))
-                .collect();
+                let brought = crate::setup::parts_on(parts);
                 let what = match brought.as_slice() {
                     [one] => one.to_string(),
                     [a, b] => format!("{a} and {b}"),

@@ -50,9 +50,7 @@ fn an_agent_reads_what_each_column_is_for() {
         Response::Spawned { id, .. } => id,
         other => panic!("spawn: {other:?}"),
     };
-    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
 
     // Only the described column is named; the order is `columns`'.
     let described = json!({ "TODO": want });

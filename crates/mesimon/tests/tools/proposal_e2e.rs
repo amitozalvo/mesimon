@@ -7,10 +7,7 @@ use mesimon_core::command::{Command, Response};
 use serde_json::{json, Value};
 
 fn shim(h: &Harness, sid: uuid::Uuid) -> Shim {
-    let mut s = Shim::start(&h.paths.orch_sock(), sid);
-    s.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    s.notify("notifications/initialized");
-    s
+    Shim::ready(&h.paths.orch_sock(), sid)
 }
 
 fn read(c: &mut TestClient, ticket: ulid::Ulid, hand: &str) -> mesimon_core::proposal::Proposal {

@@ -2427,6 +2427,21 @@ fn collect_avail(c: &Ctx) -> bool {
     c.has_ticket && !c.ticket_archived && !c.link_picked
 }
 
+/// Shift widens `c` (T-1579): many tickets instead of one. Overlay-only
+/// like `c`; while a collection exists the footer's Esc says so. Inert
+/// under a picked link, so `c` and `C` never name two things.
+const COLLECT: Binding = Binding {
+    keys: &[Key::Char('C')],
+    verb: Verb::CollectTicket,
+    show: "C",
+    hint: collect_hint,
+    avail: collect_avail,
+    class: Class::Plain,
+    group: Group::Ticket,
+    mutates: false,
+    prio: 0,
+};
+
 fn lowercase_collect(c: &Ctx) -> bool {
     c.collected > 0 && collect_avail(c)
 }
@@ -2899,20 +2914,7 @@ static BOARD: &[Binding] = &[
         mutates: false,
         prio: 0,
     },
-    Binding {
-        // Shift widens `c` (T-1579): many tickets instead of one. Overlay-
-        // only like `c`; while a collection exists the footer's Esc says so.
-        // Inert under a picked link, so `c` and `C` never name two things.
-        keys: &[Key::Char('C')],
-        verb: Verb::CollectTicket,
-        show: "C",
-        hint: collect_hint,
-        avail: collect_avail,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 0,
-    },
+    COLLECT,
     Binding {
         // Overlay-only: starting a session is the ticket page's subject,
         // and gated with the ticket page's own two (T-300): where a ticket
@@ -3793,18 +3795,8 @@ static TICKET: &[Binding] = &[
         mutates: false,
         prio: 0,
     },
-    Binding {
-        // The board's `C` (T-1579), on the page about the same ticket.
-        keys: &[Key::Char('C')],
-        verb: Verb::CollectTicket,
-        show: "C",
-        hint: collect_hint,
-        avail: collect_avail,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 0,
-    },
+    // The board's `C`, on the page about the same ticket.
+    COLLECT,
     Binding {
         // Gated since T-300 (user: "keep the feature but gate it for now").
         // A ticket's own shell is whole — the rail lists it, the preview
@@ -4664,6 +4656,12 @@ static SNOOZE: &[Binding] = &[
     },
 ];
 
+/// A tag-list entry's own keys: on an entry, outside the name field and
+/// the column's blocked-tags picker.
+fn tag_entry_avail(c: &Ctx) -> bool {
+    !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags
+}
+
 /// The `^t` chord tail. Like the delete and archive chords this inherits
 /// nothing, so a stray key cancels rather than acting — but unlike them it is
 /// a place you stay: a digit picks an axis and advances it, and the tail
@@ -4720,7 +4718,7 @@ static TAG: &[Binding] = &[
         verb: Verb::TagCarryLeft,
         show: "HJKL",
         hint: |_| "move tag",
-        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
+        avail: tag_entry_avail,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: true,
@@ -4765,7 +4763,7 @@ static TAG: &[Binding] = &[
         verb: Verb::TagColor,
         show: "tab",
         hint: |_| "colour",
-        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
+        avail: tag_entry_avail,
         class: Class::Plain,
         group: Group::View,
         mutates: true,
@@ -4776,7 +4774,7 @@ static TAG: &[Binding] = &[
         verb: Verb::TagRename,
         show: "r",
         hint: |_| "rename",
-        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
+        avail: tag_entry_avail,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: true,
@@ -4797,7 +4795,7 @@ static TAG: &[Binding] = &[
                 "delete"
             }
         },
-        avail: |c| !c.tag_naming && c.tag_on_entry && !c.picking_blocked_tags,
+        avail: tag_entry_avail,
         class: Class::Grace,
         group: Group::Ticket,
         mutates: true,

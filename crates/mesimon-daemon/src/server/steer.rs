@@ -143,16 +143,12 @@ impl Daemon {
         let Some(key) = rec.pane_key.clone() else {
             return Response::Err { message: ASKER_UNAVAILABLE.into() };
         };
-        if !self.session_idle(id)
+        if self.asker_engaged(id, rec)
             || rec.agy_starting()
-            || rec.on_agy_sign_in()
-            || rec.agy_review_count > 0
-            || rec.agy_parked_review.is_some()
             || self.owed.contains_key(&id)
             || self.hand_input_reserved(id)
             || self.queued.iter().any(|q| q.ticket == ticket)
             || self.fill_pending(id)
-            || self.control_dialog_request(id).is_some()
         {
             return Response::Err {
                 message: "The original agent is busy. Your reply stays here.".into(),
@@ -202,6 +198,16 @@ impl Daemon {
             ));
         });
         Response::Ok
+    }
+
+    /// The asker's seat is at something a reply to it would cut into: not
+    /// idle, signing in, a plan under review or a dialog drawn.
+    fn asker_engaged(&self, id: uuid::Uuid, rec: &SessionRecord) -> bool {
+        !self.session_idle(id)
+            || rec.on_agy_sign_in()
+            || rec.agy_review_count > 0
+            || rec.agy_parked_review.is_some()
+            || self.control_dialog_request(id).is_some()
     }
 
     pub(super) fn asker_replied(
@@ -387,12 +393,13 @@ impl Daemon {
         id: uuid::Uuid,
         receipt: ulid::Ulid,
     ) -> Result<(), String> {
+        let owes = self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt);
         // A worker's last look before a key (T-1672, Astra round 7 H4): a
         // hold that began after it started stops it here, the words kept.
-        if self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) && self.owed_held(id) {
+        if owes && self.owed_held(id) {
             return Err(super::REMOTE_CONTROL_HELD.into());
         }
-        if !self.owed.get(&id).is_some_and(|o| o.receipt_id == receipt) || !self.owed_allowed(id) {
+        if !owes || !self.owed_allowed(id) {
             return Err("the prompt is no longer pending for this pane".into());
         }
         let rec = self
@@ -408,12 +415,7 @@ impl Daemon {
             {
                 return Err(mesimon_core::command::ASKER_UNAVAILABLE.into());
             }
-            if !self.session_idle(id)
-                || rec.on_agy_sign_in()
-                || rec.agy_review_count > 0
-                || rec.agy_parked_review.is_some()
-                || self.control_dialog_request(id).is_some()
-            {
+            if self.asker_engaged(id, rec) {
                 return Err("the original agent is busy".into());
             }
         }
@@ -493,15 +495,9 @@ impl Daemon {
             // parked, as a deferred Codex input's are, and the seat's idle
             // input sends them once it may; the phone's delivery is kept.
             Err(message) if message == super::REMOTE_CONTROL_HELD => {
-                if owed.parked.is_none() {
-                    owed.parked = owed.sent.take();
-                }
-                owed.sent = None;
-                owed.sent_at = None;
+                owed.repark();
                 owed.steer = None;
                 owed.next_press = None;
-                // Parked, no give-up clock (T-1674): the hold spends none.
-                owed.expires = None;
                 if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
                     rec.pending_submit = true;
                 }

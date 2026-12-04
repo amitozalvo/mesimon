@@ -944,20 +944,17 @@ impl Agy {
                 // Any artifact write, whatever its name or metadata, is in
                 // agy's review tray until the next prompt (T-1640).
                 let written = artifacts::written(frame, record);
-                if let (Some(w), Some(lead)) =
-                    (written.as_ref(), record.agy_conversation_id.clone())
-                {
-                    result.metadata_changed |= artifacts::tray_witness(record, &lead, w);
+                let lead = written.as_ref().and_then(|_| record.agy_conversation_id.clone());
+                if let (Some(w), Some(lead)) = (&written, lead.as_deref()) {
+                    result.metadata_changed |= artifacts::tray_witness(record, lead, w);
                 }
                 let witness = written.filter(|w| w.name.ends_with(".md"));
                 // An artifact meant for the person and asking nothing of
                 // them is a note owed at the turn's end (T-1410); one
                 // asking for feedback is the plan the board reviews, and a
                 // later write's metadata can withdraw what an earlier owed.
-                if let (Some(w), Some(lead)) =
-                    (witness.as_ref(), record.agy_conversation_id.clone())
-                {
-                    result.metadata_changed |= artifacts::note_witness(record, &lead, w);
+                if let (Some(w), Some(lead)) = (&witness, lead.as_deref()) {
+                    result.metadata_changed |= artifacts::note_witness(record, lead, w);
                 }
                 let plan = witness.filter(|w| w.class == artifacts::Class::Plan);
                 if let Some(name) = plan.map(|w| w.name) {

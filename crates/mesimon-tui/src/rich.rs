@@ -147,33 +147,54 @@ fn render_with(
     }
     let outer = MARKING.with(std::cell::Cell::get);
     if !outer {
-        OCC.with(|c| c.set(0));
-        MARKED.with(|m| m.borrow_mut().clear());
-        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
-        MARKING.with(|m| m.set(true));
+        start_marking();
     }
     let paint = Paint::of(theme, surface);
     let mut out =
         Out { lines: Vec::new(), max: max_lines, width, theme, paint, cut: false, selected };
     out.blocks(blocks(src, newline, selected));
     if !outer {
-        MARKING.with(|m| m.set(false));
-        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+        stop_marking();
     }
     out.finish()
+}
+
+/// A marking pass begins: the occurrences counted afresh, the table empty.
+fn start_marking() {
+    OCC.with(|c| c.set(0));
+    MARKED.with(|m| m.borrow_mut().clear());
+    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    MARKING.with(|m| m.set(true));
+}
+
+fn stop_marking() {
+    MARKING.with(|m| m.set(false));
+    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+}
+
+/// `style` on one occurrence of `found`: picked where it is the selection,
+/// else marked with its place in the render's table, where it has one.
+fn found_style(
+    style: Style,
+    found: &mesimon_core::links::Found,
+    selected: Option<&mesimon_core::links::Found>,
+) -> Style {
+    if selected == Some(found) {
+        picked_at(style, fresh_occ())
+    } else if let Some(n) = mark_link(found) {
+        ticket_marked(style, n)
+    } else {
+        style
+    }
 }
 
 /// Run a multi-part message layout (`head` + `body` + `cause_row`, or
 /// `hand_rows`) under one shared `MARKING` pass, returning its unified
 /// `MarkedLink` table.
 pub(crate) fn with_marking<R>(f: impl FnOnce() -> R) -> (R, Vec<MarkedLink>) {
-    OCC.with(|c| c.set(0));
-    MARKED.with(|m| m.borrow_mut().clear());
-    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
-    MARKING.with(|m| m.set(true));
+    start_marking();
     let out = f();
-    MARKING.with(|m| m.set(false));
-    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    stop_marking();
     (out, take_marked())
 }
 
@@ -195,13 +216,7 @@ pub(crate) fn style_target_key(
         if word == key || mesimon_core::links::strip_possessive(word) == Some(key) {
             let end = start + key.len();
             let found = mesimon_core::links::Found::Ticket(key.to_string());
-            let marked_style = if selected == Some(&found) {
-                picked_at(style, fresh_occ())
-            } else if let Some(n) = mark_link(&found) {
-                ticket_marked(style, n)
-            } else {
-                style
-            };
+            let marked_style = found_style(style, &found, selected);
             let mut spans = Vec::new();
             if start > 0 {
                 spans.push(Span::styled(text[..start].to_string(), style));
@@ -229,14 +244,7 @@ pub(crate) fn style_plain_links(
     }
     target_runs(text, Emph::default(), selected, "", true)
         .into_iter()
-        .map(|run| {
-            let st = match run.emph {
-                Emph { selected: true, occ, .. } => picked_at(style, occ),
-                Emph { ticket: Some(n), .. } => ticket_marked(style, n),
-                _ => style,
-            };
-            Span::styled(run.text, st)
-        })
+        .map(|run| Span::styled(run.text, marked(style, run.emph)))
         .collect()
 }
 
@@ -254,10 +262,7 @@ pub(crate) fn render_wake(
     }
     let outer = MARKING.with(std::cell::Cell::get);
     if !outer {
-        OCC.with(|c| c.set(0));
-        MARKED.with(|m| m.borrow_mut().clear());
-        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
-        MARKING.with(|m| m.set(true));
+        start_marking();
     }
     let paint = Paint::of(theme, Surface::Ground);
     let sep_word = if theme.glyph_tier() == Tier::Ascii { " . " } else { " \u{2219} " };
@@ -276,13 +281,7 @@ pub(crate) fn render_wake(
             Some(k) => {
                 let key_style = Style::default().fg(paint.ink.base).add_modifier(Modifier::BOLD);
                 let found_k = mesimon_core::links::Found::Ticket(k.clone());
-                let marked_k = if selected == Some(&found_k) {
-                    picked_at(key_style, fresh_occ())
-                } else if let Some(n) = mark_link(&found_k) {
-                    ticket_marked(key_style, n)
-                } else {
-                    key_style
-                };
+                let marked_k = found_style(key_style, &found_k, selected);
                 let mut spans = vec![Span::styled(k.clone(), marked_k)];
                 if let Some(t) = ev.title.as_deref().filter(|t| !t.is_empty() && show_title(k)) {
                     spans.push(Span::styled(
@@ -338,9 +337,10 @@ pub(crate) fn render_wake(
         }
     }
 
-    SCOPE_KEY.with(|s| *s.borrow_mut() = None);
-    if !outer {
-        MARKING.with(|m| m.set(false));
+    if outer {
+        SCOPE_KEY.with(|s| *s.borrow_mut() = None);
+    } else {
+        stop_marking();
     }
     lines
 }
@@ -1086,16 +1086,9 @@ fn mark_literal(
     spans
         .into_iter()
         .flat_map(|span| {
-            target_runs(&span.content, Emph::default(), selected, "", false).into_iter().map(
-                move |run| {
-                    let style = match run.emph {
-                        Emph { selected: true, occ, .. } => picked_at(span.style, occ),
-                        Emph { ticket: Some(n), .. } => ticket_marked(span.style, n),
-                        _ => span.style,
-                    };
-                    Span::styled(run.text, style)
-                },
-            )
+            target_runs(&span.content, Emph::default(), selected, "", false)
+                .into_iter()
+                .map(move |run| Span::styled(run.text, marked(span.style, run.emph)))
         })
         .collect()
 }
@@ -1487,12 +1480,7 @@ fn style_of(e: Emph, role: Role, paint: &Paint) -> Style {
             s = s.bg(bg);
         }
     }
-    if e.selected {
-        s = picked_at(s, e.occ);
-    } else if let Some(n) = e.ticket {
-        s = ticket_marked(s, n);
-    }
-    s
+    marked(s, e)
 }
 
 /// The blank laid between two words on a row (T-1576): the words' own
@@ -1525,6 +1513,17 @@ fn separator(a: Emph, b: Emph) -> Emph {
 /// one look, and a frame that never reaches that pass shows the old
 /// underline rather than nothing.
 pub(crate) const PICK_MARK: ratatui::style::Color = ratatui::style::Color::Rgb(1, 2, 3);
+
+/// `style` with a run's link mark: the pick's, else its ticket place's.
+fn marked(style: Style, e: Emph) -> Style {
+    if e.selected {
+        picked_at(style, e.occ)
+    } else if let Some(n) = e.ticket {
+        ticket_marked(style, n)
+    } else {
+        style
+    }
+}
 
 /// The picked link's mark on every other occurrence of it (T-1576): two
 /// occurrences of the picked target that touch stay two runs, so the tip

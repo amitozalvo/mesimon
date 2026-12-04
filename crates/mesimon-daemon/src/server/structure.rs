@@ -274,6 +274,19 @@ mod tests {
         (d, id, rx)
     }
 
+    /// Setup's plain answers (Kanban, PR, main, worktrees, full tools), like
+    /// another board.
+    fn setup_like(d: &mut Daemon, like: Like, got: Option<Box<SourceRead>>) -> Response {
+        d.apply_setup(
+            mesimon_core::board::Template::Kanban,
+            "PR",
+            MergeInto::Main,
+            WorkspaceStrategy::Worktree,
+            mesimon_core::board::AgentTools::Full,
+            Some((like, got)),
+        )
+    }
+
     /// The source: the same four columns, DONE freeing trees, a supervised
     /// crown that watches nothing.
     fn supervised() -> Board {
@@ -357,14 +370,7 @@ mod tests {
         let (mut d, _id, _rx) = bed(dir.path());
         let off = Parts { columns: false, tags: false, settings: false };
         let like = Like { folder: "/gone".into(), parts: off, digest: String::new() };
-        let r = d.apply_setup(
-            mesimon_core::board::Template::Kanban,
-            "PR",
-            MergeInto::Main,
-            WorkspaceStrategy::Worktree,
-            mesimon_core::board::AgentTools::Full,
-            Some((like, None)),
-        );
+        let r = setup_like(&mut d, like, None);
         assert!(matches!(r, Response::Ok), "{r:?}");
         assert!(!d.board.setup_pending);
     }
@@ -386,14 +392,7 @@ mod tests {
         let (digest, got) = read(&d, &src);
         let like =
             Like { folder: src.to_string_lossy().into_owned(), parts: Parts::default(), digest };
-        let r = d.apply_setup(
-            mesimon_core::board::Template::Kanban,
-            "PR",
-            MergeInto::Main,
-            WorkspaceStrategy::Worktree,
-            mesimon_core::board::AgentTools::Full,
-            Some((like, got)),
-        );
+        let r = setup_like(&mut d, like, got);
         assert!(matches!(r, Response::Err { .. }), "{r:?}");
         assert_eq!(d.board.columns, before, "no rule changed");
         assert_eq!(d.board.crown_mode, CrownMode::Autonomous);

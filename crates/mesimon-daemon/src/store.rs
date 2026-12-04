@@ -856,7 +856,7 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     let (mut board, columns_write_barred, columns_lost, migrated) =
         load_columns(&cols_path, &mut notices);
 
-    let tickets_dir = paths.board_dir.join("board/tickets");
+    let tickets_dir = tickets_dir(paths);
     if tickets_dir.is_dir() {
         for entry in std::fs::read_dir(&tickets_dir)? {
             let entry = entry?;
@@ -1115,32 +1115,58 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
 /// `<folder>/.mesimon/board/columns.toml`'s text, read as `read_structure`
 /// says.
 fn read_structure_text(folder: &Path) -> std::io::Result<String> {
-    use rustix::fs::{open, openat, Mode, OFlags};
-    use std::io::{Error, ErrorKind, Read};
-    let flags =
-        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
-    let dir_flags = flags | OFlags::DIRECTORY;
-    let mut dir = open(folder, dir_flags, Mode::empty()).map_err(Error::from)?;
-    for segment in [".mesimon", "board"] {
-        dir = openat(&dir, segment, dir_flags, Mode::empty()).map_err(Error::from)?;
+    let bounded = Bounded {
+        max: STRUCTURE_READ_MAX_BYTES,
+        not_regular: "columns.toml is not a regular file",
+        too_big: "columns.toml is past its size limit",
+    };
+    let bytes = bounded.read(folder, &[".mesimon", "board"], "columns.toml")?;
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// A file read under a directory without following a link anywhere on the
+/// way, opened without waiting on a pipe, refused unless regular, and at
+/// most `max` bytes, each refusal in its own words.
+pub(crate) struct Bounded {
+    pub max: u64,
+    pub not_regular: &'static str,
+    pub too_big: &'static str,
+}
+
+impl Bounded {
+    /// `root/<segments…>/name`'s bytes.
+    pub(crate) fn read(
+        &self,
+        root: &Path,
+        segments: &[&str],
+        name: &str,
+    ) -> std::io::Result<Vec<u8>> {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        use std::io::{Error, ErrorKind, Read};
+        let flags =
+            OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
+        let dir_flags = flags | OFlags::DIRECTORY;
+        let mut dir = open(root, dir_flags, Mode::empty()).map_err(Error::from)?;
+        for segment in segments {
+            dir = openat(&dir, *segment, dir_flags, Mode::empty()).map_err(Error::from)?;
+        }
+        let file =
+            std::fs::File::from(openat(&dir, name, flags, Mode::empty()).map_err(Error::from)?);
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(Error::new(ErrorKind::InvalidInput, self.not_regular));
+        }
+        if meta.len() > self.max {
+            return Err(Error::new(ErrorKind::InvalidData, self.too_big));
+        }
+        let mut bytes = Vec::new();
+        file.take(self.max + 1).read_to_end(&mut bytes)?;
+        // The file may have grown between the stat and the read.
+        if bytes.len() as u64 > self.max {
+            return Err(Error::new(ErrorKind::InvalidData, self.too_big));
+        }
+        Ok(bytes)
     }
-    let file = std::fs::File::from(
-        openat(&dir, "columns.toml", flags, Mode::empty()).map_err(Error::from)?,
-    );
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "columns.toml is not a regular file"));
-    }
-    let too_big = || Error::new(ErrorKind::InvalidData, "columns.toml is past its size limit");
-    if meta.len() > STRUCTURE_READ_MAX_BYTES {
-        return Err(too_big());
-    }
-    let mut bytes = Vec::new();
-    file.take(STRUCTURE_READ_MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > STRUCTURE_READ_MAX_BYTES {
-        return Err(too_big());
-    }
-    String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
 }
 
 /// The source of an import, by the folder a client named (T-1532): the
@@ -1420,9 +1446,14 @@ pub fn key_dir(paths: &Paths, short_key: &str) -> KeyDir {
         .map_or(KeyDir::Unreadable, KeyDir::Holds)
 }
 
+/// Where every ticket's directory lives: `board/tickets`.
+fn tickets_dir(paths: &Paths) -> std::path::PathBuf {
+    paths.board_dir.join("board/tickets")
+}
+
 /// Where a ticket's own file lives: `board/tickets/<key>/ticket.toml`.
 pub(crate) fn ticket_path(paths: &Paths, short_key: &str) -> std::path::PathBuf {
-    paths.board_dir.join("board/tickets").join(short_key).join("ticket.toml")
+    tickets_dir(paths).join(short_key).join("ticket.toml")
 }
 
 pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
@@ -1437,7 +1468,12 @@ pub fn save_ticket(paths: &Paths, t: &Ticket) -> Result<()> {
 }
 
 fn aside_dir(paths: &Paths, id: ulid::Ulid) -> std::path::PathBuf {
-    paths.board_dir.join("board/tickets").join(format!("{REKEY_PREFIX}{id}"))
+    aside_in(&tickets_dir(paths), id)
+}
+
+/// A ticket's directory in `base` while its key changes (`REKEY_PREFIX`).
+fn aside_in(base: &Path, id: ulid::Ulid) -> std::path::PathBuf {
+    base.join(format!("{REKEY_PREFIX}{id}"))
 }
 
 /// Where a ticket a rename left aside stands (T-1631).
@@ -1454,7 +1490,7 @@ pub enum Aside {
 /// The ids of the tickets a rename left aside, by their directories'
 /// names (T-1631): what a load could not land.
 pub fn asides(paths: &Paths) -> Vec<ulid::Ulid> {
-    let Ok(entries) = std::fs::read_dir(paths.board_dir.join("board/tickets")) else {
+    let Ok(entries) = std::fs::read_dir(tickets_dir(paths)) else {
         return Vec::new();
     };
     entries
@@ -1474,9 +1510,7 @@ pub fn land_aside(paths: &Paths, id: ulid::Ulid) -> Aside {
     if !dir.exists() {
         return Aside::Gone;
     }
-    let base = paths.board_dir.join("board/tickets");
-    let mut notices = Vec::new();
-    match finish_rekey(&dir, &base, &mut notices) {
+    match finish_rekey(&dir, &tickets_dir(paths), &mut Vec::new()) {
         Some(landed) => landed
             .file_name()
             .map(|n| Aside::Landed(n.to_string_lossy().into_owned()))
@@ -1506,8 +1540,8 @@ pub fn rekey_tickets(
     paths: &Paths,
     moves: &[(String, Ticket)],
 ) -> std::result::Result<(), RekeyFailure> {
-    let base = paths.board_dir.join("board/tickets");
-    let aside = |t: &Ticket| base.join(format!("{REKEY_PREFIX}{}", t.id));
+    let base = tickets_dir(paths);
+    let aside = |t: &Ticket| aside_in(&base, t.id);
     let vacated: std::collections::HashSet<&str> = moves.iter().map(|(f, _)| f.as_str()).collect();
     let mut targets = std::collections::HashSet::new();
     for (from, t) in moves {
@@ -1597,10 +1631,9 @@ fn settle_rekeys(base: &Path, moves: &[(String, Ticket)], e: anyhow::Error) -> R
     let mut stranded = Vec::new();
     let mut ids = Vec::new();
     for (i, (from, t)) in moves.iter().enumerate() {
-        let aside = base.join(format!("{REKEY_PREFIX}{}", t.id));
+        let aside = aside_in(base, t.id);
         if aside.exists() {
-            let mut notices = Vec::new();
-            let _ = finish_rekey(&aside, base, &mut notices);
+            let _ = finish_rekey(&aside, base, &mut Vec::new());
         }
         if holds(&t.short_key, t.id) {
             renamed.push(i);
@@ -1660,7 +1693,7 @@ fn save_ticket_at(path: &Path, t: &Ticket) -> Result<()> {
 /// The id is minted by the daemon, so the path is never built from a name
 /// anybody chose (docs/15 §4.7).
 pub(crate) fn note_path(paths: &Paths, short_key: &str, id: ulid::Ulid) -> std::path::PathBuf {
-    paths.board_dir.join("board/tickets").join(short_key).join("notes").join(format!("{id}.md"))
+    tickets_dir(paths).join(short_key).join("notes").join(format!("{id}.md"))
 }
 
 /// Write one note body, whole. Not bar-gated, like `save_ticket`: a ticket
@@ -1674,35 +1707,18 @@ pub fn save_note(paths: &Paths, short_key: &str, id: ulid::Ulid, text: &str) -> 
 }
 
 pub fn read_note(paths: &Paths, short_key: &str, id: ulid::Ulid) -> std::io::Result<String> {
-    use rustix::fs::{open, openat, Mode, OFlags};
-    use std::io::{Error, ErrorKind, Read};
-    const READ_NOTE_MAX_BYTES: u64 = crate::ingest::HOOK_FRAME_MAX_BYTES;
+    use std::io::{Error, ErrorKind};
     if !mesimon_core::attachment::valid_basename(short_key) {
         return Err(Error::new(ErrorKind::InvalidInput, "invalid ticket key"));
     }
-    let flags =
-        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
-    let dir_flags = flags | OFlags::DIRECTORY;
+    let bounded = Bounded {
+        max: crate::ingest::HOOK_FRAME_MAX_BYTES,
+        not_regular: "note is not a regular file",
+        too_big: "note exceeds size limit",
+    };
     let root = paths.board_dir.canonicalize()?;
-    let mut dir = open(root, dir_flags, Mode::empty()).map_err(Error::from)?;
-    for segment in ["board", "tickets", short_key, "notes"] {
-        dir = openat(&dir, segment, dir_flags, Mode::empty()).map_err(Error::from)?;
-    }
-    let name = format!("{id}.md");
-    let fd = openat(&dir, &name, flags, Mode::empty()).map_err(Error::from)?;
-    let file = std::fs::File::from(fd);
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "note is not a regular file"));
-    }
-    if meta.len() > READ_NOTE_MAX_BYTES {
-        return Err(Error::new(ErrorKind::InvalidData, "note exceeds size limit"));
-    }
-    let mut bytes = Vec::new();
-    file.take(READ_NOTE_MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > READ_NOTE_MAX_BYTES {
-        return Err(Error::new(ErrorKind::InvalidData, "note exceeds size limit"));
-    }
+    let segments = ["board", "tickets", short_key, "notes"];
+    let bytes = bounded.read(&root, &segments, &format!("{id}.md"))?;
     String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
 }
 
@@ -1711,7 +1727,7 @@ pub fn read_note(paths: &Paths, short_key: &str, id: ulid::Ulid) -> std::io::Res
 /// `load` would quarantine a file it cannot parse. Such a file is simply
 /// not counted here.
 pub fn read_archived(paths: &Paths) -> std::collections::HashSet<ulid::Ulid> {
-    let Ok(rd) = std::fs::read_dir(paths.board_dir.join("board/tickets")) else {
+    let Ok(rd) = std::fs::read_dir(tickets_dir(paths)) else {
         return Default::default();
     };
     rd.flatten()
@@ -1731,7 +1747,7 @@ pub fn delete_note(paths: &Paths, short_key: &str, id: ulid::Ulid) -> Result<()>
 }
 
 pub fn delete_ticket_dir(paths: &Paths, short_key: &str) -> Result<()> {
-    let dir = paths.board_dir.join("board/tickets").join(short_key);
+    let dir = tickets_dir(paths).join(short_key);
     if dir.is_dir() {
         std::fs::remove_dir_all(dir)?;
     }

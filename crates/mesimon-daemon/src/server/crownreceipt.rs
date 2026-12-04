@@ -332,6 +332,7 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::crownwake::tests::edge;
 
     fn with_ticket(f: impl FnOnce(&mut Daemon, ulid::Ulid)) {
         let dir = std::env::temp_dir()
@@ -440,16 +441,7 @@ mod tests {
                 assert!(!d.receipts[&id].beginning);
                 rename(d, id, &input, "parallel sibling");
                 let seat = d.board.live_agent(id).unwrap().clone();
-                d.receipt_state(
-                    &seat,
-                    &Change {
-                        from: SessionState::Sleeping,
-                        to: SessionState::Running,
-                        attention_added: false,
-                        automatic_prompt: false,
-                        confidence: Confidence::High,
-                    },
-                );
+                d.receipt_state(&seat, &edge(SessionState::Sleeping, SessionState::Running));
                 assert!(!d.receipt_holds(id, &input), "a foreign turn still revokes");
             });
         }
@@ -604,16 +596,7 @@ mod tests {
                 let receipt = rename(d, id, &seen, "own write");
                 let write = during_write.then(|| d.receipt_write(id, Some(&receipt)));
                 let seat = d.board.sessions[0].clone();
-                d.receipt_state(
-                    &seat,
-                    &Change {
-                        from: seat.state.clone(),
-                        to: SessionState::Running,
-                        attention_added: false,
-                        automatic_prompt: false,
-                        confidence: Confidence::High,
-                    },
-                );
+                d.receipt_state(&seat, &edge(seat.state.clone(), SessionState::Running));
                 assert!(!d.receipts.contains_key(&id));
                 d.receipt_seen(id, write);
                 assert!(!d.receipt_holds(id, &seen));
@@ -647,16 +630,7 @@ mod tests {
                     rename(d, id, &fresh, "own write again");
                     continue;
                 }
-                d.receipt_state(
-                    &rec,
-                    &Change {
-                        from,
-                        to,
-                        attention_added: false,
-                        automatic_prompt: false,
-                        confidence: Confidence::High,
-                    },
-                );
+                d.receipt_state(&rec, &edge(from, to));
             }
             let receipt = d.receipts[&id].stamp.clone();
             assert!(d.check_seen(id, Some(&receipt)).is_ok(), "the turn's own end");
@@ -710,13 +684,10 @@ mod tests {
             let seat = d.board.sessions[0].clone();
             d.receipt_state(
                 &seat,
-                &Change {
-                    from: SessionState::Idle { stop_reason: StopReason::EndTurn },
-                    to: SessionState::Running,
-                    attention_added: false,
-                    automatic_prompt: false,
-                    confidence: Confidence::High,
-                },
+                &edge(
+                    SessionState::Idle { stop_reason: StopReason::EndTurn },
+                    SessionState::Running,
+                ),
             );
             for stamp in [&receipt, &seen] {
                 let refused = d.check_seen(id, Some(stamp)).unwrap_err();
@@ -863,14 +834,7 @@ mod tests {
                 beginning: true,
             },
         );
-        let change = |from, to| Change {
-            from,
-            to,
-            attention_added: false,
-            automatic_prompt: false,
-            confidence: Confidence::High,
-        };
-        d.receipt_state(&rec, &change(SessionState::Spawning, SessionState::Running));
+        d.receipt_state(&rec, &edge(SessionState::Spawning, SessionState::Running));
         assert!(!d.receipts[&rec.ticket].beginning, "own prompt consumed once");
         let frame = HookFrame {
             session: id.to_string(),
@@ -888,12 +852,12 @@ mod tests {
             teammates: 0,
         };
         assert!(matches!(d.hold_async_stop(id, stop, &frame, None, 1_000).0, Signal::TurnStarted));
-        d.receipt_state(&rec, &change(SessionState::Running, SessionState::Running));
+        d.receipt_state(&rec, &edge(SessionState::Running, SessionState::Running));
         // A held Stop can also promote an inferred idle. This is the
         // turn_begins edge that used to revoke the receipt after rebase.
         let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
         assert!(crownexpect::turn_begins(&idle, &SessionState::Running));
-        d.receipt_state(&rec, &change(idle, SessionState::Running));
+        d.receipt_state(&rec, &edge(idle, SessionState::Running));
         assert!(d.receipts.contains_key(&rec.ticket));
         assert!(!d.receipts[&rec.ticket].beginning, "no new prompt allowance");
         d.sample_async_stops(Some(&[]), Ok(&[]), 3_000);
@@ -901,7 +865,7 @@ mod tests {
         let ended = d.machines.get_mut(&id).unwrap().tick(3_000).unwrap();
         d.receipt_state(&rec, &ended);
         assert!(d.receipts.contains_key(&rec.ticket), "release is its own turn ending");
-        d.receipt_state(&rec, &change(ended.to, SessionState::Running));
+        d.receipt_state(&rec, &edge(ended.to, SessionState::Running));
         assert!(!d.receipts.contains_key(&rec.ticket), "a real foreign turn still revokes");
         drop(d);
         std::fs::remove_dir_all(dir).unwrap();

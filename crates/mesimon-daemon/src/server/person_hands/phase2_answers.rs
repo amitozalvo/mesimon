@@ -1,13 +1,6 @@
 //! Typed input at the actual writer. A phase-1 decoder silently loses the ask payload.
 use super::*;
 
-fn call(d: &mut Daemon, principal: Principal, wire: Value) -> Value {
-    let (stream, _peer) = UnixStream::pair().unwrap();
-    let command = serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{wire}: {e}"));
-    serde_json::to_value(d.handle(Envelope { principal, command }, &Arc::new(Mutex::new(stream))))
-        .unwrap()
-}
-
 fn raise(d: &mut Daemon, s: uuid::Uuid, reason: &str) -> Value {
     call(
         d,

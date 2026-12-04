@@ -2179,10 +2179,6 @@ select {
   .face {
     grid-template-columns: minmax(0, 1fr);
   }
-  .face > .ticket-title {
-    grid-column: 1;
-    grid-row: 1;
-  }
   .face > .card-corner {
     grid-column: 1;
     grid-row: 2;

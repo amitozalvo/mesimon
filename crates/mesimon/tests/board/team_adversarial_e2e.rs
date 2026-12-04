@@ -74,9 +74,7 @@ fn lid_close_duplicate_guard_and_confidentiality_e2e() {
     let sid = a.client.spawn_claude(t);
     hook(&rig, &a, sid, "UserPromptSubmit", r#"{"prompt":"go"}"#);
     a.client.await_state(sid, "running", |s| *s == mesimon_core::board::SessionState::Running);
-    let mut shim = Shim::start(&a.sock, sid);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&a.sock, sid);
     let raised = shim.call_ok(
         "raise_hand",
         json!({"reason":"Where should the export go?","ask":{
@@ -133,7 +131,7 @@ fn lid_close_duplicate_guard_and_confidentiality_e2e() {
 
     // A teammate reads the board and never one seat-plane record, while
     // the seat's own computers are served them.
-    let mut kai = join_from(&rig, &mut a, "Kai", &board_hex);
+    let mut kai = join_from(&rig, &mut a, "Kai");
     wait_until(LONG, "Kai reads the board", || {
         titles(&mut kai).contains(&"held by the studio".to_string())
     });

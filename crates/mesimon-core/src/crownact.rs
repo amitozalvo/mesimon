@@ -539,6 +539,19 @@ struct ParsedWake {
     quote: Option<String>,
 }
 
+impl ParsedWake {
+    fn new(cause: ParsedCause, summary: impl Into<String>, changed: Option<String>) -> Self {
+        Self {
+            cause,
+            summary: summary.into(),
+            pre_qualifiers: Vec::new(),
+            post_qualifiers: Vec::new(),
+            changed,
+            quote: None,
+        }
+    }
+}
+
 fn finish_wake_event(
     key: &str,
     title: Option<&str>,
@@ -578,25 +591,15 @@ fn finish_wake_event(
 fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
     if let Some(rest) = s.strip_prefix("integration branch promoted to main") {
         let changed = parse_outer_parens(rest)?;
-        return Some(ParsedWake {
-            cause: ParsedCause::Promotion,
-            summary: "integration branch promoted to main".into(),
-            pre_qualifiers: Vec::new(),
-            post_qualifiers: Vec::new(),
+        return Some(ParsedWake::new(
+            ParsedCause::Promotion,
+            "integration branch promoted to main",
             changed,
-            quote: None,
-        });
+        ));
     }
     if let Some(rest) = s.strip_prefix("could not start") {
         let changed = parse_outer_parens(rest)?;
-        return Some(ParsedWake {
-            cause: ParsedCause::Unstarted,
-            summary: "could not start".into(),
-            pre_qualifiers: Vec::new(),
-            post_qualifiers: Vec::new(),
-            changed,
-            quote: None,
-        });
+        return Some(ParsedWake::new(ParsedCause::Unstarted, "could not start", changed));
     }
     if let Some(rest) = s.strip_prefix("raised its hand") {
         let (quote, after_quote) = if titled && rest.starts_with(": \"") {
@@ -607,24 +610,13 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         };
         let changed = parse_simple_parens(after_quote)?;
         return Some(ParsedWake {
-            cause: ParsedCause::Raised,
-            summary: "raised its hand".into(),
-            pre_qualifiers: Vec::new(),
-            post_qualifiers: Vec::new(),
-            changed,
             quote: quote.filter(|q| !q.trim().is_empty()),
+            ..ParsedWake::new(ParsedCause::Raised, "raised its hand", changed)
         });
     }
     if let Some(rest) = s.strip_prefix("has run its turn past what it expected") {
         let changed = parse_simple_parens(rest)?;
-        return Some(ParsedWake {
-            cause: ParsedCause::Overrun,
-            summary: "ran past expected time".into(),
-            pre_qualifiers: Vec::new(),
-            post_qualifiers: Vec::new(),
-            changed,
-            quote: None,
-        });
+        return Some(ParsedWake::new(ParsedCause::Overrun, "ran past expected time", changed));
     }
     if let Some(rest) = s.strip_prefix("has run its turn ") {
         let (run, after_run) = rest.split_once(", past the ")?;
@@ -632,12 +624,8 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         if is_duration_span(run) && is_duration_span(exp) {
             let changed = parse_simple_parens(tail)?;
             return Some(ParsedWake {
-                cause: ParsedCause::Overrun,
-                summary: format!("ran {run}"),
                 pre_qualifiers: vec![format!("past {exp} expected")],
-                post_qualifiers: Vec::new(),
-                changed,
-                quote: None,
+                ..ParsedWake::new(ParsedCause::Overrun, format!("ran {run}"), changed)
             });
         }
     }
@@ -646,12 +634,8 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
             if !tail.starts_with(" for ") {
                 let changed = parse_simple_parens(tail)?;
                 return Some(ParsedWake {
-                    cause: ParsedCause::Lingering,
-                    summary: "idle".into(),
                     pre_qualifiers: vec!["background tasks".into()],
-                    post_qualifiers: Vec::new(),
-                    changed,
-                    quote: None,
+                    ..ParsedWake::new(ParsedCause::Lingering, "idle", changed)
                 });
             }
         }
@@ -662,12 +646,8 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
                 if is_duration_span(time) {
                     let changed = parse_simple_parens(tail)?;
                     return Some(ParsedWake {
-                        cause: ParsedCause::Lingering,
-                        summary: format!("idle {time}"),
                         pre_qualifiers: vec![tasks.to_string()],
-                        post_qualifiers: Vec::new(),
-                        changed,
-                        quote: None,
+                        ..ParsedWake::new(ParsedCause::Lingering, format!("idle {time}"), changed)
                     });
                 }
             }
@@ -680,12 +660,9 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
             let tail = after_tasks.strip_prefix("; receipt unconfirmed")?;
             let changed = parse_simple_parens(tail)?;
             return Some(ParsedWake {
-                cause: ParsedCause::AnsweredUnconfirmed,
-                summary: "ended turn after ask".into(),
                 pre_qualifiers: vec!["receipt unconfirmed".into()],
                 post_qualifiers: tasks_q.into_iter().collect(),
-                changed,
-                quote: None,
+                ..ParsedWake::new(ParsedCause::AnsweredUnconfirmed, "ended turn after ask", changed)
             });
         }
     }
@@ -693,12 +670,8 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
         let (tasks_q, tail) = parse_running_tasks(rest)?;
         let changed = parse_simple_parens(tail)?;
         return Some(ParsedWake {
-            cause: ParsedCause::Answered,
-            summary: "answered your ask".into(),
-            pre_qualifiers: Vec::new(),
             post_qualifiers: tasks_q.into_iter().collect(),
-            changed,
-            quote: None,
+            ..ParsedWake::new(ParsedCause::Answered, "answered your ask", changed)
         });
     }
     const FIXED: &[(&str, ParsedCause, &str)] = &[
@@ -724,12 +697,8 @@ fn parse_clause_and_tail(s: &str, titled: bool) -> Option<ParsedWake> {
                 _ => Vec::new(),
             };
             return Some(ParsedWake {
-                cause,
-                summary: summary.into(),
                 pre_qualifiers: pre,
-                post_qualifiers: Vec::new(),
-                changed,
-                quote: None,
+                ..ParsedWake::new(cause, summary, changed)
             });
         }
     }
@@ -1261,47 +1230,16 @@ mod tests {
         board.tickets = vec![tc, tw];
         let tiers = crate::tier::MachineTiers::default();
         let book = crate::tier::Book::new(&tiers, &board);
+        // `act` is crown `Ulid(1)` acting on worker `Ulid(2)`.
         let acts = vec![
-            CrownAct {
-                at_ms: 1,
-                crown,
-                ticket: worker,
-                act: "asked".into(),
-                detail: String::new(),
-                previous_title: None,
-                words: None,
-                cause: None,
-            },
-            CrownAct {
-                at_ms: 2,
-                crown,
-                ticket: worker,
-                act: "renamed".into(),
-                detail: "New title".into(),
-                previous_title: None,
-                words: None,
-                cause: None,
-            },
+            act("asked", ""),
+            CrownAct { at_ms: 2, ..act("renamed", "New title") },
             CrownAct {
                 at_ms: 3,
-                crown,
-                ticket: worker,
-                act: "renamed".into(),
-                detail: "Newer".into(),
                 previous_title: Some("New title".into()),
-                words: None,
-                cause: None,
+                ..act("renamed", "Newer")
             },
-            CrownAct {
-                at_ms: 4,
-                crown,
-                ticket: gone,
-                act: "moved".into(),
-                detail: "DONE".into(),
-                previous_title: None,
-                words: None,
-                cause: None,
-            },
+            CrownAct { at_ms: 4, ticket: gone, ..act("moved", "DONE") },
         ];
         let phone_lines = lines_of(&board, &book, &acts, crown);
         let phone_rows = crate::mesophon::ActRow::page(&phone_lines);

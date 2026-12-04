@@ -5218,24 +5218,15 @@ fn a_proposal_s_hand_reaches_a_sibling_without_its_body_e34_e35() {
 /// build's copy is refused, and another entry's reader does not stand in.
 #[test]
 fn a_seat_control_copy_without_its_authors_reader_is_refused() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let (mut b, studio, seat) = Bed::seat_pair();
     let object = ObjectId(SEAT_CONTROL_OBJECT);
-    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
-        host: keys.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    let copy =
-        |h| SharedObject::SeatControl(SharedSeatControl { hosts: vec![h], ..Default::default() });
-    let r = b.seat_record(&studio, &seat, object, 1, copy(entry(&studio, 0)));
+    let r = b.seat_record(&studio, &seat, object, 1, control_of(&studio, 0));
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "an older build's");
     let other = DeviceKeys::generate();
-    let r = b.seat_record(&studio, &seat, object, 1, copy(entry(&other, SEAT_CONTROL_READER)));
+    let r = b.seat_record(&studio, &seat, object, 1, control_of(&other, SEAT_CONTROL_READER));
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected, "another's reader");
-    let r = b.seat_record(&studio, &seat, object, 1, copy(entry(&studio, SEAT_CONTROL_READER)));
+    let r = b.seat_record(&studio, &seat, object, 1, control_of(&studio, SEAT_CONTROL_READER));
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
 }
 
@@ -5246,49 +5237,42 @@ fn a_seat_control_copy_without_its_authors_reader_is_refused() {
 /// its own newer compatible record does.
 #[test]
 fn a_siblings_downgrade_is_recorded_and_only_its_own_record_lets_it_go() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let (mut b, studio, seat) = Bed::seat_pair();
     let laptop = DeviceKeys::generate();
     b.with_seat_mate(&laptop);
     let object = ObjectId(SEAT_CONTROL_OBJECT);
-    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
-        host: keys.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
     let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
-    let r =
-        b.seat_record(&studio, &seat, object, 5, copy(vec![entry(&studio, SEAT_CONTROL_READER)]));
+    let r = b.seat_record(&studio, &seat, object, 5, control_of(&studio, SEAT_CONTROL_READER));
     b.apply(r);
     assert_eq!(mark(&b), None);
     // A replay older than what was taken records nothing.
-    let r = b.seat_record(&studio, &seat, object, 4, copy(vec![entry(&studio, 3)]));
+    let r = b.seat_record(&studio, &seat, object, 4, control_of(&studio, 3));
     b.apply(r);
     assert_eq!(mark(&b), None, "older than the accepted floor");
     // Rolled back: refused, recorded, and kept in team.json.
-    let r = b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)]));
+    let r = b.seat_record(&studio, &seat, object, 6, control_of(&studio, 3));
     b.apply(r);
     assert_eq!(mark(&b), Some(6));
     let saved = &b.d.team.state.as_ref().unwrap().seat_control.downgraded;
     assert_eq!(saved.get(&studio.id().to_hex()), Some(&6));
     // The same record again, refused at its head: nothing moves.
-    let r = b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)]));
+    let r = b.seat_record(&studio, &seat, object, 6, control_of(&studio, 3));
     b.apply(r);
     assert_eq!(mark(&b), Some(6));
     // The laptop's copy echoes the studio's old entry: not the studio's word.
-    let echo = vec![entry(&laptop, SEAT_CONTROL_READER), entry(&studio, SEAT_CONTROL_READER)];
-    let r = b.seat_record(&laptop, &seat, object, 7, copy(echo));
+    let echo = vec![
+        control_host(&laptop, SEAT_CONTROL_READER),
+        control_host(&studio, SEAT_CONTROL_READER),
+    ];
+    let r = b.seat_record(&laptop, &seat, object, 7, control_copy(echo));
     b.apply(r);
     assert_eq!(mark(&b), Some(6), "a sibling's echo lifts nothing");
     b.restart_state();
     let kept = &b.d.team.state.as_ref().unwrap().seat_control.downgraded;
     assert_eq!(kept.get(&studio.id().to_hex()), Some(&6), "across a restart");
     // The studio's own newer compatible record lets it go.
-    let r =
-        b.seat_record(&studio, &seat, object, 8, copy(vec![entry(&studio, SEAT_CONTROL_READER)]));
+    let r = b.seat_record(&studio, &seat, object, 8, control_of(&studio, SEAT_CONTROL_READER));
     b.apply(r);
     assert_eq!(mark(&b), None);
 }
@@ -5300,19 +5284,11 @@ fn a_siblings_downgrade_is_recorded_and_only_its_own_record_lets_it_go() {
 /// takes it again once the seat's copy is read.
 #[test]
 fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let (mut b, studio, seat) = Bed::seat_pair();
     let object = ObjectId(SEAT_CONTROL_OBJECT);
     let hex = object.to_hex();
-    let entry = |reader| SharedControlHost {
-        host: studio.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&studio.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&studio.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    let copy =
-        |h| SharedObject::SeatControl(SharedSeatControl { hosts: vec![h], ..Default::default() });
+    let copy = |reader| control_of(&studio, reader);
     let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
     let saved = |b: &Bed| {
         TeamState::load(&b.d.paths.team_file())
@@ -5323,10 +5299,10 @@ fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
             .get(&studio.id().to_hex())
             .copied()
     };
-    b.apply(b.seat_record(&studio, &seat, object, 5, copy(entry(SEAT_CONTROL_READER))));
+    b.apply(b.seat_record(&studio, &seat, object, 5, copy(SEAT_CONTROL_READER)));
     assert!(b.d.team_save());
     let path = b.d.paths.team_file();
-    let downgrade = b.seat_record(&studio, &seat, object, 6, copy(entry(3)));
+    let downgrade = b.seat_record(&studio, &seat, object, 6, copy(3));
     block(&path);
     assert_eq!(b.d.team_receive_record(downgrade.clone()), ApplyOutcome::Deferred);
     assert_eq!(mark(&b), Some(6), "held in memory");
@@ -5351,15 +5327,9 @@ fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
     // A restart after the page was saved and before the downgrade was: the
     // retained record is taken again once the seat's copy is read.
     let (mut b, studio2, seat) = Bed::seat_pair();
-    let entry2 = |reader| SharedControlHost {
-        host: studio2.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&studio2.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&studio2.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    b.apply(b.seat_record(&studio2, &seat, object, 5, copy(entry2(SEAT_CONTROL_READER))));
-    let downgrade = b.seat_record(&studio2, &seat, object, 6, copy(entry2(3)));
+    let copy2 = |reader| control_of(&studio2, reader);
+    b.apply(b.seat_record(&studio2, &seat, object, 5, copy2(SEAT_CONTROL_READER)));
+    let downgrade = b.seat_record(&studio2, &seat, object, 6, copy2(3));
     let path = b.d.paths.team_file();
     block(&path);
     assert_eq!(b.d.team_receive_record(downgrade.clone()), ApplyOutcome::Deferred);
@@ -5388,32 +5358,21 @@ fn a_downgrade_that_failed_to_save_defers_its_record_until_saved() {
 /// held.
 #[test]
 fn a_downgrade_outlives_a_siblings_later_copy_and_a_restart() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let object = ObjectId(SEAT_CONTROL_OBJECT);
-    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
-        host: keys.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
     for restart in [false, true] {
         let (mut b, studio, seat) = Bed::seat_pair();
         let laptop = DeviceKeys::generate();
         b.with_seat_mate(&laptop);
         let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
-        b.apply(b.seat_record(
-            &studio,
-            &seat,
-            object,
-            5,
-            copy(vec![entry(&studio, SEAT_CONTROL_READER)]),
-        ));
+        b.apply(b.seat_record(&studio, &seat, object, 5, control_of(&studio, SEAT_CONTROL_READER)));
         assert_eq!(b.d.control.seat.author_revs.get(&studio.id().to_hex()), Some(&5));
-        let rolled_back = b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)]));
-        let echo = vec![entry(&laptop, SEAT_CONTROL_READER), entry(&studio, SEAT_CONTROL_READER)];
-        let later = b.seat_record(&laptop, &seat, object, 7, copy(echo));
+        let rolled_back = b.seat_record(&studio, &seat, object, 6, control_of(&studio, 3));
+        let echo = vec![
+            control_host(&laptop, SEAT_CONTROL_READER),
+            control_host(&studio, SEAT_CONTROL_READER),
+        ];
+        let later = b.seat_record(&laptop, &seat, object, 7, control_copy(echo));
         if !restart {
             // The laptop's later copy first, the studio's own record after.
             assert_eq!(b.d.team_receive_record(later), ApplyOutcome::Applied);
@@ -5449,30 +5408,22 @@ fn a_downgrade_outlives_a_siblings_later_copy_and_a_restart() {
 /// before it is refused; a failed save keeps it to retry.
 #[test]
 fn a_compatible_record_below_a_siblings_floor_still_lifts_its_downgrade() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let object = ObjectId(SEAT_CONTROL_OBJECT);
-    let entry = |keys: &DeviceKeys, reader| SharedControlHost {
-        host: keys.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
     for (retained, blocked) in [(false, false), (true, false), (false, true)] {
         let (mut b, studio, seat) = Bed::seat_pair();
         let laptop = DeviceKeys::generate();
         b.with_seat_mate(&laptop);
         let mark = |b: &Bed| b.d.control.seat.downgraded.get(&studio.id().to_hex()).copied();
         let rules = SEAT_CONTROL_READER;
-        b.apply(b.seat_record(&studio, &seat, object, 5, copy(vec![entry(&studio, rules)])));
-        b.apply(b.seat_record(&studio, &seat, object, 6, copy(vec![entry(&studio, 3)])));
+        b.apply(b.seat_record(&studio, &seat, object, 5, control_of(&studio, rules)));
+        b.apply(b.seat_record(&studio, &seat, object, 6, control_of(&studio, 3)));
         assert_eq!(mark(&b), Some(6), "held");
-        let echo = vec![entry(&laptop, rules), entry(&studio, 3)];
-        let later = b.seat_record(&laptop, &seat, object, 8, copy(echo));
+        let echo = vec![control_host(&laptop, rules), control_host(&studio, 3)];
+        let later = b.seat_record(&laptop, &seat, object, 8, control_copy(echo));
         assert_eq!(b.d.team_receive_record(later), ApplyOutcome::Applied);
         assert_eq!(mark(&b), Some(6), "the laptop's echo lifts nothing");
-        let back = b.seat_record(&studio, &seat, object, 7, copy(vec![entry(&studio, rules)]));
+        let back = b.seat_record(&studio, &seat, object, 7, control_of(&studio, rules));
         if blocked {
             let path = b.d.paths.team_file();
             block(&path);
@@ -5506,23 +5457,15 @@ fn a_compatible_record_below_a_siblings_floor_still_lifts_its_downgrade() {
 /// own record.
 #[test]
 fn a_sibling_left_out_of_the_copy_in_force_is_compatible_by_its_own_record() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let object = ObjectId(SEAT_CONTROL_OBJECT);
-    let entry = |keys: &DeviceKeys| SharedControlHost {
-        host: keys.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
-        reader: SEAT_CONTROL_READER,
-        ..Default::default()
-    };
-    let copy = |hosts| SharedObject::SeatControl(SharedSeatControl { hosts, ..Default::default() });
     let (mut b, studio, seat) = Bed::seat_pair();
     let laptop = DeviceKeys::generate();
     b.with_seat_mate(&laptop);
-    let later = b.seat_record(&laptop, &seat, object, 8, copy(vec![entry(&laptop)]));
+    let later = b.seat_record(&laptop, &seat, object, 8, control_of(&laptop, SEAT_CONTROL_READER));
     assert_eq!(b.d.team_receive_record(later), ApplyOutcome::Applied);
     assert!(!b.d.control_seat_compatible(), "the studio is not known to enforce yet");
-    let first = b.seat_record(&studio, &seat, object, 7, copy(vec![entry(&studio)]));
+    let first = b.seat_record(&studio, &seat, object, 7, control_of(&studio, SEAT_CONTROL_READER));
     assert_eq!(b.d.team_receive_record(first), ApplyOutcome::Rejected);
     assert!(b.d.control_seat_compatible(), "by its own 7");
 }
@@ -5533,23 +5476,15 @@ fn a_sibling_left_out_of_the_copy_in_force_is_compatible_by_its_own_record() {
 /// kept, either order ends here.
 #[test]
 fn a_retained_rollback_and_its_return_end_unheld() {
-    use mesimon_core::team::{SharedControlHost, SharedSeatControl, SEAT_CONTROL_READER};
+    use mesimon_core::team::SEAT_CONTROL_READER;
     let (mut b, studio, seat) = Bed::seat_pair();
     let object = ObjectId(SEAT_CONTROL_OBJECT);
-    let entry = |reader| SharedControlHost {
-        host: studio.id().to_hex(),
-        host_sign: Some(mesimon_team::hex::encode(&studio.public().sign)),
-        host_kex: Some(mesimon_team::hex::encode(&studio.public().kex)),
-        reader,
-        ..Default::default()
-    };
-    let copy =
-        |h| SharedObject::SeatControl(SharedSeatControl { hosts: vec![h], ..Default::default() });
-    b.apply(b.seat_record(&studio, &seat, object, 5, copy(entry(SEAT_CONTROL_READER))));
+    let copy = |reader| control_of(&studio, reader);
+    b.apply(b.seat_record(&studio, &seat, object, 5, copy(SEAT_CONTROL_READER)));
     // The studio rolled back at 6 and came forward at 7: in order, its
     // newest record says it reads at the rules, and nothing holds.
-    let back = b.seat_record(&studio, &seat, object, 6, copy(entry(3)));
-    let forward = b.seat_record(&studio, &seat, object, 7, copy(entry(SEAT_CONTROL_READER)));
+    let back = b.seat_record(&studio, &seat, object, 6, copy(3));
+    let forward = b.seat_record(&studio, &seat, object, 7, copy(SEAT_CONTROL_READER));
     let state = b.d.team.state.as_mut().unwrap();
     state.pending_records.push(PendingRecord::deferred(back));
     state.pending_records.push(PendingRecord::deferred(forward));
@@ -5662,4 +5597,25 @@ fn only_the_owner_applies_a_proposed_shared_tag() {
         }
         assert_eq!(b.d.board.tag_def(2, "QA").is_some(), owner);
     }
+}
+
+/// One computer's entry in the seat's control copy, reading at `reader`.
+fn control_host(keys: &DeviceKeys, reader: u32) -> mesimon_core::team::SharedControlHost {
+    mesimon_core::team::SharedControlHost {
+        host: keys.id().to_hex(),
+        host_sign: Some(mesimon_team::hex::encode(&keys.public().sign)),
+        host_kex: Some(mesimon_team::hex::encode(&keys.public().kex)),
+        reader,
+        ..Default::default()
+    }
+}
+
+/// The seat's control copy listing `keys`' entry alone.
+fn control_of(keys: &DeviceKeys, reader: u32) -> SharedObject {
+    control_copy(vec![control_host(keys, reader)])
+}
+
+/// The seat's control copy listing `hosts`.
+fn control_copy(hosts: Vec<mesimon_core::team::SharedControlHost>) -> SharedObject {
+    SharedObject::SeatControl(mesimon_core::team::SharedSeatControl { hosts, ..Default::default() })
 }

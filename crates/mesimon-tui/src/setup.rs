@@ -56,6 +56,34 @@ pub(crate) enum Ask {
 
 pub(crate) use crate::boards::Source;
 
+/// The open boards as their lists show them: each name padded to the
+/// longest, and what its file holds with where it is.
+pub(crate) fn source_rows(list: &[Source]) -> Vec<(String, String)> {
+    let names: Vec<String> =
+        list.iter().map(|b| mesimon_core::text::scrub_cells(&b.name, false)).collect();
+    let w = names.iter().map(|n| n.width()).max().unwrap_or(0);
+    list.iter()
+        .zip(names)
+        .map(|(b, name)| {
+            let pad = " ".repeat(w - name.width());
+            let what = format!(
+                "{} ∙ {}",
+                mesimon_core::structure::summary(&b.board),
+                crate::app::tilde_home(&b.path)
+            );
+            (format!("{name}{pad}"), what)
+        })
+        .collect()
+}
+
+/// The parts switched on, by name, in their order.
+pub(crate) fn parts_on(p: Parts) -> Vec<&'static str> {
+    [(p.columns, "columns"), (p.tags, "tags"), (p.settings, "settings")]
+        .into_iter()
+        .filter_map(|(on, word)| on.then_some(word))
+        .collect()
+}
+
 /// Where "Like another board" sits on the first page.
 const LIKE: usize = 3;
 
@@ -314,21 +342,13 @@ impl Setup {
         let copies = self.facts.repo != Some(false);
         if let Some(src) = self.like().then(|| self.source()).flatten() {
             let p = self.parts;
-            let brought: Vec<&str> =
-                [(p.columns, "columns"), (p.tags, "tags"), (p.settings, "settings")]
-                    .into_iter()
-                    .filter_map(|(on, word)| on.then_some(word))
-                    .collect();
-            let what = match brought.as_slice() {
-                [] => {
-                    let name = mesimon_core::text::scrub_cells(&src.name, false);
-                    return Some(format!("nothing from {name} ∙ a plain board"));
-                }
+            let name = mesimon_core::text::scrub_cells(&src.name, false);
+            let what = match parts_on(p).as_slice() {
+                [] => return Some(format!("nothing from {name} ∙ a plain board")),
                 [one] => one.to_string(),
                 [a, b] => format!("{a} and {b}"),
                 [a, b, c, ..] => format!("{a}, {b} and {c}"),
             };
-            let name = mesimon_core::text::scrub_cells(&src.name, false);
             // Its settings say where a ticket works: a board that shares its
             // checkout gives no ticket a copy of its own (round 1).
             let own = copies
@@ -391,23 +411,7 @@ impl Setup {
             ],
             Some(Ask::From) => {
                 let list = self.sources.as_deref().unwrap_or_default();
-                let names: Vec<String> =
-                    list.iter().map(|b| mesimon_core::text::scrub_cells(&b.name, false)).collect();
-                let w = names.iter().map(|n| n.width()).max().unwrap_or(0);
-                list.iter()
-                    .zip(&names)
-                    .map(|(b, name)| {
-                        o(
-                            "board",
-                            &format!("{name}{}", " ".repeat(w - name.width())),
-                            &format!(
-                                "{} ∙ {}",
-                                mesimon_core::structure::summary(&b.board),
-                                crate::app::tilde_home(&b.path)
-                            ),
-                        )
-                    })
-                    .collect()
+                source_rows(list).iter().map(|(name, what)| o("board", name, what)).collect()
             }
             Some(Ask::Parts) => {
                 let Some(src) = self.source() else { return Vec::new() };

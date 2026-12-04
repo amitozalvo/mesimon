@@ -492,16 +492,7 @@ fn a_proposal_without_its_body_here_is_refused_e34() {
         }),
         "another computer",
     );
-    err(
-        &b.local(Command::RejectProposal {
-            ticket: b.crown,
-            hand: id.clone(),
-            revision: 1,
-            note: None,
-            operation: Uuid::new_v4(),
-        }),
-        "another computer",
-    );
+    err(&b.reject(&id, 1, None), "another computer");
     let r = b.local(Command::ApplyProposal {
         ticket: b.crown,
         hand: id,
@@ -520,13 +511,7 @@ fn a_reject_writes_nothing_and_tells_the_crown() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     let before = columns_file(&b);
-    let r = b.local(Command::RejectProposal {
-        ticket: b.crown,
-        hand: id.clone(),
-        revision: 1,
-        note: Some("not now".into()),
-        operation: Uuid::new_v4(),
-    });
+    let r = b.reject(&id, 1, Some("not now"));
     assert_eq!(r["resp"], "hand_receipt", "{r}");
     assert_eq!(columns_file(&b), before);
     let h = b.hand(&id);
@@ -596,13 +581,28 @@ impl Bed {
     /// The question reached the crown: the hand waits on it, as delivery
     /// leaves it.
     fn delivered(&mut self, id: &str) {
-        let id = id.to_string();
+        self.set_status(id, "waiting");
+    }
+
+    /// The hand `id` saved at `status`.
+    fn set_status(&mut self, id: &str, status: &str) {
+        let (id, status) = (id.to_string(), status.to_string());
         self.d
             .save_ticket_change(self.crown, |t| {
-                let h = t.open_hands.iter_mut().find(|h| h.id == id).unwrap();
-                h.details.status = "waiting".into();
+                t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = status;
             })
             .unwrap();
+    }
+
+    /// The person's Reject of `id` at `revision`.
+    fn reject(&mut self, id: &str, revision: u64, note: Option<&str>) -> Value {
+        self.local(Command::RejectProposal {
+            ticket: self.crown,
+            hand: id.into(),
+            revision,
+            note: note.map(Into::into),
+            operation: Uuid::new_v4(),
+        })
     }
 }
 
@@ -629,14 +629,7 @@ fn a_question_back_leaves_the_proposal_readable_and_appliable() {
     };
     let r = b.local(skips(2));
     err(&r, "on its way to the crown");
-    let reject = Command::RejectProposal {
-        ticket: b.crown,
-        hand: id.clone(),
-        revision: 2,
-        note: None,
-        operation: Uuid::new_v4(),
-    };
-    err(&b.local(reject), "on its way to the crown");
+    err(&b.reject(&id, 2, None), "on its way to the crown");
     b.delivered(&id);
     let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
     assert_eq!(read["resp"], "proposal", "read while waiting: {read}");
@@ -656,13 +649,7 @@ fn a_proposal_asked_about_can_still_be_rejected() {
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     b.clarify(&id);
     b.delivered(&id);
-    let r = b.local(Command::RejectProposal {
-        ticket: b.crown,
-        hand: id.clone(),
-        revision: 2,
-        note: None,
-        operation: Uuid::new_v4(),
-    });
+    let r = b.reject(&id, 2, None);
     assert_eq!(r["resp"], "hand_receipt", "{r}");
     assert_eq!(b.hand(&id).responses.last().unwrap().kind, "rejected");
 }
@@ -898,13 +885,7 @@ impl Bed {
 
     /// The Apply's answer reached the crown.
     fn answer_delivered(&mut self, id: &str) {
-        let id = id.to_string();
-        self.d
-            .save_ticket_change(self.crown, |t| {
-                let h = t.open_hands.iter_mut().find(|h| h.id == id).unwrap();
-                h.details.status = "delivered".into();
-            })
-            .unwrap();
+        self.set_status(id, "delivered");
     }
 
     /// Proposed and applied whole; its answer delivered.
@@ -972,13 +953,7 @@ fn completed_receipts_close_only_after_delivery_or_explicit_terminal_dismissal()
             let mut b = bed();
             let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
             if outcome == "rejected" {
-                let result = b.local(Command::RejectProposal {
-                    ticket: b.crown,
-                    hand: id.clone(),
-                    revision: 1,
-                    note: Some("Keep the existing setup".into()),
-                    operation: Uuid::new_v4(),
-                });
+                let result = b.reject(&id, 1, Some("Keep the existing setup"));
                 assert_eq!(result["resp"], "hand_receipt");
             } else {
                 assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
@@ -1040,13 +1015,7 @@ fn an_undo_waits_on_a_dispatch_and_carries_an_answer_not_yet_sent() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
-    let set = |b: &mut Bed, status: &str| {
-        let (id, status) = (id.clone(), status.to_string());
-        b.d.save_ticket_change(b.crown, |t| {
-            t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = status;
-        })
-        .unwrap();
-    };
+    let set = |b: &mut Bed, status: &str| b.set_status(&id, status);
     set(&mut b, "sending");
     err(&b.undo(&id), "on its way");
     assert!(b.d.board.column("QA").is_some(), "nothing undone");

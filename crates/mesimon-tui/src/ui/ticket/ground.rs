@@ -124,7 +124,7 @@ impl ScreenGround {
     pub(super) fn paint_edge(&self, buf: &mut Buffer, grow: u16) {
         self.paint_seam(buf, None);
         for y in self.pane.y..self.pane.bottom() + grow {
-            self.paint_sides(buf, y);
+            self.paint_sides(buf, y, self.edge);
         }
     }
 
@@ -132,11 +132,7 @@ impl ScreenGround {
         if self.tide && y + 1 == self.pane.y {
             self.paint_seam(buf, Some(theme));
         } else if (self.pane.y..bottom).contains(&y) {
-            let edge = recede(self.edge, theme);
-            paint_margin(&mut buf[(self.pane.x - 1, y)], edge);
-            if self.tide {
-                paint_margin(&mut buf[(self.pane.right(), y)], edge);
-            }
+            self.paint_sides(buf, y, recede(self.edge, theme));
         }
     }
 
@@ -158,10 +154,10 @@ impl ScreenGround {
         }
     }
 
-    fn paint_sides(&self, buf: &mut Buffer, y: u16) {
-        paint_margin(&mut buf[(self.pane.x - 1, y)], self.edge);
+    fn paint_sides(&self, buf: &mut Buffer, y: u16, edge: Background) {
+        paint_margin(&mut buf[(self.pane.x - 1, y)], edge);
         if self.tide {
-            paint_margin(&mut buf[(self.pane.right(), y)], self.edge);
+            paint_margin(&mut buf[(self.pane.right(), y)], edge);
         }
     }
 }

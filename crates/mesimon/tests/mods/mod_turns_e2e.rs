@@ -662,9 +662,7 @@ fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_o
         !frames(&h, sid, "submit").is_empty()
     });
     h.prompt_turn(&mut c, sid);
-    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
     let [a, b, cost] = ["Amount format?", "Reference field?", "Maximum file size?"].map(|q| {
         let h = shim.call_ok(
             "raise_hand",

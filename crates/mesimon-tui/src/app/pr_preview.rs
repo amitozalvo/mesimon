@@ -40,6 +40,20 @@ pub(super) enum Resolution {
     Path,
 }
 
+impl Resolution {
+    /// Where a resolved or unresolved reference leads; plain words and a
+    /// path candidate lead nowhere here.
+    pub(super) fn target(self, reference: &ForgeRef) -> Option<LinkTarget> {
+        match self {
+            Resolution::Resolved(id) => Some(LinkTarget::Url(id.url())),
+            Resolution::Unresolved(reason) => {
+                Some(LinkTarget::UnresolvedPr { spelling: reference.spelling.clone(), reason })
+            }
+            Resolution::Plain | Resolution::Path => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PrLinks {
     inventory: PrInventory,
@@ -221,7 +235,6 @@ impl App {
         }
         self.reset_pr_interest();
         self.links_dirty();
-        self.rich_cache.borrow_mut().take();
         self.keep_pr_link_focus(previous.as_ref());
         self.ctx_dirty();
     }
@@ -277,13 +290,7 @@ impl App {
         ticket: Option<Ulid>,
         reference: &ForgeRef,
     ) -> Option<LinkTarget> {
-        match self.pr_links.resolve(ticket, reference) {
-            Resolution::Resolved(id) => Some(LinkTarget::Url(id.url())),
-            Resolution::Unresolved(reason) => {
-                Some(LinkTarget::UnresolvedPr { spelling: reference.spelling.clone(), reason })
-            }
-            _ => None,
-        }
+        self.pr_links.resolve(ticket, reference).target(reference)
     }
 
     pub(crate) fn set_pr_anchor(&self, anchor: Option<PrAnchor>) {

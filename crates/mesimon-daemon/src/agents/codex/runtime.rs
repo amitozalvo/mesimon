@@ -1003,6 +1003,11 @@ struct Observation {
 }
 impl Observation {
     fn new(config: &RuntimeConfig) -> Self {
+        let initial_phase = if config.resume.is_none() {
+            LaunchPhase::BeforeSelection
+        } else {
+            LaunchPhase::SelectionPending
+        };
         Self {
             last_counted_turn: None,
             published_snapshot: None,
@@ -1018,11 +1023,7 @@ impl Observation {
                 mtime_heartbeat: config.mtime_heartbeat,
                 thread_id: None,
                 thread_before_first_turn: None,
-                launch_phase: if config.resume.is_none() {
-                    LaunchPhase::BeforeSelection
-                } else {
-                    LaunchPhase::SelectionPending
-                },
+                launch_phase: initial_phase,
                 turn_id: None,
                 state: SessionState::Spawning,
                 observation_hold: true,
@@ -1056,11 +1057,7 @@ impl Observation {
             retired: BTreeMap::new(),
             owned_threads: BTreeSet::new(),
             pending: BTreeMap::new(),
-            initial_phase: if config.resume.is_none() {
-                LaunchPhase::BeforeSelection
-            } else {
-                LaunchPhase::SelectionPending
-            },
+            initial_phase,
             selection_unconfirmed: false,
             native_requests: BTreeMap::new(),
             side_threads: BTreeSet::new(),
@@ -1092,18 +1089,15 @@ impl Observation {
     }
 
     fn before_server_forward(&mut self, config: &RuntimeConfig, frame: Value) -> Result<()> {
-        let before = (
+        let (phase, thread, side) = (
             self.snapshot.launch_phase,
             self.snapshot.thread_id.clone(),
             self.snapshot.has_side_chats,
         );
         self.incoming(config, frame)?;
-        if before
-            != (
-                self.snapshot.launch_phase,
-                self.snapshot.thread_id.clone(),
-                self.snapshot.has_side_chats,
-            )
+        if phase != self.snapshot.launch_phase
+            || thread != self.snapshot.thread_id
+            || side != self.snapshot.has_side_chats
         {
             self.publish(config)?;
         }

@@ -7,10 +7,8 @@
 
 use crate::common::*;
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Proc, Stdio};
+use std::process::{Command as Proc, Stdio};
 use std::time::Duration;
 
 use mesimon_core::board::{
@@ -31,22 +29,13 @@ use mesimon_team::{
 };
 
 const FAKE_AGY: &str = include_str!("../common/fake_agy.py");
-const FAKE_RELAY: &str = include_str!("../common/fake_relay.py");
 /// The id the stand-in mints at its first prompt.
 const MINTED: &str = "11111111-2222-4333-8444-555555555555";
 
 struct Bed {
     h: Harness,
-    relay: Option<Child>,
-}
-
-impl Drop for Bed {
-    fn drop(&mut self) {
-        if let Some(mut relay) = self.relay.take() {
-            let _ = relay.kill();
-            let _ = relay.wait();
-        }
-    }
+    /// Supervised by `h`'s fixture, which stops it.
+    _relay: Option<FakeRelay>,
 }
 
 impl Bed {
@@ -76,7 +65,7 @@ impl Bed {
             owner.set_env("MESIMON_AGY_BIN", &fake);
             owner.set_env("MESIMON_AGY_HOME", &home);
         })?;
-        Some(Self { h, relay: None })
+        Some(Self { h, _relay: None })
     }
 
     /// A daemon wired to `fake_relay.py` on loopback so a paired `TestPhone`
@@ -87,7 +76,7 @@ impl Bed {
 
     fn boot_with_relay_env(name: &str, extra: &[(&str, &str)]) -> Option<(Self, u16)> {
         let env = [("MESIMON_SLEEP_MIN_AGE_MS", "0"), ("MESIMON_PANE_QUIET_MS", "600000")];
-        let mut relay_child: Option<Child> = None;
+        let mut fake_relay = None;
         let mut http_port: u16 = 0;
         let h = Harness::boot_staged(name, None, &env, |owner, repo| {
             for &(key, value) in extra {
@@ -105,30 +94,16 @@ impl Bed {
             owner.set_env("MESIMON_AGY_BIN", &fake);
             owner.set_env("MESIMON_AGY_HOME", &home);
 
-            let relay_py = owner.dir.join("fake_relay.py");
-            std::fs::write(&relay_py, FAKE_RELAY).unwrap();
-            let child = Proc::new("python3")
-                .args(["-B", relay_py.to_str().unwrap(), owner.dir.to_str().unwrap()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let info_path = owner.dir.join("relay-info.json");
-            wait_until(Duration::from_secs(10), "fake relay listening", || info_path.exists());
-            let info: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&info_path).unwrap()).unwrap();
-            let tls_port = info["tls_port"].as_u64().unwrap();
-            http_port = info["http_port"].as_u64().unwrap() as u16;
-            let pin = info["pin"].as_str().unwrap();
-            let endpoint = RelayEndpoint::parse(&format!("127.0.0.1:{tls_port} {pin}")).unwrap();
+            let relay = FakeRelay::start(owner);
+            http_port = relay.http_port;
+            let endpoint = RelayEndpoint::parse(&relay.endpoint()).unwrap();
             let mut dev = mesimon_daemon::team::device::DeviceFile::fresh("Host".into(), endpoint);
             dev.credential = Some(Credential::generate());
             let dev_path = owner.dir.join("home/.local/state/mesimon/team/device.toml");
             dev.save(&dev_path).unwrap();
-            relay_child = Some(child);
+            fake_relay = Some(relay);
         })?;
-        Some((Self { h, relay: relay_child }, http_port))
+        Some((Self { h, _relay: fake_relay }, http_port))
     }
 
     fn cue(&self, word: &str) {
@@ -1278,7 +1253,7 @@ fn a_missing_agy_starts_and_exits_like_a_missing_codex() {
 }
 
 struct TestPhone {
-    sock: TcpStream,
+    sock: WsSocket,
     keys: DeviceKeys,
     channel: Channel,
     incarnation: String,
@@ -1302,35 +1277,14 @@ impl TestPhone {
         };
         let code = info.code.expect("invite code");
 
-        let mut sock = TcpStream::connect(("127.0.0.1", http_port)).unwrap();
-        sock.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
-        sock.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
-        write!(
-            sock,
-            "GET /control HTTP/1.1\r\n\
-             Host: 127.0.0.1:{http_port}\r\n\
-             Upgrade: websocket\r\n\
-             Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        .unwrap();
-        sock.flush().unwrap();
-        let mut hdr = Vec::new();
-        let mut byte = [0u8; 1];
-        while !hdr.ends_with(b"\r\n\r\n") {
-            sock.read_exact(&mut byte).unwrap();
-            hdr.push(byte[0]);
-        }
-        assert!(String::from_utf8_lossy(&hdr).starts_with("HTTP/1.1 101"), "{hdr:?}");
-
+        let mut sock = WsSocket::open(http_port);
         let keys = DeviceKeys::generate();
         let auth = Auth {
             credential: None,
             register: Some(Registration { name: "Phone".into(), public: keys.public() }),
         };
-        Self::ws_write(&mut sock, &serde_json::to_string(&auth).unwrap());
-        let first: Wire = serde_json::from_str(&Self::ws_read(&mut sock)).unwrap();
+        sock.send_json(&auth);
+        let first: Wire = sock.read_json();
         assert!(matches!(first, Wire::Authenticated { .. }));
 
         let invite = InviteCode::parse(&code).unwrap();
@@ -1341,12 +1295,8 @@ impl TestPhone {
             public: keys.public(),
             proof: mesimon_team::hex::encode(&invite.proof(&keys.public())),
         };
-        Self::ws_write(&mut sock, &serde_json::to_string(&pair_frame).unwrap());
-        let Wire::Welcome { welcome, .. } =
-            serde_json::from_str(&Self::ws_read(&mut sock)).unwrap()
-        else {
-            panic!("expected welcome")
-        };
+        sock.send_json(&pair_frame);
+        let Wire::Welcome { welcome, .. } = sock.read_json() else { panic!("expected welcome") };
         assert_eq!(welcome.connection, challenge);
         assert!(invite.names_owner(&welcome.host));
         let (channel, ready) = Channel::client(&welcome, &keys).unwrap();
@@ -1359,78 +1309,15 @@ impl TestPhone {
         Self { sock, keys, channel, incarnation, next }
     }
 
-    fn ws_write(sock: &mut TcpStream, text: &str) {
-        let payload = text.as_bytes();
-        let n = payload.len();
-        let mut frame = Vec::with_capacity(14 + n);
-        frame.push(0x81);
-        if n < 126 {
-            frame.push(0x80 | n as u8);
-        } else if n < 65536 {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(n as u16).to_be_bytes());
-        } else {
-            frame.push(0x80 | 127);
-            frame.extend_from_slice(&(n as u64).to_be_bytes());
-        }
-        frame.extend_from_slice(&[0, 0, 0, 0]);
-        frame.extend_from_slice(payload);
-        sock.write_all(&frame).unwrap();
-        sock.flush().unwrap();
-    }
-
-    fn ws_read(sock: &mut TcpStream) -> String {
-        loop {
-            let mut h = [0u8; 2];
-            sock.read_exact(&mut h).unwrap();
-            let opcode = h[0] & 0x0f;
-            let masked = (h[1] & 0x80) != 0;
-            let mut len = (h[1] & 0x7f) as usize;
-            if len == 126 {
-                let mut b = [0u8; 2];
-                sock.read_exact(&mut b).unwrap();
-                len = u16::from_be_bytes(b) as usize;
-            } else if len == 127 {
-                let mut b = [0u8; 8];
-                sock.read_exact(&mut b).unwrap();
-                len = u64::from_be_bytes(b) as usize;
-            }
-            let mut mask = [0u8; 4];
-            if masked {
-                sock.read_exact(&mut mask).unwrap();
-            }
-            let mut data = vec![0u8; len];
-            sock.read_exact(&mut data).unwrap();
-            if masked {
-                for (i, b) in data.iter_mut().enumerate() {
-                    *b ^= mask[i & 3];
-                }
-            }
-            match opcode {
-                0x1 => return String::from_utf8(data).unwrap(),
-                0x9 => {
-                    let mut pong = vec![0x8A, 0x80 | (data.len() as u8), 0, 0, 0, 0];
-                    pong.extend_from_slice(&data);
-                    sock.write_all(&pong).unwrap();
-                    sock.flush().unwrap();
-                }
-                0xA => {}
-                other => panic!("unexpected ws opcode {other}"),
-            }
-        }
-    }
-
     fn call(&mut self, request: api::Request) -> (u64, Reply) {
         let id = self.next;
         self.next += 1;
         let cmd = api::Command { incarnation: self.incarnation.clone(), id, request };
         let record = self.channel.seal(&self.keys, serde_json::to_value(&cmd).unwrap()).unwrap();
         let pkt = Wire::Packet { peer: String::new(), record };
-        Self::ws_write(&mut self.sock, &serde_json::to_string(&pkt).unwrap());
+        self.sock.send_json(&pkt);
         loop {
-            let Wire::Packet { record, .. } =
-                serde_json::from_str(&Self::ws_read(&mut self.sock)).unwrap()
-            else {
+            let Wire::Packet { record, .. } = self.sock.read_json() else {
                 continue;
             };
             let ans: Answer = serde_json::from_value(self.channel.open(&record).unwrap()).unwrap();

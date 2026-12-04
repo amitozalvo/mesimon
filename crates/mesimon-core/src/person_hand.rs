@@ -281,6 +281,11 @@ pub fn compose_change(r: &HandResponse, quoted: &str) -> String {
     if r.kind == "clarify" {
         return format!("{}\n> {}\n{CHANGE_CLARIFY_TAIL}", r.text, quoted.replace('\n', "\n> "));
     }
+    with_note(r)
+}
+
+/// The person's words, and their note on a line of its own.
+fn with_note(r: &HandResponse) -> String {
     match &r.note {
         Some(note) => format!("{}\nNote: {note}", r.text),
         None => r.text.clone(),
@@ -307,10 +312,7 @@ pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
         let tail = if hand.ask.is_none() { HAND_CLARIFY_TAIL } else { CLARIFY_TAIL };
         return format!("{}\n> {}\n{tail}", r.text, reason.replace('\n', "\n> "));
     }
-    match &r.note {
-        Some(note) => format!("{}\nNote: {note}", r.text),
-        None => r.text.clone(),
-    }
+    with_note(r)
 }
 
 /// One operation's members, in `position` order, joined by a newline.
@@ -460,13 +462,8 @@ pub fn delivered_to(open: &[OpenHand], closed: &[ClosedHand], session: Uuid) -> 
             if r.recipient.as_ref().is_none_or(|dest| dest.session != session) {
                 continue;
             }
-            let mut words = r.text.clone();
-            if let Some(n) = &r.note {
-                words.push_str("\nNote: ");
-                words.push_str(n);
-            }
             if !sent.iter().any(|(_, op, _, p, _)| *op == r.operation && *p == r.position) {
-                sent.push((ms, r.operation, key, r.position, words));
+                sent.push((ms, r.operation, key, r.position, with_note(r)));
             }
         }
     }
@@ -585,6 +582,35 @@ impl PersonHands {
         self.open_hands.len() - 1
     }
 
+    /// As many hands wait on the person as one ticket holds.
+    pub fn full(&self) -> bool {
+        self.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
+    }
+
+    /// Refused while as many hands wait on the person as one ticket holds.
+    fn room(&self) -> Result<(), Refusal> {
+        if self.full() {
+            return Err(Refusal::Full { oldest: self.open_hands[0].id.clone() });
+        }
+        Ok(())
+    }
+
+    /// A hand waiting on its asker raised again: renewed with `reason`, back
+    /// to the person (T-1633).
+    fn renew_raised(
+        &mut self,
+        index: usize,
+        reason: String,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        self.room()?;
+        let at = self.renew(index, now_ms);
+        let h = &mut self.open_hands[at];
+        h.reason = reason;
+        h.details.status.clear();
+        Ok(Outcome::Renewed { id: h.id.clone() })
+    }
+
     fn own(&self, asker: Uuid, id: &str) -> Result<usize, Refusal> {
         let index = self.open_hands.iter().position(|h| h.id == id).ok_or(Refusal::UnknownHand)?;
         if self.open_hands[index].by != author(asker) {
@@ -601,9 +627,6 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
         Change::Raise { asker, conversation, fresh_id, reason } => {
             let reason = words(reason)?;
             let by = author(asker);
-            let full = |hands: &PersonHands| {
-                hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
-            };
             // The same words open, or a hand waiting on this asker after the
             // person's question back: that hand, renewed if it waited.
             let same = hands
@@ -616,14 +639,7 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
                 None => hands.waiting_for(asker, conversation),
             };
             if let Some(i) = renew {
-                if full(hands) {
-                    return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
-                }
-                let at = hands.renew(i, now_ms);
-                let h = &mut hands.open_hands[at];
-                h.reason = reason;
-                h.details.status.clear();
-                return Ok(Outcome::Renewed { id: h.id.clone() });
+                return hands.renew_raised(i, reason, now_ms);
             }
             if let Some(h) = same.map(|i| &hands.open_hands[i]) {
                 return Ok(Outcome::AlreadyOpen {
@@ -631,9 +647,7 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
                     age_secs: age_secs(h.at_ms, now_ms),
                 });
             }
-            if full(hands) {
-                return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
-            }
+            hands.room()?;
             hands.open_hands.push(OpenHand {
                 id: fresh_id.into(),
                 by,
@@ -655,14 +669,7 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
             // A hand waiting on its asker comes back to the person, renewed
             // with its new words (T-1633).
             if hands.open_hands[index].waiting() {
-                if hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN {
-                    return Err(Refusal::Full { oldest: hands.open_hands[0].id.clone() });
-                }
-                let at = hands.renew(index, now_ms);
-                let h = &mut hands.open_hands[at];
-                h.reason = reason;
-                h.details.status.clear();
-                return Ok(Outcome::Renewed { id: h.id.clone() });
+                return hands.renew_raised(index, reason, now_ms);
             }
             hands.open_hands[index].reason = reason;
             Ok(Outcome::Replaced)

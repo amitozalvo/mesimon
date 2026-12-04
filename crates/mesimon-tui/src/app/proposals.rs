@@ -221,7 +221,7 @@ impl App {
     pub(crate) fn proposal_body(&self, ticket: Ulid, id: &str) -> Option<(&Proposal, &[usize])> {
         let e = self.proposal_entry(ticket, id)?;
         // Never an earlier revision's body under the hand as it is now.
-        let now = self.board.ticket(ticket)?.open_hands.iter().find(|h| h.id == id)?.revision;
+        let now = self.ticket_hand(ticket, id)?.revision;
         if e.revision != now {
             return None;
         }
@@ -256,14 +256,7 @@ impl App {
     pub(crate) fn proposal_edit_saved(&mut self, ed: &Editor) {
         let Some(pe) = ed.from_proposal.clone() else { return };
         self.poll_proposal_docs(true);
-        let Some(h) = self
-            .board
-            .ticket(pe.ticket)
-            .and_then(|t| t.open_hands.iter().find(|h| h.id == pe.hand))
-            .cloned()
-        else {
-            return;
-        };
+        let Some(h) = self.ticket_hand(pe.ticket, &pe.hand).cloned() else { return };
         if !live(&h) || h.revision != pe.revision {
             return;
         }
@@ -319,12 +312,8 @@ impl App {
         let mut out = Targets::default();
         for e in &self.proposals.entries {
             let Body::Ready { proposal: p, .. } = &e.body else { continue };
-            let Some(h) = self.board.ticket(e.ticket).and_then(|t| {
-                t.open_hands.iter().find(|h| h.id == e.hand && h.revision == e.revision)
-            }) else {
-                continue;
-            };
-            if !live(h) {
+            let Some(h) = self.ticket_hand(e.ticket, &e.hand) else { continue };
+            if h.revision != e.revision || !live(h) {
                 continue;
             }
             for i in 0..p.changes.len() {

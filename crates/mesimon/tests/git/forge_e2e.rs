@@ -5627,9 +5627,7 @@ fn phase2_permission_reads_the_named_reviewed_pr_at_acceptance_and_again_at_disp
     h.prompt_turn(&mut c, s);
     let url = "https://github.com/example/forge/pull/43";
     let words = format!("Post my review on PR #43 at {head}.");
-    let mut shim = Shim::start(&h.paths.orch_sock(), s);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), s);
     let open = |shim: &mut Shim, reason: &str| {
         let ask = shim.call_ok("raise_hand",json!({"reason":reason,
             "operation":uuid::Uuid::new_v4(),"ask":{"kind":"decision","why":"The checks passed.",
@@ -5749,9 +5747,7 @@ fn copied_review_permission(host: &str, project: &str) {
     let t = c.create_ticket("Review file changes");
     let sid = c.spawn_claude(t);
     h.prompt_turn(&mut c, sid);
-    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
-    shim.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
     let unbound = shim.call_ok(
         "raise_hand",
         json!({"reason":"Review this change?",

@@ -180,14 +180,12 @@ impl BoardInput {
         if !observation.snapshot.bound_input {
             return Ok(None);
         }
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             if active.shell_item.is_some() || active.started.elapsed() < Duration::from_secs(15) {
                 return Ok(None);
             }
-            if let Some(active) = &mut self.active {
-                for buffered in std::mem::take(&mut active.shell_buffer) {
-                    observation.before_server_forward(config, buffered)?;
-                }
+            for buffered in std::mem::take(&mut active.shell_buffer) {
+                observation.before_server_forward(config, buffered)?;
             }
             self.finish(observation, Outcome::Unknown);
             observation.needs_audit = true;
@@ -296,8 +294,9 @@ impl BoardInput {
                 SessionState::Idle { .. } | SessionState::Failed { .. }
             ) && !observation.snapshot.observation_hold)
                 || dismisses_this_plan);
-        let running = ledger.state() == &SessionState::Running
-            && !observation.native_requests.values().any(|req| req.role == Role::Foreground);
+        let foreground_native =
+            observation.native_requests.values().any(|req| req.role == Role::Foreground);
+        let running = ledger.state() == &SessionState::Running && !foreground_native;
         let text_params = |text: &str| {
             json!({
                 "threadId": r.thread,
@@ -328,10 +327,7 @@ impl BoardInput {
             Action::Shell { turn, command }
                 if !command.trim().is_empty()
                     && !native_shell
-                    && !observation
-                        .native_requests
-                        .values()
-                        .any(|req| req.role == Role::Foreground)
+                    && !foreground_native
                     && match turn {
                         Some(turn) => running && ledger.turn_id() == Some(turn),
                         None => idle,
@@ -440,9 +436,7 @@ impl BoardInput {
 
         if let Some(native) = self.native_shell.as_mut() {
             let item = &params["item"];
-            let shell = params["threadId"] == native.thread
-                && item["type"] == "commandExecution"
-                && item["source"] == "userShell";
+            let shell = params["threadId"] == native.thread && user_shell(item);
             if shell && method == Some("item/started") {
                 native.item = item["id"].as_str().map(str::to_owned);
             }
@@ -578,7 +572,7 @@ impl BoardInput {
             return Ok(false);
         }
         let method = msg["method"].as_str();
-        let shell = p["item"]["type"] == "commandExecution" && p["item"]["source"] == "userShell";
+        let shell = user_shell(&p["item"]);
         if method == Some("item/started") && shell {
             if let (Some(turn), Some(item)) = (p["turnId"].as_str(), p["item"]["id"].as_str()) {
                 if active.turn.as_deref() == Some(turn) {
@@ -658,8 +652,7 @@ impl BoardInput {
                 }
             }),
             Action::Shell { turn, .. } => {
-                let shell =
-                    p["item"]["type"] == "commandExecution" && p["item"]["source"] == "userShell";
+                let shell = user_shell(&p["item"]);
                 if same_thread
                     && shell
                     && turn.is_some()
@@ -705,6 +698,11 @@ impl BoardInput {
     }
 }
 
+/// The native TUI's own `!` command, as Codex reports its item.
+fn user_shell(item: &Value) -> bool {
+    item["type"] == "commandExecution" && item["source"] == "userShell"
+}
+
 fn answer_result(frame: &Value, answer: &Answer) -> Option<Value> {
     let p = &frame["params"];
     match answer {
@@ -744,6 +742,21 @@ mod tests {
             preview_path: dir.join("preview.json"),
             ..super::super::tests::config()
         }
+    }
+
+    /// One request on `main` in this generation's mailbox, for `next` to read.
+    fn post(config: &RuntimeConfig, action: Action) -> Request {
+        let request = Request {
+            id: uuid::Uuid::new_v4(),
+            session: config.session,
+            generation: config.generation,
+            thread: "main".into(),
+            expires: u64::MAX,
+            dismissed_plan: None,
+            action,
+        };
+        write_json(&dispatch::mailbox(&config.snapshot_path, config.generation), &request).unwrap();
+        request
     }
 
     fn stage(
@@ -845,21 +858,14 @@ mod tests {
             assert_eq!(observation.snapshot.turn_id.as_deref(), Some("turn"));
             observation.snapshot.observation_hold = held;
             let mut input = BoardInput::default();
-            let request = Request {
-                id: uuid::Uuid::new_v4(),
-                session: config.session,
-                generation: config.generation,
-                thread: "main".into(),
-                expires: u64::MAX,
-                dismissed_plan: None,
-                action: Action::Start {
+            post(
+                &config,
+                Action::Start {
                     text: "carry on".into(),
                     plan: false,
                     expected_turn: Some("turn".into()),
                 },
-            };
-            write_json(&dispatch::mailbox(&config.snapshot_path, config.generation), &request)
-                .unwrap();
+            );
             let sent = input.next(&config, &mut observation).unwrap();
             let outcome = &observation.snapshot.receipt.as_ref().unwrap().outcome;
             if held {
@@ -889,17 +895,8 @@ mod tests {
                 "dialog" => obs.incoming(&config, json!({"id":12,"method":"item/commandExecution/requestApproval","params":{"threadId":"main","turnId":"old","itemId":"cmd"}})).unwrap(),
                 _ => {}
             }
-            let request = Request {
-                id: uuid::Uuid::new_v4(),
-                session: config.session,
-                generation: config.generation,
-                thread: "main".into(),
-                expires: u64::MAX,
-                dismissed_plan: None,
-                action: Action::Steer { turn: "old".into(), text: "same ask".into() },
-            };
-            write_json(&dispatch::mailbox(&config.snapshot_path, config.generation), &request)
-                .unwrap();
+            let request =
+                post(&config, Action::Steer { turn: "old".into(), text: "same ask".into() });
             let mut input = BoardInput::default();
             let frame = input.next(&config, &mut obs).unwrap();
             if edge.starts_with("rpc") {
@@ -959,23 +956,16 @@ mod tests {
                     )
                     .unwrap();
             }
-            let id = uuid::Uuid::new_v4();
-            let session = config.session;
-            let generation = config.generation;
-            let request = Request {
-                id,
-                session,
-                generation,
-                thread: "main".into(),
-                expires: u64::MAX,
-                dismissed_plan: None,
-                action: Action::PairedStart {
+            let (session, generation) = (config.session, config.generation);
+            let id = post(
+                &config,
+                Action::PairedStart {
                     text: "QA".into(),
                     plan: false,
                     expected_turn: Some("turn".into()),
                 },
-            };
-            write_json(&dispatch::mailbox(&config.snapshot_path, generation), &request).unwrap();
+            )
+            .id;
             let socket = UnixListener::bind(dir.path().join("orch.sock")).unwrap();
             let writer = std::thread::spawn(move || {
                 let (mut peer, _) = socket.accept().unwrap();
@@ -1160,20 +1150,10 @@ mod tests {
         };
         input.server(&config, &mut observation, &mut question(json!(0), "main")).unwrap();
         let offer = observation.snapshot.answer_offer.unwrap();
-        let request = Request {
-            id: uuid::Uuid::new_v4(),
-            session: config.session,
-            generation: config.generation,
-            thread: "main".into(),
-            expires: u64::MAX,
-            dismissed_plan: None,
-            action: Action::Answer {
-                request: offer,
-                answer: Answer::Choice { label: "Green".into() },
-            },
-        };
-        let path = dispatch::mailbox(&config.snapshot_path, config.generation);
-        write_json(&path, &request).unwrap();
+        post(
+            &config,
+            Action::Answer { request: offer, answer: Answer::Choice { label: "Green".into() } },
+        );
         let sent = input.next(&config, &mut observation).unwrap().unwrap();
         assert_eq!(sent, json!({"id":0,"result":{"answers":{"colour":{"answers":["Green"]}}}}));
         let duplicate = |id| json!({"id":id,"result":{}});

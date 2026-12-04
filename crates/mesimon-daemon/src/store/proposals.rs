@@ -6,7 +6,7 @@
 //! only by the daemon's sole writer.
 
 use std::fs;
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -147,31 +147,16 @@ pub(crate) fn write_encoded(paths: &Paths, hand: &str, text: &str) -> Result<()>
 /// `NotFound` where this computer holds none: the hand came from another of
 /// the person's computers.
 pub(crate) fn read(paths: &Paths, hand: &str) -> std::io::Result<ProposalFile> {
-    use rustix::fs::{open, openat, Mode, OFlags};
     let hand = checked(hand).map_err(|e| Error::new(ErrorKind::InvalidInput, e.to_string()))?;
-    let flags =
-        OFlags::RDONLY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC).union(OFlags::NONBLOCK);
-    let dir_flags = flags | OFlags::DIRECTORY;
+    let bounded = super::Bounded {
+        max: MAX_FILE_BYTES,
+        not_regular: "proposal is not a regular file",
+        too_big: "proposal exceeds size limit",
+    };
     let root = paths.board_dir.canonicalize()?;
-    let mut dir = open(root, dir_flags, Mode::empty()).map_err(Error::from)?;
-    for segment in ["board", "proposals"] {
-        dir = openat(&dir, segment, dir_flags, Mode::empty()).map_err(Error::from)?;
-    }
-    let fd = openat(&dir, format!("{hand}.json"), flags, Mode::empty()).map_err(Error::from)?;
-    let file = fs::File::from(fd);
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "proposal is not a regular file"));
-    }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(Error::new(ErrorKind::InvalidData, "proposal exceeds size limit"));
-    }
-    let mut text = String::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text)?;
-    // The file may have grown between the stat and the read.
-    if text.len() as u64 > MAX_FILE_BYTES {
-        return Err(Error::new(ErrorKind::InvalidData, "proposal exceeds size limit"));
-    }
+    let bytes = bounded.read(&root, &["board", "proposals"], &format!("{hand}.json"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8"))?;
     let body: ProposalFile = serde_json::from_str(&text)
         .map_err(|e| Error::new(ErrorKind::InvalidData, format!("proposal is malformed: {e}")))?;
     if body.hand != hand {

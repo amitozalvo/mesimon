@@ -9,12 +9,13 @@
 //! what stands, each write checked, before the crown is told what was
 //! applied, skipped and held through the hand's ordinary answer road.
 
+use super::person_hands::answers::{error, revise};
 use super::*;
 use crate::store::proposals::{self as files, Outcome, PreImage, ProposalFile};
 use mesimon_core::command::{AgentCrownDocView, CrownScope};
 use mesimon_core::person_hand::{
     self as person_hand, is_change, AskSpec, AskState, HandOperation, HandReceipt, HandResponse,
-    OpenHand, PersonHands, MAX_OPEN,
+    OpenHand, PersonHands,
 };
 use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
 use mesimon_core::structure::Parts;
@@ -64,10 +65,6 @@ fn live(h: &OpenHand) -> bool {
             .is_some_and(|r| matches!(r.kind.as_str(), "applied" | "rejected" | "undone"))
 }
 
-fn error(message: impl Into<String>) -> Response {
-    Response::Err { message: message.into() }
-}
-
 /// Whether two proposals say the same thing (E31): the same reason and why,
 /// and the same changes, each with its base and its why. The ids a proposal
 /// mints for its new tiers are left out (`Proposal::key`), so the same tier
@@ -94,6 +91,24 @@ fn shared_vocabulary(op: &Op) -> Option<&'static str> {
         | Op::Target { .. }
         | Op::RemoveColumn { .. } => Some("columns"),
         _ => None,
+    }
+}
+
+/// The proposal's body, or `elsewhere` where this computer holds none: the
+/// hand came from another of the person's computers.
+fn read_body(paths: &Paths, hand: &str, elsewhere: &str) -> Result<ProposalFile, String> {
+    files::read(paths, hand).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => elsewhere.to_string(),
+        _ => format!("the proposal could not be read: {e}"),
+    })
+}
+
+/// A question back on its way quotes the proposal, skips included, as it
+/// stands: nothing of it moves until the crown has it.
+fn question_on_its_way(h: &OpenHand) -> Result<(), &'static str> {
+    match h.status.as_str() {
+        "queued" | "sending" => Err("a question about this proposal is on its way to the crown"),
+        _ => Ok(()),
     }
 }
 
@@ -269,10 +284,8 @@ impl Daemon {
         let mine =
             |h: &OpenHand| live(h) && h.by == by_name && h.conversation == recipient.conversation;
         // A proposal waiting on the crown after the person's question back
-        // goes back to the person when renewed: it counts as open again.
-        let reopen = |hands: &PersonHands| {
-            hands.open_hands.iter().filter(|h| h.needs_person()).count() >= MAX_OPEN
-        };
+        // goes back to the person when renewed: it counts as open again
+        // (`PersonHands::full`).
         // The body the hand carries now, kept to restore if the hand's save
         // fails; `None` for a hand this call opens.
         let mut previous: Option<ProposalFile> = None;
@@ -290,16 +303,15 @@ impl Daemon {
             ) {
                 return error("this revision already has a response");
             }
-            let old = match files::read(&self.paths, &id) {
+            let old = match read_body(&self.paths, &id, ELSEWHERE) {
                 Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return error(ELSEWHERE),
-                Err(e) => return error(format!("the proposal could not be read: {e}")),
+                Err(message) => return error(message),
             };
             let waiting = hands.open_hands[idx].waiting();
             if same_proposal(&old.proposal, &body) && !waiting {
                 (idx, "already_open", old.new)
             } else {
-                if waiting && reopen(&hands) {
+                if waiting && hands.full() {
                     return error("nine hands are open");
                 }
                 let new = if same_proposal(&old.proposal, &body) {
@@ -310,12 +322,7 @@ impl Daemon {
                 } else {
                     proposal::renew(&old.proposal, &mut body)
                 };
-                let idx = if waiting {
-                    hands.renew(idx, now)
-                } else {
-                    hands.open_hands[idx].details.revision += 1;
-                    idx
-                };
+                let idx = revise(&mut hands, idx, now);
                 previous = Some(old);
                 (idx, "renewed", new)
             }
@@ -332,7 +339,7 @@ impl Daemon {
                 // Waiting on the crown after a question back: the same
                 // proposal again hands it back to the person (E31).
                 Some((i, old)) if hands.open_hands[i].waiting() => {
-                    if reopen(&hands) {
+                    if hands.full() {
                         return error("nine hands are open");
                     }
                     body = old.proposal.clone();
@@ -351,7 +358,7 @@ impl Daemon {
                              wait for the person's answer"
                         ));
                     }
-                    if reopen(&hands) {
+                    if hands.full() {
                         return error("nine hands are open");
                     }
                     hands.open_hands.push(OpenHand {
@@ -464,11 +471,7 @@ impl Daemon {
         if revision.is_some_and(|r| r != h.revision) {
             return Err(CHANGED.into());
         }
-        let file = match files::read(&self.paths, hand) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ELSEWHERE.into()),
-            Err(e) => return Err(format!("the proposal could not be read: {e}")),
-        };
+        let file = read_body(&self.paths, hand, ELSEWHERE)?;
         if completed {
             let outcome = file.undone.as_ref().or(file.outcome.as_ref());
             let response = h.responses.last().expect("completed proposal has a response");
@@ -539,9 +542,8 @@ impl Daemon {
                 Ok(x) => x,
                 Err(message) => return error(message),
             };
-        // A question back on its way quotes the skips as they were.
-        if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
-            return error("a question about this proposal is on its way to the crown");
+        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
+            return error(message);
         }
         let keys = file.proposal.keys();
         if let Some(k) = skipped.iter().find(|k| !keys.contains(k)) {
@@ -659,9 +661,8 @@ impl Daemon {
                 Ok(x) => x,
                 Err(message) => return error(message),
             };
-        // A question back on its way quotes the proposal as it stands.
-        if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
-            return error("a question about this proposal is on its way to the crown");
+        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
+            return error(message);
         }
         file.outcome = Some(Outcome {
             kind: "rejected".into(),
@@ -717,8 +718,8 @@ impl Daemon {
                 Ok(x) => x,
                 Err(message) => return error(message),
             };
-        if matches!(hands.open_hands[idx].status.as_str(), "queued" | "sending") {
-            return error("a question about this proposal is on its way to the crown");
+        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
+            return error(message);
         }
         if !self.board.is_crowned(ticket) {
             return error("this ticket no longer wears the crown: nothing applied");
@@ -827,10 +828,9 @@ impl Daemon {
             .then(|| h.responses.last().cloned())
             .flatten()
             .filter(|r| r.kind == "applied");
-        let mut file = match files::read(&self.paths, hand) {
+        let mut file = match read_body(&self.paths, hand, UNDO_ELSEWHERE) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return error(UNDO_ELSEWHERE),
-            Err(e) => return error(format!("the proposal could not be read: {e}")),
+            Err(message) => return error(message),
         };
         if file.ticket.is_some_and(|t| t != ticket) {
             return error("the proposal names another ticket");
@@ -865,19 +865,15 @@ impl Daemon {
             Some(r) => (format!("{}\n{words}", r.text), r.note.clone()),
             None => (words, None),
         };
-        let count = plan
-            .verdicts
-            .iter()
-            .filter(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo))
-            .count();
-        let total = undo.proposal.changes.len();
+        let put_back: Vec<usize> = (0..plan.verdicts.len())
+            .filter(|&i| matches!(plan.verdicts[i], Verdict::Apply | Verdict::AlreadySo))
+            .collect();
+        let (count, total) = (put_back.len(), undo.proposal.changes.len());
         file.undone = Some(Outcome {
             kind: "undone".into(),
             at_ms: now_ms(),
             revision: hands.open_hands[idx].revision,
-            applied: (0..plan.verdicts.len())
-                .filter(|&i| matches!(plan.verdicts[i], Verdict::Apply | Verdict::AlreadySo))
-                .collect(),
+            applied: put_back,
             written: None,
             text: text.clone(),
         });
@@ -1004,8 +1000,8 @@ impl Daemon {
             match resp {
                 Response::Err { message } => return Err(self.stopped(road, &landed, &message)),
                 _ => {
-                    let after = stamp_of(self.crown_docs.raw(scope).map(|r| r.0));
-                    let size = self.crown_docs.raw(scope).map_or(0, |r| r.1);
+                    let raw = self.crown_docs.raw(scope);
+                    let (after, size) = (stamp_of(raw.map(|r| r.0)), raw.map_or(0, |r| r.1));
                     self.feed.board_detail(
                         "local",
                         "setup_change",

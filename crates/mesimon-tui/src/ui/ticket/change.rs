@@ -43,17 +43,8 @@ fn arrow(app: &App) -> &'static str {
     }
 }
 
-fn cursor_mark(app: &App) -> &'static str {
-    if app.theme.glyph_tier() == crate::glyphs::Tier::Ascii {
-        "> "
-    } else {
-        "❯ "
-    }
-}
-
 /// A row of `left` spans with `right` at the row's right edge, the cursor's
 /// ground behind it where selected.
-#[allow(clippy::too_many_arguments)]
 fn line(
     app: &App,
     lit: bool,
@@ -93,7 +84,7 @@ fn line(
 /// once the hand needs no one), state words quiet.
 fn right_words(app: &App, lit: bool, impacts: &[&str], states: &[String]) -> Vec<Span<'static>> {
     let theme = &app.theme;
-    let ink = if lit { theme.attn_text() } else { theme.attn_faded() };
+    let ink = attn_ink(theme, lit);
     let mut out = Vec::new();
     for (k, w) in impacts.iter().enumerate() {
         if k > 0 {
@@ -245,7 +236,7 @@ fn change_right(
     let mut impacts: Vec<&str> = Vec::new();
     match (status, c.verdict(i)) {
         // A file not read yet says so on its group's head.
-        _ if c.pending.get(i).copied().unwrap_or(false) => {}
+        _ if c.waits(i) => {}
         (Status::Held(why), _) | (_, Some(Verdict::Held(why))) => {
             states.push(mesimon_core::text::scrub_cells(why, false))
         }
@@ -256,21 +247,16 @@ fn change_right(
         _ if p.is_skipped(i) => {}
         _ => {
             if let Op::RenameColumn { col, .. } = &p.changes[i].op {
-                let from = proposal::shown(p, col);
+                // The column the handle names now.
+                let name = match col {
+                    proposal::ColRef::Name(n) => n.as_str(),
+                    proposal::ColRef::Made(_) => "",
+                };
                 let n = app
                     .board
                     .tickets
                     .iter()
-                    .filter(|t| {
-                        !t.is_archived() && proposal::shown(p, col) == from && {
-                            // The column the handle names now.
-                            let name = match col {
-                                proposal::ColRef::Name(n) => n.clone(),
-                                proposal::ColRef::Made(_) => String::new(),
-                            };
-                            t.column == name
-                        }
-                    })
+                    .filter(|t| !t.is_archived() && t.column == name)
                     .count();
                 match n {
                     0 => {}
@@ -319,7 +305,7 @@ fn group_right(app: &App, s: &Sheet, lit: bool, c: &ChangeSheet, g: usize) -> Ve
         for i in group.changes.iter().filter(|i| !p.is_skipped(**i)) {
             // The words of what lands, as Apply's arm names them; a file not
             // read yet speaks for itself.
-            let pending = c.pending.get(*i).copied().unwrap_or(false);
+            let pending = c.waits(*i);
             if matches!(c.status(*i, &w), Status::Held(_)) || (!pending && !c.lands(*i)) {
                 continue;
             }
@@ -495,10 +481,8 @@ fn sentence(app: &App, lit: bool, words: &str, width: usize) -> Vec<Built> {
 
 /// One change's row: its tick, its label in the dialog's words, before →
 /// after, its right words.
-#[allow(clippy::too_many_arguments)]
 fn change_row(
     app: &App,
-    s: &Sheet,
     lit: bool,
     c: &ChangeSheet,
     i: usize,
@@ -511,12 +495,8 @@ fn change_row(
     let w = app.proposal_world();
     let status = c.status(i, &w);
     let r = proposal::row(p, i, &w);
-    let lead = if selected { cursor_mark(app) } else { "  " };
-    let label_style = if selected {
-        Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-    } else {
-        theme.base()
-    };
+    let lead = if selected { cursor_mark(theme) } else { "  " };
+    let label_style = label_style(theme, selected);
     let value = match &p.changes[i].op {
         Op::NewColumn { name, .. } => {
             if c.lands(i) {
@@ -547,12 +527,8 @@ fn change_row(
     ];
     let single = c.groups.iter().any(|g| g.changes == [i]);
     let right = change_right(app, lit, c, i, &status, single);
-    let mut out = vec![Built {
-        line: line(app, lit, selected, left, right, width),
-        row: item,
-        clarify: None,
-        read: None,
-    }];
+    let mut out =
+        vec![Built { row: item, ..Built::of(line(app, lit, selected, left, right, width)) }];
     // Where a column was, under the strip that shows where it goes (W5).
     if let Op::PlaceColumn { .. } = &p.changes[i].op {
         if c.lands(i) {
@@ -572,7 +548,6 @@ fn change_row(
             )));
         }
     }
-    let _ = s;
     out
 }
 
@@ -713,15 +688,11 @@ fn group_body(
     for &i in &group.changes {
         let r = proposal::row(p, i, &w);
         match &p.changes[i].op {
-            Op::CrownDoc { .. } => {
+            Op::CrownDoc { scope, .. } => {
                 if app.proposal_docs_loaded(p, i) {
                     out.extend(diff(app, lit, c, i, width));
                 } else {
-                    let scope = match &p.changes[i].op {
-                        Op::CrownDoc { scope, .. } => *scope,
-                        _ => mesimon_core::command::CrownScope::Board,
-                    };
-                    let words = match app.proposal_doc_error(scope) {
+                    let words = match app.proposal_doc_error(*scope) {
                         Some(e) => e.to_string(),
                         None => "reading CROWN.md…".into(),
                     };
@@ -748,11 +719,9 @@ fn group_body(
                 }
                 let at = items.iter().position(|it| *it == Item::Change(i));
                 let selected = s.note_edit.is_none() && cursor == Some(Item::Change(i));
-                let mut rows = change_row(app, s, lit, c, i, selected, at, width);
+                let mut rows = change_row(app, lit, c, i, selected, at, width);
                 if s.note_edit.is_some() {
-                    for b in &mut rows {
-                        b.row = None;
-                    }
+                    unclickable(&mut rows);
                 }
                 out.extend(rows);
             }
@@ -846,12 +815,8 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         let at = items.iter().position(|it| *it == Item::Group(g));
         let selected = !typing && cursor == Some(Item::Group(g));
         let open = c.is_open(g);
-        let lead = if selected { cursor_mark(app) } else { "  " };
-        let label_style = if selected {
-            Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-        } else {
-            theme.base()
-        };
+        let lead = if selected { cursor_mark(theme) } else { "  " };
+        let label_style = label_style(theme, selected);
         let tick = tick_mark(app, group_tick(app, c, g));
         let right = group_right(app, s, lit, c, g);
         // The long form where it fits beside its right words.
@@ -867,12 +832,8 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             Span::styled(words, label_style),
         ];
         let head_line = out.len();
-        out.push(Built {
-            line: line(app, lit, selected, left, right, width),
-            row: if typing { None } else { at },
-            clarify: None,
-            read: None,
-        });
+        let row = if typing { None } else { at };
+        out.push(Built { row, ..Built::of(line(app, lit, selected, left, right, width)) });
         if open {
             out.extend(group_body(app, s, h, lit, c, g, &items, cursor, width));
         }
@@ -946,9 +907,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         let from = out.len();
         let (mut lines, at) = row_lines(app, lit, &row, idx, selected, width, extra);
         if typing {
-            for b in &mut lines {
-                b.row = None;
-            }
+            unclickable(&mut lines);
         }
         if let Some((y, x)) = at {
             caret = Some((out.len() + y, x));
@@ -956,7 +915,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         out.extend(lines);
         // The armed Apply names every impact among the kept changes (N6).
         if item == Item::Apply && s.armed {
-            let ink = if lit { theme.attn_text() } else { theme.attn_faded() };
+            let ink = attn_ink(theme, lit);
             let impacts = app.change_impacts(s);
             let word_w = impacts.iter().map(|(w, _)| w.width()).max().unwrap_or(0);
             for (word, words) in impacts {
@@ -999,10 +958,8 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
     let (mut lines, _) = row_lines(app, lit, &row, idx, selected, width, Extra::None);
     // A click reaches it as a row (`point_answer`), never while a note is
     // written.
-    for b in &mut lines {
-        if typing {
-            b.row = None;
-        }
+    if typing {
+        unclickable(&mut lines);
     }
     out.extend(lines);
     if selected {

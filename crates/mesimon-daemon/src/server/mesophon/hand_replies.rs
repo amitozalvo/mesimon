@@ -1,4 +1,5 @@
 //! Forge replies and recovery for one hand, on its holder's writer.
+use super::decisions::refused;
 use super::*;
 use crate::server::person_hands::{answers, delivery};
 use mesimon_core::person_hand::{
@@ -28,10 +29,6 @@ impl Write {
         serde_json::json!(["reply_hand", self.origin, self.ticket, self.previous, self.input])
             .to_string()
     }
-}
-
-fn refused(words: impl Into<String>) -> Reply {
-    Reply::Rejected { message: words.into() }
 }
 
 // A recovery button addresses one hand. Even after a sibling has closed or
@@ -155,10 +152,8 @@ impl Daemon {
             .hand_review(w.ticket, h)
             .filter(|review| review.previous == w.previous)
             .ok_or_else(changed)?;
-        if a.note.as_ref().is_some_and(|n| {
-            n.len() > 512 || n.chars().any(char::is_control) || n.contains(['\u{2028}', '\u{2029}'])
-        }) {
-            return Err(Box::new(refused("A note is one readable line of at most 512 bytes")));
+        if let Some(refusal) = decisions::note_refusal(a) {
+            return Err(Box::new(refusal));
         }
         let (kind, text) = match (review.action.as_str(), a.kind.as_str()) {
             ("cancel", "cancel") if a.text == "Cancel" && a.note.is_none() => return Ok(vec![]),

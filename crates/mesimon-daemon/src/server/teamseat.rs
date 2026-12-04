@@ -303,11 +303,6 @@ pub(super) fn repo_matches(awaiting: &AwaitingRepo, board: Option<&RepoFingerpri
     board.matches(&awaiting.fingerprint)
 }
 
-/// A wrap in core's hex mirror and back: the same JSON both ways.
-fn mirror<A: serde::Serialize, B: serde::de::DeserializeOwned>(a: &A) -> Option<B> {
-    serde_json::to_value(a).and_then(serde_json::from_value).ok()
-}
-
 impl Daemon {
     // ---- the person's commands -------------------------------------------
 
@@ -439,11 +434,7 @@ impl Daemon {
         for (board, browser) in owed {
             state.owed_control_revokes.insert((board.to_hex(), browser.to_hex()));
         }
-        if state.owed_control_revokes == before {
-            self.team_drain_control_revokes();
-            return true;
-        }
-        if !self.team_save() {
+        if state.owed_control_revokes != before && !self.team_save() {
             if let Some(state) = self.team.state.as_mut() {
                 state.owed_control_revokes = before;
             }
@@ -695,14 +686,11 @@ impl Daemon {
                 self.team.grant = None;
                 self.team.busy = None;
                 self.team.error =
-                    Some(format!("unexpected relay answer to a link: {}", other_word(&other)));
+                    Some(format!("unexpected relay answer to a link: {}", other.word()));
             }
             Err(code) => {
                 self.team.grant = None;
-                self.team.fail("linking", code);
-                if code == ErrorCode::GrantLapsed {
-                    self.team_on_lapse();
-                }
+                self.team_refused("linking", code);
             }
         }
     }
@@ -1166,7 +1154,7 @@ impl Daemon {
         for public in state.verified_owners.values() {
             for (e, key) in &candidate {
                 let w = crypto::wrap_seat_key(key, *e, board, &keys, public);
-                if let Some(shared) = mirror::<WrappedKey, SharedWrappedKey>(&w) {
+                if let Ok(shared) = verify::convert::<WrappedKey, SharedWrappedKey>(&w) {
                     wraps.push(shared);
                 }
             }
@@ -1227,10 +1215,8 @@ impl Daemon {
             }
             Ok(other) => {
                 self.team.vault_owed = true;
-                self.team.error = Some(format!(
-                    "unexpected relay answer to the seat's keys: {}",
-                    other_word(&other)
-                ));
+                self.team.error =
+                    Some(format!("unexpected relay answer to the seat's keys: {}", other.word()));
             }
         }
     }
@@ -1286,7 +1272,7 @@ impl Daemon {
         let own = record.record.author == keys.id();
         let mut learned = BTreeMap::new();
         for shared in &vault.wraps {
-            let Some(w) = mirror::<SharedWrappedKey, WrappedKey>(shared) else { continue };
+            let Ok(w) = verify::convert::<SharedWrappedKey, WrappedKey>(shared) else { continue };
             if shared.recipient != me || w.epoch > vault.epoch || (own && w.sender != keys.id()) {
                 continue;
             }

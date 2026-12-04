@@ -422,9 +422,7 @@ fn the_hold_is_the_crowns_and_a_persons_t_stays_the_persons() {
     assert!(!flag(&mut c, q));
 
     // ---- 7. through the shim: the word is required, the receipt reads ----
-    let mut shim = Shim::start(&h.paths.orch_sock(), sa);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
     let seen = c.agent_read(sa, &kq).unwrap().seen.unwrap();
     for bad in
         [json!({ "key": kq, "seen": seen }), json!({ "key": kq, "seen": seen, "action": "toggle" })]

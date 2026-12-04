@@ -7,6 +7,7 @@ use mesimon_core::command::{Command, Response};
 use mesimon_core::team::TeamInfo;
 use mesimon_daemon::team::device::DeviceFile;
 use mesimon_daemon::team::state::TeamState;
+use mesimon_team::crypto::{self, BoardId, DeviceKeys, ObjectId};
 use mesimon_team::relay::{RelayClient, RelayEndpoint};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ pub(crate) struct Rig {
     pub(crate) endpoint: String,
     /// Each checkout's paths, registered with the fixture once.
     pub(crate) paths: std::cell::RefCell<std::collections::HashMap<PathBuf, mesimon_daemon::Paths>>,
-    pub(crate) _relay: support::TestProcess,
+    pub(crate) relay: FakeRelay,
 }
 
 impl Rig {
@@ -39,25 +40,9 @@ impl Rig {
         fixture.set_env("MESIMON_SOUND", "off");
         fixture.set_env("MESIMON_TEAMS", "1");
         fixture.set_env("MESIMON_TEAM_SYNC_MS", "250");
-        let root = fixture.dir.clone();
-        let relay_py = root.join("fake_relay.py");
-        fs::write(&relay_py, include_str!("../common/fake_relay.py")).unwrap();
-        let relay = fixture.spawn(vec![
-            "python3".into(),
-            "-B".into(),
-            relay_py.to_str().unwrap().into(),
-            root.to_str().unwrap().into(),
-        ]);
-        let info_path = root.join("relay-info.json");
-        wait_until(Duration::from_secs(10), "fake relay listening", || info_path.exists());
-        let info: serde_json::Value =
-            serde_json::from_slice(&fs::read(info_path).unwrap()).unwrap();
-        let endpoint = format!(
-            "127.0.0.1:{} {}",
-            info["tls_port"].as_u64().unwrap(),
-            info["pin"].as_str().unwrap()
-        );
-        Self { fixture, endpoint, paths: Default::default(), _relay: relay }
+        let relay = FakeRelay::start(&fixture);
+        let endpoint = relay.endpoint();
+        Self { fixture, endpoint, paths: Default::default(), relay }
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -110,15 +95,28 @@ impl Rig {
         TeamState::load(&self.paths(&mac.home, &mac.repo).team_file()).unwrap().unwrap()
     }
 
-    /// The relay's browser port: where a phone's `/control` socket opens.
-    pub(crate) fn http_port(&self) -> u16 {
-        let info: serde_json::Value =
-            serde_json::from_slice(&fs::read(self.dir().join("relay-info.json")).unwrap()).unwrap();
-        info["http_port"].as_u64().unwrap() as u16
-    }
-
     pub(crate) fn frames(&self) -> String {
         fs::read_to_string(self.dir().join("relay-frames.log")).unwrap_or_default()
+    }
+
+    /// Records the relay serves as if `by` had put them: a relay that lies,
+    /// or a teammate's computer writing what its daemon never would.
+    pub(crate) fn inject(
+        &self,
+        board: BoardId,
+        records: Vec<(ObjectId, u64, crypto::SealedRecord)>,
+    ) {
+        let records: Vec<serde_json::Value> = records
+            .into_iter()
+            .map(|(object, revision, record)| {
+                serde_json::json!({ "object": object.to_hex(), "revision": revision, "record": record })
+            })
+            .collect();
+        let inject = serde_json::json!({ "board": board.to_hex(), "records": records });
+        let done = self.dir().join("inject.done");
+        let _ = fs::remove_file(&done);
+        fs::write(self.dir().join("inject.json"), serde_json::to_vec(&inject).unwrap()).unwrap();
+        wait_until(LONG, "the relay serves the injected records", || done.exists());
     }
 }
 
@@ -214,6 +212,16 @@ pub(crate) fn claim(granter: &mut Mac, claimer: &mut Mac, code: &str) -> String 
     shown.device
 }
 
+/// `claimer` links to `granter`'s board: claimed, confirmed and linked.
+/// Returns the claimer's device.
+pub(crate) fn link(granter: &mut Mac, claimer: &mut Mac) -> String {
+    let code = mint(granter);
+    let id = claim(granter, claimer, &code);
+    ok(granter.client.request(Command::TeamConfirmLink { device: id.clone() }));
+    wait_until(LONG, &format!("{} is linked", claimer.name), || linked(claimer));
+    id
+}
+
 pub(crate) fn linked(claimer: &mut Mac) -> bool {
     team(&mut claimer.client)
         .board
@@ -224,16 +232,25 @@ pub(crate) fn titles(mac: &mut Mac) -> Vec<String> {
     mac.client.board().tickets.iter().map(|t| t.title.clone()).collect()
 }
 
+fn device_file(mac: &Mac) -> DeviceFile {
+    DeviceFile::load(&mac.home.join(".local/state/mesimon/team/device.toml")).unwrap().unwrap()
+}
+
+/// A computer's device keys, read off its home.
+pub(crate) fn keys_of(mac: &Mac) -> DeviceKeys {
+    device_file(mac).keys().unwrap()
+}
+
 pub(crate) fn relay_as(rig: &Rig, mac: &Mac) -> (RelayClient, mesimon_team::wire::Credential) {
-    let device =
-        DeviceFile::load(&mac.home.join(".local/state/mesimon/team/device.toml")).unwrap().unwrap();
+    let device = device_file(mac);
     let client = RelayClient::new(RelayEndpoint::parse(&rig.endpoint).unwrap()).unwrap();
     (client, device.credential.unwrap())
 }
 
 /// A teammate joins from `inviter`'s invite: its joined board's daemon,
 /// under `name`'s home, reading the board.
-pub(crate) fn join_from(rig: &Rig, inviter: &mut Mac, name: &'static str, board_hex: &str) -> Mac {
+pub(crate) fn join_from(rig: &Rig, inviter: &mut Mac, name: &'static str) -> Mac {
+    let board_hex = team(&mut inviter.client).board.unwrap().board;
     ok(inviter.client.request(Command::MintInvite { role: "contributor".into() }));
     let mut invite = None;
     wait_until(LONG, "an invite", || {
@@ -243,6 +260,8 @@ pub(crate) fn join_from(rig: &Rig, inviter: &mut Mac, name: &'static str, board_
     let base = rig.dir().join(name.to_lowercase());
     fs::create_dir_all(&base).unwrap();
     let mut joiner = rig.mac(name, base);
+    // The joined board's root, registered with the fixture before the join
+    // makes its state directory.
     let joined = joiner.home.join(".local/state/mesimon/team/boards").join(board_hex);
     fs::create_dir_all(&joined).unwrap();
     fs::set_permissions(&joined, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -268,10 +287,7 @@ pub(crate) fn linked_seat(rig: &Rig, a_name: &'static str, b_name: &'static str)
     a.client.create_ticket("the seat's first ticket");
     settled(&mut a);
     let mut b = rig.mac(b_name, clone(&origin, &rig.dir().join(b_name.to_lowercase())));
-    let code = mint(&mut a);
-    let b_id = claim(&mut a, &mut b, &code);
-    ok(a.client.request(Command::TeamConfirmLink { device: b_id }));
-    wait_until(LONG, &format!("{b_name} is linked"), || linked(&mut b));
+    link(&mut a, &mut b);
     wait_until(LONG, &format!("{b_name} opens the board"), || {
         titles(&mut b).contains(&"the seat's first ticket".to_string())
     });

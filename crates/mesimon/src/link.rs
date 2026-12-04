@@ -63,6 +63,11 @@ fn ask(client: &mut Client, command: Command) -> Result<()> {
     }
 }
 
+/// The team's error when it is about linking or the seat.
+fn link_error(team: &TeamInfo) -> Option<&str> {
+    team.error.as_deref().filter(|e| e.contains("link") || e.contains("seat"))
+}
+
 /// Poll the snapshot until `done` answers, or a `linking` failure, or time.
 fn wait<T>(
     client: &mut Client,
@@ -76,8 +81,7 @@ fn wait<T>(
         if let Some(found) = done(&team) {
             return Ok(found);
         }
-        if let Some(e) = team.error.as_deref().filter(|e| e.contains("link") || e.contains("seat"))
-        {
+        if let Some(e) = link_error(&team) {
             bail!("{e}");
         }
         if start.elapsed() > within {
@@ -116,7 +120,7 @@ fn grant(client: &mut Client) -> Result<()> {
             && t.busy.as_deref() != Some("linking");
         admitted.then_some(())
     })?;
-    if let Some(e) = team(client)?.error.filter(|e| e.contains("seat") || e.contains("link")) {
+    if let Some(e) = link_error(&team(client)?) {
         bail!("{e}");
     }
     println!("Linked. {} is now one of this board's computers.", pending.display_name);

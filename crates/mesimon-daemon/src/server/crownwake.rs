@@ -5796,14 +5796,7 @@ pub(in crate::server) mod tests {
     #[test]
     fn a_question_or_a_plan_wakes_the_crown_only_under_the_switch() {
         let question = SessionState::RequiresAction { reason: Reason::Question };
-        let change = |from: SessionState, to: SessionState| Change {
-            from,
-            to,
-            attention_added: false,
-            automatic_prompt: false,
-            confidence: Confidence::High,
-        };
-        let asked = change(SessionState::Running, question.clone());
+        let asked = edge(SessionState::Running, question.clone());
         assert_eq!(
             asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &asked),
             Some(WakeCause::Asked)
@@ -5827,12 +5820,12 @@ pub(in crate::server) mod tests {
             asks_the_crown(
                 CrownMode::Autonomous,
                 SessionKind::Claude,
-                &change(question.clone(), question)
+                &edge(question.clone(), question)
             ),
             None
         );
         let plan = SessionState::RequiresAction { reason: Reason::Plan };
-        let planned = change(SessionState::Running, plan.clone());
+        let planned = edge(SessionState::Running, plan.clone());
         assert_eq!(
             asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &planned),
             Some(WakeCause::Planned)
@@ -5848,23 +5841,21 @@ pub(in crate::server) mod tests {
             "a codex plan is the T-420 press, for the crown too (T-846)"
         );
         assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &change(plan.clone(), plan)),
+            asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &edge(plan.clone(), plan)),
             None
         );
         for reason in
             [Reason::Secret, Reason::Elicitation, Reason::Permission, Reason::Auth, Reason::Trust]
         {
-            let stop = change(SessionState::Running, SessionState::RequiresAction { reason });
+            let stop = edge(SessionState::Running, SessionState::RequiresAction { reason });
             assert_eq!(
                 asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &stop),
                 None,
                 "{reason:?} is a person's"
             );
         }
-        let answered = change(
-            SessionState::RequiresAction { reason: Reason::Question },
-            SessionState::Running,
-        );
+        let answered =
+            edge(SessionState::RequiresAction { reason: Reason::Question }, SessionState::Running);
         assert_eq!(asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &answered), None);
         // The wake carries the cause, never the plan's words.
         assert_eq!(WakeCause::Planned.clause(), "stops on a plan");
@@ -5876,17 +5867,10 @@ pub(in crate::server) mod tests {
     #[test]
     fn a_usage_limit_wakes_the_crown_on_its_edge() {
         let quota = SessionState::RequiresAction { reason: Reason::QuotaResume };
-        let change = |from: SessionState, to: SessionState| Change {
-            from,
-            to,
-            attention_added: false,
-            automatic_prompt: false,
-            confidence: Confidence::High,
-        };
-        let limited = change(SessionState::Running, quota.clone());
-        let again = change(quota.clone(), quota.clone());
-        let left = change(quota, SessionState::Running);
-        let failed = change(
+        let limited = edge(SessionState::Running, quota.clone());
+        let again = edge(quota.clone(), quota.clone());
+        let left = edge(quota, SessionState::Running);
+        let failed = edge(
             SessionState::Running,
             SessionState::Failed { reason: mesimon_core::board::FailReason::Unknown },
         );
@@ -5985,25 +5969,16 @@ pub(in crate::server) mod tests {
     fn a_codex_failure_is_its_turn() {
         use mesimon_core::board::FailReason;
         let failed = |reason| SessionState::Failed { reason };
-        let change = |from: SessionState, to: SessionState| Change {
-            from,
-            to,
-            attention_added: false,
-            automatic_prompt: false,
-            confidence: Confidence::High,
-        };
         let server = failed(FailReason::Server);
         let new = Some(Failure { reason: FailReason::Server, new: true });
-        let into = change(SessionState::Running, server.clone());
+        let into = edge(SessionState::Running, server.clone());
         assert_eq!(codex_failure(&server, "turn-a", None, Some(&into)), new, "the first");
         assert_eq!(codex_failure(&server, "turn-b", Some("turn-a"), None), new, "no poll between");
         assert_eq!(codex_failure(&server, "turn-b", Some("turn-b"), None), None, "read again");
-        let restart = change(
-            SessionState::Unknown { reason: UnknownReason::DaemonRestarted },
-            server.clone(),
-        );
+        let restart =
+            edge(SessionState::Unknown { reason: UnknownReason::DaemonRestarted }, server.clone());
         assert_eq!(codex_failure(&server, "turn-b", Some("turn-b"), Some(&restart)), None);
-        let refined = change(failed(FailReason::Unknown), server.clone());
+        let refined = edge(failed(FailReason::Unknown), server.clone());
         assert_eq!(
             codex_failure(&server, "turn-b", Some("turn-b"), Some(&refined)),
             Some(Failure { reason: FailReason::Server, new: false })
@@ -9459,7 +9434,7 @@ pub(in crate::server) mod tests {
         b
     }
 
-    fn edge(from: SessionState, to: SessionState) -> Change {
+    pub(in crate::server) fn edge(from: SessionState, to: SessionState) -> Change {
         Change {
             from,
             to,

@@ -72,20 +72,8 @@ fn an_open_board_adopts_the_saved_identity_and_cannot_clobber_it() {
     assert!(team(&mut a).device.is_none());
     assert!(team(&mut b).device.is_none());
 
-    let relay_py = root.join("fake_relay.py");
-    fs::write(&relay_py, include_str!("../common/fake_relay.py")).unwrap();
-    let _relay = fixture.spawn(vec![
-        "python3".into(),
-        "-B".into(),
-        relay_py.to_str().unwrap().into(),
-        root.to_str().unwrap().into(),
-    ]);
-    let relay_info = root.join("relay-info.json");
-    wait_until(Duration::from_secs(10), "fake relay listening", || relay_info.exists());
-    let info: serde_json::Value = serde_json::from_slice(&fs::read(relay_info).unwrap()).unwrap();
-    let port = info["tls_port"].as_u64().unwrap();
-    let pin = info["pin"].as_str().unwrap();
-    let endpoint = format!("127.0.0.1:{port} {pin}");
+    let relay = FakeRelay::start(&fixture);
+    let endpoint = relay.endpoint();
     let device_path = root.join("home/.local/state/mesimon/team/device.toml");
 
     let gate = root.join("register-pending");
@@ -118,7 +106,7 @@ fn an_open_board_adopts_the_saved_identity_and_cannot_clobber_it() {
 
     // A different address for the same stub forces a fresh registration.
     // The single-use key was already spent on A's credential.
-    let alternate = format!("localhost:{port} {pin}");
+    let alternate = format!("localhost:{} {}", relay.tls_port, relay.pin);
     fs::remove_file(&arrived).unwrap();
     fs::write(&gate, "").unwrap();
     assert!(matches!(sign_in(&mut b, &alternate, "Rejected"), Response::Ok));

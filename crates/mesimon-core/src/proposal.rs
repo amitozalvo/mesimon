@@ -237,6 +237,25 @@ pub enum Base {
     },
 }
 
+impl Base {
+    fn value(&self) -> Option<&Value> {
+        match self {
+            Base::Value { value } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The base when it is a string: a column's name, a tier's id or field.
+    fn text(&self) -> Option<&str> {
+        self.value().and_then(Value::as_str)
+    }
+
+    /// Whether a column setting reading `now` is still what the crown saw.
+    fn holds(&self, now: &Value) -> bool {
+        self.value() == Some(now) || (*self == Base::None && now.is_null())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub op: Op,
@@ -692,6 +711,13 @@ fn put_tier(t: Tier, scope: TierScope, b: &mut Board, m: &mut MachineTiers) {
     }
 }
 
+/// The column after `name` in the board's order.
+fn next_column(b: &Board, name: &str) -> Option<String> {
+    let sorted = b.sorted_columns();
+    let at = sorted.iter().position(|c| c.name == name)?;
+    sorted.get(at + 1).map(|c| c.name.clone())
+}
+
 /// The keys of this board's tickets that picked tier `id`.
 pub fn tier_users(b: &Board, id: &str) -> Vec<String> {
     b.tickets
@@ -766,7 +792,7 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             let now = field.of(&t);
             if now == *value {
                 Status::AlreadySo
-            } else if matches!(&c.base, Base::Value { value: Value::String(s) } if *s == now) {
+            } else if c.base.text() == Some(now.as_str()) {
                 Status::Open
             } else {
                 Status::Held(format!("now {}", if now.is_empty() { "default" } else { &now }))
@@ -783,13 +809,9 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
         }
         Op::DefaultTier { scope, id, .. } => {
             let now = default_id(b, m, *scope);
-            let base = match &c.base {
-                Base::Value { value: Value::String(s) } => Some(s.clone()),
-                _ => None,
-            };
             if now == *id {
                 Status::AlreadySo
-            } else if now == base {
+            } else if now.as_deref() == c.base.text() {
                 Status::Open
             } else {
                 Status::Held("the default changed".into())
@@ -845,9 +867,7 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
         }
         Op::PlaceColumn { col, before } => {
             let Some(name) = live(p, col, b) else { return absent(col) };
-            let sorted = b.sorted_columns();
-            let at = sorted.iter().position(|c| c.name == name);
-            let next = at.and_then(|i| sorted.get(i + 1)).map(|c| c.name.clone());
+            let next = next_column(b, &name);
             // `None`: the column it goes before is yet to be made, so there
             // is nowhere to be already; where this one stood still counts.
             let want = match before {
@@ -858,13 +878,9 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
                     None => return absent(r),
                 },
             };
-            let base = match &c.base {
-                Base::Value { value: Value::String(s) } => Some(s.clone()),
-                _ => None,
-            };
             if want.as_ref() == Some(&next) {
                 Status::AlreadySo
-            } else if next == base {
+            } else if next.as_deref() == c.base.text() {
                 Status::Open
             } else {
                 Status::Held("moved since".into())
@@ -875,9 +891,7 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             let now = b.column(&name).map(|c| setting(&c.settings, key)).unwrap_or(Value::Null);
             if now == *value {
                 Status::AlreadySo
-            } else if matches!(&c.base, Base::Value { value } if *value == now)
-                || (c.base == Base::None && now.is_null())
-            {
+            } else if c.base.holds(&now) {
                 Status::Open
             } else {
                 held_now(key, &now)
@@ -901,9 +915,7 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             };
             if now == want {
                 Status::AlreadySo
-            } else if matches!(&c.base, Base::Value { value } if *value == now)
-                || (c.base == Base::None && now.is_null())
-            {
+            } else if c.base.holds(&now) {
                 Status::Open
             } else {
                 Status::Held(format!("now {}", now.as_str().unwrap_or("stays")))
@@ -1037,6 +1049,11 @@ fn step_status(p: &Proposal, i: usize, w: &World<'_>, candidate: &Board) -> Stat
     } else {
         status(p, i, w)
     }
+}
+
+fn put_setting(board: &mut Board, name: &str, key: &str, value: &Value) -> Result<(), String> {
+    let was = board.column(name).map(|c| c.settings.clone()).unwrap_or_default();
+    board.set_column_settings(name, with_setting(&was, key, value)?)
 }
 
 fn plan_steps(p: &Proposal, keep: Option<&[bool]>, w: &World<'_>) -> Plan {
@@ -1202,8 +1219,7 @@ fn lay(
         }
         Op::Setting { col, key, value } => {
             let name = now_name(p, w, cur, &out.board, col)?;
-            let was = out.board.column(&name).map(|c| c.settings.clone()).unwrap_or_default();
-            out.board.set_column_settings(&name, with_setting(&was, key, value)?)?;
+            put_setting(&mut out.board, &name, key, value)?;
         }
         Op::Target { col, key, to } => {
             let name = now_name(p, w, cur, &out.board, col)?;
@@ -1211,8 +1227,7 @@ fn lay(
                 Some(r) => Value::String(now_name(p, w, cur, &out.board, r)?),
                 None => Value::Null,
             };
-            let was = out.board.column(&name).map(|c| c.settings.clone()).unwrap_or_default();
-            out.board.set_column_settings(&name, with_setting(&was, key, &to)?)?;
+            put_setting(&mut out.board, &name, key, &to)?;
         }
         Op::RemoveColumn { col } => {
             let name = now_name(p, w, cur, &out.board, col)?;
@@ -1408,12 +1423,7 @@ impl Builder<'_, '_> {
             Op::Setting { col, key, .. } | Op::Target { col, key, .. } => of_col(col, key),
             Op::PlaceColumn { col, .. } => {
                 let Some(name) = live(&self.p, col, b) else { return Base::None };
-                let sorted = b.sorted_columns();
-                let next = sorted
-                    .iter()
-                    .position(|c| c.name == name)
-                    .and_then(|i| sorted.get(i + 1))
-                    .map(|c| c.name.clone());
+                let next = next_column(b, &name);
                 Base::Value { value: next.map_or(Value::Null, Value::String) }
             }
             Op::NewTag { .. }
@@ -1910,23 +1920,16 @@ pub fn impact(p: &Proposal, i: usize, w: &World<'_>, shared: bool) -> Vec<Impact
         Op::NewTag { .. } | Op::UndoTag { .. } => {}
         Op::RemoveColumn { .. } => out.push(Impact::Removes),
         Op::Setting { key, value, .. } => {
-            let base = match &c.base {
-                Base::Value { value } => value.clone(),
-                _ => Value::Null,
-            };
+            let base = c.base.value().unwrap_or(&Value::Null);
             let d = ColumnSettings::default();
-            if let (Ok(was), Ok(now)) = (with_setting(&d, key, &base), with_setting(&d, key, value))
+            if let (Ok(was), Ok(now)) = (with_setting(&d, key, base), with_setting(&d, key, value))
             {
                 out.extend(setting_impact(key, &was, &now));
             }
         }
         Op::Target { to, .. } => {
-            let base = match &c.base {
-                Base::Value { value: Value::String(s) } => Some(s.clone()),
-                _ => None,
-            };
             // A rule gains a target, or a different one.
-            if to.as_ref().is_some_and(|r| made_name(p, r) != base) {
+            if to.as_ref().is_some_and(|r| made_name(p, r).as_deref() != c.base.text()) {
                 out.push(Impact::ActsByItself);
             }
         }
@@ -2019,9 +2022,17 @@ pub fn row(p: &Proposal, i: usize, w: &World<'_>) -> Row {
             })
             .unwrap_or_else(|| id.clone()),
     };
-    let base_word = |key: &str| match &c.base {
-        Base::Value { value } => word_of(key, value),
-        _ => word_of(key, &Value::Null),
+    // A column setting's row: what the column holds now, else the base.
+    let setting_row = |col: &ColRef, key: &String, after: String| {
+        let s = spec(key);
+        let now =
+            live(p, col, b).and_then(|n| b.column(&n).map(|c| setting_word(key, &c.settings)));
+        Row {
+            section: s.map_or("", |s| s.section),
+            label: s.map_or(key.clone(), |s| s.label.to_string()),
+            before: now.unwrap_or_else(|| word_of(key, c.base.value().unwrap_or(&Value::Null))),
+            after,
+        }
     };
     match &c.op {
         Op::CrownDoc { scope, text } => {
@@ -2089,37 +2100,16 @@ pub fn row(p: &Proposal, i: usize, w: &World<'_>) -> Row {
         },
         Op::PlaceColumn { before, .. } => Row {
             label: "Place".into(),
-            before: match &c.base {
-                Base::Value { value: Value::String(s) } => format!("before {s}"),
-                _ => "last".into(),
-            },
+            before: c.base.text().map_or_else(|| "last".into(), |s| format!("before {s}")),
             after: match before {
                 Some(r) => format!("before {}", shown(p, r)),
                 None => "last".into(),
             },
             ..Row::default()
         },
-        Op::Setting { col, key, value } => {
-            let s = spec(key);
-            let now =
-                live(p, col, b).and_then(|n| b.column(&n).map(|c| setting_word(key, &c.settings)));
-            Row {
-                section: s.map_or("", |s| s.section),
-                label: s.map_or(key.clone(), |s| s.label.to_string()),
-                before: now.unwrap_or_else(|| base_word(key)),
-                after: word_of(key, value),
-            }
-        }
+        Op::Setting { col, key, value } => setting_row(col, key, word_of(key, value)),
         Op::Target { col, key, to } => {
-            let s = spec(key);
-            let now =
-                live(p, col, b).and_then(|n| b.column(&n).map(|c| setting_word(key, &c.settings)));
-            Row {
-                section: s.map_or("", |s| s.section),
-                label: s.map_or(key.clone(), |s| s.label.to_string()),
-                before: now.unwrap_or_else(|| base_word(key)),
-                after: to.as_ref().map_or("stays".into(), |r| shown(p, r)),
-            }
+            setting_row(col, key, to.as_ref().map_or("stays".into(), |r| shown(p, r)))
         }
         Op::RemoveColumn { col } => {
             Row { label: shown(p, col), after: "gone".into(), ..Row::default() }

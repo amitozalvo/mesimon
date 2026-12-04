@@ -311,18 +311,17 @@ pub(super) fn note_witness(rec: &mut SessionRecord, lead: &str, w: &Witness) -> 
         }
         Class::Plan | Class::Private => {
             classify(rec, false);
-            rec.agy_touched.retain(|t| !t.same_file(&entry));
-            rec.agy_pending.retain(|t| !t.same_file(&entry));
-            return true;
+            false
         }
-        Class::Unknown => was_public == Some(true),
+        Class::Unknown if was_public == Some(true) => true,
+        Class::Unknown => return false,
     };
-    if !owe {
-        return false;
-    }
-    rec.agy_witness += 1;
     rec.agy_touched.retain(|t| !t.same_file(&entry));
     rec.agy_pending.retain(|t| !t.same_file(&entry));
+    if !owe {
+        return true;
+    }
+    rec.agy_witness += 1;
     if rec.agy_touched.len() < AGY_TOUCHED_MAX {
         let rev = witnessed_revision(&home().join("brain"), lead, &w.name);
         rec.agy_touched.push(AgyTouched { witness: rec.agy_witness, rev, ..entry });

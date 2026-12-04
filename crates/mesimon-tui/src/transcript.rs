@@ -1144,46 +1144,29 @@ impl Transcript {
                         let wake_line = &self.rows[orig.row].text[wake_range.clone()];
                         let wake = parse_wake(wake_line, a.crown_key.as_deref()).map(Rc::new);
 
-                        let mut parts: Vec<Message> = Vec::with_capacity(3);
-                        if !before_trimmed.trim().is_empty() {
-                            parts.push(Message {
-                                key: (rec, nth),
-                                kind: RowKind::Prompt,
-                                row: orig.row,
-                                slice: Some(base.start..(base.start + before_trimmed.len())),
-                                ms: orig.ms,
-                                steps: 0,
-                                tools: Vec::new(),
-                                hand: None,
-                                person: None,
-                                crown: None,
-                            });
-                        }
-                        parts.push(Message {
-                            key: (rec, nth + parts.len()),
+                        // One prompt per piece, numbered on from the row's.
+                        let part = |n: usize, slice, crown| Message {
+                            key: (rec, nth + n),
                             kind: RowKind::Prompt,
                             row: orig.row,
-                            slice: Some(wake_range),
+                            slice: Some(slice),
                             ms: orig.ms,
                             steps: 0,
                             tools: Vec::new(),
                             hand: None,
                             person: None,
-                            crown: Some(crowned(&a.head, None, wake)),
-                        });
+                            crown,
+                        };
+                        let mut parts: Vec<Message> = Vec::with_capacity(3);
+                        if !before_trimmed.trim().is_empty() {
+                            let slice = base.start..(base.start + before_trimmed.len());
+                            parts.push(part(0, slice, None));
+                        }
+                        let crown = Some(crowned(&a.head, None, wake));
+                        parts.push(part(parts.len(), wake_range, crown));
                         if !after_trimmed.trim().is_empty() {
-                            parts.push(Message {
-                                key: (rec, nth + parts.len()),
-                                kind: RowKind::Prompt,
-                                row: orig.row,
-                                slice: Some((base.start + rel.end + after_lead)..base.end),
-                                ms: orig.ms,
-                                steps: 0,
-                                tools: Vec::new(),
-                                hand: None,
-                                person: None,
-                                crown: None,
-                            });
+                            let slice = (base.start + rel.end + after_lead)..base.end;
+                            parts.push(part(parts.len(), slice, None));
                         }
                         if let Some(last_part) = parts.last_mut() {
                             last_part.steps = orig.steps;
@@ -1518,18 +1501,9 @@ pub(crate) fn message_scoped_links(t: &Transcript, m: &Message) -> Vec<ScopedLin
             if let Some(k) = &ev.key {
                 push(Link { label: None, target: Found::Ticket(k.clone()) }, scope.clone());
             }
-            for link in extract(&crate::peek::sanitize(&ev.summary)) {
+            let words = std::iter::once(&ev.summary).chain(&ev.qualifiers).chain(&ev.quote);
+            for link in words.flat_map(|w| extract(&crate::peek::sanitize(w))) {
                 push(link, scope.clone());
-            }
-            for q in &ev.qualifiers {
-                for link in extract(&crate::peek::sanitize(q)) {
-                    push(link, scope.clone());
-                }
-            }
-            if let Some(quote) = &ev.quote {
-                for link in extract(&crate::peek::sanitize(quote)) {
-                    push(link, scope.clone());
-                }
             }
         }
     } else if !t.is_rename(m) {

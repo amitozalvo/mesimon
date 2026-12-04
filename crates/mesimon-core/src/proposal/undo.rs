@@ -210,10 +210,7 @@ pub fn undo(
     let mut overridden: Vec<String> = Vec::new();
     for i in (0..p.changes.len()).rev().filter(|&i| wrote(i)) {
         let c = &p.changes[i];
-        let base_value = match &c.base {
-            Base::Value { value } => Some(value.clone()),
-            _ => None,
-        };
+        let base_value = c.base.value().cloned();
         let op_base = match &c.op {
             Op::CrownDoc { scope, text } => {
                 let Some(v) = pre_of(i) else {

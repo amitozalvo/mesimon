@@ -69,7 +69,9 @@ const NOWHERE = Object.freeze({ online: false, nowhere: true, features: Object.f
 const setupHand = (ticket, hand) => [ticket?.agent].concat(ticket?.stopped || [])
   .flatMap((a) => a?.hands || []).find((h) => h.id === hand && h.setup);
 // A ticket's computer as its line says it: asleep, or out of this page's reach.
-const hostState = (route) => `${route.name} · ${route.unreachable ? "Out of reach" : "Asleep"}`;
+export const hostState = (route) => `${route.name} · ${route.unreachable ? "Out of reach" : "Asleep"}`;
+// Why nothing went to a ticket's agent on such a computer.
+const awayWords = (verb, route) => `${verb}: ${hostState(route)}. It runs this ticket's agent.`;
 // Words for an agent on a computer the seat removed (T-1628).
 const REMOVED_WORDS = "Not sent: the computer running the agent was removed from your seat. Your words are back in the box.";
 // This browser was told once where words for an away terminal go (T-881).
@@ -892,35 +894,22 @@ export class Store {
     // A restarted host kept no receipt, so its answer is unknown.
     if (!c?.online) return;
     // Each asked of the computer it went to (T-1618), once that one is awake.
-    const sentTo = (item) => (item.host && this.cluster.host(item.host)?.conn) || c;
-    for (const item of this.sent.unresolved(this.active?.pin.board)) {
-      const at = sentTo(item);
-      if (!at.online) continue;
-      if (item.incarnation !== at.incarnation)
-        this.onSentReply(item.id, { result: "delivery", status: "unknown" });
-      else if (![...at.pending.values()].some((p) => p.context === sentContext(item)))
-        at.request({ op: "status", command: item.command }, sentContext(item));
-    }
+    const follow = (items, context, settle) => {
+      for (const item of items) {
+        const at = (item.host && this.cluster.host(item.host)?.conn) || c;
+        if (!at.online) continue;
+        if (item.incarnation !== at.incarnation) settle(item, { result: "delivery", status: "unknown" });
+        else if (![...at.pending.values()].some((p) => p.context === context(item)))
+          at.request({ op: "status", command: item.command }, context(item));
+      }
+    };
+    const board = this.active?.pin.board;
+    follow(this.sent.unresolved(board), sentContext, (item, reply) => this.onSentReply(item.id, reply));
     // A note saved over the live channel before a drop or a reload (T-532).
-    for (const item of this.noteMail.unresolved(this.active?.pin.board)) {
-      const at = sentTo(item);
-      if (!at.online) continue;
-      if (item.incarnation !== at.incarnation)
-        this.onNoteReply(item.id, { result: "delivery", status: "unknown" });
-      else if (![...at.pending.values()].some((p) => p.context === noteContext(item)))
-        at.request({ op: "status", command: item.command }, noteContext(item));
-    }
+    follow(this.noteMail.unresolved(board), noteContext, (item, reply) => this.onNoteReply(item.id, reply));
     // A start is followed until its session runs: the host's receipt moves
     // on its own, so it is asked after on every tick until it settles.
-    for (const item of this.starts.unresolved(this.active?.pin.board)) {
-      // A start chosen onto another computer is followed there (T-1618).
-      const at = (item.host && this.cluster.host(item.host)?.conn) || c;
-      if (!at.online) continue;
-      if (item.incarnation !== at.incarnation)
-        this.onStartReply(item.ticket, { result: "delivery", status: "unknown" });
-      else if (![...at.pending.values()].some((p) => p.context === startContext(item.ticket)))
-        at.request({ op: "status", command: item.command }, startContext(item.ticket));
-    }
+    follow(this.starts.unresolved(board), (item) => startContext(item.ticket), (item, reply) => this.onStartReply(item.ticket, reply));
   }
   // Permission and dialog answers, bound to the exact ticket, session and request.
   sendInteraction(body, target) {
@@ -1029,7 +1018,7 @@ export class Store {
     // when it sleeps; a fresh start to the computer picked (T-1618).
     const route = this.routeOf(id);
     if (route?.asleep) {
-      this.say(`Not started: ${hostState(route)}. It runs this ticket's agent.`, undefined, undefined, { ticket: id, err: true });
+      this.say(awayWords("Not started", route), undefined, undefined, { ticket: id, err: true });
       this.emit();
       return false;
     }
@@ -1471,7 +1460,7 @@ export class Store {
     // board's edits to the board's lead.
     const asleep = SESSION_EDITS.includes(op) && this.ownerAsleep(ticket);
     if (asleep) {
-      this.editError = `Not sent: ${hostState(asleep)}. It runs this ticket's agent.`;
+      this.editError = awayWords("Not sent", asleep);
       this.say(this.editError, undefined, undefined, { ticket: ticket.id, err: true });
       this.emit();
       return false;
@@ -1918,12 +1907,16 @@ export class Store {
     else if (this.live) this.sayOfSent("Sending to your board…", "clock");
     this.emit();
   }
+  // The computer whose mailbox a letter is in: its own, else the paired one.
+  mailHost(item) {
+    return item.host || this.active.pin.board;
+  }
   // Hand a sealed ticket to the relay, once per socket.
   deposit(item) {
     if (item.status !== "local" || !item.envelope || this.depositing.has(item.id)) return false;
     // Sealed for a computer the seat removed since (T-1628): never left.
-    if (this.goneHost(item.host || this.active.pin.board)) return false;
-    if (!this.mailbox?.send({ kind: "deposit", board: item.host || this.active.pin.board, envelope: item.envelope })) return false;
+    if (this.goneHost(this.mailHost(item))) return false;
+    if (!this.mailbox?.send({ kind: "deposit", board: this.mailHost(item), envelope: item.envelope })) return false;
     this.depositing.add(item.id);
     return true;
   }
@@ -2171,7 +2164,7 @@ export class Store {
       this.sayOfSent("Unsent. It never left this browser.");
       this.emit();
     } else if (item.status === "relay") {
-      if (!this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id }))
+      if (!this.mailbox?.send({ kind: "withdraw", board: this.mailHost(item), id }))
         this.say("Unsending needs the relay. Try again when you’re back online.");
       this.emit();
     }
@@ -2204,7 +2197,7 @@ export class Store {
     }
     if (item.status === "relay") {
       const words = { title: item.title, description: item.description, column: item.column, tags: item.tags };
-      if (this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id })) item.editing = words;
+      if (this.mailbox?.send({ kind: "withdraw", board: this.mailHost(item), id })) item.editing = words;
       else this.say("Editing needs the relay. Try again when you’re back online.");
       this.emit();
       return;
@@ -2956,7 +2949,7 @@ export class Store {
       else this.say("Unsent.");
       this.emit();
     } else if (item.status === "relay") {
-      if (this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id })) item.editing = edit;
+      if (this.mailbox?.send({ kind: "withdraw", board: this.mailHost(item), id })) item.editing = edit;
       else this.say("Taking it back needs the relay.");
       this.emit();
     }
@@ -4300,7 +4293,7 @@ export class Store {
     }
     // Held on a computer out of reach (T-1630): the words stay in the box.
     const away = this.holderAway(this.board?.current);
-    if (away) return this.refuse(entry, `Not sent: ${hostState(away)}. It runs this ticket's agent.`);
+    if (away) return this.refuse(entry, awayWords("Not sent", away));
     if (this.mailsPrompt(this.board?.current)) return this.mailPrompt(entry);
     if (!starts && (!this.live || !agent?.promptable ||
       entry.review || entry.receipt?.waiting || entry.answer?.waiting))
@@ -4328,7 +4321,7 @@ export class Store {
     // them: a start's chosen one, else the session's; an asleep one takes none.
     const ticket = this.board?.tickets.find((t) => t.id === entry.ticket);
     const asleep = this.ownerAsleep(ticket);
-    if (asleep) return this.refuse(entry, `Not sent: ${hostState(asleep)}. It runs this ticket's agent.`);
+    if (asleep) return this.refuse(entry, awayWords("Not sent", asleep));
     const conn = this.targetOf(ticket, starts);
     const ids = await this.sendPictures(entry, pictures, entry.ticket, current, conn);
     if (!ids && current() && entry.error) return this.refuseError(entry);
@@ -4452,7 +4445,7 @@ export class Store {
     // another when the one holding it is out of reach (T-1630).
     const route = this.routeOf(ticket.id, ticket);
     if (route?.unreachable) {
-      this.refuse(entry, `Not sent: ${hostState(route)}. It runs this ticket's agent.`);
+      this.refuse(entry, awayWords("Not sent", route));
       return;
     }
     const owner = route?.key;
@@ -4569,7 +4562,7 @@ export class Store {
     const item = this.promptMail.get(id);
     if (!item) return;
     if (item.status === "relay") {
-      if (!this.mailbox?.send({ kind: "withdraw", board: item.host || this.active.pin.board, id }))
+      if (!this.mailbox?.send({ kind: "withdraw", board: this.mailHost(item), id }))
         this.say("Taking it back needs the relay. Try again when you’re back online.", undefined, undefined, this.aboutMail(item, true));
       this.emit();
       return;

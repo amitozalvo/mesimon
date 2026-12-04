@@ -8,7 +8,6 @@ use crate::common::*;
 use mesimon_core::board::ExecutionPolicy;
 use mesimon_core::command::{Command, Response};
 use mesimon_core::team::{SharedMember, SharedMembers, SharedObject, MEMBERS_OBJECT};
-use mesimon_daemon::team::device::DeviceFile;
 use mesimon_team::crypto::{self, BoardKey, DeviceKeys, ObjectId, OperationId, RecordScope};
 use mesimon_team::wire::{ErrorCode, Request};
 use std::fs;
@@ -203,30 +202,7 @@ fn cold_join_and_offline_contributor_tentative_catchup_e2e() {
     let board_hex = team(&mut a.client).board.unwrap().board;
 
     // Kai, a contributor, joins and reads the board, then goes away.
-    ok(a.client.request(Command::MintInvite { role: "contributor".into() }));
-    let mut invite = None;
-    wait_until(LONG, "an invite", || {
-        invite = team(&mut a.client).board.and_then(|b| b.invite);
-        invite.is_some()
-    });
-    let kai_base = rig.dir().join("kai");
-    fs::create_dir_all(&kai_base).unwrap();
-    let mut kai = rig.mac("Kai", kai_base);
-    // The joined board's root, registered with the fixture before the join
-    // makes its state directory.
-    let joined = kai.home.join(".local/state/mesimon/team/boards").join(&board_hex);
-    fs::create_dir_all(&joined).unwrap();
-    fs::set_permissions(&joined, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    rig.paths(&kai.home, &joined);
-    ok(kai.client.request(Command::JoinBoard { code: invite.unwrap() }));
-    let mut root = None;
-    wait_until(LONG, "Kai joins", || {
-        root = team(&mut kai.client).boards.into_iter().find_map(|b| b.root);
-        root.is_some()
-    });
-    let kai_home = kai.home.clone();
-    rig.stop(kai);
-    let mut kai = rig.start("Kai", kai_home, root.unwrap());
+    let mut kai = join_from(&rig, &mut a, "Kai");
     wait_until(LONG, "Kai reads the board", || {
         titles(&mut kai).contains(&"before the loss".to_string())
     });
@@ -234,10 +210,7 @@ fn cold_join_and_offline_contributor_tentative_catchup_e2e() {
 
     // The laptop links while Kai is away; then the studio is lost.
     let mut b = rig.mac("Laptop", clone(&origin, &rig.dir().join("laptop")));
-    let code = mint(&mut a);
-    let b_id = claim(&mut a, &mut b, &code);
-    ok(a.client.request(Command::TeamConfirmLink { device: b_id }));
-    wait_until(LONG, "the laptop is linked", || linked(&mut b));
+    link(&mut a, &mut b);
     wait_until(LONG, "the laptop opens the board", || {
         titles(&mut b).contains(&"before the loss".to_string())
     });
@@ -267,10 +240,7 @@ fn cold_join_and_offline_contributor_tentative_catchup_e2e() {
 
     // A third computer links from the laptop alone: anchored to it.
     let mut c = rig.mac("Desk", clone(&origin, &rig.dir().join("desk")));
-    let code = mint(&mut b);
-    let c_id = claim(&mut b, &mut c, &code);
-    ok(b.client.request(Command::TeamConfirmLink { device: c_id.clone() }));
-    wait_until(LONG, "the desk is linked", || linked(&mut c));
+    let c_id = link(&mut b, &mut c);
     wait_until(LONG, "the desk opens the board", || {
         titles(&mut c).contains(&"before the loss".to_string())
     });
@@ -301,11 +271,7 @@ fn cold_join_and_offline_contributor_tentative_catchup_e2e() {
 
     // A relay that lies: a stranger with a key for Kai and a directory that
     // names itself owner, chained to nothing Kai trusts. Nothing changes.
-    let kai_keys = DeviceFile::load(&kai.home.join(".local/state/mesimon/team/device.toml"))
-        .unwrap()
-        .unwrap()
-        .keys()
-        .unwrap();
+    let kai_keys = keys_of(&kai);
     let rogue = DeviceKeys::generate();
     let board = mesimon_team::crypto::BoardId::parse(&board_hex).unwrap();
     let key = BoardKey::generate();
@@ -370,12 +336,8 @@ fn a_co_owner_links_and_invites_while_the_genesis_owner_stays_e2e() {
     share(&mut a);
     a.client.create_ticket("from the studio");
     settled(&mut a);
-    let board_hex = team(&mut a.client).board.unwrap().board;
     let mut b = rig.mac("Laptop", clone(&origin, &rig.dir().join("laptop")));
-    let code = mint(&mut a);
-    let b_id = claim(&mut a, &mut b, &code);
-    ok(a.client.request(Command::TeamConfirmLink { device: b_id.clone() }));
-    wait_until(LONG, "the laptop is linked", || linked(&mut b));
+    let b_id = link(&mut a, &mut b);
     wait_until(LONG, "the laptop opens the board", || {
         titles(&mut b).contains(&"from the studio".to_string())
     });
@@ -383,10 +345,7 @@ fn a_co_owner_links_and_invites_while_the_genesis_owner_stays_e2e() {
     // The laptop links the desk; the studio stays active. The desk trusts
     // the laptop alone and verifies the studio through the chain.
     let mut c = rig.mac("Desk", clone(&origin, &rig.dir().join("desk")));
-    let code = mint(&mut b);
-    let c_id = claim(&mut b, &mut c, &code);
-    ok(b.client.request(Command::TeamConfirmLink { device: c_id.clone() }));
-    wait_until(LONG, "the desk is linked", || linked(&mut c));
+    link(&mut b, &mut c);
     wait_until(LONG, "the desk opens the board", || {
         titles(&mut c).contains(&"from the studio".to_string())
     });
@@ -398,7 +357,7 @@ fn a_co_owner_links_and_invites_while_the_genesis_owner_stays_e2e() {
 
     // The laptop invites a teammate, who trusts the laptop and learns the
     // studio as the board's genesis owner from the directory.
-    let mut m = join_from(&rig, &mut b, "Mira", &board_hex);
+    let mut m = join_from(&rig, &mut b, "Mira");
     wait_until(LONG, "Mira reads the board", || {
         titles(&mut m).contains(&"from the studio".to_string())
     });

@@ -360,16 +360,6 @@ impl Daemon {
         });
         rows
     }
-    pub(super) fn control_hand_detail(
-        &self,
-        by: &Principal,
-        ticket: &str,
-        hand: &str,
-        v2: bool,
-    ) -> Reply {
-        self.read_hand_detail(by, ticket, hand, v2, false)
-    }
-
     pub(super) fn read_hand_detail(
         &self,
         by: &Principal,
@@ -460,10 +450,8 @@ impl Daemon {
         if self.paired_hand_authority(id, &origin) != HandAuthority::Allowed {
             return refused("Answer on the board");
         }
-        if input.note.as_ref().is_some_and(|n| {
-            n.len() > 512 || n.chars().any(char::is_control) || n.contains(['\u{2028}', '\u{2029}'])
-        }) {
-            return refused("A note is one readable line of at most 512 bytes");
+        if let Some(refusal) = note_refusal(&input) {
+            return refusal;
         }
         if self.control.forge_hand_reads.contains_key(&(id, operation)) {
             return refused("Operation already checking different input");
@@ -484,6 +472,17 @@ impl Daemon {
     }
 }
 
-fn refused(message: &str) -> Reply {
+pub(super) fn refused(message: impl Into<String>) -> Reply {
     Reply::Rejected { message: message.into() }
+}
+
+/// A paired answer's note is one readable line of at most 512 bytes.
+pub(super) fn note_refusal(input: &AnswerInput) -> Option<Reply> {
+    input
+        .note
+        .as_ref()
+        .filter(|n| {
+            n.len() > 512 || n.chars().any(char::is_control) || n.contains(['\u{2028}', '\u{2029}'])
+        })
+        .map(|_| refused("A note is one readable line of at most 512 bytes"))
 }

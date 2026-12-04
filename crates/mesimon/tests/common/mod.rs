@@ -1429,6 +1429,20 @@ impl Shim {
         Self { child, out, next_id: 1, argv }
     }
 
+    /// The shim past MCP's handshake: `initialize`, its reply unread, then
+    /// `notifications/initialized`.
+    pub fn ready(sock: &Path, session: uuid::Uuid) -> Self {
+        Self::ready_with(sock, session, &[])
+    }
+
+    /// [`Shim::ready`] with extra argv, as [`Shim::start_with`].
+    pub fn ready_with(sock: &Path, session: uuid::Uuid, extra: &[&str]) -> Self {
+        let mut shim = Self::start_with(sock, session, extra);
+        shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
+        shim.notify("notifications/initialized");
+        shim
+    }
+
     /// One call as the mod makes it (T-577): `mesimon mcp --call`.
     fn call_as_the_mod(&self, params: &Value) -> Value {
         let mut argv = self.argv.clone();
@@ -1546,4 +1560,168 @@ pub fn person_leaves(sock: &std::path::Path, sid: &str, mut client: std::process
             .output()
             .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty())
     });
+}
+
+/// A browser's WebSocket to the fake relay's `/control`: client frames
+/// masked with a zero key, text frames read back.
+pub struct WsSocket(std::net::TcpStream);
+
+impl WsSocket {
+    pub fn open(http_port: u16) -> Self {
+        use std::io::Read;
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", http_port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            sock,
+            "GET /control HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .unwrap();
+        sock.flush().unwrap();
+        let mut hdr = Vec::new();
+        let mut byte = [0u8; 1];
+        while !hdr.ends_with(b"\r\n\r\n") {
+            sock.read_exact(&mut byte).unwrap();
+            hdr.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&hdr).starts_with("HTTP/1.1 101"), "{hdr:?}");
+        Self(sock)
+    }
+
+    pub fn send(&mut self, text: &str) {
+        let payload = text.as_bytes();
+        let n = payload.len();
+        let mut frame = Vec::with_capacity(14 + n);
+        frame.push(0x81);
+        if n < 126 {
+            frame.push(0x80 | n as u8);
+        } else if n < 65536 {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(n as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&[0, 0, 0, 0]);
+        frame.extend_from_slice(payload);
+        self.0.write_all(&frame).unwrap();
+        self.0.flush().unwrap();
+    }
+
+    pub fn send_json(&mut self, value: &impl serde::Serialize) {
+        self.send(&serde_json::to_string(value).unwrap());
+    }
+
+    /// The next text frame, a ping answered on the way, or `None` once the
+    /// relay closed the socket.
+    pub fn read(&mut self) -> Option<String> {
+        use std::io::Read;
+        loop {
+            let mut h = [0u8; 2];
+            self.0.read_exact(&mut h).ok()?;
+            let opcode = h[0] & 0x0f;
+            let masked = (h[1] & 0x80) != 0;
+            let mut len = (h[1] & 0x7f) as usize;
+            if len == 126 {
+                let mut b = [0u8; 2];
+                self.0.read_exact(&mut b).ok()?;
+                len = u16::from_be_bytes(b) as usize;
+            } else if len == 127 {
+                let mut b = [0u8; 8];
+                self.0.read_exact(&mut b).ok()?;
+                len = u64::from_be_bytes(b) as usize;
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                self.0.read_exact(&mut mask).ok()?;
+            }
+            let mut data = vec![0u8; len];
+            self.0.read_exact(&mut data).ok()?;
+            if masked {
+                for (i, b) in data.iter_mut().enumerate() {
+                    *b ^= mask[i & 3];
+                }
+            }
+            match opcode {
+                0x1 => return Some(String::from_utf8(data).unwrap()),
+                0x8 => return None,
+                0x9 => {
+                    let mut pong = vec![0x8A, 0x80 | (data.len() as u8), 0, 0, 0, 0];
+                    pong.extend_from_slice(&data);
+                    self.0.write_all(&pong).unwrap();
+                    self.0.flush().unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The next text frame, parsed; the relay closing the socket is a panic.
+    pub fn read_json<T: serde::de::DeserializeOwned>(&mut self) -> T {
+        serde_json::from_str(&self.read().expect("the relay closed the socket")).unwrap()
+    }
+
+    /// Whether the relay closed the socket: read to its end, a silence of
+    /// five seconds being no close.
+    pub fn closed(&mut self) -> bool {
+        use std::io::Read;
+        self.0.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.0.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return false
+                }
+                Err(_) => return true,
+            }
+        }
+    }
+}
+
+/// The fake relay (`common/fake_relay.py`), supervised by a fixture and
+/// serving from its folder, once it listens.
+pub struct FakeRelay {
+    pub tls_port: u16,
+    pub pin: String,
+    /// The browser port: where a phone's `/control` socket opens.
+    pub http_port: u16,
+    _process: support::TestProcess,
+}
+
+impl FakeRelay {
+    pub fn start(fixture: &TestFixture) -> Self {
+        let root = &fixture.dir;
+        let relay_py = root.join("fake_relay.py");
+        std::fs::write(&relay_py, include_str!("fake_relay.py")).unwrap();
+        let process = fixture.spawn(vec![
+            "python3".into(),
+            "-B".into(),
+            relay_py.to_str().unwrap().into(),
+            root.to_str().unwrap().into(),
+        ]);
+        let info_path = root.join("relay-info.json");
+        wait_until(Duration::from_secs(10), "fake relay listening", || info_path.exists());
+        let info: Value = serde_json::from_slice(&std::fs::read(info_path).unwrap()).unwrap();
+        let port = |key: &str| info[key].as_u64().unwrap() as u16;
+        Self {
+            tls_port: port("tls_port"),
+            pin: info["pin"].as_str().unwrap().into(),
+            http_port: port("http_port"),
+            _process: process,
+        }
+    }
+
+    /// The relay as a sign-in names it: `127.0.0.1:<tls port> <pin>`.
+    pub fn endpoint(&self) -> String {
+        format!("127.0.0.1:{} {}", self.tls_port, self.pin)
+    }
 }

@@ -3,247 +3,23 @@
 //! with its own home and device, over the fake relay's Teams wire.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::team_rig::*;
 use crate::common::*;
 use mesimon_core::attachment::{Attachment, FileType, Kind};
 use mesimon_core::board::{ExecutionPolicy, SessionKind};
 use mesimon_core::command::{Command, Response};
 use mesimon_core::team::{
     provisional_key, RecordBody, SharedAttachmentChunk, SharedBoard, SharedObject, SharedTicket,
-    TeamInfo, ATTACHMENT_CHUNK_BYTES, BOARD_OBJECT,
+    ATTACHMENT_CHUNK_BYTES, BOARD_OBJECT,
 };
 use mesimon_daemon::team::attachment_sync;
-use mesimon_daemon::team::device::DeviceFile;
-use mesimon_daemon::team::state::TeamState;
-use mesimon_team::crypto::{self, BoardId, DeviceKeys, ObjectId, OperationId, RecordScope};
-use mesimon_team::relay::{RelayClient, RelayEndpoint};
+use mesimon_team::crypto::{self, BoardId, ObjectId, OperationId, RecordScope};
 use mesimon_team::wire::Request;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-const LONG: Duration = Duration::from_secs(30);
-
-struct Mac {
-    name: &'static str,
-    home: PathBuf,
-    repo: PathBuf,
-    sock: PathBuf,
-    client: TestClient,
-    _daemon: support::TestProcess,
-}
-
-struct Rig {
-    fixture: TestFixture,
-    endpoint: String,
-    paths: std::cell::RefCell<std::collections::HashMap<PathBuf, mesimon_daemon::Paths>>,
-    _relay: support::TestProcess,
-}
-
-impl Rig {
-    fn new(name: &str) -> Self {
-        let fixture = TestFixture::new(name);
-        fixture.set_env("MESIMON_NOTIFY", "off");
-        fixture.set_env("MESIMON_SOUND", "off");
-        fixture.set_env("MESIMON_TEAMS", "1");
-        fixture.set_env("MESIMON_TEAM_SYNC_MS", "250");
-        let root = fixture.dir.clone();
-        let relay_py = root.join("fake_relay.py");
-        fs::write(&relay_py, include_str!("../common/fake_relay.py")).unwrap();
-        let relay = fixture.spawn(vec![
-            "python3".into(),
-            "-B".into(),
-            relay_py.to_str().unwrap().into(),
-            root.to_str().unwrap().into(),
-        ]);
-        let info_path = root.join("relay-info.json");
-        wait_until(Duration::from_secs(10), "fake relay listening", || info_path.exists());
-        let info: serde_json::Value =
-            serde_json::from_slice(&fs::read(info_path).unwrap()).unwrap();
-        let endpoint = format!(
-            "127.0.0.1:{} {}",
-            info["tls_port"].as_u64().unwrap(),
-            info["pin"].as_str().unwrap()
-        );
-        Self { fixture, endpoint, paths: Default::default(), _relay: relay }
-    }
-
-    fn dir(&self) -> &Path {
-        &self.fixture.dir
-    }
-
-    fn mac(&self, name: &'static str, repo: PathBuf) -> Mac {
-        let home = self.dir().join(format!("home-{name}"));
-        fs::create_dir_all(&home).unwrap();
-        let mut mac = self.start(name, home, repo);
-        if !team(&mut mac.client).device.is_some_and(|d| d.registered) {
-            ok(mac.client.request(Command::TeamSignIn {
-                relay: self.endpoint.clone(),
-                display_name: name.into(),
-                code: Some("MSMN-TEST-MANY".into()),
-            }));
-        }
-        wait_until(LONG, &format!("{name} signs in"), || {
-            team(&mut mac.client).device.is_some_and(|d| d.registered)
-        });
-        mac
-    }
-
-    fn paths(&self, home: &Path, repo: &Path) -> mesimon_daemon::Paths {
-        self.fixture.set_env("HOME", home);
-        self.paths
-            .borrow_mut()
-            .entry(repo.to_path_buf())
-            .or_insert_with(|| self.fixture.paths(repo))
-            .clone()
-    }
-
-    fn start(&self, name: &'static str, home: PathBuf, repo: PathBuf) -> Mac {
-        let sock = self.paths(&home, &repo).orch_sock();
-        let daemon = self.fixture.daemon(&repo);
-        let client = TestClient::connect(&sock);
-        Mac { name, home, repo, sock, client, _daemon: daemon }
-    }
-
-    fn stop(&self, mut mac: Mac) -> Mac {
-        assert!(matches!(mac.client.request(Command::Shutdown), Response::Ok));
-        wait_until(LONG, &format!("{} stops", mac.name), || !mac.sock.exists());
-        mac
-    }
-
-    fn state(&self, mac: &Mac) -> TeamState {
-        TeamState::load(&self.paths(&mac.home, &mac.repo).team_file()).unwrap().unwrap()
-    }
-
-    fn frames(&self) -> String {
-        fs::read_to_string(self.dir().join("relay-frames.log")).unwrap_or_default()
-    }
-
-    /// Records the relay serves as if `by` had put them: a relay that lies,
-    /// or a teammate's computer writing what its daemon never would.
-    fn inject(&self, board: BoardId, records: Vec<(ObjectId, u64, crypto::SealedRecord)>) {
-        let records: Vec<serde_json::Value> = records
-            .into_iter()
-            .map(|(object, revision, record)| {
-                serde_json::json!({ "object": object.to_hex(), "revision": revision, "record": record })
-            })
-            .collect();
-        let inject = serde_json::json!({ "board": board.to_hex(), "records": records });
-        let done = self.dir().join("inject.done");
-        let _ = fs::remove_file(&done);
-        fs::write(self.dir().join("inject.json"), serde_json::to_vec(&inject).unwrap()).unwrap();
-        wait_until(LONG, "the relay serves the injected records", || done.exists());
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let ok = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@t")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@t")
-        .output()
-        .unwrap()
-        .status
-        .success();
-    assert!(ok, "git {args:?} in {}", dir.display());
-}
-
-fn repository(at: &Path) -> PathBuf {
-    fs::create_dir_all(at).unwrap();
-    git(at, &["init", "-q", "-b", "main"]);
-    git(at, &["commit", "-q", "--allow-empty", "-m", "root"]);
-    at.to_path_buf()
-}
-
-fn clone(from: &Path, to: &Path) -> PathBuf {
-    git(from.parent().unwrap(), &["clone", "-q", from.to_str().unwrap(), to.to_str().unwrap()]);
-    to.to_path_buf()
-}
-
-fn team(client: &mut TestClient) -> TeamInfo {
-    let Response::Board { team, .. } = client.request(Command::Snapshot) else {
-        panic!("expected a board snapshot");
-    };
-    team
-}
-
-fn ok(resp: Response) {
-    assert!(matches!(resp, Response::Ok), "{resp:?}");
-}
-
-fn device_id(mac: &mut Mac) -> String {
-    team(&mut mac.client).device.unwrap().device
-}
 
 fn board_of(mac: &mut Mac) -> BoardId {
     BoardId::parse(&team(&mut mac.client).board.unwrap().board).unwrap()
-}
-
-fn share(mac: &mut Mac) {
-    ok(mac.client.request(Command::ShareBoard { notes: true }));
-    wait_until(LONG, "the board shared", || {
-        team(&mut mac.client)
-            .board
-            .is_some_and(|b| b.role == "owner" && b.sync.state == "synced" && b.sync.drafts == 0)
-    });
-}
-
-fn settled(mac: &mut Mac) {
-    wait_until(LONG, &format!("{}'s edits land", mac.name), || {
-        team(&mut mac.client).board.is_some_and(|b| b.sync.drafts == 0)
-    });
-}
-
-/// The laptop links to the studio's board and opens it.
-fn link(a: &mut Mac, b: &mut Mac) {
-    ok(a.client.request(Command::TeamMintLink));
-    let mut code = None;
-    wait_until(LONG, "a link code", || {
-        code = team(&mut a.client).board.and_then(|b| b.link_code);
-        code.is_some()
-    });
-    ok(b.client.request(Command::TeamClaimLink { code: code.unwrap(), allow_empty_repo: false }));
-    let me = device_id(b);
-    wait_until(LONG, "the claim shown", || {
-        team(&mut a.client).board.is_some_and(|x| x.pending_links.iter().any(|p| p.device == me))
-    });
-    ok(a.client.request(Command::TeamConfirmLink { device: me }));
-    wait_until(LONG, &format!("{} is linked", b.name), || {
-        team(&mut b.client)
-            .board
-            .is_some_and(|x| x.role == "owner" && x.link_sas.is_none() && x.repository)
-    });
-}
-
-/// A teammate joins from `inviter`'s invite, its joined board's daemon
-/// running at the board's root.
-fn join_from(rig: &Rig, inviter: &mut Mac, name: &'static str) -> Mac {
-    let board_hex = team(&mut inviter.client).board.unwrap().board;
-    ok(inviter.client.request(Command::MintInvite { role: "contributor".into() }));
-    let mut invite = None;
-    wait_until(LONG, "an invite", || {
-        invite = team(&mut inviter.client).board.and_then(|b| b.invite);
-        invite.is_some()
-    });
-    let base = rig.dir().join(name.to_lowercase());
-    fs::create_dir_all(&base).unwrap();
-    let mut joiner = rig.mac(name, base);
-    let joined = joiner.home.join(".local/state/mesimon/team/boards").join(&board_hex);
-    fs::create_dir_all(&joined).unwrap();
-    fs::set_permissions(&joined, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    rig.paths(&joiner.home, &joined);
-    ok(joiner.client.request(Command::JoinBoard { code: invite.unwrap() }));
-    let mut root = None;
-    wait_until(LONG, &format!("{name} joins"), || {
-        root = team(&mut joiner.client).boards.into_iter().find_map(|b| b.root);
-        root.is_some()
-    });
-    let home = joiner.home.clone();
-    rig.stop(joiner);
-    rig.start(name, home, root.unwrap())
 }
 
 fn key_of(mac: &mut Mac, id: ulid::Ulid) -> Option<String> {
@@ -256,15 +32,6 @@ fn policy_of(mac: &mut Mac, id: ulid::Ulid) -> Option<ExecutionPolicy> {
 
 fn numbered(key: &Option<String>) -> bool {
     key.as_deref().is_some_and(|k| k.starts_with("T-"))
-}
-
-/// A computer's device keys, read off its home.
-fn keys_of(mac: &Mac) -> DeviceKeys {
-    DeviceFile::load(&mac.home.join(".local/state/mesimon/team/device.toml"))
-        .unwrap()
-        .unwrap()
-        .keys()
-        .unwrap()
 }
 
 /// A record `mac`'s device signs, under the board key it holds now.
@@ -303,7 +70,7 @@ fn a_cross_computer_move_survives_concurrent_promotion_and_contributor_move() {
         return;
     }
     let rig = Rig::new("team-move");
-    let origin = repository(&rig.dir().join("a"));
+    let origin = repository(&rig.dir().join("a"), "root");
     let mut owners = [
         rig.mac("A", origin.clone()),
         rig.mac("B", clone(&origin, &rig.dir().join("b"))),
@@ -404,7 +171,7 @@ fn zero_rekey_canonical_keys_e2e() {
         return;
     }
     let rig = Rig::new("team-keys");
-    let origin = repository(&rig.dir().join("studio"));
+    let origin = repository(&rig.dir().join("studio"), "root");
     let mut a = rig.mac("Studio", origin.clone());
     share(&mut a);
     // Alone in the seat: a canonical key at once, no round trip.
@@ -484,7 +251,7 @@ fn taint_ratchet_complete_e2e() {
         return;
     }
     let rig = Rig::new("team-taint");
-    let origin = repository(&rig.dir().join("studio"));
+    let origin = repository(&rig.dir().join("studio"), "root");
     let mut a = rig.mac("Studio", origin);
     share(&mut a);
     let renamed = a.client.create_ticket("renamed by Kai");
@@ -528,12 +295,10 @@ fn taint_ratchet_complete_e2e() {
     };
     let body = RecordBody::new(SharedObject::Ticket(SharedTicket { tainted: false, ..clean }));
     let record = sealed_by(&rig, &kai, board, object, revision + 1, &body);
-    let device =
-        DeviceFile::load(&kai.home.join(".local/state/mesimon/team/device.toml")).unwrap().unwrap();
-    let relay = RelayClient::new(RelayEndpoint::parse(&rig.endpoint).unwrap()).unwrap();
+    let (relay, credential) = relay_as(&rig, &kai);
     relay
         .call(
-            device.credential.as_ref(),
+            Some(&credential),
             Request::Put {
                 board,
                 operation: OperationId::random(),
@@ -584,7 +349,7 @@ fn singleton_heal_and_attachment_frame_cap_e2e() {
         return;
     }
     let rig = Rig::new("team-heal");
-    let origin = repository(&rig.dir().join("studio"));
+    let origin = repository(&rig.dir().join("studio"), "root");
     let mut a = rig.mac("Studio", origin);
     share(&mut a);
     let ticket = a.client.create_ticket("with a big file");

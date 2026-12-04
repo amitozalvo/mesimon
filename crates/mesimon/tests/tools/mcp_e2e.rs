@@ -1011,9 +1011,7 @@ fn list_board_states_the_running_daemon() {
     assert!(!detached, "a foreground daemon, which no client may restart");
     let ticket = c.create_ticket("the work");
     let sid = c.spawn_claude(ticket);
-    let mut shim = Shim::start(&sock, sid);
-    let _ = shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&sock, sid);
 
     let fresh = shim.call_ok("list_board", json!({}));
     let version = fresh["board_version"].clone();
@@ -1152,9 +1150,7 @@ fn crown_ticket_reply_sizes() {
     }
     let sid = c.spawn_claude(own);
     assert!(matches!(c.request(Command::CrownTicket { id: own }), Response::Ok));
-    let mut shim = Shim::start(&h.paths.orch_sock(), sid);
-    let _ = shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
     fn measured(shim: &mut Shim, label: &str, tool: &str, args: Value) -> Value {
         let r = shim.call(tool, args);
         assert_eq!(r["isError"], false, "{r}");

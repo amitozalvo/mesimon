@@ -83,9 +83,7 @@ fn a_columns_tier_is_listed_at_spawn_and_enforced_at_every_call() {
             "mcp__mesimon__get_ticket,mcp__mesimon__list_board,mcp__mesimon__read_shell,mcp__mesimon__read_note,mcp__mesimon__read_attachment,mcp__mesimon__sample_agent,mcp__mesimon__help"
         );
     }
-    let mut shim = Shim::start(&sock, s_full);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&sock, s_full);
     assert_eq!(listed(&mut shim).len(), mesimon_core::mcp::tools().len());
 
     // ---- read: seven listed, the rest refused by the daemon ------------------
@@ -94,9 +92,7 @@ fn a_columns_tier_is_listed_at_spawn_and_enforced_at_every_call() {
     let s_read = spawn(&mut c, t_read);
     assert_eq!(blob_tools(&mut c, s_read), "read");
     // The shim as the blob starts it: with the column's tier on its argv.
-    let mut shim_r = Shim::start_with(&sock, s_read, &["--tools", "read"]);
-    shim_r.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim_r.notify("notifications/initialized");
+    let mut shim_r = Shim::ready_with(&sock, s_read, &["--tools", "read"]);
     assert_eq!(
         listed(&mut shim_r),
         [

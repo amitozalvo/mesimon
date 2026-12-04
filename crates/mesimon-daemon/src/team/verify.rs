@@ -91,7 +91,8 @@ pub fn shared_revocation(revocation: &SeatRevocation) -> SharedSeatRevocation {
     convert(revocation).unwrap_or_default()
 }
 
-fn convert<A: serde::Serialize, B: serde::de::DeserializeOwned>(a: &A) -> Result<B, SeatError> {
+/// A seat artifact in core's hex mirror and back: the same JSON both ways.
+pub fn convert<A: serde::Serialize, B: serde::de::DeserializeOwned>(a: &A) -> Result<B, SeatError> {
     serde_json::to_value(a).and_then(serde_json::from_value).map_err(|_| SeatError::Unreadable)
 }
 

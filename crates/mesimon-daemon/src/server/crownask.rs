@@ -398,6 +398,11 @@ impl KeptAsk {
 
 impl Daemon {
     /// The crown's ask `ask` on `target`, while the board holds it.
+    pub(super) fn crown_ask(&self, target: ulid::Ulid, ask: ulid::Ulid) -> Option<&CrownAsk> {
+        self.crown_asks.get(&target)?.iter().find(|a| a.id == ask)
+    }
+
+    /// The crown's ask `ask` on `target`, while the board holds it.
     pub(super) fn crown_ask_mut(
         &mut self,
         target: ulid::Ulid,
@@ -851,14 +856,14 @@ impl Daemon {
         session: uuid::Uuid,
         frame: &HookFrame,
     ) -> bool {
+        let original = frame.pane.is_some()
+            && crate::agents::agy::frame_conversation(frame).is_some_and(|c| {
+                self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
+                    == Some(c)
+            });
         // A person's answer batch is delivered only on the original pane and,
         // for agy, the asking conversation's first invocation.
         if frame.pane.as_deref().is_none_or(|p| Some(p) == self.pane_of(session).as_deref()) {
-            let original = frame.pane.is_some()
-                && crate::agents::agy::frame_conversation(frame).is_some_and(|c| {
-                    self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
-                        == Some(c)
-                });
             let words = match frame.event.as_str() {
                 "UserPromptSubmit" => frame.payload["prompt"].as_str(),
                 crate::agents::agy::PRE_INVOCATION
@@ -884,11 +889,6 @@ impl Daemon {
         let words = (frame.payload["invocationNum"].as_u64() == Some(0))
             .then(|| frame.payload["lastUserInput"].as_str())
             .flatten();
-        let original = frame.pane.is_some()
-            && crate::agents::agy::frame_conversation(frame).is_some_and(|c| {
-                self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
-                    == Some(c)
-            });
         // A preceding turn may have outlived the paste entry. A later
         // delivery can already own that entry when the queued command runs.
         if let Some(ask) = words

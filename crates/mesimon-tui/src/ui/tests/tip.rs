@@ -21,20 +21,11 @@ fn app_saying(name: &str, words: &str) -> (App, std::path::PathBuf) {
 
 /// As `app_saying`, the agent's words ending with `words`.
 fn app_said(name: &str, words: &str) -> (App, std::path::PathBuf) {
-    let user = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "user", "message": { "role": "user", "content": text } })
-            .to_string()
-    };
-    let said = |text: &str| {
-        serde_json::json!({ "uuid": text, "type": "assistant", "message": { "role": "assistant",
-            "content": [{ "type": "text", "text": text }] } })
-        .to_string()
-    };
     let lines = [
-        user("Where did the order come from?"),
-        said("The research is at https://mesimon.dev/research for the long version."),
-        user("And the key?"),
-        said(words),
+        user_line("Where did the order come from?"),
+        said_line("The research is at https://mesimon.dev/research for the long version."),
+        user_line("And the key?"),
+        said_line(words),
     ];
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let path = write_transcript(name, &jsonl);

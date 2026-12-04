@@ -157,6 +157,8 @@ const RETIRED_FILE: &str = "mesophon-retired.json";
 const RETIRE_UNKNOWN_FILE: &str = "mesophon-retired-unknown";
 const RETIRE_UNKNOWN: &str =
     "Remote Control is waiting for recovery of the previous board retirement";
+/// Why a plan's accept waits: another agent's holds its checkout.
+const CHECKOUT_HELD: &str = "another agent holds this checkout";
 /// How many filed envelopes `Stored::filed` remembers.
 const FILED_KEEP: usize = 256;
 /// The ordinary reply cap, before the live channel's envelope and seal.
@@ -464,6 +466,12 @@ struct Pending {
 }
 
 impl Pending {
+    /// A phone's delivery of its own words, not yet pasted.
+    fn new(grant: BoardId, device: DeviceId, command: u64, ticket: ulid::Ulid) -> Self {
+        let (pasted, send_now_receipt, mail, owed) = (false, None, false, None);
+        Self { grant, device, command, ticket, pasted, send_now_receipt, mail, owed }
+    }
+
     /// The phone receipts this delivery answers: its send-now's, then its
     /// own unless mailed.
     fn slots(&self) -> impl Iterator<Item = (BoardId, u64)> {
@@ -1005,6 +1013,13 @@ impl Daemon {
             0o600,
         )
     }
+    /// Save the grant file as memory holds it: a failure is saved again on
+    /// the tick (T-1636, A-H4).
+    fn control_save_live(&mut self) {
+        if self.control.stored.as_ref().is_some_and(|s| self.control_save(s).is_err()) {
+            self.control.grants_unsaved = true;
+        }
+    }
     fn control_pairing_hold(&self) -> Option<&'static str> {
         (self.control.stored.is_some() && !self.control_serving())
             .then_some(if self.control.retire_unknown { RETIRE_UNKNOWN } else { SEAT_HELD })
@@ -1143,22 +1158,10 @@ impl Daemon {
                 self.control_revoke_all();
                 // A board with no devices is one the relay keeps nothing
                 // for: its browsers' shelves go with the list (T-698).
-                if let Some(s) = self.control.stored.as_ref() {
-                    let board = s.board;
-                    let bound = s.confirmed_team.is_some() || self.control_seat_board().is_some();
-                    // Read at the relay's rules (T-1669, Carbon R1): a
-                    // team-bound board retired below them would be held,
-                    // its shelves and withdrawals kept, not pruned. A shared
-                    // seat's board too, its binding unconfirmed here (T-1672).
-                    let reader = self.control_reader(bound);
-                    self.control.send(Wire::Host {
-                        board,
-                        devices: Vec::new(),
-                        invites: Vec::new(),
-                        team_board: None,
-                        hold: false,
-                        reader,
-                    });
+                if let Some((board, team)) =
+                    self.control.stored.as_ref().map(|s| (s.board, s.confirmed_team))
+                {
+                    self.control_send_retirement(board, team);
                 }
                 self.control.shelf.forget();
                 self.control.remote_awake_stop_async();
@@ -1267,11 +1270,7 @@ impl Daemon {
                 if saved {
                     self.control_seat_settle();
                 }
-                for id in &gone {
-                    self.control_revoke(*id);
-                    self.control.high.remove(id);
-                    self.control.receipts.remove(id);
-                }
+                self.control_forget_grants(&gone);
                 self.control_publish();
                 self.control_drive_remote_awake();
                 self.control_changed();
@@ -1337,6 +1336,22 @@ impl Daemon {
         }
     }
 
+    /// `board` with no devices, the relay's word for its retirement (T-698),
+    /// read at the relay's rules (T-1669, Carbon R1) where it was bound to
+    /// `team_board` or may be bound on a shared seat (T-1672): one retired
+    /// below them would be held, its shelves and withdrawals kept, not pruned.
+    fn control_send_retirement(&mut self, board: BoardId, team_board: Option<BoardId>) {
+        let reader =
+            self.control_reader(team_board.is_some() || self.control_seat_board().is_some());
+        self.control.send(Wire::Host {
+            board,
+            devices: Vec::new(),
+            invites: Vec::new(),
+            team_board: None,
+            hold: false,
+            reader,
+        });
+    }
     /// The seat-control rules a `Host` frame says this computer enforces
     /// (T-1669, Carbon R1): `SEAT_CONTROL_READER` where the control board
     /// is or was bound to a team board, whose relay holds a bound board read
@@ -1413,7 +1428,7 @@ impl Daemon {
         // (T-1653). Once it is, this computer tells the seat it enforces
         // what it took, and lets go what every computer has.
         if self.control.grants_unsaved {
-            let saved = self.control.stored.clone().is_none_or(|s| self.control_save(&s).is_ok());
+            let saved = self.control.stored.as_ref().is_none_or(|s| self.control_save(s).is_ok());
             if saved {
                 self.control.grants_unsaved = false;
                 self.control_seat_settle();
@@ -1528,22 +1543,7 @@ impl Daemon {
         if self.control.stored.is_none() {
             let Some(r) = self.control.retired else { return };
             match event {
-                NetEvent::Online(..) => {
-                    // Read at the relay's rules (T-1669, Carbon R1), so a
-                    // team-bound board's retirement prunes it there; on a
-                    // shared seat too, where a board from before the binding
-                    // was kept may be bound there (T-1672, Carbon R1).
-                    let bound = r.team_board.is_some() || self.control_seat_board().is_some();
-                    let reader = self.control_reader(bound);
-                    self.control.send(Wire::Host {
-                        board: r.board,
-                        devices: Vec::new(),
-                        invites: Vec::new(),
-                        team_board: None,
-                        hold: false,
-                        reader,
-                    });
-                }
+                NetEvent::Online(..) => self.control_send_retirement(r.board, r.team_board),
                 NetEvent::Frame(Wire::Published { .. }) => {
                     if self.control_retire(None).is_ok() {
                         self.control.jobs = None;
@@ -1835,10 +1835,7 @@ impl Daemon {
             return;
         }
         s.confirmed_team = Some(team);
-        let s = s.clone();
-        if self.control_save(&s).is_err() {
-            self.control.grants_unsaved = true;
-        }
+        self.control_save_live();
         self.control_changed();
     }
 
@@ -1866,16 +1863,8 @@ impl Daemon {
         }
         self.control.error = Some(RELAY_TOO_OLD.into());
         if !dropped.is_empty() {
-            if let Some(s) = self.control.stored.clone() {
-                if self.control_save(&s).is_err() {
-                    self.control.grants_unsaved = true;
-                }
-            }
-            for id in &dropped {
-                self.control_revoke(*id);
-                self.control.high.remove(id);
-                self.control.receipts.remove(id);
-            }
+            self.control_save_live();
+            self.control_forget_grants(&dropped);
             self.control_publish();
         }
         self.control_changed();
@@ -1907,16 +1896,8 @@ impl Daemon {
             return;
         }
         self.control_seat_persist();
-        if let Some(s) = self.control.stored.clone() {
-            if self.control_save(&s).is_err() {
-                self.control.grants_unsaved = true;
-            }
-        }
-        for id in &dropped {
-            self.control_revoke(*id);
-            self.control.high.remove(id);
-            self.control.receipts.remove(id);
-        }
+        self.control_save_live();
+        self.control_forget_grants(&dropped);
         self.control_publish();
         self.control_changed();
     }
@@ -2105,11 +2086,7 @@ impl Daemon {
                 return None;
             }
             self.control.stored = Some(s);
-            for id in replaced {
-                self.control_revoke(id);
-                self.control.high.remove(&id);
-                self.control.receipts.remove(&id);
-            }
+            self.control_forget_grants(&replaced);
             self.control.invite = None;
             self.control_publish();
             Some(g)
@@ -2151,9 +2128,13 @@ impl Daemon {
         if command.id <= p.high {
             if let Some(identical) = self.pending_hand_command(peer, grant, device, &command) {
                 if !identical {
-                    self.control.answer(peer, command.id, Reply::Rejected {
-                        message: "Command already checking different input".into(),
-                    });
+                    self.control.answer(
+                        peer,
+                        command.id,
+                        Reply::Rejected {
+                            message: "Command already checking different input".into(),
+                        },
+                    );
                 }
                 return;
             }
@@ -2254,7 +2235,8 @@ impl Daemon {
             api::Request::TicketDetail { ticket, hand_answers_v2 } => {
                 let legacy_page = snapshot_hands == Some(false) && !hand_answers_v2;
                 let legacy = legacy_page.then(|| self.control_grant(grant)).flatten();
-                let (reply, bytes) = self.control_ticket_detail(&by, &ticket, hand_answers_v2, legacy);
+                let (reply, bytes) =
+                    self.control_ticket_detail(&by, &ticket, hand_answers_v2, legacy);
                 if legacy_page {
                     self.remember_legacy_hands(grant, &reply);
                 }
@@ -2341,14 +2323,19 @@ impl Daemon {
             }
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
             api::Request::HandDetail { ticket, hand, hand_answers_v2 } => {
-                self.control_hand_detail(&by, &ticket, &hand, hand_answers_v2)
+                self.read_hand_detail(&by, &ticket, &hand, hand_answers_v2, false)
             }
             api::Request::ReviewHand { ticket, hand } => {
                 self.read_hand_detail(&by, &ticket, &hand, true, true)
             }
             api::Request::ReplyHand { ticket, operation, previous, input } => {
                 match self.start_hand_reply(
-                    &by, (peer, command.id), &ticket, operation, previous, input,
+                    &by,
+                    (peer, command.id),
+                    &ticket,
+                    operation,
+                    previous,
+                    input,
                 ) {
                     Some(reply) => reply,
                     None => {
@@ -3177,12 +3164,8 @@ impl Daemon {
             };
         }
         if !agy_plan && is_plan_accept_dialog(dialog, &response) {
-            match self.plan_checkout_held(id) {
-                Ok(false) => {}
-                Ok(true) => {
-                    return Reply::Rejected { message: "another agent holds this checkout".into() };
-                }
-                Err(message) => return Reply::Rejected { message: message.into() },
+            if let Err(message) = self.plan_checkout_free(id) {
+                return Reply::Rejected { message: message.into() };
             }
         }
         let (max_steps, walk) = walk_budget(dialog);
@@ -3781,12 +3764,10 @@ impl Daemon {
                 }
                 Some(_) if unseen => Err("pane_unreachable"),
                 Some(_) if crown_keys && self.person_at_pane(&sid) => Err(A_PERSON_ATTACHED),
-                Some(s) if non_agy_plan_accept => match self.plan_checkout_held(id) {
-                    Ok(true) => Err("another agent holds this checkout"),
-                    Err(why) => Err(why),
-                    Ok(false) => dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
-                        .map_err(Miss::word),
-                },
+                Some(s) if non_agy_plan_accept => self.plan_checkout_free(id).and_then(|()| {
+                    dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
+                        .map_err(Miss::word)
+                }),
                 Some(s) => dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
                     .map_err(Miss::word),
             };
@@ -3835,7 +3816,7 @@ impl Daemon {
                         if !self.accept_holders(&rec.cwd).is_empty()
                             || self.checkout_unresolved(&rec.cwd)
                         {
-                            return Err("another agent holds this checkout");
+                            return Err(CHECKOUT_HELD);
                         }
                     }
                     self.press_artifact_key(id, &pending.request, view, accept)?;
@@ -4060,16 +4041,22 @@ impl Daemon {
         }
     }
 
-    fn plan_checkout_held(&self, id: uuid::Uuid) -> Result<bool, &'static str> {
+    /// Whether a plan accepted in `id` may take its checkout: refused while
+    /// another agent's accept holds it or is on its way.
+    fn plan_checkout_free(&self, id: uuid::Uuid) -> Result<(), &'static str> {
         let rec = self.board.session(id).ok_or("session changed")?;
         let other_delivery = self.control.dialog_deliveries.iter().any(|(&other, d)| {
             other != id
                 && self.board.session(other).is_some_and(|s| s.cwd == rec.cwd)
                 && self.is_plan_accept_delivery(other, d)
         });
-        Ok(other_delivery
+        if other_delivery
             || !self.accept_holders(&rec.cwd).is_empty()
-            || self.checkout_unresolved(&rec.cwd))
+            || self.checkout_unresolved(&rec.cwd)
+        {
+            return Err(CHECKOUT_HELD);
+        }
+        Ok(())
     }
 
     fn submit_dialog_enter<E>(
@@ -4079,8 +4066,8 @@ impl Daemon {
         plan_accept: bool,
         send: impl FnOnce(&mesimon_backend_tmux::TmuxBackend, &str) -> std::result::Result<(), E>,
     ) -> Result<bool, &'static str> {
-        if plan_accept && self.plan_checkout_held(id)? {
-            return Err("another agent holds this checkout");
+        if plan_accept {
+            self.plan_checkout_free(id)?;
         }
         send(&self.backend, sid).map_err(|_| "pane_unreachable")?;
         if plan_accept {
@@ -4256,8 +4243,7 @@ impl Daemon {
                     s.agy_review_count > 0
                         && s.agy_plan_request.as_deref() == Some(dialog.request.as_str())
                 });
-            let checkout_held = reason.as_deref() == Some("another agent holds this checkout")
-                && pending.steps == 0;
+            let checkout_held = reason.as_deref() == Some(CHECKOUT_HELD) && pending.steps == 0;
             if waiting && (question || reviewing || checkout_held || drawn) {
                 standing = true;
             } else if !question {
@@ -6554,19 +6540,9 @@ impl Daemon {
         // H4b): held while the seat holds, taken back once the relay's
         // answer leaves it out, delivered under its grant, never the
         // automation's. The letter's receipt is its answer, so it owes none.
-        self.control.pending.insert(
-            id,
-            Pending {
-                grant,
-                device,
-                command: 0,
-                ticket,
-                pasted: false,
-                send_now_receipt: None,
-                mail: true,
-                owed: None,
-            },
-        );
+        self.control
+            .pending
+            .insert(id, Pending { mail: true, ..Pending::new(grant, device, 0, ticket) });
         self.feed.board(by.actor(), "mesophon_prompt_mail", Some(ticket));
         Reply::Delivery { status: "queued".into(), reason: None, replaced }
     }
@@ -6929,7 +6905,14 @@ impl Daemon {
             }
             _ => None,
         };
-        self.board_snapshot_for(true, paired_or_local, seat, hand_decision_v1, hand_answers_v2, legacy)
+        self.board_snapshot_for(
+            true,
+            paired_or_local,
+            seat,
+            hand_decision_v1,
+            hand_answers_v2,
+            legacy,
+        )
     }
 
     /// The board the shelf holds for paired browsers: the seat's facts on
@@ -7802,16 +7785,7 @@ impl Daemon {
         // whose it was is said on the receipt (T-568), never dropped
         // silently. The crown's own `get_ticket` says so too.
         let replaced = self.queued_replaced(ticket);
-        let pending = Pending {
-            grant,
-            device,
-            command,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let pending = Pending::new(grant, device, command, ticket);
         let reply = if queued {
             self.forget_queued(ticket, "queued_ask_replaced", "mesophon", "person");
             self.control.pending.insert(id, pending);
@@ -7915,14 +7889,8 @@ impl Daemon {
                     self.control.pending.insert(
                         id,
                         Pending {
-                            grant,
-                            device,
-                            command,
-                            ticket,
-                            pasted: false,
-                            send_now_receipt: None,
-                            mail: false,
                             owed: self.owed.get(&id).map(|o| o.receipt_id),
+                            ..Pending::new(grant, device, command, ticket)
                         },
                     );
                     // A bridge that was waiting holds the mod frame already.
@@ -8002,14 +7970,8 @@ impl Daemon {
                 self.control.pending.insert(
                     id,
                     Pending {
-                        grant,
-                        device,
-                        command,
-                        ticket,
-                        pasted: false,
                         send_now_receipt: receipt,
-                        mail: false,
-                        owed: None,
+                        ..Pending::new(grant, device, command, ticket)
                     },
                 );
                 None
@@ -8284,28 +8246,24 @@ impl Daemon {
         }
     }
     pub(super) fn control_submitted(&mut self, id: uuid::Uuid) {
-        if let Some(p) = self.control.pending.remove(&id) {
-            for (grant, command) in p.slots() {
-                self.control.remember(grant, command, Reply::delivery("submitted"));
-            }
-        }
+        self.control_settle_pending(id, "submitted");
     }
     /// The words a phone's delivery waited on never went in (T-987): a
     /// person's own prompt went first from the box they waited on.
     pub(super) fn control_unsent(&mut self, id: uuid::Uuid) {
-        if let Some(p) = self.control.pending.remove(&id) {
-            for (grant, command) in p.slots() {
-                self.control.remember(grant, command, Reply::delivery("rejected"));
-            }
-        }
+        self.control_settle_pending(id, "rejected");
     }
     /// A phone's words went into the box and no key followed them, or one
     /// failed (T-1674, Carbon B4): what became of them is unknown. The
     /// entry the board owes stays.
     pub(super) fn control_unconfirmed(&mut self, id: uuid::Uuid) {
+        self.control_settle_pending(id, "unknown");
+    }
+    /// The phone's delivery pending on `id` ends: each receipt reads `word`.
+    fn control_settle_pending(&mut self, id: uuid::Uuid, word: &str) {
         if let Some(p) = self.control.pending.remove(&id) {
             for (grant, command) in p.slots() {
-                self.control.remember(grant, command, Reply::delivery("unknown"));
+                self.control.remember(grant, command, Reply::delivery(word));
             }
         }
     }
@@ -8453,6 +8411,14 @@ impl Daemon {
             self.control_cancel(id);
         }
         self.uploads.discard_all(&crate::attachments::Owner::Grant(grant.to_hex()));
+    }
+    /// Grants gone from this host: revoked, with their replay windows.
+    fn control_forget_grants(&mut self, grants: &[BoardId]) {
+        for id in grants {
+            self.control_revoke(*id);
+            self.control.high.remove(id);
+            self.control.receipts.remove(id);
+        }
     }
     fn control_revoke_all(&mut self) {
         self.control.permissions.clear();
@@ -8646,8 +8612,8 @@ impl Daemon {
             }
         }
         if had || confirmed {
-            if let Some(s) = self.control.stored.clone() {
-                if self.control_save(&s).is_err() {
+            if let Some(s) = &self.control.stored {
+                if self.control_save(s).is_err() {
                     self.control.error = Some("could not save Remote Control".into());
                 }
             }
@@ -9237,11 +9203,7 @@ impl Daemon {
                         live.grants.retain(|g| !withdraw.contains(&g.id));
                     }
                     self.control_note_seat_withdrawn(&withdrawn_devices);
-                    for id in &withdraw {
-                        self.control_revoke(*id);
-                        self.control.high.remove(id);
-                        self.control.receipts.remove(id);
-                    }
+                    self.control_forget_grants(&withdraw);
                     // The relay hears the shorter list now (review of
                     // T-1636): the record taken again finds nothing left to
                     // withdraw, so this is the one publish of it.
@@ -9258,11 +9220,7 @@ impl Daemon {
         // computer has let go (T-1653, A-H5), saved in the same round.
         self.control_note_seat_withdrawn(&withdrawn_devices);
         self.control_seat_settle();
-        for id in &withdraw {
-            self.control_revoke(*id);
-            self.control.high.remove(id);
-            self.control.receipts.remove(id);
-        }
+        self.control_forget_grants(&withdraw);
         if added || !withdraw.is_empty() {
             self.control_publish();
             self.control_drive_remote_awake();
@@ -9421,7 +9379,10 @@ impl Daemon {
     /// will hold it.
     fn control_seat_bound(&self, cache: &mut SeatCache, hosts: &[SharedControlHost]) {
         if !self.control.grants_unsaved && !self.control.barred {
-            let mut readers: Vec<Option<&BTreeMap<String, u64>>> = vec![Some(&cache.acked)];
+            // Only this computer's own acknowledgments are `cache`'s: the
+            // siblings' are read off `hosts`, never copied.
+            let acked = cache.acked.clone();
+            let mut readers: Vec<Option<&BTreeMap<String, u64>>> = vec![Some(&acked)];
             // A sibling below the rules, or downgraded, has enforced nothing
             // (T-1672, Carbon N1): its acknowledgments let nothing go.
             for id in self.seat_siblings() {
@@ -9432,11 +9393,7 @@ impl Daemon {
                 };
                 readers.push(hosts.iter().find(reads).and_then(|h| h.applied.as_ref()));
             }
-            let readers: Vec<Option<BTreeMap<String, u64>>> =
-                readers.into_iter().map(|r| r.cloned()).collect();
-            let refs: Vec<Option<&BTreeMap<String, u64>>> =
-                readers.iter().map(Option::as_ref).collect();
-            cache.compact(&refs);
+            cache.compact(&readers);
         }
         if let Some(computers) = self.control_seat_computers() {
             let me = self.control_host_public().map(|p| p.id().to_hex()).unwrap_or_default();
@@ -9557,11 +9514,7 @@ impl Daemon {
         }
         // Stripped here whether or not the save took: never served.
         self.control.stored = Some(s);
-        for id in &gone {
-            self.control_revoke(*id);
-            self.control.high.remove(id);
-            self.control.receipts.remove(id);
-        }
+        self.control_forget_grants(&gone);
         self.feed.board_detail(
             "mesimon",
             "control_withdrawn_at_start",
@@ -9764,8 +9717,9 @@ impl Daemon {
             .map(|s| s.revoked_devices().iter().map(|d| d.to_hex()).collect())
             .unwrap_or_default();
         // Where each ticket is held, as this host resolves it (T-1627).
+        let device = self.control_device_hex();
         for t in tickets.iter_mut() {
-            self.control_project_holder(t);
+            self.project_holder(t, device.as_deref());
         }
         *host_device = Some(me.id().to_hex());
         *host_name = self
@@ -9810,9 +9764,20 @@ impl Daemon {
     /// The seat computer that holds a ticket, on a card of the person's own
     /// seat's board (T-1627): what a paired browser routes by.
     pub(super) fn control_project_holder(&self, t: &mut mesimon_core::mesophon::Ticket) {
-        if self.control_seat_board().is_none() {
-            return;
+        if self.control_seat_board().is_some() {
+            self.project_holder(t, self.control_device_hex().as_deref());
         }
+    }
+
+    /// This computer's team device id hex, derived from its keys: read once
+    /// for a whole board, not per card.
+    fn control_device_hex(&self) -> Option<String> {
+        self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id().to_hex())
+    }
+
+    /// `control_project_holder` on the person's own seat's board, with this
+    /// computer's device id `me`.
+    fn project_holder(&self, t: &mut mesimon_core::mesophon::Ticket, me: Option<&str>) {
         let Some(id) = t.id.parse::<ulid::Ulid>().ok() else { return };
         let Some((device, since)) = self.seat_holder(id) else { return };
         // Held by another computer (T-1669, Astra round 6 High #8): what
@@ -9820,8 +9785,7 @@ impl Daemon {
         // takeover, its pane, its words or its worktree, is not the
         // holder's, and a browser routing by `holder_device` must not act
         // on it as if it were.
-        let me = self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id().to_hex());
-        if me.as_ref() != Some(&device) {
+        if me != Some(device.as_str()) {
             for h in &mut t.person_hands {
                 h.action.clear();
                 h.actions.clear();
@@ -9978,6 +9942,43 @@ fn agent_exit(s: &SessionRecord) -> Option<api::AgentExit> {
 /// The ticket's raised hand for a phone (T-1304), on the agent that raised
 /// it, as the ticket page reads it (`transcript::hand_of`): another agent's
 /// hand is not this conversation's.
+/// A TODO ticket with nothing on it but its key and title.
+#[cfg(test)]
+fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>) -> Ticket {
+    Ticket {
+        id,
+        short_key: key.into(),
+        title: title.into(),
+        column: "TODO".into(),
+        order: "a0".into(),
+        created_at: "@0".into(),
+        created_by: String::new(),
+        created_from: None,
+        entered_at: None,
+        last_agent_wake_at: None,
+        woke_at: None,
+        manual_merge: false,
+        execution_policy: Default::default(),
+        workspace_defaulted: false,
+        asks_sent: 0,
+        ask_baseline: 0,
+        first_ask_ms: None,
+        ask_landing_id: Some(String::new()),
+        tier: None,
+        envelope: None,
+        workspace: None,
+        import_origin: None,
+        raised: None,
+        open_hands: Vec::new(),
+        closed_hands: Vec::new(),
+        previous_column: None,
+        picked: None,
+        tags: Vec::new(),
+        notes: Vec::new(),
+        archived: None,
+    }
+}
+
 #[cfg(test)]
 fn phone_hand(t: &Ticket, s: &SessionRecord) -> Option<api::Hand> {
     phone_hand_of(t, s, &phone_hands(t, s))
@@ -14935,36 +14936,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             proposal: None,
         });
         let mut t = Ticket {
-            id: ulid::Ulid(1),
-            short_key: "T-1".into(),
-            title: "from the phone".into(),
-            column: "TODO".into(),
-            order: "a0".into(),
-            created_at: "@0".into(),
-            created_by: String::new(),
-            created_from: None,
-            entered_at: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: Default::default(),
-            workspace_defaulted: false,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            tier: None,
-            envelope: None,
-            workspace: None,
-            import_origin: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            previous_column: None,
-            picked: None,
             tags: vec![mesimon_core::board::TagRef { name: "BUG".into(), group: 1 }],
-            notes: Vec::new(),
-            archived: None,
+            ..bare_ticket(ulid::Ulid(1), "T-1", "from the phone")
         };
         assert_eq!(
             projected_tags(&board, &t),
@@ -14989,38 +14962,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
     fn a_phone_reads_the_crown_s_last_touch_for_an_hour() {
         let mut board = Board::with_default_columns();
         let (crown, worker) = (ulid::Ulid(1), ulid::Ulid(2));
-        board.tickets.push(Ticket {
-            id: crown,
-            short_key: "T-1".into(),
-            title: "the crown".into(),
-            column: "TODO".into(),
-            order: "a0".into(),
-            created_at: "@0".into(),
-            created_by: String::new(),
-            created_from: None,
-            entered_at: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: Default::default(),
-            workspace_defaulted: false,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            tier: None,
-            envelope: None,
-            workspace: None,
-            import_origin: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            previous_column: None,
-            picked: None,
-            tags: Vec::new(),
-            notes: Vec::new(),
-            archived: None,
-        });
+        board.tickets.push(bare_ticket(crown, "T-1", "the crown"));
         let touch =
             CrownTouch { ticket: worker, action: "moved".into(), at_ms: 1_000, from: Some(crown) };
         let key = Some("T-1".to_string());
@@ -15045,41 +14987,14 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
     fn sent_reads_a_phone_s_archived_tickets_newest_first() {
         let mut board = Board::with_default_columns();
         let ticket = |n: u128, by: &str, archived_at: Option<u64>| Ticket {
-            id: ulid::Ulid(n),
-            short_key: format!("T-{n}"),
-            title: format!("ticket {n}"),
-            column: "TODO".into(),
-            order: "a0".into(),
-            created_at: "@0".into(),
             created_by: by.into(),
-            created_from: None,
-            entered_at: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: Default::default(),
-            workspace_defaulted: false,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            tier: None,
-            envelope: None,
-            workspace: None,
-            import_origin: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            previous_column: None,
-            picked: None,
-            tags: Vec::new(),
-            notes: Vec::new(),
             archived: archived_at.map(|at| mesimon_core::board::Archived {
                 at: format!("@{at}"),
                 by: "local".into(),
                 until: None,
                 needs_you: false,
             }),
+            ..bare_ticket(ulid::Ulid(n), format!("T-{n}"), format!("ticket {n}"))
         };
         board.tickets.push(ticket(1, "device:ab12", None));
         board.tickets.push(ticket(2, "local", Some(1_790_000_002)));
@@ -15308,14 +15223,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         control.pending.insert(
             uuid::Uuid::from_u128(1),
             Pending {
-                grant,
-                device,
-                command: 5,
-                ticket: ulid::Ulid(1),
-                pasted: false,
                 send_now_receipt: Some((grant, device, 6)),
-                mail: false,
-                owed: None,
+                ..Pending::new(grant, device, 5, ulid::Ulid(1))
             },
         );
         control.remember(grant, 5, Reply::delivery("queued"));
@@ -15362,36 +15271,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             artifact: None,
         };
         let t = Ticket {
-            id: ulid::Ulid(1),
-            short_key: "T-1".into(),
-            title: "t".into(),
-            column: "TODO".into(),
-            order: "a0".into(),
-            created_at: "@0".into(),
-            created_by: String::new(),
-            created_from: None,
-            entered_at: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: Default::default(),
-            workspace_defaulted: false,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            tier: None,
-            envelope: None,
-            workspace: None,
-            import_origin: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            previous_column: None,
-            picked: None,
-            tags: Vec::new(),
             notes: vec![meta(1, 1), meta(2, 3)],
-            archived: None,
+            ..bare_ticket(ulid::Ulid(1), "T-1", "t")
         };
         let (description, other) = (t.notes[0].id.to_string(), t.notes[1].id.to_string());
         assert_eq!(note_gate(&t, None, false, None), Ok(None));
@@ -15445,36 +15326,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         board.register_tag(1, "FEATURE").unwrap();
         board.register_tag(2, "QUESTION").unwrap();
         let t = Ticket {
-            id: ulid::Ulid(1),
-            short_key: "T-1".into(),
-            title: "Fix it".into(),
-            column: "TODO".into(),
-            order: "a0".into(),
-            created_at: "@0".into(),
-            created_by: String::new(),
-            created_from: None,
-            entered_at: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: Default::default(),
-            workspace_defaulted: false,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            tier: None,
-            envelope: None,
-            workspace: None,
-            import_origin: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            previous_column: None,
-            picked: None,
             tags: vec![mesimon_core::board::TagRef { name: "BUG".into(), group: 1 }],
-            notes: Vec::new(),
-            archived: None,
+            ..bare_ticket(ulid::Ulid(1), "T-1", "Fix it")
         };
         assert_eq!(phone_title(&t, "  Fix it  "), Ok(None));
         assert_eq!(
@@ -16667,36 +16520,14 @@ mod board_fit_tests {
 
     pub(super) fn ticket(n: u128, column: &str) -> Ticket {
         Ticket {
-            id: ulid::Ulid(n),
-            short_key: format!("T-{n}"),
-            title: format!("ticket {n}: {}", "a title as long as the crown writes them ".repeat(7)),
             column: column.into(),
             order: format!("a{n:05}"),
-            created_at: "@0".into(),
             created_by: "local".into(),
-            created_from: None,
-            entered_at: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: Default::default(),
-            workspace_defaulted: false,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            tier: None,
-            envelope: None,
-            workspace: None,
-            import_origin: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            previous_column: None,
-            picked: None,
-            tags: Vec::new(),
-            notes: Vec::new(),
-            archived: None,
+            ..bare_ticket(
+                ulid::Ulid(n),
+                format!("T-{n}"),
+                format!("ticket {n}: {}", "a title as long as the crown writes them ".repeat(7)),
+            )
         }
     }
 
@@ -16961,7 +16792,8 @@ mod board_fit_tests {
             ),
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
-        let (reply, bytes) = d.control_ticket_detail(&Principal::Local, &id.to_string(), false, None);
+        let (reply, bytes) =
+            d.control_ticket_detail(&Principal::Local, &id.to_string(), false, None);
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -19898,12 +19730,9 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, desk_board, &[b.phone.id(), tablet.id()])],
                 peers: vec![peer_entry(&b.phone, b.grant, false)],
+                ..Default::default()
             },
         );
         while b.wires.try_recv().is_ok() {}
@@ -19939,12 +19768,9 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
                 peers: vec![peer_entry(&b.phone, b.grant, true)],
+                ..Default::default()
             },
         );
         assert!(!b.d.control.seat.hosts.is_empty());
@@ -19976,12 +19802,10 @@ mod seat_control_tests {
         let _ = std::fs::remove_file(&team_file);
         std::fs::create_dir_all(&team_file).unwrap();
         let withdrawn = SharedSeatControl {
-            sweeps: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[])],
             peers: vec![peer_entry(&b.phone, b.grant, true)],
             revoked_gens: [(b.phone.id().to_hex(), 1)].into(),
-            revoked_buckets: Default::default(),
-            withdrawals: Default::default(),
+            ..Default::default()
         };
         let before = b.d.control.seat.clone();
         assert!(!take(&mut b.d, &withdrawn), "a failed save is no success");
@@ -20030,12 +19854,11 @@ mod seat_control_tests {
         let mut b = bed(&[&desk]);
         let phone = b.phone.id().to_hex();
         let copy = SharedSeatControl {
-            sweeps: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[])],
             peers: Vec::new(),
             revoked_gens: [(phone.clone(), 5)].into(),
             revoked_buckets: [("3".into(), 9)].into(),
-            withdrawals: Default::default(),
+            ..Default::default()
         };
         assert!(take(&mut b.d, &copy));
         assert_eq!(grants(&b.d).len(), 1, "a number alone withdraws nothing");
@@ -20159,12 +19982,9 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
                 peers: vec![peer_entry(&b.phone, b.grant, false)],
+                ..Default::default()
             },
         );
         b.d.control_set_peer_presence(vec![PeerHost {
@@ -20239,10 +20059,6 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![
                     host_entry(&desk, BoardId::random(), &[b.phone.id(), tablet.id()]),
                     // Not of this seat: what it lists is no one's here.
@@ -20256,6 +20072,7 @@ mod seat_control_tests {
                     // Keys that are not the device's.
                     mismatched,
                 ],
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -20296,12 +20113,9 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, desk_board, &[])],
                 peers: vec![peer_entry(&DeviceKeys::generate(), old, true)],
+                ..Default::default()
             },
         );
         let snap = b.d.control_seat_snapshot();
@@ -20339,24 +20153,18 @@ mod seat_control_tests {
         let mut b = bed(&[&desk]);
         let desk_board = BoardId::random();
         let live = SharedSeatControl {
-            sweeps: Default::default(),
-            revoked_gens: Default::default(),
-            revoked_buckets: Default::default(),
-            withdrawals: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[b.phone.id()])],
             peers: vec![peer_entry(&b.phone, b.grant, false)],
+            ..Default::default()
         };
         let _ = take(&mut b.d, &live);
         let _ = hosts_published(&b.wires);
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, desk_board, &[])],
                 peers: vec![peer_entry(&b.phone, b.grant, true)],
+                ..Default::default()
             },
         );
         assert!(grants(&b.d).is_empty(), "the grant went");
@@ -20384,15 +20192,12 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![
                     host_entry(&desk, desk_board, &[b.phone.id()]),
                     host_entry(&laptop, laptop_board, &[b.phone.id()]),
                 ],
                 peers: vec![peer_entry(&b.phone, b.grant, false)],
+                ..Default::default()
             },
         );
         while b.rx.try_recv().is_ok() {}
@@ -20492,15 +20297,12 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, BoardId::random(), &[b.phone.id(), tablet.id()])],
                 peers: vec![
                     peer_entry(&b.phone, b.grant, false),
                     peer_entry(&tablet, tablet_grant, false),
                 ],
+                ..Default::default()
             },
         );
         let (board, _) = b.d.shelf_board_snapshot();
@@ -20518,12 +20320,9 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, BoardId::random(), &[b.phone.id()])],
                 peers: vec![peer_entry(&b.phone, b.grant, false)],
+                ..Default::default()
             },
         );
         assert_ne!(b.d.control_seat_key(), before, "a new pin seals the board again");
@@ -20540,10 +20339,6 @@ mod seat_control_tests {
         let (desk_board, desk_grant) = (BoardId::random(), BoardId::random());
         let phone = b.phone.public();
         let desks = |grant: BoardId, revoked: bool, at_ms: u64, gen: u64| SharedSeatControl {
-            sweeps: Default::default(),
-            revoked_gens: Default::default(),
-            revoked_buckets: Default::default(),
-            withdrawals: Default::default(),
             hosts: vec![host_entry(&desk, desk_board, &[phone.id()])],
             peers: vec![SharedControlPeer {
                 revocation_gen: gen,
@@ -20557,6 +20352,7 @@ mod seat_control_tests {
                 revoked,
                 at_ms,
             }],
+            ..Default::default()
         };
         let before = desks(desk_grant, false, 0, 0);
         let _ = take(&mut b.d, &before);
@@ -20645,12 +20441,9 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, BoardId::random(), &[tablet.id()])],
                 peers: vec![peer_entry(&tablet, tablet_grant, false)],
+                ..Default::default()
             },
         );
         assert!(b.d.control.stored.is_none());
@@ -20689,23 +20482,17 @@ mod seat_control_tests {
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&desk, desk_board, &[tablet.id()])],
                 peers: vec![peer_entry(&tablet, tablet_grant, false)],
+                ..Default::default()
             },
         );
         let _ = take(
             &mut b.d,
             &SharedSeatControl {
-                sweeps: Default::default(),
-                revoked_gens: Default::default(),
-                revoked_buckets: Default::default(),
-                withdrawals: Default::default(),
                 hosts: vec![host_entry(&laptop, BoardId::random(), &[])],
                 peers: vec![],
+                ..Default::default()
             },
         );
         let hosts: Vec<String> = b.d.control.seat.hosts.iter().map(|h| h.host.clone()).collect();
@@ -21361,12 +21148,10 @@ mod seat_control_tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(file.join("x")).unwrap();
         let withdrawn = SharedSeatControl {
-            sweeps: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[])],
             peers: vec![tombstone(b.phone.id(), b.grant, 3)],
             revoked_gens: [(b.phone.id().to_hex(), 3)].into(),
-            revoked_buckets: Default::default(),
-            withdrawals: Default::default(),
+            ..Default::default()
         };
         let old = b.d.team_state().cloned();
         while b.wires.try_recv().is_ok() {}
@@ -21437,12 +21222,9 @@ mod seat_control_tests {
         let mut b = bed(&[&desk]);
         let phone = b.phone.id().to_hex();
         let legacy = SharedSeatControl {
-            sweeps: Default::default(),
             hosts: vec![host_entry(&desk, BoardId::random(), &[])],
             peers: vec![tombstone(b.phone.id(), BoardId::random(), 0)],
-            revoked_gens: Default::default(),
-            revoked_buckets: Default::default(),
-            withdrawals: Default::default(),
+            ..Default::default()
         };
         assert!(take(&mut b.d, &legacy));
         assert!(grants(&b.d).is_empty(), "this host's grant of the browser goes too");
@@ -21778,15 +21560,14 @@ mod seat_control_tests {
         gen: u64,
     ) -> SharedSeatControl {
         SharedSeatControl {
-            sweeps: Default::default(),
             hosts,
             peers: vec![SharedControlPeer {
                 by: by.id().to_hex(),
                 ..tombstone(device.id(), BoardId::random(), gen)
             }],
             revoked_gens: [(device.id().to_hex(), gen)].into(),
-            revoked_buckets: Default::default(),
             withdrawals: [(device.id().to_hex(), [(by.id().to_hex(), gen)].into())].into(),
+            ..Default::default()
         }
     }
 
@@ -22771,16 +22552,7 @@ mod seat_control_tests {
         let _ = take(&mut b.d, &older(&desk, desk_board));
         let id = b.d.board.sessions[0].id;
         let ticket = b.d.queued[0].ticket;
-        let pending = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command: 7,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let pending = Pending::new(b.grant, b.phone.id(), 7, ticket);
         b.d.control.pending.insert(id, pending);
         assert!(b.d.control_delivery_held(id));
         b.d.drain_queue();
@@ -22829,16 +22601,7 @@ mod seat_control_tests {
         let _ = take(&mut b.d, &older(&desk, BoardId::random()));
         let id = b.d.board.sessions[0].id;
         let ticket = b.d.queued[0].ticket;
-        let pending = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command: 7,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let pending = Pending::new(b.grant, b.phone.id(), 7, ticket);
         b.d.control.pending.insert(id, pending);
         let mut behind = b.d.queued[0].clone();
         behind.text = "behind".into();
@@ -22918,16 +22681,7 @@ mod seat_control_tests {
         let id = b.d.board.sessions[0].id;
         let ticket = b.d.board.sessions[0].ticket;
         b.d.board.sessions[0].pending_submit = true;
-        let pending = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command: 11,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let pending = Pending::new(b.grant, b.phone.id(), 11, ticket);
         b.d.control.pending.insert(id, pending);
         let words = super::super::Parked { text: "words".into(), brief: false, title: false };
         let mut owed = super::super::Owed::launch(ticket, words, super::super::Ack::QUEUED);
@@ -24304,16 +24058,7 @@ mod seat_control_tests {
         owed.staged_queue = Some(stamp);
         let op = owed.receipt_id;
         b.d.owed.insert(id, owed);
-        let p = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command: 61,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: Some(op),
-        };
+        let p = Pending { owed: Some(op), ..Pending::new(b.grant, b.phone.id(), 61, ticket) };
         b.d.control.pending.insert(id, p);
         assert!(b.d.prepare_staged_queue(id, op, Some("elsewhere"), None).is_err());
         assert!(!b.d.control.pending[&id].pasted, "refused: unpasted");
@@ -24906,16 +24651,7 @@ mod seat_control_tests {
             b.d.board.tickets.push(worker(ticket, "TODO", "a"));
         }
         b.d.board.sessions[0].state = SessionState::Running;
-        let pending = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let pending = Pending::new(b.grant, b.phone.id(), command, ticket);
         b.d.control.pending.insert(id, pending);
         let reply = b.d.control_queue_prompt(b.grant, command, (ticket, id), "phone words".into());
         assert!(
@@ -25135,16 +24871,7 @@ mod seat_control_tests {
             let o1 = super::super::Owed::pasted(ticket, super::super::Ack::PROMPT, now_ms());
             let r1 = o1.receipt_id;
             b.d.owed.insert(id, o1);
-            let p1 = Pending {
-                grant: b.grant,
-                device: b.phone.id(),
-                command: 37,
-                ticket,
-                pasted: true,
-                send_now_receipt: None,
-                mail: false,
-                owed: None,
-            };
+            let p1 = Pending { pasted: true, ..Pending::new(b.grant, b.phone.id(), 37, ticket) };
             b.d.control.pending.insert(id, p1);
             phone_owns(&mut b, id);
             let park = |b: &mut Bed, words: &str| {
@@ -25366,7 +25093,9 @@ mod seat_control_tests {
         let pane = b.d.backend.spawn(&sid, b._dir.path(), &argv).unwrap();
         b.d.board.sessions[0].pane_key = Some(pane);
         let until = Instant::now() + Duration::from_secs(5);
-        while !b.d.backend
+        while !b
+            .d
+            .backend
             .capture_input_screen(&sid)
             .is_ok_and(|s| composer::read(&s) == Composer::Empty)
         {
@@ -26357,7 +26086,8 @@ mod seat_control_tests {
         assert!(matches!(b.d.resend_unsent(ticket), Response::Ok));
         land_saves(&mut b);
         let dispatch = b.d.board.sessions[0].codex_dispatch.unwrap();
-        let replacement = mesimon_core::board::Unsent { text: PERSON_X.into(), ..Default::default() };
+        let replacement =
+            mesimon_core::board::Unsent { text: PERSON_X.into(), ..Default::default() };
         b.d.board.sessions[0].unsent = Some(replacement.clone());
         let receipt = Receipt { id: dispatch, outcome: Outcome::Steered, cause: None };
         assert!(apply_steer_receipt(&mut b, id, receipt));
@@ -26548,9 +26278,10 @@ mod seat_control_tests {
                 let (mut b, id, ticket, _) = manual_ask_fixture(kind);
                 let words = |text: &str| Parked { text: text.into(), brief: false, title: false };
                 if occupied {
-                    assert!(
-                        b.d.mark_unsent(id, UnsentSource::Person, Some(words(PERSON_X))).is_some()
-                    );
+                    assert!(b
+                        .d
+                        .mark_unsent(id, UnsentSource::Person, Some(words(PERSON_X)))
+                        .is_some());
                 }
                 b.d.park(id, ticket, words(CROWN_Y), Ack::QUEUED);
                 assert!(b.d.board.sessions[0].pending_submit);
@@ -26602,16 +26333,7 @@ mod seat_control_tests {
         assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
         assert!(!b.d.control.pending.contains_key(&id), "rolled back");
         // A phone's own queued ask under it keeps its delivery, as it was.
-        let p = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command: 40,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let p = Pending::new(b.grant, b.phone.id(), 40, ticket);
         b.d.control.pending.insert(id, p);
         let reply = send_now(&mut b, ticket, id, 43);
         assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
@@ -26692,16 +26414,7 @@ mod seat_control_tests {
         let mut b = bed(&[]);
         let (id, ticket) = staged_seat(&mut b);
         b.d.save_queue().unwrap();
-        let p = Pending {
-            grant: b.grant,
-            device: b.phone.id(),
-            command: 62,
-            ticket,
-            pasted: false,
-            send_now_receipt: None,
-            mail: false,
-            owed: None,
-        };
+        let p = Pending::new(b.grant, b.phone.id(), 62, ticket);
         b.d.control.pending.insert(id, p);
         b.d.control_cancel(id);
         assert!(b.d.queued.is_empty());

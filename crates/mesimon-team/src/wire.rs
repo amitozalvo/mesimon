@@ -530,6 +530,35 @@ pub enum Response {
     },
 }
 
+impl Response {
+    /// The answer's kind, as an unexpected one is named.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Response::ControlInfo { .. } => "control_info",
+            Response::ControlMail { .. } => "control_mail",
+            Response::ControlShelf { .. } => "control_shelf",
+            Response::Grant { .. } => "grant",
+            Response::Registered { .. } => "registered",
+            Response::Device { .. } => "device",
+            Response::Boards { .. } => "boards",
+            Response::BoardCreated { .. } => "board_created",
+            Response::Ok => "ok",
+            Response::InviteMinted { .. } => "invite_minted",
+            Response::Joined { .. } => "joined",
+            Response::Members { .. } => "members",
+            Response::Keys { .. } => "keys",
+            Response::Head { .. } => "head",
+            Response::Accepted { .. } => "accepted",
+            Response::Records { .. } => "records",
+            Response::Error { .. } => "error",
+            Response::TeamCapabilities { .. } => "team_capabilities",
+            Response::LinkMinted { .. } => "link_minted",
+            Response::Linked { .. } => "linked",
+            Response::SeatDevices { .. } => "seat_devices",
+        }
+    }
+}
+
 /// Closed set. A relay never explains itself with a free-form string, so a
 /// log line cannot carry anything a request carried.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, thiserror::Error)]

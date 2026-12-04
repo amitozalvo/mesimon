@@ -14,7 +14,7 @@ import { modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queu
 import { TicketHands, Chat } from "./transcript.js";
 import { DetailsPane, ShellNote } from "./compose.js";
 import { letterWords } from "./letters.js";
-import { KEYS_TEXT_MAX_BYTES } from "./store.js";
+import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
 import { enterSends, keepAtEnd } from "./viewport.js";
 import { Pill } from "./pill.js";
@@ -750,7 +750,7 @@ function HostAsleep({ store, ticket }) {
   const asleep = store.ownerAsleep(ticket);
   if (!asleep) return null;
   return html`<p id="host-asleep" class="agent-line host-line" role="status">
-    <span class="host-chip" data-state="asleep">${asleep.name} · ${asleep.unreachable ? "Out of reach" : "Asleep"}</span>
+    <span class="host-chip" data-state="asleep">${hostState(asleep)}</span>
     <span>${ticket.agent ? "Its agent runs there." : "Its session is there; this page has not read it yet."} ${asleep.unreachable ? "This page has no way to reach it: starts, live actions and words wait until it can."
         : store.mailsPrompt(ticket) ? "Words you write wait at the relay for it." : "Starts and live actions wait until it wakes."}</span></p>`;
 }

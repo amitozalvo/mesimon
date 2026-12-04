@@ -6,7 +6,7 @@
 use crate::git::git;
 use mesimon_core::team::RepoFingerprint;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What the checks found of a checkout.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,16 +31,10 @@ pub fn inspect_checkout(root: &Path) -> Result<RepoInfo, String> {
     if rev_parse(root, "--is-bare-repository").as_deref() != Some("false") {
         return Err("a bare repository has no checkout to open the board over".into());
     }
-    let git_dir = rev_parse(root, "--absolute-git-dir");
-    let common = rev_parse(root, "--git-common-dir").map(|c| {
-        let p = Path::new(&c);
-        let p = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-        p.canonicalize().unwrap_or(p).display().to_string()
-    });
-    let git_dir = git_dir.map(|d| {
-        let p = Path::new(&d).to_path_buf();
-        p.canonicalize().unwrap_or(p).display().to_string()
-    });
+    let canonical = |p: PathBuf| p.canonicalize().unwrap_or(p).display().to_string();
+    let git_dir = rev_parse(root, "--absolute-git-dir").map(|d| canonical(PathBuf::from(d)));
+    // A relative common dir is the checkout's; `join` keeps an absolute one.
+    let common = rev_parse(root, "--git-common-dir").map(|c| canonical(root.join(c)));
     if git_dir.is_none() || git_dir != common {
         return Err("link from the repository's main checkout, not a worktree".into());
     }

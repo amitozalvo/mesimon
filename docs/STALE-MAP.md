@@ -60528,3 +60528,58 @@ builds. Stable keeps Teams opt-in and reads their persisted schemas. Its
 Appearance page offers Horizon and Shoreline, and Board view is per board.
 The warm-tree Clippy fixes are isolated in `d2d51425`. The offline lock
 update changed only the seven workspace versions.
+
+## The thirteenth simplify pass (T-1769, 2026-12-05, "simplify")
+
+The 358 commits since the twelfth pass (`50fefbd1..28f6b32a`; about 141K added lines outside
+docs) were split into ten areas (Mesophon daemon, `server.rs` + crown, team sync, the rest of
+the daemon, provider adapters, TUI state, TUI drawing, core + bin + tmux, the web client, e2e +
+ci). Each area's agent reviewed reuse, simplification, efficiency and altitude, then applied
+its own findings in the files it owned. The lead applied the five cross-owner edits after the
+owners finished. About 110 cleanups landed (90 files, +2,219 −3,515). Behaviour, wire shapes,
+persisted schemas and words are unchanged, and no golden moved.
+
+**Applied, by kind.**
+- One home each. `PersonHands::full` (core) replaces the daemon's `hands_full` and the
+  `room()` count. `Owed::repark` is now the re-park shared by Codex input, steering and agy
+  startup; bridge.rs keeps its own because it never resets `sent_at`. `Daemon::crown_ask`
+  sits beside `crown_ask_mut`. `Daemon::other_target` replaces seven copies of the
+  other-ticket prelude in `handle_agent`, and `pending_row` replaces five `Pending` literals.
+  `store::Bounded` holds the three no-follow bounded readers. `mesimon_team::hex::decode_vec`,
+  `invite::{encode_groups, decode_groups}` and `Response::word` replace the daemon's hex
+  copies, two Crockford codecs and `other_word`. `team_refused` takes over the four
+  refusals that a lapsed grant renews. `Pending::new`, `control_forget_grants`,
+  `control_save_live` and `control_send_retirement` cover the Mesophon daemon.
+  `setup::source_rows` serves Setup and Import. The web client gets `isMoment`, `hostState`,
+  `awayWords` and `mailHost`.
+- Efficiency. `control_seat_project` derives device keys once per board, not once per
+  ticket. The seat-control snapshot is built once per pass. `previewable` drops its per-call
+  HashSet. Codex `before_server_forward` stops cloning the thread id on every forwarded
+  frame. agy's PostToolUse clones the conversation id only on a write, and `hex::encode` no
+  longer calls `format!` per byte.
+- Tests. A shared `team_rig` (`link`, `join_from`, `keys_of`) cut 245 lines from
+  `team_full_sync_e2e`. `Shim::ready` replaces 22 handshakes. `WsSocket` and
+  `FakeRelay::start` replace two hand-rolled WebSocket clients and three fake-relay
+  boots. `bare_ticket`, `edge()`, `post()` and `user_line`/`said_line` dedupe unit-test
+  setup.
+
+**Deferred.**
+- Bug, not fixed: the open hand's `c` copies through `clipboard::copy_status`, not
+  `App::copy` (`app/hand_answers.rs` ~1146). A `C` collection's paste offer survives it,
+  so the next paste may be read as the collection.
+- The team device id is re-derived from its seed (EC multiplies) on each `seat_me`,
+  `seat_siblings`, `control_serving` or `control_live` call. Caching `DeviceId` beside
+  `team.device` is the fix.
+- About 13 private serde skip predicates (`is_false`, `is_zero*`) could become one
+  `is_default`, but they sit in schema files, `command.rs` included. Hand status words stay
+  persisted string literals.
+- `AgentWatchTicket` keeps its own prelude, because folding it would change which refusal
+  wins. `Sampler::written` via `meta()` would change a zero-byte restore.
+  `control_seat_settle`'s twin save blocks stay for their order (T-1653).
+- `draw_preview` (~900 lines) would split per `DocView` branch. `poll_key_resolve` clones
+  its pending batch each tick. The codex screen readers re-crop a cropped view.
+- `gitstatus::read_manifest` is not on `store::Bounded`: its NOFOLLOW root would change a
+  symlinked census root. Test `Paths` builders are hand-rolled in about 8 modules.
+  `fake_relay.py` (1,000+ new lines) was not reviewed.
+- A daemon lib test run piped into `tail` or `grep` can hang after cargo exits: a
+  test-spawned child holds the pipe. Write test output to a file.

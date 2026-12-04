@@ -878,6 +878,15 @@ impl Daemon {
         self.team.on_lapse(now_secs());
     }
 
+    /// A person's request the relay refused, said; a lapsed grant also
+    /// renews once by itself.
+    fn team_refused(&mut self, what: &str, code: ErrorCode) {
+        self.team.fail(what, code);
+        if code == ErrorCode::GrantLapsed {
+            self.team_on_lapse();
+        }
+    }
+
     pub(super) fn team_sign_out(&mut self) -> Response {
         let (lock, saved) = match team_device_for_update() {
             Ok(update) => update,
@@ -1255,7 +1264,7 @@ impl Daemon {
             }
             Ok(other) => {
                 self.team.error =
-                    Some(format!("unexpected relay answer to sign-in: {}", other_word(&other)));
+                    Some(format!("unexpected relay answer to sign-in: {}", other.word()));
                 return;
             }
         };
@@ -1360,11 +1369,7 @@ impl Daemon {
             // A relay from before cannot say; a refusal still renews.
             (Tag::Grant, Err(_)) => {}
             (Tag::Share, Ok(Wire::BoardCreated { board })) => self.team_on_shared(board),
-            (Tag::Share, Err(ErrorCode::GrantLapsed)) => {
-                self.team.fail("sharing", ErrorCode::GrantLapsed);
-                self.team_on_lapse();
-            }
-            (Tag::Share, Err(code)) => self.team.fail("sharing", code),
+            (Tag::Share, Err(code)) => self.team_refused("sharing", code),
             (Tag::Keys, Ok(_)) => {
                 self.team.sync_word = "synced";
                 self.team.want_members = true;
@@ -1420,20 +1425,14 @@ impl Daemon {
             }
             (Tag::Invite, Err(code)) => {
                 self.team.minting = None;
-                self.team.fail("inviting", code);
-                if code == ErrorCode::GrantLapsed {
-                    self.team_on_lapse();
-                }
+                self.team_refused("inviting", code);
             }
             (Tag::Join, Ok(Wire::Joined { board, role, owner })) => {
                 self.team_on_joined(board, role, owner)
             }
             (Tag::Join, Err(code)) => {
                 self.team.joining = None;
-                self.team.fail("joining", code);
-                if code == ErrorCode::GrantLapsed {
-                    self.team_on_lapse();
-                }
+                self.team_refused("joining", code);
             }
             (Tag::Revoke(id), result) => self.team_on_revoked(id, result),
             // A board the relay no longer holds this computer on is left all
@@ -1555,7 +1554,7 @@ impl Daemon {
             (Tag::Put(operation), result) => self.team_on_put(&operation, result),
             (tag, Ok(other)) => {
                 self.team.error =
-                    Some(format!("unexpected relay answer to {tag:?}: {}", other_word(&other)));
+                    Some(format!("unexpected relay answer to {tag:?}: {}", other.word()));
             }
         }
         if self.team.state_dirty {
@@ -1920,8 +1919,7 @@ impl Daemon {
                     }
                     _ => {}
                 }
-                let seat_object =
-                    receipt.object.is_seat_plane() && receipt.object != ObjectId(SEAT_VAULT_OBJECT);
+                let seat_object = seat_sealed(receipt.object);
                 let newest = state.revision(&entry.object).is_none_or(|r| receipt.revision > r);
                 if newest {
                     state.remember_revision(&entry.object, receipt.revision);
@@ -1997,7 +1995,7 @@ impl Daemon {
                 // object's is let go instead: projected again once theirs is
                 // taken, it goes merged, never as it was before the pull.
                 let id = ObjectId::parse(&state.outbox[at].object);
-                if id.is_some_and(|id| id.is_seat_plane() && id != ObjectId(SEAT_VAULT_OBJECT)) {
+                if id.is_some_and(seat_sealed) {
                     state.outbox.remove(at);
                     self.team.state_dirty = true;
                 }
@@ -2046,7 +2044,7 @@ impl Daemon {
             }
             Ok(other) => {
                 self.team.error =
-                    Some(format!("unexpected relay answer to a put: {}", other_word(&other)))
+                    Some(format!("unexpected relay answer to a put: {}", other.word()))
             }
         }
     }
@@ -2107,7 +2105,7 @@ impl Daemon {
         for (id, body) in &objects {
             let digest = project::digest(body);
             let hex = id.to_hex();
-            if self.team.blocked_digests.get(&hex) == Some(&Some(digest.clone())) {
+            if self.team.blocked_digests.get(&hex).is_some_and(|d| d.as_ref() == Some(&digest)) {
                 continue;
             }
             // A singleton an outsider's head sits on (B3): the seat's lowest
@@ -2136,7 +2134,7 @@ impl Daemon {
                 state.enqueue(*id, body.clone(), in_flight.as_deref());
                 // Changed here now, whoever changed it last: the card's
                 // initials come off with the same broadcast.
-                if let Some(p) = state.published.get_mut(&id.to_hex()) {
+                if let Some(p) = state.published.get_mut(&hex) {
                     p.by = None;
                 }
                 changed = true;
@@ -2161,22 +2159,14 @@ impl Daemon {
             .collect();
         for key in gone {
             if let Some(id) = ObjectId::parse(&key) {
-                let title = String::new();
+                let ticket = ulid::Ulid::from(id);
                 // Its number goes with it: a member's counter passes it, so
                 // it is never minted again (B5).
                 let stone = project::ticket_tombstone(&mesimon_core::team::SharedTicket {
-                    title,
-                    column: String::new(),
-                    order: String::new(),
-                    created_at: String::new(),
-                    created_by: String::new(),
-                    archived: false,
-                    notes: Vec::new(),
-                    deleted: true,
-                    canonical_key: state.canonical_keys.get(&ulid::Ulid::from(id)).copied(),
+                    canonical_key: state.canonical_keys.get(&ticket).copied(),
                     // The taint outlives the ticket (T-1627): a tombstone of a
                     // ticket an outsider touched says so for good.
-                    tainted: state.tainted_tickets.contains(&ulid::Ulid::from(id)),
+                    tainted: state.tainted_tickets.contains(&ticket),
                     ..Default::default()
                 });
                 if !state.outbox.iter().any(|o| o.object == key) {
@@ -2826,10 +2816,12 @@ impl Daemon {
         let tentative = known.is_none() && record.object == ObjectId(MEMBERS_OBJECT);
         let author = known.or_else(|| {
             let author = record.record.author;
+            if !tentative || state.revoked_devices().contains(&author) {
+                return None;
+            }
             state
                 .members
                 .iter()
-                .filter(|_| tentative && !state.revoked_devices().contains(&author))
                 .find(|m| {
                     m.device == author
                         && m.public.id() == author
@@ -2857,9 +2849,8 @@ impl Daemon {
         // The seat plane less its vault (T-1612 D2) opens under the seat key
         // and only from a computer of this seat: a teammate's, or a record a
         // relay placed there, is never opened.
-        let seat_sealed =
-            record.object.is_seat_plane() && record.object != ObjectId(SEAT_VAULT_OBJECT);
-        let key = if seat_sealed {
+        let sealed_to_seat = seat_sealed(record.object);
+        let key = if sealed_to_seat {
             if !state.is_attested_same_seat(&record.record.author) {
                 return ApplyOutcome::Rejected;
             }
@@ -2909,7 +2900,7 @@ impl Daemon {
         };
         // A seat kind lives under the seat key alone, and the seat key opens
         // nothing else (T-1612 D2).
-        if seat_sealed != body.object.is_seat_sealed() {
+        if sealed_to_seat != body.object.is_seat_sealed() {
             return ApplyOutcome::Rejected;
         }
         // A claimed link opens nothing until the board's repository is this
@@ -4955,6 +4946,12 @@ fn published_ticket_content(
         .then_some(authority)
 }
 
+/// The seat plane less its vault: sealed under the seat key, never the
+/// board's.
+fn seat_sealed(id: ObjectId) -> bool {
+    id.is_seat_plane() && id != ObjectId(SEAT_VAULT_OBJECT)
+}
+
 fn is_tombstone(body: &RecordBody) -> bool {
     match &body.object {
         SharedObject::Ticket(ticket) => ticket.deleted,
@@ -4979,32 +4976,6 @@ fn kind_of(body: &RecordBody) -> String {
         SharedObject::SeatControl(_) => "seat_control",
     }
     .into()
-}
-
-fn other_word(r: &Wire) -> &'static str {
-    match r {
-        Wire::Registered { .. } => "registered",
-        Wire::Device { .. } => "device",
-        Wire::Boards { .. } => "boards",
-        Wire::BoardCreated { .. } => "board_created",
-        Wire::Ok => "ok",
-        Wire::InviteMinted { .. } => "invite_minted",
-        Wire::Joined { .. } => "joined",
-        Wire::Members { .. } => "members",
-        Wire::Keys { .. } => "keys",
-        Wire::Head { .. } => "head",
-        Wire::Accepted { .. } => "accepted",
-        Wire::Records { .. } => "records",
-        Wire::Error { .. } => "error",
-        Wire::ControlInfo { .. } => "control_info",
-        Wire::ControlMail { .. } => "control_mail",
-        Wire::ControlShelf { .. } => "control_shelf",
-        Wire::Grant { .. } => "grant",
-        Wire::TeamCapabilities { .. } => "team_capabilities",
-        Wire::LinkMinted { .. } => "link_minted",
-        Wire::Linked { .. } => "linked",
-        Wire::SeatDevices { .. } => "seat_devices",
-    }
 }
 
 #[cfg(test)]

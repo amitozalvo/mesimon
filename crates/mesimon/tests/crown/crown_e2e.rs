@@ -1078,9 +1078,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
     assert_eq!((touch.action.as_str(), touch.from), ("created", Some(a)));
 
     // ---- the shim: twenty-seven tools, and `get_ticket` with a key --------------
-    let mut shim = Shim::start(&sock, sa);
-    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
-    shim.notify("notifications/initialized");
+    let mut shim = Shim::ready(&sock, sa);
     let listed = shim.rpc("tools/list", json!({}));
     assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 27);
     let r = shim.call("watch_ticket", json!({ "key": kb }));
@@ -6857,21 +6855,7 @@ fn the_crown_sends_immediately_into_a_working_turn() {
     // engine would hold to the turn's end.
     let entered_now = |probe: &str| read_got().contains(&format!("{probe}\r"));
     let before_now = answers();
-    assert!(matches!(
-        c.request(Command::PromptSession {
-            ticket: w,
-            text: "mesimon-probe-81 now by hand".into(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: false,
-            uploads: Vec::new(),
-        }),
-        Response::Ok
-    ));
+    assert!(matches!(c.prompt(w, "mesimon-probe-81 now by hand"), Response::Ok));
     wait_until(std::time::Duration::from_secs(5), "the person's words and Enter", || {
         entered_now("mesimon-probe-81 now by hand")
     });

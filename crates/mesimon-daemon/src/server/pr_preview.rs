@@ -112,10 +112,16 @@ impl Daemon {
         }
     }
 
+    /// Whether `id` may be previewed at all: a valid address on one of the
+    /// board's forge hosts, while the board reads PRs.
+    fn previewable(&self, id: &PrIdentity) -> bool {
+        id.valid()
+            && self.through_prs()
+            && self.forge_board_remotes().0.iter().any(|r| r.host == id.host)
+    }
+
+    /// The account a `previewable` address is read with.
     fn preview_account(&self, id: &PrIdentity) -> Option<Account> {
-        if !self.through_prs() || !id.valid() || !self.forge_hosts().0.contains(&id.host) {
-            return None;
-        }
         let probe = self.forge.probes.get(&id.host)?;
         let cli = probe.reader().filter(|cli| cli.forge == id.forge && !probe.stale())?;
         Some(Account { epoch: self.forge.epoch, cli: cli.clone(), viewer: probe.viewer.clone() })
@@ -124,7 +130,7 @@ impl Daemon {
     // Called only by the local, authorized dispatch. Start and poll both
     // return inside this writer turn; a completion only updates this cache.
     pub(super) fn read_pr_preview(&mut self, id: PrIdentity, start: bool) -> PrPreview {
-        if !id.valid() || !self.through_prs() || !self.forge_hosts().0.contains(&id.host) {
+        if !self.previewable(&id) {
             return PrPreview::Unavailable;
         }
         if let Some((ticket, pr)) = self
@@ -185,7 +191,9 @@ impl Daemon {
 
     pub(super) fn pr_preview_read(&mut self, read: PreviewRead) {
         let Some((identity, account)) = self.pr_previews.in_flight.take() else { return };
-        if self.preview_account(&identity).as_ref() != Some(&account) {
+        if !self.previewable(&identity)
+            || self.preview_account(&identity).as_ref() != Some(&account)
+        {
             return;
         }
         self.pr_previews.record(identity, account, read, Instant::now());

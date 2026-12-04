@@ -11,6 +11,8 @@ export const MAX_HOSTS = 3;
 
 const hex = (s, len) => typeof s === "string" && (len ? s.length === len : s.length > 0) && /^[0-9a-f]+$/i.test(s);
 const cmp = (a, b) => (a > b) - (a < b);
+// Whether `v` is a moment a card can carry: a positive, finite number.
+export const isMoment = (v) => Number.isFinite(v) && v > 0;
 
 // The pin a discovered computer is reached with (the locked wire contract):
 // its control board, its grant and its host keys, with the relay of the
@@ -115,20 +117,20 @@ const fresher = (a, b) => Number(b.live) - Number(a.live) || (b.at || 0) - (a.at
 // A card's holder claim (T-1628): its `holder_device`, since
 // `holder_since_ms` (a missing or non-positive one is 0).
 export const claimsHolder = (t) => hex(t?.holder_device);
-export const holderSince = (t) => (Number.isFinite(t?.holder_since_ms) && t.holder_since_ms > 0 ? t.holder_since_ms : 0);
+export const holderSince = (t) => (isMoment(t?.holder_since_ms) ? t.holder_since_ms : 0);
 
 // When a card's holder claim was observed (T-1670): its own `holder_at`,
 // stamped where the claim came from another memory than the board it is on,
 // else `at`, the moment of that board. A claim keeps its moment wherever it
 // is merged, so a newer board never lends an older claim its own.
-export const claimAt = (t, at = 0) => (Number.isFinite(t?.holder_at) && t.holder_at > 0 ? t.holder_at : at || 0);
+export const claimAt = (t, at = 0) => (isMoment(t?.holder_at) ? t.holder_at : at || 0);
 // When a card's seat was observed (T-1678): its own `seat_at`, stamped where
 // the seat and the claim were seen at different moments, else the claim's.
-export const seatAt = (t, at = 0) => (Number.isFinite(t?.seat_at) && t.seat_at > 0 ? t.seat_at : claimAt(t, at));
+export const seatAt = (t, at = 0) => (isMoment(t?.seat_at) ? t.seat_at : claimAt(t, at));
 // When a card's worktree was observed (T-1682): its own `workspace_at`,
 // stamped when it differs from the claim or seat. Older snapshots dated
 // both components with seat_at.
-export const workspaceAt = (t, at = 0) => (Number.isFinite(t?.workspace_at) && t.workspace_at > 0 ? t.workspace_at : seatAt(t, at));
+export const workspaceAt = (t, at = 0) => (isMoment(t?.workspace_at) ? t.workspace_at : seatAt(t, at));
 
 // How claim `a` ({ ticket, live, at }) weighs against claim `b` (T-1663,
 // T-1670, T-1682), as a total order: a claim over none, then the latest
@@ -170,8 +172,8 @@ export function seatFrom(card, from) {
   } else if (bare.person_hands) {
     bare.person_hands = bare.person_hands.map(hand => ({ ...hand, action: "" }));
   }
-  if (seated(from) && Number.isFinite(from.seat_at) && from.seat_at > 0) bare.seat_at = from.seat_at;
-  if (from?.workspace && Number.isFinite(from.workspace_at) && from.workspace_at > 0) bare.workspace_at = from.workspace_at;
+  if (seated(from) && isMoment(from.seat_at)) bare.seat_at = from.seat_at;
+  if (from?.workspace && isMoment(from.workspace_at)) bare.workspace_at = from.workspace_at;
   return bare;
 }
 // How two sessions and two worktrees of the same claim weigh (T-1678, T-1682),
@@ -285,15 +287,11 @@ const claimView = (c) => JSON.stringify([
 const unpackClaims = (entry, at = 0, live = false) => {
   if (!entry || typeof entry !== "object" || !claimsHolder(entry)) return [];
   const since = holderSince(entry);
-  const head = { ...entry };
-  delete head[TIES];
-  const out = [{ ticket: head, at, live: !!live }];
+  const untied = ({ [TIES]: _ties, ...rest }) => rest;
+  const out = [{ ticket: untied(entry), at, live: !!live }];
   for (const r of Array.isArray(entry[TIES]) ? entry[TIES] : [])
-    if (r && typeof r === "object" && claimsHolder(r) && holderSince(r) === since) {
-      const tie = { ...r };
-      delete tie[TIES];
-      out.push({ ticket: tie, at: 0, live: false });
-    }
+    if (r && typeof r === "object" && claimsHolder(r) && holderSince(r) === since)
+      out.push({ ticket: untied(r), at: 0, live: false });
   return out;
 };
 
@@ -546,7 +544,7 @@ export function ownerOf(id, hosts) {
   const showing = hosts.filter((h) => seated(h.reply?.tickets?.find((t) => t.id === id)));
   if (showing.length) return [...showing].sort(fresher)[0].key;
   for (const h of [...hosts].sort(fresher))
-    for (const p of Array.isArray(h.reply?.peer_hosts) ? h.reply.peer_hosts : [])
+    for (const p of peerHosts(h))
       if (Array.isArray(p?.tickets) && p.tickets.includes(id)) {
         const there = hex(p?.device) && hosts.find((x) => isDevice(x, p.device.toLowerCase()));
         if (there) return there.key;
@@ -620,12 +618,11 @@ export function mergeBoards(hosts, primary) {
     const useLive = liveClaim && (!offlineJoined || newerClaim(liveClaim, { ticket: offlineJoined.winner, live: false, at: 0 }));
     if (!useLive && !offlineJoined) return card;
     if (useLive) {
-      const claim = liveClaim;
-      const when = claimAt(claim.ticket, claim.at);
+      const when = claimAt(liveClaim.ticket, liveClaim.at);
       const ownMoment = (c) => stampSeat(c, when, seatAt(card, pick.host.at), workspaceAt(card, pick.host.at));
-      if (sameClaim(claim.ticket, card)) return card.holder_at === when || !(when > 0) ? card : ownMoment({ ...card, holder_at: when });
-      const held = heldFrom(card, claim.ticket, when);
-      return sameHolder(claim.ticket, card) ? ownMoment(seatFrom(held, card)) : held;
+      if (sameClaim(liveClaim.ticket, card)) return card.holder_at === when || !(when > 0) ? card : ownMoment({ ...card, holder_at: when });
+      const held = heldFrom(card, liveClaim.ticket, when);
+      return sameHolder(liveClaim.ticket, card) ? ownMoment(seatFrom(held, card)) : held;
     }
     const { winner, ties } = offlineJoined;
     const when = claimAt(winner, 0);

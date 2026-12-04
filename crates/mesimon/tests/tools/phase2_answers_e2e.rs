@@ -5,10 +5,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 fn shim(h: &Harness, sid: uuid::Uuid) -> Shim {
-    let mut s = Shim::start(&h.paths.orch_sock(), sid);
-    s.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
-    s.notify("notifications/initialized");
-    s
+    Shim::ready(&h.paths.orch_sock(), sid)
 }
 
 fn typed(s: &mut Shim, reason: &str) -> String {
