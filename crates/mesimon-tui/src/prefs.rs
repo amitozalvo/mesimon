@@ -99,17 +99,24 @@ pref_words!(ring PeekLevel {
 /// The live terminal at the foot of a ticket page.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum AgentScreen {
-    None,
-    Shoreline,
     #[default]
     Horizon,
+    Shoreline,
 }
 
 pref_words!(ring AgentScreen {
-    None => "none",
-    Shoreline => "shoreline",
     Horizon => "horizon",
+    Shoreline => "shoreline",
 });
+
+// Replace the retired choice in the loaded document so the next save writes Horizon.
+fn migrate_agent_screen(doc: &mut Map<String, Value>) {
+    if let Some(word) =
+        doc.get_mut(PrefKey::AgentScreen.name()).filter(|v| v.as_str() == Some("none"))
+    {
+        *word = Value::from(AgentScreen::Horizon.key());
+    }
+}
 
 /// What the terminal's tab reads (T-492): nothing of ours, the board's
 /// name alone, or `mesimon ∙ <board>`.
@@ -1299,9 +1306,10 @@ pub(crate) fn load_board(path: &Path) -> LoadedBoard {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LoadedBoard::default(),
         Err(_) => return board_unreadable(),
     };
-    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(Value::Object(mut doc)) = serde_json::from_str::<Value>(&text) else {
         return board_unreadable();
     };
+    migrate_agent_screen(&mut doc);
     let schema = doc.get("schema_version").and_then(Value::as_u64).unwrap_or(0);
     let prefs = BoardPrefs { doc };
     if schema > BOARD_SCHEMA {
@@ -1496,9 +1504,10 @@ pub(crate) fn load(path: &Path) -> Loaded {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(_) => return unreadable(),
     };
-    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(Value::Object(mut doc)) = serde_json::from_str::<Value>(&text) else {
         return unreadable();
     };
+    migrate_agent_screen(&mut doc);
     let schema = doc.get("schema_version").and_then(Value::as_u64).unwrap_or(0);
     let slot = |key: &str, fallback: Flavor| {
         doc.get(key).and_then(Value::as_str).and_then(Flavor::from_name).unwrap_or(fallback)
@@ -1911,14 +1920,47 @@ mod tests {
 
         prefs.cycle_agent_screen();
         save(&path, &prefs).unwrap();
-        assert_eq!(load(&path).prefs.agent_screen, AgentScreen::None);
+        assert_eq!(load(&path).prefs.agent_screen, AgentScreen::Shoreline);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_retired_agent_screen_word_loads_and_saves_as_horizon() {
+        let machine = scratch("agent-screen-legacy");
+        let board = machine.with_file_name("board.json");
+        std::fs::create_dir_all(machine.parent().unwrap()).unwrap();
+        let legacy = r#"{"agent_screen":"none","future_key":true}"#;
+        std::fs::write(&machine, legacy).unwrap();
+        std::fs::write(&board, legacy).unwrap();
+
+        let loaded = load(&machine);
+        let loaded_board = load_board(&board);
+        assert!(loaded.notice.is_none() && !loaded.write_barred);
+        assert!(loaded_board.notice.is_none() && !loaded_board.write_barred);
+        assert_eq!(loaded.prefs.agent_screen, AgentScreen::Horizon);
+        assert_eq!(
+            Prefs::default().overlay(&loaded_board.prefs).agent_screen,
+            AgentScreen::Horizon
+        );
+        assert!(!loaded_board.prefs.is_set(PrefKey::AgentScreen));
+        assert_eq!(std::fs::read_to_string(&machine).unwrap(), legacy);
+        assert_eq!(std::fs::read_to_string(&board).unwrap(), legacy);
+
+        save(&machine, &loaded.prefs).unwrap();
+        save_board(&board, &loaded_board.prefs).unwrap();
+        for path in [&machine, &board] {
+            let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(raw["agent_screen"], "horizon");
+            assert_eq!(raw["future_key"], true);
+        }
+        std::fs::remove_dir_all(machine.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn a_missing_file_is_the_defaults_and_says_nothing() {
         let l = load(&scratch("missing"));
         assert_eq!((l.prefs.dark, l.prefs.light), (Flavor::Graphite, Flavor::Chalk));
+        assert_eq!(l.prefs.agent_screen, AgentScreen::Horizon);
         assert!(!l.write_barred);
         assert!(l.notice.is_none());
     }

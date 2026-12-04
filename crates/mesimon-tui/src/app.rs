@@ -40185,7 +40185,7 @@ mod tests {
         app.settings_board_scope = true;
 
         assert_eq!(app.ctx().agent_screen, "horizon");
-        for choice in ["none", "shoreline", "horizon"] {
+        for choice in ["shoreline", "horizon"] {
             app.mode = Mode::Settings { idx: app.settings_row(Verb::AgentScreen) };
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
             assert_eq!(app.ctx().agent_screen, choice);

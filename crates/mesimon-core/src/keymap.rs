@@ -7336,9 +7336,7 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::StatusLine => pick(&["top", "bottom"], !c.status_top),
         Verb::CrownLightning => pick(&["lightning", "still"], !c.crown_lightning),
         Verb::ShinDetail => pick(&["high-res", "low-res"], !c.shin_detail),
-        Verb::AgentScreen => {
-            choice(&["none", "shoreline", "horizon"], or(c.agent_screen, "horizon"))
-        }
+        Verb::AgentScreen => choice(&["horizon", "shoreline"], c.agent_screen),
         Verb::CardMoves => pick(&["animated", "instant"], !c.card_moves),
         Verb::Peek => choice(&["cursor", "all", "off"], or(c.peek_word, "cursor")),
         Verb::ColumnWidths => Value::Switch(c.column_widths),

@@ -542,11 +542,8 @@ fn live_tail_reclaims_the_jump_row_and_its_link_targets() {
 }
 
 #[test]
-fn live_jump_pill_has_its_own_row_above_a_dialog_draft_without_agent_screen() {
-    use crate::{
-        mouse::{Hit, Target},
-        prefs::AgentScreen,
-    };
+fn live_jump_pill_has_its_own_row_above_a_dialog_draft() {
+    use crate::mouse::{Hit, Target};
 
     let words = (1..=40)
         .map(|n| format!("Proof row {n}: this line is wide enough to cross the middle of PREVIEW."))
@@ -559,18 +556,16 @@ fn live_jump_pill_has_its_own_row_above_a_dialog_draft_without_agent_screen() {
     shot.rows.drain(..dialog);
     assert!(shot.prompt_row().is_none());
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
-    app.seed_pref(|prefs| {
-        prefs.mouse = true;
-        prefs.agent_screen = AgentScreen::None;
-    });
+    app.seed_pref(|prefs| prefs.mouse = true);
     ask_field(&mut app, "hold this draft", false);
     let tail = frame_at(&mut app, 0).0;
     let pane = app.live_rect.get().unwrap();
-    assert_eq!(row_of(&tail, "Proof row 40"), Some(16));
+    let transcript_row = pane.y - 1;
+    assert_eq!(row_of(&tail, "Proof row 40"), Some(usize::from(transcript_row)));
     app.preview.scroll(-1);
     let up = frame_at(&mut app, 1).0;
     let aim = spot_of(&up, "Jump to bottom");
-    assert_eq!(aim.1, 16);
+    assert_eq!(aim.1, transcript_row);
     assert!(row_of(&up, "Proof row 40").is_none());
     assert_eq!(app.live_rect.get(), Some(pane));
     assert_eq!(spot_of(&up, "hold this draft"), spot_of(&tail, "hold this draft"));
@@ -596,7 +591,7 @@ fn live_jump_pill_has_its_own_row_above_a_dialog_draft_without_agent_screen() {
         delivery.1 + 1
     );
     let button = spot_of(&frame, "Jump to bottom");
-    assert_eq!((button.1 + 1, draft.1 + 1, delivery.1 + 1), (17, 18, 19));
+    assert_eq!((button.1, draft.1, delivery.1), (transcript_row, pane.y + 1, pane.y + 2));
     assert!(
         matches!(app.hits.borrow().at(44, button.1), Hit::Spot(hit) if hit.target == Target::PreviewEnd)
     );
@@ -614,7 +609,7 @@ fn live_jump_pill_has_its_own_row_above_a_dialog_draft_without_agent_screen() {
     }
     click(&mut app, (44, button.1));
     let frame = frame_at(&mut app, 9).0;
-    assert_eq!(row_of(&frame, "Proof row 40"), Some(16));
+    assert_eq!(row_of(&frame, "Proof row 40"), Some(usize::from(transcript_row)));
     assert!(row_of(&frame, "Jump to bottom").is_none());
     assert!(
         !matches!(app.hits.borrow().at(44, button.1), Hit::Spot(hit) if hit.target == Target::PreviewEnd)

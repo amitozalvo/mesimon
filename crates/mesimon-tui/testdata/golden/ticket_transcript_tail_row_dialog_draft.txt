@@ -1,25 +1,25 @@
 Tail
-15    Proof row 38: this line is wide enough to cross the middle of PREVIEW.
-16    Proof row 39: this line is wide enough to cross the middle of PREVIEW.
-17    Proof row 40: this line is wide enough to cross the middle of PREVIEW.
+15    Proof row 39: this line is wide enough to cross the middle of PREVIEW.
+16    Proof row 40: this line is wide enough to cross the middle of PREVIEW.
+17
 18  ❯  hold this draft
 19     now  shift+tab
 20  ╭──────────────────────────────────────────────────────────────────────────────╮
 21  │ Do you want to run this command?                                             │
 
 One row up
-15    Proof row 38: this line is wide enough to cross the middle of PREVIEW.
-16    Proof row 39: this line is wide enough to cross the middle of PREVIEW.
-17                                   Jump to bottom · ] ↓
+15    Proof row 39: this line is wide enough to cross the middle of PREVIEW.
+16                                   Jump to bottom · ] ↓
+17
 18  ❯  hold this draft
 19     now  shift+tab
 20  ╭──────────────────────────────────────────────────────────────────────────────╮
 21  │ Do you want to run this command?                                             │
 
 Back at tail
-15    Proof row 38: this line is wide enough to cross the middle of PREVIEW.
-16    Proof row 39: this line is wide enough to cross the middle of PREVIEW.
-17    Proof row 40: this line is wide enough to cross the middle of PREVIEW.
+15    Proof row 39: this line is wide enough to cross the middle of PREVIEW.
+16    Proof row 40: this line is wide enough to cross the middle of PREVIEW.
+17
 18  ❯  hold this draft
 19     now  shift+tab
 20  ╭──────────────────────────────────────────────────────────────────────────────╮

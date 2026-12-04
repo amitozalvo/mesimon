@@ -60511,3 +60511,12 @@ destination scroll after measuring the source layout.
 Cold review confirmed that machine preferences have always been JSON. The
 loader reads only `prefs.json`, and the doctor check covers the board's
 layout on its own and with a shared preference override.
+
+## Agent screen defaults to Horizon and cycles two styles (T-1762)
+
+Appearance cycles Horizon and Shoreline. Both reserve the seam row. The
+retired None path skipped that row even though most of the preview looked
+like Horizon. Machine and board `prefs.json` loaders normalize the old word
+to `horizon` for the next save. Agent screen follows the machine setting,
+and unknown preference words still round-trip. Tests cover the two choices,
+legacy loads and saves, and the preview at 107 and 120 columns.

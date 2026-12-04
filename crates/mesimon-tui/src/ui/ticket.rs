@@ -2,7 +2,6 @@
 
 pub(crate) mod answers;
 mod ground;
-use crate::prefs::AgentScreen;
 use ground::ScreenGround;
 use mesimon_core::board::{NoteMeta, Reason, SessionKind, SessionState, StopReason};
 use ratatui::layout::Rect;
@@ -862,13 +861,12 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             _ => 0,
         };
         let content_h = if hybrid { body_h - grow } else { body_h - field_rows };
-        // Fit the pane under the two heading rows, even before its first
-        // capture. The local ask's extra lines only shorten the drawn zone.
+        // Fit the pane under the two heading rows and the seam, even before
+        // its first capture. The local ask's extra lines only shorten the drawn zone.
         if !boxed && (has_live_shot || sel.is_some_and(|s| s.kind.is_agent() && s.state.has_pane()))
         {
             let edge = u16::from(ground::has_tide(theme, &app.prefs));
-            let gap = u16::from(app.prefs.agent_screen != AgentScreen::None);
-            app.live_wish(left_w - edge, body_h.saturating_sub(2 + gap));
+            app.live_wish(left_w - edge, body_h.saturating_sub(3));
         }
         let rail = Rect {
             x: area.x + left_w + 3,
@@ -1547,8 +1545,8 @@ fn draw_preview(
         // the page ground, under the conversation as mesimon reads it. The
         // seam is where the pane's composer or dialog begins
         // (`Shot::anchor`); a dialog taller than the box moves it up, and
-        // the turn's end moves it back. A styled screen leaves a row
-        // between the conversation and the first of those pane rows.
+        // the turn's end moves it back. The screen edge takes one row
+        // between the conversation and the first pane row.
         word = Some("PREVIEW");
         lines.push(Line::default());
         lines.push(Line::default());
@@ -1574,9 +1572,8 @@ fn draw_preview(
         let trust_anchor =
             (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
         let shot = &page;
-        let gap = usize::from(app.prefs.agent_screen != AgentScreen::None);
         let pane_width = area.width - u16::from(ground::has_tide(theme, &app.prefs));
-        let zone_h = (area.height as usize).saturating_sub(lines.len() + gap);
+        let zone_h = (area.height as usize).saturating_sub(lines.len() + 1);
         // The screen as the page draws it (`Shot::view`): to its last row
         // with words or paint, an unpainted blank run as one row. The live
         // rows start at the seam and go down, the zone's height at
@@ -1685,7 +1682,7 @@ fn draw_preview(
             let (collapse, live_n) = fit(queued.as_ref().map_or(1, Vec::len));
             // Without a visible prompt the open ask sits above the dialog.
             // Keep its words and delivery row below the transcript, even
-            // without a decorative seam or preceding fade rows.
+            // without preceding fade rows.
             let (live_n, bare_rows) = if !closed
                 && !prompt_row.is_some_and(|p| view[view.len() - live_n..].contains(&p))
             {
@@ -1895,12 +1892,11 @@ fn draw_preview(
             *surface = Some(ground);
             // The decorative edge includes the seam and the filled margins.
             let right_margin = u16::from(ground::has_tide(theme, &app.prefs));
-            let seam = u16::from(gap > 0);
             app.live_rect.set(Some(Rect::new(
-                pane.x - seam,
-                pane.y - seam,
-                pane.width + seam + right_margin,
-                pane.height + seam,
+                pane.x - 1,
+                pane.y - 1,
+                pane.width + 1 + right_margin,
+                pane.height + 1,
             )));
             // No cursor in the pane's picture: the terminal's cursor blinks,
             // and a blinking cursor says "type here", which is true only

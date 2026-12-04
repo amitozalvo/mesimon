@@ -25,7 +25,6 @@ pub(super) struct ScreenGround {
     page: Color,
     edge: Background,
     terminal_background: Option<Color>,
-    seam: bool,
     tide: bool,
 }
 
@@ -45,7 +44,6 @@ impl ScreenGround {
             page: theme.bg.unwrap_or(Color::Reset),
             edge: if theme.has_colour() { edge } else { Background::Colour(Color::Reset) },
             terminal_background,
-            seam: prefs.agent_screen != AgentScreen::None,
             tide: has_tide(theme, prefs),
         }
     }
@@ -124,9 +122,7 @@ impl ScreenGround {
     }
 
     pub(super) fn paint_edge(&self, buf: &mut Buffer, grow: u16) {
-        if self.seam {
-            self.paint_seam(buf, None);
-        }
+        self.paint_seam(buf, None);
         for y in self.pane.y..self.pane.bottom() + grow {
             self.paint_sides(buf, y);
         }
@@ -279,7 +275,6 @@ mod tests {
                             assert_eq!(buf[(pane.right() + 1, y)], Cell::default());
                         }
                     }
-                    AgentScreen::None => unreachable!(),
                 }
                 assert!((21..29).all(|y| buf[(0, y)].symbol() == " "));
             }
