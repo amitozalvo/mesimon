@@ -588,6 +588,43 @@ fn displayed_colours(cell: &ratatui::buffer::Cell, fg: Color, bg: Color) -> (Col
 }
 
 #[test]
+fn pane_default_and_draft_are_visible_on_the_same_ansi_black_ground() {
+    use crate::live::{Live, Shot};
+
+    let (mut app, path) = app_live("ansi-black-preview", false);
+    app.theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    let rule = "─".repeat(78);
+    let raw =
+        format!("\x1b[97;40m{rule}\n{:<78}\n{rule}\x1b[0m\nPane default", "❯ Pane placeholder");
+    app.live = Some(Live::fixed(
+        uuid_n(31),
+        Shot {
+            rows: crate::live::parse(&raw),
+            cols: 78,
+            cursor: Some((2, 1)),
+            fg: Color::Black,
+            bg: Color::Rgb(255, 255, 255),
+        },
+    ));
+    ask_field_on(&mut app, ulid_n(3), "Local draft", false, false);
+    let frame = cells(&app, 120, 30);
+    let paint = |at| {
+        let cell: &ratatui::buffer::Cell = &frame[at];
+        (cell.symbol(), cell.fg, cell.bg, cell.modifier)
+    };
+    assert_eq!(
+        [paint((1u16, 28u16)), paint((4u16, 26u16))],
+        [
+            ("P", Color::White, Color::Black, Modifier::empty()),
+            ("L", Color::White, Color::Black, Modifier::empty()),
+        ]
+    );
+    assert_eq!(frame[(78, 28)].bg, Color::Black);
+    assert_eq!(frame[(78, 26)].bg, Color::Black);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn pane_default_and_draft_ink_follow_the_sample_across_theme_polarities() {
     use crate::live::{contrast, fixed_rgb, Live, Shot};
 

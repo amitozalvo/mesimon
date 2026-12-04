@@ -60396,6 +60396,7 @@ Mouse tips and the keyboard link walk use the rows actually drawn. The
 120×30 terminal-cell frames cover tail, one step up and tail again with
 both a normal live pane and a dialog-only capture with Ask open. The
 live pane, draft and delivery controls keep their rows.
+
 ## One sampled ground across the live preview (T-1750)
 
 The ticket page uses the input-and-below sample across the preview body,
@@ -60430,3 +60431,10 @@ body. Keycaps retain their own color pair. Closed, empty, and typed preview
 captures verify the rule, draft padding, and delivery row with both terminal
 and explicit reverse-video samples. The ordinary replay kept its cell symbols
 and colors, and the native captures were byte-identical before and after.
+
+### Keep ANSI black text visible on an ANSI black sample
+
+The shared preview ink path now uses bright ANSI white when both the ink
+and sampled ground use ANSI black. The 120×30 Graphite replay changed the
+unstyled pane text and local Ask draft from black on black to white on black
+at the same cells. The pane body still uses the original ANSI black sample.

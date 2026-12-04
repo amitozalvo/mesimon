@@ -96,6 +96,8 @@ impl ScreenGround {
         // needs to read on the sampled surface.
         const READABLE: f32 = 4.5;
         let (ink, minimum) = match authored.unwrap_or(self.foreground) {
+            // The matching ANSI black selectors collide regardless of the terminal palette.
+            Color::Black if self.edge == Background::Colour(Color::Black) => return Color::White,
             Color::Reset if matches!(self.edge, Background::Colour(bg) if bg != Color::Reset) => {
                 (theme.rest.base, READABLE)
             }
