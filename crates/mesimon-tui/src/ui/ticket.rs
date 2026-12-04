@@ -975,12 +975,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 // whole with its question: the words, then the delivery
                 // row, over the pane's rows the seam left there.
                 let field_y = if c.bare {
-                    let anchor = if app.prefs.screen.style != AgentScreen::None {
-                        body_y + used as u16
-                    } else {
-                        field_y
-                    };
-                    anchor.saturating_sub(1 + u16::from(delivery)).max(body_y)
+                    (body_y + used as u16).saturating_sub(1 + u16::from(delivery)).max(body_y)
                 } else {
                     field_y
                 };
@@ -1678,10 +1673,9 @@ fn draw_preview(
             );
             let (collapse, live_n) = fit(queued.as_ref().map_or(1, Vec::len));
             // Without a visible prompt the open ask sits above the dialog.
-            // Keep its words and delivery row below the decorative seam, even
-            // when the dialog fills the pane or has no preceding fade rows.
-            let (live_n, bare_rows) = if gap > 0
-                && !closed
+            // Keep its words and delivery row below the transcript, even
+            // without a decorative seam or preceding fade rows.
+            let (live_n, bare_rows) = if !closed
                 && !prompt_row.is_some_and(|p| view[view.len() - live_n..].contains(&p))
             {
                 let rows = usize::from(editor_rows).min(zone_h);
@@ -1740,7 +1734,14 @@ fn draw_preview(
         // reads into the pane rather than hanging under the heading; two
         // rows or fewer is a heading over nothing.
         if top_n >= 2 {
-            let transcript_end = lines.len() + top_n;
+            // Keep a separate control row once the conversation overflows.
+            // Reserve it at the tail too, so scrolling never changes the
+            // window's capacity and links only occupy rows the pager drew.
+            let pill_row = has_conversation
+                && app.rail_hand().is_none()
+                && doc.as_ref().is_some_and(|(_, rows, _)| rows.len() > top_n);
+            let transcript_room = top_n - usize::from(pill_row);
+            let transcript_end = lines.len() + transcript_room;
             let hand_window = if let Some((key, rows, true)) = &doc {
                 let span = picked.clone();
                 let viewport = span.is_none().then_some(HandViewport {
@@ -1749,7 +1750,7 @@ fn draw_preview(
                     bottom_aligned: true,
                     heading_gap: has_conversation,
                 });
-                reveal_hand(app, rec.ticket, *key, top_n, false, viewport, |id| {
+                reveal_hand(app, rec.ticket, *key, transcript_room, false, viewport, |id| {
                     hand_run(app, rec.id, id).or(span)
                 })
             } else {
@@ -1774,7 +1775,7 @@ fn draw_preview(
                     // (T-1601).
                     let vis = arriving(app, *key, rows.len(), width + GUTTER.len());
                     revealing = vis < rows.len();
-                    let budget = hand_window.map_or(top_n, |w| w.budget);
+                    let budget = hand_window.map_or(transcript_room, |w| w.budget);
                     let (mut shown, at) = if has_conversation {
                         transcript_window(app, rec, *key, &rows[..vis], budget, true, &mut lines)
                     } else {
@@ -1786,8 +1787,10 @@ fn draw_preview(
                             block_words(app, rec.id, *key, rows.len(), last);
                         }
                     }
-                    let y = area.y + transcript_end as u16 - 1;
-                    pill = foot_pill(app, rec.id, *key, vis, area.width as usize).map(|p| (y, p));
+                    let y = area.y + transcript_end as u16;
+                    pill = foot_pill(app, rec.id, *key, vis, area.width as usize)
+                        .filter(|_| pill_row)
+                        .map(|p| (y, p));
                     (shown, true)
                 }
                 Some((key, rows, false)) => {
@@ -1795,8 +1798,10 @@ fn draw_preview(
                 }
                 None => (Vec::new(), true),
             };
-            let pad = hand_window
-                .map_or_else(|| if reclaimed { 0 } else { top_n - shown.len() }, |w| w.pad);
+            let pad = hand_window.map_or_else(
+                || if reclaimed { 0 } else { transcript_room - shown.len() },
+                |w| w.pad,
+            );
             // The conversation's rows are where a ticket key's tip hangs
             // (T-1576): the window, over the pane's rows, under the heading.
             // Not while rows are still coming in: the frame after has them.
@@ -1828,7 +1833,7 @@ fn draw_preview(
             lines[0] = heading(w, sub);
         }
         f.render_widget(Paragraph::new(lines), area);
-        if let Some((y, p)) = pill.take().filter(|_| app.rail_hand().is_none()) {
+        if let Some((y, p)) = pill.take() {
             draw_foot_pill(f, app, area, y, p);
         }
         let foot_y = area.bottom() - drawn_n as u16;
@@ -5172,8 +5177,8 @@ fn unseen(messages: &[crate::transcript::Message], mark: (u64, usize)) -> usize 
     n
 }
 
-/// Draws `pill` centred on row `y` of `area`, over what the zone drew
-/// there, and makes it the `end` key for the mouse. Under the pointer its
+/// Draws `pill` centred on its own row and records the preview's jump
+/// action for the mouse. Under the pointer its
 /// ground lightens, as Claude Code's does (`Theme::pill`).
 fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'static>) {
     let width = (super::spans_width(&pill.spans) as u16).min(area.width);
@@ -5184,11 +5189,6 @@ fn draw_foot_pill(f: &mut Frame, app: &App, area: Rect, y: u16, pill: Line<'stat
             .pointer
             .get()
             .is_some_and(|(x, y)| rect.contains(ratatui::layout::Position { x, y }));
-    // The occupied cells belong to the button, including any link marks
-    // from the transcript passing behind it.
-    for x in rect.left()..rect.right() {
-        f.buffer_mut()[(x, y)].reset();
-    }
     f.render_widget(Paragraph::new(pill.style(app.theme.pill(hovered))), rect);
     app.hits.borrow_mut().record(rect, crate::mouse::Target::PreviewEnd);
 }

@@ -381,30 +381,13 @@ fn live_jump_pill_stays_at_the_foot_over_long_blank_and_short_rows() {
         let frame = frame_at(&mut app, step).0;
         let (row, foot) = live_pill(&app, &frame, "Jump to bottom");
         positions.push((row + 1, foot + 1));
-        content.push(frame[foot].chars().take(20).collect::<String>().trim().to_owned());
+        content.push(frame[foot - 1].chars().take(20).collect::<String>().trim().to_owned());
         app.preview.scroll(1);
     }
     assert!(content.iter().any(|s| s.starts_with("T-1 Long")));
     assert!(content.iter().any(|s| s.starts_with("Short")));
     assert!(content.iter().any(String::is_empty));
-    assert!(positions.iter().all(|&(row, foot)| row == foot), "{positions:?}");
-
-    app.preview.jump(0);
-    let frame = frame_at(&mut app, 7).0;
-    let (row, _) = live_pill(&app, &frame, "Jump to bottom");
-    let left = frame[row].find("T-1").unwrap() as u16;
-    let covered = left + "T-1 Long row 00: review the sample at ".len() as u16;
-    app.pointer.set(Some((left, row as u16)));
-    frame_at(&mut app, 8);
-    assert!(app.tip_pointed.borrow().is_some(), "the exposed link still has a hitbox");
-    app.pointer.set(Some((covered, row as u16)));
-    frame_at(&mut app, 9);
-    assert!(app.tip_pointed.borrow().is_none(), "the covered link cannot hang a tip");
-    assert!(matches!(
-        app.hits.borrow().at(covered, row as u16),
-        crate::mouse::Hit::Spot(spot) if spot.target == crate::mouse::Target::PreviewEnd
-    ));
-    app.pointer.set(None);
+    assert_eq!(positions, vec![(26, 26); 6]);
 
     ask_field(&mut app, "hold this draft", false);
     app.preview.jump(0);
@@ -462,6 +445,101 @@ fn live_jump_pill_stays_at_the_foot_while_new_rows_arrive() {
 }
 
 #[test]
+fn live_jump_pill_has_its_own_row_above_a_dialog_draft_without_agent_screen() {
+    use crate::{
+        mouse::{Hit, Target},
+        prefs::AgentScreen,
+    };
+
+    let words = (1..=40)
+        .map(|n| format!("Proof row {n}: this line is wide enough to cross the middle of PREVIEW."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mut app, path) =
+        page_on("live-pill-bare-draft", &claude("user", &words), SessionKind::Claude, true);
+    let mut shot = live_shot(true);
+    let dialog = shot.rows.iter().position(|row| row.text.starts_with('╭')).unwrap();
+    shot.rows.drain(..dialog);
+    assert!(shot.prompt_row().is_none());
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+    app.seed_pref(|prefs| {
+        prefs.mouse = true;
+        prefs.screen.style = AgentScreen::None;
+    });
+    ask_field(&mut app, "hold this draft", false);
+    frame_at(&mut app, 0);
+    app.preview.jump(0);
+    let frame = frame_at(&mut app, 1).0;
+    let draft = spot_of(&frame, "hold this draft");
+    let delivery = spot_of(&frame, "now  shift+tab");
+    let delivery_hit = app.hits.borrow().at(44, delivery.1);
+    assert!(
+        !matches!(delivery_hit, Hit::Spot(hit) if hit.target == Target::PreviewEnd),
+        "row {} on the delivery control has an invisible jump target: {frame:#?}",
+        delivery.1 + 1
+    );
+    let button = spot_of(&frame, "Jump to bottom");
+    assert_eq!((button.1 + 1, draft.1 + 1, delivery.1 + 1), (17, 18, 19));
+    assert!(
+        matches!(app.hits.borrow().at(44, button.1), Hit::Spot(hit) if hit.target == Target::PreviewEnd)
+    );
+    click(&mut app, (44, delivery.1));
+    assert_eq!(app.preview.view.get().offset, 0);
+    for ms in 2..=6 {
+        app.preview.scroll(1);
+        let frame = frame_at(&mut app, ms).0;
+        assert_eq!(spot_of(&frame, "Jump to bottom"), button);
+        assert_eq!(spot_of(&frame, "hold this draft"), draft);
+        assert_eq!(spot_of(&frame, "now  shift+tab"), delivery);
+        assert!(
+            matches!(app.hits.borrow().at(44, button.1), Hit::Spot(hit) if hit.target == Target::PreviewEnd)
+        );
+    }
+    click(&mut app, (44, button.1));
+    let frame = frame_at(&mut app, 7).0;
+    assert!(row_of(&frame, "Proof row 40").is_some());
+    assert!(row_of(&frame, "Jump to bottom").is_none());
+    assert!(
+        !matches!(app.hits.borrow().at(44, button.1), Hit::Spot(hit) if hit.target == Target::PreviewEnd)
+    );
+    assert_eq!(spot_of(&frame, "hold this draft"), draft);
+    assert_eq!(spot_of(&frame, "now  shift+tab"), delivery);
+    assert!(
+        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "hold this draft")
+    );
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn live_jump_pill_never_leaves_an_invisible_link_in_the_keyboard_walk() {
+    let words = (1..=40)
+        .map(|n| match n {
+            18 => "Review the exposed T-1.".to_owned(),
+            19 => "T-1 Long row 6: review the sample at T-2 and replay the window.".to_owned(),
+            _ => format!("Review row {n}."),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mut app, path) =
+        page_on("live-pill-hidden-link", &claude("user", &words), SessionKind::Claude, true);
+    frame_at(&mut app, 0);
+    app.preview.jump(0);
+    let top = frame_at(&mut app, 1).0;
+    assert!(row_of(&top, "Review the exposed T-1.").is_some());
+    assert!(row_of(&top, "T-2 and replay").is_none());
+    next_link(&mut app);
+    assert_eq!(app.page_cursor_link().unwrap().text, "T-1");
+
+    app.let_go_link();
+    app.preview.scroll(1);
+    let scrolled = frame_at(&mut app, 2).0;
+    assert!(row_of(&scrolled, "T-2 and replay").is_some());
+    next_link(&mut app);
+    assert_eq!(app.page_cursor_link().unwrap().text, "T-2");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_tip_is_not_hung_from_rows_still_coming_in() {
     let jsonl = claude("user", "fix it") + &claude("assistant", "Looking at T-3.");
     let (mut app, path) = page_on("arrive-tip", &jsonl, SessionKind::Claude, true);
@@ -475,7 +553,7 @@ fn a_tip_is_not_hung_from_rows_still_coming_in() {
     frame_at(&mut app, 1_000 + LINE_MS * MAX_STEPS as u64);
     let drawn = words(&app).expect("the frame after has them");
     assert_eq!(drawn.y + 1, rest.y, "overflow uses the space under PREVIEW");
-    assert_eq!(drawn.bottom(), rest.bottom());
+    assert_eq!(drawn.bottom() + 1, rest.bottom(), "the control row sits below the transcript");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

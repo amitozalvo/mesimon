@@ -17898,7 +17898,7 @@ fn the_conversation_wears_a_jump_pill_above_its_foot() {
     app.preview.request.set(Some((key, 0)));
     let lines = render(&app, 120, 30);
     let row = lines.iter().position(|l| l.contains("Jump to bottom · ] ↓")).expect("the pill");
-    // Centred on the zone, over the conversation's last row, above the pane.
+    // Centred on the zone between the conversation and the pane.
     let x = lines[row].find("Jump").map(|b| lines[row][..b].chars().count()).expect("x");
     let live = app.live_rect.get().expect("the window");
     let pill_w = " Jump to bottom · ] ↓ ".chars().count();
@@ -18147,7 +18147,8 @@ fn the_fade_never_repeats_the_conversation() {
     let zone = |l: &String| l.chars().take(88).collect::<String>();
     assert!(zone(&lines[spin - 1]).trim().is_empty(), "a blank parts it from the conversation");
     assert!(zone(&lines[spin - 2]).trim().is_empty(), "the seam above the fade");
-    assert!(lines[spin - 3].contains("187×52"), "the conversation rests over it: {lines:#?}");
+    assert!(zone(&lines[spin - 3]).trim().is_empty(), "the reserved jump row");
+    assert!(lines[spin - 4].contains("187×52"), "the conversation rests over it: {lines:#?}");
 
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
@@ -18171,7 +18172,6 @@ fn a_link_paged_away_is_let_go_and_tab_starts_on_screen() {
     assert!(app.page_cursor_link().is_some(), "the visible link");
     let mut lines = render(&app, 120, 30);
     for _ in 0..app.preview.view.get().max {
-        // The foot pill can cover part of a link on the last visible row.
         if !lines.iter().any(|l| l.contains("Research is mostly done")) {
             break;
         }
@@ -18239,7 +18239,8 @@ fn on_a_codex_pane_the_field_is_typed_on_its_prompt_row() {
     assert!(lines[at - 1].contains("Worked for 8s"), "{lines:#?}");
     assert!(lines[at - 3].contains("Hi! 👋"), "the pane's words over its box: {lines:#?}");
     assert!(lines[at - 4].chars().take(88).all(char::is_whitespace), "the seam");
-    assert!(lines[at - 5].contains("187×52"), "the conversation rests on the pane: {lines:#?}");
+    assert!(lines[at - 5].chars().take(88).all(char::is_whitespace), "the reserved jump row");
+    assert!(lines[at - 6].contains("187×52"), "the conversation rests on the pane: {lines:#?}");
     ask_field(&mut app, "summarise the ticket", false);
     let open = render(&app, 120, 30);
     // Open, the field is on the `›` row between the page's rules, the

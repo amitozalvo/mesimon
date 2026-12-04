@@ -3,11 +3,10 @@
  IN PROGRESS for >1y ∙ created >1y ago
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
-
-   claude                                                                                 ⠋ ✻ claude               >1y
-   The research is at https://mesimon.dev/research for the long version.                  ◦ $ bash                 >1y
-                                                                                           x sleep
-   you
+   claude
+   The research is at https://mesimon.dev/research for the long version.                  ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
+   you                                                                                     x sleep
  ❯ And the key?
 
    claude
@@ -18,6 +17,7 @@
    The goldens did n╰─── ^click open ──╯
 
    Nothing else changed in the keys.
+
 
 
  ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law

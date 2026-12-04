@@ -60324,3 +60324,19 @@ revealed rows below, and clears when it reaches the end. At 120×30 the live
 reproduction previously alternated between rows 5 and 26 and lost the
 button during a reveal. The focused checks pin it on row 26 while the pane
 geometry holds and exercise the click with an open draft.
+
+### Keep the live jump row out of the draft and link walk
+
+With Agent screen None and a dialog-only capture, the live Ask delivery
+row covered the jump label while its mouse target survived. A link under
+the button also remained in the keyboard walk because the pager counted
+the occluded row. The live preview now reserves one separate control row
+when its transcript would overflow. That row stays reserved at the tail,
+and text, mouse tips, and the keyboard walk use the remaining rows.
+A dialog's draft and delivery rows are reserved in every screen style.
+
+At 120×30, the normal live fixture keeps the button at row 26 over six
+scroll positions. With the dialog and an open draft, the button, draft
+and delivery controls stay on rows 17, 18 and 19 across six positions.
+The button reaches the tail without moving the draft. Ctrl+N skips T-2
+until its row scrolls into view, and T-1 remains selectable.
