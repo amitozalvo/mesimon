@@ -185,9 +185,9 @@ impl App {
             {
                 return false;
             }
-            let sheet = self.answers.sheet.as_mut().unwrap();
+            let sheet = self.answers.sheet.as_mut().expect("sheet_hand found the paste target");
             let note = sheet.note_edit.is_some();
-            let (field, images) = sheet.picture_field().unwrap();
+            let (field, images) = sheet.picture_field().expect("live typing sheet has a field");
             self.status = if *field != buffer {
                 CHANGED.into()
             } else if let (true, Ok(Pasted::Text(text))) = (note, &result) {

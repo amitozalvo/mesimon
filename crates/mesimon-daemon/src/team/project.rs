@@ -431,7 +431,7 @@ mod tests {
         let SharedObject::Columns(c) = &objects[&columns_id()].object else { panic!() };
         let first = c.columns.iter().find(|x| x.name == board.columns[0].name).unwrap();
         assert!(first.requires_ticked);
-        assert_eq!(first.blocked_tags, [hold.clone()]);
+        assert_eq!(first.blocked_tags, std::slice::from_ref(&hold));
         assert!(c.columns.len() <= board.columns.len());
         assert!(!serde_json::to_string(c).unwrap().contains("worktree"), "how agents run stays");
         assert!(matches!(&objects[&board_id()].object, SharedObject::Board(b) if b.next_key == 12));

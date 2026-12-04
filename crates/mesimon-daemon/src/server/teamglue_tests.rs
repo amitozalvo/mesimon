@@ -2683,7 +2683,7 @@ fn group_nine_refuses_entry_in_either_record_order_and_group_ten_stays_local() {
             assert_eq!(b.d.team_receive_record(rules), ApplyOutcome::Deferred);
             b.restart_state();
             let mut settings = b.d.board.column(&column).unwrap().settings.clone();
-            assert_eq!(settings.blocked_tags, [private.clone()]);
+            assert_eq!(settings.blocked_tags, std::slice::from_ref(&private));
             settings.collapsed = true;
             assert!(matches!(
                 b.d.set_column_settings(&column, settings),

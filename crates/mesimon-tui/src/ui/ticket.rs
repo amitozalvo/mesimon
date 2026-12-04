@@ -2019,11 +2019,9 @@ fn draw_preview(
                 let (mut shown, at) =
                     transcript_window(app, rec, key, &rows[..vis], room, &mut lines);
                 let first_y = area.y + lines.len() as u16;
-                if !revealing {
-                    if at + shown.len() == rows.len() {
-                        if let Some(last) = shown.last_mut() {
-                            block_words(app, rec.id, key, rows.len(), last);
-                        }
+                if !revealing && at + shown.len() == rows.len() {
+                    if let Some(last) = shown.last_mut() {
+                        block_words(app, rec.id, key, rows.len(), last);
                     }
                 }
                 let drawn = !shown.is_empty();

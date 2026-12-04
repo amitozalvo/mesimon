@@ -1026,10 +1026,10 @@ impl App {
         if typing && crate::keys::to_key_text(code, mods) == Some(Key::Ctrl('v')) {
             if self.ctx().answer_pictures {
                 let mut sheet = s;
-                let buffer = sheet.typing().unwrap().clone();
+                let buffer = sheet.typing().expect("live typing sheet has an active field").clone();
                 self.start_field_paste(Landing::Hand {
                     operation: sheet.operation,
-                    scope: self.sheet_scope().unwrap(),
+                    scope: self.sheet_scope().expect("sheet_hand found the active sheet"),
                     step: sheet.step,
                     buffer,
                 });
