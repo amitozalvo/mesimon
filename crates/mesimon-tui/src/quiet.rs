@@ -203,6 +203,15 @@ impl<W: Write> Backend for Quiet<W> {
         self.at = None;
         let mut cells: Vec<(u16, u16, Cell)> = Vec::new();
         for (x, y, cell) in covered_first(content) {
+            if crate::rich::is_block_ref(cell) {
+                // Paint the spare column first. It stays blank if the literal
+                // advances one column, and the glyph covers it if it advances
+                // two. The next diff coordinate is at least two columns from
+                // the glyph, so Crossterm repositions before painting there.
+                let mut spare = cell.clone();
+                spare.set_symbol(" ").set_diff_option(ratatui::buffer::CellDiffOption::None);
+                cells.push((x + 1, y, spare));
+            }
             if self.shadow.get(&(x, y)).is_some_and(|was| only_underline_colour_differs(was, cell))
             {
                 let mut bare = cell.clone();
@@ -501,7 +510,15 @@ mod tests {
     /// places the cursor, any other CSI is ignored, a glyph fills as many
     /// columns as it is wide and moves the cursor past all of them, and a
     /// write into either half of a wide glyph erases the whole of it.
-    fn play(bytes: &str, (width, height): (usize, usize)) -> Vec<String> {
+    fn play(bytes: &str, size: (usize, usize)) -> Vec<String> {
+        play_with_block_width(bytes, size, 1)
+    }
+
+    fn play_with_block_width(
+        bytes: &str,
+        (width, height): (usize, usize),
+        block_width: usize,
+    ) -> Vec<String> {
         use unicode_segmentation::UnicodeSegmentation;
         // A covered column is "": the row's concatenation is what shows.
         let mut grid = vec![vec![" ".to_string(); width]; height];
@@ -520,7 +537,11 @@ mod tests {
             }
             let run = rest.find('\x1b').unwrap_or(rest.len());
             for g in rest[..run].graphemes(true) {
-                let w = unicode_width::UnicodeWidthStr::width(g).max(1);
+                let w = if matches!(g, "▁" | "▂") {
+                    block_width
+                } else {
+                    unicode_width::UnicodeWidthStr::width(g).max(1)
+                };
                 let row = &mut grid[y];
                 if row[x].is_empty() {
                     row[x - 1] = " ".into();
@@ -561,7 +582,6 @@ mod tests {
     #[test]
     fn a_transcript_block_at_the_right_edge_repaints_without_moving_its_neighbour() {
         use ratatui::widgets::Paragraph;
-        use unicode_width::UnicodeWidthStr;
 
         let (mut terminal, tty) = term();
         let theme = crate::theme::Theme::new(
@@ -569,21 +589,25 @@ mod tests {
             crate::theme::Profile::TrueColor,
         );
         let mut seen = String::new();
-        for (source, expected) in [
-            ("previous edge `▂`", "edge U+2582|"),
-            ("previous edge `▁`", "edge U+2581|"),
-            ("previous edge", "edge       |"),
+        for (source, narrow, wide) in [
+            ("previous edgeword XY", "edgeword XY|", "edgeword XY|"),
+            ("previous edgeword `▂`", "edgeword ▂ |", "edgeword ▂|"),
+            ("previous edgeword `▁`", "edgeword ▁ |", "edgeword ▁|"),
+            ("previous edgeword", "edgeword   |", "edgeword   |"),
+            ("previous edge `▂`, a", "edge ▂ , a |", "edge ▂, a |"),
+            ("previous edge `▁`, b", "edge ▁ , b |", "edge ▁, b |"),
         ] {
             let rows = crate::rich::render_all(source, 11, &theme, crate::rich::Newline::Space);
-            assert_eq!(expected.width_cjk(), 12);
             draw(&mut terminal, |f| {
                 f.render_widget(Paragraph::new(rows), Rect::new(0, 0, 11, 2));
                 f.render_widget("|", Rect::new(11, 0, 1, 1));
                 f.render_widget("|", Rect::new(11, 1, 1, 1));
+                crate::rich::finish_block_refs(f.buffer_mut());
             })
             .unwrap();
             seen += &tty.take();
-            assert_eq!(play(&seen, (12, 2)), ["previous   |", expected]);
+            assert_eq!(play(&seen, (12, 2)), ["previous   |", narrow]);
+            assert_eq!(play_with_block_width(&seen, (12, 2), 2), ["previous   |", wide]);
         }
     }
 

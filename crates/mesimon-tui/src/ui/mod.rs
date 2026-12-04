@@ -141,6 +141,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     // A ticket key's tip (T-1576), last: no hint is scraped from it, no
     // spot is recorded on it, and no selection copies it.
     tip::paint(f, app, &marks);
+    crate::rich::finish_block_refs(f.buffer_mut());
 }
 
 fn draw_screen(f: &mut Frame, app: &App) {

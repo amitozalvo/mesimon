@@ -60340,3 +60340,20 @@ scroll positions. With the dialog and an open draft, the button, draft
 and delivery controls stay on rows 17, 18 and 19 across six positions.
 The button reaches the tail without moving the draft. Ctrl+N skips T-2
 until its row scrolls into view, and T-1 remains selectable.
+### Show the two block shapes in the conversation
+
+The owner's second screenshot showed the code-point labels wherever the
+reply named the shapes. A standalone inline lower-eighth or lower-quarter
+reference now occupies two layout cells. The backend paints the spare cell
+before the literal glyph. A one-cell terminal leaves that spare as padding;
+a two-cell terminal covers it. The diff owns both cells, so replacing a
+reference repaints its old extent and keeps the adjacent punctuation and
+frame in their columns. An overlay that takes the spare cell leaves a cut
+mark. Commands, fences and prose continue through the ordinary cell scrub.
+
+This avoids measuring width from terminal identity or adding a startup
+query. The two-cell reservation adds one blank on narrower terminals. A
+multiplexer and its outer client can still disagree about width when the
+multiplexer redraws from its own grid. The regressions replay the backend's
+bytes at both widths and check the native reply, code emphasis, wrap,
+selected source and whole-message copy.

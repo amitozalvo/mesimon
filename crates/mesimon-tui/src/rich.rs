@@ -30,8 +30,10 @@
 //! footnotes, setext headings, indented code and HTML (bar `<br>`) are not.
 
 use std::borrow::Cow;
+use std::num::NonZeroU16;
 
 use mesimon_core::text::{is_cell_hazard, scrub_cells};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
@@ -478,6 +480,8 @@ struct Emph {
     /// Original inline-code boundaries survive selection-style splits.
     code_start: bool,
     code_end: bool,
+    /// A standalone lower block whose terminal advance can be one or two cells.
+    block_ref: bool,
     /// `~~struck~~` — dead text, said with value (dim3), never SGR 9.
     dead: bool,
     /// Supporting wake qualifier (`dim2` under `Role::Wake`).
@@ -1273,7 +1277,9 @@ fn inline(s: &str, selected: Option<&mesimon_core::links::Found>) -> Vec<Run> {
                         .filter(|&c| is_cell_hazard(c) && text.len() == c.len_utf8());
                     // A code span naming one glyph keeps a readable label.
                     // Commands and links are matched against the source.
-                    let mut runs = if let Some(glyph) = glyph {
+                    let mut runs = if let Some(glyph @ ('▁' | '▂')) = glyph {
+                        vec![Run { text: glyph.to_string(), emph: Emph { block_ref: true, ..e } }]
+                    } else if let Some(glyph) = glyph {
                         vec![Run { text: format!("U+{:04X}", u32::from(glyph)), emph: e }]
                     } else if let Some(command) = mesimon_core::links::inline_command(&text) {
                         command_runs(&text, &command, e, selected)
@@ -1608,11 +1614,56 @@ fn natural(ws: &[Word]) -> usize {
         .unwrap_or(0)
 }
 
+// Each internal marker is a single two-cell grapheme so wrapping, clipping
+// and overlays use the same reservation. Source scrubbing removes variation
+// selectors, so these markers can only come from an inline block reference.
+const EIGHTH_BLOCK_SLOT: &str = "一\u{fe00}";
+const QUARTER_BLOCK_SLOT: &str = "二\u{fe00}";
+const BLOCK_WIDTH: NonZeroU16 = NonZeroU16::new(2).unwrap();
+
+/// The literal symbol in a reserved slot, scoping the exception to layout.
+pub(crate) fn block_symbol(slot: &str) -> Option<&'static str> {
+    match slot {
+        EIGHTH_BLOCK_SLOT => Some("▁"),
+        QUARTER_BLOCK_SLOT => Some("▂"),
+        _ => None,
+    }
+}
+
+/// Resolve the two-cell layout slots after overlays and before the diff.
+pub(crate) fn finish_block_refs(buf: &mut Buffer) {
+    let width = usize::from(buf.area.width);
+    if width == 0 {
+        return;
+    }
+    for row in buf.content.chunks_exact_mut(width) {
+        for x in 0..row.len() {
+            let Some(symbol) = block_symbol(row[x].symbol()) else { continue };
+            if row.get(x + 1).is_some_and(|next| next.symbol() == " ") {
+                row[x].set_symbol(symbol).set_diff_option(CellDiffOption::ForcedWidth(BLOCK_WIDTH));
+                row[x + 1].set_diff_option(CellDiffOption::Skip);
+            } else {
+                // A late overlay or a clipped viewport took the second column.
+                row[x].set_symbol("~");
+            }
+        }
+    }
+}
+
+pub(crate) fn is_block_ref(cell: &Cell) -> bool {
+    cell.diff_option == CellDiffOption::ForcedWidth(BLOCK_WIDTH)
+        && matches!(cell.symbol(), "▁" | "▂")
+}
+
 fn words(runs: &[Run], paint: &Paint) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
     let mut open = false; // is the last word still being extended?
     for r in runs {
-        let text = cell_text(&r.text);
+        let text = if r.emph.block_ref {
+            Cow::Borrowed(if r.text == "▁" { EIGHTH_BLOCK_SLOT } else { QUARTER_BLOCK_SLOT })
+        } else {
+            cell_text(&r.text)
+        };
         if text.is_empty() {
             continue;
         }

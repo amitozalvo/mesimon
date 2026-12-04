@@ -3064,7 +3064,9 @@ fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
         let body = &rows[start..=end];
         assert!(body.iter().any(|row| row.contains("darker indigo.")), "{}", shown());
         assert!(
-            !body.iter().any(|row| row.contains(['`', '*', '▂', '▁', '\u{1b}', '\u{202e}'])),
+            !body.iter().any(|row| {
+                row.contains(['`', '*', '\u{1b}', '\u{202e}']) || row.contains("U+258")
+            }),
             "{}",
             shown()
         );
@@ -3075,19 +3077,22 @@ fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
                 for (at, _) in row.match_indices(word) {
                     let x = row[..at].width() as u16;
                     cells.extend(
-                        (x..x + word.len() as u16).map(|x| &frame[(x, (start + y) as u16)]),
+                        (x..x + word.width() as u16).map(|x| &frame[(x, (start + y) as u16)]),
                     );
                 }
             }
             assert!(!cells.is_empty(), "{word:?} missing in {}", shown());
             cells
         };
-        let quarters = cells_of("U+2582");
-        assert_eq!(quarters.len(), 18, "{}", shown());
+        let quarters = cells_of("▂");
+        let eighths = cells_of("▁");
+        assert_eq!(quarters.len(), 3, "{}", shown());
+        assert_eq!(eighths.len(), 1, "{}", shown());
+        assert!(quarters.iter().chain(&eighths).all(|cell| crate::rich::is_block_ref(cell)));
         assert!(quarters.iter().all(|cell| cell.bg == code_bg), "{}", shown());
-        assert!(quarters[..6].iter().all(|cell| cell.modifier.contains(Modifier::BOLD)));
-        assert!(quarters[6..].iter().all(|cell| !cell.modifier.contains(Modifier::BOLD)));
-        for word in ["U+2581", "SESSIONS"] {
+        assert!(quarters[0].modifier.contains(Modifier::BOLD));
+        assert!(quarters[1..].iter().all(|cell| !cell.modifier.contains(Modifier::BOLD)));
+        for word in ["▁", "SESSIONS"] {
             assert!(cells_of(word).iter().all(|cell| cell.bg == code_bg), "{}", shown());
         }
         for word in ["lower", "repeated", "darker", "first."] {
@@ -11257,6 +11262,7 @@ fn test_no_drawn_structure() {
                             || ch == '▎'
                             || ch == '▋'
                             || ch == '░'
+                            || crate::rich::is_block_ref(&buf[(x, y)])
                             || on_perimeter(frames, x, y)
                             || mascot.as_ref().is_some_and(|d| d.glyph(x, y) == Some(ch))
                             || qr.is_some_and(|r| {

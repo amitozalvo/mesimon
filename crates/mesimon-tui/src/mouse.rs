@@ -364,7 +364,9 @@ pub(crate) fn paint_selection(
                 && buf[(x - 1, y)].symbol().width() > 1;
             let cell = &mut buf[(x, y)];
             if !tail {
-                row.push_str(cell.symbol());
+                row.push_str(
+                    crate::rich::block_symbol(cell.symbol()).unwrap_or_else(|| cell.symbol()),
+                );
             }
             cell.set_style(style);
         }
