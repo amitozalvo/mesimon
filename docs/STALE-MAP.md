@@ -60520,3 +60520,11 @@ like Horizon. Machine and board `prefs.json` loaders normalize the old word
 to `horizon` for the next save. Agent screen follows the machine setting,
 and unknown preference words still round-trip. Tests cover the two choices,
 legacy loads and saves, and the preview at 107 and 120 columns.
+
+## Prepare stable v0.1.0-beta.25 (T-1763, 2026-12-04)
+
+The stable cut starts at `20bbeba0` and includes all three beta.24 unstable
+builds. Stable keeps Teams opt-in and reads their persisted schemas. Its
+Appearance page offers Horizon and Shoreline, and Board view is per board.
+The warm-tree Clippy fixes are isolated in `d2d51425`. The offline lock
+update changed only the seven workspace versions.

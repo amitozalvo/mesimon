@@ -10,6 +10,106 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.25 — 2026-12-04
+
+### Upgrade
+
+- Existing boards open in this release. Typed asks use ticket schema 9.
+  Pending wakes for unconfirmed asks can use crown ledger schema 4, and
+  queued review wakes use ask queue schema 8. A column that blocks entry
+  by tag uses columns schema 12. Earlier builds leave newer files untouched.
+  `dialogs.json` remembers an open Claude plan or question during handover.
+  An optional session field remembers an agy plan review across park and wake.
+- Teams uses `team.json` schema 4. Update each computer you plan to link.
+  Sharing and computer linking are opt-in on Stable. Start the daemon with
+  `MESIMON_TEAMS=1` to enable them. Remote Control works independently.
+
+### Board and tickets
+
+- Press `C` to collect tickets and copy their keys in selection order.
+  While collecting, `c` or `C` toggles the current ticket. Collapsed columns
+  open to show collected tickets. Esc clears the collection.
+- In a column’s **Coming in › Block entry with tags** setting, choose tags
+  that should hold a ticket in place. Manual and automatic moves name the
+  blocking tag. Column settings also distinguish a local branch merge from
+  a pull request merged on the forge. Press `t` on a merged ticket to hold
+  its next commits for review.
+- **Settings › Appearance › Board view** selects this board’s layout.
+  **Agent screen** selects Horizon (the default) or Shoreline on this
+  computer. The live preview follows the pane’s background, with readable
+  dim text and reverse-video controls. The ticket title and inline rename
+  now share the title bar.
+- Point at a ticket key or walk to it with Ctrl+N or Ctrl+P to see its
+  title, column and age. Archived and possessive keys work too. Ctrl+click
+  or Alt+click opens the ticket. Pull request links show state and pipeline
+  on demand. Hovering over a note, hand or session keeps the current selection.
+- Conversations reveal new lines as they arrive, keep one thinking block
+  per turn and preserve your place as older history loads. `{` and `}`
+  scroll a quarter page. Press `]` or End, or click **Jump to bottom**, to
+  follow new words. Copied links and commands retain their source text.
+- Ticket age restarts when you wake a parked agent. Internal model switches
+  preserve it. Codex context compaction appears on the card and ticket page.
+  Stacked card moves follow the gutter, two-tag stripes stay readable and
+  notification banners display plain text. The testing mascot watches the
+  progress bar, and the hit animation ends on its puff of smoke.
+
+### Raised hands and the crown
+
+- Press Enter on a hand to choose an option or write an answer, `n` to add
+  a note to a choice, or Shift+Enter to ask for clarification. Paste a
+  picture into a written answer, clarification or ordinary choice or step
+  note. Draft pictures survive review of a revised ask. The hand stays in
+  view while you edit, while its reply travels and as the transcript grows.
+- Review proposed playbook, tier, default, column and tag changes from the
+  crown. Keep or skip each item and apply on the proposing computer. The
+  playbook editor takes 32 KiB and review shows text a trimmed preview
+  omitted. An applied proposal offers Undo until you dismiss its receipt.
+  The crowned ticket’s Notes also lets you create a missing playbook.
+- A waiting crown wake shows `↯`. After ten minutes the card explains what
+  is holding it. Work and review cards show the ask count, elapsed time and
+  estimated cost after three crown asks and 90 minutes without a landing.
+  Wake rows link to the tickets they name. The crown receives a worker’s
+  full hand explanation even when the card preview is shorter.
+- An open plan follows the source column’s end-of-turn rule and stays
+  answerable at its destination. Claude plans and questions survive daemon
+  handover. agy plan review survives a park and wake, and an agy startup
+  preserves other attached sessions. A failed turn or lost ask wakes the crown.
+- Board input follows the selected Codex thread, including after a failed
+  turn or empty resume. A refused prompt stays available to resend until
+  its own delivery is confirmed. A retry counts once. Hand delivery can
+  hold a merge while the answer is on its way to the original session.
+- `mesimon daemon stop --repo <path>` stops one board’s daemon. Multi-repo
+  pull request checks read the repositories the ticket worked in. Builds
+  from a ticket worktree show the version of its current commit. The agent
+  write gate protects Mesimon’s local state across supported transports.
+
+### Linked computers and Remote Control
+
+- Link up to three of your computers from **Sharing › Link my computer** or
+  with `mesimon link`. Compare the six characters on both screens before
+  confirming. Linked boards share column settings, tags, attachments,
+  playbooks, hands and session holders. A provisional offline ticket key
+  still finds its ticket after the board assigns its number.
+- A paired phone shows a linked board once and routes a ticket to the
+  computer that holds it. It remembers the holder across reloads, can keep
+  a send for a sleeping computer and drops removed computers. The terminal
+  opens a read-only session preview for remote-held tickets. Moves and
+  later edits survive concurrent changes, rejected updates and restarts.
+- In Remote Control Chat, select a hand above the composer to answer a
+  question, choose an option, clarify, acknowledge a notice or report a
+  step done. Supported pull request replies verify the current forge
+  revision. Review an uncertain delivery and explicitly resend one hand.
+  Setup proposals are applied on the proposing computer.
+- The hand bar steps through open requests and folds beside Send when the
+  keyboard opens. The header and Inbox surface tickets that need you.
+  Find reaches Sent, where refused sends can be copied or dismissed.
+  Accepting a Claude plan uses the dialog’s default row and checks whether
+  another agent holds the checkout.
+- Chat keeps your reading position, sent words and delivery ticks across
+  navigation. A confirmed dropped prompt is returned once, preserving a
+  newer draft and its pictures. Connection status stays in one strip.
+  New agent activity refreshes the board without a banner over your reading.
+
 ## v0.1.0-beta.24.unstable.3 — 2026-12-03
 
 ### Added
