@@ -17,7 +17,7 @@ fn blue_ticket_paints_to_the_preview_edges() {
     let preview = app.theme.bg.unwrap();
     let pane = app.live_rect.get().unwrap();
     let last = 152; // final preview column in the owner's 189-column frame
-    assert_eq!(pane.right(), last + 2);
+    assert_eq!(pane.right(), last + 1);
 
     let title = " TICKET (T-3) - Fix OSC-11 detection";
     let title_end = title.width() as u16;
@@ -50,7 +50,7 @@ fn blue_ticket_paints_to_the_preview_edges() {
         let fill = frame[(last - 1, y)].bg;
         assert_eq!(fill, background);
         assert_eq!(frame[(last, y)].bg, fill, "last full tmux cell y={y}");
-        assert_eq!(frame[(last + 1, y)].fg, fill, "Shoreline over the frame y={y}");
+        assert_eq!(frame[(last + 1, y)].symbol(), " ", "flat right edge y={y}");
         assert_eq!(frame[(last + 1, y)].bg, page);
         assert_eq!(frame[(last + 2, y)].bg, page);
         assert_eq!(frame[(0, y)].bg, background, "terminal margin y={y}");
@@ -158,14 +158,13 @@ fn golden_agent_screen_default_edges() {
             app.theme = Theme::new(flavor, Profile::TrueColor);
             let buf = cells(&app, 120, 30);
             let rect = app.live_rect.get().unwrap();
-            let edge = rect.right() - 1;
-            let glyphs: String =
-                (rect.x..rect.right()).map(|x| buf[(x, rect.y)].symbol()).collect();
+            let last = rect.right() - 1;
+            let edge = last + u16::from(style == AgentScreen::Shoreline);
+            let glyphs: String = (rect.x..=edge).map(|x| buf[(x, rect.y)].symbol()).collect();
             rows.push(format!("{}   seam |{}|", flavor.name(), glyphs));
             rows.push(
                 "row  left      5 from edge   last fill   edge (glyph, ink, background)".into(),
             );
-            let last = edge - u16::from(style == AgentScreen::Shoreline);
             for y in rect.y + 1..rect.bottom() {
                 let side = &buf[(edge, y)];
                 rows.push(format!(
@@ -202,6 +201,7 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
             let rect = app.live_rect.get().unwrap();
             assert_eq!(rect.y + 1, before.y);
             assert_eq!(rect.bottom(), before.bottom());
+            assert_eq!(rect.right(), before.right());
             for x in 0..120 {
                 assert_eq!(buf[(x, 29)], old[(x, 29)], "footer {profile:?} {x}");
             }
@@ -210,19 +210,11 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
                     assert_eq!(buf[(x, y)], old[(x, y)], "rail {profile:?} {x},{y}");
                 }
             }
-            let page = app.theme.bg.unwrap_or(Color::Reset);
             match profile {
                 Profile::TrueColor | Profile::Ansi256 => {
-                    let tide = style == AgentScreen::Shoreline;
-                    let end = rect.right() - u16::from(tide);
                     for y in rect.y + 1..rect.bottom() {
-                        for x in 0..end {
+                        for x in 0..rect.right() {
                             assert_eq!(buf[(x, y)].bg, Color::Reset);
-                        }
-                        if tide {
-                            assert_eq!(buf[(end, y)].bg, Color::Reset);
-                            assert_eq!(buf[(end, y)].fg, app.theme.selected_bg.unwrap_or(page));
-                            assert!(buf[(end, y)].modifier.contains(Modifier::REVERSED));
                         }
                     }
                 }
@@ -264,7 +256,7 @@ fn the_pane_fallback_fills_painted_and_empty_rows() {
             let marked_y = row("old surface");
             let default_y = row("pane default");
             let rect = app.live_rect.get().unwrap();
-            let last = rect.right() - if style == AgentScreen::Shoreline { 3 } else { 1 };
+            let last = rect.right() - 1;
             assert_eq!(default_y, marked_y + 2, "{bg:?} {style:?}");
             assert_eq!(frame[(1, default_y)].fg, fg);
             for x in 1..=last {
@@ -280,14 +272,19 @@ fn the_pane_fallback_fills_painted_and_empty_rows() {
 }
 
 #[test]
-fn sampled_input_fills_the_body_and_the_fixed_shoreline_edge() {
+fn sampled_input_fills_the_body_and_the_straight_shoreline_edge() {
     use crate::live::{Live, Shot};
     let (mut app, path) = app_live("codex-shoreline", false);
     app.seed_pref(|p| p.agent_screen = AgentScreen::Shoreline);
     let pane_bg = Color::Rgb(23, 25, 27);
     let text = format!("Codex message{}", " ".repeat(138));
     let transcript = format!("\x1b[48;2;40;39;55m{}\x1b[0m", vec![text; 6].join("\n"));
-    for flavor in [Flavor::Void, Flavor::Blue] {
+    for (flavor, width, height) in [
+        (Flavor::Void, 110, 30),
+        (Flavor::Blue, 110, 30),
+        (Flavor::Void, 189, 60),
+        (Flavor::Blue, 189, 60),
+    ] {
         app.theme = Theme::new(flavor, Profile::TrueColor);
         let outside = app.theme.selected_bg.unwrap();
         let page = app.theme.bg.unwrap();
@@ -310,7 +307,7 @@ fn sampled_input_fills_the_body_and_the_fixed_shoreline_edge() {
                 ..Default::default()
             };
             app.live = Some(Live::fixed(uuid_n(31), shot));
-            let frame = cells(&app, 189, 60);
+            let frame = cells(&app, width, height);
             let rect = app.live_rect.get().unwrap();
             let right = rect.right() - 1;
             let lines = lines_of(&frame);
@@ -319,7 +316,7 @@ fn sampled_input_fills_the_body_and_the_fixed_shoreline_edge() {
             let context_y = y_of("+ added");
             assert_eq!(lines[transcript_y as usize].find("Codex message"), Some(1));
             for y in [transcript_y, context_y, y_of("footer")] {
-                for x in 1..=151 {
+                for x in 1..right {
                     if y == context_y && (9..17).contains(&x) {
                         let cell = &frame[(x, y)];
                         assert!(cell.modifier.contains(Modifier::REVERSED));
@@ -348,14 +345,11 @@ fn sampled_input_fills_the_body_and_the_fixed_shoreline_edge() {
             }
             for y in rect.y + 1..rect.bottom() {
                 assert_eq!(frame[(0, y)].bg, bg, "{flavor:?} left y={y}");
-                assert_eq!(frame[(right - 1, y)].bg, bg, "{flavor:?} last fill y={y}");
-                let tooth = &frame[(right, y)];
-                if bg == Color::Reset {
-                    assert_eq!((tooth.fg, tooth.bg), (outside, bg));
-                    assert!(tooth.modifier.contains(Modifier::REVERSED));
-                } else {
-                    assert_eq!((tooth.fg, tooth.bg), (bg, outside));
-                }
+                assert_eq!(frame[(right, y)].bg, bg, "{flavor:?} last fill y={y}");
+                let edge = &frame[(right + 1, y)];
+                assert_eq!(edge.symbol(), " ", "{flavor:?} {width} columns y={y}");
+                assert_eq!(edge.bg, outside);
+                assert!(!edge.modifier.contains(Modifier::REVERSED));
             }
         }
     }

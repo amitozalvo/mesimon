@@ -60480,3 +60480,12 @@ When an asker changes a question to a decision or a decision to a question,
 **Your draft** uses the kind the person edited. **See the new ask** keeps those
 words and any decision note visible alongside a fresh editor. A previous
 choice or note cannot be submitted as the answer to the revised ask.
+
+## The live preview has a straight right edge (T-1757)
+
+Shoreline keeps the top wave and sampled fill through its right margin.
+The protruding side glyph was painted outside that
+margin. Removing that paint and excluding the extra cell from the preview
+bounds keeps tmux fitting and the last filled column in place. Cell tests
+cover narrow and wide Blue and Void previews with explicit and inherited
+backgrounds, plus the margin dimming under a selected hand.

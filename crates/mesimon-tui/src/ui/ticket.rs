@@ -1893,13 +1893,13 @@ fn draw_preview(
             }
             f.render_widget(Paragraph::new(raw), pane);
             *surface = Some(ground);
-            // Only the decorative edge reaches into the margin and divider.
-            let tide = u16::from(ground::has_tide(theme, &app.prefs));
+            // The decorative edge includes the seam and the filled margins.
+            let right_margin = u16::from(ground::has_tide(theme, &app.prefs));
             let seam = u16::from(gap > 0);
             app.live_rect.set(Some(Rect::new(
                 pane.x - seam,
                 pane.y - seam,
-                pane.width + seam + 2 * tide,
+                pane.width + seam + right_margin,
                 pane.height + seam,
             )));
             // No cursor in the pane's picture: the terminal's cursor blinks,

@@ -18,7 +18,6 @@ pub(super) fn has_tide(theme: &Theme, prefs: &Prefs) -> bool {
 }
 
 const LOWER: [char; 5] = [' ', '▁', '▂', '▃', '▄'];
-const LEFT: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
 
 pub(super) struct ScreenGround {
     pub(super) pane: Rect,
@@ -140,13 +139,7 @@ impl ScreenGround {
             let edge = recede(self.edge, theme);
             paint_margin(&mut buf[(self.pane.x - 1, y)], edge);
             if self.tide {
-                let right = self.pane.right();
-                paint_margin(&mut buf[(right, y)], edge);
-                if let Background::Colour(colour) = edge {
-                    if colour != Color::Reset {
-                        buf[(right + 1, y)].set_fg(colour);
-                    }
-                }
+                paint_margin(&mut buf[(self.pane.right(), y)], edge);
             }
         }
     }
@@ -172,14 +165,7 @@ impl ScreenGround {
     fn paint_sides(&self, buf: &mut Buffer, y: u16) {
         paint_margin(&mut buf[(self.pane.x - 1, y)], self.edge);
         if self.tide {
-            let right = self.pane.right();
-            paint_margin(&mut buf[(right, y)], self.edge);
-            let width = self.pane.width + 1;
-            let level =
-                0.6 * coast(f64::from(y) * 2.3 + 50.0) + 0.6 * noise(width.into(), y.into());
-            let w = ((level - 0.15).clamp(0.0, 1.0) * 8.0).round().max(1.0) as usize;
-            let cell = &mut buf[(right + 1, y)];
-            paint_tide(cell, self.edge, cell.bg, LEFT[w]);
+            paint_margin(&mut buf[(self.pane.right(), y)], self.edge);
         }
     }
 }
@@ -261,12 +247,11 @@ mod tests {
     use crate::theme::Flavor;
 
     #[test]
-    fn the_original_edge_symbols_survive_sampled_and_inherited_colours() {
+    fn the_original_seam_survives_sampled_and_inherited_colours() {
         // The edge rows from the pre-T-1747 120x30 colour golden. The
         // spaces between crests are part of the geometry.
         let original_top =
             "    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ ";
-        let original_side = "▍▊▍▋▉▍▍▍";
         let theme = Theme::new(Flavor::Blue, Profile::TrueColor);
         let mut prefs = Prefs::default();
         for (style, width) in [(AgentScreen::Horizon, 87), (AgentScreen::Shoreline, 86)] {
@@ -288,13 +273,11 @@ mod tests {
                     AgentScreen::Horizon => assert!(top.chars().all(|c| c == ' ')),
                     AgentScreen::Shoreline => {
                         assert_eq!(top, original_top);
-                        let side: String = (21..29)
-                            .map(|y| {
-                                assert_eq!(buf[(pane.right(), y)].symbol(), " ");
-                                buf[(pane.right() + 1, y)].symbol()
-                            })
-                            .collect();
-                        assert_eq!(side, original_side);
+                        for y in 21..29 {
+                            assert_eq!(buf[(pane.right(), y)].symbol(), " ");
+                            assert_eq!(buf[(pane.right(), y)].bg, sample);
+                            assert_eq!(buf[(pane.right() + 1, y)], Cell::default());
+                        }
                     }
                     AgentScreen::None => unreachable!(),
                 }

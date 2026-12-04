@@ -1117,7 +1117,7 @@ fn a_click_on_a_choice_sends_it_and_one_on_ask_first_asks() {
 // ---- ink and placement -----------------------------------------------------
 
 #[test]
-fn selected_hand_recedes_the_shoreline_tooth_with_the_pane() {
+fn selected_hand_recedes_the_shoreline_margins_with_the_pane() {
     let mut p = Page::new(snapshot(vec![paper()]), (189, 60));
     p.app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
     p.app.seed_pref(|prefs| prefs.agent_screen = crate::prefs::AgentScreen::Shoreline);
@@ -1136,12 +1136,12 @@ fn selected_hand_recedes_the_shoreline_tooth_with_the_pane() {
         let pane = p.app.live_rect.get().unwrap();
         let x = pane.right() - 1;
         for y in pane.y + 1..pane.bottom() {
-            let tooth = &frame[(x, y)];
             let fill = frame[(x - 1, y)].bg;
-            assert_ne!(tooth.symbol(), " ");
-            assert_eq!(Some(tooth.bg), p.app.theme.selected_bg);
             assert_ne!(fill, rest[(x - 1, y)].bg);
-            assert_eq!(tooth.fg, fill, "y={y} editing={editing}");
+            for margin in [pane.x, x] {
+                assert_eq!(frame[(margin, y)].bg, fill, "x={margin} y={y} editing={editing}");
+            }
+            assert_eq!(frame[(x + 1, y)], rest[(x + 1, y)]);
         }
     }
 }
