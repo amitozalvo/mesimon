@@ -5,7 +5,7 @@ use crate::prefs::AgentScreen;
 fn blue_ticket_paints_to_the_preview_edges() {
     let (mut app, path) = app_live("blue-preview-edges", false);
     app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
-    app.seed_pref(|p| p.screen.style = AgentScreen::Shoreline);
+    app.seed_pref(|p| p.agent_screen = AgentScreen::Shoreline);
     let background = Color::Rgb(39, 56, 73);
     let mut shot = live_shot(false);
     shot.bg = background;
@@ -55,7 +55,7 @@ fn blue_ticket_paints_to_the_preview_edges() {
         assert_eq!(frame[(0, y)].bg, background, "terminal margin y={y}");
     }
     for style in [AgentScreen::None, AgentScreen::Horizon] {
-        app.seed_pref(|p| p.screen.style = style);
+        app.seed_pref(|p| p.agent_screen = style);
         let frame = cells(&app, 189, 60);
         let pane = app.live_rect.get().unwrap();
         assert_eq!(pane.right(), last + 1);
@@ -88,7 +88,7 @@ fn multiline_empty_seat_keeps_the_preview_ground_on_each_line() {
 /// Colours and tide cells are part of these goldens. A text-only picture
 /// cannot distinguish Horizon from a blank row drawn on the page's ground.
 #[test]
-fn golden_agent_screen_reach_five() {
+fn golden_agent_screen_default_edges() {
     let (mut app, path) = app_live("screen-ground", false);
     let rgb = |c| match c {
         Color::Reset => " reset".into(),
@@ -96,10 +96,7 @@ fn golden_agent_screen_reach_five() {
         other => panic!("expected true colour, got {other:?}"),
     };
     for style in [AgentScreen::Shoreline, AgentScreen::Horizon] {
-        app.seed_pref(|p| {
-            p.screen.style = style;
-            p.screen.reach = 5;
-        });
+        app.seed_pref(|p| p.agent_screen = style);
         let mut rows = Vec::new();
         for flavor in [Flavor::Graphite, Flavor::Chalk, Flavor::Void] {
             app.theme = Theme::new(flavor, Profile::TrueColor);
@@ -128,7 +125,7 @@ fn golden_agent_screen_reach_five() {
                 ));
             }
         }
-        golden(&format!("ticket_{}_reach5", style.key()), &rows);
+        golden(&format!("ticket_{}_default_edge", style.key()), &rows);
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -140,16 +137,11 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
         [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
     {
         app.theme = Theme::new(Flavor::Graphite, profile);
-        app.terminal_background = app.theme.bg;
-        app.seed_pref(|p| p.screen.style = AgentScreen::None);
+        app.seed_pref(|p| p.agent_screen = AgentScreen::None);
         let old = cells(&app, 120, 30);
         let before = app.live_rect.get().unwrap();
         for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
-            app.seed_pref(|p| {
-                p.screen.style = style;
-                p.screen.reach = 5;
-                p.screen.depth = 50;
-            });
+            app.seed_pref(|p| p.agent_screen = style);
             let buf = cells(&app, 120, 30);
             let rect = app.live_rect.get().unwrap();
             assert_eq!(rect.y + 1, before.y);
@@ -207,11 +199,7 @@ fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
         let shot = Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None };
         app.live = Some(Live::fixed(uuid_n(31), shot));
         for style in [AgentScreen::None, AgentScreen::Horizon, AgentScreen::Shoreline] {
-            app.seed_pref(|p| {
-                p.screen.style = style;
-                p.screen.depth = 70;
-                p.screen.reach = 5;
-            });
+            app.seed_pref(|p| p.agent_screen = style);
             let frame = cells(&app, 120, 30);
             let rows = lines_of(&frame);
             let row = |word: &str| rows.iter().position(|s| s.contains(word)).unwrap() as u16;
@@ -237,7 +225,7 @@ fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
 fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
     use crate::live::{Live, Shot};
     let (mut app, path) = app_live("codex-shoreline", false);
-    app.seed_pref(|p| p.screen.style = AgentScreen::Shoreline);
+    app.seed_pref(|p| p.agent_screen = AgentScreen::Shoreline);
     let message = Color::Rgb(40, 39, 55);
     let pane_bg = Color::Rgb(23, 25, 27);
     let text = format!("Codex message{}", " ".repeat(138));
@@ -301,142 +289,36 @@ fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
 }
 
 #[test]
-fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
-    use crate::live::{Live, Shot};
-    let (mut app, path) = app_live("sampled-edge-controls", false);
-    let sample = Color::Rgb(39, 56, 73);
-    let footer = format!("\nstatus{}", " ".repeat(145)).repeat(12);
-    for (sgr, bg, reported) in
-        [("\x1b[48;2;39;56;73m", sample, Color::Rgb(72, 39, 24)), ("", Color::Reset, Color::Reset)]
-    {
-        let raw = format!(
-            "\x1b[48;2;68;68;68mCodex message{}\x1b[0m\n\n{sgr}› ask{}{footer}",
-            " ".repeat(138),
-            " ".repeat(146),
-        );
-        let shot = Shot {
-            rows: crate::live::parse(&raw),
-            cols: 151,
-            bg: reported,
-            cursor: Some((2, 2)),
-            ..Default::default()
-        };
-        app.live = Some(Live::fixed(uuid_n(31), shot));
-        for (flavor, shallow, faded) in [
-            (Flavor::Void, Color::Rgb(4, 6, 7), Color::Rgb(1, 1, 2)),
-            (Flavor::Blue, Color::Rgb(4, 6, 129), Color::Rgb(1, 1, 134)),
-        ] {
-            app.theme = Theme::new(flavor, Profile::TrueColor);
-            let page = app.theme.bg.unwrap();
-            let outside = app.theme.selected_bg.unwrap();
-            // When the inherited RGB equals the page, there is no transition.
-            app.terminal_background = (bg == Color::Reset).then_some(page);
-            for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
-                let [full, low_depth, long_reach] =
-                    [(100, 0), (10, 0), (100, 10)].map(|(depth, reach)| {
-                        app.seed_pref(|p| {
-                            p.screen.style = style;
-                            p.screen.depth = depth;
-                            p.screen.reach = reach;
-                        });
-                        let frame = cells(&app, 189, 60);
-                        (frame, app.live_rect.get().unwrap())
-                    });
-                let rect = full.1;
-                let top = rect.y + 1;
-                let bottom = rect.bottom() - 1;
-                assert!(bottom >= top + 10);
-                let tide = style == AgentScreen::Shoreline;
-                let end = rect.right() - 2 * u16::from(tide);
-                for ((frame, area), left, tail, right) in [
-                    (full.clone(), bg, bg, bg),
-                    (low_depth, shallow, shallow, shallow),
-                    (long_reach, faded, sample, page),
-                ] {
-                    assert_eq!(area, rect);
-                    let expected = |colour| if bg == Color::Reset { bg } else { colour };
-                    assert_eq!(frame[(0, top)].bg, expected(left), "{flavor:?} {style:?}");
-                    assert_eq!(frame[(0, bottom)].bg, expected(tail), "{flavor:?} {style:?}");
-                    for y in top..=bottom {
-                        for x in 1..end {
-                            assert_eq!(frame[(x, y)], full.0[(x, y)], "terminal cell ({x}, {y})");
-                        }
-                        if tide {
-                            let tooth = &frame[(end + 1, y)];
-                            assert_eq!(frame[(end, y)].bg, expected(right));
-                            let pair =
-                                if bg == Color::Reset { (outside, bg) } else { (right, outside) };
-                            assert_eq!((tooth.fg, tooth.bg), pair);
-                            assert_eq!(
-                                tooth.modifier.contains(Modifier::REVERSED),
-                                bg == Color::Reset
-                            );
-                        }
-                    }
-                    if tide {
-                        let seam = &frame[(4, rect.y)];
-                        assert_ne!(seam.symbol(), " ");
-                        let pair = if bg == Color::Reset { (page, bg) } else { (left, page) };
-                        assert_eq!((seam.fg, seam.bg), pair);
-                        assert_eq!(seam.modifier.contains(Modifier::REVERSED), bg == Color::Reset);
-                    } else {
-                        assert_eq!(
-                            (frame[(4, rect.y)].symbol(), frame[(4, rect.y)].bg),
-                            (" ", page)
-                        );
-                    }
-                }
-            }
-        }
-    }
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn inherited_blue_edge_shades_with_the_sample_or_original_tint() {
-    let (mut app, path) = app_live("inherited-blue-controls", false);
+fn saved_fade_values_render_the_same_as_the_defaults() {
+    let (mut app, path) = app_live("legacy-screen-prefs", false);
     app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
-    for bg in [None, Some(Color::Rgb(0, 0, 0))] {
-        app.terminal_background = bg;
-        for style in [AgentScreen::Horizon, AgentScreen::Shoreline] {
-            let [full, depth, reach] = [(100, 0), (10, 0), (100, 10)].map(|(depth, reach)| {
-                app.seed_pref(|p| {
-                    p.screen.style = style;
-                    p.screen.depth = depth;
-                    p.screen.reach = reach;
-                });
-                let frame = cells(&app, 120, 30);
-                (frame, app.live_rect.get().unwrap())
-            });
-            let rect = full.1;
-            let top = rect.y + 1;
-            let tide = style == AgentScreen::Shoreline;
-            let end = rect.right() - 2 * u16::from(tide);
-            assert_eq!(full.0[(0, top)].symbol(), " ");
-            assert_eq!(full.0[(0, top)].bg, Color::Reset);
-            for (frame, measured, fallback) in [(&depth, 122, 126), (&reach, 132, 133)] {
-                assert_eq!(frame.1, rect);
-                let left = &frame.0[(0, top)];
-                assert_eq!(
-                    (left.symbol(), left.bg),
-                    (" ", Color::Rgb(0, 0, if bg.is_some() { measured } else { fallback }))
+    let prefs_path = path.with_file_name("prefs.json");
+    for bg in [Color::Reset, Color::Rgb(39, 56, 73)] {
+        let mut shot = live_shot(false);
+        shot.bg = bg;
+        app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+        for style in AgentScreen::ALL {
+            app.seed_pref(|p| p.agent_screen = *style);
+            let baseline = cells(&app, 120, 30);
+            let rect = app.live_rect.get();
+            for legacy in [
+                r#", "fade_reach": 10"#,
+                r#", "screen_depth": 10"#,
+                r#", "fade_reach": 10, "screen_depth": 10"#,
+            ] {
+                let json = format!(
+                    r#"{{"schema_version": 1, "agent_screen": "{}"{legacy}}}"#,
+                    style.key(),
                 );
-                if tide {
-                    assert_ne!(frame.0[(end, top)].bg, full.0[(end, top)].bg);
-                    let tooth = &frame.0[(end + 1, top)];
-                    assert_eq!(tooth.symbol(), full.0[(end + 1, top)].symbol());
-                    assert_eq!(tooth.fg, frame.0[(end, top)].bg);
-                    for x in 0..end {
-                        assert_eq!(frame.0[(x, rect.y)].symbol(), full.0[(x, rect.y)].symbol());
-                    }
-                }
-                for y in top..rect.bottom() {
-                    for x in 1..end {
-                        assert_eq!(frame.0[(x, y)], full.0[(x, y)], "pane cell ({x}, {y})");
-                    }
-                }
+                std::fs::write(&prefs_path, &json).unwrap();
+                let loaded = crate::prefs::load(&prefs_path);
+                assert!(loaded.notice.is_none(), "{json}");
+                assert_eq!(loaded.prefs.agent_screen, *style);
+                app.seed_pref(|p| *p = loaded.prefs);
+                let frame = cells(&app, 120, 30);
+                assert_eq!(app.live_rect.get(), rect, "{json}");
+                assert!(frame == baseline, "{bg:?}: screen changed with {json}");
             }
-            assert_ne!(reach.0[(0, top)].bg, reach.0[(0, rect.bottom() - 1)].bg);
         }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -451,7 +333,7 @@ fn the_editor_above_a_dialog_stays_inside_the_agent_screen() {
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     ask_field(&mut app, "first line\nsecond line", false);
     for style in [AgentScreen::Shoreline, AgentScreen::Horizon] {
-        app.seed_pref(|p| p.screen.style = style);
+        app.seed_pref(|p| p.agent_screen = style);
         for height in [20, 30] {
             let buf = cells(&app, 120, height);
             let rows = lines_of(&buf);
@@ -486,10 +368,7 @@ fn queued_and_multiline_editor_rows_use_the_pane_background() {
                 &["queued words", "after its turn"]
             };
             for style in [AgentScreen::None, AgentScreen::Horizon, AgentScreen::Shoreline] {
-                app.seed_pref(|p| {
-                    p.screen.style = style;
-                    p.screen.reach = 5;
-                });
+                app.seed_pref(|p| p.agent_screen = style);
                 let frame = cells(&app, 120, 30);
                 let rows = lines_of(&frame);
                 for &word in words {
@@ -535,7 +414,7 @@ fn typed_ask_uses_the_live_pane_colour_pair() {
             Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg },
         ));
         for style in [AgentScreen::None, AgentScreen::Horizon, AgentScreen::Shoreline] {
-            app.seed_pref(|p| p.screen.style = style);
+            app.seed_pref(|p| p.agent_screen = style);
             let frame = cells(&app, 120, 30);
             let (x, y) = lines_of(&frame)
                 .iter()
@@ -580,7 +459,7 @@ fn typed_ask_replaces_both_colours_of_a_painted_placeholder() {
         let shot = Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg };
         app.live = Some(Live::fixed(uuid_n(31), shot.clone()));
         for style in [AgentScreen::None, AgentScreen::Horizon, AgentScreen::Shoreline] {
-            app.seed_pref(|p| p.screen.style = style);
+            app.seed_pref(|p| p.agent_screen = style);
             let closed = cells(&app, 120, 30);
             let closed_rect = app.live_rect.get().expect("the closed preview");
             ask_field_on(&mut app, ulid_n(3), "", false, false);
@@ -685,7 +564,7 @@ fn closed_keycaps_match_the_footers_resolved_contrast() {
             for style in [AgentScreen::Horizon, AgentScreen::Shoreline, AgentScreen::None] {
                 let frames = [&mut enabled, &mut held, &mut trust].map(|app| {
                     app.theme = Theme::new(flavor, profile);
-                    app.seed_pref(|p| p.screen.style = style);
+                    app.seed_pref(|p| p.agent_screen = style);
                     cells(app, 120, 30)
                 });
                 let footer = lines_of(&frames[0]).pop().unwrap();

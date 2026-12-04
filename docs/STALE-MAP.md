@@ -60357,3 +60357,17 @@ multiplexer and its outer client can still disagree about width when the
 multiplexer redraws from its own grid. The regressions replay the backend's
 bytes at both widths and check the native reply, code emphasis, wrap,
 selected source and whole-message copy.
+
+## Agent screen uses its default edge paint (T-1751)
+
+Appearance keeps None, Horizon and Shoreline. The owner removed Fade reach
+and Depth, including their values in doctor. The margins and Shoreline
+blocks use the sampled background at full strength. The seam and blocks
+keep their geometry. Transcript scroll fade and the pinned Jump to bottom
+use their separate paint and layout paths.
+
+The intermediate RGB ramp and its fallback theme tint served only the
+retired controls. Old `fade_reach` and `screen_depth` entries survive ordinary
+saves as unrecognized data. The rendering regression loads non-default
+values separately and together and compares the resulting cells with the
+default frame for each Agent screen choice.

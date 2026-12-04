@@ -1120,7 +1120,7 @@ fn a_click_on_a_choice_sends_it_and_one_on_ask_first_asks() {
 fn selected_hand_recedes_the_shoreline_tooth_with_the_pane() {
     let mut p = Page::new(snapshot(vec![paper()]), (189, 60));
     p.app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
-    p.app.seed_pref(|prefs| prefs.screen.style = crate::prefs::AgentScreen::Shoreline);
+    p.app.seed_pref(|prefs| prefs.agent_screen = crate::prefs::AgentScreen::Shoreline);
     let mut shot = live_shot(false);
     shot.bg = Color::Rgb(39, 56, 73);
     p.app.live = Some(crate::live::Live::fixed(uuid_n(51), shot));

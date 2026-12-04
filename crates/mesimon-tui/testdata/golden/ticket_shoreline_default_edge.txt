@@ -1,0 +1,30 @@
+graphite   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
+row  left      5 from edge   last fill   edge (glyph, ink, background)
+ 21     reset   reset         reset      |▍| 272b31  reset
+ 22     reset   reset         reset      |▊| 272b31  reset
+ 23     reset   reset         reset      |▍| 272b31  reset
+ 24     reset   reset         reset      |▋| 272b31  reset
+ 25     reset   reset         reset      |▉| 272b31  reset
+ 26     reset   reset         reset      |▍| 272b31  reset
+ 27     reset   reset         reset      |▍| 272b31  reset
+ 28     reset   reset         reset      |▍| 272b31  reset
+chalk   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
+row  left      5 from edge   last fill   edge (glyph, ink, background)
+ 21     reset   reset         reset      |▍| e7e3da  reset
+ 22     reset   reset         reset      |▊| e7e3da  reset
+ 23     reset   reset         reset      |▍| e7e3da  reset
+ 24     reset   reset         reset      |▋| e7e3da  reset
+ 25     reset   reset         reset      |▉| e7e3da  reset
+ 26     reset   reset         reset      |▍| e7e3da  reset
+ 27     reset   reset         reset      |▍| e7e3da  reset
+ 28     reset   reset         reset      |▍| e7e3da  reset
+void   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
+row  left      5 from edge   last fill   edge (glyph, ink, background)
+ 21     reset   reset         reset      |▍| 1c1d20  reset
+ 22     reset   reset         reset      |▊| 1c1d20  reset
+ 23     reset   reset         reset      |▍| 1c1d20  reset
+ 24     reset   reset         reset      |▋| 1c1d20  reset
+ 25     reset   reset         reset      |▉| 1c1d20  reset
+ 26     reset   reset         reset      |▍| 1c1d20  reset
+ 27     reset   reset         reset      |▍| 1c1d20  reset
+ 28     reset   reset         reset      |▍| 1c1d20  reset

@@ -866,7 +866,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         if !boxed && (has_live_shot || sel.is_some_and(|s| s.kind.is_agent() && s.state.has_pane()))
         {
             let edge = u16::from(ground::has_tide(theme, &app.prefs));
-            let gap = u16::from(app.prefs.screen.style != AgentScreen::None);
+            let gap = u16::from(app.prefs.agent_screen != AgentScreen::None);
             app.live_wish(left_w - edge, body_h.saturating_sub(2 + gap));
         }
         let rail = Rect {
@@ -1563,7 +1563,7 @@ fn draw_preview(
         let trust_anchor =
             (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
         let shot = &page;
-        let gap = usize::from(app.prefs.screen.style != AgentScreen::None);
+        let gap = usize::from(app.prefs.agent_screen != AgentScreen::None);
         let pane_width = area.width - u16::from(ground::has_tide(theme, &app.prefs));
         let zone_h = (area.height as usize).saturating_sub(lines.len() + gap);
         // The screen as the page draws it (`Shot::view`): to its last row
@@ -1846,15 +1846,7 @@ fn draw_preview(
                 width: pane_width,
                 height: window_rows as u16,
             };
-            let ground = ScreenGround::new(
-                theme,
-                &app.prefs,
-                pane,
-                shot.fg,
-                shot.bg,
-                edge,
-                app.terminal_background,
-            );
+            let ground = ScreenGround::new(theme, &app.prefs, pane, shot.fg, shot.bg, edge);
             ground.fill(f.buffer_mut());
             *surface = Some(ground);
 

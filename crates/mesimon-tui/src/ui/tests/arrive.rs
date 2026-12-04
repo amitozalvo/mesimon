@@ -464,7 +464,7 @@ fn live_jump_pill_has_its_own_row_above_a_dialog_draft_without_agent_screen() {
     app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
     app.seed_pref(|prefs| {
         prefs.mouse = true;
-        prefs.screen.style = AgentScreen::None;
+        prefs.agent_screen = AgentScreen::None;
     });
     ask_field(&mut app, "hold this draft", false);
     frame_at(&mut app, 0);

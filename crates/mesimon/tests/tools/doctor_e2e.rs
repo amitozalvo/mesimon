@@ -55,6 +55,24 @@ fn run_mesimon(cwd: &Path, home: &Path, env: &[(&str, &Path)], args: &[&str]) ->
 }
 
 #[test]
+fn doctor_reports_the_agent_screen_from_older_preferences() {
+    let root = scratch("agent-screen");
+    let home = root.join("home");
+    let repo = root.join("repo");
+    init_repo(&repo, "README.md", "doctor fixture\n");
+    let prefs = home.join(".local/state/mesimon/prefs.json");
+    std::fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+    let saved = r#"{"schema_version":1,"theme":"graphite","agent_screen":"shoreline","fade_reach":10,"screen_depth":40}"#;
+    std::fs::write(&prefs, saved).unwrap();
+
+    let (code, out) = run_mesimon(&repo, &home, &[], &["doctor", "environment", "--verbose"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.lines().any(|line| line.ends_with(" ∙ agent screen shoreline")), "{out}");
+    assert_eq!(std::fs::read_to_string(&prefs).unwrap(), saved);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything() {
     let root = scratch("agy");
     let home = root.join("home");

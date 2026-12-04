@@ -23,8 +23,6 @@ pub enum PrefKey {
     MergeTrainNotice,
     StatusTop,
     AgentScreen,
-    FadeReach,
-    ScreenDepth,
     /// The terminal's own tab or window title names the board (T-492): a
     /// named value — `off`, `project` (the board's name alone) or
     /// `mesimon` (`mesimon ∙ <board>`). Off by default, per machine — a
@@ -162,7 +160,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 57] = [
+    pub const ALL: [PrefKey; 55] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -172,8 +170,6 @@ impl PrefKey {
         PrefKey::MergeTrainNotice,
         PrefKey::StatusTop,
         PrefKey::AgentScreen,
-        PrefKey::FadeReach,
-        PrefKey::ScreenDepth,
         PrefKey::TabTitle,
         PrefKey::TabTitleNeedsYou,
         PrefKey::TabTitleFocus,
@@ -234,8 +230,6 @@ impl PrefKey {
             PrefKey::MergeTrainNotice => "merge_train_notice",
             PrefKey::StatusTop => "status_line_top",
             PrefKey::AgentScreen => "agent_screen",
-            PrefKey::FadeReach => "fade_reach",
-            PrefKey::ScreenDepth => "screen_depth",
             PrefKey::TabTitle => "tab_title",
             PrefKey::TabTitleNeedsYou => "tab_title_needs_you",
             PrefKey::TabTitleFocus => "tab_title_focus",
@@ -307,8 +301,6 @@ impl PrefKey {
             self,
             PrefKey::StatusTop
                 | PrefKey::AgentScreen
-                | PrefKey::FadeReach
-                | PrefKey::ScreenDepth
                 | PrefKey::TabTitle
                 | PrefKey::TabTitleNeedsYou
                 | PrefKey::TabTitleFocus
@@ -358,8 +350,6 @@ impl PrefKey {
             PrefKey::MergeTrainNotice => "auto merge notice",
             PrefKey::StatusTop => "status line",
             PrefKey::AgentScreen => "agent screen",
-            PrefKey::FadeReach => "fade reach",
-            PrefKey::ScreenDepth => "depth",
             PrefKey::TabTitle => "terminal tab title",
             PrefKey::TabTitleNeedsYou => "tab title counts needs-you",
             PrefKey::TabTitleFocus => "tab title follows the open session",
@@ -417,8 +407,6 @@ impl PrefKey {
                 | PrefKey::Light
                 | PrefKey::Theme
                 | PrefKey::AgentScreen
-                | PrefKey::FadeReach
-                | PrefKey::ScreenDepth
                 | PrefKey::TabTitle
                 | PrefKey::TabColor
                 | PrefKey::WeekStart
@@ -463,8 +451,6 @@ mod tests {
                 PrefKey::WeekStart,
                 PrefKey::StatusTop,
                 PrefKey::AgentScreen,
-                PrefKey::FadeReach,
-                PrefKey::ScreenDepth,
                 PrefKey::TabTitle,
                 PrefKey::TabTitleNeedsYou,
                 PrefKey::TabTitleFocus,

@@ -13,7 +13,7 @@
   │  Pull requests on cards   always            machine  │
   │  Card corner              age               machine  │
   │  Agent screen             horizon           machine  │
-  │  Fade reach               none              machine  │
+  │                                                      │
   │                                                      │
   │ tmux's bar over an agent's pane                      │
   ╰─────────────── jk select ∙ enter change ∙ b machine ─╯
