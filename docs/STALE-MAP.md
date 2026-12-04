@@ -60396,3 +60396,19 @@ Mouse tips and the keyboard link walk use the rows actually drawn. The
 120×30 terminal-cell frames cover tail, one step up and tail again with
 both a normal live pane and a dialog-only capture with Ask open. The
 live pane, draft and delivery controls keep their rows.
+## One sampled ground across the live preview (T-1750)
+
+The ticket page uses the input-and-below sample across the preview body,
+including painted runs, wrapped rows, trailing spaces and unoccupied cells.
+It uses the reported pane background when the capture has no recognized input.
+The capture still supplies the glyphs, colored ink and reverse-video selections.
+The earlier theme-ground contrast floor follows the sampled paint. The fixed
+Shoreline and Horizon edges from T-1751 still use the sample at full strength.
+
+Codex's gray message band was one instance of native row paint. A prompt-only
+recolor would leave other pane backdrops in the body. The T-1747 capture replay
+includes real wrapped prompt text and a separately colored output row. The
+preview kept its body cell positions before and after Page Up, including against
+the renderer at `06d7a571`. Both rows took `#273849` with a reported pane
+background of `#482718`, and both used the terminal background selector in the
+inherited case. The reverse-video selection retained its original colors.

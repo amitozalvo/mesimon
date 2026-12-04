@@ -243,14 +243,16 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
 }
 
 #[test]
-fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
+fn the_pane_fallback_fills_painted_and_empty_rows() {
     use crate::live::{Live, Shot};
     let (mut app, path) = app_live("pane-background", false);
     app.theme = Theme::new(Flavor::Chalk, Profile::TrueColor);
-    let highlight = Color::Rgb(140, 40, 30);
     let fg = Color::Rgb(238, 238, 238);
-    let marked = format!("\x1b[48;2;140;40;30mhighlight{}\n{}", " ".repeat(79), " ".repeat(88));
-    let raw = format!("{marked}\n\x1b[49mpane default");
+    let raw = format!(
+        "\x1b[48;2;140;40;30mold surface{}\n{}\n\x1b[49;38;2;238;238;238mpane default",
+        " ".repeat(77),
+        " ".repeat(88),
+    );
     for bg in [Color::Rgb(39, 56, 73), Color::Indexed(31), Color::Reset] {
         let shot = Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None };
         app.live = Some(Live::fixed(uuid_n(31), shot));
@@ -259,7 +261,7 @@ fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
             let frame = cells(&app, 120, 30);
             let rows = lines_of(&frame);
             let row = |word: &str| rows.iter().position(|s| s.contains(word)).unwrap() as u16;
-            let marked_y = row("highlight");
+            let marked_y = row("old surface");
             let default_y = row("pane default");
             let rect = app.live_rect.get().unwrap();
             let last = rect.right() - if style == AgentScreen::Shoreline { 3 } else { 1 };
@@ -267,8 +269,8 @@ fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
             assert_eq!(frame[(1, default_y)].fg, fg);
             for x in 1..=last {
                 assert_eq!(frame[(x, default_y)].bg, bg, "{bg:?} {style:?} x={x}");
-                assert_eq!(frame[(x, marked_y)].bg, highlight, "{style:?} x={x}");
-                assert_eq!(frame[(x, marked_y + 1)].bg, highlight, "{style:?} x={x}");
+                assert_eq!(frame[(x, marked_y)].bg, bg, "{style:?} x={x}");
+                assert_eq!(frame[(x, marked_y + 1)].bg, bg, "{style:?} x={x}");
             }
             assert_eq!(frame[(last, marked_y)].symbol(), " ");
             assert_eq!(frame[(last, default_y)].symbol(), " ");
@@ -278,11 +280,10 @@ fn pane_defaults_and_painted_spaces_survive_all_three_edges() {
 }
 
 #[test]
-fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
+fn sampled_input_fills_the_body_and_the_fixed_shoreline_edge() {
     use crate::live::{Live, Shot};
     let (mut app, path) = app_live("codex-shoreline", false);
     app.seed_pref(|p| p.agent_screen = AgentScreen::Shoreline);
-    let message = Color::Rgb(40, 39, 55);
     let pane_bg = Color::Rgb(23, 25, 27);
     let text = format!("Codex message{}", " ".repeat(138));
     let transcript = format!("\x1b[48;2;40;39;55m{}\x1b[0m", vec![text; 6].join("\n"));
@@ -295,7 +296,9 @@ fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
             ("", Color::Reset, Color::Reset),
         ] {
             let raw = format!(
-                "{transcript}\nplain context\n{sgr}› ask{}\nfooter{}",
+                "{transcript}\n\x1b[48;2;77;50;24;38;2;122;223;151m+ added\x1b[0m \
+                     \x1b[7;38;2;248;210;175;48;2;20;40;60mselected\x1b[0m \
+                     \x1b[38;2;39;56;73mcontext\x1b[0m\n{sgr}› ask{}\nfooter{}",
                 " ".repeat(146),
                 " ".repeat(145),
             );
@@ -313,11 +316,26 @@ fn shoreline_uses_input_paint_beside_a_wide_codex_message() {
             let lines = lines_of(&frame);
             let y_of = |text| lines.iter().position(|row| row.contains(text)).unwrap() as u16;
             let transcript_y = y_of("Codex message");
-            let context_y = y_of("plain context");
+            let context_y = y_of("+ added");
             assert_eq!(lines[transcript_y as usize].find("Codex message"), Some(1));
-            assert_eq!(frame[(151, transcript_y)].bg, message);
-            assert_eq!(frame[(151, context_y)].bg, reported);
-            assert_eq!(frame[(151, y_of("footer"))].bg, bg);
+            for y in [transcript_y, context_y, y_of("footer")] {
+                for x in 1..=151 {
+                    if y == context_y && (9..17).contains(&x) {
+                        let cell = &frame[(x, y)];
+                        assert!(cell.modifier.contains(Modifier::REVERSED));
+                        assert_eq!(
+                            (cell.fg, cell.bg),
+                            (Color::Rgb(248, 210, 175), Color::Rgb(20, 40, 60))
+                        );
+                        continue;
+                    }
+                    assert_eq!(frame[(x, y)].bg, bg, "body cell ({x}, {y})");
+                }
+            }
+            assert_eq!(frame[(1, context_y)].fg, Color::Rgb(122, 223, 151));
+            if bg != Color::Reset {
+                assert_eq!(frame[(18, context_y)].fg, app.theme.rest.base);
+            }
             let crest = (rect.x..=right)
                 .map(|x| &frame[(x, rect.y)])
                 .find(|cell| cell.symbol() != " ")
@@ -498,7 +516,7 @@ fn typed_ask_uses_the_live_pane_colour_pair() {
 }
 
 #[test]
-fn typed_ask_replaces_both_colours_of_a_painted_placeholder() {
+fn typed_ask_uses_the_sampled_background_over_a_painted_placeholder() {
     use crate::live::{contrast, fixed_rgb, Live, Shot};
 
     let (mut app, path) = app_live("draft-painted-placeholder", false);
@@ -509,7 +527,6 @@ fn typed_ask_replaces_both_colours_of_a_painted_placeholder() {
     );
     let white = Color::Rgb(255, 255, 255);
     let dark = Color::Rgb(39, 56, 73);
-    let placeholder = (Color::Rgb(34, 37, 43), Color::Rgb(250, 248, 244));
     let words = "Winter proof";
     for (fg, bg) in [(white, dark), (Color::Reset, Color::Reset)] {
         let shot = Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg };
@@ -540,7 +557,7 @@ fn typed_ask_replaces_both_colours_of_a_painted_placeholder() {
             }
             for x in [x - 1, x + words.width() as u16] {
                 let cell = &frame[(x, y)];
-                assert_eq!((cell.fg, cell.bg), placeholder, "{style:?}, beside the draft");
+                assert_eq!(cell.bg, bg, "{style:?}, beside the draft");
             }
             app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
             assert_eq!(app.live_shot(uuid_n(31)).as_deref(), Some(&shot), "original capture");

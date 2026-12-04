@@ -3428,6 +3428,8 @@ pub struct App {
     /// while the slots differ, what the OS last said — the slot the Theme
     /// row names.
     pub ground: Ground,
+    /// RGB from the startup terminal query, for the live preview's body ink.
+    pub(crate) terminal_background: Option<ratatui::style::Color>,
     /// `MESIMON_THEME`, while it holds: cleared by a pick, which is the more
     /// recent explicit choice.
     pub forced: Option<Flavor>,
@@ -3795,6 +3797,7 @@ impl App {
             appearance_probe: None,
             appearance_barred: false,
             ground: Ground::Dark,
+            terminal_background: None,
             forced: None,
             prefs: Default::default(),
             machine_prefs: Default::default(),

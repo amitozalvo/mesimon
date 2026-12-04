@@ -698,7 +698,6 @@ pub(crate) fn fixed_rgb(c: Color) -> Option<(u8, u8, u8)> {
 }
 
 /// WCAG's contrast ratio of two colours, 1 (the same) to 21.
-#[cfg(test)]
 pub(crate) fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
     let lum = |(r, g, b): (u8, u8, u8)| {
         let lin = |v: u8| {

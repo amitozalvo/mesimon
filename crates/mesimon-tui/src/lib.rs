@@ -234,6 +234,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     // (T-1143): set here, never in `App::new`, so no test reads a pane.
     app.tmux_sock = Some(mesimon_daemon::paths::Paths::for_repo(repo_root)?.tmux_sock());
     app.ground = detected.ground;
+    app.terminal_background = detected.background;
     app.forced = detected.forced;
     // The OS probe, handed over here and never in `App::new`, so no test
     // app spawns a subprocess; `resolve_prefs` below is what arms the watch.

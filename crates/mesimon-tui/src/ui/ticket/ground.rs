@@ -6,7 +6,7 @@ use ratatui::{
 };
 
 use crate::{
-    live::Background,
+    live::{contrast, fixed_rgb, Background},
     prefs::{AgentScreen, Prefs},
     theme::{Profile, Theme},
 };
@@ -22,9 +22,9 @@ const LEFT: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '
 pub(super) struct ScreenGround {
     pub(super) pane: Rect,
     pub(super) foreground: Color,
-    pub(super) background: Color,
     page: Color,
     edge: Background,
+    terminal_background: Option<Color>,
     seam: bool,
     tide: bool,
 }
@@ -35,29 +35,66 @@ impl ScreenGround {
         prefs: &Prefs,
         pane: Rect,
         foreground: Color,
-        background: Color,
         edge: Background,
+        terminal_background: Option<Color>,
     ) -> Self {
-        let (foreground, background) = if theme.has_colour() {
-            (foreground, background)
-        } else {
-            (Color::Reset, Color::Reset)
-        };
+        let foreground = if theme.has_colour() { foreground } else { Color::Reset };
         Self {
             pane,
             foreground,
-            background,
             page: theme.bg.unwrap_or(Color::Reset),
             edge: if theme.has_colour() { edge } else { Background::Colour(Color::Reset) },
+            terminal_background,
             seam: prefs.agent_screen != AgentScreen::None,
             tide: has_tide(theme, prefs),
         }
     }
 
-    /// Paint before drawing the cells, so an application background can
-    /// override the pane default and unoccupied columns still inherit it.
+    /// Fill the body before drawing runs, including the unoccupied cells.
     pub(super) fn fill(&self, buf: &mut Buffer) {
-        buf.set_style(self.pane, Style::default().bg(self.background));
+        buf.set_style(self.pane, self.body_style(Style::default()));
+    }
+
+    pub(super) fn body_style(&self, style: Style) -> Style {
+        match self.edge {
+            Background::Colour(colour) => style.bg(colour),
+            Background::TerminalForeground => style
+                .bg(style.fg.unwrap_or(Color::Reset))
+                .fg(Color::Reset)
+                .add_modifier(Modifier::REVERSED),
+        }
+    }
+
+    pub(super) fn body_rgb(&self) -> Option<(u8, u8, u8)> {
+        match self.edge {
+            Background::Colour(Color::Reset) => self.terminal_background.and_then(fixed_rgb),
+            Background::Colour(colour) => fixed_rgb(colour),
+            Background::TerminalForeground => None,
+        }
+    }
+
+    pub(super) fn body_ink(&self, theme: &Theme, ink: Color) -> Color {
+        let Some((fg, bg)) = fixed_rgb(ink).zip(self.body_rgb()) else { return ink };
+        // T-1198 keeps intentionally faint ink and replaces ink lost on the ground.
+        const LIVE_CONTRAST: f32 = 1.5;
+        if contrast(fg, bg) >= LIVE_CONTRAST {
+            return ink;
+        }
+        let base = theme.rest.base;
+        if fixed_rgb(base).is_none_or(|rgb| contrast(rgb, bg) >= LIVE_CONTRAST) {
+            return base;
+        }
+        // The sampled ground can be from the opposite theme family.
+        let [black, white] = if theme.profile == Profile::Ansi256 {
+            [Color::Indexed(16), Color::Indexed(231)]
+        } else {
+            [Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255)]
+        };
+        if contrast((0, 0, 0), bg) > contrast((255, 255, 255), bg) {
+            black
+        } else {
+            white
+        }
     }
 
     pub(super) fn paint_edge(&self, buf: &mut Buffer, grow: u16) {
@@ -214,8 +251,8 @@ mod tests {
                     &prefs,
                     pane,
                     Color::Reset,
-                    sample,
                     Background::Colour(sample),
+                    None,
                 );
                 let mut buf = Buffer::empty(Rect::new(0, 20, 90, 9));
                 ground.paint_edge(&mut buf, 0);
@@ -251,8 +288,8 @@ mod tests {
             &prefs,
             pane,
             Color::Reset,
-            background,
             Background::Colour(background),
+            None,
         );
         let mut buf = Buffer::empty(Rect::new(0, 0, 189, 60));
         ground.paint_edge(&mut buf, 0);

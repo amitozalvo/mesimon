@@ -997,16 +997,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                         for x in cols.clone() {
                             let cell = &mut buf[(x, y)];
                             cell.reset();
-                            let bg = surface
+                            let style = surface
                                 .as_ref()
                                 .filter(|screen| {
                                     y >= screen.pane.y
                                         && (screen.pane.x..screen.pane.right()).contains(&x)
                                 })
-                                .map_or(theme.bg.unwrap_or(Color::Reset), |screen| {
-                                    screen.background
-                                });
-                            cell.set_bg(bg);
+                                .map_or(
+                                    Style::default().bg(theme.bg.unwrap_or(Color::Reset)),
+                                    |screen| screen.body_style(Style::default()),
+                                );
+                            cell.set_style(style);
                         }
                     }
                     if let Some(r) = app.live_rect.get() {
@@ -1016,13 +1017,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let placeholder =
                     super::card::ask_placeholder(app, ticket_id, accept_plan, queued, tier);
                 let draft_style = |row| {
-                    surface
-                        .as_ref()
-                        .filter(|screen| field_y + row >= screen.pane.y)
-                        .map_or(Style::default().fg(theme.rest.base), |screen| {
-                            // The typed cells can cover a painted placeholder.
-                            Style::default().fg(screen.foreground).bg(screen.background)
-                        })
+                    surface.as_ref().filter(|screen| field_y + row >= screen.pane.y).map_or(
+                        Style::default().fg(theme.rest.base),
+                        |screen| {
+                            let ink = screen.body_ink(theme, screen.foreground);
+                            screen.body_style(Style::default().fg(ink))
+                        },
+                    )
                 };
                 let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, draft_style);
                 // The pane's own mark stays as the pane drew it: the row
@@ -1851,15 +1852,15 @@ fn draw_preview(
                 width: pane_width,
                 height: window_rows as u16,
             };
-            let ground = ScreenGround::new(theme, &app.prefs, pane, shot.fg, shot.bg, edge);
+            let ground =
+                ScreenGround::new(theme, &app.prefs, pane, shot.fg, edge, app.terminal_background);
             ground.fill(f.buffer_mut());
-            *surface = Some(ground);
 
             let mut raw = Vec::with_capacity(window_rows);
             raw.resize(fade_pad, Line::default());
             for r in 0..fade_n {
                 let row = &shot.rows[view[layout.above - fade_n + r]];
-                raw.push(pane_line(theme, shot, row, live::fade_keep(r, fade_n)));
+                raw.push(pane_line(theme, &ground, shot, row, live::fade_keep(r, fade_n)));
             }
             // The closed box takes one rule or the queue. The open box
             // draws the pane's rows around the local editor.
@@ -1868,7 +1869,7 @@ fn draw_preview(
                     raw.push(trust_rule(app, box_w, rule_ink));
                 } else if let Some((_, row)) = spinner.as_ref().filter(|(rows, _)| rows.start == i)
                 {
-                    raw.push(pane_line(theme, shot, row, 1.0));
+                    raw.push(pane_line(theme, &ground, shot, row, 1.0));
                 } else if closed && boxed.is_some_and(|(top, ..)| i == top) {
                     if let Some(queued) = &layout.queued {
                         raw.extend(queued.iter().cloned());
@@ -1878,10 +1879,11 @@ fn draw_preview(
                 } else if !closed
                     || boxed.is_none_or(|(top, _, bottom)| !(top..=bottom).contains(&i))
                 {
-                    raw.push(pane_line(theme, shot, &shot.rows[i], 1.0));
+                    raw.push(pane_line(theme, &ground, shot, &shot.rows[i], 1.0));
                 }
             }
             f.render_widget(Paragraph::new(raw), pane);
+            *surface = Some(ground);
             // Only the decorative edge reaches into the margin and divider.
             let tide = u16::from(ground::has_tide(theme, &app.prefs));
             let seam = u16::from(gap > 0);
@@ -4674,17 +4676,22 @@ fn row_of(rows: &[Line<'static>], text: &str) -> usize {
     find(&text).or_else(|| find(&needle)).unwrap_or(0)
 }
 
-/// Draw the application's colours on the pane's defaults. In the context
-/// rows above the composer, only unbacked text fades.
+/// Use the sampled ground under the pane's ink. Reverse-video selections
+/// carry their own pair of colours.
 fn pane_line(
     theme: &crate::theme::Theme,
+    ground: &ScreenGround,
     shot: &live::Shot,
     row: &live::Row,
     keep: f64,
 ) -> Line<'static> {
     if live::is_page_rule(row) {
-        return Line::from(Span::styled(row.text.clone(), theme.dim2()));
+        return Line::from(Span::styled(row.text.clone(), ground.body_style(theme.dim2())));
     }
+    let background = ground.body_rgb();
+    // When the ground belongs to the terminal, its normal ink is the
+    // fallback. With known paint, use the page's base ink.
+    let base = if background.is_some() { theme.rest.base } else { shot.fg };
     let spans = row
         .runs
         .iter()
@@ -4692,29 +4699,29 @@ fn pane_line(
             let mut style = *style;
             if !theme.has_colour() {
                 style.fg = Some(Color::Reset);
-                style.bg = None;
+                style.bg = Some(Color::Reset);
+            } else if style.add_modifier.contains(Modifier::REVERSED) {
+                style = style.fg(style.fg.unwrap_or(shot.fg)).bg(style.bg.unwrap_or(shot.bg));
             } else {
-                let fg = style.fg.unwrap_or(shot.fg);
-                style.fg = Some(fg);
-                if keep < 1.0
-                    && style.bg.is_none()
-                    && !style.add_modifier.contains(Modifier::REVERSED)
-                {
+                let ink = ground.body_ink(theme, style.fg.unwrap_or(base));
+                style = style.fg(ink);
+                if keep < 1.0 {
                     style = style.remove_modifier(Modifier::BOLD);
                     if theme.profile == crate::theme::Profile::TrueColor {
                         if let Some(((r, g, b), (br, bg, bb))) =
-                            live::fixed_rgb(fg).zip(live::fixed_rgb(shot.bg))
+                            live::fixed_rgb(ink).zip(background)
                         {
-                            style.fg = Some(ground::mix(
+                            style = style.fg(ground::mix(
                                 Color::Rgb(r, g, b),
                                 Color::Rgb(br, bg, bb),
                                 keep,
                             ));
-                            return Span::styled(text.clone(), style);
+                            return Span::styled(text.clone(), ground.body_style(style));
                         }
                     }
                     style = style.add_modifier(Modifier::DIM);
                 }
+                style = ground.body_style(style);
             }
             Span::styled(text.clone(), style)
         })
