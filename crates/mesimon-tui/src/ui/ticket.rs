@@ -21,7 +21,8 @@ use mesimon_core::person_hand::{HandResponse, OpenHand};
 
 use crate::app::launch::{self, Launch, Step};
 use crate::app::{
-    App, AskTarget, HandPin, HandPlacement, InputPurpose, Mode, RailRow, TailKey, View,
+    App, AskTarget, HandPin, HandPlacement, InputPurpose, Mode, RailRow, TailKey, TranscriptRoom,
+    View,
 };
 use crate::creature::{self, Anim, Size};
 use crate::glyphs;
@@ -1734,14 +1735,13 @@ fn draw_preview(
         // reads into the pane rather than hanging under the heading; two
         // rows or fewer is a heading over nothing.
         if top_n >= 2 {
-            // Keep a separate control row once the conversation overflows.
-            // Reserve it at the tail too, so scrolling never changes the
-            // window's capacity and links only occupy rows the pager drew.
+            // An overflowing transcript shares its last row with the jump
+            // button, above the fixed live pane and editor.
             let pill_row = has_conversation
                 && app.rail_hand().is_none()
                 && doc.as_ref().is_some_and(|(_, rows, _)| rows.len() > top_n);
             let transcript_room = top_n - usize::from(pill_row);
-            let transcript_end = lines.len() + transcript_room;
+            let mut transcript_end = lines.len() + transcript_room;
             let hand_window = if let Some((key, rows, true)) = &doc {
                 let span = picked.clone();
                 let viewport = span.is_none().then_some(HandViewport {
@@ -1777,12 +1777,14 @@ fn draw_preview(
                     revealing = vis < rows.len();
                     let budget = hand_window.map_or(transcript_room, |w| w.budget);
                     let (mut shown, at) = if has_conversation {
-                        transcript_window(app, rec, *key, &rows[..vis], budget, true, &mut lines)
+                        let room = TranscriptRoom { budget, heading_gap: true, tail_row: pill_row };
+                        transcript_window(app, rec, *key, &rows[..vis], room, &mut lines)
                     } else {
                         window_at(app, Some(*key), &rows[..vis], budget, width + GUTTER.len(), true)
                     };
                     reclaimed = has_conversation && at > 0;
-                    if !revealing && at + shown.len() == rows.len() {
+                    let at_tail = at + shown.len() == vis;
+                    if !revealing && at_tail {
                         if let Some(last) = shown.last_mut() {
                             block_words(app, rec.id, *key, rows.len(), last);
                         }
@@ -1791,6 +1793,9 @@ fn draw_preview(
                     pill = foot_pill(app, rec.id, *key, vis, area.width as usize)
                         .filter(|_| pill_row)
                         .map(|p| (y, p));
+                    if pill_row && at_tail {
+                        transcript_end += 1;
+                    }
                     (shown, true)
                 }
                 Some((key, rows, false)) => {
@@ -1799,7 +1804,7 @@ fn draw_preview(
                 None => (Vec::new(), true),
             };
             let pad = hand_window.map_or_else(
-                || if reclaimed { 0 } else { transcript_room - shown.len() },
+                || if reclaimed { 0 } else { transcript_end - lines.len() - shown.len() },
                 |w| w.pad,
             );
             // The conversation's rows are where a ticket key's tip hangs
@@ -1951,12 +1956,12 @@ fn draw_preview(
         // The shin is the rail's now (T-1143), so the words take the zone's
         // width, from its left column.
         if let Some(text) = reply.or(Some("")) {
-            // Reserve the indicator's rows so a long reply never pushes it off;
-            // a parked one keeps a blank row at the zone's foot, so a
-            // conversation that fills the zone never sits on the hints row
-            // (T-1153).
+            // Hold the working indicator below the row shared by the
+            // transcript tail and the jump button.
             let reserve = if working { 2 } else { 1 };
-            let budget = (area.height as usize).saturating_sub(lines.len() + reserve);
+            let control_row = (area.height as usize).saturating_sub(reserve);
+            let budget = control_row.saturating_sub(lines.len());
+            let mut filled_control_row = false;
             // Rich text, not the source: an agent reply is markdown, and the
             // ticket page is the surface with room to read it as such
             // (rich.rs — value, weight, paint and space only).
@@ -1997,13 +2002,15 @@ fn draw_preview(
                         hand_run(app, rec.id, id)
                     });
                 let heading_gap = budget > 0;
+                let tail_row = heading_gap && app.rail_hand().is_none() && rows.len() > budget;
                 let budget = hand_window.map_or(budget, |w| w.budget);
                 // New rows come in line by line under the ones above
                 // (T-1601).
                 let vis = arriving(app, key, rows.len(), width + GUTTER.len());
                 let revealing = vis < rows.len();
+                let room = TranscriptRoom { budget, heading_gap, tail_row };
                 let (mut shown, at) =
-                    transcript_window(app, rec, key, &rows[..vis], budget, heading_gap, &mut lines);
+                    transcript_window(app, rec, key, &rows[..vis], room, &mut lines);
                 let first_y = area.y + lines.len() as u16;
                 if !revealing {
                     if at + shown.len() == rows.len() {
@@ -2023,13 +2030,12 @@ fn draw_preview(
                     )));
                 }
                 lines.extend(shown);
+                filled_control_row = tail_row && lines.len() > control_row;
                 if drawn {
-                    let y = area.bottom() - reserve as u16;
+                    let y = area.y + control_row as u16;
                     pill = foot_pill(app, rec.id, key, vis, area.width as usize).map(|p| (y, p));
                 }
-                // The parked transcript reserves its last zone row for the
-                // pill. Anchor the draft below that row, including at the tail
-                // where the pill goes away.
+                // Anchor the draft below the shared row.
                 if !working && editor_rows > 0 && drawn && vis > budget {
                     lines.resize(area.height as usize, Line::default());
                 }
@@ -2042,7 +2048,7 @@ fn draw_preview(
                 doc_tip_area(app, area, lines.len(), budget, keys);
                 lines.extend(margin(shown));
             }
-            if working {
+            if working && !filled_control_row {
                 lines.push(Line::default());
             }
         }
@@ -3877,7 +3883,8 @@ fn narrow_hand_preview(
                 hand_run(app, rec.id, id)
             });
             let budget = hand_window.map_or(budget, |w| w.budget);
-            transcript_window(app, rec, key, &rows, budget, room >= 6, &mut out).0
+            let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
+            transcript_window(app, rec, key, &rows, room, &mut out).0
         }
         None => {
             let key = crate::text::hash64((ticket, "hand", &hand.id));
@@ -3914,7 +3921,8 @@ fn narrow_reading_preview(
     let Some((key, rows)) = conversation(app, rec, width) else {
         return (out, room - budget);
     };
-    let (shown, _) = transcript_window(app, rec, key, &rows, budget, room >= 6, &mut out);
+    let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
+    let (shown, _) = transcript_window(app, rec, key, &rows, room, &mut out);
     let heading = out.len();
     out.extend(shown);
     (out, heading)
@@ -4972,13 +4980,12 @@ fn transcript_window(
     rec: &mesimon_core::board::SessionRecord,
     key: u64,
     rows: &[Line<'static>],
-    budget: usize,
-    heading_gap: bool,
+    room: TranscriptRoom,
     heading: &mut Vec<Line<'static>>,
 ) -> (Vec<Line<'static>>, usize) {
-    let (first, end) = app.preview.transcript_window(key, rows.len(), budget, heading_gap);
+    let (first, end) = app.preview.transcript_window(key, rows.len(), room);
     app.preview_measured();
-    if heading_gap && first > 0 {
+    if room.heading_gap && first > 0 {
         heading.pop();
     }
     let mut shown = shown_rows(app, Some(key), rows, first..end);

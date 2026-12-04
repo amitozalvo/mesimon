@@ -1,0 +1,20 @@
+Tail
+23    Proof row 37.
+24                                                                                              ▀█ ▄▀▀   █▀  ▄██▄███▄
+25    Proof row 39: exposed link T-1.                                                          ▄▀█▀▄▄▄▄▄▀▀▄▄ ████████
+26    Proof row 40: the reclaimed row links to T-2.                                            ██▀▀████▀▀██   ▀▀▀ ▀▀
+27                                                                                             █▀▀▀██▀█▀▀▀█
+
+One row up
+23    Proof row 37.
+24                                                                                              ▀█ ▄▀▀   █▀  ▄██▄███▄
+25    Proof row 39: exposed link T-1.                                                          ▄▀█▀▄▄▄▄▄▀▀▄▄ ████████
+26                                   Jump to bottom · ] ↓                                      ██▀▀████▀▀██   ▀▀▀ ▀▀
+27                                                                                             █▀▀▀██▀█▀▀▀█
+
+Back at tail
+23    Proof row 37.
+24                                                                                              ▀█ ▄▀▀   █▀  ▄██▄███▄
+25    Proof row 39: exposed link T-1.                                                          ▄▀█▀▄▄▄▄▄▀▀▄▄ ████████
+26    Proof row 40: the reclaimed row links to T-2.                                            ██▀▀████▀▀██   ▀▀▀ ▀▀
+27                                                                                             █▀▀▀██▀█▀▀▀█

@@ -362,7 +362,8 @@ pub struct View {
     /// reply itself; the diff's file; the release notes. `None` while the
     /// zone shows nothing.
     pub key: Option<u64>,
-    /// Rows hidden above the window, after the clamp.
+    /// The clamped scroll position. A ticket transcript can draw one earlier
+    /// row when it reclaims the jump row at the tail.
     pub offset: usize,
     /// The largest offset that still fills the window (0 = it all fits).
     pub max: usize,
@@ -1387,7 +1388,7 @@ impl Glide {
 /// draw takes `&App`.
 #[derive(Default)]
 pub struct Pager {
-    /// Where the keys asked the window to be: rows hidden above, and the
+    /// Where the keys asked the window to be: the scroll position and the
     /// document (`View::key`) that was asked for. Another document under
     /// the window — the rail moved, a new reply landed, the diff changed
     /// file — reads it as unasked, so a page into one never opens the next
@@ -1413,6 +1414,13 @@ struct DrawnWindow {
     end: usize,
     budget: usize,
     reclaim_gap: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TranscriptRoom {
+    pub budget: usize,
+    pub heading_gap: bool,
+    pub tail_row: bool,
 }
 
 fn window_max(total: usize, budget: usize, reclaim_gap: bool) -> usize {
@@ -1515,27 +1523,27 @@ impl Pager {
         budget: usize,
         follows_tail: bool,
     ) -> usize {
-        self.measure(key, total, budget, follows_tail, false).0
+        let room = TranscriptRoom { budget, heading_gap: false, tail_row: false };
+        self.measure(key, total, follows_tail, room).0
     }
 
     pub(crate) fn transcript_window(
         &self,
         key: u64,
         total: usize,
-        budget: usize,
-        reclaim_gap: bool,
+        room: TranscriptRoom,
     ) -> (usize, usize) {
-        self.measure(Some(key), total, budget, true, reclaim_gap)
+        self.measure(Some(key), total, true, room)
     }
 
     fn measure(
         &self,
         key: Option<u64>,
         total: usize,
-        budget: usize,
         follows_tail: bool,
-        reclaim_gap: bool,
+        room: TranscriptRoom,
     ) -> (usize, usize) {
+        let TranscriptRoom { budget, heading_gap: reclaim_gap, tail_row } = room;
         let max = window_max(total, budget, reclaim_gap);
         let asked = match (self.request.get(), key) {
             (Some((k, n)), Some(key)) if k == key => Some(n),
@@ -1551,7 +1559,7 @@ impl Pager {
             let back = if follows_tail && offset >= max { None } else { key.map(|k| (k, offset)) };
             self.request.set(back);
         }
-        let first = match self.glide.get() {
+        let position = match self.glide.get() {
             Some(g) if Some(g.key) == key && g.progress().is_some() => g.offset(offset).min(max),
             Some(_) => {
                 self.glide.set(None);
@@ -1559,8 +1567,13 @@ impl Pager {
             }
             None => offset,
         };
-        let capacity = budget + usize::from(reclaim_gap && first > 0);
-        let end = total.min(first + capacity);
+        let capacity = budget + usize::from(reclaim_gap && position > 0);
+        // Keep scroll positions in the ordinary window's coordinates.
+        // At the tail the extra row shows one more line of history,
+        // without making the last scroll position share the top's gap.
+        let expanded = tail_row && position == max;
+        let first = position - usize::from(expanded && position > 1);
+        let end = total.min(first + capacity + usize::from(expanded));
         self.drawn.set(key.map(|key| DrawnWindow { key, first, end, budget, reclaim_gap }));
         self.view.set(View {
             key,

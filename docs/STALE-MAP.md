@@ -60382,3 +60382,17 @@ The rendered Blue ticket page showed a full-width band even for a short
 prompt, ruling out text width as the cause. A rendered check measures the
 background cells on both sides of a short prompt and every row of a wrapped
 prompt, including the final word at the edge of the text column.
+
+## Return the jump row to the transcript at the tail (T-1745)
+
+The owner approved using the jump row for transcript text while at the
+tail. Keep the same scroll limit through that transition. At the tail of
+a long transcript, start on the same line as one step up and draw one
+additional line. The step away replaces only the last line with the
+button. A one-row overflow keeps its distinct top position and heading
+gap. Semantic blank lines count as transcript lines.
+
+Mouse tips and the keyboard link walk use the rows actually drawn. The
+120×30 terminal-cell frames cover tail, one step up and tail again with
+both a normal live pane and a dialog-only capture with Ask open. The
+live pane, draft and delivery controls keep their rows.

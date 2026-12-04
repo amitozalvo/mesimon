@@ -3,15 +3,15 @@
  IN PROGRESS for >1y ∙ created >1y ago
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
+   • step 12 of the plan
+                                                                                          ⠋ ✻ claude               >1y
+   you                                                                                    ◦ $ bash                 >1y
+ ❯ Go on; measure the pane sizes too.                                                      x sleep
 
-   you                                                                                    ⠋ ✻ claude               >1y
- ❯ Go on; measure the pane sizes too.                                                     ◦ $ bash                 >1y
-                                                                                           x sleep
    claude
    Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured
    facts so far: every agent pane is on tmux's alternate screen, an unattached pane
    sits at 80×24 while an attached one is 187×52.
-
 
    tests · 7s
    ⎿  $ ls crates/mesimon-daemon/src/agents/

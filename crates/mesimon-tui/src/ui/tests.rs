@@ -17602,10 +17602,8 @@ fn the_conversation_is_kept_for_the_ticket_page() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// A parked agent's conversation that fills the zone keeps a blank row
-/// over the hints (T-1153): its last line never sits on the footer.
 #[test]
-fn a_parked_conversation_keeps_a_row_over_the_hints() {
+fn a_parked_conversation_uses_the_jump_row_over_the_hints_at_its_tail() {
     let path = write_transcript("tparked-margin", &live_conversation());
     let mut b = fixture(false);
     attach_transcript(&mut b, &path);
@@ -17615,11 +17613,9 @@ fn a_parked_conversation_keeps_a_row_over_the_hints() {
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     assert!(app.poll_page_transcript(), "the page opens the conversation");
     let lines = render(&app, 120, 30);
-    let zone = |l: &String| l.chars().take(80).collect::<String>().trim().to_string();
     assert!(lines.iter().any(|l| l.contains("Research is mostly done")), "{lines:#?}");
     assert!(lines[29].contains("keys"), "the hints row: {lines:#?}");
-    assert_eq!(zone(&lines[28]), "", "a blank row over the hints: {lines:#?}");
-    assert_ne!(zone(&lines[27]), "", "the conversation fills the zone to it: {lines:#?}");
+    assert!(lines[28].contains("187×52"), "the last transcript row over the hints: {lines:#?}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -17707,7 +17703,7 @@ fn transcript_jump_to_bottom_clicks_while_an_ask_draft_is_open() {
     click(&mut app, (44, pill_y));
     assert!(app.preview.request.get().is_none(), "click follows the transcript tail");
     let frame = render(&app, 120, 30);
-    assert!(frame.iter().any(|line| line.contains("row 40 of the transcript")));
+    assert!(frame[usize::from(pill_y)].contains("row 40 of the transcript"));
     assert_eq!(spot_of(&frame, "hold this draft").1, draft_y);
     assert!(
         matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "hold this draft")
@@ -17858,7 +17854,7 @@ fn transcript_scroll_edges_follow_the_rows_on_screen() {
     app.page_link.borrow_mut().take();
 
     app.preview.jump(usize::MAX);
-    capture("Bottom", &app, &shot(&app), total - budget - 1, total, total);
+    capture("Bottom", &app, &shot(&app), total - budget - 2, total, total);
     app.preview.jump(0);
     assert_eq!(lines_of(&shot(&app)), lines_of(&top), "top restores the heading gap");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -18153,8 +18149,7 @@ fn the_fade_never_repeats_the_conversation() {
     let zone = |l: &String| l.chars().take(88).collect::<String>();
     assert!(zone(&lines[spin - 1]).trim().is_empty(), "a blank parts it from the conversation");
     assert!(zone(&lines[spin - 2]).trim().is_empty(), "the seam above the fade");
-    assert!(zone(&lines[spin - 3]).trim().is_empty(), "the reserved jump row");
-    assert!(lines[spin - 4].contains("187×52"), "the conversation rests over it: {lines:#?}");
+    assert!(lines[spin - 3].contains("187×52"), "the transcript uses the jump row: {lines:#?}");
 
     app.live = Some(crate::live::Live::fixed(
         uuid_n(31),
@@ -18245,8 +18240,7 @@ fn on_a_codex_pane_the_field_is_typed_on_its_prompt_row() {
     assert!(lines[at - 1].contains("Worked for 8s"), "{lines:#?}");
     assert!(lines[at - 3].contains("Hi! 👋"), "the pane's words over its box: {lines:#?}");
     assert!(lines[at - 4].chars().take(88).all(char::is_whitespace), "the seam");
-    assert!(lines[at - 5].chars().take(88).all(char::is_whitespace), "the reserved jump row");
-    assert!(lines[at - 6].contains("187×52"), "the conversation rests on the pane: {lines:#?}");
+    assert!(lines[at - 5].contains("187×52"), "the transcript uses the jump row: {lines:#?}");
     ask_field(&mut app, "summarise the ticket", false);
     let open = render(&app, 120, 30);
     // Open, the field is on the `›` row between the page's rules, the
