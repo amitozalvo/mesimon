@@ -1,0 +1,30 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  PREVIEW                                                                                  SESSIONS                  2
+
+   you                                                                                    z ✻ claude               >1y
+ ❯ Check the layout.                                                                      ◦ $ bash                 >1y
+
+   you
+ ❯ Please compare the rendered ticket page with the transcript beside the session rail.
+   Check that the wrapped prompt keeps its words aligned and ends with the word intact.
+
+
+
+
+
+
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀████▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ jk select session ∙ enter wake ∙ r rename ∙ d delete ∙ n describe                                               ? keys

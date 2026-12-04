@@ -60371,3 +60371,14 @@ retired controls. Old `fade_reach` and `screen_depth` entries survive ordinary
 saves as unrecognized data. The rendering regression loads non-default
 values separately and together and compares the resulting cells with the
 default frame for each Agent screen choice.
+
+## Ticket transcript prompt bands have matching side gaps (T-1752)
+
+The painted user-message band stops one cell before the preview's right
+edge, matching the existing one-cell gap at its left. The stacked preview
+reserves that cell before wrapping prompts.
+
+The rendered Blue ticket page showed a full-width band even for a short
+prompt, ruling out text width as the cause. A rendered check measures the
+background cells on both sides of a short prompt and every row of a wrapped
+prompt, including the final word at the edge of the text column.

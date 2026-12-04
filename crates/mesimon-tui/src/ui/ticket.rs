@@ -3239,6 +3239,9 @@ fn conversation_body(
     let first = messages.first()?;
     let theme = &app.theme;
     let flavor = theme.flavor;
+    // The side-by-side preview already budgets a spare cell after the text
+    // and gutter. Reserve that cell before wrapping prompts under the rail.
+    let prompt_width = width - usize::from(!app.page_zone.get());
     // The pager's key: the session — steady while messages land at the end
     // and while the transcript's earlier pages land at the top, so a page
     // back into the conversation is neither thrown to its foot nor
@@ -3263,6 +3266,7 @@ fn conversation_body(
     let picked = picked.or_else(|| lit.as_ref().map(|h| h.id.clone()));
     let stamp = crate::text::hash64((
         key,
+        prompt_width,
         messages.len(),
         last,
         t.hand(),
@@ -3305,6 +3309,7 @@ fn conversation_body(
     // marked together under one `MarkedLink` table.
     let finish = |m: &crate::transcript::Message,
                   text: &str,
+                  body_width: usize,
                   newline: Newline,
                   selected_found: Option<&mesimon_core::links::Found>|
      -> (Vec<Line<'static>>, Vec<crate::rich::MarkedLink>) {
@@ -3321,9 +3326,9 @@ fn conversation_body(
                 if clean.is_empty() {
                     Vec::new()
                 } else if let Some(sel) = selected_found {
-                    crate::rich::render_all_with_link(&clean, width, theme, newline, sel)
+                    crate::rich::render_all_with_link(&clean, body_width, theme, newline, sel)
                 } else {
-                    crate::rich::render_all(&clean, width, theme, newline)
+                    crate::rich::render_all(&clean, body_width, theme, newline)
                 }
             };
             let cause = cause_row(theme, m, width, selected_found);
@@ -3335,7 +3340,7 @@ fn conversation_body(
                     if !prompt {
                         return gutter(line);
                     }
-                    persons_row(theme, line, r == 0, width + GUTTER.len() + 1)
+                    persons_row(theme, line, r == 0, body_width + GUTTER.len())
                 })
                 .chain(cause.map(gutter))
                 .collect()
@@ -3364,9 +3369,10 @@ fn conversation_body(
             (None, Some(c)) => crate::text::hash64((text, c)) as usize,
             (None, None) => text.len(),
         };
-        let stamp = (size, width, flavor);
+        let body_width = if persons(m) { prompt_width } else { width };
+        let stamp = (size, body_width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
-            let (finished, keys) = finish(m, text, newline, None);
+            let (finished, keys) = finish(m, text, body_width, newline, None);
             let scoped = crate::transcript::message_scoped_links(t, m);
             let (found, link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
@@ -3463,7 +3469,7 @@ fn conversation_body(
         let table = tables.len() as u32;
         match source {
             Some(sel) => {
-                let (finished, marked) = finish(m, text, newline, Some(sel));
+                let (finished, marked) = finish(m, text, body_width, newline, Some(sel));
                 tables.push(Rc::new(marked));
                 rows.extend(finished);
             }
@@ -4929,11 +4935,6 @@ pub(super) fn window_at(
     let mut shown = shown_rows(app, key, rows, at..total.min(at + budget));
     if at + shown.len() < total {
         crate::rich::mark_cut(&mut shown, width, &app.theme);
-        // The cut mark stays in the text column. A painted turn also owns
-        // the blank cell to its right.
-        if let Some(row) = shown.last_mut().filter(|row| row.style.bg.is_some()) {
-            row.spans.push(Span::raw(" "));
-        }
     }
     (shown, at)
 }

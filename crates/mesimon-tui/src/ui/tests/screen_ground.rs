@@ -38,9 +38,10 @@ fn blue_ticket_paints_to_the_preview_edges() {
     let prompt = row("Go on; measure");
     assert_eq!(frame[(0, prompt)].bg, preview);
     assert_eq!(frame[(1, prompt)].symbol(), "❯");
-    for x in 1..=last {
+    for x in 1..last {
         assert_eq!(frame[(x, prompt)].bg, page, "person row x={x}");
     }
+    assert_eq!(frame[(last, prompt)].bg, preview);
     assert_eq!(frame[(last, row("Research is mostly done"))].bg, preview);
     for x in 0..=last {
         assert_eq!(frame[(x, pane.y)].bg, preview, "seam x={x}");
@@ -63,6 +64,61 @@ fn blue_ticket_paints_to_the_preview_edges() {
             assert_eq!(frame[(last + 1, y)].bg, page, "{style:?} y={y}");
         }
         assert_eq!(frame[(last, pane.bottom() - 1)].bg, frame[(last - 1, pane.bottom() - 1)].bg);
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn ticket_prompt_bands_leave_matching_side_gaps() {
+    let short = "Check the layout.";
+    // At 120 columns both lines fill the available 84 text cells.
+    let first =
+        "Please compare the rendered ticket page with the transcript beside the session rail.";
+    let last =
+        "Check that the wrapped prompt keeps its words aligned and ends with the word intact.";
+    let prompt = |id, text: &str| serde_json::json!({"uuid": id, "type": "user", "message": {"content": text}});
+    let path = write_transcript(
+        "ticket-prompt-gaps",
+        &format!("{}\n{}\n", prompt("short", short), prompt("long", &format!("{first} {last}"))),
+    );
+    let mut board = fixture(false);
+    attach_transcript(&mut board, &path);
+    board.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().state = SessionState::Sleeping;
+    let mut app = App::for_test(board, Theme::new(Flavor::Blue, Profile::TrueColor));
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(app.poll_page_transcript());
+    app.page_reading.set(Some(uuid_n(31)));
+    let ground = app.theme.bg.unwrap();
+    let band = app.theme.selected_bg.unwrap();
+    for (width, edge) in [(120, 87), (80, 78)] {
+        let frame = cells(&app, width, 30);
+        let lines = lines_of(&frame);
+        let (sessions_x, sessions_y) = spot_of(&lines, "SESSIONS");
+        let (short_x, short_y) = spot_of(&lines, short);
+        let (first_x, first_y) = spot_of(&lines, "Please compare");
+        let (_, last_y) = spot_of(&lines, "intact.");
+        assert_eq!((short_x, first_x), (3, 3));
+        assert!(first_y < last_y);
+        if width == 120 {
+            assert!(sessions_x > edge && sessions_y < short_y);
+            assert_eq!(last_y, first_y + 1);
+            assert!(lines[first_y as usize].starts_with(&format!(" ❯ {first}")));
+            assert!(lines[last_y as usize].starts_with(&format!("   {last}")));
+            assert_eq!(frame[(edge - 1, last_y)].symbol(), ".");
+        }
+        for y in [short_y, first_y] {
+            assert!(lines[(y - 1) as usize].trim_start().starts_with("you"));
+            assert_eq!(frame[(1, y)].symbol(), "❯");
+        }
+        for y in std::iter::once(short_y).chain(first_y..=last_y) {
+            assert_eq!(frame[(0, y)].bg, ground, "left gap at {width} columns, row {y}");
+            assert_eq!(frame[(edge, y)].bg, ground, "right gap at {width} columns, row {y}");
+            assert_eq!(frame[(edge, y)].symbol(), " ");
+            assert!((1..edge).all(|x| frame[(x, y)].bg == band), "painted band on row {y}");
+        }
+        if width == 120 {
+            golden("ticket_prompt_gaps_120x30", &lines);
+        }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
