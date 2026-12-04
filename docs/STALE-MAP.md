@@ -60298,3 +60298,14 @@ command, a fenced command and a URL. The layout tests cover the original
 Codex reply, tree and divider rows, and repaint at the edge of a wrapped row.
 The live thinking block already bypassed the cell scrub on `1199aef4`; its
 transcript-row input and rendering path are outside this fix.
+
+### Use the original intermediate tint when inherited RGB is unavailable
+
+The colour-only correction kept the exact Shoreline symbol grid but made
+both controls inert on Blue when startup knew the ground and skipped the
+palette query. Intermediate edge cells now use the pre-ticket theme tint
+and its Depth and Fade reach ramp when the input inherits a background with
+no measured RGB. The full-strength endpoint still uses SGR 49. Explicit and
+measured colours retain their existing calculation. The fallback changes
+only the decorative colours, so the captured pane and original edge
+symbols keep their cells.

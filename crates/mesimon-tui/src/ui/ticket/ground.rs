@@ -8,7 +8,7 @@ use ratatui::{
 use crate::{
     live::{fixed_rgb, Background},
     prefs::{AgentScreen, Prefs},
-    theme::{Profile, Theme},
+    theme::{Flavor, Ground, Profile, Theme},
 };
 
 pub(super) fn has_tide(theme: &Theme, prefs: &Prefs) -> bool {
@@ -26,6 +26,7 @@ pub(super) struct ScreenGround {
     page: Color,
     edge: Background,
     terminal_background: Option<Color>,
+    fallback_depth: Option<Color>,
     depth: f64,
     reach: u16,
     seam: bool,
@@ -48,18 +49,29 @@ impl ScreenGround {
             (Color::Reset, Color::Reset)
         };
         let seam = prefs.screen.style != AgentScreen::None;
-        let (depth, reach) = if seam && theme.profile == Profile::TrueColor {
+        let shade_edges = seam && theme.profile == Profile::TrueColor;
+        let (depth, reach) = if shade_edges {
             (f64::from(prefs.screen.depth) / 100.0, u16::from(prefs.screen.reach))
         } else {
             (1.0, 0)
+        };
+        let page = theme.bg.unwrap_or(Color::Reset);
+        let fallback_depth = if shade_edges
+            && edge == Background::Colour(Color::Reset)
+            && terminal_background.is_none()
+        {
+            fallback_tint(theme, page).map(|tint| mix(tint, page, depth))
+        } else {
+            None
         };
         Self {
             pane,
             foreground,
             background,
-            page: theme.bg.unwrap_or(Color::Reset),
+            page,
             edge: if theme.has_colour() { edge } else { Background::Colour(Color::Reset) },
             terminal_background,
+            fallback_depth,
             depth,
             reach,
             seam,
@@ -76,19 +88,22 @@ impl ScreenGround {
     // x starts in the left margin and row zero is the first row under the seam.
     fn shade(&self, x: u16, row: u16) -> Background {
         let Background::Colour(sample) = self.edge else { return self.edge };
-        let weight = if self.reach == 0 {
-            self.depth
+        let (down, across) = if self.reach == 0 {
+            (1.0, 1.0)
         } else {
             let ramp = |n, reach| smooth((f64::from(n) / f64::from(reach + 1)).min(1.0));
-            self.depth * ramp(row + 1, self.reach) * ramp(self.pane.width + 1 - x, 2 * self.reach)
+            (ramp(row + 1, self.reach), ramp(self.pane.width + 1 - x, 2 * self.reach))
         };
         // Full strength keeps the original selector, including SGR 49.
+        let weight = self.depth * down * across;
         if weight == 1.0 {
             return self.edge;
         }
+        if let Some(deep) = self.fallback_depth {
+            return Background::Colour(mix(deep, self.page, down * across));
+        }
         let sample = if sample == Color::Reset {
             let Some(background) = self.terminal_background else {
-                // The terminal owns this colour and supplied no RGB to blend.
                 return self.edge;
             };
             if background == self.page {
@@ -169,6 +184,17 @@ impl ScreenGround {
             paint_tide(cell, edge, cell.bg, LEFT[w]);
         }
     }
+}
+
+/// The original truecolour edge tint, used when the terminal owns the
+/// sample and supplied no palette RGB. Only decorative cells use it.
+fn fallback_tint(theme: &Theme, page: Color) -> Option<Color> {
+    let black = Color::Rgb(0, 0, 0);
+    Some(match theme.flavor.ground() {
+        Ground::Light => mix(theme.selected_bg?, black, 0.94),
+        Ground::Dark if theme.flavor == Flavor::Void => Color::Rgb(24, 24, 27),
+        Ground::Dark => mix(page, black, 0.3),
+    })
 }
 
 fn recede(edge: Background, theme: &Theme) -> Background {

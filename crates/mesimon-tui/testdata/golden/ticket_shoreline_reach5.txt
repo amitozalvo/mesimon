@@ -1,30 +1,30 @@
 graphite   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21     reset   reset         reset      |▍| 272b31  reset
- 22     reset   reset         reset      |▊| 272b31  reset
- 23     reset   reset         reset      |▍| 272b31  reset
- 24     reset   reset         reset      |▋| 272b31  reset
- 25     reset   reset         reset      |▉| 272b31  reset
- 26     reset   reset         reset      |▍| 272b31  reset
- 27     reset   reset         reset      |▍| 272b31  reset
- 28     reset   reset         reset      |▍| 272b31  reset
+ 21    121316   reset        131417      |▍| 131417 272b31
+ 22    101013   reset        131417      |▊| 131417 272b31
+ 23    0d0d0f   reset        131417      |▍| 131417 272b31
+ 24    090a0b   reset        131417      |▋| 131417 272b31
+ 25    070708   reset        131417      |▉| 131417 272b31
+ 26     reset   reset        131417      |▍| 131417 272b31
+ 27     reset   reset        131417      |▍| 131417 272b31
+ 28     reset   reset        131417      |▍| 131417 272b31
 chalk   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21     reset   reset         reset      |▍| e7e3da  reset
- 22     reset   reset         reset      |▊| e7e3da  reset
- 23     reset   reset         reset      |▍| e7e3da  reset
- 24     reset   reset         reset      |▋| e7e3da  reset
- 25     reset   reset         reset      |▉| e7e3da  reset
- 26     reset   reset         reset      |▍| e7e3da  reset
- 27     reset   reset         reset      |▍| e7e3da  reset
- 28     reset   reset         reset      |▍| e7e3da  reset
+ 21    f8f5f1   reset        faf8f4      |▍| faf8f4 e7e3da
+ 22    f1efea   reset        faf8f4      |▊| faf8f4 e7e3da
+ 23    eae7e1   reset        faf8f4      |▍| faf8f4 e7e3da
+ 24    e2ded7   reset        f9f7f3      |▋| f9f7f3 e7e3da
+ 25    dbd8d0   reset        f9f7f3      |▉| f9f7f3 e7e3da
+ 26     reset   reset        f9f7f3      |▍| f9f7f3 e7e3da
+ 27     reset   reset        f9f7f3      |▍| f9f7f3 e7e3da
+ 28     reset   reset        f9f7f3      |▍| f9f7f3 e7e3da
 void   seam |    ▁    ▂▁▁▃▂▂▃▁▁▁▁▂▂▁▃▂▃▂▃▃▁▂▂  ▁▂▁▂▂▁▂▃  ▁  ▁▁▁▁▁▃▂▂▃▃▂▃▃▂▃▁ ▂▁▂ ▁▂▂▂▃▂▂▂▁▁▁    ▁▁▂▂▂ |
 row  left      5 from edge   last fill   edge (glyph, ink, background)
- 21     reset   reset         reset      |▍| 1c1d20  reset
- 22     reset   reset         reset      |▊| 1c1d20  reset
- 23     reset   reset         reset      |▍| 1c1d20  reset
- 24     reset   reset         reset      |▋| 1c1d20  reset
- 25     reset   reset         reset      |▉| 1c1d20  reset
- 26     reset   reset         reset      |▍| 1c1d20  reset
- 27     reset   reset         reset      |▍| 1c1d20  reset
- 28     reset   reset         reset      |▍| 1c1d20  reset
+ 21    020202   reset        000000      |▍| 000000 1c1d20
+ 22    060607   reset        000000      |▊| 000000 1c1d20
+ 23    0c0c0e   reset        000000      |▍| 000000 1c1d20
+ 24    121214   reset        000000      |▋| 000000 1c1d20
+ 25    161619   reset        010101      |▉| 010101 1c1d20
+ 26     reset   reset        010101      |▍| 010101 1c1d20
+ 27     reset   reset        010101      |▍| 010101 1c1d20
+ 28     reset   reset        010101      |▍| 010101 1c1d20

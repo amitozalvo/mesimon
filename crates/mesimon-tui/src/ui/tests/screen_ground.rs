@@ -140,6 +140,7 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
         [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
     {
         app.theme = Theme::new(Flavor::Graphite, profile);
+        app.terminal_background = app.theme.bg;
         app.seed_pref(|p| p.screen.style = AgentScreen::None);
         let old = cells(&app, 120, 30);
         let before = app.live_rect.get().unwrap();
@@ -392,7 +393,7 @@ fn depth_and_reach_shade_the_sampled_edge_in_both_styles() {
 }
 
 #[test]
-fn inherited_blue_edge_shades_only_with_a_known_terminal_rgb() {
+fn inherited_blue_edge_shades_with_the_sample_or_original_tint() {
     let (mut app, path) = app_live("inherited-blue-controls", false);
     app.theme = Theme::new(Flavor::Blue, Profile::TrueColor);
     for bg in [None, Some(Color::Rgb(0, 0, 0))] {
@@ -413,22 +414,21 @@ fn inherited_blue_edge_shades_only_with_a_known_terminal_rgb() {
             let end = rect.right() - 2 * u16::from(tide);
             assert_eq!(full.0[(0, top)].symbol(), " ");
             assert_eq!(full.0[(0, top)].bg, Color::Reset);
-            for (frame, expected_rgb) in
-                [(&depth, Color::Rgb(0, 0, 122)), (&reach, Color::Rgb(0, 0, 132))]
-            {
+            for (frame, measured, fallback) in [(&depth, 122, 126), (&reach, 132, 133)] {
                 assert_eq!(frame.1, rect);
                 let left = &frame.0[(0, top)];
                 assert_eq!(
                     (left.symbol(), left.bg),
-                    (" ", bg.map_or(Color::Reset, |_| expected_rgb))
+                    (" ", Color::Rgb(0, 0, if bg.is_some() { measured } else { fallback }))
                 );
                 if tide {
-                    assert_eq!(frame.0[(end, top)] != full.0[(end, top)], bg.is_some());
-                    assert_eq!(frame.0[(end + 1, top)] != full.0[(end + 1, top)], bg.is_some());
-                    assert_eq!(
-                        (0..end).any(|x| frame.0[(x, rect.y)] != full.0[(x, rect.y)]),
-                        bg.is_some()
-                    );
+                    assert_ne!(frame.0[(end, top)].bg, full.0[(end, top)].bg);
+                    let tooth = &frame.0[(end + 1, top)];
+                    assert_eq!(tooth.symbol(), full.0[(end + 1, top)].symbol());
+                    assert_eq!(tooth.fg, frame.0[(end, top)].bg);
+                    for x in 0..end {
+                        assert_eq!(frame.0[(x, rect.y)].symbol(), full.0[(x, rect.y)].symbol());
+                    }
                 }
                 for y in top..rect.bottom() {
                     for x in 1..end {
@@ -436,7 +436,7 @@ fn inherited_blue_edge_shades_only_with_a_known_terminal_rgb() {
                     }
                 }
             }
-            assert_eq!(reach.0[(0, top)] != reach.0[(0, rect.bottom() - 1)], bg.is_some());
+            assert_ne!(reach.0[(0, top)].bg, reach.0[(0, rect.bottom() - 1)].bg);
         }
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
