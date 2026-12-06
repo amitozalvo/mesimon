@@ -39,10 +39,10 @@ fn lay_ask(
     now: u64,
     reason: String,
     ask: AskSpec,
-) -> Result<(usize, &'static str), Response> {
+) -> Result<(usize, &'static str), &'static str> {
     let renewed = hands.open_hands[idx].waiting();
     if renewed && hands.full() {
-        return Err(error("nine hands are open"));
+        return Err("nine hands are open");
     }
     let index = revise(hands, idx, now);
     let h = &mut hands.open_hands[index];
@@ -255,7 +255,7 @@ impl Daemon {
             if let Some(a) = edit.ask {
                 match lay_ask(&mut hands, idx, now, reason, a) {
                     Ok(laid) => laid,
-                    Err(r) => return r,
+                    Err(message) => return error(message),
                 }
             } else {
                 let h = &mut hands.open_hands[idx];
@@ -282,7 +282,7 @@ impl Daemon {
                 // the person's question back: the ask renews it (T-1633).
                 match lay_ask(&mut hands, idx, now, reason, a) {
                     Ok(laid) => laid,
-                    Err(r) => return r,
+                    Err(message) => return error(message),
                 }
             } else if self.hand_is_the_crowns(ticket) {
                 let mut words = format!("{reason} {}", a.why);
