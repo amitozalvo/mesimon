@@ -92,69 +92,14 @@ fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
     } else if !ask.options.is_empty() || ask.recommend.is_some() {
         return Err("only decisions have choices");
     }
-    if ask.context_url.is_some() && (ask.url.is_some() || ask.forge_target.is_some()) {
-        return Err("a supporting link and a permission resource are separate");
-    }
-    if let Some(url) = ask.url.as_ref().or(ask.context_url.as_ref()) {
+    // A link is only a link (T-1780): any HTTP or HTTPS address raises, an
+    // older agent's second one too, and none is ever read as a permission.
+    for url in ask.url.iter().chain(ask.context_url.iter()) {
         if !valid_words(url, 2048)
             || url.contains(char::is_whitespace)
             || !(url.starts_with("https://") || url.starts_with("http://"))
         {
-            return Err("the resource needs an HTTP or HTTPS URL");
-        }
-    }
-    // The answer gate reads such a `url` as a permission and holds every
-    // grant of it without a target (`delivery::forge_check`): an ask no one
-    // could answer is refused here instead (T-1775).
-    if ask.unbound_permission() {
-        return Err("a forge review, merge request, job or run in url needs forge_target; \
-                    context_url takes any other link, which grants nothing");
-    }
-    if let Some(f) = &ask.forge_target {
-        let resource =
-            ask.url.as_deref().and_then(|url| mesimon_core::forge::permission_resource(url).ok());
-        let Some(resource) = resource else {
-            return Err("a permission needs its forge resource URL");
-        };
-        if resource.forge.word() != f.forge || resource.run != (f.action == "release") {
-            return Err("the forge resource must match the requested operation");
-        }
-        if f.grant.as_ref().is_some_and(|g| {
-            ask.kind != "decision" || !ask.options.contains(g) || !super::delivery::names_head(g, f)
-        }) {
-            return Err("the grant must name an offered choice and its full commit");
-        }
-        if !matches!(ask.kind.as_str(), "step" | "decision")
-            || !matches!(f.action.as_str(), "review" | "merge" | "release")
-            || !matches!(f.forge.as_str(), "github" | "gitlab")
-            || !valid_words(&f.project, 256)
-            || f.number == 0
-            || !matches!(f.head_oid.len(), 40 | 64)
-            || !f.head_oid.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err("a forge action needs its project, number and full commit");
-        }
-        // Older agents have no grant field. Their single head-bearing choice
-        // and literal refusals identify the selection without rewriting the
-        // exact target recorded on their ask.
-        if ask.kind == "decision" && f.grant.is_none() {
-            let mut grants = ask.options.iter().filter(|o| !super::delivery::denial(ask, o));
-            if !grants.next().is_some_and(|o| super::delivery::names_head(o, f))
-                || grants.next().is_some()
-            {
-                return Err("the grant choice must name its full commit");
-            }
-        }
-        if f.action == "release" {
-            if !f.run.is_some_and(|r| r > 0)
-                || !f.environment.as_deref().is_some_and(|e| valid_words(e, 128))
-                || resource.project != f.project
-                || Some(resource.number) != f.run
-            {
-                return Err("a release needs the exact run URL and environment");
-            }
-        } else if resource.project != f.project || resource.number != f.number {
-            return Err("the review URL must match its project and number");
+            return Err("the link needs an HTTP or HTTPS URL");
         }
     }
     Ok(())
@@ -215,10 +160,14 @@ impl Daemon {
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
         }
-        if let Some(a) = &edit.ask {
+        let mut edit = edit;
+        if let Some(a) = &mut edit.ask {
             if let Err(e) = validate(&reason, a) {
                 return error(e);
             }
+            // An older agent's forge target is read and not kept (T-1780):
+            // nothing checks it, so nothing stores or syncs it.
+            a.forge_target = None;
         } else if !valid_words(&reason, 512) {
             return error("withdrawal needs what changed");
         }
@@ -273,7 +222,10 @@ impl Daemon {
                 h.by == by_name
                     && h.conversation == recipient.conversation
                     && h.reason == reason
-                    && h.ask.as_ref() == Some(&a)
+                    && h.ask.as_ref().is_some_and(|saved| {
+                        // A hand saved before T-1780 may keep its target.
+                        AskSpec { forge_target: None, ..saved.clone() } == a
+                    })
                     && h.needs_person()
             }) {
                 (idx, "already_open")
@@ -487,7 +439,7 @@ impl Daemon {
                         AnswerSource::Ordinary(_) => {
                             self.paired_hand_actions(ticket, h).contains(&answers[0].kind.as_str())
                         }
-                        // The holder checked this exact input, previous operation and target on the writer.
+                        // The holder checked this exact input and previous operation on the writer.
                         AnswerSource::Reviewed(..) => true,
                         AnswerSource::Local => unreachable!(),
                     }
@@ -497,9 +449,6 @@ impl Daemon {
         }
         if answers.is_empty() || answers.len() > MAX_OPEN {
             return error("select up to nine answers");
-        }
-        if self.answer_targets(ticket, operation, &answers) != self.verified_answers {
-            return error("forge target must be freshly verified");
         }
         let mut recipient = None;
         let now = now_ms();
@@ -586,12 +535,6 @@ impl Daemon {
                 return error(
                     "These words would run a provider command. Edit the answer before sending.",
                 );
-            }
-            if super::delivery::forge_check(&spec, &a.kind, &a.text).is_some()
-                && !super::delivery::permitted_choice(&spec, &a.text)
-                && a.kind == "answer"
-            {
-                return error("the selected grant needs a forge target and its full commit");
             }
             h.details.responses.push(HandResponse {
                 paired: paired.cloned(),

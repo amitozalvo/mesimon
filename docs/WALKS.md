@@ -82,8 +82,9 @@ walk answerable-asks 11
 
 - **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first
   `gh pr view` and Ctrl+click it to record the exact URL. Hover and Ctrl+click T-2, choose the
-  fixture’s **Check now at …** decision to trigger a fresh read of #41’s head, then reopen
-  T-1’s draft. The fixture’s `gh` and URL opener run only on this board.
+  fixture’s **Check now** decision on PR #41 and see it delivered (a hand's link is only a link,
+  read by no forge: T-1780), then reopen T-1’s draft. The fixture’s `gh` and URL opener run only
+  on this board.
 - **5.** Read `idle ∙ 1 task` on the card and the page. Answer the hand, then check its
   delivered receipt, the answer in the recipient pane and the closed hand on the page.
 - **6.** Compare `6-pane.ansi` with `6-final.ansi`. The raw pane has a clipped thought above

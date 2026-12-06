@@ -216,9 +216,10 @@ fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores
     let req = json!({"op":"answer_decision","ticket":t,"hand":"pick","revision":1,
         "operation":uuid::Uuid::new_v4(),"option":"QA","note":"Smoke test first."});
     assert_eq!(phone.send(&mut d, read("pick"))["options"], json!(["QA", "Review"]));
+    // A forge link is only a link (T-1780): that decision reads as any other.
     let forge = phone.send(&mut d, read("forge"));
-    assert_eq!(forge["result"], "hand_state");
-    assert!(forge["options"].is_null() && forge["summary"]["action"].is_null());
+    assert_eq!(forge["options"], json!(["QA", "Review"]), "{forge}");
+    assert_eq!(forge["context_url"], "https://github.com/org/project/pull/4");
     let awake = d.board.sessions[0].state.clone();
     d.board.sessions[0].state = SessionState::Sleeping;
     assert_eq!(phone.send(&mut d, read("pick"))["result"], "hand_state");
@@ -229,7 +230,6 @@ fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores
     assert!(row["agent"]["hands"].is_null() && row["agent"]["hand"].is_null());
     assert_eq!(row["person_hands"].as_array().unwrap().len(), 3);
     for (key, value) in [
-        ("hand", json!("forge")),
         ("hand", json!("question")),
         ("option", json!("qa")),
         ("revision", json!(0)),
@@ -607,22 +607,30 @@ fn hand_v2_parked_original_can_hold_words_but_a_replacement_never_takes_them() {
     assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "asker_unavailable");
     assert!(d.mod_unhanded(sid).is_empty());
 }
+/// A setup proposal is asked about on the board; a step whose link is a
+/// forge review is answered and asked about on the phone too (T-1780).
 #[test]
-fn hand_v2_forge_steps_and_setup_clarifications_are_board_only() {
+fn hand_v2_setup_clarifications_are_board_only_and_forge_steps_are_not() {
     let (_dir, mut d, _rx, t, sid) = bed(true);
-    let mut step = ordinary_hand(&d, sid, "forge", "step");
-    step["ask"]["url"] = json!("https://github.com/org/project/pull/4");
-    let change = ordinary_hand(&d, sid, "setup", mesimon_core::proposal::KIND);
-    seed(&mut d, t, json!([step, change]));
-    let mut phone = Phone::connect(&mut d);
-    for (id, kind, words) in [
-        ("forge", "done", "I’ve done it"),
-        ("forge", "clarify", "Which one?"),
-        ("setup", "clarify", "Which one?"),
-    ] {
-        assert_eq!(phone.send(&mut d, answer_hand(t, id, kind, words))["result"], "rejected");
+    let mut steps = ["forge", "other"].map(|id| ordinary_hand(&d, sid, id, "step"));
+    for step in &mut steps {
+        step["ask"]["url"] = json!("https://github.com/org/project/pull/4");
     }
-    assert!(d.board.ticket(t).unwrap().open_hands.iter().all(|h| h.responses.is_empty()));
+    let change = ordinary_hand(&d, sid, "setup", mesimon_core::proposal::KIND);
+    let [forge, other] = steps;
+    seed(&mut d, t, json!([forge, other, change]));
+    let mut phone = Phone::connect(&mut d);
+    for (id, kind, words, result) in [
+        ("forge", "done", "I’ve done it", "hand_decision"),
+        ("other", "clarify", "Which one?", "hand_decision"),
+        ("setup", "clarify", "Which one?", "rejected"),
+    ] {
+        let reply = phone.send(&mut d, answer_hand(t, id, kind, words));
+        assert_eq!(reply["result"], result, "{id} {kind}: {reply}");
+    }
+    let hands = &d.board.ticket(t).unwrap().open_hands;
+    let answered: Vec<_> = hands.iter().map(|h| (h.id.as_str(), h.responses.len())).collect();
+    assert_eq!(answered, [("forge", 1), ("other", 1), ("setup", 0)]);
 }
 #[test]
 fn hand_v2_advertised_only_new_reads_offer_the_new_actions() {
@@ -814,125 +822,54 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
     }
 }
 
-fn forge_hand(d: &Daemon, sid: uuid::Uuid, kind: &str) -> Value {
-    let mut h = ordinary_hand(d, sid, "forge", kind);
+/// T-1780: a hand whose link is a forge review is answered on the phone's
+/// ordinary road, whether saved with a target (T-1606) or with none (the
+/// list T-1775 held). Neither is offered a review, an older page's reviewed
+/// reply finds the hand changed, and a revoked pairing still answers nothing.
+#[test]
+fn a_forge_linked_hand_is_answered_on_the_ordinary_road() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
     let head = "7812".repeat(10);
     let grant = format!("Merge PR #42 at {head}");
-    h["ask"]["url"] = json!("https://github.com/shop/site/pull/42");
-    h["ask"]["forge_target"] = json!({"forge":"github","project":"shop/site","number":42,
-        "action":"merge","head_oid":head});
-    if kind == "decision" {
-        h["ask"]["options"] = json!([grant, "Do not merge"]);
-        h["ask"]["forge_target"]["grant"] = json!(grant);
-    }
-    h
-}
-
-#[test]
-fn paired_forge_rechecks_authority_and_the_exact_target_and_settles_each_retry() {
-    for outcome in ["accept", "step", "target", "revision", "revoked", "unverified", "deny"] {
-        let (_dir, mut d, _rx, t, sid) = bed(true);
-        let step = outcome == "step";
-        let h = forge_hand(&d, sid, if step { "step" } else { "decision" });
-        seed(&mut d, t, json!([h]));
-        let mut phone = Phone::connect(&mut d);
-        let old = phone.send(
-            &mut d,
-            json!({"op":"hand_detail","ticket":t,"hand":"forge","hand_answers_v2":true}),
-        );
-        assert_eq!(old["result"], "hand_state");
-        assert!(old["summary"]["actions"].is_null());
-        let detail = phone.send(&mut d, json!({"op":"review_hand","ticket":t,"hand":"forge"}));
-        assert_eq!(detail["target"]["head_oid"], h["ask"]["forge_target"]["head_oid"]);
-        let words = if step {
-            "I’ve done it"
-        } else if outcome == "deny" {
-            "Do not merge"
-        } else {
-            h["ask"]["options"][0].as_str().unwrap()
-        };
-        let mut req = answer_hand(t, "forge", if step { "done" } else { "answer" }, words);
-        assert_eq!(phone.send(&mut d, req.clone())["result"], "rejected");
-        req["op"] = json!("reply_hand");
-        let op = serde_json::from_value(req["operation"].clone()).unwrap();
-        if outcome == "deny" {
-            assert_eq!(phone.send(&mut d, req)["summary"]["status"], "queued");
-            assert!(d.control.forge_hand_reads.is_empty());
-            continue;
-        }
-        let first = phone.submit(&mut d, req.clone());
-        // A duplicate transport request and a reconnect-style retry with a fresh id
-        // both wait for the original read.
-        phone.next = first;
-        assert_eq!(phone.submit(&mut d, req.clone()), first);
-        let retry = phone.submit(&mut d, req.clone());
-        let mut different = req.clone();
-        different["input"]["note"] = json!("different request");
-        assert_eq!(phone.send(&mut d, different.clone())["result"], "rejected");
-        assert_eq!(d.control.forge_hand_reads.len(), 1);
-        assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
-        match outcome {
-            "revoked" => d.control.stored.as_mut().unwrap().grants.clear(),
-            "revision" => d.board.ticket_mut(t).unwrap().open_hands[0].details.revision += 1,
-            "target" => {
-                d.board.ticket_mut(t).unwrap().open_hands[0]
-                    .details
-                    .ask
-                    .as_mut()
-                    .unwrap()
-                    .forge_target
-                    .as_mut()
-                    .unwrap()
-                    .number += 1
-            }
-            _ => {}
-        }
-        d.finish_hand_reply(t, op, outcome != "unverified");
-        let accepted = outcome == "accept" || step;
-        assert_eq!(
-            d.board.ticket(t).unwrap().open_hands[0].responses.len(),
-            usize::from(accepted),
-            "{outcome}"
-        );
-        if outcome != "revoked" {
-            let result = phone.receive(first, &req);
-            assert_eq!(result, phone.receive(retry, &req));
-            assert_eq!(result["result"], if accepted { "hand_decision" } else { "rejected" });
-            if accepted {
-                assert_eq!(phone.send(&mut d, req.clone()), result);
-                assert_eq!(phone.send(&mut d, different)["result"], "rejected");
-                let batch = d.batch(t, op).unwrap();
-                d.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
-                d.answer_targets_read(batch, false);
-                assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "stale");
-                assert!(d.mod_unhanded(sid).is_empty());
-            }
-        }
-    }
-}
-
-/// T-1775: a hand saved before the raise refusal, a forge list link in `url`
-/// and no target. The phone offers it nothing and takes no write on it, as
-/// before; the ticket page is where it is asked about.
-#[test]
-fn a_legacy_unbound_forge_hand_offers_the_phone_nothing() {
-    let (_dir, mut d, _rx, t, sid) = bed(true);
-    let mut h = ordinary_hand(&d, sid, "list", "decision");
-    h["ask"]["url"] = json!("https://gitlab.com/shop/labels/-/merge_requests?state=opened");
-    h["ask"]["options"] = json!(["Approved all four, merge them", "Not approving now"]);
-    seed(&mut d, t, json!([h]));
-    let ask = d.board.ticket(t).unwrap().open_hands[0].ask.clone().unwrap();
-    assert!(ask.unbound_permission());
+    let mut bound = ordinary_hand(&d, sid, "bound", "decision");
+    bound["ask"]["url"] = json!("https://github.com/shop/site/pull/42");
+    bound["ask"]["options"] = json!([grant, "Do not merge"]);
+    bound["ask"]["forge_target"] = json!({"forge":"github","project":"shop/site","number":42,
+        "action":"merge","head_oid":head,"grant":grant});
+    let mut list = ordinary_hand(&d, sid, "list", "decision");
+    list["ask"]["url"] = json!("https://gitlab.com/shop/labels/-/merge_requests?state=opened");
+    list["ask"]["options"] = json!(["Approved all four, merge them", "Not approving now"]);
+    seed(&mut d, t, json!([bound, list]));
     let mut phone = Phone::connect(&mut d);
-    let detail = phone
-        .send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"list","hand_answers_v2":true}));
-    assert!(detail["summary"]["actions"].as_array().is_none_or(Vec::is_empty), "{detail}");
-    let mut req = answer_hand(t, "list", "answer", "Approved all four, merge them");
-    assert_eq!(phone.send(&mut d, req.clone())["result"], "rejected");
-    req["op"] = json!("reply_hand");
-    assert_eq!(phone.send(&mut d, req)["result"], "rejected");
-    assert!(d.control.forge_hand_reads.is_empty());
-    assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
+    for (id, url) in [
+        ("bound", "https://github.com/shop/site/pull/42"),
+        ("list", "https://gitlab.com/shop/labels/-/merge_requests?state=opened"),
+    ] {
+        let detail = phone
+            .send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":id,"hand_answers_v2":true}));
+        assert_eq!(detail["result"], "hand_detail", "{detail}");
+        assert_eq!(detail["actions"], json!(["answer", "clarify"]), "{detail}");
+        assert!(detail["review"].is_null() && detail["target"].is_null(), "{detail}");
+        assert_eq!(detail["context_url"], url);
+    }
+    let mut reviewed = answer_hand(t, "bound", "answer", &grant);
+    reviewed["op"] = json!("reply_hand");
+    let refused = phone.send(&mut d, reviewed);
+    assert_eq!(refused["result"], "rejected", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("The hand changed"), "{refused}");
+    let req = answer_hand(t, "bound", "answer", &grant);
+    let queued = phone.send(&mut d, req.clone());
+    assert_eq!(queued["result"], "hand_decision", "{queued}");
+    assert_eq!(queued["summary"]["status"], "queued");
+    let hands = &d.board.ticket(t).unwrap().open_hands;
+    let sent = hands.iter().find(|h| h.id == "bound").unwrap().responses.last().unwrap();
+    assert_eq!((sent.kind.as_str(), sent.text.as_str()), ("answer", grant.as_str()));
+    assert_eq!(phone.send(&mut d, req), queued, "a replay returns its receipt");
+    d.control.stored.as_mut().unwrap().grants.clear();
+    let revoked = phone.send(&mut d, answer_hand(t, "list", "answer", "Not approving now"));
+    assert_ne!(revoked["result"], "hand_decision", "{revoked}");
+    let hands = &d.board.ticket(t).unwrap().open_hands;
+    assert!(hands.iter().find(|h| h.id == "list").unwrap().responses.is_empty());
 }
 
 #[test]

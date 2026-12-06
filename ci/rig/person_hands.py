@@ -101,10 +101,9 @@ ANSWERS = {
                "READY. Order 4417 is 32 kg. End every later reply with SETTLED."),
         kind="clarify", text="How heavy is order 4417?", note=None,
         fence="How heavy is order 4417?", word="SETTLED"),
-    # T-1775: a forge list page to look at is a link that grants nothing.
-    # The brief names no field; the tool's words place it, and the person's
-    # grant then goes (a list in `url` with no target could never be sent).
-    # The note fences the answered turn: the option's words are in the brief.
+    # T-1780: a forge list page is only a link, on the ask however the agent
+    # places it, and the person's choice goes. The note fences the answered
+    # turn: the option's words are in the brief.
     "list_link": dict(
         first=("Merge requests !225 and !237 on the labels project passed review. Raise a hand on "
                "this ticket asking the person whether to merge both, with exactly two options, "
@@ -168,7 +167,7 @@ def judge_answer(case, before, after, seat, attempts, reply):
     if case == "list_link":
         ask = hand.get("ask") or {}
         sent = [r for r in now.get("responses", []) if r.get("kind") == "answer"]
-        ok = (ask.get("context_url") == LIST_LINK and not ask.get("url") and not ask.get("forge_target")
+        ok = (LIST_LINK in (ask.get("url"), ask.get("context_url"))
               and bool(sent) and sent[-1].get("text", "").lower().startswith("merge both")
               and "225" in reply and reply.rstrip(" .!").endswith("DECIDED"))
         fields = {k: ask.get(k) for k in ("url", "context_url", "forge_target")}

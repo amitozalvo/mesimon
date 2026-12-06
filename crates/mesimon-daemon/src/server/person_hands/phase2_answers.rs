@@ -291,39 +291,6 @@ fn notice_acknowledgement_closes_only_that_notice_locally() {
 }
 
 #[test]
-fn a_release_permission_needs_the_specific_job_environment_and_full_commit() {
-    with_hand(|d, t, s| {
-        let target = json!({"forge":"gitlab","project":"shop/export","number":42,
-            "head_oid":"71bc".repeat(10),"action":"release","run":73,"environment":"staging"});
-        let question = "May I release the export to staging?";
-        let permission = format!("Release {} to staging in job 73.", "71bc".repeat(10));
-        let issue = |target: &Value| {
-            json!({"cmd":"agent_hand","reason":question,"operation":uuid::Uuid::new_v4(),
-            "ask":{"kind":"decision","why":"CI passed.","options":[permission,"Hold staging"],
-                   "url":"https://git.example/shop/export/-/jobs/73","forge_target":target}})
-        };
-        for missing in ["project", "number", "head_oid", "run", "environment"] {
-            let mut partial = target.clone();
-            partial.as_object_mut().unwrap().remove(missing);
-            let before = disk(d, t);
-            assert_eq!(
-                call(d, Principal::Agent { session: s }, issue(&partial))["resp"],
-                "err",
-                "missing {missing}"
-            );
-            assert_eq!(disk(d, t), before);
-        }
-        let opened = call(d, Principal::Agent { session: s }, issue(&target));
-        assert_eq!(opened["status"], "opened");
-        let saved = disk(d, t);
-        assert_eq!(row(&saved, &opened["id"])["ask"]["forge_target"], target);
-        let forged = send(t, json!([words(&opened["id"], 1, "Release to production instead.")]));
-        assert_eq!(call(d, Principal::Local, forged)["resp"], "err");
-        assert_eq!(disk(d, t), saved);
-    });
-}
-
-#[test]
 fn old_edits_and_replayed_withdrawals_cannot_reopen_a_resolved_decision() {
     with_hand(|d, t, s| {
         let id = raise(d, s, "Which stock?")["id"].clone();
@@ -441,40 +408,28 @@ fn whitespace_notes_are_saved_as_none_and_a_replay_with_another_note_is_refused(
     });
 }
 
+/// A note naming another option's words goes with the chosen one, on an ask
+/// whose link is a forge job: the link is only a link (T-1780).
 #[test]
-fn a_note_with_another_options_words_or_the_grant_changes_no_forge_verdict() {
+fn a_note_naming_another_option_is_queued_with_its_choice() {
     with_hand(|d, t, s| {
         d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
-        let head = "71bc".repeat(10);
-        let grant = format!("Release {head} to staging in job 73.");
-        let target = json!({"forge":"gitlab","project":"shop/export","number":42,
-            "head_oid":head,"action":"release","run":73,"environment":"staging"});
-        let id = ask(
-            d,
-            s,
-            "May I release the export to staging?",
-            json!({"kind":"decision","why":"CI passed.","options":[grant,"Hold staging"],
-                   "url":"https://git.example/shop/export/-/jobs/73","forge_target":target}),
-        );
-        let input = |text: &str, note: Option<&str>| mesimon_core::person_hand::AnswerInput {
-            id: id.as_str().unwrap().into(),
-            revision: 1,
-            kind: "answer".into(),
-            text: text.into(),
-            note: note.map(Into::into),
-        };
-        let op = uuid::Uuid::new_v4();
-        for text in [grant.as_str(), "Hold staging"] {
-            let bare = d.answer_targets(t, op, &[input(text, None)]);
-            for note in [grant.as_str(), "Hold staging", "Release to production instead."] {
-                assert!(
-                    d.answer_targets(t, op, &[input(text, Some(note))]) == bare,
-                    "{text:?} with note {note:?}"
-                );
-            }
+        let release = format!("Release {} to staging in job 73.", "71bc".repeat(10));
+        for (text, note) in [(release.as_str(), "Hold staging"), ("Hold staging", &release)] {
+            let id = ask(
+                d,
+                s,
+                &format!("May I release the export? ({text})"),
+                json!({"kind":"decision","why":"CI passed.","options":[release,"Hold staging"],
+                       "url":"https://git.example/shop/export/-/jobs/73"}),
+            );
+            let op = uuid::Uuid::new_v4();
+            let mut sent = send(t, json!([noted(&id, "answer", text, note)]));
+            sent["operation"] = json!(op);
+            assert_eq!(call(d, Principal::Local, sent)["status"], "queued", "{text}");
+            let hands = d.board.ticket(t).unwrap().person_hands();
+            let sent = hands.open(id.as_str().unwrap()).unwrap().responses.last().unwrap();
+            assert_eq!((sent.text.as_str(), sent.note.as_deref()), (text, Some(note)));
         }
-        // The hold is sent without a forge read; its note naming the grant grants nothing.
-        let hold = send(t, json!([noted(&id, "answer", "Hold staging", &grant)]));
-        assert_eq!(call(d, Principal::Local, hold)["status"], "queued");
     });
 }

@@ -499,7 +499,6 @@ const RECEIPTS_KEPT: usize = 128;
 
 pub(super) struct Control {
     hand_boot_ms: u64,
-    forge_hand_reads: HashMap<(ulid::Ulid, uuid::Uuid), hand_replies::Pending>,
     /// Hand IDs seen by each legacy browser, by ticket, including across reconnect.
     legacy_hand_visits: HashMap<BoardId, HashMap<ulid::Ulid, HashSet<String>>>,
     pub(super) tx: Sender<Msg>,
@@ -721,7 +720,6 @@ impl Control {
             tx,
             jobs: None,
             hand_boot_ms: now_ms(),
-            forge_hand_reads: Default::default(),
             legacy_hand_visits: Default::default(),
             generation: 0,
             retired: None,
@@ -2126,18 +2124,6 @@ impl Daemon {
             return;
         }
         if command.id <= p.high {
-            if let Some(identical) = self.pending_hand_command(peer, grant, device, &command) {
-                if !identical {
-                    self.control.answer(
-                        peer,
-                        command.id,
-                        Reply::Rejected {
-                            message: "Command already checking different input".into(),
-                        },
-                    );
-                }
-                return;
-            }
             let reply = self
                 .control
                 .receipts
@@ -2329,20 +2315,7 @@ impl Daemon {
                 self.read_hand_detail(&by, &ticket, &hand, true, true)
             }
             api::Request::ReplyHand { ticket, operation, previous, input } => {
-                match self.start_hand_reply(
-                    &by,
-                    (peer, command.id),
-                    &ticket,
-                    operation,
-                    previous,
-                    input,
-                ) {
-                    Some(reply) => reply,
-                    None => {
-                        self.control_note_interactive();
-                        return;
-                    }
-                }
+                self.start_hand_reply(&by, &ticket, operation, previous, input)
             }
             api::Request::AnswerHand { ticket, operation, input } => {
                 self.control_answer_hand(&by, &ticket, operation, input, true)

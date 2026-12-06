@@ -1,8 +1,9 @@
 //! An accepted batch lives on the ticket. Only the writer advances its state.
-//! The worker reads the named forge and pane before asking for permission to paste.
+//! The worker reads the pane before asking for permission to paste; a hand's link
+//! is never read (T-1780).
 use crate::server::mesophon::decisions::HandAuthority;
 use crate::server::*;
-use mesimon_core::person_hand::{AnswerInput, AskSpec, HandOperation, HandReceipt, Recipient};
+use mesimon_core::person_hand::{HandOperation, HandReceipt, Recipient};
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -12,7 +13,6 @@ pub(in crate::server) struct Batch {
     operation: Uuid,
     dest: Recipient,
     words: String,
-    checks: Vec<ForgeCheck>,
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
 }
@@ -74,10 +74,6 @@ impl Daemon {
                 .map(|(h, r)| self.hand_answer_words(h, r))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            checks: members
-                .iter()
-                .filter_map(|(h, r)| forge_check(h.ask.as_ref()?, &r.kind, &r.text))
-                .collect(),
         })
     }
 
@@ -397,46 +393,14 @@ impl Daemon {
                 self.set_batch(&b, "queued", "asker_unavailable", None);
                 continue;
             }
-            if !occupied.insert(b.dest.session)
-                || !self.ready_for_answer(&b)
-                || self.answer_forge_reads.contains(&(b.dest.session, op))
-            {
+            if !occupied.insert(b.dest.session) || !self.ready_for_answer(&b) {
                 continue;
             }
             if super::answers::command_input(&b.words) {
                 self.set_batch(&b, "queued", "unsafe_input", None);
                 continue;
             }
-            if b.checks.is_empty() {
-                self.probe_answer(b);
-            } else {
-                let repo = self.paths.repo_root.clone();
-                let path = self.shell_env.path.clone();
-                self.answer_forge_reads.insert((b.dest.session, op));
-                answer_worker(
-                    self.tx.clone(),
-                    Msg::AnswerTargetsRead(b.clone(), false),
-                    move || {
-                        let ok = check_targets(&repo, path.as_deref(), &b.checks);
-                        Msg::AnswerTargetsRead(b, ok)
-                    },
-                );
-            }
-        }
-    }
-
-    pub(in crate::server) fn answer_targets_read(&mut self, b: Batch, ok: bool) {
-        self.answer_forge_reads.remove(&(b.dest.session, b.operation));
-        if !self.ready_for_answer(&b)
-            || !self.batch_at(b.ticket, b.operation, "queued")
-            || self.batch_authority(&b) != HandAuthority::Allowed
-        {
-            return;
-        }
-        if ok {
             self.probe_answer(b);
-        } else {
-            self.set_batch(&b, "queued", "stale", None);
         }
     }
 
@@ -899,130 +863,6 @@ impl Daemon {
             Err(e) => super::answers::error(e),
         }
     }
-    pub(in crate::server) fn answer_targets(
-        &self,
-        t: Ulid,
-        op: Uuid,
-        answers: &[AnswerInput],
-    ) -> Vec<ForgeCheck> {
-        let Some(ticket) = self.board.ticket(t) else { return Vec::new() };
-        let hands = ticket.person_hands();
-        let mut answers = answers.to_vec();
-        mesimon_core::person_hand::normalise_notes(&mut answers);
-        if super::answers::replay(&hands, op, &serde_json::json!(["send", answers]).to_string())
-            .is_some()
-        {
-            return Vec::new();
-        }
-        answers
-            .iter()
-            .filter_map(|a| forge_check(hands.open(&a.id)?.ask.as_ref()?, &a.kind, &a.text))
-            .collect()
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::server) struct ForgeCheck {
-    ask: AskSpec,
-    grant: Option<String>,
-}
-
-/// What the person reads when a grant is held because its ask names no forge
-/// target, a hand raised before T-1775 refused such an ask: `Clarify…` is
-/// the ticket page's and the phone's own word for the question back.
-pub(in crate::server) const UNBOUND_GRANT: &str = "This ask names no forge target to verify, so \
-    its grant cannot be sent. Use Clarify… to have its agent raise it again.";
-
-/// Why the ticket page's answer was held at its forge read: no target named,
-/// or the one named changed or could not be read.
-pub(in crate::server) fn held_answer_words(checks: &[ForgeCheck]) -> &'static str {
-    if checks.iter().any(ForgeCheck::unbound) {
-        UNBOUND_GRANT
-    } else {
-        "the named forge target changed or could not be verified"
-    }
-}
-
-impl ForgeCheck {
-    /// No target was named, so there is nothing to verify (T-1775).
-    pub(in crate::server) fn unbound(&self) -> bool {
-        self.ask.forge_target.is_none()
-    }
-
-    pub(in crate::server) fn bound(&self) -> bool {
-        self.ask.forge_target.is_some()
-            && self.grant.as_ref().is_none_or(|words| permitted_choice(&self.ask, words))
-    }
-}
-
-pub(in crate::server) fn forge_check(a: &AskSpec, kind: &str, words: &str) -> Option<ForgeCheck> {
-    if kind != "done" && !(kind == "answer" && a.kind == "decision") {
-        return None;
-    }
-    let resource = a.url.as_deref().map(mesimon_core::forge::permission_resource);
-    if a.forge_target.is_none()
-        && matches!(resource, None | Some(Err(mesimon_core::forge::ResourceError::OrdinaryLink)))
-    {
-        return None;
-    }
-    if kind == "answer" {
-        if let Some(grant) = a.forge_target.as_ref().and_then(|f| f.grant.as_deref()) {
-            if words != grant {
-                return None;
-            }
-        } else if denial(a, words) {
-            return None;
-        }
-    }
-    Some(ForgeCheck { ask: a.clone(), grant: (kind == "answer").then(|| words.to_owned()) })
-}
-// These complete refusal forms carry no authority. Never classify a grant
-// by its prose, option position, or a commit mentioned by a different option.
-pub(super) fn denial(a: &AskSpec, words: &str) -> bool {
-    let n = a
-        .url
-        .as_deref()
-        .and_then(mesimon_core::forge::ask_resource_url)
-        .filter(|(_, _, _, run)| !run)
-        .map(|(_, _, n, _)| n);
-    matches!(
-        words.trim_end_matches('.'),
-        "Hold"
-            | "Deny"
-            | "No"
-            | "Hold the review"
-            | "Do not merge"
-            | "Do not release"
-            | "Do not post the review"
-    ) || n.is_some_and(|n| words == format!("Hold MR !{n}.") || words == format!("Hold PR #{n}."))
-        || a.forge_target.as_ref().and_then(|f| f.environment.as_ref()).is_some_and(|e| {
-            e.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
-                && words == format!("Hold {e}")
-        })
-}
-pub(super) fn permitted_choice(a: &AskSpec, words: &str) -> bool {
-    if let Some(f) = &a.forge_target {
-        if let Some(grant) = &f.grant {
-            return words != grant || names_head(words, f);
-        }
-        if names_head(words, f) {
-            return true;
-        }
-    }
-    denial(a, words)
-}
-
-pub(super) fn names_head(words: &str, f: &mesimon_core::person_hand::ForgeTarget) -> bool {
-    !f.head_oid.is_empty()
-        && words.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| token == f.head_oid)
-}
-
-pub(in crate::server) fn check_targets(
-    repo: &std::path::Path,
-    path: Option<&str>,
-    asks: &[ForgeCheck],
-) -> bool {
-    asks.iter().all(|check| check.bound() && crate::forge::verify_ask(repo, path, &check.ask))
 }
 pub(in crate::server) enum Probe {
     Survey,

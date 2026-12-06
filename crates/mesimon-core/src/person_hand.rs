@@ -121,29 +121,21 @@ pub struct AskSpec {
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Supporting material only. A link here does not identify a forge operation.
+    /// A second link, from an agent that read the schema before T-1780 left
+    /// it one `url`: kept as sent and shown as a link, as `url` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommend: Option<String>,
+    /// Read from an older agent's call and from a hand saved before T-1780,
+    /// so neither is refused; nothing reads it. A link grants nothing: the
+    /// daemon clears it from a new raise and never asks a forge about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forge_target: Option<ForgeTarget>,
 }
 
-impl AskSpec {
-    /// A decision or step whose `url` the answer gate reads as a forge
-    /// permission (a review, a run, or a route it cannot verify) with no
-    /// `forge_target` to bind it: no grant of it can ever be sent (T-1775).
-    pub fn unbound_permission(&self) -> bool {
-        matches!(self.kind.as_str(), "decision" | "step")
-            && self.forge_target.is_none()
-            && self.url.as_deref().is_some_and(|url| {
-                crate::forge::permission_resource(url)
-                    != Err(crate::forge::ResourceError::OrdinaryLink)
-            })
-    }
-}
-
+/// The forge operation an ask named before T-1780 (`AskSpec::forge_target`):
+/// still parsed, never checked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgeTarget {
@@ -157,7 +149,6 @@ pub struct ForgeTarget {
     pub head_oid: String,
     #[serde(default)]
     pub action: String,
-    /// The exact offered choice that grants this operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,52 +724,59 @@ mod phase1_contract;
 #[cfg(test)]
 mod clarify_hands;
 
-/// T-1775: the answer gate's reading of `url`, held by raise time too.
+/// T-1780: a hand saved before the forge gate went, with both links, a
+/// full target and the `stale` status only that gate set, still loads and
+/// saves as it was.
 #[cfg(test)]
-mod unbound_permission {
+mod legacy_forge_hands {
     use super::*;
 
     #[test]
-    fn only_a_gated_kind_with_a_resource_url_and_no_target_is_unbound() {
-        let target = ForgeTarget {
-            forge: "gitlab".into(),
-            project: "shop/labels".into(),
-            number: 42,
-            head_oid: "ab".repeat(20),
-            action: "merge".into(),
-            grant: None,
-            run: None,
-            environment: None,
-        };
-        let urls = [
-            (None, false),
-            (Some("https://example.org/proofs/winter"), false),
-            (Some("https://github.com/shop/site/pulls"), false),
-            (Some("https://git.example/shop/labels/-/merge_requests/42"), true),
-            (Some("https://git.example/shop/labels/-/merge_requests?state=opened"), true),
-            (Some("https://github.com/shop/site/pull/42/unknown"), true),
-        ];
-        for kind in ["decision", "step", "notice", "question"] {
-            for (url, resource) in urls {
-                for bound in [false, true] {
-                    let ask = AskSpec {
-                        kind: kind.into(),
-                        why: "Why.".into(),
-                        options: Vec::new(),
-                        url: url.map(Into::into),
-                        context_url: None,
-                        recommend: None,
-                        forge_target: bound.then(|| target.clone()),
-                    };
-                    let gated = matches!(kind, "decision" | "step");
-                    assert_eq!(
-                        ask.unbound_permission(),
-                        gated && resource && !bound,
-                        "{kind} {url:?} bound={bound}"
-                    );
-                }
-            }
-        }
+    fn a_saved_hand_with_a_target_and_a_context_link_loads_and_saves_unchanged() {
+        let text = r#"
+[[open_hands]]
+id = "h1"
+by = "agent:00000000-0000-0000-0000-000000000001"
+at_ms = 5
+reason = "May I merge MR !42?"
+revision = 2
+status = "stale"
+
+[open_hands.ask]
+kind = "decision"
+why = "CI passed."
+options = ["Merge at abababababababababababababababababababab", "Hold"]
+url = "https://git.example/shop/-/merge_requests/42"
+context_url = "https://git.example/shop/-/pipelines/7"
+
+[open_hands.ask.forge_target]
+forge = "gitlab"
+project = "shop"
+number = 42
+head_oid = "abababababababababababababababababababab"
+action = "release"
+grant = "Merge at abababababababababababababababababababab"
+run = 7
+environment = "staging"
+"#;
+        let hands: PersonHands = toml::from_str(text).unwrap();
+        let h = &hands.open_hands[0];
+        assert_eq!(h.status, "stale");
+        let ask = h.ask.as_ref().unwrap();
+        assert_eq!(ask.context_url.as_deref(), Some("https://git.example/shop/-/pipelines/7"));
+        let f = ask.forge_target.as_ref().unwrap();
+        assert_eq!(
+            (f.forge.as_str(), f.project.as_str(), f.number, f.action.as_str()),
+            ("gitlab", "shop", 42, "release")
+        );
+        assert_eq!((f.run, f.environment.as_deref()), (Some(7), Some("staging")));
+        assert_eq!(f.grant.as_deref(), Some(ask.options[0].as_str()));
+        let saved = toml::to_string(&hands).unwrap();
+        assert_eq!(toml::from_str::<PersonHands>(&saved).unwrap(), hands, "{saved}");
+        assert_eq!(
+            toml::to_string(&toml::from_str::<PersonHands>(&saved).unwrap()).unwrap(),
+            saved
+        );
     }
 }
 

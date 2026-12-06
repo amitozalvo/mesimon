@@ -22,19 +22,12 @@ title = "Printer proof"
 [[ticket.steps]]
 call = "raise_hand"
 [ticket.steps.args]
-reason = "Check the reviewed head of PR #41?"
+reason = "Check PR #41 with the printer?"
 [ticket.steps.args.ask]
 kind = "decision"
 why = "Check that the printer is reviewing the current proof."
 url = "https://github.com/demo/walk/pull/41"
-options = ["Check now at abababababababababababababababababababab", "Hold"]
-[ticket.steps.args.ask.forge_target]
-forge = "github"
-project = "demo/walk"
-number = 41
-action = "review"
-head_oid = "abababababababababababababababababababab"
-grant = "Check now at abababababababababababababababababababab"
+options = ["Check now", "Hold"]
 
 [[ticket.steps]]
 turn = "end"

@@ -2,7 +2,7 @@
 use super::*;
 use crate::server::queued_person_push_tests::{daemon, worker_ticket};
 use mesimon_core::board::{MergeInto, TrainReach};
-use mesimon_core::person_hand::HandEdit;
+use mesimon_core::person_hand::{AnswerInput, HandEdit};
 use mesimon_core::train::{lane, Lane, Reading, Seat, WtFlags};
 use serde_json::json;
 
@@ -91,31 +91,6 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
     }
 }
 
-#[test]
-fn selected_forge_grant_needs_its_own_full_revision_but_a_hold_or_ordinary_link_does_not() {
-    let head = "71bc".repeat(10);
-    let grant = "You may merge MR !42 at 71bc.";
-    let hold = "Hold MR !42.";
-    let mut spec = json!({"kind":"decision","why":"CI passed.","url":"https://git.example/shop/-/merge_requests/42","options":[grant,hold]});
-    let ask = |v: &serde_json::Value| serde_json::from_value::<AskSpec>(v.clone()).unwrap();
-    let unbound = ask(&spec);
-    let check = forge_check(&unbound, "answer", grant).unwrap();
-    assert!(!check.bound());
-    assert!(!permitted_choice(&unbound, grant));
-    assert!(forge_check(&unbound, "answer", hold).is_none());
-    assert!(forge_check(&unbound, "clarify", "What happened?").is_none());
-    spec["forge_target"] =
-        json!({"forge":"gitlab","project":"shop","number":42,"action":"merge","head_oid":head});
-    spec["options"][1] = json!(format!("Grant at {head}."));
-    let bound = ask(&spec);
-    assert!(!forge_check(&bound, "answer", grant).unwrap().bound());
-    assert!(permitted_choice(&bound, &bound.options[1]));
-    assert!(!permitted_choice(&bound, &format!("{head}a")));
-    spec["forge_target"] = serde_json::Value::Null;
-    spec["url"] = json!("https://example.org/paper/catalogue");
-    assert!(forge_check(&ask(&spec), "answer", grant).is_none());
-}
-
 /// A worker's seat on a REVIEW ticket, its conversation known.
 fn asking_seat(dir: &std::path::Path) -> (Daemon, Ulid, Uuid, std::sync::mpsc::Receiver<Msg>) {
     let (mut d, _, rx) = daemon(dir);
@@ -130,151 +105,219 @@ fn pick(id: &str, kind: &str, text: &str) -> AnswerInput {
     AnswerInput { note: None, id: id.into(), revision: 1, kind: kind.into(), text: text.into() }
 }
 
-/// T-1775: a forge link in `url` with no target is refused when raised, in
-/// words naming both fields, and opens no hand; the same link as
-/// `context_url` opens, and its grant goes with no forge read.
+/// The links an agent may attach: forge reviews, lists, jobs, runs, copied
+/// tabs and routes no forge serves, and plain pages. Each is only a link
+/// (T-1780).
+const LINKS: [&str; 9] = [
+    "https://github.com/org/shop/pull/42",
+    "https://git.example/shop/-/merge_requests/42",
+    "https://gitlab.com/shop/labels/-/merge_requests?state=opened",
+    "https://git.example/org/shop/-/jobs/73/artifacts/browse",
+    "https://github.com/org/shop/actions/runs/73/job/456",
+    "https://github.com/org/shop/pull/42/files?view=split#diff",
+    "https://github.com/org/shop/pull/42/unknown",
+    "https://example.org/proofs/winter",
+    "http://printer.local/queue",
+];
+
+/// T-1780: a link never refuses a raise or holds a reply. Every kind raises
+/// with any link in `url`, in an older agent's `context_url`, or in both, and
+/// each reply the kind takes is accepted at once; only a link that is no
+/// HTTP or HTTPS address is refused.
 #[test]
-fn a_forge_link_in_url_without_its_target_is_refused_at_raise_and_context_url_takes_it() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let (mut d, t, sid, _rx) = asking_seat(dir.path());
-    let list = "https://gitlab.com/shop/labels/-/merge_requests?state=opened";
-    let options = ["Approved all four, merge them", "Not approving now"];
-    for (kind, url) in [
-        ("decision", list),
-        ("decision", "https://git.example/shop/-/merge_requests/42"),
-        ("step", list),
+fn any_link_raises_and_every_reply_sends() {
+    for (kind, replies) in [
+        ("decision", &[("answer", "Merge both"), ("answer", "Not now"), ("clarify", "Which?")][..]),
+        ("step", &[("done", "I’ve done it"), ("clarify", "Where?")][..]),
+        ("question", &[("answer", "Two copies"), ("clarify", "For whom?")][..]),
+        ("notice", &[("acknowledge", "Acknowledge"), ("clarify", "Since when?")][..]),
     ] {
-        let mut ask = json!({"kind":kind,"why":"CI passed.","url":url});
-        if kind == "decision" {
-            ask["options"] = json!(options);
-        }
-        let edit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":ask})).unwrap();
-        let Response::Err { message } =
-            d.typed_hand(sid, t, None, "Merge the four MRs?".into(), edit)
-        else {
-            panic!("{kind} {url} raised")
-        };
-        assert!(message.contains("forge_target") && message.contains("context_url"), "{message}");
-    }
-    assert!(d.board.ticket(t).unwrap().open_hands.is_empty());
-    let ask = json!({"kind":"decision","why":"CI passed.","context_url":list,"options":options});
-    let hand = open_ask(&mut d, sid, t, "Merge the four MRs?", ask);
-    let op = Uuid::new_v4();
-    let grant = vec![pick(&hand, "answer", options[0])];
-    assert!(d.answer_targets(t, op, &grant).is_empty());
-    assert!(matches!(d.send_hand_answers(t, op, grant), Response::HandReceipt { .. }));
-    assert_eq!(d.batch(t, op).unwrap().words, options[0]);
-}
-
-/// T-1775: a hand persisted before the raise refusal keeps its ask. Its grant
-/// is still held, in words that say no target was named and name `Clarify…`;
-/// its question back and its literal refusal still go.
-#[test]
-fn a_persisted_unbound_hand_holds_its_grant_in_its_own_words_and_sends_its_hold() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let (mut d, t, sid, _rx) = asking_seat(dir.path());
-    let words = "You may merge MR !42 at 71bc.";
-    let hold = "Hold MR !42.";
-    let ask = json!({"kind":"decision","why":"CI passed.",
-        "context_url":"https://git.example/shop/-/merge_requests/42","options":[words,hold]});
-    let id = open_ask(&mut d, sid, t, "May I merge MR !42?", ask);
-    // As an older build saved it: the link in `url`, no target.
-    let mut hands = d.board.ticket(t).unwrap().person_hands();
-    let a = hands.open_hands[0].details.ask.as_mut().unwrap();
-    a.url = a.context_url.take();
-    assert!(a.unbound_permission());
-    d.save_person_hands(t, hands).unwrap();
-
-    let op = Uuid::new_v4();
-    let checks = d.answer_targets(t, op, &[pick(&id, "answer", words)]);
-    assert_eq!(checks.len(), 1);
-    assert!(checks[0].unbound());
-    assert!(!check_targets(&d.paths.repo_root, None, &checks));
-    assert_eq!(held_answer_words(&checks), UNBOUND_GRANT);
-    assert!(UNBOUND_GRANT.contains("no forge target") && UNBOUND_GRANT.contains("Clarify…"));
-    assert!(matches!(
-        d.send_hand_answers(t, op, vec![pick(&id, "answer", words)]),
-        Response::Err { .. }
-    ));
-    assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
-    assert!(d.answer_targets(t, op, &[pick(&id, "clarify", "Which four?")]).is_empty());
-    let decline = vec![pick(&id, "answer", hold)];
-    assert!(d.answer_targets(t, op, &decline).is_empty());
-    assert!(matches!(d.send_hand_answers(t, op, decline), Response::HandReceipt { .. }));
-    assert_eq!(d.batch(t, op).unwrap().words, hold);
-
-    // A target that was named and failed its read keeps the old words.
-    let head = "da".repeat(20);
-    let yes = format!("Merge at {head}");
-    let bound: AskSpec = serde_json::from_value(json!({"kind":"decision","why":"CI passed.",
-        "url":"https://github.com/org/shop/pull/42","options":[yes,"Do not merge"],
-        "forge_target":{"project":"org/shop","number":42,"forge":"github","head_oid":head,
-        "action":"merge","grant":yes}}))
-    .unwrap();
-    let check = forge_check(&bound, "answer", &yes).unwrap();
-    assert!(!check.unbound());
-    assert_eq!(
-        held_answer_words(&[check]),
-        "the named forge target changed or could not be verified"
-    );
-}
-
-/// T-1775: raise and answer read `url` alike. On any ask the raise accepts,
-/// no offered choice and no step report meets a grant check with no target
-/// to verify; and every ask it refuses would have met one.
-#[test]
-fn an_ask_the_raise_accepts_never_holds_a_grant_for_want_of_a_target() {
-    let urls = [
-        None,
-        Some("https://example.org/proofs/winter"),
-        Some("https://github.com/org/shop/pulls"),
-        Some("https://github.com/org/shop/pull/42"),
-        Some("https://gitlab.com/shop/labels/-/merge_requests?state=opened"),
-        Some("https://github.com/org/shop/pull/42/unknown"),
-        Some("https://git.example/org/shop/-/jobs/73"),
-    ];
-    for kind in ["decision", "step", "notice", "question"] {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (mut d, t, sid, _rx) = asking_seat(dir.path());
-        for url in urls {
-            let mut spec = json!({"kind":kind,"why":"CI passed."});
-            if let Some(url) = url {
-                spec["url"] = json!(url);
-            }
-            if kind == "decision" {
-                spec["options"] = json!(["Grant", "Merge it"]);
-            }
-            let ask: AskSpec = serde_json::from_value(spec.clone()).unwrap();
-            let replies: Vec<(&str, &str)> = match kind {
-                "decision" => vec![("answer", "Grant"), ("answer", "Merge it")],
-                "step" => vec![("done", "I’ve done it")],
-                "notice" => vec![("acknowledge", "Acknowledge")],
-                _ => vec![("answer", "Yes")],
-            };
-            let reason = format!("Ask {kind} {}", url.unwrap_or("bare"));
-            let edit =
-                serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":spec})).unwrap();
-            match d.typed_hand(sid, t, None, reason, edit) {
-                Response::HandReceipt { receipt } => {
-                    assert!(!ask.unbound_permission(), "{kind} {url:?}");
-                    for (k, text) in replies.into_iter().chain([("clarify", "Why?")]) {
-                        let checks =
-                            d.answer_targets(t, Uuid::new_v4(), &[pick(&receipt.id, k, text)]);
-                        assert!(!checks.iter().any(ForgeCheck::unbound), "{kind} {url:?} {text}");
+        for place in ["url", "context_url", "both"] {
+            for &(reply, text) in replies {
+                let dir = tempfile::tempdir_in("/tmp").unwrap();
+                let (mut d, t, sid, _rx) = asking_seat(dir.path());
+                for (i, link) in LINKS.iter().enumerate() {
+                    let mut ask = json!({"kind":kind,"why":"CI passed."});
+                    match place {
+                        "both" => {
+                            ask["url"] = json!(link);
+                            ask["context_url"] = json!("https://example.org/brief");
+                        }
+                        field => ask[field] = json!(link),
+                    }
+                    if kind == "decision" {
+                        ask["options"] = json!(["Merge both", "Not now"]);
+                    }
+                    let id = open_ask(&mut d, sid, t, &format!("Ask {i} {kind} {place}?"), ask);
+                    let op = Uuid::new_v4();
+                    let sent = d.send_hand_answers(t, op, vec![pick(&id, reply, text)]);
+                    let Response::HandReceipt { receipt } = sent else {
+                        panic!("{kind} {place} {link} {reply}: {sent:?}")
+                    };
+                    let want = if reply == "acknowledge" { "acknowledged" } else { "queued" };
+                    assert_eq!(receipt.status, want, "{kind} {place} {link} {reply}");
+                    if reply != "acknowledge" {
+                        assert_eq!(d.batch(t, op).unwrap().words.lines().next(), Some(text));
                     }
                 }
-                Response::Err { message } => {
-                    assert!(ask.unbound_permission(), "{kind} {url:?}: {message}");
-                    let (k, text) = replies[0];
-                    assert!(
-                        forge_check(&ask, k, text).is_some_and(|c| c.unbound()),
-                        "{kind} {url:?} refused without cause"
-                    );
-                }
-                other => panic!("{kind} {url:?}: {other:?}"),
             }
         }
     }
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = asking_seat(dir.path());
+    for field in ["url", "context_url"] {
+        for link in ["ftp://git.example/shop", "git.example/shop", "https://a b"] {
+            let ask = json!({"kind":"question","why":"w", field: link});
+            let edit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":ask}));
+            let raised = d.typed_hand(sid, t, None, "Where?".into(), edit.unwrap());
+            let Response::Err { message } = raised else { panic!("{field} {link} raised") };
+            assert!(message.contains("HTTP or HTTPS"), "{message}");
+        }
+    }
+    assert!(d.board.ticket(t).unwrap().open_hands.is_empty());
+}
+
+/// T-1780: an agent that read the schema before the change may still send a
+/// `forge_target`, well formed or not. Its raise is taken, the target is not
+/// kept, and the same call again returns that hand.
+#[test]
+fn an_older_agents_forge_target_is_read_and_not_kept() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = asking_seat(dir.path());
+    let head = "ab".repeat(20);
+    for (i, target) in [
+        json!({"forge":"github","project":"org/shop","number":42,"head_oid":head,
+               "action":"merge","grant":"Merge both"}),
+        json!({"forge":"gitlab","project":"other","number":0,"head_oid":"short",
+               "action":"deploy"}),
+        json!({}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reason = format!("May I merge {i}?");
+        let call = json!({"kind":"decision","why":"CI passed.","options":["Merge both","Not now"],
+            "url":LINKS[i],"forge_target":target});
+        let edit = || {
+            serde_json::from_value::<HandEdit>(json!({"operation":Uuid::new_v4(),"ask":call}))
+                .unwrap()
+        };
+        let Response::HandReceipt { receipt } = d.typed_hand(sid, t, None, reason.clone(), edit())
+        else {
+            panic!("target {i} refused")
+        };
+        let hands = d.board.ticket(t).unwrap().person_hands();
+        let ask = hands.open(&receipt.id).unwrap().ask.as_ref().unwrap();
+        assert_eq!((ask.forge_target.as_ref(), ask.url.as_deref()), (None, Some(LINKS[i])));
+        let Response::HandReceipt { receipt: again } = d.typed_hand(sid, t, None, reason, edit())
+        else {
+            panic!("target {i} refused again")
+        };
+        assert_eq!((again.id, again.status.as_str()), (receipt.id, "already_open"));
+    }
+    // Nothing of a target reaches the disk either.
+    let saved = store::load(&d.paths).unwrap().board;
+    let hands = saved.ticket(t).unwrap().person_hands();
+    assert!(hands.open_hands.iter().all(|h| h.ask.as_ref().unwrap().forge_target.is_none()));
+}
+
+/// T-1780: a hand saved before the change keeps its target on disk, and its
+/// grant goes like any choice: one bound to a head, and one T-1775 held
+/// because its forge list named no target. Its agent's identical raise
+/// still returns it.
+#[test]
+fn a_saved_hand_with_a_target_answers_like_any_other() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = asking_seat(dir.path());
+    let head = "da".repeat(20);
+    let grant = format!("Merge at {head}");
+    let target: mesimon_core::person_hand::ForgeTarget = serde_json::from_value(json!({
+        "forge":"github","project":"org/shop","number":42,"head_oid":head,"action":"merge",
+        "grant":grant}))
+    .unwrap();
+    let bound_call = json!({"kind":"decision","why":"CI passed.","url":LINKS[0],
+        "options":[grant,"Do not merge"]});
+    let bound = open_ask(&mut d, sid, t, "May I merge PR #42?", bound_call.clone());
+    let list = open_ask(
+        &mut d,
+        sid,
+        t,
+        "Merge the four MRs?",
+        json!({"kind":"decision","why":"CI passed.","url":LINKS[2],
+               "options":["Approved all four, merge them","Not approving now"]}),
+    );
+    // As T-1606 saved the first: its target beside its link.
+    let mut hands = d.board.ticket(t).unwrap().person_hands();
+    let i = hands.open_hands.iter().position(|h| h.id == bound).unwrap();
+    hands.open_hands[i].details.ask.as_mut().unwrap().forge_target = Some(target.clone());
+    d.save_person_hands(t, hands).unwrap();
+
+    let mut call = bound_call;
+    call["forge_target"] = serde_json::to_value(&target).unwrap();
+    let edit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":call})).unwrap();
+    let Response::HandReceipt { receipt } =
+        d.typed_hand(sid, t, None, "May I merge PR #42?".into(), edit)
+    else {
+        panic!("the identical raise was refused")
+    };
+    assert_eq!((receipt.id.as_str(), receipt.status.as_str()), (bound.as_str(), "already_open"));
+
+    for (id, words) in [(&bound, grant.as_str()), (&list, "Approved all four, merge them")] {
+        let op = Uuid::new_v4();
+        let sent = d.send_hand_answers(t, op, vec![pick(id, "answer", words)]);
+        assert!(matches!(sent, Response::HandReceipt { .. }), "{words}: {sent:?}");
+        assert_eq!(d.batch(t, op).unwrap().words, words);
+    }
+    let saved = store::load(&d.paths).unwrap().board;
+    let hands = saved.ticket(t).unwrap().person_hands();
+    assert_eq!(hands.open(&bound).unwrap().ask.as_ref().unwrap().forge_target, Some(target));
+}
+
+/// T-1780: the answer to a forge-linked hand goes from the queue straight to
+/// its pane probe; no forge CLI is run for it, even one on the shell's path.
+#[test]
+fn delivery_runs_no_forge_cli() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, _, _rx) = daemon(dir.path());
+    let s = &mut d.board.sessions[0];
+    let (ticket, sid) = (s.ticket, s.id);
+    s.claude_session_id = Some(Uuid::new_v4());
+    s.pane_key = Some("%1".into());
+    s.confidence = Confidence::High;
+    s.set_state(SessionState::Idle { stop_reason: StopReason::Background });
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    d.queued.clear();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = dir.path().join("cli.log");
+    for cli in ["gh", "glab"] {
+        let path = bin.join(cli);
+        std::fs::write(&path, format!("#!/bin/sh\necho \"$0 $*\" >> {}\n", log.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    d.shell_env.path = Some(format!("{}:/usr/bin:/bin", bin.display()));
+    let id = open_ask(
+        &mut d,
+        sid,
+        ticket,
+        "May I merge PR #42?",
+        json!({"kind":"decision","why":"CI passed.","url":LINKS[0],"options":["Merge","Hold"]}),
+    );
+    let mut hands = d.board.ticket(ticket).unwrap().person_hands();
+    hands.open_hands[0].details.ask.as_mut().unwrap().forge_target = Some(
+        serde_json::from_value(json!({"forge":"github","project":"org/shop","number":42,
+            "head_oid":"ab".repeat(20),"action":"merge","grant":"Merge"}))
+        .unwrap(),
+    );
+    d.save_person_hands(ticket, hands).unwrap();
+    let op = Uuid::new_v4();
+    let sent = d.send_hand_answers(ticket, op, vec![answer(&id, "answer", "Merge", None)]);
+    assert!(matches!(sent, Response::HandReceipt { .. }), "{sent:?}");
+    d.drain_hand_answers();
+    assert_eq!(d.hand_workers.get(&sid), Some(&HandWorker::Probe(op)));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!log.exists(), "{}", std::fs::read_to_string(&log).unwrap_or_default());
 }
 
 #[test]
@@ -403,109 +446,6 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
     tm(&["select-pane", "-t", &other]);
     assert!(d.drive_codex_inputs(now_ms() + 1000));
     contents(format!("{words}\r").as_bytes());
-}
-
-#[test]
-fn copied_forge_tabs_in_url_need_their_target_but_a_supporting_link_carries_no_permission() {
-    for (url, canonical) in [
-        ("https://github.com/org/shop/pull/42.diff", "https://github.com/org/shop/pull/42"),
-        (
-            "https://git.example/org/shop/merge_requests/42.patch",
-            "https://git.example/org/shop/-/merge_requests/42",
-        ),
-        (
-            "https://github.com/org/shop/pull/42/files?view=split#diff",
-            "https://github.com/org/shop/pull/42",
-        ),
-        (
-            "https://git.example/org/shop/-/merge_requests/42/diffs",
-            "https://git.example/org/shop/-/merge_requests/42",
-        ),
-        (
-            "https://github.com/org/shop/actions/runs/73/job/456",
-            "https://github.com/org/shop/actions/runs/73",
-        ),
-        (
-            "https://git.example/org/shop/-/jobs/73/artifacts/browse",
-            "https://git.example/org/shop/-/jobs/73",
-        ),
-    ] {
-        assert_eq!(mesimon_core::forge::ask_resource_url(url).unwrap().0, canonical);
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (mut d, _, _rx) = daemon(dir.path());
-        let s = &mut d.board.sessions[0];
-        let (ticket, sid) = (s.ticket, s.id);
-        s.claude_session_id = Some(Uuid::new_v4());
-        d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
-        let mut propose = |spec, reason: &str, choice: &str, in_url: bool| {
-            let edit =
-                serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":spec})).unwrap();
-            let raised = d.typed_hand(sid, ticket, None, reason.into(), edit);
-            if in_url {
-                // T-1775: no target to verify, so no grant could ever go:
-                // refused at raise, and no hand opens.
-                let Response::Err { message } = raised else { panic!("raised {url}") };
-                assert!(message.contains("forge_target"), "{url}: {message}");
-                assert!(d.board.ticket(ticket).unwrap().open_hands.is_empty());
-                return;
-            }
-            let Response::HandReceipt { receipt } = raised else { panic!("raise {url}") };
-            let op = Uuid::new_v4();
-            let answers = vec![pick(&receipt.id, "answer", choice)];
-            assert!(d.answer_targets(ticket, op, &answers).is_empty());
-            assert!(matches!(
-                d.send_hand_answers(ticket, op, answers),
-                Response::HandReceipt { .. }
-            ));
-            assert_eq!(d.batch(ticket, op).unwrap().words, choice);
-            assert!(d.batch(ticket, op).unwrap().checks.is_empty());
-        };
-        propose(
-            json!({"kind":"decision","why":"CI passed.","url":url,"options":["Grant","Hold"]}),
-            "May I merge MR !42?",
-            "Grant",
-            true,
-        );
-        propose(
-            json!({"kind":"decision","why":"The caption is printed.","context_url":url,"options":["Winter","Winter catalogue"]}),
-            "Which wording belongs on the cover?",
-            "Winter",
-            false,
-        );
-    }
-}
-
-/// T-1776: the gate the TUI's answer, the pre-paste re-check and the phone's
-/// reply share verifies a target in a workspace's nested repository from the
-/// board root, and still holds one naming a repository the board lacks.
-#[test]
-fn check_targets_reads_a_workspace_repository_and_holds_one_outside_the_board() {
-    use crate::forge::ask_repo::{review, Fixture};
-    let head = "ab".repeat(20);
-    let f = Fixture::new();
-    f.repo("infra", "https://github.com/acme/infra.git");
-    let checks = |project: &str| {
-        let ask = review(project, &head);
-        let words = ask.options[0].clone();
-        vec![forge_check(&ask, "answer", &words).unwrap()]
-    };
-    f.serve("acme/infra", &head, "OPEN");
-    assert!(check_targets(&f.root, Some(&f.path()), &checks("acme/infra")));
-    f.serve("other/repo", &head, "OPEN");
-    assert!(!check_targets(&f.root, Some(&f.path()), &checks("other/repo")));
-}
-
-#[test]
-fn the_typed_grant_identifies_the_selection_independently_of_its_position() {
-    let head = "da".repeat(20);
-    let yes = format!("Use the reviewed revision {head}");
-    let other = "Request another review";
-    let spec: AskSpec = serde_json::from_value(json!({"kind":"decision","why":"CI passed.",
-        "url":"https://github.com/org/shop/pull/42/files","options":[other,yes],
-        "forge_target":{"project":"org/shop","number":42,"forge":"github","head_oid":head,"action":"merge","grant":yes}})).unwrap();
-    assert!(forge_check(&spec, "answer", &yes).unwrap().bound());
-    assert!(forge_check(&spec, "answer", other).is_none());
-    assert!(forge_check(&spec, "clarify", &yes).is_none());
 }
 
 /// T-1606: a Codex seat on the original thread, idle on its pane.

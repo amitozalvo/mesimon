@@ -615,17 +615,8 @@ enum Msg {
     AnswerLocated(ulid::Ulid, String, u64, mesimon_core::person_hand::Occurrence),
     AgySurveySkipped(uuid::Uuid, String, bool),
     AnswerProbed(person_hands::delivery::Batch, Option<String>, person_hands::delivery::Probe),
-    AnswerTargetsRead(person_hands::delivery::Batch, bool),
     AnswerPasted(person_hands::delivery::Batch, bool),
     HandInputPermit(ulid::Ulid, uuid::Uuid, std::sync::mpsc::SyncSender<bool>),
-    PairedForgeChecked(ulid::Ulid, uuid::Uuid, bool),
-    AnswerChecked(
-        Envelope,
-        Vec<person_hands::delivery::ForgeCheck>,
-        Sender<ClientReply>,
-        Arc<Mutex<UnixStream>>,
-        bool,
-    ),
     /// A worker's look before a key; `true` once its words are in the box.
     SteerCheck(uuid::Uuid, ulid::Ulid, steer::Look, Sender<Result<(), String>>),
     SteerPasted(steer::Attempt, Result<(), String>),
@@ -1262,7 +1253,6 @@ pub struct Daemon {
     /// Uncrowning drops them.
     crown_wakes: Tracked<Vec<CrownWake>>,
     hand_workers: HashMap<uuid::Uuid, person_hands::delivery::HandWorker>,
-    answer_forge_reads: std::collections::HashSet<(uuid::Uuid, uuid::Uuid)>,
     /// While an eligible physical wake waits for a fresh sample, a hand cannot start a probe.
     wake_sample: Option<uuid::Uuid>,
     /// A sample begun before the crown's hand worker finished can still show an empty box.
@@ -1270,7 +1260,6 @@ pub struct Daemon {
     answer_attempts: HashMap<uuid::Uuid, Instant>,
     /// Paired operations which have not crossed a provider input edge this boot.
     awaiting_hand_input: std::collections::HashSet<uuid::Uuid>,
-    verified_answers: Vec<person_hands::delivery::ForgeCheck>,
     /// The wake a Codex crown's box holds and has not entered (T-918,
     /// `crownwake::Entering`): told at its Enter, owed again if the box
     /// never sends it. Kept in `crown.json`.
@@ -2136,10 +2125,7 @@ pub fn run(paths: Paths) -> Result<()> {
             | Msg::AgySurveySkipped(..)
             | Msg::AnswerProbed(..)
             | Msg::HandInputPermit(..)
-            | Msg::AnswerPasted(..)
-            | Msg::AnswerTargetsRead(..)
-            | Msg::PairedForgeChecked(..)
-            | Msg::AnswerChecked(..) => "ticket answer".into(),
+            | Msg::AnswerPasted(..) => "ticket answer".into(),
             Msg::AskerReplied(..) => "reply to asking session".into(),
             Msg::SteerCheck(..) | Msg::SteerPasted(..) | Msg::SteerPressed(..) => {
                 "codex steer".into()
@@ -2211,26 +2197,6 @@ pub fn run(paths: Paths) -> Result<()> {
                 let _ = reply.send(d.permit_hand_input(t, op));
             }
             Msg::AnswerPasted(batch, sent) => d.answer_pasted(batch, sent),
-            Msg::AnswerTargetsRead(batch, ok) => d.answer_targets_read(batch, ok),
-            Msg::PairedForgeChecked(ticket, operation, ok) => {
-                d.finish_hand_reply(ticket, operation, ok)
-            }
-            Msg::AnswerChecked(env, specs, reply, stream, ok) => {
-                let resp = if ok {
-                    d.verified_answers = specs;
-                    let r = d.handle(env, &stream);
-                    d.verified_answers.clear();
-                    r
-                } else {
-                    if let Command::SendHandAnswers { uploads, .. } = &env.command {
-                        d.uploads.discard(&crate::attachments::Owner::stream(&stream), uploads);
-                    }
-                    Response::Err {
-                        message: person_hands::delivery::held_answer_words(&specs).into(),
-                    }
-                };
-                d.session_reply(reply, resp, None, false);
-            }
             Msg::SteerCheck(id, receipt, look, answer) => {
                 let _ = answer.send(d.steer_check(id, receipt, look));
             }
@@ -2353,27 +2319,6 @@ pub fn run(paths: Paths) -> Result<()> {
                 merge_reads.push((d.merge_target_gen, env, protocol, reply, stream));
             }
             Msg::Request(env, protocol, reply, stream) => {
-                if let (
-                    Principal::Local,
-                    Command::SendHandAnswers { ticket, operation, answers, .. },
-                ) = (&env.principal, &env.command)
-                {
-                    let specs = d.answer_targets(*ticket, *operation, answers);
-                    if !specs.is_empty() {
-                        let repo = d.paths.repo_root.clone();
-                        let path = d.shell_env.path.clone();
-                        let tx = d.tx.clone();
-                        std::thread::spawn(move || {
-                            let ok = person_hands::delivery::check_targets(
-                                &repo,
-                                path.as_deref(),
-                                &specs,
-                            );
-                            let _ = tx.send(Msg::AnswerChecked(env, specs, reply, stream, ok));
-                        });
-                        continue;
-                    }
-                }
                 // The mod's bridge poll is no tool call, so it tells no crown.
                 let caller = match (&env.principal, &env.command) {
                     (_, Command::ModNext { .. }) => None,
@@ -2773,12 +2718,10 @@ impl Daemon {
             peer_wait: None,
             crown_wakes: Default::default(),
             hand_workers: Default::default(),
-            answer_forge_reads: Default::default(),
             wake_sample: None,
             crown_hand_sample: None,
             answer_attempts: Default::default(),
             awaiting_hand_input: Default::default(),
-            verified_answers: Vec::new(),
             crown_wake_entering: Default::default(),
             crown_wakes_taken: Default::default(),
             crown_agy_wakes: Default::default(),

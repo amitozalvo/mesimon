@@ -1507,8 +1507,6 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<HandReview>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<crate::person_hand::ForgeTarget>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         original: Option<crate::person_hand::AnswerInput>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<String>,

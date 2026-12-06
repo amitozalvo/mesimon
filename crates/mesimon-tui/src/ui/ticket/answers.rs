@@ -840,18 +840,6 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
     let who = app.asker_word(h);
     let rows = app.sheet_rows(s, h);
     let mut out: Vec<Built> = Vec::new();
-    // A forge ask's exact target, what its grant acts on (T-1607).
-    if let Some(f) = h.ask.as_ref().and_then(|a| a.forge_target.as_ref()) {
-        let mut words =
-            format!("{} ∙ {} ∙ #{} ∙ head {}", f.action, f.project, f.number, f.head_oid);
-        if let Some(run) = f.run {
-            words.push_str(&format!(" ∙ run {run}"));
-        }
-        if let Some(env) = &f.environment {
-            words.push_str(&format!(" ∙ {env}"));
-        }
-        out.extend(words_lines(theme, lit, &words, width, theme.dim2(), ""));
-    }
     out.push(blank(theme, lit));
     let mut caret = None;
     let notes = crate::app::App::sheet_notes(s, h);

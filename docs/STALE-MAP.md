@@ -60743,3 +60743,83 @@ the dialog's own tests went with it, and the mixed ones kept their page half.
 **Owed:** a CHANGELOG line at the next bump — **Changed:** on the board `{` and `}` jump to the
 first and last card of a column, then on to the column below (stacked, or the next one in the table
 view); the transcript popup is gone, the ticket page reads the conversation.
+
+## A hand's link is only a link: the forge gate on answers is gone (T-1780, 2026-12-06)
+
+**The decision.** The person, 2026-12-06: "never should a raise hand prevent me from answering",
+then "remove forge_target/verify_ask blocking completely (answers always send)". Answering a hand
+only pastes the person's words into its agent's pane; the board performs no forge mutation, and
+no promise names a gate. T-1775 and T-1776 had patched two holds of the same gate the same day
+(a list link held every grant; a workspace board's nested repository was never verified); this
+removes the gate they patched.
+
+**What changed.**
+- Raise: any `http(s)` link raises, in `url`, in an older agent's `context_url`, or both; the
+  same address check applies to each. Gone from `answers::validate`: T-1775's refusal
+  (`AskSpec::unbound_permission`), the "separate" refusal and the whole `forge_target` block
+  (T-1606). An older agent's `forge_target` is parsed and cleared before the save, unchecked
+  (nothing stores or syncs agent text no one reads); the replay fingerprint is still the call as
+  sent, and `already_open` compares a saved hand without its target, so the agent's identical
+  raise of a hand saved before this returns it.
+- Answer: every reply the ask takes is queued at once and its batch goes from the queue straight
+  to `probe_answer`. Gone: `delivery::{ForgeCheck, forge_check, denial, permitted_choice,
+  names_head, check_targets, UNBOUND_GRANT, held_answer_words, answer_targets,
+  answer_targets_read}`, `Batch.checks`, `Msg::{AnswerTargetsRead, AnswerChecked,
+  PairedForgeChecked}`, the `SendHandAnswers` read thread in `Msg::Request`, and the fields
+  `answer_forge_reads`, `verified_answers`. Nothing sets hand status `stale` any more; its readers
+  (TUI "target changed", the phone's `inspect`, renewal, the seat merge rank) stay for a hand
+  saved so or synced from an older build.
+- Forge: `forge::{verify_ask, github_release_waits, board_repo, own_toplevel, own_child}` and
+  their test modules (`ask_repo`, `release_answer`); core `forge::{permission_resource,
+  ask_resource_url, PermissionResource, ResourceError}` and the `percent-encoding` dependency.
+  T-1776's grant-only plumbing folds back (`remotes_in` into `remotes_of`, `gitstatus::remote_in`
+  into `remote_of`, `declared_submodules` private again). Kept: `workspace::submodule_paths`
+  and its git-faithful `.gitmodules` reading (the census's rule for every screen), `census`,
+  `find_cli`, `read_one`, `same_url`, `url_names` (PR polling).
+- Phone: `paired_hand_actions` no longer returns nothing for a decision or step with a target or
+  a forge link, so such a hand is answered on the ordinary road (`answer_hand`, `answer_decision`
+  for a v1 page); every other condition of that write allowlist is unchanged. `hand_review` has
+  no `open` arm: the reviewed road (`review_hand`/`reply_hand`) is recovery only (resend, cancel,
+  edit, inspect) and saves synchronously; `Pending`, `forge_hand_reads`, `pending_hand_command`,
+  `finish_hand_reply` and the dispatcher's deferred `ReplyHand` are gone. `HandDetail.target` is
+  gone (`Reply` reads unknown fields, so an older daemon's is ignored). `web/mesophon/` is not
+  changed: the page follows the relay and keeps its review-answer branch and target line for
+  older daemons; it already draws the ordinary form wherever the daemon offers `actions`.
+- `raise_hand`'s schema: `url` reads "Optional clickable link."; `context_url` and
+  `forge_target` are no longer offered. `AskSpec` and `ForgeTarget` keep every field and
+  `deny_unknown_fields`, so a running agent's call and a saved ticket still parse.
+  `RAISE_HAND_MAX_BYTES` 1660 → 1420 (1412 measured).
+- Ticket page: a saved hand's dim target line (`merge ∙ shop ∙ #42 ∙ head …`) is no longer drawn:
+  it said what the board had verified, and nothing verifies it now. One golden,
+  `answer_forge_wrap_80x24`, loses that line.
+
+**Refuted.** Keeping the target line (an agent's unverified claim drawn as the board's fact);
+storing an older agent's target unchecked (agent text synced to other computers that nothing
+reads); changing the web page (it must keep serving older daemons); migrating saved `stale`
+hands (their readers still draw them sanely); dropping the legacy fields from `AskSpec` (a
+running agent's cached schema and every saved ticket would fail to parse).
+
+**Checks.** Core: `person_hand::legacy_forge_hands` (a saved hand with both links, a full target
+and `stale` loads and saves unchanged), `mcp::raise_hand_takes_an_older_agents_link_fields`, the
+schema and cap in `raise_hand_describes_…`. Daemon `review_delivery`:
+`any_link_raises_and_every_reply_sends` (4 kinds × 9 links incl. lists, jobs, runs, copied tabs,
+unknown routes, `http://` × `url`/`context_url`/both × each reply; a non-HTTP link refused),
+`an_older_agents_forge_target_is_read_and_not_kept`, `a_saved_hand_with_a_target_answers_like_any_other`,
+`delivery_runs_no_forge_cli` (a queued answer goes straight to its probe, a recording `gh`/`glab`
+on the shell path untouched). `phase2_answers::a_note_naming_another_option_is_queued_with_its_choice`.
+Phone `phase1_contract`: `a_forge_linked_hand_is_answered_on_the_ordinary_road` (with a saved
+target and without; no review, no target; an older page's `reply_hand` finds the hand changed;
+a revoked pairing still answers nothing), the forge rows of the decision and step tests
+inverted; the recovery tests unchanged. TUI `a_saved_forge_target_draws_no_line_…`. e2e
+`forge_e2e::phase2_a_forge_linked_hand_raises_and_its_answer_reaches_the_pane_with_no_forge_read`
+replaces the four permission e2es. Rig PH7 judges the list on the ask, in either field.
+Run 2026-12-06 on the hooks road: `cargo ut` 4,992 passed, 0 failed (99 ignored by their own
+marks); `cargo build --workspace` clean, no warnings; `forge_e2e` 47 passed; `raise_hand_e2e` 3,
+`phase1_contract_e2e` 1 (5 ignored by their own mark), `phase2_answers_e2e` 3, `mcp_e2e` 5; the
+rig's and demo's Python tests 71; walk row 4 passes on the changed scenario. The new e2e first
+failed as written (a second answer waited on the first's native receipt, which the recording stub
+never sends); it now sends the pane's `UserPromptSubmit` and waits for the hand to close, and
+passed alone and in the file. Live, PH7 passes on Claude Code 2.1.337 at the rig's worker tier
+(Sonnet 5.5, low effort): the list in `url` at the first raise, the choice and note delivered.
+Not run: a crown-tier PH7, Codex `hand-list_link` live, the web page's suite (unchanged). The full
+workspace suite is owed after merge (`mcp.rs`, `server.rs`).

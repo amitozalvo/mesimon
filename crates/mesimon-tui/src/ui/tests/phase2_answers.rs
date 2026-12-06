@@ -547,8 +547,11 @@ fn answer_mono_frames() {
     golden_of("answer_mono_choose", &p);
 }
 
+/// A hand saved with a forge target (T-1606) draws no target line: the
+/// board no longer checks it (T-1780), so the page does not state it. Its
+/// long option still wraps whole.
 #[test]
-fn a_forge_ask_wraps_its_head_and_its_options_whole() {
+fn a_saved_forge_target_draws_no_line_and_its_options_wrap_whole() {
     let head = "71bc3a9e4f0d2c8b5a6e1f7d9c3b2a4e5f6d7c8b";
     let long = "Merge MR !42 at its current head once staging has finished deploying";
     let h = hand(
@@ -564,7 +567,8 @@ fn a_forge_ask_wraps_its_head_and_its_options_whole() {
     let mut p = Page::new(snapshot(vec![h]), (80, 24));
     p.enter();
     let text = p.text();
-    assert!(text.contains(head), "the whole head id: {text}");
+    assert!(!text.contains(head) && !text.contains("merge ∙ shop"), "no target line: {text}");
+    assert!(text.contains("https://git.example/shop/-/merge_requests/42"), "{text}");
     assert!(
         text.contains("finished") && text.contains("deploying"),
         "the option wraps, never cut: {text}"

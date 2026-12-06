@@ -277,7 +277,7 @@ pub fn census(root: &Path) -> Vec<String> {
 /// is no manifest, `None` where one is there and cannot be read as one
 /// (past the bound, a pipe, a link: T-1532, round 4) or reads otherwise
 /// than git would (`workspace::submodule_paths`, T-1776).
-pub fn declared_submodules(root: &Path) -> Option<Vec<String>> {
+fn declared_submodules(root: &Path) -> Option<Vec<String>> {
     match read_manifest(&root.join(".gitmodules")) {
         Manifest::Absent => Some(Vec::new()),
         Manifest::Text(text) => mesimon_core::workspace::submodule_paths(&text),
@@ -383,17 +383,11 @@ pub fn parse(bytes: &[u8]) -> RepoGit {
 /// None when there is none or it is `.` (a local branch as upstream — nothing
 /// to reach over the network for).
 pub fn remote_of(repo: &Path, branch: &str) -> Option<String> {
-    remote_in(crate::git::git(repo), branch)
-}
-
-/// `remote_of` through a `git` command the caller made, its environment set
-/// (T-1776: `GIT_CEILING_DIRECTORIES` for a forge grant's read).
-pub fn remote_in(mut git: std::process::Command, branch: &str) -> Option<String> {
     if branch.is_empty() {
         return None;
     }
     let key = format!("branch.{branch}.remote");
-    let out = git
+    let out = crate::git::git(repo)
         .args(["--no-optional-locks", "config", "--get", &key])
         .stdin(Stdio::null())
         .output()

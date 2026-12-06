@@ -44,10 +44,10 @@ pub const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03
 pub const MAX_TOOL_BYTES: usize = 880;
 
 /// `raise_hand` alone carries the typed ask's schema beside its own description
-/// (T-1606, the person's decision): about 190 more tokens on every session.
-/// T-1775 (the person's decision) moved it from 1600 for the words that
-/// split `url` from `context_url`: 1659 bytes measured.
-pub const RAISE_HAND_MAX_BYTES: usize = 1660;
+/// (T-1606, the person's decision). T-1775 raised it to 1660 for the words that
+/// split `url` from `context_url`; T-1780 (the person's decision: a link is
+/// only a link) leaves one `url` and no `forge_target`: 1412 bytes measured.
+pub const RAISE_HAND_MAX_BYTES: usize = 1420;
 
 /// The serialized-definition ceiling for one tool by name.
 pub fn tool_cap(name: &str) -> usize {
@@ -996,20 +996,8 @@ pub fn tools() -> Vec<Value> {
                                 "description": "Exact decision choices. A chosen one may be \
                                                 followed by one line, `Note: …`, from the person.",
                             },
-                            "url": {
-                                "type": "string",
-                                "description": "A forge PR, MR, job or run here needs forge_target.",
-                            },
-                            "context_url": {
-                                "type": "string",
-                                "description": "Any other link; grants nothing.",
-                            },
+                            "url": { "type": "string", "description": "Optional clickable link." },
                             "recommend": { "type": "string" },
-                            "forge_target": {
-                                "type": "object",
-                                "description": "forge, project, number, head_oid, action, grant \
-                                                (exact choice); release: run, environment.",
-                            },
                         },
                         "required": ["kind", "why"],
                     },
@@ -3347,6 +3335,25 @@ mod tests {
         assert!(parse_tool_call("raise_hand", &json!({ "reason": 7 })).is_err());
     }
 
+    /// T-1780: an agent that read the schema before it lost `context_url`
+    /// and `forge_target` still raises with them; the daemon decides what
+    /// it keeps.
+    #[test]
+    fn raise_hand_takes_an_older_agents_link_fields() {
+        let call = parse_tool_call(
+            "raise_hand",
+            &json!({"reason": "May I merge?", "ask": {
+                "kind": "decision", "why": "CI passed.", "options": ["Merge", "Hold"],
+                "context_url": "https://git.example/shop/-/merge_requests?state=opened",
+                "forge_target": {"forge": "gitlab", "project": "shop", "number": 42,
+                                 "head_oid": "ab", "action": "merge", "grant": "Merge"}}}),
+        );
+        let Ok(ToolCall::TypedHand { edit, .. }) = call else { panic!("{call:?}") };
+        let ask = edit.ask.unwrap();
+        assert!(ask.context_url.is_some() && ask.url.is_none());
+        assert_eq!(ask.forge_target.unwrap().number, 42);
+    }
+
     #[test]
     fn tag_ticket_parses_and_refuses() {
         assert_eq!(
@@ -3898,16 +3905,15 @@ mod tests {
             assert!(!description.to_lowercase().contains(steer), "{steer:?} steers: {description}");
         }
         assert_eq!(lint_tool_text(description), Ok(()));
-        // T-1775: a forge link in `url` is a permission and needs its
-        // target; any other link goes in `context_url`.
+        // T-1780: a hand's link is only a link. `context_url` and
+        // `forge_target` are no longer offered (an older agent's are still
+        // read: `raise_hand_takes_an_older_agents_link_fields`).
         let ask = &tool["inputSchema"]["properties"]["ask"]["properties"];
-        assert_eq!(
-            ask["url"]["description"],
-            "A forge PR, MR, job or run here needs forge_target."
-        );
-        assert_eq!(ask["context_url"]["description"], "Any other link; grants nothing.");
+        assert_eq!(ask["url"]["description"], "Optional clickable link.");
+        let fields: Vec<&String> = ask.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["kind", "options", "recommend", "url", "why"]);
         let bytes = serde_json::to_string(tool).unwrap().len();
-        assert_eq!(RAISE_HAND_MAX_BYTES, 1660);
+        assert_eq!(RAISE_HAND_MAX_BYTES, 1420);
         assert!(
             bytes <= RAISE_HAND_MAX_BYTES,
             "raise_hand is {bytes} bytes, cap is {RAISE_HAND_MAX_BYTES}"

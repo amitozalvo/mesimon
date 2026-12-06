@@ -197,8 +197,9 @@ impl Daemon {
         })
     }
 
-    // This is also the write allowlist. A displayable receipt or context link
-    // confers no right to type in a different seat or to verify a forge target.
+    // This is also the write allowlist. A displayable receipt or link confers
+    // no right to type in a different seat; a link is never a permission
+    // (T-1780), so an ask with one is answered as any other.
     pub(in crate::server) fn paired_hand_actions(
         &self,
         ticket: Ulid,
@@ -215,11 +216,6 @@ impl Daemon {
             return &[];
         }
         let Some(a) = &h.ask else { return &["clarify"] };
-        if matches!(a.kind.as_str(), "decision" | "step")
-            && (a.forge_target.is_some() || a.unbound_permission())
-        {
-            return &[];
-        }
         match a.kind.as_str() {
             "decision" if (2..=9).contains(&a.options.len()) => &["answer", "clarify"],
             "question" => &["answer", "clarify"],
@@ -397,16 +393,6 @@ impl Daemon {
                 text: mesimon_core::text::scrub_lines(&r.text),
                 note: r.note.as_deref().map(scrub_text),
             }),
-            target: review.as_ref().and_then(|_| ask?.forge_target.as_ref()).map(|f| {
-                let mut target = f.clone();
-                target.forge = scrub_text(&f.forge);
-                target.project = scrub_text(&f.project);
-                target.action = scrub_text(&f.action);
-                target.head_oid = scrub_text(&f.head_oid);
-                target.environment = f.environment.as_deref().map(scrub_text);
-                target.grant = f.grant.as_deref().map(scrub_text);
-                target
-            }),
             review,
             actions: if v2 { actions.iter().map(|&a| a.into()).collect() } else { Vec::new() },
             resource_url: ask
@@ -446,9 +432,6 @@ impl Daemon {
         }
         if let Some(refusal) = note_refusal(&input) {
             return refusal;
-        }
-        if self.control.forge_hand_reads.contains_key(&(id, operation)) {
-            return refused("Operation already checking different input");
         }
         let hand = input.id.clone();
         match self.queue_hand_answers(id, operation, vec![input], Some(origin), v2) {

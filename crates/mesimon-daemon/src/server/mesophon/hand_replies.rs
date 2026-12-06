@@ -1,19 +1,14 @@
-//! Forge replies and recovery for one hand, on its holder's writer.
+//! Recovery for one hand, on its holder's writer: an undelivered answer
+//! resent, cancelled or edited. An open hand is answered on the ordinary road
+//! (`answer_hand`), its link never read (T-1780).
 use super::decisions::refused;
 use super::*;
-use crate::server::person_hands::{answers, delivery};
+use crate::server::person_hands::answers;
 use mesimon_core::person_hand::{
     is_change, AnswerInput, HandOperation, HandReceipt, OpenHand, PairedHandOrigin,
 };
 use ulid::Ulid;
 use uuid::Uuid;
-
-pub(super) struct Pending {
-    write: Write,
-    recipient: mesimon_core::person_hand::Recipient,
-    checks: Vec<delivery::ForgeCheck>,
-    waiters: Vec<(String, u64)>,
-}
 
 #[derive(Clone, PartialEq)]
 struct Write {
@@ -97,16 +92,6 @@ impl Daemon {
                 };
                 (action, Some(r.operation))
             }
-            "open" if original.is_some() => {
-                let ask = h.ask.as_ref()?;
-                // An unbound permission URL has no commit a person can grant.
-                ask.forge_target.as_ref()?;
-                match ask.kind.as_str() {
-                    "decision" if (2..=9).contains(&ask.options.len()) => ("answer", None),
-                    "step" => ("done", None),
-                    _ => return None,
-                }
-            }
             _ => return None,
         };
         Some(api::HandReview { action: action.into(), previous })
@@ -135,8 +120,8 @@ impl Daemon {
         }
     }
 
-    // Both ends of an off-writer read use this same admission, including replay.
-    fn check_hand_write(&self, w: &Write) -> Result<Vec<delivery::ForgeCheck>, Box<Reply>> {
+    // The write's admission, replay included.
+    fn check_hand_write(&self, w: &Write) -> Result<(), Box<Reply>> {
         if self.paired_hand_authority(w.ticket, &w.origin) != decisions::HandAuthority::Allowed {
             return Err(Box::new(refused("Answer on the board")));
         }
@@ -156,7 +141,7 @@ impl Daemon {
             return Err(Box::new(refusal));
         }
         let (kind, text) = match (review.action.as_str(), a.kind.as_str()) {
-            ("cancel", "cancel") if a.text == "Cancel" && a.note.is_none() => return Ok(vec![]),
+            ("cancel", "cancel") if a.text == "Cancel" && a.note.is_none() => return Ok(()),
             ("resend", "resend") if a.text == "Send again" && a.note.is_none() => {
                 let r = h.responses.last().ok_or_else(changed)?;
                 (r.kind.as_str(), r.text.as_str())
@@ -164,29 +149,15 @@ impl Daemon {
             ("edit", kind) if h.responses.last().is_some_and(|r| r.kind == kind) => {
                 (kind, a.text.as_str())
             }
-            ("answer", "answer" | "clarify") | ("done", "done" | "clarify") => {
-                (a.kind.as_str(), a.text.as_str())
-            }
             _ => return Err(Box::new(refused("Answer on the board"))),
         };
-        let mut checks = Vec::new();
-        if let Some(ask) = &h.ask {
-            if kind == "answer" && ask.kind == "decision" && !ask.options.iter().any(|s| s == text)
+        if h.ask.as_ref().is_some_and(|ask| {
+            kind == "answer" && ask.kind == "decision" && !ask.options.iter().any(|s| s == text)
                 || kind == "done" && text != "I’ve done it"
-            {
-                return Err(Box::new(refused("Choose an offered reply")));
-            }
-            if let Some(check) = delivery::forge_check(ask, kind, text) {
-                if check.unbound() {
-                    return Err(Box::new(refused(delivery::UNBOUND_GRANT)));
-                }
-                if !check.bound() {
-                    return Err(Box::new(refused("The forge target could not be verified.")));
-                }
-                checks.push(check);
-            }
+        }) {
+            return Err(Box::new(refused("Choose an offered reply")));
         }
-        Ok(checks)
+        Ok(())
     }
 
     fn save_hand_write(&mut self, w: &Write) -> Reply {
@@ -237,123 +208,27 @@ impl Daemon {
         self.hand_write_result(w, response)
     }
 
-    pub(super) fn pending_hand_command(
-        &self,
-        peer: &str,
-        grant: BoardId,
-        device: DeviceId,
-        command: &api::Command,
-    ) -> Option<bool> {
-        let pending = self.control.forge_hand_reads.values().find(|p| {
-            p.write.origin.grant == grant.to_hex()
-                && p.write.origin.device == device.to_hex()
-                && p.waiters.iter().any(|(at, id)| at == peer && *id == command.id)
-        })?;
-        Some(matches!(&command.request, api::Request::ReplyHand {ticket,operation,previous,input}
-            if ticket == &pending.write.ticket.to_string() && operation == &pending.write.operation &&
-                previous == &pending.write.previous && input == &pending.write.input))
-    }
-
     pub(super) fn start_hand_reply(
         &mut self,
         by: &Principal,
-        (peer, command): (&str, u64),
         ticket: &str,
         operation: Uuid,
         previous: Option<Uuid>,
         input: AnswerInput,
-    ) -> Option<Reply> {
+    ) -> Reply {
         let Some(host) = self.control.stored.as_ref().map(|s| s.host.to_hex()) else {
-            return Some(Reply::Revoked);
+            return Reply::Revoked;
         };
-        let Principal::Paired { grant, device } = by else { return Some(Reply::Revoked) };
+        let Principal::Paired { grant, device } = by else { return Reply::Revoked };
         let ticket = match self.control_gate(by, ticket, &Action::AnswerHand) {
             Ok(t) => t,
-            Err(e) => return Some(refused(e)),
+            Err(e) => return refused(e),
         };
         let origin = PairedHandOrigin { host, device: device.clone(), grant: grant.clone() };
         let w = Write { ticket, operation, previous, origin, input };
-        let checks = match self.check_hand_write(&w) {
-            Ok(c) => c,
-            Err(reply) => return Some(*reply),
-        };
-        let key = (ticket, operation);
-        if let Some(p) = self.control.forge_hand_reads.get_mut(&key) {
-            if p.write != w || p.checks != checks {
-                return Some(refused("Operation already checking different input"));
-            }
-            if p.waiters.len() >= 64 {
-                return Some(refused("Too many pending requests"));
-            }
-            p.waiters.push((peer.into(), command));
-            return None;
+        if let Err(reply) = self.check_hand_write(&w) {
+            return *reply;
         }
-        if checks.is_empty() {
-            return Some(self.save_hand_write(&w));
-        }
-        if self.control.forge_hand_reads.len() >= 32 {
-            return Some(refused("Too many pending forge checks"));
-        }
-        let Some(recipient) = self.board.live_agent(ticket).and_then(|s| self.hand_recipient(s.id))
-        else {
-            return Some(refused("Asker unavailable"));
-        };
-        self.control.forge_hand_reads.insert(
-            key,
-            Pending {
-                write: w,
-                recipient,
-                checks: checks.clone(),
-                waiters: vec![(peer.into(), command)],
-            },
-        );
-        let repo = self.paths.repo_root.clone();
-        let path = self.shell_env.path.clone();
-        delivery::answer_worker(
-            self.tx.clone(),
-            Msg::PairedForgeChecked(ticket, operation, false),
-            move || {
-                Msg::PairedForgeChecked(
-                    ticket,
-                    operation,
-                    delivery::check_targets(&repo, path.as_deref(), &checks),
-                )
-            },
-        );
-        None
-    }
-
-    pub(in crate::server) fn finish_hand_reply(&mut self, ticket: Ulid, op: Uuid, ok: bool) {
-        let Some(p) = self.control.forge_hand_reads.remove(&(ticket, op)) else { return };
-        let reply = match self.check_hand_write(&p.write) {
-            Err(reply) => *reply,
-            Ok(checks)
-                if ok
-                    && p.checks == checks
-                    && self.hand_recipient(p.recipient.session).as_ref() == Some(&p.recipient) =>
-            {
-                self.verified_answers = checks;
-                let reply = self.save_hand_write(&p.write);
-                self.verified_answers.clear();
-                reply
-            }
-            _ => refused(
-                "The forge target could not be verified. Check the current target before sending.",
-            ),
-        };
-        let grant = BoardId::parse(&p.write.origin.grant).expect("paired grant");
-        let device = DeviceId::parse(&p.write.origin.device).expect("paired device");
-        let admitted = self.control_admits(grant, device);
-        let reply = if admitted { reply } else { Reply::Revoked };
-        for (peer, id) in p.waiters {
-            if admitted {
-                self.control.remember(grant, id, reply.clone());
-            }
-            if self.control.peers.get(&peer).is_some_and(|p| {
-                p.device == device && p.grant == grant && (p.floor..=p.ceiling).contains(&id)
-            }) {
-                self.control.answer(&peer, id, reply.clone());
-            }
-        }
+        self.save_hand_write(&w)
     }
 }
