@@ -137,7 +137,11 @@ pub fn nested_repos<'a>(
         .into_iter()
         .filter(|(_, mark)| *mark == GitMark::Dir)
         .map(|(name, _)| name)
-        .filter(|name| !submodule_paths.iter().any(|p| p.trim_end_matches('/') == *name))
+        .filter(|name| {
+            !submodule_paths
+                .iter()
+                .any(|p| p.strip_prefix("./").unwrap_or(p).trim_end_matches('/') == *name)
+        })
         .map(str::to_string)
         .collect();
     out.sort();
@@ -151,20 +155,98 @@ pub fn repos_word(n: usize) -> String {
     crate::text::plural(n, "repo")
 }
 
-/// The `path = …` values of a `.gitmodules` file. A submodule's checkout can
-/// carry a real `.git` directory (pre-1.7.8 layout, or `git submodule
-/// absorbgitdirs` never run), and a superproject's worktrees are the case the
-/// corpus already refuses (12 §12.6.9) — so a declared submodule is never a
-/// workspace repo, whatever its `.git` looks like.
-pub fn submodule_paths(gitmodules: &str) -> Vec<String> {
-    gitmodules
-        .lines()
-        .filter_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            (k.trim() == "path").then(|| v.trim().to_string())
-        })
-        .filter(|p| !p.is_empty())
-        .collect()
+/// The `path = …` values of a `.gitmodules` file, read as git reads a config
+/// value (T-1776): quotes removed, escapes taken, a comment cut, the key in
+/// any case. A submodule's checkout can carry a real `.git` directory
+/// (pre-1.7.8 layout, or `git submodule absorbgitdirs` never run), and a
+/// superproject's worktrees are the case the corpus already refuses (12
+/// §12.6.9) — so a declared submodule is never a workspace repo, whatever its
+/// `.git` looks like. `None` when a line is one this reader cannot read as
+/// git would (a continuation, an unclosed quote, an unknown escape, a key
+/// that is no key, a `path` with no value): the manifest may then declare any
+/// child, and its caller lists none.
+pub fn submodule_paths(gitmodules: &str) -> Option<Vec<String>> {
+    let mut paths = Vec::new();
+    for line in gitmodules.trim_start_matches('\u{feff}').lines() {
+        let mut rest = line.trim_start();
+        // A key may follow its section header on the same line.
+        if rest.starts_with('[') {
+            rest = after_section_header(rest)?.trim_start();
+        }
+        if rest.is_empty() || rest.starts_with(['#', ';']) {
+            continue;
+        }
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
+        let (key, tail) = rest.split_at(end.unwrap_or(rest.len()));
+        if !key.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let path = key.eq_ignore_ascii_case("path");
+        let tail = tail.trim_start_matches([' ', '\t']);
+        let value = match tail.strip_prefix('=') {
+            Some(raw) => config_value(raw)?,
+            // A bare key is a boolean; a bare `path` is no path git reads.
+            None if !path && (tail.is_empty() || tail.starts_with(['#', ';'])) => continue,
+            None => return None,
+        };
+        if path && !value.is_empty() {
+            paths.push(value);
+        }
+    }
+    Some(paths)
+}
+
+/// What follows a `[section]` or `[section "sub"]` header on its line, or
+/// `None` where the header never closes.
+fn after_section_header(line: &str) -> Option<&str> {
+    let mut quoted = false;
+    let mut chars = line.char_indices().skip(1);
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next()?;
+            }
+            '"' => quoted = !quoted,
+            ']' if !quoted => return Some(&line[i + 1..]),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// One line's config value after its `=`, as git's `parse_value` reads it:
+/// whitespace outside quotes trimmed at the ends and kept inside, `#` or `;`
+/// outside quotes a comment, quotes removed, `\\ \" \n \t \b` taken. `None`
+/// for a continuation (a trailing `\`), an unknown escape or an unclosed quote.
+fn config_value(raw: &str) -> Option<String> {
+    let (mut out, mut quoted, mut space) = (String::new(), false, 0usize);
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if !quoted && c.is_ascii_whitespace() {
+            if !out.is_empty() {
+                space += 1;
+            }
+            continue;
+        }
+        if !quoted && (c == '#' || c == ';') {
+            break;
+        }
+        for _ in 0..std::mem::take(&mut space) {
+            out.push(' ');
+        }
+        match c {
+            '\\' => out.push(match chars.next()? {
+                't' => '\t',
+                'n' => '\n',
+                'b' => '\u{8}',
+                c @ ('\\' | '"') => c,
+                _ => return None,
+            }),
+            '"' => quoted = !quoted,
+            c => out.push(c),
+        }
+    }
+    (!quoted).then_some(out)
 }
 
 /// The worktree init script (T-614): a file at a repository's root, the
@@ -375,8 +457,38 @@ mod tests {
     fn gitmodules_paths_are_read() {
         let text =
             "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = x\n[submodule \"b\"]\n  path=b\n";
-        assert_eq!(submodule_paths(text), vec!["vendor/lib", "b"]);
-        assert!(submodule_paths("").is_empty());
+        assert_eq!(submodule_paths(text), Some(vec!["vendor/lib".to_string(), "b".into()]));
+        assert_eq!(submodule_paths(""), Some(vec![]));
+    }
+
+    /// T-1776: a path is read as git reads it, so a quoted or commented one
+    /// still names its child; a line git would read otherwise is no answer.
+    #[test]
+    fn gitmodules_paths_are_read_as_git_reads_them() {
+        let read = |text: &str| submodule_paths(text).map(|p| p.join("|"));
+        let one = |line: &str| read(&format!("[submodule \"s\"]\n{line}\n"));
+        assert_eq!(one("\tpath = \"sub\""), Some("sub".into()));
+        assert_eq!(one("\tPath = sub # vendored"), Some("sub".into()));
+        assert_eq!(one("\tpath = s\"u\"b;x"), Some("sub".into()));
+        assert_eq!(one("\tpath = \"a b\\\"c\""), Some("a b\"c".into()));
+        assert_eq!(one("\tpath =   a  b  "), Some("a  b".into()));
+        assert_eq!(one("\turl = \"https://h/x?path=y\""), Some(String::new()));
+        assert_eq!(one("\tactive"), Some(String::new()), "a bare key is a boolean");
+        assert_eq!(read("[submodule \"s\"] path = sub\n"), Some("sub".into()));
+        assert_eq!(read("\u{feff}[submodule \"s]\"]\npath = sub\n"), Some("sub".into()));
+        for bad in [
+            "\tpath = \"sub",
+            "\tpath = sub\\",
+            "\tpath = \\qsub",
+            "\tpath",
+            "\tpath sub",
+            "\t\"path\" = sub",
+            "\turl = x\\",
+        ] {
+            assert_eq!(one(bad), None, "{bad:?}");
+        }
+        assert_eq!(read("[submodule \"s\"\npath = sub\n"), None, "an unclosed header");
+        assert_eq!(nested_repos([("sub", GitMark::Dir)], &["./sub/".into()]), Vec::<String>::new());
     }
 
     #[test]

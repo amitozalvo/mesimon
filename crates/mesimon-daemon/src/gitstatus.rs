@@ -269,7 +269,12 @@ pub fn census(root: &Path) -> Vec<String> {
     }
     let submodules = match read_manifest(&root.join(".gitmodules")) {
         Manifest::Absent => Vec::new(),
-        Manifest::Text(text) => submodule_paths(&text),
+        // A manifest git would read otherwise than this reader can (T-1776)
+        // is as unverified as one that cannot be read.
+        Manifest::Text(text) => match submodule_paths(&text) {
+            Some(paths) => paths,
+            None => return Vec::new(),
+        },
         // A manifest that is there and cannot be read as one (past the
         // bound, a pipe, a link) may declare any child a submodule: none is
         // listed as a repository of its own (T-1532, round 4).

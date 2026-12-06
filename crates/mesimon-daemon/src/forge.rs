@@ -5641,11 +5641,13 @@ mod tests {
 
 /// The board's own repository a permission names: the root, else a census
 /// child (`gitstatus::census`, T-1776), whose remote is exactly `project` on
-/// the URL's host. Nothing outside the board is ever a candidate. The census
-/// is read only when the root does not match.
+/// the URL's host. Nothing outside the board is ever a candidate: each is a
+/// repository's own top level (`own_toplevel`) before its remote is read,
+/// and a child is a real directory in the root (`own_child`). The census is
+/// read only when the root does not match.
 fn board_repo(root: &Path, project: &str, url: &str) -> Option<(PathBuf, Remote)> {
     let names = |dir: &Path| {
-        remote_of(dir, "HEAD").filter(|remote| {
+        own_toplevel(dir).then(|| remote_of(dir, "HEAD")).flatten().filter(|remote| {
             remote.path == project
                 && url.starts_with(&format!("https://{}/{}/", remote.host, remote.path))
         })
@@ -5653,10 +5655,50 @@ fn board_repo(root: &Path, project: &str, url: &str) -> Option<(PathBuf, Remote)
     if let Some(remote) = names(root) {
         return Some((root.to_path_buf(), remote));
     }
+    let real_root = root.canonicalize().ok()?;
     crate::gitstatus::census(root).into_iter().find_map(|name| {
         let dir = root.join(name);
-        names(&dir).map(|remote| (dir, remote))
+        own_child(&real_root, &dir).then(|| names(&dir)).flatten().map(|remote| (dir, remote))
     })
+}
+
+/// `dir` is a repository's own top level, so a read there never climbs into
+/// an enclosing one (T-1776): its `.git` is there and no link (a directory,
+/// or a linked worktree's gitfile), and git, barred from looking above `dir`
+/// (`GIT_CEILING_DIRECTORIES`), names `dir` itself. An empty or bogus `.git`,
+/// or one whose `core.worktree` is elsewhere, is not.
+fn own_toplevel(dir: &Path) -> bool {
+    let Ok(git) = std::fs::symlink_metadata(dir.join(".git")) else { return false };
+    let Ok(real) = dir.canonicalize() else { return false };
+    if git.file_type().is_symlink() {
+        return false;
+    }
+    let mut cmd = crate::git::git(&real);
+    if let Some(parent) = real.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let out = cmd
+        .args(["--no-optional-locks", "rev-parse", "--show-toplevel"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    out.is_ok_and(|o| {
+        o.status.success()
+            && Path::new(String::from_utf8_lossy(&o.stdout).trim_end_matches('\n'))
+                .canonicalize()
+                .is_ok_and(|top| top == real)
+    })
+}
+
+/// A census child that is physically the root's (T-1776): a directory and no
+/// link, its `.git` a directory and no link, and its real path directly in
+/// the root's. The census follows a linked child for the header; a forge
+/// grant never does.
+fn own_child(real_root: &Path, dir: &Path) -> bool {
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir());
+    real_dir(dir)
+        && real_dir(&dir.join(".git"))
+        && dir.canonicalize().is_ok_and(|real| real.parent() == Some(real_root))
 }
 
 /// Fresh read for a ticket-page permission. The authenticated CLI is used only
@@ -5744,6 +5786,8 @@ pub(crate) mod ask_repo {
     /// beside it that logs where it ran and serves one `pr view`.
     pub(crate) struct Fixture {
         _dir: tempfile::TempDir,
+        /// The fixture's own folder, outside the board root.
+        pub(crate) base: PathBuf,
         pub(crate) root: PathBuf,
         bin: PathBuf,
     }
@@ -5764,12 +5808,18 @@ pub(crate) mod ask_repo {
             .unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Self { _dir: dir, root, bin }
+            Self { _dir: dir, base, root, bin }
         }
 
         /// A repository at `rel` under the root ("" is the root) with `origin`.
         pub(crate) fn repo(&self, rel: &str, origin: &str) -> PathBuf {
             let dir = if rel.is_empty() { self.root.clone() } else { self.root.join(rel) };
+            Self::repo_at(&dir, origin)
+        }
+
+        /// A repository at `dir`, anywhere, with `origin`.
+        pub(crate) fn repo_at(dir: &Path, origin: &str) -> PathBuf {
+            let dir = dir.to_path_buf();
             std::fs::create_dir_all(&dir).unwrap();
             for args in [&["init", "-q"][..], &["remote", "add", "origin", origin]] {
                 let ok = crate::git::git(&dir).args(args).output().unwrap().status.success();
@@ -5796,7 +5846,12 @@ pub(crate) mod ask_repo {
         }
 
         pub(crate) fn verify(&self, ask: &AskSpec) -> bool {
-            verify_ask(&self.root, Some(&self.path()), ask)
+            self.verify_at(&self.root, ask)
+        }
+
+        /// The check from a board rooted at `root`.
+        pub(crate) fn verify_at(&self, root: &Path, ask: &AskSpec) -> bool {
+            verify_ask(root, Some(&self.path()), ask)
         }
     }
 
@@ -5869,6 +5924,63 @@ pub(crate) mod ask_repo {
         f.serve("acme/infra", &head, "OPEN");
         assert!(f.verify(&review("acme/infra", &head)));
         assert!(ran_in(&f.calls(), &f.root), "{}", f.calls());
+    }
+
+    /// A board folder inside an enclosing repository whose remote matches:
+    /// git would climb into it from the folder, from an empty `.git` there,
+    /// and from a child whose `.git` is empty. None is the board's.
+    #[test]
+    fn an_enclosing_repository_is_never_read() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        f.repo("", "https://github.com/acme/infra.git");
+        f.serve("acme/infra", &head, "OPEN");
+        let ask = review("acme/infra", &head);
+        let board = f.root.join("ws");
+        std::fs::create_dir_all(board.join("bogus/.git")).unwrap();
+        assert!(!f.verify_at(&board, &ask), "a folder with no .git");
+        std::fs::create_dir_all(board.join(".git")).unwrap();
+        assert!(!f.verify_at(&board, &ask), "a folder with an empty .git");
+        assert_eq!(crate::gitstatus::census(&board), ["bogus"]);
+        assert_eq!(f.calls(), "", "the CLI is never aimed at the enclosing repository");
+        assert!(f.verify(&ask), "the enclosing repository's own board reads it");
+    }
+
+    /// A linked child is listed by the census, and is a checkout outside the
+    /// board: never read.
+    #[test]
+    fn a_linked_child_checkout_outside_the_board_is_never_read() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        let outside =
+            Fixture::repo_at(&f.base.join("outside"), "https://github.com/acme/infra.git");
+        std::os::unix::fs::symlink(&outside, f.root.join("infra")).unwrap();
+        f.serve("acme/infra", &head, "OPEN");
+        assert_eq!(crate::gitstatus::census(&f.root), ["infra"]);
+        assert!(!f.verify(&review("acme/infra", &head)));
+        assert_eq!(f.calls(), "");
+    }
+
+    /// A submodule the root declares with a quoted path, its old-form `.git`
+    /// a directory: never the board's own repository. Undeclared, it is.
+    #[test]
+    fn a_submodule_declared_with_a_quoted_path_is_never_read() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        f.repo("", "https://github.com/acme/meta.git");
+        f.repo("sub", "https://github.com/acme/infra.git");
+        let manifest = f.root.join(".gitmodules");
+        std::fs::write(
+            &manifest,
+            "[submodule \"sub\"]\n\tpath = \"sub\"\n\turl = https://github.com/acme/infra.git\n",
+        )
+        .unwrap();
+        f.serve("acme/infra", &head, "OPEN");
+        let ask = review("acme/infra", &head);
+        assert!(!f.verify(&ask));
+        assert_eq!(f.calls(), "");
+        std::fs::remove_file(manifest).unwrap();
+        assert!(f.verify(&ask), "the same repository, undeclared, is the board's");
     }
 }
 
