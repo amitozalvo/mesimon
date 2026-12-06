@@ -117,6 +117,7 @@ impl Daemon {
             self.send_ticket_view(view, caller, reply, wait);
             return;
         };
+        let acted = !self.board.is_crowned(ticket);
         let tails = plan.tails.then(|| self.costs.tails(ticket, &self.live_transcripts(ticket)));
         self.after_session_save(wait, move |d, result| {
             if let Err(message) = result {
@@ -126,7 +127,7 @@ impl Daemon {
             d.off_writer(move || {
                 let facts = Facts {
                     legs: plan.query.as_ref().map(|q| q.read(plan.ancestry)).unwrap_or_default(),
-                    urls: tails.as_deref().and_then(crate::cost::urls_in_tails),
+                    urls: tails.as_deref().and_then(|t| crate::cost::urls_in_tails(t, acted)),
                 };
                 let read = ViewRead { ticket, plan, view, caller, reply, facts };
                 Msg::TicketGates(Box::new(read))

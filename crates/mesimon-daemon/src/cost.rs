@@ -521,21 +521,31 @@ impl Ledger {
         ticket: ulid::Ulid,
         live: &[String],
         owed: impl Fn(&str) -> bool,
+        acted: bool,
     ) -> Option<bool> {
-        if self.opened_owed(ticket, &owed) {
+        if self.opened_owed(ticket, &owed, acted) {
             return Some(true);
         }
-        urls_in_tails(&self.tails(ticket, live)).map(|urls| urls.iter().any(|u| owed(u)))
+        urls_in_tails(&self.tails(ticket, live), acted).map(|urls| urls.iter().any(|u| owed(u)))
     }
 
     /// `opened_unread`'s ledger half alone (T-838): a URL the pass has
     /// kept that `owed` says no read has held yet, with no transcript read.
     /// The snapshot road's, where a tail its pass has not reached is a held
     /// line one pass late and not a file read per snapshot.
-    pub fn opened_owed(&self, ticket: ulid::Ulid, owed: impl Fn(&str) -> bool) -> bool {
-        self.tickets
-            .get(&ticket)
-            .is_some_and(|t| t.pr_urls.iter().chain(&t.pr_acted).any(|u| owed(u)))
+    ///
+    /// `acted` says whether the ticket's acts on a PR count (T-1779): the
+    /// crown's are on workers' PRs, so its `opened_unread` leaves them out.
+    pub fn opened_owed(
+        &self,
+        ticket: ulid::Ulid,
+        owed: impl Fn(&str) -> bool,
+        acted: bool,
+    ) -> bool {
+        self.tickets.get(&ticket).is_some_and(|t| {
+            let acts: &[String] = if acted { &t.pr_acted } else { &[] };
+            t.pr_urls.iter().chain(acts).any(|u| owed(u))
+        })
     }
 
     /// A ticket's transcripts with how far the pass read each, `live` as
@@ -1170,13 +1180,13 @@ pub fn backfill(jobs: Vec<(ulid::Ulid, String)>) -> Vec<Backfilled> {
 /// its subagents' transcripts included (read whole where the ledger has
 /// none). `None` when a tail could not be read: unknown, never none.
 pub fn opened_in_tails(tails: &[(String, Arc<Cursor>)]) -> Option<bool> {
-    urls_in_tails(tails).map(|urls| !urls.is_empty())
+    urls_in_tails(tails, true).map(|urls| !urls.is_empty())
 }
 
 /// The PR URLs `pr create` results printed in the tails past the ledger's
 /// cursors (`opened_in_tails`), every tail read. `None` when one could not
 /// be read.
-pub(crate) fn urls_in_tails(tails: &[(String, Arc<Cursor>)]) -> Option<Vec<String>> {
+pub(crate) fn urls_in_tails(tails: &[(String, Arc<Cursor>)], acted: bool) -> Option<Vec<String>> {
     let mut all: Vec<(String, Arc<Cursor>)> = tails.to_vec();
     for (path, _) in tails {
         for sub in subagents(path) {
@@ -1188,7 +1198,7 @@ pub(crate) fn urls_in_tails(tails: &[(String, Arc<Cursor>)]) -> Option<Vec<Strin
     let mut unread = false;
     let mut urls = Vec::new();
     for (path, cursor) in &all {
-        match opened_in_tail(path, cursor) {
+        match opened_in_tail(path, cursor, acted) {
             Ok(mut found) => urls.append(&mut found),
             Err(()) => unread = true,
         }
@@ -1201,7 +1211,11 @@ pub(crate) fn urls_in_tails(tails: &[(String, Arc<Cursor>)]) -> Option<Vec<Strin
 /// cursor: the pass still folds the same lines in. `Err` when it cannot be
 /// read, or grew past what one pass reads; a file that is gone has nothing
 /// new.
-fn opened_in_tail(path: &str, cursor: &Cursor) -> std::result::Result<Vec<String>, ()> {
+fn opened_in_tail(
+    path: &str,
+    cursor: &Cursor,
+    acted: bool,
+) -> std::result::Result<Vec<String>, ()> {
     let len = match std::fs::metadata(path) {
         Ok(m) => m.len(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1230,7 +1244,7 @@ fn opened_in_tail(path: &str, cursor: &Cursor) -> std::result::Result<Vec<String
         .lines()
         .flat_map(|line| {
             let named = named_on(line, &mut pending, &mut pending_act);
-            named.opened.into_iter().chain(named.acted)
+            named.opened.into_iter().chain(named.acted.into_iter().filter(|_| acted))
         })
         .collect())
 }
@@ -1751,11 +1765,11 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         use std::io::Write;
         writeln!(f, r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_7","content":""}}]}}}}"#).unwrap();
-        assert_eq!(ledger.opened_unread(t, &[], |e| e == "#43"), Some(true));
+        assert_eq!(ledger.opened_unread(t, &[], |e| e == "#43", true), Some(true));
         assert!(ledger.apply(scan(ledger.jobs(), NOW)));
         assert_eq!(ledger.acted_entries(t), ["#43"]);
         assert!(ledger.opened_urls(t).is_empty(), "an act opened nothing");
-        assert!(ledger.opened_owed(t, |e| e == "#43"));
+        assert!(ledger.opened_owed(t, |e| e == "#43", true));
         let text = serde_json::to_string(&ledger).unwrap();
         assert!(text.contains("pr_acted"), "the fact survives a restart: {text}");
         let back: Ledger = serde_json::from_str(&text).unwrap();
@@ -1854,13 +1868,13 @@ mod tests {
         let mut ledger = Ledger::default();
         let owed = |_: &str| true;
         assert_eq!(
-            ledger.opened_unread(t, &[], owed),
+            ledger.opened_unread(t, &[], owed, true),
             Some(false),
             "no transcript, nothing opened"
         );
         std::fs::write(&path, format!("{}\n", line("m1", 10))).unwrap();
         assert_eq!(
-            ledger.opened_unread(t, std::slice::from_ref(&p), owed),
+            ledger.opened_unread(t, std::slice::from_ref(&p), owed, true),
             Some(false),
             "a live one read whole"
         );
@@ -1869,25 +1883,29 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         use std::io::Write;
         writeln!(f, r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_7","name":"Bash","input":{{"command":"glab mr create --fill"}}}}]}}}}"#).unwrap();
-        assert_eq!(ledger.opened_unread(t, &[], owed), Some(false), "the result has not come");
+        assert_eq!(
+            ledger.opened_unread(t, &[], owed, true),
+            Some(false),
+            "the result has not come"
+        );
         writeln!(f, r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_7","content":"https://gitlab.com/g/p/-/merge_requests/3\n"}}]}}}}"#).unwrap();
         let before = ledger.clone();
-        assert_eq!(ledger.opened_unread(t, &[], owed), Some(true));
+        assert_eq!(ledger.opened_unread(t, &[], owed, true), Some(true));
         // A URL a read already holds is owed nothing (T-797), in the tail
         // and in the ledger alike.
         let read = |u: &str| !u.ends_with("merge_requests/3");
-        assert_eq!(ledger.opened_unread(t, &[], read), Some(false));
+        assert_eq!(ledger.opened_unread(t, &[], read, true), Some(false));
         assert_eq!(ledger, before, "the gate's read moves no cursor");
         // The pass folds the same lines in; the ledger answers from then on.
         ledger.apply(scan(ledger.jobs(), NOW));
         assert_eq!(ledger.opened_urls(t).len(), 1);
-        assert_eq!(ledger.opened_unread(t, &[], read), Some(false));
+        assert_eq!(ledger.opened_unread(t, &[], read, true), Some(false));
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(ledger.opened_unread(t, &[], owed), Some(true));
+        assert_eq!(ledger.opened_unread(t, &[], owed, true), Some(true));
         // A transcript that is gone has nothing new.
         let u = ulid::Ulid::new();
         ledger.learn(u, &p, Reader::Claude, false);
-        assert_eq!(ledger.opened_unread(u, &[], owed), Some(false));
+        assert_eq!(ledger.opened_unread(u, &[], owed, true), Some(false));
     }
 
     #[test]

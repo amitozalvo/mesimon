@@ -611,6 +611,39 @@ fn the_crowns_acts_on_workers_prs_are_not_named_on_it() {
     b.d.costs.apply(crate::cost::scan(b.d.costs.jobs(), 1));
     assert!(!b.d.costs.acted_entries(w).is_empty(), "the act was read");
     assert!(!b.d.named_prs(w).theirs.is_empty(), "an ordinary ticket names it");
+    // Whether a forge read is owed it: the gate's other half of the same fact.
+    use crate::forge::{Cli, HostProbe};
+    use crate::server::Reading;
+    b.d.forge.probes.insert(
+        "github.com".into(),
+        HostProbe {
+            cli: Some(Cli { forge: Forge::GitHub, bin: "/bin/false".into() }),
+            at: std::time::Instant::now(),
+            viewer: None,
+            lost: None,
+        },
+    );
+    assert_eq!(b.d.opened_unread(w, false, Reading::Cached), Some(true));
     b.d.board.crown = Some(w);
     assert!(b.d.named_prs(w).theirs.is_empty(), "the crown's acts are the workers'");
+    assert_eq!(
+        b.d.opened_unread(w, false, Reading::Cached),
+        Some(false),
+        "an act of the crown owes no read, so no gate waits on it for good"
+    );
+    // A `Summary` link is still the crown's own.
+    let summary = "https://github.com/o/r/pull/99";
+    assert!(matches!(
+        b.d.write_note(
+            w,
+            None,
+            format!("## Summary\n{summary}\n"),
+            None,
+            &mesimon_core::Principal::Local
+        ),
+        mesimon_core::command::Response::NoteWritten { .. }
+    ));
+    let theirs = b.d.named_prs(w).theirs;
+    assert!(theirs.iter().any(|u| u == summary), "{theirs:?}");
+    assert!(!theirs.iter().any(|u| u.contains("43")), "{theirs:?}");
 }

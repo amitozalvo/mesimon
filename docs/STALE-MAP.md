@@ -60928,14 +60928,18 @@ attempts exposed two fixture issues. Carbon tried to inspect the gitfile when as
 the cwd, so the rig now supplies the actual worktree path. The outside-file probe initially
 used `/tmp`, which agy's macOS sandbox already reads, so it now uses the fixture's state dir.
 The Python rig tests and `git diff --check` passed.
+
 ## T-1779 — the crown is not pulled by forge arrivals, nor bound to workers' PRs
 The simbly crown (T-856, in CROWN WORK) jumped to STAGING: the crown had run `glab mr` on
 three workers' MRs, `named_prs` took those acts (`pr_acted`) as the crown's own PRs, and when
 they deployed to staging the destination column's `arrives_on` pulled the crown out. Two
 changes, both in `server.rs`. `forge_arrival` returns at once for the board's crown (no move,
 no deferral), the destination-side rule being the only automove with no source-column
-exemption. `named_prs` skips the acted entries on the crown; its `Summary` links still bind,
-so a PR a person or agent deliberately lists there stays its own. Refuted: touching
+exemption. `named_prs` skips the acted entries on the crown; its `Summary` links and the PRs it
+created (`gh pr create`) still bind. The gate's other half skips them too, or a PR-board
+crown that reviewed a worker's PR would be owed a read forever and `pipeline_refusal` would
+answer "pipeline not read" for good (review B1): `Costs::opened_owed` / `opened_unread` /
+`urls_in_tails` take `acted` (`!is_crowned`), from `Daemon::opened_unread` and `gate_reads`. Refuted: touching
 `move_on_merged` / `on_*` automove: they are the source column's own setting, not an arrival
 pull, and a crown's column has none. Tests: `arrival_tests::the_crown_is_never_pulled_or_held_by_a_forge_arrival`,
 `the_crowns_acts_on_workers_prs_are_not_named_on_it`. The full workspace suite is owed after

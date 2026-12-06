@@ -3497,7 +3497,11 @@ impl Owed {
 
     fn resends(&self, slot: &mesimon_core::board::Unsent) -> bool {
         self.resend_words.is_some()
-            && self.sent.as_ref().or(self.parked.as_ref()).is_some_and(|p| p.text == slot.text && p.brief == slot.brief)
+            && self
+                .sent
+                .as_ref()
+                .or(self.parked.as_ref())
+                .is_some_and(|p| p.text == slot.text && p.brief == slot.brief)
     }
 
     fn mark_sent(&mut self, now: u64) {
@@ -9054,7 +9058,11 @@ impl Daemon {
                 SubmitOwner::Delivery => {
                     let owed = &self.owed[&id];
                     let hook_seen = owed.resend_hook_seen;
-                    let delivered = self.board.sessions.iter_mut().find(|s| s.id == id)
+                    let delivered = self
+                        .board
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.id == id)
                         .is_some_and(|rec| rec.unsent.take_if(|u| owed.resends(u)).is_some());
                     // A crown ask's delivery hands its ask (fenced again by
                     // seat, frame and pane), whatever the seat's unsent.
@@ -9424,15 +9432,26 @@ impl Daemon {
         // words are not the agent's, so no prompt is their ack. The entry,
         // its frame and the phone's delivery stay the frame's to settle.
         let owned = self.control_owns(id);
-        let paste = words.filter(|_| self.session_kind(id) == SessionKind::Claude).and_then(pasted_content);
-        let matches_resend = |o: &Owed| o.resend_words.as_deref()
-            .is_some_and(|expected| words == Some(expected) || paste == Some(expected));
-        let awaiting_resend_frame = self.owed.get(&id).is_some_and(|o| o.frame.is_some()
-            && self.board.session(id).and_then(|r| r.unsent.as_ref()).is_some_and(|u| o.resends(u)));
+        let paste =
+            words.filter(|_| self.session_kind(id) == SessionKind::Claude).and_then(pasted_content);
+        let matches_resend = |o: &Owed| {
+            o.resend_words
+                .as_deref()
+                .is_some_and(|expected| words == Some(expected) || paste == Some(expected))
+        };
+        let awaiting_resend_frame = self.owed.get(&id).is_some_and(|o| {
+            o.frame.is_some()
+                && self
+                    .board
+                    .session(id)
+                    .and_then(|r| r.unsent.as_ref())
+                    .is_some_and(|u| o.resends(u))
+        });
         if let Some(o) = self.owed.get_mut(&id).filter(|_| awaiting_resend_frame) {
             o.resend_hook_seen |= matches_resend(o);
         }
-        let waits_for_mod = awaiting_resend_frame || self.fill_pending(id)
+        let waits_for_mod = awaiting_resend_frame
+            || self.fill_pending(id)
             || self.owed.get(&id).is_some_and(|o| {
                 let Some(frame) = &o.frame else { return false };
                 // The bridge may have lost its reply. A local prompt with other
@@ -9477,16 +9496,29 @@ impl Daemon {
             .and_then(|o| o.ask);
         // A person's prompt supersedes a bare brief or a refused crown ask.
         // A person's own saved words belong to their explicit resend.
-        let confirmed = self.owed.get(&id).filter(|o| !waits_for_mod && o.sent_at.is_some()
-            && if rec.kind == SessionKind::Codex { o.codex_dispatch.is_none() && !codex_submit_unconfirmed }
-               else { (command && words.is_none()) || matches_resend(o) });
-        let ask_entered = !waits_for_mod && ahead.is_none()
+        let confirmed = self.owed.get(&id).filter(|o| {
+            !waits_for_mod
+                && o.sent_at.is_some()
+                && if rec.kind == SessionKind::Codex {
+                    o.codex_dispatch.is_none() && !codex_submit_unconfirmed
+                } else {
+                    (command && words.is_none()) || matches_resend(o)
+                }
+        });
+        let ask_entered = !waits_for_mod
+            && ahead.is_none()
             && self.owed.get(&id).is_some_and(|o| o.ask.is_some() && o.sent_at.is_some());
-        let mut changed = !board_prompt && rec.unsent.take_if(|u| {
-            (!ask_entered && !command && u.superseded_by_person()
-                && !(u.codex_resend.is_some() && codex_submit_unconfirmed))
-                || confirmed.is_some_and(|o| o.resends(u))
-        }).is_some();
+        let mut changed = !board_prompt
+            && rec
+                .unsent
+                .take_if(|u| {
+                    (!ask_entered
+                        && !command
+                        && u.superseded_by_person()
+                        && !(u.codex_resend.is_some() && codex_submit_unconfirmed))
+                        || confirmed.is_some_and(|o| o.resends(u))
+                })
+                .is_some();
         // A launch's words still parked on a Claude seat whose pane said its
         // `SessionStart` (the entry is armed), and that are not a crown ask's
         // (those took T-984's branch) nor a crown wake's (owed again below,
@@ -13735,7 +13767,8 @@ impl Daemon {
             let Some(sid) = self.board.session(id).map(|s| s.sid16()) else {
                 return false;
             };
-            if landed.is_none() || self.person_read_at(&sid) != landed
+            if landed.is_none()
+                || self.person_read_at(&sid) != landed
                 || self.crown_hand_sample == Some((id, self.pane_gen))
             {
                 self.wake_sample = Some(id);
@@ -13957,7 +13990,10 @@ impl Daemon {
         if seat.is_some_and(|s| s.codex_dispatch.is_some()) {
             return;
         }
-        let handed = seat.filter(|s| s.unsent_handed_over).and_then(|s| s.unsent.as_ref()).is_some_and(|u| u.text == text);
+        let handed = seat
+            .filter(|s| s.unsent_handed_over)
+            .and_then(|s| s.unsent.as_ref())
+            .is_some_and(|u| u.text == text);
         let now = now_ms();
         let words = Parked { text, brief: false, title: false };
         let mut owed = Owed::launch(crown, words.clone(), Ack::CROWN_WAKE);
@@ -14593,16 +14629,18 @@ impl Daemon {
         if summary.iter().any(|u| owed(u)) {
             return Some(true);
         }
+        // The crown's acts are on workers' PRs, as `named_prs` has it (T-1779).
+        let acted = !self.board.is_crowned(id);
         match read {
             Reading::Observed(facts) => {
-                if self.costs.opened_owed(id, owed) {
+                if self.costs.opened_owed(id, owed, acted) {
                     Some(true)
                 } else {
                     facts.urls.as_ref().map(|urls| urls.iter().any(|url| owed(url)))
                 }
             }
-            Reading::Fresh => self.costs.opened_unread(id, &self.live_transcripts(id), owed),
-            Reading::Cached => Some(self.costs.opened_owed(id, owed)),
+            Reading::Fresh => self.costs.opened_unread(id, &self.live_transcripts(id), owed, acted),
+            Reading::Cached => Some(self.costs.opened_owed(id, owed, acted)),
         }
     }
 
@@ -14614,9 +14652,11 @@ impl Daemon {
         use mesimon_core::forge::same_url;
         let repo = self.ticket_repo(id);
         let summary = self.summary_prs_of(id);
-        // The crown's acts are on workers' PRs, not its own (T-1779): only
-        // what a `Summary` names binds there.
-        let acted = if self.board.is_crowned(id) { Vec::new() } else { self.costs.acted_entries(id) };
+        // The crown's acts are on workers' PRs, not its own (T-1779): of
+        // what it names, its `Summary` and the PRs it created bind there,
+        // its acts do not.
+        let acted =
+            if self.board.is_crowned(id) { Vec::new() } else { self.costs.acted_entries(id) };
         let acted = acted.iter().filter_map(|e| entry_url(e, repo.as_ref()));
         let mut created: Vec<String> = Vec::new();
         for url in self.costs.opened_urls(id) {
@@ -18226,7 +18266,8 @@ impl Daemon {
         {
             return Response::Merge {
                 outcome: MergeOutcome::Refused,
-                detail: "hand answer is being delivered — the merge can run when input is free".into(),
+                detail: "hand answer is being delivered — the merge can run when input is free"
+                    .into(),
                 notified: false,
             };
         }
@@ -22002,7 +22043,9 @@ impl Daemon {
         };
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
             if self.hand_input_reserved(id) {
-                return Response::Err { message: format!("{PROMPT_WAITING} ∙ the words stay queued") };
+                return Response::Err {
+                    message: format!("{PROMPT_WAITING} ∙ the words stay queued"),
+                };
             }
             if self.board.session(id).is_some_and(SessionRecord::agy_starting) {
                 return Response::Err {
