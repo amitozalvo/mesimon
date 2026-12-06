@@ -224,8 +224,9 @@ fn an_older_agents_forge_target_is_read_and_not_kept() {
 /// T-1780: an older agent's target never reaches the ticket's file, neither
 /// in the ask nor in the operation's saved request, on its first raise or on
 /// a raise that finds the hand open. An operation saved before the change,
-/// its target in the request, still replays to its receipt, and an
-/// operation id reused for other words is still refused.
+/// its target in the request, still replays to its receipt, from an older
+/// shim or through the upgraded one, and an operation id reused for other
+/// words is still refused.
 #[test]
 fn an_older_agents_target_is_never_written_and_its_operations_still_replay() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -278,12 +279,49 @@ fn an_older_agents_target_is_never_written_and_its_operations_still_replay() {
     });
     d.save_person_hands(t, hands).unwrap();
     assert_eq!(raise(&mut d, call(before, "May I merge PR #42?")), opened);
-    let (edit, _) = call(before, "");
-    let reused = d.typed_hand(sid, t, None, "May I merge PR #44?".into(), edit);
-    assert!(
-        matches!(&reused, Response::Err { message } if message.contains("different input")),
-        "{reused:?}"
-    );
+    // Its agent retries through the upgraded shim, which drops the target
+    // (or no longer sends one): the same call, the same receipt. Changed
+    // words, kind, why, options or link under that id are refused.
+    let shim = |d: &mut Daemon, reason: &str, ask: serde_json::Value| {
+        let args = json!({"reason": reason, "operation": before, "ask": ask});
+        let Ok(mesimon_core::mcp::ToolCall::TypedHand { reason, id, edit }) =
+            mesimon_core::mcp::parse_tool_call("raise_hand", &args)
+        else {
+            panic!("the shim refused {args}")
+        };
+        d.typed_hand(sid, t, id, reason, *edit)
+    };
+    let ask = |change: serde_json::Value| {
+        let mut a = json!({"kind":"decision","why":"CI passed.","url":LINKS[0],
+            "options":["Merge","Hold"],
+            "forge_target":{"forge":"github","project":sentinel,"number":"42","extra":true}});
+        for (k, v) in change.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
+    };
+    let reason = "May I merge PR #42?";
+    for same in [ask(json!({})), ask(json!({"forge_target": null}))] {
+        let r = shim(&mut d, reason, same);
+        assert!(matches!(&r, Response::HandReceipt { receipt } if *receipt == opened), "{r:?}");
+    }
+    let mut without = ask(json!({}));
+    without.as_object_mut().unwrap().remove("forge_target");
+    let r = shim(&mut d, reason, without);
+    assert!(matches!(&r, Response::HandReceipt { receipt } if *receipt == opened), "{r:?}");
+    for (reason, changed) in [
+        ("May I merge PR #44?", ask(json!({}))),
+        (reason, ask(json!({"options": ["Merge", "Wait"]}))),
+        (reason, ask(json!({"why": "CI failed."}))),
+        (reason, ask(json!({"kind": "step", "options": []}))),
+        (reason, ask(json!({"url": LINKS[1]}))),
+    ] {
+        let r = shim(&mut d, reason, changed.clone());
+        assert!(
+            matches!(&r, Response::Err { message } if message.contains("different input")),
+            "{changed}: {r:?}"
+        );
+    }
 }
 
 /// T-1780: a hand saved before the change keeps its target on disk, and its

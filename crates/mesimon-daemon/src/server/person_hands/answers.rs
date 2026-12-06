@@ -105,6 +105,23 @@ fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// An `ask` operation's request as JSON with an older agent's
+/// `forge_target` removed (T-1780): an operation saved before then kept the
+/// target in its request, and its retry, through a shim that now drops the
+/// target or straight from an older one, is still the same call. Every
+/// other word of the request still has to match. `None` for any other
+/// request, which never matches through here.
+fn without_target(request: &str) -> Option<serde_json::Value> {
+    let mut v: serde_json::Value = serde_json::from_str(request).ok()?;
+    if v.get(0)?.as_str()? != "ask" {
+        return None;
+    }
+    if let Some(ask) = v.get_mut(4).and_then(|e| e.get_mut("ask")).and_then(|a| a.as_object_mut()) {
+        ask.remove("forge_target");
+    }
+    Some(v)
+}
+
 pub(in crate::server) fn replay(
     hands: &PersonHands,
     operation: Uuid,
@@ -117,7 +134,9 @@ pub(in crate::server) fn replay(
         .flat_map(|h| &h.operations)
         .find(|o| o.operation == operation)
         .map(|o| {
-            if o.request == request {
+            if o.request == request
+                || without_target(&o.request).is_some_and(|o| Some(o) == without_target(request))
+            {
                 Response::HandReceipt { receipt: o.receipt.clone() }
             } else {
                 error("operation id already used for different input")
@@ -158,19 +177,13 @@ impl Daemon {
         };
         // An older agent's forge target is read and not kept (T-1780):
         // nothing checks it, so neither the ask nor the operation's saved
-        // request stores or syncs it. A retry of an operation saved before
-        // this, its target in the request, still returns that receipt.
-        let raw = json!(["ask", recipient, id, reason, edit]).to_string();
+        // request stores or syncs it. `replay` matches an operation saved
+        // before this, its target in the request, without it.
         let mut edit = edit;
         if let Some(a) = &mut edit.ask {
             a.forge_target = None;
         }
         let request = json!(["ask", recipient, id, reason, edit]).to_string();
-        if raw != request {
-            if let Some(r @ Response::HandReceipt { .. }) = replay(&hands, operation, &raw) {
-                return r;
-            }
-        }
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
         }

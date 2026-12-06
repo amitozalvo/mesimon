@@ -60830,12 +60830,17 @@ refused the raise before the daemon saw it; `parse_tool_call` now removes `ask.f
 from the JSON first, whatever its shape, and every other field stays strict (`AskSpec` and
 `ForgeTarget` are unchanged for saved tickets). (2) `typed_hand` saved the operation's request
 string with the target in it; the target is now cleared before that request is built, so
-`operations[].request` never holds it. Replay reads both forms: the target-free request, and, for
-an operation saved before this with its target in the request, the call as sent, which only ever
-returns that operation's receipt (a conflict on it falls through to the target-free check, so
-reusing an id for other words is still refused). Tests:
+`operations[].request` never holds it. `answers::replay` matches by string first, then, for an
+`ask` request alone, as JSON with `ask.forge_target` removed from both sides: an operation saved
+before this, its target in the request, is the same call whether it is retried through an older
+shim or through the upgraded one (which drops the target before the daemon sees it; the review's
+round-2 catch: a first fix compared only the incoming call's two forms, both target-free through
+the new shim, so that retry was refused). Any other difference under the id is still refused,
+and no other request (answer, proposal, recovery) matches through the JSON road. Tests:
 `mcp::raise_hand_takes_an_older_agents_link_fields` (five shapes, `grant` on the ask still
 refused) and `review_delivery::an_older_agents_target_is_never_written_and_its_operations_still_replay`
 (a sentinel inside the target is absent from `ticket.toml` after the raise and after an
-`already_open` raise; same-call retry, pre-upgrade retry and both conflicting reuses). Kept as
+`already_open` raise; same-call retry, pre-upgrade retry direct and through `parse_tool_call`
+with the target, a null one and none, all returning the receipt; changed reason, options, why,
+kind or link under that id refused). Kept as
 decided: `stale` and its goldens, its recovery road and its readers.
