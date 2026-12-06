@@ -5639,15 +5639,35 @@ mod tests {
     }
 }
 
+/// The board's own repository a permission names: the root, else a census
+/// child (`gitstatus::census`, T-1776), whose remote is exactly `project` on
+/// the URL's host. Nothing outside the board is ever a candidate. The census
+/// is read only when the root does not match.
+fn board_repo(root: &Path, project: &str, url: &str) -> Option<(PathBuf, Remote)> {
+    let names = |dir: &Path| {
+        remote_of(dir, "HEAD").filter(|remote| {
+            remote.path == project
+                && url.starts_with(&format!("https://{}/{}/", remote.host, remote.path))
+        })
+    };
+    if let Some(remote) = names(root) {
+        return Some((root.to_path_buf(), remote));
+    }
+    crate::gitstatus::census(root).into_iter().find_map(|name| {
+        let dir = root.join(name);
+        names(&dir).map(|remote| (dir, remote))
+    })
+}
+
 /// Fresh read for a ticket-page permission. The authenticated CLI is used only
-/// against the checkout's own remote. A changed identity or an unreadable run holds it.
+/// against the board's own repositories: the root and its census (T-1776). A
+/// changed identity or an unreadable run holds it.
 pub(crate) fn verify_ask(
     repo: &Path,
     path: Option<&str>,
     ask: &mesimon_core::person_hand::AskSpec,
 ) -> bool {
     let Some(target) = &ask.forge_target else { return false };
-    let Some(remote) = remote_of(repo, "HEAD") else { return false };
     let Some(forge) = Forge::from_word(&target.forge) else { return false };
     let Some(resource) = ask.url.as_deref().and_then(|url| forge::permission_resource(url).ok())
     else {
@@ -5660,14 +5680,12 @@ pub(crate) fn verify_ask(
         return false;
     }
     let url = resource.url;
-    if resource.project != target.project
-        || remote.path != resource.project
-        || !url.starts_with(&format!("https://{}/{}/", remote.host, remote.path))
-    {
+    if resource.project != target.project {
         return false;
     }
+    let Some((dir, remote)) = board_repo(repo, &resource.project, &url) else { return false };
     let Some(cli) = find_cli(forge, path) else { return false };
-    let q = RepoQuery { remote, cli, viewer: None, dir: repo.into() };
+    let q = RepoQuery { remote, cli, viewer: None, dir };
     let Ok(pr) = read_one(&q, target.number) else { return false };
     if !pr.state.is_open()
         || pr.head_oid != target.head_oid
@@ -5712,6 +5730,146 @@ fn github_release_waits(
                 envs.iter().any(|item| item["environment"]["name"] == environment)
             })
         })
+}
+
+/// T-1776: a permission names one of the board's own repositories, the root
+/// or a census child, and the forge read runs there; anything else holds.
+#[cfg(test)]
+pub(crate) mod ask_repo {
+    use super::verify_ask;
+    use mesimon_core::person_hand::AskSpec;
+    use std::path::{Path, PathBuf};
+
+    /// A board root under `/tmp` (outside any repository) and a stub `gh`
+    /// beside it that logs where it ran and serves one `pr view`.
+    pub(crate) struct Fixture {
+        _dir: tempfile::TempDir,
+        pub(crate) root: PathBuf,
+        bin: PathBuf,
+    }
+
+    impl Fixture {
+        pub(crate) fn new() -> Self {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let base = dir.path().canonicalize().unwrap();
+            let (root, bin) = (base.join("board"), base.join("bin"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            let gh = bin.join("gh");
+            std::fs::write(
+                &gh,
+                "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$(pwd -P) $*\" >> \"$here/calls.log\"\n\
+                 case \"$1 $2\" in\n  \"pr view\") cat \"$here/view.json\" ;;\n  *) exit 1 ;;\nesac\n",
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self { _dir: dir, root, bin }
+        }
+
+        /// A repository at `rel` under the root ("" is the root) with `origin`.
+        pub(crate) fn repo(&self, rel: &str, origin: &str) -> PathBuf {
+            let dir = if rel.is_empty() { self.root.clone() } else { self.root.join(rel) };
+            std::fs::create_dir_all(&dir).unwrap();
+            for args in [&["init", "-q"][..], &["remote", "add", "origin", origin]] {
+                let ok = crate::git::git(&dir).args(args).output().unwrap().status.success();
+                assert!(ok, "git {args:?} in {}", dir.display());
+            }
+            dir
+        }
+
+        /// The one PR the stub forge holds: #43 of `project` at `head`.
+        pub(crate) fn serve(&self, project: &str, head: &str, state: &str) {
+            let row = format!(
+                r#"{{"number":43,"url":"https://github.com/{project}/pull/43","state":"{state}","isDraft":false,"headRefName":"fix","headRefOid":"{head}","mergeCommit":null}}"#
+            );
+            std::fs::write(self.bin.join("view.json"), row).unwrap();
+        }
+
+        pub(crate) fn path(&self) -> String {
+            self.bin.display().to_string()
+        }
+
+        /// One line per CLI call: the directory it ran in, then its args.
+        pub(crate) fn calls(&self) -> String {
+            std::fs::read_to_string(self.bin.join("calls.log")).unwrap_or_default()
+        }
+
+        pub(crate) fn verify(&self, ask: &AskSpec) -> bool {
+            verify_ask(&self.root, Some(&self.path()), ask)
+        }
+    }
+
+    /// A review of PR #43 of `project` on github.com at `head`.
+    pub(crate) fn review(project: &str, head: &str) -> AskSpec {
+        serde_json::from_value(serde_json::json!({"kind":"decision","why":"CI passed.",
+            "url":format!("https://github.com/{project}/pull/43"),
+            "options":[format!("Post my review at {head}."),"Hold the review."],
+            "forge_target":{"forge":"github","project":project,"number":43,
+                "head_oid":head,"action":"review"}}))
+        .unwrap()
+    }
+
+    fn ran_in(calls: &str, dir: &Path) -> bool {
+        let prefix = format!("{} pr view 43 --repo github.com/acme/infra ", dir.display());
+        !calls.is_empty() && calls.lines().all(|l| l.starts_with(&prefix))
+    }
+
+    #[test]
+    fn a_workspace_without_a_root_repository_verifies_its_nested_repository() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        let infra = f.repo("infra", "https://github.com/acme/infra.git");
+        f.repo("app", "https://github.com/acme/app.git");
+        f.serve("acme/infra", &head, "OPEN");
+        assert!(f.verify(&review("acme/infra", &head)));
+        assert!(ran_in(&f.calls(), &infra), "{}", f.calls());
+    }
+
+    #[test]
+    fn a_project_no_board_repository_names_is_never_read() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        f.repo("infra", "https://github.com/acme/infra.git");
+        f.serve("other/repo", &head, "OPEN");
+        assert!(!f.verify(&review("other/repo", &head)));
+        assert_eq!(f.calls(), "", "the CLI is never aimed outside the board");
+    }
+
+    #[test]
+    fn the_same_project_on_another_host_is_never_read() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        f.repo("infra", "https://gitlab.example.com/acme/infra.git");
+        f.serve("acme/infra", &head, "OPEN");
+        assert!(!f.verify(&review("acme/infra", &head)));
+        assert_eq!(f.calls(), "");
+    }
+
+    #[test]
+    fn a_nested_repository_still_holds_a_moved_head_or_a_closed_pr() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        let infra = f.repo("infra", "https://github.com/acme/infra.git");
+        f.serve("acme/infra", &"cd".repeat(20), "OPEN");
+        assert!(!f.verify(&review("acme/infra", &head)), "a moved head holds");
+        f.serve("acme/infra", &head, "CLOSED");
+        assert!(!f.verify(&review("acme/infra", &head)), "a closed PR holds");
+        f.serve("acme/infra", &head, "OPEN");
+        assert!(f.verify(&review("acme/infra", &head)));
+        assert!(ran_in(&f.calls(), &infra), "{}", f.calls());
+    }
+
+    #[test]
+    fn a_root_repository_that_matches_is_read_before_its_census() {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        f.repo("", "https://github.com/acme/infra.git");
+        f.repo("infra", "https://github.com/acme/infra.git");
+        f.serve("acme/infra", &head, "OPEN");
+        assert!(f.verify(&review("acme/infra", &head)));
+        assert!(ran_in(&f.calls(), &f.root), "{}", f.calls());
+    }
 }
 
 #[cfg(test)]

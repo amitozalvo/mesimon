@@ -60633,3 +60633,37 @@ first raise; not run at a crown's tier, and Codex `hand-list_link` not run live.
 5,011 passed; `forge_e2e` 49 and the `raise_hand`, `phase1_contract`, `phase2_answers` and
 `mcp` e2e files 12 passed (5 ignored by their own mark), hooks road. The full workspace suite
 is owed after merge (`mcp.rs`, `server.rs`).
+
+## A permission on a workspace board is verified in the nested repository it names (T-1776, 2026-12-06)
+
+**The bug.** On a workspace board (`simbly`: a meta folder, the real repositories in `infra/`,
+`backend/`, …) every forge-bound grant was held with "the named forge target changed or could
+not be verified". `forge::verify_ask` read only `remote_of(repo_root, "HEAD")`: the root has no
+remote, or not the nested repository's, so the check returned `false` before any forge read.
+
+**What changed.** `forge::board_repo` picks the repository the target names from the board's
+own: the root first, then `gitstatus::census(root)` (depth one, own `.git` directories, no
+submodules, capped at 64), read only when the root does not match. The match is the old one,
+unchanged: the remote's path is the target's project and the URL starts with
+`https://{host}/{path}/`. `RepoQuery.dir` is that repository, so `pr view` and the release
+`api` reads run there; every later comparison (open, head, `url_names`, `same_url`, run,
+environment) is byte-identical. The remote is read live on the same worker as before; the three
+callers (`SendHandAnswers`, the pre-paste re-check, Mesophon's `reply_hand`) pass the root as
+they did and get parity with no change.
+
+**The boundary.** Still held, the CLI never run: a project no board repository has as its
+remote, the same path on another host, a repository two levels down, a submodule, a linked
+worktree, an unreadable root or `.gitmodules`. Only the primary remote matches, as before (no
+fork `upstream`). A nested `git init` plus `remote add` is the authority an agent already had
+over the root's `origin`.
+
+**Refuted.** `forge.remotes` as the source (only the root and bound legs, filled only by a
+pull-request board's pass, never refreshed: the check is a fresh read); a repository list from
+each caller (three copies of one rule); matching `Remotes::paths` fork aliases (widens what a
+grant may name, not asked for).
+
+**Checks.** `forge::ask_repo` (nested match, outside repo, other host, moved head, closed PR,
+root before census), `check_targets_reads_a_workspace_repository_and_holds_one_outside_the_board`,
+and `forge_e2e::phase2_permission_on_a_workspace_reads_the_nested_repository_it_names` (no
+`through_prs`). `cargo ut` 5,017 passed; `forge_e2e` 50 passed, hooks road. `server.rs` is
+untouched: no post-merge suite is owed.

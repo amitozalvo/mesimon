@@ -5679,6 +5679,99 @@ fn phase2_permission_reads_the_named_reviewed_pr_at_acceptance_and_again_at_disp
     assert!(prs_of(&mut c).iter().all(|p| p.ticket != t || p.reviewed));
 }
 
+/// T-1776: on a workspace board (a meta repository with no remote, the real
+/// one nested under it) a permission naming the nested repository is read
+/// there, at acceptance and again before the paste, and its words go. One
+/// naming a repository the board lacks, or a head that moved, is refused.
+/// The board does not land through pull requests: no forge pass has cached
+/// a remote, and the check needs none.
+#[test]
+fn phase2_permission_on_a_workspace_reads_the_nested_repository_it_names() {
+    use serde_json::json;
+    let files = TestFixture::new("answer-workspace-cli");
+    let dir = &files.dir;
+    let gh = dir.join("gh");
+    write(&gh, GH_STUB);
+    std::fs::set_permissions(gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let prs = dir.join("prs.json");
+    let view = dir.join("view.43.json");
+    let log = dir.join("calls.log");
+    let head = "5e".repeat(20);
+    let later = "6f".repeat(20);
+    write(&prs, "[]");
+    let Some(h) = Harness::boot_with_env(
+        "answer-workspace",
+        Some(RECORDING_STUB),
+        &[
+            ("PATH", &path),
+            ("MSMN_GH_PRS", prs.to_str().unwrap()),
+            ("MSMN_GH_LOG", log.to_str().unwrap()),
+            ("MESIMON_CLAUDE_ROAD", "hooks"),
+            ("MESIMON_NOTIFY", "off"),
+            ("MESIMON_SOUND", "off"),
+        ],
+    ) else {
+        return;
+    };
+    let root = h.repo.clone();
+    init_repo(&root, "CLAUDE.md", "# workspace\n");
+    write(&root.join(".gitignore"), "*/\n");
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-qm", "ignore children"]);
+    let nested = root.join("forge");
+    init_repo(&nested, "a.txt", "hello\n");
+    git(&nested, &["remote", "add", "origin", "https://github.com/example/forge.git"]);
+    let mut c = h.client("answer-workspace");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Review the nested change");
+    let s = c.spawn_claude(t);
+    h.prompt_turn(&mut c, s);
+    let mut shim = Shim::ready(&h.paths.orch_sock(), s);
+    let words = format!("Post my review on PR #43 at {head}.");
+    let open = |shim: &mut Shim, reason: &str, project: &str| {
+        let ask = shim.call_ok(
+            "raise_hand",
+            json!({"reason":reason,
+            "operation":uuid::Uuid::new_v4(),"ask":{"kind":"decision","why":"The checks passed.",
+            "url":format!("https://github.com/{project}/pull/43"),
+            "options":[words,"Hold the review."],"forge_target":{
+            "forge":"github","project":project,"number":43,"head_oid":head,"action":"review"}}}),
+        );
+        ask["id"].as_str().unwrap().to_owned()
+    };
+    let answer = |id: &str| {
+        serde_json::from_value(json!({"cmd":"send_hand_answers","ticket":t,
+        "operation":uuid::Uuid::new_v4(),"answers":[{"id":id,"revision":1,"kind":"answer","text":words}]})).unwrap()
+    };
+    // A repository no board repository names: the forge would answer, and
+    // is never asked.
+    write(&view, &numbered_pr(43, "fix", &head, false).replace("example/forge", "other/repo"));
+    let id = open(&mut shim, "Post the outside review?", "other/repo");
+    assert!(matches!(c.request(answer(&id)), Response::Err { .. }));
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!calls.contains("other/repo"), "{calls}");
+    // The nested repository's PR, whose head moved after the raise.
+    write(&view, &numbered_pr(43, "fix", &later, false));
+    let id = open(&mut shim, "Post the moved review?", "example/forge");
+    assert!(matches!(c.request(answer(&id)), Response::Err { .. }));
+    assert!(!h.got().contains(&words));
+    // The same PR at the head the hand names: accepted, then read again and sent.
+    write(&view, &numbered_pr(43, "fix", &head, false));
+    let id = open(&mut shim, "Post the nested review?", "example/forge");
+    let receipt = serde_json::to_value(c.request(answer(&id))).unwrap();
+    assert_eq!(receipt["status"], "queued", "{receipt}");
+    h.end_turn(&mut c, s);
+    wait_until(Duration::from_secs(15), "the verified grant reaches the pane", || {
+        h.got().contains(&words)
+    });
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let reads =
+        calls.lines().filter(|l| l.starts_with("pr view 43 --repo github.com/example/forge"));
+    assert!(reads.count() >= 3, "the moved head, acceptance and the paste each read: {calls}");
+    assert!(!calls.lines().any(|l| l.starts_with("pr review") || l.starts_with("pr merge")));
+}
+
 #[test]
 fn phase2_files_link_preserves_the_typed_grant_across_both_live_forge_reads() {
     copied_review_permission("github.com", "example/forge");

@@ -475,6 +475,26 @@ fn copied_forge_tabs_in_url_need_their_target_but_a_supporting_link_carries_no_p
     }
 }
 
+/// T-1776: the gate the TUI's answer, the pre-paste re-check and the phone's
+/// reply share verifies a target in a workspace's nested repository from the
+/// board root, and still holds one naming a repository the board lacks.
+#[test]
+fn check_targets_reads_a_workspace_repository_and_holds_one_outside_the_board() {
+    use crate::forge::ask_repo::{review, Fixture};
+    let head = "ab".repeat(20);
+    let f = Fixture::new();
+    f.repo("infra", "https://github.com/acme/infra.git");
+    let checks = |project: &str| {
+        let ask = review(project, &head);
+        let words = ask.options[0].clone();
+        vec![forge_check(&ask, "answer", &words).unwrap()]
+    };
+    f.serve("acme/infra", &head, "OPEN");
+    assert!(check_targets(&f.root, Some(&f.path()), &checks("acme/infra")));
+    f.serve("other/repo", &head, "OPEN");
+    assert!(!check_targets(&f.root, Some(&f.path()), &checks("other/repo")));
+}
+
 #[test]
 fn the_typed_grant_identifies_the_selection_independently_of_its_position() {
     let head = "da".repeat(20);
