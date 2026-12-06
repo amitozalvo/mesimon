@@ -10,6 +10,17 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.26 — 2026-12-06
+
+- When an agent raises a decision or step with a forge permission link,
+  Mesimon now requires the exact target up front. Agents can put supporting
+  links in `context_url`. For an older hand missing its target, the board
+  and Mesophon explain why the grant is held and point to **Clarify…**.
+- On a workspace board, you can approve a forge action for a repository
+  directly inside the workspace. Mesimon checks the target in the matching
+  repository and excludes submodules, linked child directories and enclosing
+  repositories.
+
 ## v0.1.0-beta.25 — 2026-12-04
 
 ### Upgrade

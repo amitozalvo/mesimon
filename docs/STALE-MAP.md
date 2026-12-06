@@ -60702,3 +60702,11 @@ no CLI call; round 1's first two and round 3's first three run red against the r
 `forge_e2e::phase2_permission_on_a_workspace_reads_the_nested_repository_it_names` (no
 `through_prs`). Round 3: `cargo ut` 5,025 passed; `forge_e2e` 50 passed, hooks road. `server.rs`
 is untouched: no post-merge suite is owed.
+
+## Prepare stable v0.1.0-beta.26 (T-1778, 2026-12-06)
+
+The stable cut includes the thirteenth simplify pass and the two forge-hand
+fixes through `3b12f93d`. Warm-tree Clippy caught a large error variant in
+`lay_ask`. Its only error is a fixed message, so `c9338d05` constructs the
+same response at the two callers. The offline lock update changed only the
+seven workspace package versions.
