@@ -46,17 +46,9 @@ impl Leg {
         Recut::touched(&self.base_oid, &self.recut, tip)
     }
 
-    pub fn fresh_cut(&self, workspace: bool, selected: Option<&str>, prs: bool) -> Option<Recut> {
-        let (base, oid) = if let Some(base) = selected {
-            (base.to_owned(), branch_tip(&self.repo, base))
-        } else if workspace {
-            checked_out(&self.repo).ok()?
-        } else {
-            let base = default_branch(&self.repo).ok()?;
-            let oid = branch_tip(&self.repo, &base);
-            (base, oid)
-        };
-        let to = if prs { cut_point(&self.repo, &base, &oid).oid } else { oid };
+    pub fn fresh_cut(&self, prs: bool) -> Option<Recut> {
+        let oid = branch_tip(&self.repo, &self.base);
+        let to = if prs { cut_point(&self.repo, &self.base, &oid).oid } else { oid };
         (!to.is_empty() && (to == self.base_oid || ff_possible(&self.repo, &to, &self.base_oid)))
             .then(|| Recut { from: self.base_oid.clone(), to })
     }

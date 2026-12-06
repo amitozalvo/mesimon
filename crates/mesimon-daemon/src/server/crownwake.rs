@@ -5155,15 +5155,22 @@ pub(in crate::server) mod tests {
     fn a_turn_probe_started_before_a_recut_cannot_report_its_tip_as_work() {
         let mut b = watched_bed("stale-cut-probe", None);
         b.d.board.sessions.clear();
-        b.d.standing.generation.insert(b.worker,2);
-        b.d.crown_heard.get_mut(&b.worker).unwrap().looks=1;
-        b.d.on_turn_probed(TurnProbe{
-            worker:b.worker, crown:b.crown, why:ProbeWhy::Turn{asked:None,fresh:true,tasks:None},
-            gen:b.d.merge_target_gen, cut_gen:0, hand_tip:None,
-            found:Found::Branch(BranchLook{ahead:1,tip:"new-base".into(),..Default::default()},Vec::new())
+        b.d.standing.generation.insert(b.worker, 2);
+        b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
+        b.d.on_turn_probed(TurnProbe {
+            worker: b.worker,
+            crown: b.crown,
+            why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
+            gen: b.d.merge_target_gen,
+            cut_gen: 0,
+            hand_tip: None,
+            found: Found::Branch(
+                BranchLook { ahead: 1, tip: "new-base".into(), ..Default::default() },
+                Vec::new(),
+            ),
         });
         assert!(b.d.crown_wakes.is_empty());
-        assert_eq!(b.d.crown_heard[&b.worker].looks,0);
+        assert_eq!(b.d.crown_heard[&b.worker].looks, 0);
     }
 
     #[test]

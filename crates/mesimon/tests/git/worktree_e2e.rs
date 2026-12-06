@@ -805,8 +805,13 @@ PATH="$REAL_GIT_PATH" exec git "$@"
         return;
     };
     let mut c = h.client("orphan");
+    let (observer, _, _, probe) = ready(&mut c, "observer");
     let (id, sid, _, path) = cut(&mut c, "verifier");
     quiet(&mut c, id, sid);
+    assert!(matches!(
+        c.request(Command::MoveTicket { id, column: "REVIEW".into(), before: None }),
+        Response::Ok
+    ));
     commit(&h.repo, "delivered");
     wait_until(Duration::from_secs(20), "old daemon git waiting", || {
         h.dir.join("started").exists()
@@ -824,11 +829,131 @@ PATH="$REAL_GIT_PATH" exec git "$@"
         matches!(c.prompt(id, "review the delivered files"), Response::Queued { .. }),
         "board words must wait for the orphan"
     );
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: id }), Response::Ok));
     std::fs::write(h.dir.join("release"), "").unwrap();
     wait_until(Duration::from_secs(20), "orphan tip reconciled", || {
         assert!(!wt_of(&mut c, id).unwrap().merged);
         path.join("delivered").exists() && binding().recut.is_none()
     });
     assert_eq!(binding().base_oid, git(&path, &["rev-parse", "HEAD"]).trim());
-    assert_ne!(c.board().ticket(id).unwrap().column, "MERGED");
+    commit(&probe, "after-reconcile");
+    wait_until(Duration::from_secs(20), "a flags pass after reconciliation", || {
+        let (board, trees) = board_of(c.request(Command::Snapshot));
+        assert_eq!(board.ticket(id).unwrap().column, "REVIEW");
+        assert!(!trees.iter().find(|w| w.ticket == id).unwrap().merged);
+        trees.iter().any(|w| w.ticket == observer && w.ahead == 2)
+    });
+}
+
+fn fresh_refusal_releases_words(dirty: bool) {
+    let Some(h) = Harness::boot_staged(
+        if dirty { "recut-dirty-recheck" } else { "recut-index-lock" },
+        Some(&claude_stub(RECORDING_STUB)),
+        &[("MESIMON_WT_REFRESH_TICKS", "4")],
+        |fixture, repo| {
+            init_repo(repo, "base", "original");
+            // Pause the worker's first status read after its intent is durable.
+            let shim = fixture.dir.join("git");
+            std::fs::write(
+                &shim,
+                r#"#!/bin/sh
+case " $* " in
+  *" status --porcelain=v1 --untracked-files=no "*)
+    if [ -f "$GATE/bindings" ] && grep -q '"recut"' "$GATE/bindings" && mkdir "$GATE/check" 2>/dev/null; then
+      n=0
+      while [ ! -f "$GATE/release" ] && [ "$n" -lt 400 ]; do sleep .05; n=$((n+1)); done
+    fi ;;
+esac
+PATH="$REAL_GIT_PATH" exec git "$@"
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let path = std::env::var("PATH").unwrap();
+            fixture.set_env("GATE", &fixture.dir);
+            fixture.set_env("REAL_GIT_PATH", &path);
+            fixture.set_env("PATH", format!("{}:{path}", fixture.dir.display()));
+        },
+    ) else {
+        return;
+    };
+    std::os::unix::fs::symlink(
+        mesimon_daemon::worktree::bindings_file(&h.paths),
+        h.dir.join("bindings"),
+    )
+    .unwrap();
+    let mut c = h.client("fresh");
+    let (id, sid, _, wt) = cut(&mut c, "standing");
+    h.one_turn(&mut c, sid);
+    let from = git(&wt, &["rev-parse", "HEAD"]);
+    commit(&h.repo, "delivered");
+    wait_until(Duration::from_secs(20), "worker rechecking a journaled cut", || {
+        h.dir.join("check").exists()
+    });
+    let expected = if dirty {
+        std::fs::write(wt.join("base"), "mine").unwrap();
+        "worktree changed"
+    } else {
+        let dir = git(&wt, &["rev-parse", "--absolute-git-dir"]);
+        std::fs::write(std::path::Path::new(dir.trim()).join("index.lock"), "held").unwrap();
+        "index.lock"
+    };
+    let words = "review after the failed cut";
+    assert!(matches!(c.prompt(id, words), Response::Queued { .. }));
+    std::fs::write(h.dir.join("release"), "").unwrap();
+    wait_until(Duration::from_secs(20), "fresh refusal releases the queued words", || {
+        h.got().contains(words)
+    });
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), from);
+    let bindings = mesimon_daemon::worktree::load_bindings(&h.paths).unwrap();
+    assert!(!bindings[&id].pending_recut());
+    assert!(wt_of(&mut c, id).unwrap().detail.is_some_and(|s| s.contains(expected)));
+}
+
+#[test]
+fn fresh_index_lock_refusal_releases_queued_words() {
+    fresh_refusal_releases_words(false);
+}
+
+#[test]
+fn dirty_recheck_before_git_starts_releases_queued_words() {
+    fresh_refusal_releases_words(true);
+}
+
+#[test]
+fn recovered_cut_retries_the_same_target_when_its_index_lock_clears() {
+    use mesimon_daemon::worktree::{load_bindings, save_bindings, Recut};
+    let Some(h) = Harness::boot_staged(
+        "recut-retry",
+        Some(&claude_stub(SILENT_STUB)),
+        &[("MESIMON_WT_REFRESH_TICKS", "4")],
+        |_, repo| init_repo(repo, "base", "original"),
+    ) else {
+        return;
+    };
+    let mut c = h.client("recovery");
+    let (id, sid, _, wt) = cut(&mut c, "reviewer");
+    quiet(&mut c, id, sid);
+    drop(c);
+    let dir = git(&wt, &["rev-parse", "--absolute-git-dir"]);
+    let lock = std::path::Path::new(dir.trim()).join("index.lock");
+    h.restart_after(|| {
+        let from = git(&wt, &["rev-parse", "HEAD"]).trim().to_owned();
+        commit(&h.repo, "delivered");
+        let to = git(&h.repo, &["rev-parse", "main"]).trim().to_owned();
+        let mut bindings = load_bindings(&h.paths).unwrap();
+        bindings.get_mut(&id).unwrap().recut = Some(Recut { from, to });
+        save_bindings(&h.paths, &bindings).unwrap();
+        std::fs::write(&lock, "held").unwrap();
+    });
+    let mut c = h.client("retry");
+    wait_until(Duration::from_secs(20), "recovered move refused on the held lock", || {
+        wt_of(&mut c, id).and_then(|w| w.detail).is_some_and(|s| s.contains("index.lock"))
+    });
+    assert!(load_bindings(&h.paths).unwrap()[&id].pending_recut());
+    std::fs::remove_file(lock).unwrap();
+    wait_until(Duration::from_secs(20), "retry lands without a second restart", || {
+        wt.join("delivered").exists() && !load_bindings(&h.paths).unwrap()[&id].pending_recut()
+    });
 }

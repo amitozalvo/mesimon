@@ -60965,3 +60965,14 @@ for that tip and target. Board-delivered words wait through the move.
 The awake-idle and orphaned-Git fixtures exercise the flags pass through the
 daemon; the latter holds the old Git process through restart and a replacement
 worker’s index-lock refusal.
+
+Round 2: each leg follows its recorded base branch even when the person's
+checkout stands on a descendant experiment. Checking the sampled base tips
+first also skips per-leg Git reads for a workspace already at its cuts.
+A fresh worker's reply at the old tip releases its intent, including when Git
+never started or refused an index lock. Only a recovered intent may have an
+orphaned child; it retries a lock refusal on later flags passes while board
+words wait. A startup save failure leaves the reconciled reading in memory.
+The Round 2 checks passed on 6d3cee07 plus this ticket's changes, including
+5,006 unit tests and 37 affected end-to-end tests. The refusal fixtures
+observed queued words reaching the agent after both fresh failure paths.

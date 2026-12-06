@@ -1098,8 +1098,8 @@ pub struct Daemon {
     /// Only a merge-target change invalidates a crown turn's captured
     /// observation; a later merge/flag refresh must not erase its delivery.
     merge_target_gen: u64,
-    /// A worker is out sampling the flags: the tick asks for no second one.
     standing: recut::Standing,
+    /// A worker is out sampling the flags: the tick asks for no second one.
     wt_inflight: bool,
     /// The train waits for sibling branches to be judged against the new base.
     wt_refresh_pending: bool,
@@ -1801,7 +1801,9 @@ pub fn run(paths: Paths) -> Result<()> {
             }
         }
         if recovered {
-            worktree::save_bindings(&paths, &worktrees)?;
+            if let Err(error) = worktree::save_bindings(&paths, &worktrees) {
+                eprintln!("mesimon: could not save reconciled worktree cuts: {error}");
+            }
         }
     }
     let mut wt_changed = worktree::reconcile_interrupted(&paths.repo_root, &mut worktrees);
@@ -25798,7 +25800,6 @@ impl Daemon {
         let parsed: Vec<std::path::PathBuf> = self.forge.remotes.keys().cloned().collect();
         let prs = self.through_prs();
         let candidates = self.standing_candidates();
-        let selected = self.configured_worktree_base();
         let mut queries = self.wt_queries(false, None);
         let uncached = self.uncached_upstreams(&queries);
         self.off_writer(move || {
@@ -25820,7 +25821,7 @@ impl Daemon {
             }
             let repos = worktree::compute_repo_flags(&queries);
             let recut =
-                candidates.into_iter().find_map(|c| c.inspect(&repos, selected.as_deref(), prs));
+                candidates.into_iter().find_map(|c| c.inspect(&repos, prs));
             Msg::WorktreeFlags(WorktreeSample { recut, gen, seq, base, remotes, repos })
         });
     }
@@ -27254,7 +27255,10 @@ impl Daemon {
                     std::path::PathBuf::from(rec.cwd.clone()),
                     rec.ticket,
                 );
-                if self.tree_busy(&ticket) {
+                if self.recutting(ticket) {
+                    return Response::Err { message: "worktree is busy".into() };
+                }
+                if self.tearing_down.contains(&ticket) {
                     return Response::Err {
                         message: "worktree is being removed — try again when ready".into(),
                     };

@@ -16,7 +16,6 @@ pub(super) struct Candidate {
     ticket: ulid::Ulid,
     branch: String,
     legs: Vec<Leg>,
-    workspace: bool,
     may_move: bool,
     refused: HashSet<(String, Recut)>,
 }
@@ -39,12 +38,7 @@ fn reason(e: &anyhow::Error) -> String {
 }
 
 impl Candidate {
-    pub(super) fn inspect(
-        self,
-        samples: &[worktree::RepoSample],
-        selected: Option<&str>,
-        prs: bool,
-    ) -> Option<Proposal> {
+    pub(super) fn inspect(self, samples: &[worktree::RepoSample], prs: bool) -> Option<Proposal> {
         let recovery = self.legs.iter().any(|l| l.recut.is_some());
         if !recovery {
             // Use the board-wide ref read before doing checkout I/O.
@@ -59,7 +53,7 @@ impl Candidate {
                 }
                 behind |= row.tip != sample.flags.base_tip;
             }
-            if !behind && !self.workspace {
+            if !behind {
                 return None;
             }
         }
@@ -75,9 +69,9 @@ impl Candidate {
                 }
                 cut.clone()
             } else {
-                l.fresh_cut(self.workspace, selected, prs)?
+                l.fresh_cut(prs)?
             };
-            if self.refused.contains(&(l.name.clone(), cut.clone())) {
+            if !recovery && self.refused.contains(&(l.name.clone(), cut.clone())) {
                 ready = false;
             }
             if cut.from != cut.to {
@@ -136,7 +130,17 @@ impl Proposal {
         let mut reply = Completed { ticket: self.ticket, legs: Vec::new(), refusal: None };
         let ready = !self.observation
             && match all_ready(&all, &self.branch) {
-                Ok(ready) => ready,
+                Ok(true) => true,
+                Ok(false) => {
+                    if let Some((leg, cut)) = self.legs.first() {
+                        reply.refusal = Some((
+                            leg.name.clone(),
+                            cut.clone(),
+                            "worktree changed during update".into(),
+                        ));
+                    }
+                    false
+                }
                 Err(e) => {
                     if let Some((leg, cut)) = self.legs.first() {
                         reply.refusal = Some((leg.name.clone(), cut.clone(), reason(&e)));
@@ -164,7 +168,8 @@ impl Proposal {
                     reply.refusal = Some((leg.name.clone(), cut.clone(), reason(&e)));
                 }
             }
-            let settled = leg.settle_cut(&self.branch, &cut, exited);
+            // Only a recovered intent might still have a Git child from another daemon.
+            let settled = leg.settle_cut(&self.branch, &cut, !self.recovery || exited);
             reply.legs.push((leg.name, cut, settled));
         }
         reply
@@ -224,7 +229,6 @@ impl Daemon {
                 Some(Candidate {
                     ticket: id,
                     branch: b.branch.clone(),
-                    workspace: b.is_workspace(),
                     legs,
                     may_move,
                     refused: self
@@ -320,11 +324,11 @@ impl Daemon {
         if !self.recutting(id) {
             self.replay_worktree_waiters(id);
         }
-        if saved {
+        if saved && !self.recutting(id) {
             self.refresh_worktree_flags();
         } else {
             // Keep the durable intent visible. The next regular pass retries
-            // reconciliation without spinning on a full disk.
+            // after an index lock or a failed save, at the ordinary cadence.
             self.wt_gen = self.wt_gen.wrapping_add(1);
         }
         self.drain_queue();
@@ -366,7 +370,7 @@ mod tests {
                 &["worktree", "add", "-qb", "topic", path.to_str().unwrap()],
             );
             let from = worktree::branch_tip(&repo, "main");
-            crate::testrepo::commit(&repo, "new", "base changes", "main moves");
+
             legs.push(Leg {
                 name: name.into(),
                 repo: repo.clone(),
@@ -396,20 +400,29 @@ mod tests {
             ticket: id,
             branch: "topic".into(),
             legs: legs.clone(),
-            workspace: true,
             may_move: true,
             refused: Default::default(),
         };
+        // A person's experiment descends from the cut but is not the ticket's base.
+        crate::testrepo::run(&legs[0].repo, &["checkout", "-qb", "experiment"]);
+        crate::testrepo::commit(&legs[0].repo, "experiment", "private", "experiment moves");
+        assert!(candidate().inspect(&worktree::compute_repo_flags(&queries), false).is_none());
+        // If a sibling triggers the full preflight, api still stays on its cut.
+        crate::testrepo::commit(&legs[1].repo, "new", "base changes", "main moves");
+        let plan = candidate().inspect(&worktree::compute_repo_flags(&queries), false).unwrap();
+        assert_eq!(plan.legs.iter().map(|(l, _)| l.name.as_str()).collect::<Vec<_>>(), ["web"]);
+        crate::testrepo::run(&legs[0].repo, &["checkout", "-q", "main"]);
+        crate::testrepo::commit(&legs[0].repo, "new", "base changes", "main moves");
         let samples = worktree::compute_repo_flags(&queries);
-        let plan = candidate().inspect(&samples, None, false).unwrap();
+        let plan = candidate().inspect(&samples, false).unwrap();
         assert_eq!(plan.legs.len(), 2);
         let mut cached = candidate();
         cached.refused.insert(("api".into(), plan.legs[0].1.clone()));
-        assert!(cached.inspect(&samples, None, false).is_none());
+        assert!(cached.inspect(&samples, false).is_none());
         crate::testrepo::run(&legs[1].path, &["merge", "--ff-only", "main"]);
         let samples = worktree::compute_repo_flags(&queries);
         assert_eq!(samples[1].flags.flags[0].ahead, 0);
-        assert!(candidate().inspect(&samples, None, false).is_none());
+        assert!(candidate().inspect(&samples, false).is_none());
     }
 
     #[test]
@@ -467,7 +480,16 @@ mod tests {
         });
         assert!(!d.recutting(id) && !d.worktrees[&id].pending_recut());
         assert!(d.standing.refusals[&id].contains_key(&(String::new(), cut.clone())));
-        d.worktrees.get_mut(&id).unwrap().recut = Some(cut);
+        let repo = &d.paths.repo_root;
+        crate::testrepo::init(repo, "base", "old");
+        crate::testrepo::run(repo, &["branch", "topic"]);
+        let from = worktree::branch_tip(repo, "topic");
+        d.worktrees.get_mut(&id).unwrap().base_oid = from.clone();
+        crate::testrepo::commit(repo, "new", "base changes", "main advances");
+        let to = worktree::branch_tip(repo, "main");
+        crate::testrepo::run(repo, &["branch", "-f", "topic", &to]);
+        assert!(d.ticket_merged(id), "ancestry alone reads the new tip as landed");
+        d.worktrees.get_mut(&id).unwrap().recut = Some(Recut { from, to });
         assert!(!d.ticket_merged(id));
         d.worktrees_barred = true;
         assert!(!d.standing_admission(id) && d.save_standing().is_err());
