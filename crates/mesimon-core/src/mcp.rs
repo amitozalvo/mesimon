@@ -2057,8 +2057,15 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
                 return Err("reason is empty".into());
             }
             if ["ask", "revision", "operation"].iter().any(|key| args.get(key).is_some()) {
-                let edit = serde_json::from_value(args.clone())
-                    .map_err(|e| format!("invalid ask: {e}"))?;
+                // An older agent's `forge_target` (T-1780) is dropped here, in
+                // whatever shape it came: the old schema said only "object", so
+                // the strict `ForgeTarget` (kept for saved tickets) must not
+                // refuse a raise over a field nothing reads.
+                let mut call = args.clone();
+                if let Some(ask) = call.get_mut("ask").and_then(Value::as_object_mut) {
+                    ask.remove("forge_target");
+                }
+                let edit = serde_json::from_value(call).map_err(|e| format!("invalid ask: {e}"))?;
                 return Ok(ToolCall::TypedHand { reason, id: opt_word(args, "id")?, edit });
             }
             match args.get("id") {
@@ -3336,22 +3343,39 @@ mod tests {
     }
 
     /// T-1780: an agent that read the schema before it lost `context_url`
-    /// and `forge_target` still raises with them; the daemon decides what
-    /// it keeps.
+    /// and `forge_target` still raises with them. Its `context_url` is kept;
+    /// its `forge_target` is dropped in any shape the old schema allowed
+    /// ("object" alone: wrong field types, unknown keys) or any other, and
+    /// never reaches the strict `ForgeTarget`.
     #[test]
     fn raise_hand_takes_an_older_agents_link_fields() {
+        for target in [
+            json!({"forge": "gitlab", "project": "shop", "number": 42, "head_oid": "ab",
+                   "action": "merge", "grant": "Merge"}),
+            json!({"number": "42", "extra": true}),
+            json!(null),
+            json!("PR #42"),
+            json!([42]),
+        ] {
+            let call = parse_tool_call(
+                "raise_hand",
+                &json!({"reason": "May I merge?", "ask": {
+                    "kind": "decision", "why": "CI passed.", "options": ["Merge", "Hold"],
+                    "context_url": "https://git.example/shop/-/merge_requests?state=opened",
+                    "forge_target": target}}),
+            );
+            let Ok(ToolCall::TypedHand { edit, .. }) = call else { panic!("{target}: {call:?}") };
+            let ask = edit.ask.unwrap();
+            assert!(ask.context_url.is_some() && ask.url.is_none(), "{target}");
+            assert_eq!(ask.forge_target, None, "{target}");
+        }
+        // Every other field of the ask stays strict.
         let call = parse_tool_call(
             "raise_hand",
-            &json!({"reason": "May I merge?", "ask": {
-                "kind": "decision", "why": "CI passed.", "options": ["Merge", "Hold"],
-                "context_url": "https://git.example/shop/-/merge_requests?state=opened",
-                "forge_target": {"forge": "gitlab", "project": "shop", "number": 42,
-                                 "head_oid": "ab", "action": "merge", "grant": "Merge"}}}),
+            &json!({"reason": "May I merge?", "ask": {"kind": "decision", "why": "w",
+                "options": ["Merge", "Hold"], "grant": "Merge"}}),
         );
-        let Ok(ToolCall::TypedHand { edit, .. }) = call else { panic!("{call:?}") };
-        let ask = edit.ask.unwrap();
-        assert!(ask.context_url.is_some() && ask.url.is_none());
-        assert_eq!(ask.forge_target.unwrap().number, 42);
+        assert!(call.as_ref().is_err_and(|e| e.contains("grant")), "{call:?}");
     }
 
     #[test]

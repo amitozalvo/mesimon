@@ -60823,3 +60823,19 @@ passed alone and in the file. Live, PH7 passes on Claude Code 2.1.337 at the rig
 (Sonnet 5.5, low effort): the list in `url` at the first raise, the choice and note delivered.
 Not run: a crown-tier PH7, Codex `hand-list_link` live, the web page's suite (unchanged). The full
 workspace suite is owed after merge (`mcp.rs`, `server.rs`).
+Round 2 after the cross-family review (T-1493, HOLD): two holes in "read and not kept". (1) The
+shim deserialized `raise_hand` straight into the strict `ForgeTarget`, so an older agent's target
+of any shape the old schema allowed (it said only "object": `"number": "42"`, an unknown key)
+refused the raise before the daemon saw it; `parse_tool_call` now removes `ask.forge_target`
+from the JSON first, whatever its shape, and every other field stays strict (`AskSpec` and
+`ForgeTarget` are unchanged for saved tickets). (2) `typed_hand` saved the operation's request
+string with the target in it; the target is now cleared before that request is built, so
+`operations[].request` never holds it. Replay reads both forms: the target-free request, and, for
+an operation saved before this with its target in the request, the call as sent, which only ever
+returns that operation's receipt (a conflict on it falls through to the target-free check, so
+reusing an id for other words is still refused). Tests:
+`mcp::raise_hand_takes_an_older_agents_link_fields` (five shapes, `grant` on the ask still
+refused) and `review_delivery::an_older_agents_target_is_never_written_and_its_operations_still_replay`
+(a sentinel inside the target is absent from `ticket.toml` after the raise and after an
+`already_open` raise; same-call retry, pre-upgrade retry and both conflicting reuses). Kept as
+decided: `stale` and its goldens, its recovery road and its readers.

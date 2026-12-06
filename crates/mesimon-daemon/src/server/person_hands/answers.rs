@@ -156,18 +156,28 @@ impl Daemon {
         let Some(operation) = edit.operation else {
             return error("typed changes require an operation id");
         };
+        // An older agent's forge target is read and not kept (T-1780):
+        // nothing checks it, so neither the ask nor the operation's saved
+        // request stores or syncs it. A retry of an operation saved before
+        // this, its target in the request, still returns that receipt.
+        let raw = json!(["ask", recipient, id, reason, edit]).to_string();
+        let mut edit = edit;
+        if let Some(a) = &mut edit.ask {
+            a.forge_target = None;
+        }
         let request = json!(["ask", recipient, id, reason, edit]).to_string();
+        if raw != request {
+            if let Some(r @ Response::HandReceipt { .. }) = replay(&hands, operation, &raw) {
+                return r;
+            }
+        }
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
         }
-        let mut edit = edit;
-        if let Some(a) = &mut edit.ask {
+        if let Some(a) = &edit.ask {
             if let Err(e) = validate(&reason, a) {
                 return error(e);
             }
-            // An older agent's forge target is read and not kept (T-1780):
-            // nothing checks it, so nothing stores or syncs it.
-            a.forge_target = None;
         } else if !valid_words(&reason, 512) {
             return error("withdrawal needs what changed");
         }

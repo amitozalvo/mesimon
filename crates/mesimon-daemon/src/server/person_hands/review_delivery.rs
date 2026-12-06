@@ -221,6 +221,71 @@ fn an_older_agents_forge_target_is_read_and_not_kept() {
     assert!(hands.open_hands.iter().all(|h| h.ask.as_ref().unwrap().forge_target.is_none()));
 }
 
+/// T-1780: an older agent's target never reaches the ticket's file, neither
+/// in the ask nor in the operation's saved request, on its first raise or on
+/// a raise that finds the hand open. An operation saved before the change,
+/// its target in the request, still replays to its receipt, and an
+/// operation id reused for other words is still refused.
+#[test]
+fn an_older_agents_target_is_never_written_and_its_operations_still_replay() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = asking_seat(dir.path());
+    let sentinel = "sentinel-7c1f-not-stored";
+    let call = |op: Uuid, reason: &str| {
+        let edit: HandEdit = serde_json::from_value(json!({"operation":op,"ask":{
+            "kind":"decision","why":"CI passed.","url":LINKS[0],"options":["Merge","Hold"],
+            "forge_target":{"forge":"github","project":sentinel,"number":42,
+                            "head_oid":"ab".repeat(20),"action":"merge","grant":"Merge"}}}))
+        .unwrap();
+        (edit, reason.to_owned())
+    };
+    let file = |d: &Daemon| {
+        let key = d.board.ticket(t).unwrap().short_key.clone();
+        std::fs::read_to_string(store::ticket_path(&d.paths, &key)).unwrap()
+    };
+    let raise = |d: &mut Daemon, (edit, reason): (HandEdit, String)| {
+        let Response::HandReceipt { receipt } = d.typed_hand(sid, t, None, reason, edit) else {
+            panic!("refused")
+        };
+        receipt
+    };
+    let first = Uuid::new_v4();
+    let opened = raise(&mut d, call(first, "May I merge PR #42?"));
+    assert_eq!(opened.status, "opened");
+    let saved = file(&d);
+    assert!(!saved.contains(sentinel) && saved.contains(&first.to_string()), "{saved}");
+    let again = raise(&mut d, call(Uuid::new_v4(), "May I merge PR #42?"));
+    assert_eq!((again.id.as_str(), again.status.as_str()), (opened.id.as_str(), "already_open"));
+    assert!(!file(&d).contains(sentinel));
+    // The same call retried replays its receipt; other words under its id do not.
+    assert_eq!(raise(&mut d, call(first, "May I merge PR #42?")), opened);
+    let (edit, _) = call(first, "");
+    let reused = d.typed_hand(sid, t, None, "May I merge PR #43?".into(), edit);
+    assert!(
+        matches!(&reused, Response::Err { message } if message.contains("different input")),
+        "{reused:?}"
+    );
+
+    // An operation saved before the change kept the target in its request.
+    let before = Uuid::new_v4();
+    let (edit, reason) = call(before, "May I merge PR #42?");
+    let recipient = d.hand_recipient(sid).unwrap();
+    let mut hands = d.board.ticket(t).unwrap().person_hands();
+    hands.open_hands[0].details.operations.push(mesimon_core::person_hand::HandOperation {
+        operation: before,
+        request: json!(["ask", recipient, None::<String>, reason, edit]).to_string(),
+        receipt: opened.clone(),
+    });
+    d.save_person_hands(t, hands).unwrap();
+    assert_eq!(raise(&mut d, call(before, "May I merge PR #42?")), opened);
+    let (edit, _) = call(before, "");
+    let reused = d.typed_hand(sid, t, None, "May I merge PR #44?".into(), edit);
+    assert!(
+        matches!(&reused, Response::Err { message } if message.contains("different input")),
+        "{reused:?}"
+    );
+}
+
 /// T-1780: a hand saved before the change keeps its target on disk, and its
 /// grant goes like any choice: one bound to a head, and one T-1775 held
 /// because its forge list named no target. Its agent's identical raise
