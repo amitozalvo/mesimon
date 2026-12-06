@@ -1751,6 +1751,7 @@ pub struct Ctx {
     pub answer_lowers: bool,
     /// The open hand's cursor is on its question-back row (T-1633).
     pub answer_on_clarify: bool,
+    pub answer_on_reply: bool,
     /// One of the open hand's text fields takes the keys (T-1633): its
     /// newline keys are offered, Alt+Enter where Shift+Enter is not spelled.
     pub answer_typing: bool,
@@ -8408,7 +8409,9 @@ static ANSWER: &[Binding] = &[
         verb: Verb::Act,
         show: "enter",
         hint: |c| {
-            if c.answer_on_clarify {
+            if c.answer_on_reply {
+                "write reply"
+            } else if c.answer_on_clarify {
                 "ask agent"
             } else if c.answer_lowers {
                 "lower"
@@ -8624,7 +8627,7 @@ static CLARIFY: &[Binding] = &[
         keys: &[Key::Esc, Key::Ctrl(']')],
         verb: Verb::Back,
         show: "esc",
-        hint: |c| if c.answer_writing { "close" } else { "back" },
+        hint: |c| if c.answer_writing && !c.answer_on_reply { "close" } else { "back" },
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,

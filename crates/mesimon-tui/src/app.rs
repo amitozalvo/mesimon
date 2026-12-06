@@ -11777,6 +11777,7 @@ impl App {
             answer_typing: false,
             answer_lowers: false,
             answer_on_clarify: false,
+            answer_on_reply: false,
             answer_stale: false,
             hand_focused: false,
             change_enter: "",

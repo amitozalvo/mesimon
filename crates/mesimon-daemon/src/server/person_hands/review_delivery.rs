@@ -128,7 +128,7 @@ const LINKS: [&str; 9] = [
 fn any_link_raises_and_every_reply_sends() {
     for (kind, replies) in [
         ("decision", &[("answer", "Merge both"), ("answer", "Not now"), ("clarify", "Which?")][..]),
-        ("step", &[("done", "I’ve done it"), ("clarify", "Where?")][..]),
+        ("step", &[("done", "I’ve done it"), ("answer", "Issuer 17"), ("clarify", "Where?")][..]),
         ("question", &[("answer", "Two copies"), ("clarify", "For whom?")][..]),
         ("notice", &[("acknowledge", "Acknowledge"), ("clarify", "Since when?")][..]),
     ] {
@@ -788,6 +788,42 @@ fn stored_words_that_would_run_a_command_are_held_as_unsafe_input_at_dispatch() 
     d.drain_hand_answers();
     assert_eq!(member_stamps(&d, ticket, op)[0].2, "unsafe_input");
     assert!(!d.owed.contains_key(&sid));
+}
+
+#[test]
+fn written_step_answers_hold_unsafe_words_and_accept_the_edit() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let id = open_ask(
+        &mut d,
+        sid,
+        ticket,
+        "Find the issuer ID",
+        json!({"kind":"step","why":"Account setup."}),
+    );
+    let mut reply = pick(&id, "answer", "Issuer 17");
+    reply.note = Some("extra".into());
+    assert!(
+        matches!(d.send_hand_answers(ticket, Uuid::new_v4(), vec![reply]), Response::Err { message } if message.contains("note"))
+    );
+    assert!(
+        matches!(d.send_hand_answers(ticket, Uuid::new_v4(), vec![pick(&id, "answer", "/plan")]), Response::Err { message } if message.contains("command"))
+    );
+    let op = Uuid::new_v4();
+    assert!(matches!(
+        d.send_hand_answers(ticket, op, vec![pick(&id, "answer", "Issuer 17")]),
+        Response::HandReceipt { .. }
+    ));
+    // A queued reply synced from an older writer is checked again at dispatch.
+    d.board.ticket_mut(ticket).unwrap().open_hands[0].details.responses[0].text = "/plan".into();
+    d.drain_hand_answers();
+    assert_eq!(member_stamps(&d, ticket, op)[0].2, "unsafe_input");
+    let mut corrected = pick(&id, "answer", "Issuer 18");
+    corrected.revision = d.board.ticket(ticket).unwrap().open_hands[0].revision;
+    assert!(matches!(
+        d.send_hand_answers(ticket, Uuid::new_v4(), vec![corrected]),
+        Response::HandReceipt { .. }
+    ));
 }
 
 /// T-1606 review: a stock Codex seat whose relay takes typed input

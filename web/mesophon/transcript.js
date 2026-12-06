@@ -693,7 +693,7 @@ function Decision({ store, ticket, hand }) {
   const current = detail?.revision === (hand.revision ?? 0) &&
     detail.review?.action === hand.review?.action && detail.review?.previous === hand.review?.previous;
   const mode = draft?.mode === "edit" ? detail?.original?.kind : draft?.mode;
-  const writing = mode === "clarify" || (mode === "answer" && hand.kind === "question");
+  const writing = mode === "clarify" || (mode === "answer" && hand.kind !== "decision");
   const decision = mode === "answer" && hand.kind === "decision";
   const report = mode === "done" && draft.report;
   const label = mode === "clarify" ? `Ask ${hand.asker}` : "Your answer";
@@ -746,7 +746,7 @@ function Decision({ store, ticket, hand }) {
       ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending)}${clarify}${close}</div>`}
       ${current && mode === "done" && !report && html`<div class="hand-actions">${button("I’ve done it", () => {
           draft.report = true; store.emit();
-        }, "chat-hand-lower")}${clarify}${close}</div>`}
+        }, "chat-hand-lower")}${actions.includes("answer") && button("Reply…", () => store.openDecision(ticket,hand,"answer"))}${clarify}${close}</div>`}
       ${current && decision && html`<div ref=${group} class="decision-radios" role="radiogroup" aria-label=${hand.reason}>
         ${detail.options.map(option=>html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft.choice===option)}>
           <input type="radio" name=${"decision-"+hand.id} checked=${draft.choice===option} aria-label=${option}

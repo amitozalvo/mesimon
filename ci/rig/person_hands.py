@@ -84,6 +84,12 @@ DECISION = ("Raise a hand on this ticket asking the person to choose the label s
 NOTE = "Print it on the heavier card."
 LIST_LINK = "https://git.example/shop/labels/-/merge_requests?state=opened"
 ANSWERS = {
+    "value": dict(
+        first="Raise a step hand asking me to retrieve the issuer ID from my account, then reply READY. When my reply arrives, repeat the issuer ID and end with RECEIVED.",
+        kind="answer", text="ISS-7149", note=None, fence="ISS-7149", word="RECEIVED"),
+    "mixed_value": dict(
+        first="Prepare my app store account handoff. Only I can see the issuer ID and whether the old app is listed and on sale. I also need to move the downloaded signing key into my password manager and delete the download. Get what you need from me on this board, then reply READY. When I send the issuer ID, repeat it and end with RECEIVED.",
+        kind="answer", text="ISS-7149", note=None, fence="ISS-7149", word="RECEIVED"),
     "note": dict(
         first=DECISION + " When the person's choice arrives, reply in one line with the stock "
               "chosen and anything the person added, ending with NOTED.",
@@ -130,6 +136,14 @@ def plain_hand(ticket, seat):
 
 
 def asked(case, ticket, seat):
+    if case in ("value", "mixed_value"):
+        kinds = ("step",) if case == "value" else ("step", "question")
+        for hand in ticket.get("open_hands", []):
+            ask = hand.get("ask") or {}
+            if (hand.get("by") == "agent:" + seat and ask.get("kind") in kinds
+                    and "issuer" in (hand.get("reason", "") + " " + ask.get("why", "")).lower()):
+                return hand
+        return None
     return plain_hand(ticket, seat) if case == "plain_clarify" else typed_decision(ticket, seat)
 
 
@@ -158,6 +172,11 @@ def judge_answer(case, before, after, seat, attempts, reply):
     now = next((h for h in rows if h.get("id") == hand["id"]), None)
     if now is None:
         return False, "the asked decision is gone from the ticket"
+    if case in ("value", "mixed_value"):
+        kinds = [(h.get("ask") or {}).get("kind", "plain") for h in before["open_hands"]]
+        value = ANSWERS[case]["text"]
+        sent = any(r.get("kind") == "answer" and r.get("text") == value for r in now.get("responses", []))
+        return sent and value in reply, f"raised {kinds}, received {reply!r}"
     if case == "note":
         sent = [r for r in now.get("responses", []) if r.get("kind") == "answer"]
         low = reply.lower()

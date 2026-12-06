@@ -60976,3 +60976,30 @@ words wait. A startup save failure leaves the reconciled reading in memory.
 The Round 2 checks passed on 6d3cee07 plus this ticket's changes, including
 5,006 unit tests and 37 affected end-to-end tests. The refusal fixtures
 observed queued words reaching the agent after both fresh failure paths.
+
+## Written replies to a step hand (T-1781, 2026-12-06)
+
+A step offers **I’ve done it**, **Reply…**, and **Clarify…**. Reply sends the
+person’s words as an ordinary answer. Esc backs up to the rows with the draft
+intact. An older writer’s refusal also keeps the draft. Mesophon shows Reply
+when the host advertises it and keeps done first. A completion note would
+assert the work was done and limit the value to one line of 512 bytes. The
+written reply instead uses the existing 8,192-byte answer and attachment path.
+The previous daemon’s delivery loop builds a queued batch from the stored
+response, checks its recipient and words, and does no second ask-kind match.
+This compatibility check was by source inspection.
+
+The four kinds now describe what the person can send. The serialized
+`raise_hand` measured 1,476 bytes against a cap of 1,480. In the live scripted
+step case, both claude-opus-5-5 and gpt-6.2-astra (high) received and repeated
+ISS-7149. On the blind mixed request, Opus raised question, decision, step.
+Astra raised question, decision, decision, step, step. Both repeated the ID
+sent through the question. All four live cases passed on the first run.
+
+Workspace build and unit suite passed (5,008 passed, 99 ignored), including
+the paired hand actions and unsafe-input edit. The selected e2es passed
+338/338, including all three phase-2 answer e2es. Mesophon passed 324 JS tests
+and 154/154 browser cases. The offline demo passed all three checks.
+Inspected the step rows at 80×24 and 120×30 and the written field at 120×30.
+Regenerating `step_two_120x30` reproduced the original buffer: that fixture
+shows a focused transcript hand with the answer sheet folded.

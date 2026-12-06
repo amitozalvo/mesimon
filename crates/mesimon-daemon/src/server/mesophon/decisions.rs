@@ -214,7 +214,7 @@ impl Daemon {
             "decision" if (2..=9).contains(&a.options.len()) => &["answer", "clarify"],
             "question" => &["answer", "clarify"],
             "notice" => &["acknowledge", "clarify"],
-            "step" => &["done", "clarify"],
+            "step" => &["done", "answer", "clarify"],
             _ => &[],
         }
     }

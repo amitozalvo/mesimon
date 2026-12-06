@@ -704,6 +704,7 @@ fn hand_v2_original_conversation_receives_each_reply_once() {
     for (kind, mode, words, note) in [
         ("question", "answer", "Start with the phone.\nThen try desktop.", None),
         ("plain", "clarify", "Which phone?", None),
+        ("step", "answer", "Issuer 17\nStill on sale", None),
         ("step", "done", "I’ve done it", Some("Checked the phone.")),
     ] {
         let (_dir, mut d, _rx, t, sid) = bed(true);
@@ -716,6 +717,10 @@ fn hand_v2_original_conversation_receives_each_reply_once() {
         }
         seed(&mut d, t, json!([h]));
         let mut phone = Phone::connect(&mut d);
+        if kind == "step" {
+            let h = &d.board.ticket(t).unwrap().open_hands[0];
+            assert_eq!(d.paired_hand_actions(t, h), &["done", "answer", "clarify"]);
+        }
         let mut req = answer_hand(t, "h", mode, words);
         if let Some(note) = note {
             req["input"]["note"] = json!(note);

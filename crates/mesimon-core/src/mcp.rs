@@ -46,8 +46,9 @@ pub const MAX_TOOL_BYTES: usize = 880;
 /// `raise_hand` alone carries the typed ask's schema beside its own description
 /// (T-1606, the person's decision). T-1775 raised it to 1660 for the words that
 /// split `url` from `context_url`; T-1780 (the person's decision: a link is
-/// only a link) leaves one `url` and no `forge_target`: 1412 bytes measured.
-pub const RAISE_HAND_MAX_BYTES: usize = 1420;
+/// only a link) leaves one `url` and no `forge_target`.
+/// T-1781 describes each kind's reply (1476 serialized bytes).
+pub const RAISE_HAND_MAX_BYTES: usize = 1480;
 
 /// The serialized-definition ceiling for one tool by name.
 pub fn tool_cap(name: &str) -> usize {
@@ -986,8 +987,7 @@ pub fn tools() -> Vec<Value> {
                         "properties": {
                             "kind": {
                                 "type": "string",
-                                "description": "notice, decision, question or step. Acknowledging \
-                                                a notice sends no answer or permission.",
+                                "description": "The person's reply. notice: an acknowledgement, no answer or permission. decision: one of options. question: written words. step: done, or written words.",
                             },
                             "why": { "type": "string" },
                             "options": {
@@ -3937,7 +3937,8 @@ mod tests {
         let fields: Vec<&String> = ask.as_object().unwrap().keys().collect();
         assert_eq!(fields, ["kind", "options", "recommend", "url", "why"]);
         let bytes = serde_json::to_string(tool).unwrap().len();
-        assert_eq!(RAISE_HAND_MAX_BYTES, 1420);
+        assert_eq!(RAISE_HAND_MAX_BYTES, 1480);
+        assert_eq!(lint_tool_text(ask["kind"]["description"].as_str().unwrap()), Ok(()));
         assert!(
             bytes <= RAISE_HAND_MAX_BYTES,
             "raise_hand is {bytes} bytes, cap is {RAISE_HAND_MAX_BYTES}"

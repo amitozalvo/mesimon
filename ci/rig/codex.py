@@ -22,13 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-picture", "rollout-cost", "crown-hand-stop",
+            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
             "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
-         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-picture": 3,
+         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1,
          "october": 3, "november": 1}
@@ -1735,7 +1735,7 @@ def adapter(base):
             session, before, _ = self.completed(sid, "READY")
             member = person_hands.answer_for(case, before, sid)
             if member is None:
-                raise AssertionError("the first turn raised no typed decision")
+                raise AssertionError("the first turn raised no matching hand")
             self.reserve_turn()
             self.request("send_hand_answers", ticket=session["ticket"], operation=str(uuid.uuid4()),
                          answers=[member])
@@ -1806,7 +1806,7 @@ def adapter(base):
         def run(self):
             if self.args.case in ("october", "november"):
                 return self.upload(self.args.case)
-            if self.args.case in ("hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link"):
+            if self.args.case in ("hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value"):
                 return self.person_answer(self.args.case.removeprefix("hand-"))
             if self.args.case == "hand-picture":
                 return self.hand_picture()

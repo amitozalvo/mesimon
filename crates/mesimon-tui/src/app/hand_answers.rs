@@ -48,6 +48,7 @@ pub(crate) enum Back {
 pub(crate) enum Act {
     Choose(usize),
     GotIt,
+    Reply,
     Done,
     Lower,
     Resend,
@@ -444,7 +445,7 @@ impl App {
         };
         match s.step {
             Step::Choose => {
-                let mut rows = self.choice_rows(spec);
+                let mut rows = self.choice_rows(spec, who);
                 if Self::answerable(h) {
                     rows.extend(self.clarify_row(h));
                 }
@@ -468,7 +469,7 @@ impl App {
 
     /// An ask's own rows on its first step: a decision's choices, a
     /// notice's `Got it`, a step's `I’ve done it`.
-    fn choice_rows(&self, spec: &mesimon_core::person_hand::AskSpec) -> Vec<Row> {
+    fn choice_rows(&self, spec: &mesimon_core::person_hand::AskSpec, who: &str) -> Vec<Row> {
         match spec.kind.as_str() {
             "decision" => spec
                 .options
@@ -484,7 +485,10 @@ impl App {
                 })
                 .collect(),
             "notice" => vec![Row::new("Got it", Act::GotIt)],
-            "step" => vec![Row::new(DONE_WORDS, Act::Done)],
+            "step" => vec![
+                Row::new(DONE_WORDS, Act::Done),
+                Row::new("Reply…", Act::Reply).detail(format!("write {who} an answer")),
+            ],
             _ => Vec::new(),
         }
     }
@@ -542,6 +546,8 @@ impl App {
         };
         let rows = self.sheet_rows(s, h);
         c.answer_notes = Self::note_row(s, h, &rows);
+        c.answer_on_reply = Self::writing_step_reply(s, h)
+            || s.cursor_row(&rows).is_some_and(|r| r.act == Act::Reply);
         c.answer_on_clarify = s.cursor_row(&rows).is_some_and(|r| r.act == Act::Clarify);
         c.answer_clarifiable = live && Self::clarifiable(h);
         c.answer_writing = s.step == Step::Write;
@@ -793,6 +799,11 @@ impl App {
                 };
                 self.send_answer(Self::row_answer(&s, &h, "answer", text));
             }
+            Act::Reply => {
+                if let Some(sheet) = self.answers.sheet.as_mut() {
+                    sheet.step = Step::Write;
+                }
+            }
             Act::Done => self.send_answer(Self::row_answer(&s, &h, "done", DONE_WORDS.into())),
             Act::GotIt => {
                 let mut a = Self::row_answer(&s, &h, "acknowledge", ACK_WORDS.into());
@@ -846,16 +857,26 @@ impl App {
         Ok(())
     }
 
+    fn writing_step_reply(s: &Sheet, h: &OpenHand) -> bool {
+        s.step == Step::Write
+            && s.closed.is_none()
+            && s.revision == h.revision
+            && h.status == "open"
+            && h.ask.as_ref().is_some_and(|a| a.kind == "step")
+    }
+
     /// Esc in the open hand: back to exactly where the person came from
     /// (T-1633). The note's field to the choices, the question back to
     /// where it was opened, the choices or the field to the page.
     pub(super) fn sheet_back(&mut self) {
+        let step_reply = self.sheet_hand().is_some_and(|(s, h)| Self::writing_step_reply(s, h));
         self.answers.error.clear();
         let Some(sh) = self.answers.sheet.as_mut() else { return };
         if sh.note_edit.take().is_some() {
             return;
         }
         match sh.step {
+            Step::Write if step_reply => sh.step = Step::Choose,
             Step::Clarify(Back::Choose) => sh.step = Step::Choose,
             Step::Clarify(Back::Write) => sh.step = Step::Write,
             Step::Clarify(Back::Page) => {

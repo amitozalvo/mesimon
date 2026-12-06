@@ -2964,7 +2964,8 @@ Reply with the single word ready and end your turn."""
             rec = self.agent_of(board, ticket)
             member = person_hands.answer_for(step["case"], before, rec["id"])
             if member is None:
-                record["failures"].append("the first turn raised no typed decision")
+                kinds = [(h.get("ask") or {}).get("kind", "plain") for h in before.get("open_hands", [])]
+                record["failures"].append(f"no matching hand among {kinds}")
                 return False
             mark = len(self.feed_lines)
             r = self.wire.request({"cmd": "send_hand_answers", "ticket": ticket,

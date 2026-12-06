@@ -7879,7 +7879,7 @@ async function shortDecisionChat(context, size) {
 }
 
 async function ordinaryHandWalk(context, size) {
-  for (const kind of ["question", "plain", "step", "notice"]) {
+  for (const kind of ["question", "plain", "step", "step-reply", "notice"]) {
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
     try {
@@ -7898,15 +7898,17 @@ async function ordinaryHandWalk(context, size) {
         await page.screenshot({path:path.join(output,size+"-hand-"+name+".png"),animations:"disabled",
           ...(keyboard && {clip:{x:0,y:0,width:390,height:500}})});
       };
-      const words = kind === "plain" ? "Which phone should I check first?" :
+      const words = kind === "step-reply" ? "Issuer 17\nStill listed" : kind === "plain" ? "Which phone should I check first?" :
         kind === "question" ? "Start with the keyboard flow.\nCheck that Send stays visible." : undefined;
-      const action = kind === "plain" ? "Send question" : kind === "question" ? "Send answer" : kind === "notice" ? "Got it" : "Send";
+      const action = kind === "plain" ? "Send question" : (kind === "question" || kind === "step-reply") ? "Send answer" : kind === "notice" ? "Got it" : "Send";
       let field;
       if (kind === "step") {
+        assert.equal(await button("Reply…").count(), 0); // Older host advertises only completion and clarification.
         await button("I’ve done it").click();
         field = row.getByRole("textbox",{name:"Optional note"});
         await field.fill("Checked on the small phone.");
       } else if (words) {
+        if (kind === "step-reply") await button("Reply…").click();
         field = row.getByRole("textbox",{name:kind === "plain" ? "Ask codex" : "Your answer"});
         assert(await button(action).isDisabled());
         if (kind === "question") {
@@ -7954,7 +7956,7 @@ async function ordinaryHandWalk(context, size) {
       const writes=await page.evaluate(()=>fixture.handWrites);
       const accepted=writes.filter(r=>r.input.text !== "/review");
       assert.equal(accepted.length,1);
-      assert.equal(accepted[0].input.kind, {question:"answer",plain:"clarify",step:"done",notice:"acknowledge"}[kind]);
+      assert.equal(accepted[0].input.kind, {question:"answer",plain:"clarify",step:"done","step-reply":"answer",notice:"acknowledge"}[kind]);
       assert.equal(accepted[0].input.text, words ? words + (kind === "question" ? "!" : "") : kind === "step" ? "I’ve done it" : "Acknowledge");
       if (kind === "step") assert.equal(accepted[0].input.note,"Checked on the small phone.");
       await row.scrollIntoViewIfNeeded(); await shot(kind+"-receipt");
@@ -8122,7 +8124,8 @@ async function decisionFlow(browser, engine, size, viewport) {
       Object.assign(last, { kind: "question", action: "", ms: last.ms + 60000 });
       t.agent.state = "working";
     }
-    const kind = new URLSearchParams(location.search).get("answer");
+    const scenario = new URLSearchParams(location.search).get("answer");
+    const kind = scenario === "step-reply" ? "step" : scenario;
     if (kind) {
       f.features.push("hand_answers_v2");
       const [primary,reason,why] = {
@@ -8133,7 +8136,7 @@ async function decisionFlow(browser, engine, size, viewport) {
       }[kind];
       const [first, target, board] = t.person_hands;
       first.actions = ["answer","clarify"];
-      Object.assign(target,{kind,reason,actions:[...new Set([primary,"clarify"])],action:kind === "plain" ? "lower" : ""});
+      Object.assign(target,{kind,reason,actions:scenario === "step-reply" ? ["done","answer","clarify"] : [...new Set([primary,"clarify"])],action:kind === "plain" ? "lower" : ""});
       if (kind === "plain") delete target.revision; // Native plain hands begin at the omitted zero revision.
       Object.assign(board,{action:"",actions:[]});
       f.handDetails = {reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined}};

@@ -707,6 +707,41 @@ fn a_note_is_written_beside_its_option_and_goes_with_it_alone() {
 }
 
 #[test]
+fn a_step_takes_a_written_reply_and_keeps_refused_words() {
+    use crate::app::hand_answers::Step;
+    for size in SIZES {
+        let mut p = Page::new(snapshot(vec![step()]), size);
+        p.enter();
+        if size == (80, 24) {
+            golden_of("answer_step", &p);
+        }
+        p.press(KeyCode::Down);
+        assert!(p.text().contains("enter write reply"));
+        if size == (80, 24) {
+            let at = spot_of(&p.lines(), "write agy an answer");
+            click(&mut p.app, at);
+        } else {
+            p.enter();
+        }
+        p.typed("Issuer 17");
+        if size == (120, 30) {
+            golden_of("answer_step_reply", &p);
+        }
+        p.press(KeyCode::Esc);
+        assert_eq!(p.app.answers.sheet.as_ref().unwrap().step, Step::Choose);
+        p.enter();
+        p.untouched();
+        *p.refuse.borrow_mut() = Some("response does not match the ask".into());
+        p.enter();
+        assert_eq!(p.app.answers.sheet.as_ref().unwrap().field.as_str(), "Issuer 17");
+        *p.refuse.borrow_mut() = None;
+        p.writes.borrow_mut().clear();
+        p.enter();
+        p.sent(json!([answer("proof", "answer", "Issuer 17")]));
+    }
+}
+
+#[test]
 fn a_step_reports_with_what_happened_and_a_notice_takes_no_note() {
     let mut p = Page::new(snapshot(vec![step()]), (120, 30));
     p.enter();

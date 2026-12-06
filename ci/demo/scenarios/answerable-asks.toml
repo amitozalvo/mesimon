@@ -1,7 +1,7 @@
 # Phase 2 of hands and asks: an agent's ask is answered on its ticket page,
 # unfolded in place under its own bar (T-1607, T-1633). The catalogue
 # ticket's scripted agent raises two decisions (each answer sends at once);
-# the proof ticket's raises a question, a step and a notice; B keeps a
+# the proof ticket's raises a question, two steps and a notice; B keeps a
 # plain hand of words alone, lowered or asked about. Scripted agents,
 # offline: `--check` asserts the asks landed with their kinds. What the
 # person sends goes into the scripted agent's pane as its next prompt, so
@@ -12,7 +12,7 @@ start_here = [
     "Space on the catalogue ticket opens its page. NEEDS YOU sits above the session and lists its agent's two asks: the up arrow from the session enters it. The selected ask lights up and says what Enter does; the rest of the conversation recedes.",
     "On the paper ask press Enter: the ask unfolds under its own bar with its choices. Up and down (or j and k) move; Enter or a digit sends that choice at once. Before choosing, n writes a note beside the selected choice, which goes with that choice: Enter attaches it, Esc drops it. Clarify…, under a gap, asks the agent instead. Esc folds the ask, your words kept for its next Enter.",
     "The cursor stays on the paper ask as its answer arrives. Move down to select the print run. Shift+Enter (Alt+Enter where your terminal sends a plain Enter for it) asks the agent about the ask instead, from NEEDS YOU or the unfolded ask: type only your question; Enter sends it and the hand goes back to the agent, Esc goes back where you came from. Enter on the session opens its pane, with the words the agent got; leave it with {leave}.",
-    "Esc to the board, Space on the proof ticket: its question takes your written answer, its step takes I’ve done it with an optional line on what happened, its notice takes Got it, which closes it and tells the agent nothing.",
+    "Esc to the board, Space on the proof ticket: its question takes your written answer, its approval step takes I’ve done it with an optional note, and Reply… on the order-number step sends the value from your account, its notice takes Got it, which closes it and tells the agent nothing.",
     "Space on B: its hand is a plain one, words alone: Enter unfolds Lower the hand, and Shift+Enter asks its agent about it, which hands it back to the agent until it raises it again. To quit: Esc back to the board, then q stops the test board and removes everything.",
 ]
 
@@ -39,6 +39,7 @@ steps = [
     { wait = 2 },
     { call = "raise_hand", args = { reason = "Approve the proof on the printer's site", ask = { kind = "step", why = "The printer holds the press slot until the PDF proof is approved; only your account can approve it.", url = "https://example.com/proofs/winter-catalogue" } } },
     { wait = 2 },
+    { call = "raise_hand", args = { reason = "Find the order number in your printer account", ask = { kind = "step", why = "The printer needs this number to match the proof." } } },
     { call = "raise_hand", args = { reason = "The quote holds until 15 December", ask = { kind = "notice", why = "After that the printer may reprice the paper. Nothing to decide now." } }, mark = "asked" },
     { turn = "end" },
 ]
@@ -74,14 +75,15 @@ reasons = [
 kinds = ["decision", "decision"]
 
 [[check]]
-expect = "the question, the step and the notice are open, in raise order"
+expect = "the question, the two steps and the notice are open, in raise order"
 ticket = "Proof"
 reasons = [
     "What should the back cover say under the shop's address?",
     "Approve the proof on the printer's site",
+    "Find the order number in your printer account",
     "The quote holds until 15 December",
 ]
-kinds = ["question", "step", "notice"]
+kinds = ["question", "step", "step", "notice"]
 
 [[check]]
 expect = "B's hand is a plain one"

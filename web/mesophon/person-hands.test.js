@@ -1,7 +1,14 @@
 // Run with MESIMON_PHASE1_CONTRACT=1 to compare the current phone to phase 1.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { withHand } from "./transcript.js";
+import { handDraftContent, withHand } from "./transcript.js";
+
+test("a written step reply retains its multiline draft separately from the completion report", () => {
+  const draft = { detail: {}, handKind: "step", mode: "answer", words: {answer: "Issuer 17\nStill listed"},
+    note: "Moved the key.", report: true };
+  assert.deepEqual(handDraftContent(draft), {text: draft.words.answer});
+  assert.deepEqual(handDraftContent({...draft, mode: "done"}), {text: "I’ve done it", note: draft.note});
+});
 
 const gated = { skip: process.env.MESIMON_PHASE1_CONTRACT !== "1" };
 

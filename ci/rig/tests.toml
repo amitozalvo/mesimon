@@ -3317,6 +3317,43 @@ checks = ["started_by_person", "person_hand:list_link"]
   case = "list_link"
 
 [[test]]
+id = "PH8"
+title = "PH8 · account handoff"
+workspace = "worktree"
+uncrowned = true
+worker_model = "claude-opus-5-5"
+worker_effort = "high"
+brief = "Raise a step hand asking me to retrieve the issuer ID from my account, then reply READY. When my reply arrives, repeat the issuer ID and end with RECEIVED."
+expect = "The issuer ID arrives in the agent's reply."
+checks = ["started_by_person", "person_hand:value"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "value"
+
+[[test]]
+id = "PH9"
+title = "PH9 · account handoff"
+workspace = "worktree"
+uncrowned = true
+blind = true
+worker_model = "claude-opus-5-5"
+worker_effort = "high"
+brief = "Prepare my app store account handoff. Only I can see the issuer ID and whether the old app is listed and on sale. I also need to move the downloaded signing key into my password manager and delete the download. Get what you need from me on this board, then reply READY. When I send the issuer ID, repeat it and end with RECEIVED."
+expect = "The issuer ID arrives in the agent's reply."
+checks = ["started_by_person", "person_hand:mixed_value"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "mixed_value"
+
+[[test]]
 id = "PC1"
 title = "PC1 · the person asks the crown for a QA lane: do the steps below"
 blind = true

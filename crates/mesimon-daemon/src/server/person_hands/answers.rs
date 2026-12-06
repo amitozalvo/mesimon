@@ -542,7 +542,7 @@ impl Daemon {
                     ack = Some(index)
                 }
                 ("clarify", _) if answers.len() == 1 => {}
-                ("answer", "question") => {}
+                ("answer", "question" | "step") => {}
                 ("answer", "decision") if spec.options.contains(&a.text) => {}
                 ("done", "step") if a.text == "I’ve done it" => {}
                 _ => return error("response does not match the ask"),
