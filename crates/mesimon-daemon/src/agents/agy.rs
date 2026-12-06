@@ -137,14 +137,17 @@ pub fn home() -> PathBuf {
     })
 }
 
-/// The folders the person told agy to trust: `trustedWorkspaces` in agy's
-/// own `settings.json`. Empty when the file is absent or reads as anything
-/// else.
-fn trusted_by_person(home: &Path) -> Vec<String> {
+fn person_settings(home: &Path) -> Value {
     std::fs::read_to_string(home.join("settings.json"))
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|v| v.get("trustedWorkspaces").and_then(Value::as_array).cloned())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The folders the person told agy to trust in its own `settings.json`.
+fn trusted_by_person(settings: &Value) -> Vec<String> {
+    settings["trustedWorkspaces"]
+        .as_array()
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
 }
@@ -178,7 +181,7 @@ pub(crate) fn trust_detail(
 ) -> String {
     let question = mesimon_core::board::AGY_FOLDER_TRUST;
     if worktree.is_some_and(|tree| same_folder(tree, folder))
-        && !trusts_checkout(&trusted_by_person(home), checkout)
+        && !trusts_checkout(&trusted_by_person(&person_settings(home)), checkout)
     {
         let path = mesimon_core::text::scrub_cells(&checkout.to_string_lossy(), false);
         return format!("{question} ∙ Trusting {path} once in agy covers this board's worktrees");
@@ -343,6 +346,33 @@ fn allow_rule() -> String {
     format!("mcp({}/*)", mesimon_core::mcp::SERVER_NAME)
 }
 
+/// agy mounts a `read_file` allowance read-only in its terminal sandbox.
+/// Git follows the worktree's gitfile to its index and the common object
+/// store. Only grant the board checkout's own metadata directory. The
+/// gitfile can be edited from the worktree, so it cannot choose the grant.
+fn worktree_git_read_rule(context: &LaunchContext<'_>) -> Option<String> {
+    if !context.managed_git_worktree {
+        return None;
+    }
+    let common = context.paths.repo_root.join(".git");
+    if common.canonicalize().ok()? != common || !common.is_dir() {
+        return None;
+    }
+    let gitfile = crate::store::Bounded {
+        max: 4096,
+        not_regular: "gitfile is not a regular file",
+        too_big: "gitfile is past its size limit",
+    };
+    let pointer = gitfile.read(context.cwd, &[], ".git").ok()?;
+    let pointer = std::str::from_utf8(&pointer).ok()?;
+    let target = pointer.strip_prefix("gitdir: ")?.trim_end_matches(['\r', '\n']);
+    let admin = context.cwd.join(target).canonicalize().ok()?;
+    if !admin.is_dir() || admin.parent()? != common.join(crate::paths::WORKTREES_DIR) {
+        return None;
+    }
+    Some(format!("read_file({})", common.to_str()?))
+}
+
 /// The session's settings. `trustedWorkspaces` is the person's own list
 /// with the session folder added, which mesimon wrote, and the ticket's
 /// worktree **only where the person already trusts its main checkout**: agy
@@ -350,13 +380,10 @@ fn allow_rule() -> String {
 /// checkout would otherwise ask again on every ticket, and a folder nobody
 /// trusted still gets agy's own dialog. The title command is the state feed:
 /// agy runs it on every state change with the session's state on stdin.
-fn render_settings(
-    context: &LaunchContext<'_>,
-    dir: &Path,
-    bin: &Path,
-    trusted: &[String],
-) -> Value {
-    let mut list: Vec<String> = trusted.to_vec();
+fn render_settings(context: &LaunchContext<'_>, dir: &Path, bin: &Path, person: &Value) -> Value {
+    let mut list = trusted_by_person(person);
+    let checkout = &context.paths.repo_root;
+    let trust_worktree = context.managed_git_worktree && trusts_checkout(&list, checkout);
     let mut add = |path: &Path| {
         let word = path.display().to_string();
         if !list.contains(&word) {
@@ -364,8 +391,7 @@ fn render_settings(
         }
     };
     add(dir);
-    let checkout = &context.paths.repo_root;
-    if context.managed_git_worktree && trusts_checkout(trusted, checkout) {
+    if trust_worktree {
         add(context.cwd);
     }
     let mut settings = json!({
@@ -375,8 +401,25 @@ fn render_settings(
             "command": hook_command(bin, &context.paths.hook_sock(), context.session, TITLE),
         },
     });
+    let mut added = Vec::new();
     if context.tools != AgentTools::Off {
-        settings["permissions"] = json!({ "allow": [allow_rule()] });
+        added.push(json!(allow_rule()));
+    }
+    added.extend(worktree_git_read_rule(context).map(Value::String));
+    if !added.is_empty() {
+        // agy replaces the saved allow list when the session supplies one.
+        // Ask and deny are inherited from agy's own settings.
+        let mut allow = if context.managed_git_worktree {
+            person["permissions"]["allow"].as_array().cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for rule in added {
+            if !allow.contains(&rule) {
+                allow.push(rule);
+            }
+        }
+        settings["permissions"] = json!({ "allow": allow });
     }
     // agy's Default mode (T-1234): `--mode` refuses the word, and the
     // settings' empty `agentMode` is how agy itself saves Default.
@@ -448,7 +491,7 @@ fn eager_tools(tier: AgentTools, brief: bool, crowned: bool) -> serde_json::Map<
 
 /// Write the session's folder and settings file, rewritten on every launch
 /// (a wake's binary or socket may have moved). Returns `(folder, settings)`.
-fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, PathBuf), String> {
+fn prepare(context: &LaunchContext<'_>, person: &Value) -> Result<(PathBuf, PathBuf), String> {
     let (paths, session, bin) = (context.paths, context.session, mesimon_bin());
     let dir = session_dir(paths, session);
     let agents = dir.join(".agents");
@@ -491,7 +534,7 @@ fn prepare(context: &LaunchContext<'_>, trusted: &[String]) -> Result<(PathBuf, 
         }
     }
     let settings = settings_file(paths, session);
-    write_private(&settings, &render_settings(context, &dir, &bin, trusted))?;
+    write_private(&settings, &render_settings(context, &dir, &bin, person))?;
     Ok((dir, settings))
 }
 
@@ -598,17 +641,16 @@ pub(crate) fn repair_saved_transcript(record: &mut SessionRecord) {
 }
 
 fn launch(context: &LaunchContext<'_>, conversation: Option<&str>) -> Result<Vec<String>, String> {
-    launch_with(context, conversation, &trusted_by_person(&home()))
+    launch_with(context, conversation, &person_settings(&home()))
 }
 
-/// [`launch`] against a given trust list: the person's own, as read.
+/// [`launch`] against the person's settings as read.
 fn launch_with(
     context: &LaunchContext<'_>,
     conversation: Option<&str>,
-    trusted: &[String],
+    person: &Value,
 ) -> Result<Vec<String>, String> {
-    let (dir, settings) =
-        prepare(context, trusted).map_err(|e| format!("agy launch files: {e}"))?;
+    let (dir, settings) = prepare(context, person).map_err(|e| format!("agy launch files: {e}"))?;
     let mut argv = vec![
         super::cli_bin(AgentProvider::Agy),
         "--add-dir".into(),
@@ -2319,7 +2361,7 @@ mod tests {
             description: String::new(),
         };
         let ctx = LaunchContext { plan: true, ..context(&paths, &tree, tier) };
-        let started = launch_with(&ctx, None, &[]).unwrap();
+        let started = launch_with(&ctx, None, &Value::Null).unwrap();
         let dir = session_dir(&paths, ctx.session);
         let settings = settings_file(&paths, ctx.session);
         assert!(dir.starts_with(&paths.state_dir) && settings.starts_with(&paths.state_dir));
@@ -2389,7 +2431,7 @@ mod tests {
 
         // No model: the level goes alone, for agy's own model.
         let own = Tier { effort: Effort::Low, ..Tier::builtin(AgentProvider::Agy) };
-        let started = launch_with(&context(&paths, &tree, own), None, &[]).unwrap();
+        let started = launch_with(&context(&paths, &tree, own), None, &Value::Null).unwrap();
         assert!(pair(&started, "--model").is_empty(), "{started:?}");
         assert_eq!(pair(&started, "--effort"), ["low"]);
 
@@ -2399,7 +2441,7 @@ mod tests {
         assert!(Agy.history_missing(&rec), "no id is no conversation");
         rec.agy_conversation_id = Some(ID.into());
         let plain = context(&paths, &tree, Tier::builtin(AgentProvider::ClaudeCode));
-        let woke = launch_with(&plain, rec.agy_conversation_id.as_deref(), &[]).unwrap();
+        let woke = launch_with(&plain, rec.agy_conversation_id.as_deref(), &Value::Null).unwrap();
         assert_eq!(pair(&woke, "--conversation"), [ID]);
         for flag in ["--model", "--effort", "--mode"] {
             assert!(pair(&woke, flag).is_empty(), "{flag}: {woke:?}");
@@ -2421,7 +2463,7 @@ mod tests {
             brief: true,
             ..context(&paths, &repo, tier.clone())
         };
-        launch_with(&ctx, None, &[]).unwrap();
+        launch_with(&ctx, None, &Value::Null).unwrap();
         let dir = session_dir(&paths, ctx.session);
         let config = read_json(&dir.join(".agents/mcp_config.json"));
         let server = &config["mcpServers"][mesimon_core::mcp::SERVER_NAME];
@@ -2459,7 +2501,7 @@ mod tests {
 
         // The brief switched off keeps the tools and drops the handler.
         let quiet = LaunchContext { brief: false, ..ctx };
-        launch_with(&quiet, None, &[]).unwrap();
+        launch_with(&quiet, None, &Value::Null).unwrap();
         let hooks = read_json(&dir.join(".agents/hooks.json"));
         assert_eq!(hooks["mesimon"]["SessionStart"].as_array().unwrap().len(), 1);
         let config = read_json(&dir.join(".agents/mcp_config.json"));
@@ -2483,7 +2525,7 @@ mod tests {
             brief: false,
             ..context(&paths, &repo, tier.clone())
         };
-        launch_with(&crowned_full, Some(ID), &[]).unwrap();
+        launch_with(&crowned_full, Some(ID), &Value::Null).unwrap();
         let config = read_json(&dir.join(".agents/mcp_config.json"));
         let eager =
             config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"].as_object().unwrap();
@@ -2497,7 +2539,7 @@ mod tests {
             brief: true,
             ..context(&paths, &repo, tier.clone())
         };
-        launch_with(&crowned_read, None, &[]).unwrap();
+        launch_with(&crowned_read, None, &Value::Null).unwrap();
         let config = read_json(&dir.join(".agents/mcp_config.json"));
         let read_eager =
             config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"].as_object().unwrap();
@@ -2510,7 +2552,7 @@ mod tests {
         // A wake into a column without the tools: no server, no rule, no brief.
         let off =
             LaunchContext { tools: AgentTools::Off, brief: true, ..context(&paths, &repo, tier) };
-        launch_with(&off, Some(ID), &[]).unwrap();
+        launch_with(&off, Some(ID), &Value::Null).unwrap();
         assert!(!dir.join(".agents/mcp_config.json").exists());
         assert!(read_json(&settings_file(&paths, ctx.session)).get("permissions").is_none());
         let hooks = read_json(&dir.join(".agents/hooks.json"));
@@ -2533,7 +2575,7 @@ mod tests {
                 plan,
                 ..context(&paths, &tree, Tier::builtin(AgentProvider::Agy))
             };
-            let argv = launch_with(&ctx, None, &[]).unwrap();
+            let argv = launch_with(&ctx, None, &Value::Null).unwrap();
             let file = read_json(&settings_file(&paths, ctx.session));
             let mode: Vec<String> = pair(&argv, "--mode").into_iter().map(str::to_string).collect();
             (mode, file.get("agentMode").cloned())
@@ -2612,7 +2654,8 @@ mod tests {
         let dir = PathBuf::from("/state/agy/s");
         let bin = Path::new("/bin/mesimon");
         let list = |ctx: &LaunchContext<'_>, trusted: &[String]| -> Vec<String> {
-            render_settings(ctx, &dir, bin, trusted)["trustedWorkspaces"]
+            render_settings(ctx, &dir, bin, &json!({"trustedWorkspaces": trusted}))
+                ["trustedWorkspaces"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -2633,6 +2676,54 @@ mod tests {
         // A folder that is no worktree of mesimon's is never added.
         let shared = context(&paths, &tree, builtin());
         assert!(!list(&shared, std::slice::from_ref(&checkout)).contains(&tree_word));
+    }
+
+    #[test]
+    fn a_managed_worktree_gets_only_its_checkouts_git_metadata_on_start_and_wake() {
+        use crate::testrepo::{init, run};
+
+        let (root, paths, tree) = bed();
+        init(&paths.repo_root, "file", "fixture\n");
+        run(&paths.repo_root, &["worktree", "add", "-qb", "seat", tree.to_str().unwrap()]);
+        let builtin = Tier::builtin(AgentProvider::Agy);
+        let mut ctx = context(&paths, &tree, builtin);
+        let rule = format!("read_file({}/.git)", paths.repo_root.display());
+        let settings = settings_file(&paths, ctx.session);
+
+        launch_with(&ctx, None, &Value::Null).unwrap();
+        assert!(read_json(&settings).get("permissions").is_none());
+        ctx.managed_git_worktree = true;
+        let person = json!({"permissions": {
+            "allow": ["mcp(other/*)"],
+            "ask": ["write_file(/fixture)"],
+            "deny": ["read_file(/protected)"],
+        }});
+        let argv = launch_with(&ctx, None, &person).unwrap();
+        let dir = session_dir(&paths, ctx.session);
+        assert_eq!(pair(&argv, "--add-dir"), [dir.to_str().unwrap()]);
+        assert_eq!(read_json(&settings)["permissions"], json!({"allow": ["mcp(other/*)", rule]}));
+
+        ctx.tools = AgentTools::Full;
+        launch_with(&ctx, Some(ID), &person).unwrap();
+        assert_eq!(
+            read_json(&settings)["permissions"],
+            json!({"allow": ["mcp(other/*)", allow_rule(), rule]})
+        );
+
+        let unrelated = root.path().join("unrelated");
+        let elsewhere = root.path().join("elsewhere");
+        init(&unrelated, "file", "unrelated\n");
+        run(&unrelated, &["worktree", "add", "-qb", "elsewhere", elsewhere.to_str().unwrap()]);
+        let gitfile = tree.join(".git");
+        std::fs::remove_file(&gitfile).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(".git"), &gitfile).unwrap();
+        launch_with(&ctx, Some(ID), &Value::Null).unwrap();
+        assert_eq!(read_json(&settings)["permissions"]["allow"], json!([allow_rule()]));
+
+        std::fs::remove_file(&gitfile).unwrap();
+        std::fs::copy(elsewhere.join(".git"), gitfile).unwrap();
+        launch_with(&ctx, Some(ID), &Value::Null).unwrap();
+        assert_eq!(read_json(&settings)["permissions"]["allow"], json!([allow_rule()]));
     }
 
     /// T-1235: `ask_question` enters `Reason::Question` on `PreToolUse`, holds

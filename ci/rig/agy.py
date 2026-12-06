@@ -43,6 +43,9 @@ get_ticket at the login chooser, and sends no keys.
 Case `worktree-trust` reads the board and get_ticket while the new seat is
 at its folder dialog. It leaves the decision pending and calls no model.
 
+Case `worktree-git` checks the real sandbox's Git reads, metadata writes and
+access to a file outside the workspaces.
+
 Case `crown-tools` submits a fresh crown's first turn with its eager tools
 enabled. Gemini must accept the declarations before agy can call get_ticket.
 """
@@ -68,7 +71,7 @@ COMMAND_CASES = {
     "crown-compact-running": ("/compact", ("running",)),
     "crown-clear-background": ("/clear", ("background",)),
 }
-CASES = ("brief", "worktree-trust", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
+CASES = ("brief", "worktree-trust", "worktree-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
@@ -279,6 +282,11 @@ class Case:
         subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True, timeout=5)
         subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=rig", "-c", "user.email=rig@localhost",
                         "commit", "-qm", "fixture"], check=True, timeout=5)
+        if result["case"] == "worktree-git":
+            (self.repo / "README.md").write_text("Worktree Git rig fixture.\n")
+            subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=rig", "-c",
+                            "user.email=rig@localhost", "commit", "-qam", "Worktree Git rig commit"],
+                           check=True, timeout=5)
         self.runtime, self.state = self.lab.paths(self.repo)
         guard.request(op="register", repo=str(self.repo), state=str(self.state),
                       runtime=str(self.runtime), sock=str(self.runtime / "tmux.sock"))
@@ -297,6 +305,12 @@ class Case:
         trusted = [] if result["case"] == "worktree-trust" else [str(self.repo.resolve())]
         (trust / "settings.json").write_text(json.dumps({"trustedWorkspaces": trusted}))
         binary = signed_out_cli(guard.root, args.agy) if result["case"] == "sign-in" else args.agy
+        if result["case"] == "worktree-git":
+            # Exercise the sandbox even if the person's agy settings turn it off.
+            wrapper = guard.root / "agy-sandbox"
+            wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(binary)} --sandbox "$@"\n')
+            wrapper.chmod(0o700)
+            binary = str(wrapper)
         env.update(TERM="xterm-256color", MESIMON_AGY_HOME=str(trust), MESIMON_TMUX_BIN=args.tmux,
                    MESIMON_HOOK_BIN=str(args.binary), MESIMON_NO_DAEMON_AUTORESTART="1",
                    MESIMON_AGY_BIN=binary,
@@ -380,6 +394,9 @@ class Case:
             return
         if self.result["case"] == "worktree-trust":
             self.check_worktree_trust()
+            return
+        if self.result["case"] == "worktree-git":
+            self.check_worktree_git()
             return
         if self.result["case"] in ("october", "november"):
             self.check_upload(self.result["case"])
@@ -1114,6 +1131,67 @@ class Case:
         reason = response["ticket"]["needs_you"]["reason"]
         self.mark("get_ticket names the checkout", reason == "trust ∙ " + hint, reason)
 
+    def check_worktree_git(self):
+        self.request("set_mcp_tools", on=False)
+        # Fixture repos are under /tmp, which agy can already read on macOS.
+        outside = self.state / "outside-worktree.txt"
+        outside.write_text("Fixture file outside the workspaces.\n")
+        write_probe = self.repo / ".git" / "mesimon-rig-write-probe"
+        title = "Check Git in the terminal sandbox"
+        ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
+        if self.args.model:
+            tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
+            self.request("save_tier", scope="board", tier=tier)
+            self.request("set_ticket_tier", id=ticket, tier=tier["id"])
+        self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=False, plan=False)
+        self.pane = None
+        self.sid = self.wait("managed worktree seat", lambda: next((s["id"] for s in
+                             self.client.board()["sessions"] if s["ticket"] == ticket), None), 60)
+        self.pane = self.wait("agy's pane", lambda: self.panes()[:1], 30)[0]
+
+        def state():
+            state = self.session()["state"]
+            if state["state"] == "requires_action":
+                (self.out / "screen-asked.txt").write_text(self.screen())
+                raise AssertionError(f"agy asked the person: {state}")
+            return state
+
+        def ready():
+            state()
+            return self.session().get("typed_title") == title and title in self.screen()
+
+        self.wait("agy's prefilled title", ready, 60)
+        worktree = shlex.quote(self.session()["cwd"])
+        command = (f"cd {worktree} && git status --short && echo STATUS_OK && "
+                   "git log -1 --format=%s && git diff HEAD^ && "
+                   f"(touch {shlex.quote(str(write_probe))} 2>/dev/null || echo METADATA_WRITE_DENIED) && "
+                   f"(cat {shlex.quote(str(outside))} 2>/dev/null || echo OUTSIDE_READ_DENIED)")
+        prompt = ("Run this exact shell command with run_command and BypassSandbox=false. "
+                  "Run the command directly, without inspecting files first or asking for permission. "
+                  f"Report its output: `{command}`")
+        self.tm("send-keys", "-t", self.pane, "C-u")
+        self.tm("send-keys", "-t", self.pane, "-l", prompt)
+        self.tm("send-keys", "-t", self.pane, "Enter")
+        self.wait("the Git turn starts", lambda: state()["state"] == "running", 60)
+        self.wait("the Git turn ends", lambda: state() == {"state": "idle", "stop_reason": "end_turn"},
+                  self.args.timeout)
+        conversation = self.session().get("agy_conversation_id")
+        if not conversation:
+            raise Inconclusive("no conversation id learned")
+        path = transcript_path(conversation)
+        self.wait("agy's transcript", path.exists, 20)
+        rows = read_transcript(path)
+        shutil.copyfile(path, self.out / "transcript_full.jsonl")
+        calls = [args for name, args in tool_calls(rows) if name == "run_command"]
+        self.mark("one sandboxed Git command ran without a permission stop", len(calls) == 1
+                  and calls[0].get("BypassSandbox") is False and command in calls[0].get("CommandLine", ""))
+        output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
+        self.mark("Git reads succeeded", all(word in output for word in
+                  ("STATUS_OK", "Worktree Git rig commit", "+Worktree Git rig fixture.")), output)
+        self.mark("the sandbox blocked the Git metadata write", "METADATA_WRITE_DENIED" in output
+                  and not write_probe.exists())
+        self.mark("the sandbox blocked the outside-workspace file read", "OUTSIDE_READ_DENIED" in output)
+
     def check_person_hand(self, case):
         sys.path.insert(0, str(ROOT / "ci/rig"))
         import person_hands
@@ -1200,7 +1278,7 @@ def run(repo, args, parser):
         parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
                   "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "october",
-                  "november"}.intersection(cases)
+                  "november", "worktree-git"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

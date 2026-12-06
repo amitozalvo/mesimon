@@ -1217,6 +1217,64 @@ fn an_agy_worktree_trust_stop_names_its_checkout_on_the_board_and_in_get_ticket(
 }
 
 #[test]
+fn an_agy_worktree_launch_reads_git_metadata_without_widening_its_write_gate() {
+    let Some(bed) = Bed::boot("agy-tree-git", true) else { return };
+    let protected = bed.h.paths.board_dir.join("columns.toml");
+    let policy = serde_json::json!({
+        "allow": ["mcp(other/*)"],
+        "ask": ["command(git push)"],
+        "deny": [format!("write_file({})", protected.display())],
+    });
+    std::fs::write(
+        bed.h.dir.join("agy-home/settings.json"),
+        serde_json::json!({"trustedWorkspaces": [bed.h.paths.repo_root], "permissions": policy})
+            .to_string(),
+    )
+    .unwrap();
+    let mut c = bed.h.client("agy-tree-git");
+    agy_board(&mut c);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    let title = "Inspect the worktree";
+    let Response::Created { id: ticket, .. } = c.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: title.into(),
+        workspace: Some(WorkspaceStrategy::Worktree),
+        tier: None,
+    }) else {
+        panic!("create worktree ticket")
+    };
+    assert!(matches!(start(&mut c, ticket, true), Response::Provisioning));
+    bed.await_prompt(0, "turn", title);
+    let launches = bed.launches();
+    let argv = &launches[0];
+    let rec = c.board().live_agent(ticket).unwrap().clone();
+    let folder = mesimon_daemon::agents::agy::session_dir(&bed.h.paths, rec.id);
+    assert_eq!(pair(argv, "--add-dir"), [folder.to_str().unwrap()]);
+    assert!(!argv.iter().any(|arg| arg == "--dangerously-skip-permissions"));
+    let settings = std::fs::read_to_string(pair(argv, "--settings")[0]).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    let git = bed.h.paths.repo_root.join(".git");
+    assert_eq!(
+        settings["permissions"],
+        serde_json::json!({"allow": ["mcp(other/*)", "mcp(mesimon/*)", format!("read_file({})", git.display())]})
+    );
+
+    bed.cue_with(
+        "gate-board",
+        &serde_json::json!({"name": "write_file", "args": {"Path": protected}}).to_string(),
+    );
+    wait_until(Duration::from_secs(10), "the worktree write gate", || {
+        !bed.jsonl::<serde_json::Value>("agy-gate.jsonl").is_empty()
+    });
+    let gates = bed.jsonl::<serde_json::Value>("agy-gate.jsonl");
+    let verdict: serde_json::Value =
+        serde_json::from_str(gates[0]["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(gates[0]["code"], 0);
+    assert_eq!(verdict["decision"], "deny");
+    assert_eq!(verdict["reason"], mesimon_core::verdict::RuleId::BoardDir.reason());
+}
+
+#[test]
 fn a_missing_agy_starts_and_exits_like_a_missing_codex() {
     use mesimon_core::board::ExitReason;
 

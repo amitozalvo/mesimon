@@ -60885,3 +60885,46 @@ fail on a recorded `list-sessions` call. With the check restored, the teardown
 tests, tier-switch reproducer, and `cargo ut` passed with zero lingering tmux
 servers in the isolated test directory. The unit suite passed 4,996 tests,
 with 99 ignored. The workspace build and multihost Remote Control e2e passed.
+
+## agy worktree seats can read Git metadata in the sandbox (T-1759, 2026-12-06)
+
+**What changed.** Starts and wakes of attached Mesimon Git worktrees add a session-only
+`read_file(<checkout>/.git)` permission, including when board tools are off. The adapter
+checks that the checkout has its own `.git` directory and that the seat's regular gitfile
+resolves into that directory's `worktrees/`. A gitfile that points elsewhere cannot name a
+grant. agy mounts `read_file` paths read-only in its terminal sandbox. Git can reach the
+worktree index and shared history, and the existing trust dialog and `PreToolUse` write gate
+still apply. The `--add-dir` workspace is the session's hook and MCP folder.
+[Terminal sandbox permissions](https://antigravity.google/docs/sandbox/?tab=cli)
+
+agy replaces the saved allow list with a session allow list, and inherits `ask` and `deny`
+when those keys are absent. A startup probe with synthetic rules in a disposable home proved
+the three cases separately. Managed worktree launches carry the saved allow rules alongside
+the session additions.
+
+**Measured on agy 1.5.25, macOS, Carbon High.** In a disposable linked worktree, all three
+commands (`git status`, `git log`, `git diff`) returned `not a git repository` without the
+rule. The same commands with the rule showed the modified file, its commit and the patch.
+The Git config was non-writable inside the sandbox, and an untracked checkout file returned
+`Operation not permitted`. That isolates the Git metadata boundary from worktree creation
+and shell cwd. The baseline command completed before the print turn hit its timeout.
+
+**Ruled out.** `--add-dir` makes its path a writable workspace, so it cannot implement this
+grant. Allowing Git commands outside the sandbox would also put the host filesystem within
+reach of those commands. The session rule covers conventional checkouts with their own
+`.git` directory. Separate or symlinked Git directories need an explicit path decision.
+
+The read grant for `<checkout>/.git` includes `config`, `refs/stash`, and other tickets'
+branches and worktree indexes (a shared-checkout seat already has read-write access to all of
+these, and the sandbox disables network access by default).
+
+**Checks.** `cargo ut --no-fail-fast` passed 4,994 tests. The final `agy_e2e` run passed 76
+tests, including the worktree settings and gate checks. `changing_the_saved_plan_note_withdraws_the_decision`
+hit its previously recorded artifact-note timeout and passed on an isolated rerun. Both
+worktree e2es passed on the mod test road. The live `worktree-git` case verified all three Git
+reads without a prompt and observed sandbox denials for a metadata write and an unrelated
+file read. `worktree-trust` still stopped at the native folder trust dialog. Earlier live
+attempts exposed two fixture issues. Carbon tried to inspect the gitfile when asked to infer
+the cwd, so the rig now supplies the actual worktree path. The outside-file probe initially
+used `/tmp`, which agy's macOS sandbox already reads, so it now uses the fixture's state dir.
+The Python rig tests and `git diff --check` passed.
