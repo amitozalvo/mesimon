@@ -103,6 +103,13 @@ fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
             return Err("the resource needs an HTTP or HTTPS URL");
         }
     }
+    // The answer gate reads such a `url` as a permission and holds every
+    // grant of it without a target (`delivery::forge_check`): an ask no one
+    // could answer is refused here instead (T-1775).
+    if ask.unbound_permission() {
+        return Err("a forge review, merge request, job or run in url needs forge_target; \
+                    context_url takes any other link, which grants nothing");
+    }
     if let Some(f) = &ask.forge_target {
         let resource =
             ask.url.as_deref().and_then(|url| mesimon_core::forge::permission_resource(url).ok());

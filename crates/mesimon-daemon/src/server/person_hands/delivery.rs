@@ -926,7 +926,29 @@ pub(in crate::server) struct ForgeCheck {
     ask: AskSpec,
     grant: Option<String>,
 }
+
+/// What the person reads when a grant is held because its ask names no forge
+/// target, a hand raised before T-1775 refused such an ask: `Clarify…` is
+/// the ticket page's and the phone's own word for the question back.
+pub(in crate::server) const UNBOUND_GRANT: &str = "This ask names no forge target to verify, so \
+    its grant cannot be sent. Use Clarify… to have its agent raise it again.";
+
+/// Why the ticket page's answer was held at its forge read: no target named,
+/// or the one named changed or could not be read.
+pub(in crate::server) fn held_answer_words(checks: &[ForgeCheck]) -> &'static str {
+    if checks.iter().any(ForgeCheck::unbound) {
+        UNBOUND_GRANT
+    } else {
+        "the named forge target changed or could not be verified"
+    }
+}
+
 impl ForgeCheck {
+    /// No target was named, so there is nothing to verify (T-1775).
+    pub(in crate::server) fn unbound(&self) -> bool {
+        self.ask.forge_target.is_none()
+    }
+
     pub(in crate::server) fn bound(&self) -> bool {
         self.ask.forge_target.is_some()
             && self.grant.as_ref().is_none_or(|words| permitted_choice(&self.ask, words))

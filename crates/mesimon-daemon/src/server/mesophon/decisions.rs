@@ -216,13 +216,7 @@ impl Daemon {
         }
         let Some(a) = &h.ask else { return &["clarify"] };
         if matches!(a.kind.as_str(), "decision" | "step")
-            && (a.forge_target.is_some()
-                || a.url.as_deref().is_some_and(|u| {
-                    !matches!(
-                        mesimon_core::forge::permission_resource(u),
-                        Err(mesimon_core::forge::ResourceError::OrdinaryLink)
-                    )
-                }))
+            && (a.forge_target.is_some() || a.unbound_permission())
         {
             return &[];
         }

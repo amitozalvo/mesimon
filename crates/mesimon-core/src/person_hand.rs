@@ -130,6 +130,20 @@ pub struct AskSpec {
     pub forge_target: Option<ForgeTarget>,
 }
 
+impl AskSpec {
+    /// A decision or step whose `url` the answer gate reads as a forge
+    /// permission (a review, a run, or a route it cannot verify) with no
+    /// `forge_target` to bind it: no grant of it can ever be sent (T-1775).
+    pub fn unbound_permission(&self) -> bool {
+        matches!(self.kind.as_str(), "decision" | "step")
+            && self.forge_target.is_none()
+            && self.url.as_deref().is_some_and(|url| {
+                crate::forge::permission_resource(url)
+                    != Err(crate::forge::ResourceError::OrdinaryLink)
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgeTarget {
@@ -718,6 +732,55 @@ mod phase1_contract;
 
 #[cfg(test)]
 mod clarify_hands;
+
+/// T-1775: the answer gate's reading of `url`, held by raise time too.
+#[cfg(test)]
+mod unbound_permission {
+    use super::*;
+
+    #[test]
+    fn only_a_gated_kind_with_a_resource_url_and_no_target_is_unbound() {
+        let target = ForgeTarget {
+            forge: "gitlab".into(),
+            project: "shop/labels".into(),
+            number: 42,
+            head_oid: "ab".repeat(20),
+            action: "merge".into(),
+            grant: None,
+            run: None,
+            environment: None,
+        };
+        let urls = [
+            (None, false),
+            (Some("https://example.org/proofs/winter"), false),
+            (Some("https://github.com/shop/site/pulls"), false),
+            (Some("https://git.example/shop/labels/-/merge_requests/42"), true),
+            (Some("https://git.example/shop/labels/-/merge_requests?state=opened"), true),
+            (Some("https://github.com/shop/site/pull/42/unknown"), true),
+        ];
+        for kind in ["decision", "step", "notice", "question"] {
+            for (url, resource) in urls {
+                for bound in [false, true] {
+                    let ask = AskSpec {
+                        kind: kind.into(),
+                        why: "Why.".into(),
+                        options: Vec::new(),
+                        url: url.map(Into::into),
+                        context_url: None,
+                        recommend: None,
+                        forge_target: bound.then(|| target.clone()),
+                    };
+                    let gated = matches!(kind, "decision" | "step");
+                    assert_eq!(
+                        ask.unbound_permission(),
+                        gated && resource && !bound,
+                        "{kind} {url:?} bound={bound}"
+                    );
+                }
+            }
+        }
+    }
+}
 
 /// T-1606: the bytes an asking agent receives, composed from the person's own
 /// words alone, and older files without the new fields.

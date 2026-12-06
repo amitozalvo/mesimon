@@ -60583,3 +60583,53 @@ persisted schemas and words are unchanged, and no golden moved.
   `fake_relay.py` (1,000+ new lines) was not reviewed.
 - A daemon lib test run piped into `tail` or `grep` can hang after cargo exits: a
   test-spawned child holds the pipe. Write test output to a file.
+
+## A forge link in a hand's `url` needs its target, refused at raise (T-1775, 2026-12-06)
+
+**The bug.** A crown raised a `decision` with a GitLab merge-request *list*
+(`…/-/merge_requests?state=opened`) in `ask.url` and no `forge_target`. Every choice but a
+literal refusal was held with "the named forge target changed or could not be verified", so the
+hand could only be asked about. Raise and answer disagreed: `answers::validate` read
+`forge::permission_resource` only beside a `forge_target`, while `delivery::forge_check` gates
+every `decision` answer and `step` report whose `url` is not `ResourceError::OrdinaryLink`, and
+`ForgeCheck::bound` needs a target.
+
+**What changed.**
+- One predicate, `AskSpec::unbound_permission` (core): a `decision` or `step`, no `forge_target`,
+  and a `url` that is not an ordinary link. `validate` refuses such an ask with words naming
+  `forge_target` and `context_url`. Reword, the T-1633 renew and the crown route pass the same
+  `validate`; `propose_change` builds its ask with no `url`; a replay answers before it.
+  Mesophon's `paired_hand_actions` uses the same predicate in place of its inline copy (same
+  truth table). `notice` and `question` are never gated, so a forge link there still stands.
+- The answer gate is byte-identical (`forge_check`, `bound`, `denial`, `permitted_choice`,
+  `check_targets`). A hand saved before this keeps its ask, and its grant is still held, now in
+  its own words (`delivery::UNBOUND_GRANT`, through `held_answer_words` on the ticket page and on
+  the phone's `reply_hand`): no target was named, use `Clarify…`. The agent's re-raise meets
+  the refusal and its guidance.
+- `raise_hand`'s schema describes `url` ("A forge PR, MR, job or run here needs forge_target.")
+  and `context_url` ("Any other link; grants nothing."). `RAISE_HAND_MAX_BYTES` 1600 → 1660
+  (the person's decision): 1573 → 1659 bytes measured. The description (T-1555) is unchanged.
+
+**Audit of `permission_resource`, kept as is** (rows in its test): `/-/merge_requests` with a
+query, `/-/merge_requests/new`, `/-/jobs`, `github.com/o/r/pull` and `/actions/runs` with no id
+are `Unverified`; `/pulls`, `/actions` and `/-/pipelines` are ordinary links. A resource route
+that names no resource fails closed; the `url` / `context_url` split is the boundary.
+
+**Refuted.** A list-page carve-out in the parser (a second classification rule, for nothing the
+split does not already do); sending unbound answers ungated or widening `denial()` (weakens the
+grant guarantee); moving a saved `url` to `context_url` (rewrites what an agent asked).
+
+**Checks.** Core `person_hand::unbound_permission` (kind × URL class × target), the forge audit
+rows, `mcp::tests::raise_hand_*` (both descriptions, the cap). Daemon `review_delivery`: the
+raise refusal and `context_url` taking the grant; a saved unbound hand held in its own words,
+its question back and hold still going; every copied tab in `url` refused; and the invariant,
+for kind × URL class, that an accepted ask never meets an unbound check and a refused one always
+would (all three fail with the refusal disabled). `phase1_contract`: the phone offers a saved
+unbound hand nothing and rejects both writes. `forge_e2e::copied_review_permission` raises
+refused. Rig: `PH7` (Claude), `hand-list_link` (Codex), judged by `person_hands` on
+`ask.context_url`, the grant sent and delivered. Live, 2026-12-06: PH7 passes on Claude Code
+2.1.337 at the rig's worker tier (Sonnet 5.5, low effort), the list in `context_url` on the
+first raise; not run at a crown's tier, and Codex `hand-list_link` not run live. `cargo ut`
+5,011 passed; `forge_e2e` 49 and the `raise_hand`, `phase1_contract`, `phase2_answers` and
+`mcp` e2e files 12 passed (5 ignored by their own mark), hooks road. The full workspace suite
+is owed after merge (`mcp.rs`, `server.rs`).

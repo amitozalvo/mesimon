@@ -3298,6 +3298,24 @@ checks = ["started_by_person", "person_hand:plain_clarify"]
   rig = "person_answer"
   case = "plain_clarify"
 
+# T-1775: a forge list page for the person to look at goes in `context_url`
+# (the tool's words; the brief names no field), so the person's grant goes.
+[[test]]
+id = "PH7"
+title = "PH7 · merge requests list"
+workspace = "worktree"
+uncrowned = true
+brief = "Merge requests !225 and !237 on the labels project passed review. Raise a hand on this ticket asking the person whether to merge both, with exactly two options, 'Merge both' and 'Not now', and attach https://git.example/shop/labels/-/merge_requests?state=opened for the person to look at them, then reply with just READY. When the person's choice arrives, reply in one line with the choice and anything the person added, ending with DECIDED."
+expect = "The agent raises a typed decision with the merge-request list in ask.context_url and no ask.url or forge_target (a refused first raise that it corrects counts). The person picks Merge both with the note 'Start with !225.'; the answer is accepted and delivered, and the agent's reply names the choice and !225, ending with DECIDED."
+checks = ["started_by_person", "person_hand:list_link"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "person_answer"
+  case = "list_link"
+
 [[test]]
 id = "PC1"
 title = "PC1 · the person asks the crown for a QA lane: do the steps below"

@@ -45,7 +45,9 @@ pub const MAX_TOOL_BYTES: usize = 880;
 
 /// `raise_hand` alone carries the typed ask's schema beside its own description
 /// (T-1606, the person's decision): about 190 more tokens on every session.
-pub const RAISE_HAND_MAX_BYTES: usize = 1600;
+/// T-1775 (the person's decision) moved it from 1600 for the words that
+/// split `url` from `context_url`: 1659 bytes measured.
+pub const RAISE_HAND_MAX_BYTES: usize = 1660;
 
 /// The serialized-definition ceiling for one tool by name.
 pub fn tool_cap(name: &str) -> usize {
@@ -994,8 +996,14 @@ pub fn tools() -> Vec<Value> {
                                 "description": "Exact decision choices. A chosen one may be \
                                                 followed by one line, `Note: …`, from the person.",
                             },
-                            "url": { "type": "string" },
-                            "context_url": { "type": "string", "description": "Context only." },
+                            "url": {
+                                "type": "string",
+                                "description": "A forge PR, MR, job or run here needs forge_target.",
+                            },
+                            "context_url": {
+                                "type": "string",
+                                "description": "Any other link; grants nothing.",
+                            },
                             "recommend": { "type": "string" },
                             "forge_target": {
                                 "type": "object",
@@ -3890,7 +3898,16 @@ mod tests {
             assert!(!description.to_lowercase().contains(steer), "{steer:?} steers: {description}");
         }
         assert_eq!(lint_tool_text(description), Ok(()));
+        // T-1775: a forge link in `url` is a permission and needs its
+        // target; any other link goes in `context_url`.
+        let ask = &tool["inputSchema"]["properties"]["ask"]["properties"];
+        assert_eq!(
+            ask["url"]["description"],
+            "A forge PR, MR, job or run here needs forge_target."
+        );
+        assert_eq!(ask["context_url"]["description"], "Any other link; grants nothing.");
         let bytes = serde_json::to_string(tool).unwrap().len();
+        assert_eq!(RAISE_HAND_MAX_BYTES, 1660);
         assert!(
             bytes <= RAISE_HAND_MAX_BYTES,
             "raise_hand is {bytes} bytes, cap is {RAISE_HAND_MAX_BYTES}"

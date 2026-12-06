@@ -177,6 +177,9 @@ impl Daemon {
                 return Err(Box::new(refused("Choose an offered reply")));
             }
             if let Some(check) = delivery::forge_check(ask, kind, text) {
+                if check.unbound() {
+                    return Err(Box::new(refused(delivery::UNBOUND_GRANT)));
+                }
                 if !check.bound() {
                     return Err(Box::new(refused("The forge target could not be verified.")));
                 }

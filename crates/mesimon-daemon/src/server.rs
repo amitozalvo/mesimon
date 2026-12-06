@@ -2226,7 +2226,7 @@ pub fn run(paths: Paths) -> Result<()> {
                         d.uploads.discard(&crate::attachments::Owner::stream(&stream), uploads);
                     }
                     Response::Err {
-                        message: "the named forge target changed or could not be verified".into(),
+                        message: person_hands::delivery::held_answer_words(&specs).into(),
                     }
                 };
                 d.session_reply(reply, resp, None, false);

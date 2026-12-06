@@ -911,6 +911,30 @@ fn paired_forge_rechecks_authority_and_the_exact_target_and_settles_each_retry()
     }
 }
 
+/// T-1775: a hand saved before the raise refusal, a forge list link in `url`
+/// and no target. The phone offers it nothing and takes no write on it, as
+/// before; the ticket page is where it is asked about.
+#[test]
+fn a_legacy_unbound_forge_hand_offers_the_phone_nothing() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let mut h = ordinary_hand(&d, sid, "list", "decision");
+    h["ask"]["url"] = json!("https://gitlab.com/shop/labels/-/merge_requests?state=opened");
+    h["ask"]["options"] = json!(["Approved all four, merge them", "Not approving now"]);
+    seed(&mut d, t, json!([h]));
+    let ask = d.board.ticket(t).unwrap().open_hands[0].ask.clone().unwrap();
+    assert!(ask.unbound_permission());
+    let mut phone = Phone::connect(&mut d);
+    let detail = phone
+        .send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"list","hand_answers_v2":true}));
+    assert!(detail["summary"]["actions"].as_array().is_none_or(Vec::is_empty), "{detail}");
+    let mut req = answer_hand(t, "list", "answer", "Approved all four, merge them");
+    assert_eq!(phone.send(&mut d, req.clone())["result"], "rejected");
+    req["op"] = json!("reply_hand");
+    assert_eq!(phone.send(&mut d, req)["result"], "rejected");
+    assert!(d.control.forge_hand_reads.is_empty());
+    assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
+}
+
 #[test]
 fn paired_hand_recovery_binds_the_previous_operation_actor_and_original_conversation() {
     for mode in ["resend", "cancel", "edit", "batch", "replaced"] {

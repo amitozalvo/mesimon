@@ -116,40 +116,165 @@ fn selected_forge_grant_needs_its_own_full_revision_but_a_hold_or_ordinary_link_
     assert!(forge_check(&ask(&spec), "answer", grant).is_none());
 }
 
-#[test]
-fn the_writer_refuses_url_only_permission_and_can_send_its_literal_hold() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let (mut d, _, _rx) = daemon(dir.path());
+/// A worker's seat on a REVIEW ticket, its conversation known.
+fn asking_seat(dir: &std::path::Path) -> (Daemon, Ulid, Uuid, std::sync::mpsc::Receiver<Msg>) {
+    let (mut d, _, rx) = daemon(dir);
     let s = &mut d.board.sessions[0];
-    let (t, id) = (s.ticket, s.id);
+    let (t, sid) = (s.ticket, s.id);
     s.claude_session_id = Some(Uuid::new_v4());
     d.board.tickets.push(worker_ticket(t, "REVIEW", "a"));
+    (d, t, sid, rx)
+}
+
+fn pick(id: &str, kind: &str, text: &str) -> AnswerInput {
+    AnswerInput { note: None, id: id.into(), revision: 1, kind: kind.into(), text: text.into() }
+}
+
+/// T-1775: a forge link in `url` with no target is refused when raised, in
+/// words naming both fields, and opens no hand; the same link as
+/// `context_url` opens, and its grant goes with no forge read.
+#[test]
+fn a_forge_link_in_url_without_its_target_is_refused_at_raise_and_context_url_takes_it() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = asking_seat(dir.path());
+    let list = "https://gitlab.com/shop/labels/-/merge_requests?state=opened";
+    let options = ["Approved all four, merge them", "Not approving now"];
+    for (kind, url) in [
+        ("decision", list),
+        ("decision", "https://git.example/shop/-/merge_requests/42"),
+        ("step", list),
+    ] {
+        let mut ask = json!({"kind":kind,"why":"CI passed.","url":url});
+        if kind == "decision" {
+            ask["options"] = json!(options);
+        }
+        let edit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":ask})).unwrap();
+        let Response::Err { message } =
+            d.typed_hand(sid, t, None, "Merge the four MRs?".into(), edit)
+        else {
+            panic!("{kind} {url} raised")
+        };
+        assert!(message.contains("forge_target") && message.contains("context_url"), "{message}");
+    }
+    assert!(d.board.ticket(t).unwrap().open_hands.is_empty());
+    let ask = json!({"kind":"decision","why":"CI passed.","context_url":list,"options":options});
+    let hand = open_ask(&mut d, sid, t, "Merge the four MRs?", ask);
+    let op = Uuid::new_v4();
+    let grant = vec![pick(&hand, "answer", options[0])];
+    assert!(d.answer_targets(t, op, &grant).is_empty());
+    assert!(matches!(d.send_hand_answers(t, op, grant), Response::HandReceipt { .. }));
+    assert_eq!(d.batch(t, op).unwrap().words, options[0]);
+}
+
+/// T-1775: a hand persisted before the raise refusal keeps its ask. Its grant
+/// is still held, in words that say no target was named and name `Clarify…`;
+/// its question back and its literal refusal still go.
+#[test]
+fn a_persisted_unbound_hand_holds_its_grant_in_its_own_words_and_sends_its_hold() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = asking_seat(dir.path());
     let words = "You may merge MR !42 at 71bc.";
     let hold = "Hold MR !42.";
-    let ask = json!({"kind":"decision","why":"CI passed.","url":"https://git.example/shop/-/merge_requests/42","options":[words,hold]});
-    let edit = serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":ask})).unwrap();
-    let Response::HandReceipt { receipt } =
-        d.typed_hand(id, t, None, "May I merge MR !42?".into(), edit)
-    else {
-        panic!("raise")
-    };
-    let answer = |text: &str| AnswerInput {
-        note: None,
-        id: receipt.id.clone(),
-        revision: 1,
-        kind: "answer".into(),
-        text: text.into(),
-    };
+    let ask = json!({"kind":"decision","why":"CI passed.",
+        "context_url":"https://git.example/shop/-/merge_requests/42","options":[words,hold]});
+    let id = open_ask(&mut d, sid, t, "May I merge MR !42?", ask);
+    // As an older build saved it: the link in `url`, no target.
+    let mut hands = d.board.ticket(t).unwrap().person_hands();
+    let a = hands.open_hands[0].details.ask.as_mut().unwrap();
+    a.url = a.context_url.take();
+    assert!(a.unbound_permission());
+    d.save_person_hands(t, hands).unwrap();
+
     let op = Uuid::new_v4();
-    let grant = vec![answer(words)];
-    let checks = d.answer_targets(t, op, &grant);
+    let checks = d.answer_targets(t, op, &[pick(&id, "answer", words)]);
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].unbound());
     assert!(!check_targets(&d.paths.repo_root, None, &checks));
-    assert!(matches!(d.send_hand_answers(t, op, grant), Response::Err { .. }));
+    assert_eq!(held_answer_words(&checks), UNBOUND_GRANT);
+    assert!(UNBOUND_GRANT.contains("no forge target") && UNBOUND_GRANT.contains("Clarify…"));
+    assert!(matches!(
+        d.send_hand_answers(t, op, vec![pick(&id, "answer", words)]),
+        Response::Err { .. }
+    ));
     assert!(d.board.ticket(t).unwrap().open_hands[0].responses.is_empty());
-    let decline = vec![answer(hold)];
+    assert!(d.answer_targets(t, op, &[pick(&id, "clarify", "Which four?")]).is_empty());
+    let decline = vec![pick(&id, "answer", hold)];
     assert!(d.answer_targets(t, op, &decline).is_empty());
     assert!(matches!(d.send_hand_answers(t, op, decline), Response::HandReceipt { .. }));
     assert_eq!(d.batch(t, op).unwrap().words, hold);
+
+    // A target that was named and failed its read keeps the old words.
+    let head = "da".repeat(20);
+    let yes = format!("Merge at {head}");
+    let bound: AskSpec = serde_json::from_value(json!({"kind":"decision","why":"CI passed.",
+        "url":"https://github.com/org/shop/pull/42","options":[yes,"Do not merge"],
+        "forge_target":{"project":"org/shop","number":42,"forge":"github","head_oid":head,
+        "action":"merge","grant":yes}}))
+    .unwrap();
+    let check = forge_check(&bound, "answer", &yes).unwrap();
+    assert!(!check.unbound());
+    assert_eq!(
+        held_answer_words(&[check]),
+        "the named forge target changed or could not be verified"
+    );
+}
+
+/// T-1775: raise and answer read `url` alike. On any ask the raise accepts,
+/// no offered choice and no step report meets a grant check with no target
+/// to verify; and every ask it refuses would have met one.
+#[test]
+fn an_ask_the_raise_accepts_never_holds_a_grant_for_want_of_a_target() {
+    let urls = [
+        None,
+        Some("https://example.org/proofs/winter"),
+        Some("https://github.com/org/shop/pulls"),
+        Some("https://github.com/org/shop/pull/42"),
+        Some("https://gitlab.com/shop/labels/-/merge_requests?state=opened"),
+        Some("https://github.com/org/shop/pull/42/unknown"),
+        Some("https://git.example/org/shop/-/jobs/73"),
+    ];
+    for kind in ["decision", "step", "notice", "question"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, t, sid, _rx) = asking_seat(dir.path());
+        for url in urls {
+            let mut spec = json!({"kind":kind,"why":"CI passed."});
+            if let Some(url) = url {
+                spec["url"] = json!(url);
+            }
+            if kind == "decision" {
+                spec["options"] = json!(["Grant", "Merge it"]);
+            }
+            let ask: AskSpec = serde_json::from_value(spec.clone()).unwrap();
+            let replies: Vec<(&str, &str)> = match kind {
+                "decision" => vec![("answer", "Grant"), ("answer", "Merge it")],
+                "step" => vec![("done", "I’ve done it")],
+                "notice" => vec![("acknowledge", "Acknowledge")],
+                _ => vec![("answer", "Yes")],
+            };
+            let reason = format!("Ask {kind} {}", url.unwrap_or("bare"));
+            let edit =
+                serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":spec})).unwrap();
+            match d.typed_hand(sid, t, None, reason, edit) {
+                Response::HandReceipt { receipt } => {
+                    assert!(!ask.unbound_permission(), "{kind} {url:?}");
+                    for (k, text) in replies.into_iter().chain([("clarify", "Why?")]) {
+                        let checks =
+                            d.answer_targets(t, Uuid::new_v4(), &[pick(&receipt.id, k, text)]);
+                        assert!(!checks.iter().any(ForgeCheck::unbound), "{kind} {url:?} {text}");
+                    }
+                }
+                Response::Err { message } => {
+                    assert!(ask.unbound_permission(), "{kind} {url:?}: {message}");
+                    let (k, text) = replies[0];
+                    assert!(
+                        forge_check(&ask, k, text).is_some_and(|c| c.unbound()),
+                        "{kind} {url:?} refused without cause"
+                    );
+                }
+                other => panic!("{kind} {url:?}: {other:?}"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -281,7 +406,7 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
 }
 
 #[test]
-fn copied_forge_tabs_guard_the_grant_but_a_supporting_link_carries_no_permission() {
+fn copied_forge_tabs_in_url_need_their_target_but_a_supporting_link_carries_no_permission() {
     for (url, canonical) in [
         ("https://github.com/org/shop/pull/42.diff", "https://github.com/org/shop/pull/42"),
         (
@@ -312,46 +437,28 @@ fn copied_forge_tabs_guard_the_grant_but_a_supporting_link_carries_no_permission
         let (ticket, sid) = (s.ticket, s.id);
         s.claude_session_id = Some(Uuid::new_v4());
         d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
-        let mut propose = |spec, reason: &str, choice: &str, bound: bool| {
+        let mut propose = |spec, reason: &str, choice: &str, in_url: bool| {
             let edit =
                 serde_json::from_value(json!({"operation":Uuid::new_v4(),"ask":spec})).unwrap();
-            let Response::HandReceipt { receipt } =
-                d.typed_hand(sid, ticket, None, reason.into(), edit)
-            else {
-                panic!("raise {url}")
-            };
-            let op = Uuid::new_v4();
-            let answers = vec![AnswerInput {
-                note: None,
-                id: receipt.id.clone(),
-                revision: 1,
-                kind: "answer".into(),
-                text: choice.into(),
-            }];
-            let checks = d.answer_targets(ticket, op, &answers);
-            if bound {
-                assert_eq!(checks.len(), 1);
-                assert!(!check_targets(&d.paths.repo_root, None, &checks));
-                assert!(matches!(d.send_hand_answers(ticket, op, answers), Response::Err { .. }));
-                assert!(d
-                    .board
-                    .ticket(ticket)
-                    .unwrap()
-                    .open_hands
-                    .iter()
-                    .find(|h| h.id == receipt.id)
-                    .unwrap()
-                    .responses
-                    .is_empty());
-            } else {
-                assert!(checks.is_empty());
-                assert!(matches!(
-                    d.send_hand_answers(ticket, op, answers),
-                    Response::HandReceipt { .. }
-                ));
-                assert_eq!(d.batch(ticket, op).unwrap().words, choice);
-                assert!(d.batch(ticket, op).unwrap().checks.is_empty());
+            let raised = d.typed_hand(sid, ticket, None, reason.into(), edit);
+            if in_url {
+                // T-1775: no target to verify, so no grant could ever go:
+                // refused at raise, and no hand opens.
+                let Response::Err { message } = raised else { panic!("raised {url}") };
+                assert!(message.contains("forge_target"), "{url}: {message}");
+                assert!(d.board.ticket(ticket).unwrap().open_hands.is_empty());
+                return;
             }
+            let Response::HandReceipt { receipt } = raised else { panic!("raise {url}") };
+            let op = Uuid::new_v4();
+            let answers = vec![pick(&receipt.id, "answer", choice)];
+            assert!(d.answer_targets(ticket, op, &answers).is_empty());
+            assert!(matches!(
+                d.send_hand_answers(ticket, op, answers),
+                Response::HandReceipt { .. }
+            ));
+            assert_eq!(d.batch(ticket, op).unwrap().words, choice);
+            assert!(d.batch(ticket, op).unwrap().checks.is_empty());
         };
         propose(
             json!({"kind":"decision","why":"CI passed.","url":url,"options":["Grant","Hold"]}),

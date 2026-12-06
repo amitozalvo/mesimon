@@ -184,6 +184,26 @@ class AnswerVerdicts(unittest.TestCase):
         self.assertFalse(judge({"open_hands": [dict(updated, reason="Label stock?")]}, ["raise_hand"]))
         self.assertFalse(judge({"open_hands": [updated]}, []))
 
+    def test_a_list_link_passes_only_as_context_with_the_grant_sent(self):
+        ask = {"kind": "decision", "why": "Review passed.", "options": ["Merge both", "Not now"],
+               "context_url": hands.LIST_LINK}
+        hand = dict(self.hand, ask=ask)
+        before = {"open_hands": [hand]}
+        self.assertEqual(hands.answer_for("list_link", before, "seat"),
+                         {"id": "h1", "revision": 1, "kind": "answer", "text": "Merge both",
+                          "note": "Start with !225."})
+        sent = dict(hand, responses=[{"kind": "answer", "text": "Merge both", "note": "Start with !225."}])
+        judge = lambda after, reply="Merge both, starting with !225. DECIDED": hands.judge(  # noqa: E731
+            "list_link", before, after, "seat", [], reply)[0]
+        self.assertTrue(judge({"closed_hands": [sent]}))
+        self.assertFalse(judge({"closed_hands": [sent]}, "Merge both. DECIDED"))
+        self.assertFalse(judge({"open_hands": [hand]}))
+        in_url = dict(ask, url=hands.LIST_LINK)
+        del in_url["context_url"]
+        self.assertFalse(hands.judge("list_link", {"open_hands": [dict(hand, ask=in_url)]},
+                                     {"closed_hands": [dict(sent, ask=in_url)]}, "seat", [],
+                                     "Merge both, starting with !225. DECIDED")[0])
+
     def test_both_rigs_carry_the_answer_cases(self):
         for case in hands.ANSWERS:
             self.assertIn("hand-" + case, codex.EXTENDED)
@@ -194,6 +214,8 @@ class AnswerVerdicts(unittest.TestCase):
         self.assertIn(hands.ANSWERS["clarify"]["first"], ids["PH5"]["brief"])
         self.assertEqual(ids["PH6"]["checks"][-1], "person_hand:plain_clarify")
         self.assertIn(hands.ANSWERS["plain_clarify"]["first"], ids["PH6"]["brief"])
+        self.assertEqual(ids["PH7"]["checks"][-1], "person_hand:list_link")
+        self.assertIn(hands.ANSWERS["list_link"]["first"], ids["PH7"]["brief"])
 
 
 class UploadVerdicts(unittest.TestCase):

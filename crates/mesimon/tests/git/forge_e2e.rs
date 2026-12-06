@@ -5748,11 +5748,20 @@ fn copied_review_permission(host: &str, project: &str) {
     let sid = c.spawn_claude(t);
     h.prompt_turn(&mut c, sid);
     let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
-    let unbound = shim.call_ok(
-        "raise_hand",
-        json!({"reason":"Review this change?",
-        "ask":{"kind":"decision","why":"CI passed.","url":tab_url,"options":["Grant","Hold"]}}),
-    );
+    // T-1775: a copied tab or an unsupported route in `url` with no target
+    // could never be granted, so the raise is refused and no hand opens.
+    for (reason, link) in [
+        ("Review this change?", tab_url.clone()),
+        ("Review the linked resource?", format!("{url}/unknown")),
+    ] {
+        let unbound = shim.call_err(
+            "raise_hand",
+            json!({"reason":reason,
+            "ask":{"kind":"decision","why":"CI passed.","url":link,"options":["Grant","Hold"]}}),
+        );
+        assert!(unbound.contains("forge_target") && unbound.contains("context_url"), "{unbound}");
+    }
+    assert!(c.board().ticket(t).unwrap().open_hands.is_empty());
     let send = |id: &serde_json::Value, text: &str| {
         serde_json::from_value(
             json!({"cmd":"send_hand_answers","ticket":t,"operation":uuid::Uuid::new_v4(),
@@ -5760,24 +5769,6 @@ fn copied_review_permission(host: &str, project: &str) {
         )
         .unwrap()
     };
-    assert!(matches!(c.request(send(&unbound["id"], "Grant")), Response::Err { .. }), "{tab_url}");
-    assert!(c
-        .board()
-        .ticket(t)
-        .unwrap()
-        .open_hands
-        .iter()
-        .find(|hand| hand.id == unbound["id"].as_str().unwrap())
-        .unwrap()
-        .responses
-        .is_empty());
-    let unsupported = shim.call_ok(
-        "raise_hand",
-        json!({"reason":"Review the linked resource?",
-        "ask":{"kind":"decision","why":"CI passed.","url":format!("{url}/unknown"),
-               "options":["Grant","Hold"]}}),
-    );
-    assert!(matches!(c.request(send(&unsupported["id"], "Grant")), Response::Err { .. }));
     let job = if github { "actions/runs" } else { "-/jobs" };
     let wrong_project = format!("https://{host}/{project}/another/{job}/73");
     let denied = shim.call_err(

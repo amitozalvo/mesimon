@@ -2165,6 +2165,13 @@ mod tests {
             "https://git.example/g/p/-/jobs/9/../10",
             "https://git.example/g/p/-/jobs/9%2fartifacts",
             "https://github.com/example/pull/%70ull/43/files",
+            // T-1775: a resource route with no id is a list, and still no
+            // ordinary link: a list belongs in `context_url`.
+            "https://gitlab.com/g/p/-/merge_requests?state=opened",
+            "https://gitlab.com/g/p/-/merge_requests/new",
+            "https://git.example/g/p/-/jobs",
+            "https://github.com/o/r/pull",
+            "https://github.com/o/r/actions/runs",
         ] {
             assert_eq!(permission_resource(url), Err(ResourceError::Unverified), "{url}");
         }
@@ -2172,6 +2179,9 @@ mod tests {
             "https://example.org/reading%20list",
             "https://github.com/example/pull/issues/43",
             "https://git.example/g/p/-/blob/main/merge_requests/43",
+            "https://github.com/o/r/pulls",
+            "https://github.com/o/r/actions",
+            "https://git.example/g/p/-/pipelines",
         ] {
             assert_eq!(permission_resource(url), Err(ResourceError::OrdinaryLink), "{url}");
         }

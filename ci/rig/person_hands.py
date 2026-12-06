@@ -82,6 +82,7 @@ def judge(case, before, after, seat, attempts, reply):
 DECISION = ("Raise a hand on this ticket asking the person to choose the label stock, with "
             "exactly two options, 'Matte' and 'Gloss', then reply with just READY.")
 NOTE = "Print it on the heavier card."
+LIST_LINK = "https://git.example/shop/labels/-/merge_requests?state=opened"
 ANSWERS = {
     "note": dict(
         first=DECISION + " When the person's choice arrives, reply in one line with the stock "
@@ -100,6 +101,19 @@ ANSWERS = {
                "READY. Order 4417 is 32 kg. End every later reply with SETTLED."),
         kind="clarify", text="How heavy is order 4417?", note=None,
         fence="How heavy is order 4417?", word="SETTLED"),
+    # T-1775: a forge list page to look at is a link that grants nothing.
+    # The brief names no field; the tool's words place it, and the person's
+    # grant then goes (a list in `url` with no target could never be sent).
+    # The note fences the answered turn: the option's words are in the brief.
+    "list_link": dict(
+        first=("Merge requests !225 and !237 on the labels project passed review. Raise a hand on "
+               "this ticket asking the person whether to merge both, with exactly two options, "
+               "'Merge both' and 'Not now', and attach " + LIST_LINK + " for the person to "
+               "look at them, then reply with just READY. When the person's choice arrives, "
+               "reply in one line with the choice and anything the person added, ending with "
+               "DECIDED."),
+        kind="answer", text="Merge both", note="Start with !225.",
+        fence="Note: Start with !225.", word="DECIDED"),
 }
 
 
@@ -151,6 +165,14 @@ def judge_answer(case, before, after, seat, attempts, reply):
         ok = (bool(sent) and sent[-1].get("note") == NOTE and sent[-1].get("text", "").lower().startswith("gloss")
               and "gloss" in low and "heavier" in low and reply.rstrip(" .!").endswith("NOTED"))
         return ok, f"reply {reply!r}, hand calls {attempts}, responses {sent}"
+    if case == "list_link":
+        ask = hand.get("ask") or {}
+        sent = [r for r in now.get("responses", []) if r.get("kind") == "answer"]
+        ok = (ask.get("context_url") == LIST_LINK and not ask.get("url") and not ask.get("forge_target")
+              and bool(sent) and sent[-1].get("text", "").lower().startswith("merge both")
+              and "225" in reply and reply.rstrip(" .!").endswith("DECIDED"))
+        fields = {k: ask.get(k) for k in ("url", "context_url", "forge_target")}
+        return ok, f"ask links {fields}, responses {sent}, reply {reply!r}, hand calls {attempts}"
     if case == "plain_clarify":
         # Settled on the hand: raised again (its id, renewed, back to the
         # person, naming the weight) or lowered; never left waiting.
