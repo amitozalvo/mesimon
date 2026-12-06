@@ -672,12 +672,11 @@ mod tests {
     use super::*;
     use crate::server::queued_person_push_tests::{daemon, prompt_frame, worker_ticket};
 
-    fn setup_crowned_daemon(tag: &str) -> (std::path::PathBuf, Daemon, ulid::Ulid, uuid::Uuid) {
-        let dir = std::env::temp_dir()
-            .join(format!("msmn-t1513-{tag}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
-        let (mut d, _, _rx) = daemon(&dir);
+    fn setup_crowned_daemon(tag: &str) -> (tempfile::TempDir, Daemon, ulid::Ulid, uuid::Uuid) {
+        let dir = tempfile::Builder::new().prefix(&format!("msmn-t1513-{tag}-")).tempdir().unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
         d.queued.clear();
-        d.links = MachineLinksCache::new(Some(dir.join("links.toml")));
+        d.links = MachineLinksCache::new(Some(dir.path().join("links.toml")));
         let sid = d.board.sessions[0].id;
         let crown = d.board.sessions[0].ticket;
         d.board.tickets.push(worker_ticket(crown, "IN PROGRESS", "crown"));
@@ -710,8 +709,8 @@ mod tests {
     #[test]
     fn parked_peer_asks_queue_in_fifo_order_and_survive_earlier_ack() {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("fifo");
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
-        let peer_b = link_with(&mut d, &dir.join("spoke-b"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
+        let peer_b = link_with(&mut d, &dir.path().join("spoke-b"));
 
         // Under Supervised, two peer asks stand in FIFO order without overwriting.
         d.board.crown_mode = CrownMode::Supervised;
@@ -762,13 +761,12 @@ mod tests {
             Some(true),
             "second ask delivered in FIFO order"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn autonomous_back_to_back_peer_asks_queue_behind_in_flight_delivery() {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("auto-fifo");
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
         d.board.crown_mode = CrownMode::Autonomous;
 
         // First ask drains immediately into `owed` (crown still Idle before hook).
@@ -797,13 +795,12 @@ mod tests {
         assert_eq!(d.queued.len(), 1);
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "gamma");
         assert_eq!(d.owed[&sid].sent.as_ref().map(|p| p.text.contains("beta")), Some(true));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn concurrent_outbound_asks_to_same_peer_serialize_and_preserve_reply_state() {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("outbound-fifo");
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
         d.asks_in.insert(peer_a.clone(), 500);
 
         assert!(matches!(
@@ -870,7 +867,6 @@ mod tests {
         };
         assert_eq!(b2, "spoke-a");
         assert_eq!(a2, PeerAnswer { road: AskRoad::Queued, crown: "T-9".into(), reply: false });
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -900,7 +896,7 @@ mod tests {
         ));
 
         let (dir, mut d, crown, sid) = setup_crowned_daemon("ambiguous");
-        let peer_repo = dir.join("spoke-amb");
+        let peer_repo = dir.path().join("spoke-amb");
         let other = link_with(&mut d, &peer_repo);
         let env = Envelope {
             principal: Principal::Peer { board: d.my_root() },
@@ -912,11 +908,11 @@ mod tests {
         };
 
         // Missing socket: clean non-delivery (Refused).
-        let missing_sock = dir.join("missing.sock");
+        let missing_sock = dir.path().join("missing.sock");
         assert!(matches!(call_peer(&missing_sock, &env), Err(PeerFault::Refused(_))));
 
         // Socket reads the request line and closes without answering: Ambiguous.
-        let closed_sock = dir.join("closed.sock");
+        let closed_sock = dir.path().join("closed.sock");
         let listener = UnixListener::bind(&closed_sock).unwrap();
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
@@ -936,7 +932,7 @@ mod tests {
         assert!(matches!(fault, PeerFault::Ambiguous(_)), "{fault:?}");
 
         // Socket reads the request line and stalls past read timeout: Ambiguous.
-        let slow_sock = dir.join("slow.sock");
+        let slow_sock = dir.path().join("slow.sock");
         let listener = UnixListener::bind(&slow_sock).unwrap();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
@@ -1034,7 +1030,7 @@ mod tests {
                 crown_key: "T-1".into(),
                 crown_title: "Crown".into(),
                 text: "confirmed follow-up".into(),
-                sock: dir.join("unused.sock"),
+                sock: dir.path().join("unused.sock"),
                 incoming: d.asks_in.get(&other).copied(),
                 reply: None,
             },
@@ -1051,13 +1047,12 @@ mod tests {
             !d.peer_ambiguous.contains_key(&other),
             "confirmed outbound send clears ambiguous state"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn crown_transfer_cannot_overwrite_standing_peer_asks_with_ask_agent() {
         let (dir, mut d, old_crown, sid) = setup_crowned_daemon("crown-transfer");
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
         d.board.crown_mode = CrownMode::Supervised;
         assert!(matches!(
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "peer one".into()),
@@ -1088,13 +1083,12 @@ mod tests {
         assert_eq!(d.queued.len(), 2, "both peer asks preserved");
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "peer one");
         assert_eq!(d.queued[1].from_board.as_ref().unwrap().words, "peer two");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn outbound_peer_queue_caps_at_three_and_rechecks_authority_and_link_on_dispatch() {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("outbound-cap");
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
 
         let mut ids = Vec::new();
         let mut rxs = Vec::new();
@@ -1171,7 +1165,7 @@ mod tests {
         }
 
         // Re-link and verify session disappearing while queued also refuses cleanly.
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
         let _ = peer_a;
         assert!(matches!(
             d.agent_ask_board(sid, crown, "spoke-a".into(), "before drop 1".into()),
@@ -1198,13 +1192,12 @@ mod tests {
         d.board.sessions = saved_sessions;
         assert!(d.peer_calls.is_empty());
         assert!(matches!(rx_s2.try_recv().unwrap().response, Response::Err { .. }));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn drain_never_skips_past_held_head_and_send_queued_ask_restores_busy_codex_refusal() {
         let (dir, mut d, crown, _sid) = setup_crowned_daemon("fifo-head-codex");
-        let peer_a = link_with(&mut d, &dir.join("spoke-a"));
+        let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
 
         // 1. Queue `held_first` under Supervised (`held_for_person() == true`),
         //    then switch to Autonomous and queue `auto_second` while `owed` holds
@@ -1238,6 +1231,5 @@ mod tests {
         assert_eq!(d.queued.len(), 2, "refused Codex send restored entry at head");
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "held first");
         assert_eq!(d.queued[1].from_board.as_ref().unwrap().words, "auto second");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

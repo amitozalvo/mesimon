@@ -426,7 +426,8 @@ fn delivery_runs_no_forge_cli() {
 #[test]
 fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
     use std::process::Command as Process;
-    if Process::new("tmux").arg("-V").output().is_err() {
+    let tmux = mesimon_backend_tmux::tmux_bin();
+    if Process::new(&tmux).arg("-V").output().is_err() {
         return;
     }
     let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -439,16 +440,10 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
     d.codex_ready.insert(sid);
     d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
     d.queued.clear();
-    // The daemon fixture gives the backend this private socket.
-    struct Server(std::path::PathBuf);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = Process::new("tmux").arg("-S").arg(&self.0).arg("kill-server").output();
-        }
-    }
-    let server = Server(dir.path().join("tmux.sock"));
+    // The daemon fixture also tears down servers started directly on its socket.
+    let sock = dir.path().join("tmux.sock");
     let tm = |args: &[&str]| {
-        let got = Process::new("tmux").arg("-S").arg(&server.0).args(args).output().unwrap();
+        let got = Process::new(&tmux).arg("-S").arg(&sock).args(args).output().unwrap();
         assert!(got.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&got.stderr));
         String::from_utf8(got.stdout).unwrap().trim().to_owned()
     };

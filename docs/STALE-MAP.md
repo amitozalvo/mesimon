@@ -60861,3 +60861,27 @@ new ID drops the old seat association, and verifies that clearing the identity c
 `cargo ut` passed 4,994 tests (99 marked ignored). The `team_*`, `relay_sign_in`,
 `mesophon_multihost`, `phase1_contract` and `phase2_answers` e2es passed 14 tests (five marked
 ignored). Both fixture audits were clean.
+
+## T-1774 — Temporary tmux servers follow their unit-test fixtures
+
+The phone tier-switch test exposed a gap in manual teardown. Three of its cases
+start tmux, and its ordinary exits and early continues could leave macOS
+`tmux -D` alive after the socket directory disappeared. Daemon unit-test fixtures
+now stop their private server on drop while the socket is reachable. A fixture
+without a socket starts no tmux client during cleanup. The backend's live
+fixtures already register their sockets with the supervisor that stops them
+before removing their directories.
+
+The Mesophon regression checks normal drop and panic unwinding with an active
+pane. It keeps a second link to the socket so a surviving server can still
+answer after the fixture's directory has been removed.
+
+The no-socket regression re-executes itself with a recording tmux script.
+The child drops the Bed before reading the log, so any subprocess launched
+by teardown fails the test.
+
+Rebased onto T-1771 on macOS. Removing the socket check made the regression
+fail on a recorded `list-sessions` call. With the check restored, the teardown
+tests, tier-switch reproducer, and `cargo ut` passed with zero lingering tmux
+servers in the isolated test directory. The unit suite passed 4,996 tests,
+with 99 ignored. The workspace build and multihost Remote Control e2e passed.

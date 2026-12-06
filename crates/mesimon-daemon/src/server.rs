@@ -794,6 +794,8 @@ pub struct Daemon {
     paths: Paths,
     board: Board,
     backend: TmuxBackend,
+    #[cfg(test)]
+    test_tmux_server: Option<TestTmuxServer>,
     grace: HashMap<ulid::Ulid, GraceEntry>,
     uploads: crate::attachments::Uploads,
     subscribers: HashMap<usize, std::sync::mpsc::SyncSender<()>>,
@@ -2527,7 +2529,31 @@ struct Seed {
     self_exe: std::path::PathBuf,
 }
 
+/// Owns cleanup for a private socket in a unit test's temporary directory.
+#[cfg(test)]
+struct TestTmuxServer {
+    sock: std::path::PathBuf,
+    backend: TmuxBackend,
+}
+
+#[cfg(test)]
+impl Drop for TestTmuxServer {
+    fn drop(&mut self) {
+        if self.sock.exists() {
+            let _ = self.backend.kill_server();
+        }
+    }
+}
+
 impl Daemon {
+    #[cfg(test)]
+    fn assemble_for_test(seed: Seed, sock: std::path::PathBuf) -> Self {
+        let server = TestTmuxServer { sock, backend: seed.backend.clone() };
+        let mut daemon = Self::assemble(seed);
+        daemon.test_tmux_server = Some(server);
+        daemon
+    }
+
     fn assemble(seed: Seed) -> Daemon {
         let Seed {
             paths,
@@ -2567,6 +2593,8 @@ impl Daemon {
             paths,
             board,
             backend,
+            #[cfg(test)]
+            test_tmux_server: None,
             grace: HashMap::new(),
             uploads: Default::default(),
             subscribers: HashMap::new(),
@@ -28300,7 +28328,8 @@ mod queued_person_push_tests {
 
     /// A daemon assembled as `run` assembles one, on a temporary state dir
     /// and a tmux socket nothing listens on, with one idle Claude pane and an
-    /// ask queued at it.
+    /// ask queued at it. Drop the daemon before removing `dir` so its
+    /// guard can still reach the socket if a test starts a server.
     pub(super) fn daemon(
         dir: &std::path::Path,
     ) -> (Daemon, String, std::sync::mpsc::Receiver<Msg>) {
@@ -28315,7 +28344,8 @@ mod queued_person_push_tests {
         };
         paths.ensure_dirs().unwrap();
         let (tx, rx) = channel();
-        let backend = TmuxBackend::new(dir.join("tmux.sock"), &paths.state_dir, None).unwrap();
+        let sock = dir.join("tmux.sock");
+        let backend = TmuxBackend::new(sock.clone(), &paths.state_dir, None).unwrap();
         let mut board = Board::with_default_columns();
         let ticket = ulid::Ulid::new();
         let id = uuid::Uuid::new_v4();
@@ -28350,7 +28380,7 @@ mod queued_person_push_tests {
         }];
         let feed = FeedWriter::open(&paths.activity_log()).unwrap();
         let journal = crate::journal::Journal::open(&paths.daemon_log());
-        let d = Daemon::assemble(Seed {
+        let seed = Seed {
             board,
             backend,
             journal,
@@ -28380,8 +28410,8 @@ mod queued_person_push_tests {
             tx,
             self_exe: dir.join("mesimon"),
             paths,
-        });
-        (d, sid, rx)
+        };
+        (Daemon::assemble_for_test(seed, sock), sid, rx)
     }
 
     pub(super) fn park_codex_before_first_turn(d: &mut Daemon) {
@@ -29480,9 +29510,8 @@ mod queued_person_push_tests {
 
     #[test]
     fn a_sample_that_changes_a_queued_ask_s_person_word_pushes_and_the_same_one_does_not() {
-        let dir = std::env::temp_dir().join(format!("msmn-t966-push-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (mut d, sid, _rx) = daemon(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = daemon(dir.path());
         let (notify, sub) = std::sync::mpsc::sync_channel(1);
         d.subscribers.insert(0, notify);
         let words = |d: &Daemon| d.queued_person_words();
@@ -29513,7 +29542,6 @@ mod queued_person_push_tests {
         d.on_pane_sampled(sample(gen, &sid, t0 + 4_000, Some(dialog)));
         assert_eq!(sub.try_iter().count(), 0, "and again, nothing");
         assert_eq!(d.queued.len(), 1, "the ask still waits");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// T-997: `paste_at`'s refusal for a person reads the pane afresh (here
@@ -29523,9 +29551,8 @@ mod queued_person_push_tests {
     /// begun after the refusal.
     #[test]
     fn a_refused_queued_ask_waits_for_a_sample_from_after_its_refusal() {
-        let dir = std::env::temp_dir().join(format!("msmn-t997-kept-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (mut d, sid, _rx) = daemon(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = daemon(dir.path());
         let feed = d.paths.activity_log();
         let kept = |d: &mut Daemon| {
             d.feed.flush().unwrap();
@@ -29552,7 +29579,6 @@ mod queued_person_push_tests {
         // A sample begun after the refusal: the drain tries again.
         d.on_pane_sampled(sample(gen, &sid, now_ms() + 1, Some(empty)));
         assert_eq!(kept(&mut d), 2, "a fresh sample lets it try");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// T-997, round 1: the refusal's stamp holds only the words a person at
@@ -29561,9 +29587,8 @@ mod queued_person_push_tests {
     /// a `/` command for the same pane is typed, and is.
     #[test]
     fn a_refusal_holds_a_typed_ask_and_not_one_the_mod_submits() {
-        let dir = std::env::temp_dir().join(format!("msmn-t997-submit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (mut d, sid, _rx) = daemon(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = daemon(dir.path());
         let id = d.board.sessions[0].id;
         d.board.sessions[0].road = Road::Mod;
         d.modroad.seat_bridge(id, &["submit"]);
@@ -29573,7 +29598,6 @@ mod queued_person_push_tests {
         assert!(!d.typed_under_a_person(id, &submitted), "a submit is held by no refusal");
         let typed = QueuedAsk { text: "/compact".into(), ..submitted };
         assert!(d.typed_under_a_person(id, &typed), "typed words wait for a fresh read");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// T-1399: `X` sleeps every agent its offer counted. An agy session and
@@ -29582,9 +29606,8 @@ mod queued_person_push_tests {
     /// "nothing finished to sleep".
     #[test]
     fn x_sleeps_every_agent_the_offer_counts() {
-        let dir = std::env::temp_dir().join(format!("msmn-t1399-reclaim-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (mut d, _sid, _rx) = daemon(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _sid, _rx) = daemon(dir.path());
         let done = ulid::Ulid::new();
         d.board.tickets.push(worker_ticket(done, "DONE", "a"));
         let old = now_ms() - 10 * 60 * 1000;
@@ -29609,7 +29632,6 @@ mod queued_person_push_tests {
         assert_eq!(d.reclaim_figures().1, 3, "the offer counts all three");
         assert_eq!(d.reclaim_all(), (3, 0), "X sleeps what the offer counted");
         assert!(d.board.sessions.iter().all(|s| s.state == SessionState::Sleeping));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

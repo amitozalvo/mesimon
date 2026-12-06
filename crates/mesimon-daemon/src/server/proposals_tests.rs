@@ -6,10 +6,10 @@ use crate::server::queued_person_push_tests::{daemon, worker_ticket};
 use mesimon_core::command::Command;
 
 struct Bed {
-    _dir: tempfile::TempDir,
     d: Daemon,
     crown: Ulid,
     session: Uuid,
+    _dir: tempfile::TempDir,
 }
 
 /// A board whose session 0 wears the crown, its tiers file a temp one so no
@@ -26,7 +26,7 @@ fn bed() -> Bed {
     d.board.tickets.push(t);
     d.board.crown = Some(crown);
     store::save_columns(&d.paths, &d.board).unwrap();
-    Bed { _dir: dir, d, crown, session }
+    Bed { d, crown, session, _dir: dir }
 }
 
 fn val(r: Response) -> Value {

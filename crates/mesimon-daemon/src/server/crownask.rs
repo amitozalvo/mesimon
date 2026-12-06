@@ -1849,12 +1849,15 @@ pub(in crate::server) mod ledger_tests {
         pub(in crate::server) crown: ulid::Ulid,
         pub(in crate::server) worker: ulid::Ulid,
         pub(in crate::server) seat: uuid::Uuid,
-        _dir: std::path::PathBuf,
+        _dir: tempfile::TempDir,
     }
 
     pub(in crate::server) fn bed(name: &str) -> Bed {
-        let dir = std::env::temp_dir().join(format!("msmn-crownask-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::Builder::new()
+            .prefix(&format!("msmn-crownask-{name}-"))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let dir = temp.path();
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let paths = Paths {
@@ -1866,7 +1869,8 @@ pub(in crate::server) mod ledger_tests {
         };
         paths.ensure_dirs().unwrap();
         let (tx, _rx) = channel();
-        let backend = TmuxBackend::new(dir.join("tmux.sock"), &paths.state_dir, None).unwrap();
+        let sock = dir.join("tmux.sock");
+        let backend = TmuxBackend::new(sock.clone(), &paths.state_dir, None).unwrap();
         let mut board = Board::with_default_columns();
         let (crown, worker) = (ulid::Ulid(1), ulid::Ulid(2));
         board.tickets.push(ticket(1, "T-1"));
@@ -1886,7 +1890,7 @@ pub(in crate::server) mod ledger_tests {
         board.sessions.push(rec);
         let feed = FeedWriter::open(&paths.activity_log()).unwrap();
         let journal = crate::journal::Journal::open(&paths.daemon_log());
-        let d = Daemon::assemble(Seed {
+        let seed = Seed {
             board,
             backend,
             journal,
@@ -1916,8 +1920,9 @@ pub(in crate::server) mod ledger_tests {
             tx,
             self_exe: dir.join("mesimon"),
             paths,
-        });
-        Bed { d, crown, worker, seat, _dir: dir }
+        };
+        let d = Daemon::assemble_for_test(seed, sock);
+        Bed { d, crown, worker, seat, _dir: temp }
     }
 
     impl Bed {

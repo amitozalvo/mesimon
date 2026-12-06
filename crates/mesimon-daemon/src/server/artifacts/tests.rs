@@ -11,11 +11,11 @@ const PAGE: &str = "https://claude.ai/artifact/Q6FTXzzxjp32L5DRxM6KA1";
 const OTHER: &str = "https://claude.ai/code/artifact/bafdd159-b720-494a-8c06-22635d5665fa";
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     d: Daemon,
     rx: std::sync::mpsc::Receiver<Msg>,
     sid: uuid::Uuid,
     ticket: ulid::Ulid,
+    _dir: tempfile::TempDir,
 }
 
 /// The fixture daemon's one Claude seat, its ticket `T-1` on the board.
@@ -29,7 +29,7 @@ fn fixture() -> Fixture {
     // The counter a load recovers past `T-1` (T-1631): a mint here never
     // names the worker's own key, whose directory is on disk.
     d.board.next_key = d.board.next_key.max(1);
-    Fixture { _dir: dir, d, rx, sid, ticket }
+    Fixture { d, rx, sid, ticket, _dir: dir }
 }
 
 fn post(sid: uuid::Uuid, road: Road, payload: serde_json::Value) -> HookFrame {

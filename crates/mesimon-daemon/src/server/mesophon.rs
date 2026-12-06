@@ -19527,6 +19527,13 @@ mod seat_control_tests {
         peer: String,
     }
 
+    impl Drop for Bed {
+        fn drop(&mut self) {
+            // The socket is inside `_dir`, which drops before the daemon field.
+            drop(self.d.test_tmux_server.take());
+        }
+    }
+
     /// A Mac signed in as "Studio", owner of its shared board, Remote
     /// Control on with one phone paired and connected; `siblings` are
     /// the seat's other computers, as its owner chain certifies them.
@@ -19624,6 +19631,78 @@ mod seat_control_tests {
 
         b.d.team.set_device(None);
         assert_eq!(b.d.control_device_hex(), None);
+    }
+
+    #[test]
+    fn bed_without_a_tmux_server_drops_cleanly() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        const PROBE: &str = "MESIMON_TEST_BED_TMUX_PROBE";
+        if let Some(probe) = std::env::var_os(PROBE) {
+            let b = bed(&[]);
+            let dir = b._dir.path().to_owned();
+            assert!(!dir.join("tmux.sock").exists());
+            drop(b);
+            assert!(!dir.exists());
+            let calls = fs::read_to_string(std::path::PathBuf::from(probe).join("calls")).unwrap();
+            assert!(calls.is_empty(), "dropping a bed without a socket invoked tmux: {calls}");
+            return;
+        }
+
+        let probe = tempfile::tempdir().unwrap();
+        let tmux = probe.path().join("tmux");
+        fs::write(probe.path().join("calls"), "").unwrap();
+        fs::write(
+            &tmux,
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/calls"
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = std::process::Command::new(mesimon_core::exe::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env(PROBE, probe.path())
+            .env("MESIMON_TMUX_BIN", tmux)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+
+    #[test]
+    fn bed_stops_its_tmux_server_on_drop_and_unwind() {
+        use mesimon_backend_tmux::TmuxBackend;
+
+        for unwind in [false, true] {
+            let b = bed(&[]);
+            let dir = b._dir.path().to_owned();
+            let probe_dir = tempfile::tempdir().unwrap();
+            let probe_sock = probe_dir.path().join("probe.sock");
+            b.d.backend.spawn("teardown", &dir, &["sleep".into(), "60".into()]).unwrap();
+            // Keep a link to the socket so unlinking the original cannot hide a leak.
+            std::fs::hard_link(dir.join("tmux.sock"), &probe_sock).unwrap();
+            let probe = TmuxBackend::new(probe_sock, probe_dir.path(), None).unwrap();
+            assert!(probe.server_alive());
+
+            if unwind {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    let _bed = b;
+                    panic!("unwind through the fixture");
+                }));
+                assert!(result.is_err());
+            } else {
+                drop(b);
+            }
+
+            let still_alive = probe.server_alive();
+            if still_alive {
+                probe.kill_server().unwrap();
+            }
+            assert!(!still_alive, "tmux survived fixture teardown (unwind: {unwind})");
+            assert!(!dir.exists());
+        }
     }
 
     /// A sibling's entry in the seat-control object, its keys as it says them.
@@ -23403,7 +23482,6 @@ mod seat_control_tests {
                 }
                 b.d.replay_worktree_waiters(ticket);
             }
-            b.d.backend.kill_server().unwrap();
             assert!(b.d.pending_resumes.is_empty());
             if end == "spawned" {
                 let owed = &b.d.owed[&id];
@@ -23456,7 +23534,6 @@ mod seat_control_tests {
             assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("desk words"));
             b.d.tearing_down.remove(&ticket);
             b.d.replay_worktree_waiters(ticket);
-            b.d.backend.kill_server().unwrap();
             let owed = &b.d.owed[&id];
             assert_eq!(owed.parked.as_ref().unwrap().text, "desk words");
             assert!(owed.phone_grants.is_empty());
@@ -23510,7 +23587,6 @@ mod seat_control_tests {
         ));
         b.d.tearing_down.remove(&ticket);
         b.d.replay_worktree_waiters(ticket);
-        b.d.backend.kill_server().unwrap();
         let owed = &b.d.owed[&id];
         assert_eq!(owed.parked.as_ref().unwrap().text, "phone words");
         assert!(b.d.control_rides(id, owed.receipt_id));
@@ -25110,7 +25186,6 @@ mod seat_control_tests {
             assert_eq!(polled(&mut b, id), vec![frame.clone()]);
             polled_after(&mut b, id, Some(&frame));
             submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
-            b.d.backend.kill_server().unwrap();
             assert_eq!(b.d.board.sessions[0].unsent.is_some(), fail_enter);
             assert_eq!(b.d.owed.contains_key(&id), !fail_enter);
             assert_eq!(heard(&b, b.grant, 11).as_deref(), Some("submitted"));
@@ -25724,9 +25799,6 @@ mod seat_control_tests {
                 assert!(b.d.queued.is_empty());
                 assert_eq!(b.d.board.sessions[0].unsent, expected, "{kind:?} before Y receipt");
                 manual_receipt(&mut b, id, y, accepted);
-                if kind == SessionKind::Codex {
-                    b.d.backend.kill_server().unwrap();
-                }
                 assert_eq!(
                     b.d.board.sessions[0].unsent, expected,
                     "{kind:?} phone={phone} Y accepted={accepted}"
@@ -25771,7 +25843,6 @@ mod seat_control_tests {
         assert_eq!(polled(&mut b, id), std::slice::from_ref(&frame));
         polled_after(&mut b, id, Some(&frame));
         submit_report(&mut b, id, &frame, "dropped", AFTER_STOP);
-        b.d.backend.kill_server().unwrap();
         assert!(b.d.owed[&id].frame.is_none(), "the resend took the paste fallback");
         assert_eq!(b.d.owed[&id].resend_words.as_deref(), Some(PERSON_X));
         let wrapped = format!("<pasted_content id=1>\n{PERSON_X}\n</pasted_content>");
@@ -25799,9 +25870,6 @@ mod seat_control_tests {
             let r = b.d.prompt_session(ticket, PERSON_X.into(), false, false, false, false, None);
             assert!(matches!(r, Response::Ok), "{r:?}");
             manual_receipt(&mut b, id, PERSON_X, false);
-            if kind == SessionKind::Codex {
-                b.d.backend.kill_server().unwrap();
-            }
             saved.push(b.d.board.session(id).unwrap().unsent.clone());
         }
         let x = Some(Unsent { text: PERSON_X.into(), ..Default::default() });
@@ -25819,9 +25887,6 @@ mod seat_control_tests {
             park_manual_ask(&mut b, id, ticket, CROWN_Y);
             assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
             manual_receipt(&mut b, id, CROWN_Y, true);
-            if kind == SessionKind::Codex {
-                b.d.backend.kill_server().unwrap();
-            }
             saved.push(b.d.board.session(id).unwrap().unsent.clone());
         }
         assert_eq!(saved, [Some(bare.clone()), Some(bare)]);
@@ -25961,9 +26026,6 @@ mod seat_control_tests {
                 b.d.prompt_session(ticket, CROWN_Y.into(), false, false, false, false, None);
             assert!(matches!(response, Response::Ok), "{response:?}");
             manual_receipt(&mut b, id, CROWN_Y, false);
-            if kind == SessionKind::Codex {
-                b.d.backend.kill_server().unwrap();
-            }
             b.d.ack_owed(id, Some("another prompt"));
             let saved = b.d.board.session(id).unwrap().unsent_words().unwrap();
             assert_eq!(saved.text, CROWN_Y);
@@ -25990,9 +26052,6 @@ mod seat_control_tests {
             );
             assert!(b.d.queued.is_empty());
             assert_eq!(b.d.board.sessions[0].unsent.as_ref().unwrap().text, PERSON_X);
-            if kind == SessionKind::Codex {
-                b.d.backend.kill_server().unwrap();
-            }
         }
     }
 
@@ -26059,7 +26118,6 @@ mod seat_control_tests {
             b.d.on_codex_snapshots(vec![(id, Some(snapshot(3, "someone-else", None)))]);
             assert_eq!(b.d.board.session(id).unwrap().unsent_words().unwrap().text, PERSON_X);
             b.d.on_codex_snapshots(vec![(id, Some(snapshot(4, observed_turn, Some(receipt))))]);
-            b.d.backend.kill_server().unwrap();
             assert!(b.d.board.session(id).unwrap().unsent.is_none(), "{observed_turn}");
         }
     }
@@ -26077,7 +26135,6 @@ mod seat_control_tests {
         let receipt = Receipt { id: dispatch, outcome: Outcome::Steered, cause: None };
         assert!(apply_steer_receipt(&mut b, id, receipt));
         assert_eq!(b.d.board.sessions[0].unsent.as_ref(), Some(&replacement));
-        b.d.backend.kill_server().unwrap();
     }
 
     #[test]
@@ -26102,7 +26159,6 @@ mod seat_control_tests {
             assert!(rec.codex_dispatch.is_none() && !rec.pending_submit);
             assert_eq!(rec.unsent.as_ref().unwrap().text, PERSON_X);
         }
-        b.d.backend.kill_server().unwrap();
     }
 
     #[test]
@@ -26120,7 +26176,6 @@ mod seat_control_tests {
             };
             b.d.abandon_codex_dispatch(0, id, Some(&receipt));
             assert_eq!(b.d.board.sessions[0].unsent.is_none(), matches_attempt);
-            b.d.backend.kill_server().unwrap();
         }
     }
 
@@ -26133,7 +26188,6 @@ mod seat_control_tests {
         assert!(restored.d.resend_after_restart(id));
         let words = restored.d.owed[&id].parked.as_ref().unwrap();
         assert!(words.brief && words.title && words.text.is_empty());
-        b.d.backend.kill_server().unwrap();
     }
 
     #[test]
@@ -26164,7 +26218,6 @@ mod seat_control_tests {
             assert_eq!(restored.d.board.sessions[0].unsent.is_none(), outcome == Outcome::Steered);
             assert!(!restored.d.resend_after_restart(id));
             assert!(!restored.d.owed.contains_key(&id));
-            b.d.backend.kill_server().unwrap();
         }
     }
 
@@ -26288,9 +26341,6 @@ mod seat_control_tests {
                         restored.d.board.session(id).unwrap().unsent.as_ref().unwrap().text,
                         if occupied { PERSON_X } else { CROWN_Y }
                     );
-                }
-                if kind == SessionKind::Codex {
-                    b.d.backend.kill_server().unwrap();
                 }
             }
         }

@@ -26,11 +26,11 @@ impl Bed {
         };
         paths.ensure_dirs().unwrap();
         let (tx, _rx) = channel();
-        let backend =
-            TmuxBackend::new(dir.path().join("tmux.sock"), &paths.state_dir, None).unwrap();
+        let sock = dir.path().join("tmux.sock");
+        let backend = TmuxBackend::new(sock.clone(), &paths.state_dir, None).unwrap();
         let feed = FeedWriter::open(&paths.activity_log()).unwrap();
         let journal = crate::journal::Journal::open(&paths.daemon_log());
-        let mut d = Daemon::assemble(Seed {
+        let seed = Seed {
             board: Board::with_default_columns(),
             backend,
             journal,
@@ -60,7 +60,8 @@ impl Bed {
             tx,
             self_exe: dir.path().join("mesimon"),
             paths,
-        });
+        };
+        let mut d = Daemon::assemble_for_test(seed, sock);
         let (jobs, rx) = channel();
         d.team = TeamCtx::with_jobs(jobs);
         d.team.set_device(Some(DeviceFile::fresh(

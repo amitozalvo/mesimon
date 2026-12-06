@@ -1487,6 +1487,8 @@ mod tests {
 
     fn fixture(name: &str, sock: &str) -> test_support::Fixture {
         let f = test_support::Fixture::new(name, &tmux_bin().to_string_lossy());
+        // Fixture::drop stops the supervisor, which kills servers on registered
+        // sockets before removing the directory, including during unwinding.
         f.register(&f.dir, None, None, &f.dir.join(sock));
         f
     }
