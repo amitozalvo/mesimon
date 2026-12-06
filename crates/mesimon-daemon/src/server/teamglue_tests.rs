@@ -63,10 +63,10 @@ impl Bed {
         });
         let (jobs, rx) = channel();
         d.team = TeamCtx::with_jobs(jobs);
-        d.team.device = Some(DeviceFile::fresh(
+        d.team.set_device(Some(DeviceFile::fresh(
             "Dana".into(),
             RelayEndpoint::parse("relay.example:9000").unwrap(),
-        ));
+        )));
         let author = DeviceKeys::generate();
         let mut state = TeamState::new(BoardId::random(), Role::Contributor, true, "Amit".into());
         state.pin_owner(author.public(), "Amit".into());
@@ -2327,7 +2327,7 @@ fn missing_columns_wait_across_pages_and_fall_back_at_the_confirmed_head() {
     let restart = |b: &mut Bed| {
         let (jobs, rx) = channel();
         let mut fresh = TeamCtx::with_jobs(jobs);
-        fresh.device = b.d.team.device.take();
+        fresh.set_device(b.d.team.device.clone());
         fresh.sharing_on = true;
         b.d.team = fresh;
         b.jobs = rx;

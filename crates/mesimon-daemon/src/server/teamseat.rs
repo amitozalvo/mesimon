@@ -404,7 +404,7 @@ impl Daemon {
             return err("sign in to the relay first");
         }
         let Some(device) = DeviceId::parse(&device) else { return err("no such computer") };
-        if self.team.device.as_ref().and_then(|d| d.keys()).is_some_and(|k| k.id() == device) {
+        if self.seat_me() == Some(device) {
             return err("release this computer from another of your computers");
         }
         // A computer let go of is no owner of this board any more: a signed

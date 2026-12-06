@@ -1078,8 +1078,7 @@ impl Daemon {
                 };
             }
             LocalAction::Enable => {
-                let Some(device) = self.team.device.as_ref().filter(|d| d.credential.is_some())
-                else {
+                let Some(device) = self.team.device().filter(|d| d.credential.is_some()) else {
                     return fail("sign in to a relay first");
                 };
                 let Some(keys) = device.keys() else {
@@ -1447,8 +1446,7 @@ impl Daemon {
         self.control_follow_starts();
         let identity = self
             .team
-            .device
-            .as_ref()
+            .device()
             .and_then(|d| d.credential.as_ref())
             .map(|c| hex::encode(&c.hash()));
         if identity != self.control.identity {
@@ -1485,7 +1483,7 @@ impl Daemon {
             }
         }
         if self.control.jobs.is_none() && Instant::now() >= self.control.retry {
-            let Some(device) = self.team.device.clone() else {
+            let Some(device) = self.team.device().cloned() else {
                 return;
             };
             let Some(keys) = device.keys() else {
@@ -8000,8 +7998,7 @@ impl Daemon {
             && self.control.identity.is_some()
             && self
                 .team
-                .device
-                .as_ref()
+                .device()
                 .and_then(|d| d.credential.as_ref())
                 .map(|c| hex::encode(&c.hash()))
                 == self.control.identity
@@ -8649,7 +8646,7 @@ impl Daemon {
     }
 
     fn control_seat_board(&self) -> Option<BoardId> {
-        let me = self.team.device.as_ref()?.keys()?.id();
+        let me = self.seat_me()?;
         self.team_state()
             .filter(|s| {
                 s.is_owner()
@@ -8663,7 +8660,7 @@ impl Daemon {
     /// This host's keys, as its Remote Control welcomes a browser with them.
     fn control_host_public(&self) -> Option<DevicePublic> {
         let keys = self.control.keys.as_ref().map(|k| k.public());
-        keys.or_else(|| self.team.device.as_ref()?.keys().map(|k| k.public()))
+        keys.or_else(|| self.team.device()?.keys().map(|k| k.public()))
             .filter(|p| self.control.stored.as_ref().is_none_or(|s| s.host == p.id()))
     }
 
@@ -9697,8 +9694,7 @@ impl Daemon {
         *host_device = Some(me.id().to_hex());
         *host_name = self
             .team
-            .device
-            .as_ref()
+            .device()
             .map(|d| mesimon_core::text::scrub_text(&d.display_name))
             .filter(|n| !n.is_empty());
         let mut hosts: Vec<PeerHost> = self
@@ -9742,10 +9738,9 @@ impl Daemon {
         }
     }
 
-    /// This computer's team device id hex, derived from its keys: read once
-    /// for a whole board, not per card.
+    /// This computer's team device id in the format used by browser projections.
     fn control_device_hex(&self) -> Option<String> {
-        self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id().to_hex())
+        self.seat_me().map(|d| d.to_hex())
     }
 
     /// `control_project_holder` on the person's own seat's board, with this
@@ -17405,10 +17400,10 @@ mod keys_resume_tests {
         let credential = mesimon_team::wire::Credential::generate();
         d.control.identity = Some(hex::encode(&credential.hash()));
         let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
-        d.team.device = Some(DeviceFile {
+        d.team.set_device(Some(DeviceFile {
             credential: Some(credential),
             ..DeviceFile::fresh("host".into(), relay)
-        });
+        }));
         let host = mesimon_team::crypto::DeviceKeys::generate();
         d.control.stored = Some(Stored {
             schema: 1,
@@ -19217,10 +19212,10 @@ mod t1527_remote_awake_tests {
         let credential = mesimon_team::wire::Credential::generate();
         d.control.identity = Some(hex::encode(&credential.hash()));
         let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
-        d.team.device = Some(crate::team::device::DeviceFile {
+        d.team.set_device(Some(crate::team::device::DeviceFile {
             credential: Some(credential),
             ..crate::team::device::DeviceFile::fresh("host".into(), relay)
-        });
+        }));
         let host_keys = mesimon_team::crypto::DeviceKeys::generate();
         let phone_keys = mesimon_team::crypto::DeviceKeys::generate();
         let board_id = BoardId::random();
@@ -19541,11 +19536,11 @@ mod seat_control_tests {
         let credential = mesimon_team::wire::Credential::generate();
         d.control.identity = Some(hex::encode(&credential.hash()));
         let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
-        d.team.device = Some(crate::team::device::DeviceFile {
+        d.team.set_device(Some(crate::team::device::DeviceFile {
             credential: Some(credential),
             ..crate::team::device::DeviceFile::fresh("Studio".into(), relay)
-        });
-        let host = d.team.device.as_ref().unwrap().keys().unwrap();
+        }));
+        let host = d.team.device().unwrap().keys().unwrap();
         let phone = DeviceKeys::generate();
         let grant = BoardId::random();
         let board = BoardId::random();
@@ -19559,7 +19554,7 @@ mod seat_control_tests {
             ObjectId::random(),
         )
         .unwrap();
-        d.control.keys = Some(d.team.device.as_ref().unwrap().keys().unwrap());
+        d.control.keys = Some(d.team.device().unwrap().keys().unwrap());
         d.control.stored = Some(Stored {
             schema: 1,
             board,
@@ -19612,6 +19607,23 @@ mod seat_control_tests {
         // And the relay answered its publish listing the phone (T-1672).
         d.control.effective = Some([phone.id()].into());
         Bed { _dir: dir, d, rx, wires, host, team_board, phone, grant, peer }
+    }
+
+    #[test]
+    fn remote_control_reads_the_current_team_device() {
+        let mut b = bed(&[]);
+        assert_eq!(b.d.control_device_hex(), Some(b.host.id().to_hex()));
+        assert_eq!(b.d.control_seat_board(), Some(b.team_board));
+
+        let relay = b.d.team.device().unwrap().relay.clone();
+        let replacement = crate::team::device::DeviceFile::fresh("Laptop".into(), relay);
+        let replacement_id = replacement.keys().unwrap().id();
+        b.d.team.set_device(Some(replacement));
+        assert_eq!(b.d.control_device_hex(), Some(replacement_id.to_hex()));
+        assert_eq!(b.d.control_seat_board(), None);
+
+        b.d.team.set_device(None);
+        assert_eq!(b.d.control_device_hex(), None);
     }
 
     /// A sibling's entry in the seat-control object, its keys as it says them.

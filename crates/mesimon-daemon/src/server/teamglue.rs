@@ -96,7 +96,8 @@ const TEAMS_OFF: &str = "board sharing is off; start mesimon with MESIMON_TEAMS=
 
 pub(super) struct TeamCtx {
     jobs: Sender<Job>,
-    pub(super) device: Option<DeviceFile>,
+    device: Option<DeviceFile>,
+    device_id: Option<DeviceId>,
     sign_in: Option<PendingSignIn>,
     redeem: Option<(DeviceLock, String)>,
     state: Option<TeamState>,
@@ -267,6 +268,7 @@ impl TeamCtx {
         Self {
             jobs,
             device: None,
+            device_id: None,
             sign_in: None,
             redeem: None,
             state: None,
@@ -332,6 +334,15 @@ impl TeamCtx {
             #[cfg(test)]
             sharing_on: false,
         }
+    }
+
+    pub(super) fn device(&self) -> Option<&DeviceFile> {
+        self.device.as_ref()
+    }
+
+    pub(super) fn set_device(&mut self, device: Option<DeviceFile>) {
+        self.device_id = device.as_ref().and_then(DeviceFile::keys).map(|keys| keys.id());
+        self.device = device;
     }
 
     fn call(&mut self, tag: Tag, request: Request) {
@@ -475,7 +486,7 @@ impl Daemon {
     pub(super) fn team_start(&mut self) {
         self.team.seat_unread = true;
         match Paths::team_device_file().and_then(|p| DeviceFile::load(&p)) {
-            Ok(device) => self.team.device = device,
+            Ok(device) => self.team.set_device(device),
             Err(e) => self.team.error = Some(format!("device file: {e}")),
         }
         match TeamState::load(&self.paths.team_file()) {
@@ -546,7 +557,7 @@ impl Daemon {
     }
 
     fn team_attach_device(&mut self, device: DeviceFile, granted: bool) {
-        self.team.device = Some(device);
+        self.team.set_device(Some(device));
         self.team.error = None;
         self.team.code_required = false;
         self.team.granted = granted;
@@ -689,8 +700,7 @@ impl Daemon {
     // ---- what the snapshot says -------------------------------------------
 
     pub(super) fn team_info(&self) -> TeamInfo {
-        // The keys are a derivation (HKDF, Ed25519, X25519): once a snapshot.
-        let me = self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id());
+        let me = self.seat_me();
         let device = self.team.device.as_ref().map(|d| TeamDevice {
             display_name: d.display_name.clone(),
             relay: d.relay.display(),
@@ -859,7 +869,7 @@ impl Daemon {
         let Some(saved) = saved.filter(|d| d.same_identity(device)) else {
             return err("the saved relay identity changed");
         };
-        self.team.device = Some(saved);
+        self.team.set_device(Some(saved));
         self.team_begin_redeem(lock, code);
         Response::Ok
     }
@@ -904,12 +914,10 @@ impl Daemon {
         // sign-out can no longer be refused, and best effort: it completes
         // here whatever the relay answers, or if it answers nothing. The
         // executor still carries this credential.
-        let me =
-            self.team.device.as_ref().filter(|d| d.credential.is_some()).and_then(|d| d.keys());
-        if let Some(keys) = me {
-            self.team.call(Tag::ReleaseSelf, Request::ReleaseSeatDevice { device: keys.id() });
+        if let Some(device) = self.seat_me().filter(|_| self.team.signed_in()) {
+            self.team.call(Tag::ReleaseSelf, Request::ReleaseSeatDevice { device });
         }
-        self.team.device = None;
+        self.team.set_device(None);
         self.team.boards.clear();
         self.team.error = None;
         self.team.busy = None;
@@ -1277,7 +1285,7 @@ impl Daemon {
         {
             self.team_attach_device(device, registered && code.is_some());
         } else {
-            self.team.device = Some(device);
+            self.team.set_device(Some(device));
         }
         if !registered {
             if let Some(code) = code {
@@ -1342,9 +1350,9 @@ impl Daemon {
             (Tag::SignIn, result) => self.team_finish_sign_in(result),
             (Tag::Redeem, Ok(Wire::Ok)) => {
                 let mut save = Ok(());
-                if let (Some((lock, code)), Some(device)) = (redeem, &mut self.team.device) {
+                if let (Some((lock, code)), Some(device)) = (redeem, self.team.device()) {
                     let updated = DeviceFile { access_code: Some(code), ..device.clone() };
-                    save = lock.save(&updated).map(|()| *device = updated);
+                    save = lock.save(&updated).map(|()| self.team.set_device(Some(updated)));
                 }
                 self.team.redeemed(self.ticks);
                 if let Err(e) = save {
@@ -2092,7 +2100,7 @@ impl Daemon {
         let owner = state.is_owner();
         let notes = !state.notes_withheld;
         let mut objects = self.team_projection();
-        let Some(me) = self.team_me() else { return };
+        let Some(me) = self.seat_me() else { return };
         let seat_owner = state.is_seat_owner(&me);
         let leader = seat_owner && state.is_seat_leader(&me);
         if owner && seat_owner {
@@ -3698,13 +3706,9 @@ impl Daemon {
 // ---- the shared plane (T-1619): keys, taint, columns, tags, attachments ---
 
 impl Daemon {
-    fn team_me(&self) -> Option<DeviceId> {
-        self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id())
-    }
-
     /// This computer is one of the seat's verified owners: the person's own.
     fn team_local_owner(&self) -> bool {
-        match (self.team.state.as_ref(), self.team_me()) {
+        match (self.team.state.as_ref(), self.seat_me()) {
             (Some(state), Some(me)) => state.is_seat_owner(&me),
             _ => false,
         }
@@ -3934,7 +3938,7 @@ impl Daemon {
     /// a ticket whose key names no number of its own is left to the owner
     /// that made it.
     fn team_keys_tick(&mut self) {
-        let Some(me) = self.team_me() else { return };
+        let Some(me) = self.seat_me() else { return };
         let Some(state) = self.team.state.as_ref() else { return };
         if state.awaiting_repo.is_some() || state.link_sas.is_some() || state.needs_rejoin {
             return;
@@ -5443,7 +5447,7 @@ mod tests {
         let state = TeamState::load(&d.paths.team_file()).unwrap();
         let board = store::load(&d.paths).unwrap().board;
         let (mut team, jobs) = signed_in(None);
-        team.device = device;
+        team.set_device(device);
         team.state = state;
         d.team = team;
         d.board = board;
@@ -5676,11 +5680,11 @@ mod tests {
         let (jobs, rx) = channel();
         let mut team = TeamCtx::with_jobs(jobs);
         let relay = RelayEndpoint::parse("relay.example:9000").unwrap();
-        team.device = Some(DeviceFile {
+        team.set_device(Some(DeviceFile {
             credential: Some(Credential::generate()),
             access_code: code.map(Into::into),
             ..DeviceFile::fresh("Dana".into(), relay)
-        });
+        }));
         (team, rx)
     }
 

@@ -787,7 +787,7 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
         d.board.tickets = store::load(&before.paths).unwrap().board.tickets;
         d.board.sessions = before.board.sessions.clone();
         d.control.stored = before.control.stored.take();
-        d.team.device = before.team.device.take();
+        d.team.set_device(before.team.device().cloned());
         d.recover_answers();
         d.drain_hand_answers();
         assert!(d.mod_unhanded(sid).is_empty());

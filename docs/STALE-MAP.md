@@ -60844,3 +60844,20 @@ refused) and `review_delivery::an_older_agents_target_is_never_written_and_its_o
 with the target, a null one and none, all returning the receipt; changed reason, options, why,
 kind or link under that id refused). Kept as
 decided: `stale` and its goldens, its recovery road and its readers.
+
+## Cache this computer's team device ID (T-1771, 2026-12-06)
+
+The thirteenth simplify pass found repeated key derivation on seat and Remote Control reads.
+The installed device's seed determines its ID, so `TeamCtx::set_device` computes it when the
+file is installed or replaced and clears it on sign-out. Startup, adoption from another local
+daemon, sign-in and redemption all use that setter. Linking and releasing another computer
+change seat membership independently of this computer's identity.
+
+`seat_me` supplies the cached ID for local ownership, sibling and holder lookups, and Remote
+Control's serving checks and browser projections. Signing and key agreement still use the
+device keys. A regression test replaces the local identity on a paired board, checks that the
+new ID drops the old seat association, and verifies that clearing the identity clears the ID.
+
+`cargo ut` passed 4,994 tests (99 marked ignored). The `team_*`, `relay_sign_in`,
+`mesophon_multihost`, `phase1_contract` and `phase2_answers` e2es passed 14 tests (five marked
+ignored). Both fixture audits were clean.

@@ -137,13 +137,7 @@ impl Daemon {
         use HandAuthority::*;
         if self.control.stored.is_none()
             && DeviceId::parse(&origin.host).is_some_and(|host| {
-                self.control.retired.is_some_and(|r| r.host == host)
-                    || self
-                        .team
-                        .device
-                        .as_ref()
-                        .and_then(|d| d.keys())
-                        .is_some_and(|k| k.id() == host)
+                self.control.retired.is_some_and(|r| r.host == host) || self.seat_me() == Some(host)
             })
         {
             return Revoked;

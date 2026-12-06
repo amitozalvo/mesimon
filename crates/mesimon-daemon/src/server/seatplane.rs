@@ -70,8 +70,8 @@ fn holds_ticket(b: &worktree::Binding) -> bool {
 }
 
 impl Daemon {
-    fn seat_me(&self) -> Option<DeviceId> {
-        self.team.device.as_ref().and_then(|d| d.keys()).map(|k| k.id())
+    pub(in crate::server) fn seat_me(&self) -> Option<DeviceId> {
+        self.team.device_id
     }
 
     /// The other computers of this computer's own seat, by device id hex.
