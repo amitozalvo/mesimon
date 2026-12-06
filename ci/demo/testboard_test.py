@@ -81,7 +81,7 @@ class Scenario(unittest.TestCase):
         # The batch is one agent's two decisions with nothing else open, so
         # answering the second offers to send both.
         self.assertEqual(kinds, {"Catalogue": ["decision", "decision"],
-                                 "Proof": ["question", "step", "notice"], "B": ["plain"]})
+                                 "Proof": ["question", "step", "step", "notice"], "B": ["plain"]})
         self.assertFalse(any(t.get("crown") for t in sc["ticket"]),
                          "a crowned ticket's ask goes to the crown, not the person")
         for name, want in kinds.items():

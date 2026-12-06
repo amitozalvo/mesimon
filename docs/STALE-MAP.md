@@ -60994,12 +60994,16 @@ The four kinds now describe what the person can send. The serialized
 step case, both claude-opus-5-5 and gpt-6.2-astra (high) received and repeated
 ISS-7149. On the blind mixed request, Opus raised question, decision, step.
 Astra raised question, decision, decision, step, step. Both repeated the ID
-sent through the question. All four live cases passed on the first run.
+sent through the question. PH8 proved the new wire behavior by sending an
+`answer` on a `step`. PH9 checked the mixed request only after the change.
+All four live cases passed on the first run.
 
 Workspace build and unit suite passed (5,008 passed, 99 ignored), including
 the paired hand actions and unsafe-input edit. The selected e2es passed
 338/338, including all three phase-2 answer e2es. Mesophon passed 324 JS tests
 and 154/154 browser cases. The offline demo passed all three checks.
+All 51 tests in `ci/demo/testboard_test.py` passed with the proof ticket’s
+approval and value-fetch steps in raise order. The file also passed `py_compile`.
 Inspected the step rows at 80×24 and 120×30 and the written field at 120×30.
 Regenerating `step_two_120x30` reproduced the original buffer: that fixture
 shows a focused transcript hand with the answer sheet folded.
