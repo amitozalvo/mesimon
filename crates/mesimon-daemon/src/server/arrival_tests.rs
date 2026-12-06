@@ -573,3 +573,44 @@ fn a_released_arrival_only_moves_the_card_right() {
     assert!(b.d.release_arrivals(), "the hold went");
     assert_eq!(column(&b), "DONE");
 }
+
+/// The simbly board's crown (T-1779): a merge and a deployment on a PR the
+/// crown ran `glab mr` on take an ordinary ticket on, never the crown out
+/// of its standing column, and nothing is held for it either.
+#[test]
+fn the_crown_is_never_pulled_or_held_by_a_forge_arrival() {
+    for crowned in [false, true] {
+        let mut b = forge_bed("crown", "h1");
+        b.d.board.ticket_mut(b.worker).unwrap().column = "REVIEW".into();
+        quiet(&mut b);
+        if crowned {
+            b.d.board.crown = Some(b.worker);
+        }
+        let open = vec![pr(1, PrState::Open, "h1", &[])];
+        let merged = vec![pr(1, PrState::Merged, "h1", &[])];
+        assert_eq!(arrive(&mut b, &open, merged.clone()), !crowned);
+        let deployed = vec![pr(1, PrState::Merged, "h1", &["production"])];
+        assert_eq!(arrive(&mut b, &merged, deployed), !crowned);
+        assert_eq!(column(&b), if crowned { "REVIEW" } else { "PRODUCTION" });
+        assert!(b.d.forge.deferred.is_empty());
+    }
+}
+
+/// What the crown ran a forge command on is a worker's, not its own; what
+/// its `Summary` names stays its own (T-1779).
+#[test]
+fn the_crowns_acts_on_workers_prs_are_not_named_on_it() {
+    let mut b = forge_bed("crown-named", "h1");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_7","name":"Bash","input":{"command":"gh pr review 43 --approve"}}]}}"#;
+    let result = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_7","content":""}]}}"#;
+    std::fs::write(&path, format!("{call}\n{result}\n")).unwrap();
+    let w = b.worker;
+    b.d.costs.learn(w, &path.display().to_string(), crate::cost::Reader::Claude, false);
+    b.d.costs.apply(crate::cost::scan(b.d.costs.jobs(), 1));
+    assert!(!b.d.costs.acted_entries(w).is_empty(), "the act was read");
+    assert!(!b.d.named_prs(w).theirs.is_empty(), "an ordinary ticket names it");
+    b.d.board.crown = Some(w);
+    assert!(b.d.named_prs(w).theirs.is_empty(), "the crown's acts are the workers'");
+}

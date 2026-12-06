@@ -14614,7 +14614,9 @@ impl Daemon {
         use mesimon_core::forge::same_url;
         let repo = self.ticket_repo(id);
         let summary = self.summary_prs_of(id);
-        let acted = self.costs.acted_entries(id);
+        // The crown's acts are on workers' PRs, not its own (T-1779): only
+        // what a `Summary` names binds there.
+        let acted = if self.board.is_crowned(id) { Vec::new() } else { self.costs.acted_entries(id) };
         let acted = acted.iter().filter_map(|e| entry_url(e, repo.as_ref()));
         let mut created: Vec<String> = Vec::new();
         for url in self.costs.opened_urls(id) {
@@ -25261,6 +25263,12 @@ impl Daemon {
     /// reason to take it back.
     fn forge_arrival(&mut self, t: ulid::Ulid, edge: &crate::forge::Edge, released: bool) -> bool {
         use mesimon_core::board::Arrival;
+        // The crown coordinates the board from its standing column; the
+        // workers' PRs it runs a forge command on are not its work, so no
+        // arrival pulls it out, moves or defers (T-1779).
+        if self.board.is_crowned(t) {
+            return false;
+        }
         let Some(from) = self.board.ticket(t).map(|x| x.column.clone()) else { return false };
         let stay = if released { None } else { self.arrival_stay(t) };
         let (dest, held) = {
