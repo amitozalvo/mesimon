@@ -65,7 +65,8 @@ impl Daemon {
         if self.worktrees_barred {
             return Err(self.barred_message("worktrees"));
         }
-        if self.terminal_opening(id)
+        if self.recutting(id)
+            || self.terminal_opening(id)
             || b.status != BindingStatus::Attached
             || self.pending_teardown.iter().any(|t| t.ticket == id)
         {
@@ -160,7 +161,7 @@ impl Daemon {
         let candidates: Vec<_> = self
             .column_evictions
             .iter()
-            .filter(|(id, e)| e.due <= now && !self.tearing_down.contains(id))
+            .filter(|(id, e)| e.due <= now && !self.tree_busy(id))
             .map(|(id, _)| *id)
             .collect();
         for id in candidates {
@@ -206,7 +207,7 @@ impl Daemon {
             self.column_evictions.iter().filter(|(_, e)| e.probing).map(|(id, _)| *id).collect();
         let mut changed = false;
         for id in probing {
-            if self.tearing_down.contains(&id) {
+            if self.tree_busy(&id) {
                 continue;
             }
             if !self.eviction_eligible(id) {
@@ -417,6 +418,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, id, _rx) = bed(dir.path());
         let leg = |name: &str, base_oid: &str| worktree::RepoBinding {
+            recut: None,
             name: name.into(),
             base: "main".into(),
             default_base: String::new(),

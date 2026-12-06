@@ -142,6 +142,7 @@ mod peer;
 mod person_hands;
 mod pr_preview;
 mod proposals;
+mod recut;
 mod responsive;
 #[cfg(test)]
 mod same_column_move_tests;
@@ -604,6 +605,7 @@ fn sample_terms(
 /// The board-wide worker returns the refs and remotes it resolved alongside
 /// the flags, so the writer can fold saved PRs into the very first sample.
 struct WorktreeSample {
+    recut: Option<recut::Proposal>,
     gen: u64,
     seq: u64,
     base: Option<String>,
@@ -697,6 +699,7 @@ enum Msg {
     ClientGone(Arc<Mutex<UnixStream>>),
     /// Board-wide flags, stamped with the generation and the sample's start sequence.
     WorktreeFlags(WorktreeSample),
+    RecutDone(recut::Completed),
     /// A forge pass landed (T-739): the generation it was asked under, and
     /// what it found.
     /// Daemon-owned Remote Control keep-awake state changed (T-1527).
@@ -1096,6 +1099,7 @@ pub struct Daemon {
     /// observation; a later merge/flag refresh must not erase its delivery.
     merge_target_gen: u64,
     /// A worker is out sampling the flags: the tick asks for no second one.
+    standing: recut::Standing,
     wt_inflight: bool,
     /// The train waits for sibling branches to be judged against the new base.
     wt_refresh_pending: bool,
@@ -1784,6 +1788,22 @@ pub fn run(paths: Paths) -> Result<()> {
     // recovery verifies.
     let (mut worktrees, wt_notices, worktrees_barred) = worktree::load_or_recover(&paths);
     notices.extend(wt_notices);
+    if !worktrees_barred {
+        let mut recovered = false;
+        for binding in worktrees.values_mut().filter(|b| b.pending_recut()) {
+            for leg in binding.legs(&paths.repo_root, "") {
+                if let Some(cut) = &leg.recut {
+                    if let Some(adopt) = leg.settle_cut(&binding.branch, cut, false) {
+                        binding.record_cut(&leg.name, None, adopt.then_some(&cut.to));
+                        recovered = true;
+                    }
+                }
+            }
+        }
+        if recovered {
+            worktree::save_bindings(&paths, &worktrees)?;
+        }
+    }
     let mut wt_changed = worktree::reconcile_interrupted(&paths.repo_root, &mut worktrees);
     for b in worktrees.values_mut() {
         // A leg gone is the binding evicted (T-368): `provision_existing`
@@ -2161,6 +2181,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::CostScanned(_) => "costs scanned".into(),
             Msg::GitSampled(..) => "git sampled".into(),
             Msg::ClientGone(_) => "client gone".into(),
+            Msg::RecutDone(..) => "worktree update".into(),
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgePrepared(..) => "forge prepared".into(),
@@ -2250,6 +2271,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::CostScanned(done) => d.on_cost_scanned(done),
             Msg::GitSampled(sample, fetched) => d.on_git_sampled(sample, fetched),
             Msg::ClientGone(stream) => d.on_client_gone(&stream),
+            Msg::RecutDone(done) => d.end_recut(done),
             Msg::WorktreeFlags(sample) => {
                 d.on_worktree_flags(sample);
                 if !d.wt_refresh_pending {
@@ -2692,6 +2714,7 @@ impl Daemon {
             wt_conflicts: Vec::new(),
             wt_gen: 0,
             merge_target_gen: 0,
+            standing: Default::default(),
             wt_inflight: false,
             wt_refresh_pending: false,
             wt_seq: 0,
@@ -11810,6 +11833,7 @@ impl Daemon {
                 });
                 let road = match (held_for_person, deliver) {
                     (true, _) => AskRoad::HeldForPerson,
+                    (false, _) if self.recutting(target) => AskRoad::Queued,
                     (false, Deliver::Now) => AskRoad::SentNow,
                     (false, Deliver::Immediately) => AskRoad::SentImmediately,
                     (false, Deliver::Idle) => AskRoad::Queued,
@@ -12310,6 +12334,9 @@ impl Daemon {
                 // the forge's refusal here, and the feed lost the attempt.
                 // Before refusing, read this branch if the board is still
                 // refreshing or the last sample had it behind (T-1183).
+                if self.recutting(target) {
+                    return Response::Err { message: "worktree is busy".into() };
+                }
                 if self.wt_refresh_pending
                     || self.merge_state_word(target).as_deref() == Some("needs_rebase")
                 {
@@ -13396,6 +13423,9 @@ impl Daemon {
     /// its activity row names (T-1320).
     fn crown_wake_blocked(&self, crown: ulid::Ulid) -> Option<crownwake::WakeHold> {
         use crownwake::WakeHold;
+        if self.recutting(crown) {
+            return Some(WakeHold::Busy);
+        }
         if self.queued.iter().any(|q| q.ticket == crown && q.by.is_none()) {
             return Some(WakeHold::PersonAsk);
         }
@@ -14607,7 +14637,7 @@ impl Daemon {
     /// wait no read will ever end. A cached reading asks the ledger alone:
     /// a URL its pass has not reached yet is a held line a snapshot late.
     fn opened_unread(&self, id: ulid::Ulid, live: bool, read: Reading) -> Option<bool> {
-        if self.tearing_down.contains(&id) {
+        if self.tree_busy(&id) {
             return Some(false);
         }
         // Every ticket that names a PR is asked about now (T-859), a
@@ -14731,7 +14761,7 @@ impl Daemon {
         };
         visit(&self.paths.repo_root);
         for (t, b) in &self.worktrees {
-            if b.branch.is_empty() || self.tearing_down.contains(t) {
+            if b.branch.is_empty() || self.tree_busy(t) {
                 continue;
             }
             for leg in self.binding_legs(b) {
@@ -15926,9 +15956,10 @@ impl Daemon {
                     }
                     // How the init script went, while it went wrong (T-614);
                     // else a leg whose sample failed (T-754).
-                    BindingStatus::Attached => {
-                        b.init.as_ref().and_then(|r| r.detail()).or_else(|| self.leg_trouble(tid))
-                    }
+                    BindingStatus::Attached => self
+                        .recut_detail(*tid)
+                        .or_else(|| b.init.as_ref().and_then(|r| r.detail()))
+                        .or_else(|| self.leg_trouble(tid)),
                     _ => None,
                 }
             }),
@@ -17687,7 +17718,7 @@ impl Daemon {
             return false;
         }
         let Some(b) = self.worktrees.get(&id) else { return false };
-        if b.branch.is_empty() {
+        if b.branch.is_empty() || b.pending_recut() {
             return false;
         }
         self.unlanded_leg(id, b, false).is_none()
@@ -17784,7 +17815,7 @@ impl Daemon {
         merged: impl FnOnce() -> bool,
         given_up: bool,
     ) -> bool {
-        tip == leg.base_oid
+        !leg.touched(&tip)
             || merged()
             || self.landed_beyond_ancestry(id, leg, tip)
             || (given_up && self.leg_given_up(id, &leg.repo, &leg.base_oid, tip).is_some())
@@ -17796,7 +17827,7 @@ impl Daemon {
         // branch has work of its own: a tip still at its cut lands
         // nothing, whatever PR names it (T-796).
         if let Some(Some(_)) = self.forge.remotes.get(&leg.repo) {
-            if tip != leg.base_oid && self.forge.merged_at(id, &leg.repo, tip).is_some() {
+            if leg.touched(&tip) && self.forge.merged_at(id, &leg.repo, tip).is_some() {
                 return true;
             }
         }
@@ -18025,6 +18056,9 @@ impl Daemon {
     }
 
     fn set_workspace(&mut self, id: ulid::Ulid, workspace: Option<WorkspaceStrategy>) -> Response {
+        if self.recutting(id) {
+            return Response::Err { message: "worktree is busy".into() };
+        }
         if self.board.ticket(id).is_none() {
             return no_such_ticket();
         }
@@ -18195,6 +18229,9 @@ impl Daemon {
     /// The merge key (M4): preflight in memory; merge only when clean; never
     /// resolve conflicts — that is MergeToAgent's job.
     fn merge_ticket(&mut self, id: ulid::Ulid, by: &Principal) -> Response {
+        if self.recutting(id) {
+            return Response::Err { message: "worktree is busy".into() };
+        }
         self.attempt_merge(id, by, &mut None)
     }
 
@@ -18302,7 +18339,7 @@ impl Daemon {
         // Truth: there is nothing to merge yet (dogfood 2026-08-30).
         let touched = legs.iter().any(|leg| {
             let tip = worktree::branch_tip(&leg.repo, &branch);
-            !tip.is_empty() && tip != leg.base_oid
+            !tip.is_empty() && leg.touched(&tip)
         });
         if !touched {
             return Response::Merge {
@@ -19299,7 +19336,7 @@ impl Daemon {
                 (
                     *t,
                     mesimon_core::train::WtFlags {
-                        attached: b.status == BindingStatus::Attached,
+                        attached: b.status == BindingStatus::Attached && !self.recutting(*t),
                         ahead: self.wt_agg.get(t).map_or(0, |a| a.ahead),
                         merged: self.wt_agg.get(t).is_some_and(|a| a.merged),
                         needs_rebase: self.wt_agg.get(t).is_some_and(|a| a.needs_rebase),
@@ -20010,6 +20047,7 @@ impl Daemon {
         // and the relaunch waits for idle: sent now at a working pane, the
         // words queue behind the turn instead of landing on the old tier.
         let queued = queued
+            || self.recutting(ticket)
             || matches!(seat, QueuedSeat::Pane(id) if self.board.session(id).is_some_and(|r| r.agy_starting()))
             || matches!(seat, QueuedSeat::Pane(id) if self.tier_owed(id) && !self.session_at_rest(id));
         // Blank in, nothing out: an empty paste would press Enter on a turn
@@ -21255,7 +21293,7 @@ impl Daemon {
         let reaping = self.crown_checkout_reaping();
         for i in self.queue_order() {
             let ticket = self.queued[i].ticket;
-            if held_tickets.contains(&ticket) {
+            if self.recutting(ticket) || held_tickets.contains(&ticket) {
                 continue;
             }
             // A held ask (T-413) is a person's to send; it neither goes nor
@@ -22038,6 +22076,9 @@ impl Daemon {
     }
 
     fn send_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
+        if self.recutting(ticket) {
+            return Response::Err { message: "worktree is busy".into() };
+        }
         let Some(i) = self.queued.iter().position(|q| q.ticket == ticket) else {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
@@ -22445,7 +22486,7 @@ impl Daemon {
     fn reclaim_on_archive(&mut self, id: ulid::Ulid) {
         let Some(b) = self.worktrees.get(&id) else { return };
         // One outstanding check per binding, including across repeated samples.
-        if self.pending_teardown.iter().any(|t| t.ticket == id) || self.tearing_down.contains(&id) {
+        if self.pending_teardown.iter().any(|t| t.ticket == id) || self.tree_busy(&id) {
             return;
         }
         // The teardown worker checks landing before the writer releases the tree.
@@ -23464,7 +23505,7 @@ impl Daemon {
                     // One flight per tree: a second ask (a delete after an
                     // archive) waits for the first to land and is judged
                     // against what is left.
-                    && !self.tearing_down.contains(&t.ticket)
+                    && !self.tree_busy(&t.ticket)
             })
             .map(|(i, _)| i)
             .collect();
@@ -23900,10 +23941,7 @@ impl Daemon {
         match strategy {
             WorkspaceStrategy::SharedCheckout => Ok(Some(self.paths.repo_root.clone())),
             WorkspaceStrategy::AdoptExisting => match self.worktrees.get(&ticket) {
-                Some(b)
-                    if b.status == BindingStatus::Attached
-                        && !self.tearing_down.contains(&ticket) =>
-                {
+                Some(b) if b.status == BindingStatus::Attached && !self.tree_busy(&ticket) => {
                     Ok(Some(b.path.clone()))
                 }
                 _ => Err("no worktree bound to this ticket — adopt one first".into()),
@@ -23922,7 +23960,7 @@ impl Daemon {
                 // On a workspace root (repositories nested one level under
                 // it) the provision cuts one worktree per nested repo
                 // (T-368, `queue_provision` asks the census).
-                if self.tearing_down.contains(&ticket) {
+                if self.tree_busy(&ticket) {
                     // The tree is being removed on a worker (T-561): the
                     // binding still reads `Attached`, but its directory is
                     // going. Park; `on_torn_down` provisions afresh.
@@ -24337,7 +24375,7 @@ impl Daemon {
             .worktrees
             .keys()
             .copied()
-            .filter(|t| only.is_none_or(|o| o == *t) && !self.tearing_down.contains(t))
+            .filter(|t| only.is_none_or(|o| o == *t) && !self.flags_busy(t))
             .collect();
         for t in tickets {
             let b = &self.worktrees[&t];
@@ -24361,6 +24399,7 @@ impl Daemon {
                     .map(|_| leg.base_oid.clone())
                     .unwrap_or_default();
                 let input = worktree::FlagInput {
+                    recut: leg.recut.clone(),
                     ticket: t,
                     branch: branch.clone(),
                     base_oid: leg.base_oid.clone(),
@@ -24412,7 +24451,7 @@ impl Daemon {
     /// `m` reads git at the press. Absorbed for that ticket alone, as its
     /// own look is, under a number no older sample outranks.
     fn refresh_ticket_flags(&mut self, ticket: ulid::Ulid) {
-        if self.tearing_down.contains(&ticket)
+        if self.tree_busy(&ticket)
             || (!self.base_known_for(ticket) && self.worktree_base().is_none())
         {
             return;
@@ -24519,7 +24558,7 @@ impl Daemon {
     /// and every crown wake for it would wait `FORGE_WAIT_MS`.
     fn forge_names(&self, ticket: ulid::Ulid) -> bool {
         self.board.ticket(ticket).is_some()
-            && !self.tearing_down.contains(&ticket)
+            && !self.tree_busy(&ticket)
             && (self.worktrees.get(&ticket).is_some_and(|b| !b.branch.is_empty())
                 || self.forge.sets.get(&ticket).is_some_and(|set| !set.is_empty())
                 || !self.named_prs(ticket).is_empty())
@@ -24648,7 +24687,7 @@ impl Daemon {
             missing.insert(root.clone(), self.base_branch.clone().unwrap_or_default());
         }
         for (ticket, binding) in &self.worktrees {
-            if binding.branch.is_empty() || self.tearing_down.contains(ticket) {
+            if binding.branch.is_empty() || self.tree_busy(ticket) {
                 continue;
             }
             for leg in self.binding_legs(binding) {
@@ -24715,7 +24754,7 @@ impl Daemon {
         for (t, b) in &self.worktrees {
             if b.branch.is_empty()
                 || settled_archives.contains(t)
-                || self.tearing_down.contains(t)
+                || self.tree_busy(t)
                 || only.is_some_and(|o| !o.contains(t))
             {
                 continue;
@@ -24733,7 +24772,7 @@ impl Daemon {
         for t in rest {
             if asked.contains(&t)
                 || settled_archives.contains(&t)
-                || self.tearing_down.contains(&t)
+                || self.tree_busy(&t)
                 || only.is_some_and(|o| !o.contains(&t))
             {
                 continue;
@@ -25758,6 +25797,8 @@ impl Daemon {
         let base = self.worktree_base_cached();
         let parsed: Vec<std::path::PathBuf> = self.forge.remotes.keys().cloned().collect();
         let prs = self.through_prs();
+        let candidates = self.standing_candidates();
+        let selected = self.configured_worktree_base();
         let mut queries = self.wt_queries(false, None);
         let uncached = self.uncached_upstreams(&queries);
         self.off_writer(move || {
@@ -25778,7 +25819,9 @@ impl Daemon {
                 }
             }
             let repos = worktree::compute_repo_flags(&queries);
-            Msg::WorktreeFlags(WorktreeSample { gen, seq, base, remotes, repos })
+            let recut =
+                candidates.into_iter().find_map(|c| c.inspect(&repos, selected.as_deref(), prs));
+            Msg::WorktreeFlags(WorktreeSample { recut, gen, seq, base, remotes, repos })
         });
     }
 
@@ -25827,6 +25870,9 @@ impl Daemon {
             return;
         }
         let changed = self.absorb_worktree_flags(sample.repos, sample.seq, None);
+        if let Some(p) = sample.recut {
+            self.begin_recut(p);
+        }
         // A merge that lands after the archive (a PR squashed later, a
         // `git merge` by hand) is one only the sample can see (T-481).
         self.reclaim_archived();
@@ -26524,7 +26570,7 @@ impl Daemon {
         // the same branch where it survived, a fresh one off the base where
         // `branch -d` took it — and the wake is parked behind the build.
         if !cwd.is_dir()
-            || self.tearing_down.contains(&ticket)
+            || self.tree_busy(&ticket)
             || self.worktrees.get(&ticket).is_some_and(|b| {
                 matches!(
                     b.status,
@@ -27208,7 +27254,7 @@ impl Daemon {
                     std::path::PathBuf::from(rec.cwd.clone()),
                     rec.ticket,
                 );
-                if self.tearing_down.contains(&ticket) {
+                if self.tree_busy(&ticket) {
                     return Response::Err {
                         message: "worktree is being removed — try again when ready".into(),
                     };
@@ -27590,6 +27636,9 @@ impl Daemon {
     ) -> Response {
         if self.responsive.opening.is_some() {
             return Response::Err { message: "a terminal is already opening".into() };
+        }
+        if ticket.is_some_and(|id| self.recutting(id)) {
+            return Response::Err { message: "worktree is busy".into() };
         }
         if ticket.is_some_and(|id| self.tearing_down.contains(&id)) {
             return Response::Err {
@@ -30710,6 +30759,7 @@ mod done_gate_leg_tests {
         );
         b.repos = vec![
             worktree::RepoBinding {
+                recut: None,
                 name: "api".into(),
                 base: "main".into(),
                 default_base: String::new(),
@@ -30717,6 +30767,7 @@ mod done_gate_leg_tests {
                 branch_oid: api_tip,
             },
             worktree::RepoBinding {
+                recut: None,
                 name: "web".into(),
                 base: "main".into(),
                 default_base: String::new(),
@@ -31161,6 +31212,7 @@ mod landing_tests {
         );
         for name in ["api", "web"] {
             b.repos.push(worktree::RepoBinding {
+                recut: None,
                 name: name.into(),
                 base: "main".into(),
                 default_base: "main".into(),
@@ -32046,6 +32098,7 @@ mod crown_checkout_tests {
                     status: status.clone(),
                     locked: false,
                     repos: Vec::new(),
+                    recut: None,
                     init: None,
                 },
             );

@@ -102,6 +102,7 @@ fn a_pull_request_workspace_names_the_legs_that_need_a_local_merge() {
     );
     for name in ["", "api"] {
         binding.repos.push(RepoBinding {
+            recut: None,
             name: name.into(),
             base: "main".into(),
             default_base: "main".into(),
@@ -344,6 +345,7 @@ echo '[{"number":17,"state":"MERGED","headRefName":"msmn/worker","headRefOid":"o
         let base = read(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
         run(&repo, &["worktree", "add", "-qb", branch, path.join(name).to_str().unwrap()]);
         binding.repos.push(RepoBinding {
+            recut: None,
             name: name.into(),
             base: "main".into(),
             default_base: "main".into(),

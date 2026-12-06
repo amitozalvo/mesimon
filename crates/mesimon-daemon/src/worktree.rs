@@ -20,10 +20,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::Paths;
 
+mod recut;
+pub use recut::Recut;
+
 /// Local-only binding record (12 §12.10.1: path/status/oids never travel with
 /// the ticket). Persisted as `worktrees.json` in the state dir.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recut: Option<Recut>,
     pub path: PathBuf,
     pub branch: String,
     pub base_oid: String,
@@ -51,6 +56,8 @@ pub struct Binding {
 /// branch its checkout was on when the leg was cut — that leg's base.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recut: Option<Recut>,
     /// `""` is the root repository; otherwise the census name (`api`).
     pub name: String,
     pub base: String,
@@ -68,6 +75,7 @@ pub struct RepoBinding {
 /// whether a binding is a workspace one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leg {
+    pub recut: Option<Recut>,
     /// `""` is the root.
     pub name: String,
     pub repo: PathBuf,
@@ -95,6 +103,7 @@ impl Binding {
             status,
             locked: false,
             repos: Vec::new(),
+            recut: None,
             init: None,
         }
     }
@@ -128,6 +137,7 @@ impl Binding {
     ) -> Vec<Leg> {
         if !self.is_workspace() {
             return vec![Leg {
+                recut: self.recut.clone(),
                 name: String::new(),
                 repo: repo_root.to_path_buf(),
                 path: self.path.clone(),
@@ -139,6 +149,7 @@ impl Binding {
         self.repos
             .iter()
             .map(|r| Leg {
+                recut: r.recut.clone(),
                 name: r.name.clone(),
                 repo: if r.name.is_empty() {
                     repo_root.to_path_buf()
@@ -295,6 +306,7 @@ pub fn rebuild_from_disk(repo: &Path, worktrees_root: &Path) -> Bindings {
                 status,
                 locked: row.locked_reason.is_some(),
                 repos: Vec::new(),
+                recut: None,
                 init: None,
             },
         );
@@ -333,6 +345,7 @@ pub fn rebuild_from_disk(repo: &Path, worktrees_root: &Path) -> Bindings {
                 status: BindingStatus::Attached,
                 locked: row.locked_reason.is_some(),
                 repos: Vec::new(),
+                recut: None,
                 init: None,
             });
             if b.repos.is_empty() && root_found.contains(&ticket) {
@@ -340,6 +353,7 @@ pub fn rebuild_from_disk(repo: &Path, worktrees_root: &Path) -> Bindings {
                 // recovered, judged against the branch the meta stands on.
                 let root_base = checked_out(repo).map(|(b, _)| b).unwrap_or_else(|_| base.clone());
                 b.repos.push(RepoBinding {
+                    recut: None,
                     name: String::new(),
                     base: root_base,
                     default_base: base.clone(),
@@ -348,6 +362,7 @@ pub fn rebuild_from_disk(repo: &Path, worktrees_root: &Path) -> Bindings {
                 });
             }
             b.repos.push(RepoBinding {
+                recut: None,
                 name: name.clone(),
                 base: child_base.clone(),
                 default_base: default_branch(&child).unwrap_or_else(|_| child_base.clone()),
@@ -466,9 +481,9 @@ pub fn ensure_root(paths: &Paths) -> Result<PathBuf> {
 }
 
 #[derive(Debug)]
-struct GitFailure {
+pub(crate) struct GitFailure {
     verb: String,
-    stderr: String,
+    pub(crate) stderr: String,
     directory: PathBuf,
 }
 
@@ -745,6 +760,7 @@ pub fn provision(
         status: BindingStatus::Attached,
         locked: false,
         repos: Vec::new(),
+        recut: None,
         init: None,
     })
 }
@@ -776,6 +792,7 @@ fn adopt_interrupted(
         status: BindingStatus::Attached,
         locked: false,
         repos: Vec::new(),
+        recut: None,
         init: None,
     })
 }
@@ -942,6 +959,7 @@ pub fn provision_workspace(
         }
         added.push((repo.clone(), wt));
         repos.push(RepoBinding {
+            recut: None,
             name: name.clone(),
             base: base.clone(),
             default_base: default_base.clone(),
@@ -961,6 +979,7 @@ pub fn provision_workspace(
         status: BindingStatus::Attached,
         locked: false,
         repos,
+        recut: None,
         init: None,
     })
 }
@@ -1009,7 +1028,7 @@ pub fn reconcile_interrupted(repo: &Path, bindings: &mut Bindings) -> bool {
                     let _ = remove(&leg.repo, &leg.path);
                 }
                 let tip = branch_tip(&leg.repo, &b.branch);
-                if !tip.is_empty() && tip == leg.base_oid {
+                if !tip.is_empty() && !leg.touched(&tip) {
                     let _ = delete_branch(&leg.repo, &b.branch, true);
                 }
             }
@@ -1624,6 +1643,7 @@ pub fn content_merged(repo: &Path, branch: &str, target: &str, tip_time: u64) ->
 /// patch scan runs only when a tip has actually moved (T-267).
 #[derive(Debug, Clone)]
 pub struct FlagInput {
+    pub recut: Option<Recut>,
     pub ticket: ulid::Ulid,
     pub branch: String,
     pub base_oid: String,
@@ -1933,9 +1953,13 @@ fn compute_flags_on(
             let trouble = read_trouble.clone().or_else(|| read.as_ref().err().map(git_trouble));
             let counts = read.ok();
             let (ancestor, mut ahead, mut ff) = match counts {
-                Some((behind, ahead)) => {
-                    (!tip.oid.is_empty() && tip.oid != i.base_oid && ahead == 0, ahead, behind == 0)
-                }
+                Some((behind, ahead)) => (
+                    !tip.oid.is_empty()
+                        && Recut::touched(&i.base_oid, &i.recut, &tip.oid)
+                        && ahead == 0,
+                    ahead,
+                    behind == 0,
+                ),
                 None => (false, 0, false),
             };
             // Ancestry stays the local base's (the ordinary merge is still
@@ -1959,7 +1983,7 @@ fn compute_flags_on(
             let mut merged_oid = String::new();
             let mut seen = None;
             let mut unchecked = false;
-            if !ancestor && !tip.oid.is_empty() && tip.oid != i.base_oid {
+            if !ancestor && !tip.oid.is_empty() && Recut::touched(&i.base_oid, &i.recut, &tip.oid) {
                 let scan = Scan {
                     repo,
                     tip: &tip,
@@ -2368,6 +2392,7 @@ pub fn compute_repo_flags(queries: &[RepoQuery]) -> Vec<RepoSample> {
 /// per-repo row, `ticket_merged`'s content memo, and `aggregate`'s input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoFlags {
+    pub recut: Option<Recut>,
     pub name: String,
     pub base: String,
     pub base_tip: String,
@@ -2400,7 +2425,7 @@ impl RepoFlags {
     /// to judge. A branch git no longer has is treated as touched too, so a
     /// lost branch keeps reading as it always did.
     pub fn touched(&self) -> bool {
-        self.tip != self.base_oid
+        Recut::touched(&self.base_oid, &self.recut, &self.tip)
     }
 
     /// The ref the counts are against: the upstream where the leg was
@@ -2423,6 +2448,7 @@ impl RepoFlags {
             base_tip: sample.flags.base_tip.clone(),
             counted: sample.flags.counted.clone(),
             base_oid: leg.base_oid.clone(),
+            recut: leg.recut.clone(),
             tip: f.tip.clone(),
             ahead: f.ahead,
             merged: f.merged,
@@ -2623,7 +2649,7 @@ pub fn merge_legs(legs: &[Leg], branch: &str) -> LegMerge {
     let mut pending = Vec::new();
     for leg in legs {
         let tip = branch_tip(&leg.repo, branch);
-        if tip.is_empty() || tip == leg.base_oid {
+        if tip.is_empty() || !leg.touched(&tip) {
             continue;
         }
         any_touched = true;
@@ -2956,6 +2982,7 @@ mod tests {
             status,
             locked: false,
             repos: Vec::new(),
+            recut: None,
             init: None,
         }
     }
@@ -3065,6 +3092,7 @@ mod tests {
         testrepo::commit(&topic, "batch.txt", "batch\n", "ticket work");
         let tip = branch_tip(&repo, "topic");
         let legs = [Leg {
+            recut: None,
             name: String::new(),
             repo: repo.clone(),
             path: topic,
@@ -3226,6 +3254,7 @@ mod tests {
                 status: BindingStatus::Queued,
                 locked: false,
                 repos: Vec::new(),
+                recut: None,
                 init: None,
             },
         );
@@ -3242,6 +3271,7 @@ mod tests {
                 status: BindingStatus::Provisioning,
                 locked: false,
                 repos: Vec::new(),
+                recut: None,
                 init: None,
             },
         );
@@ -3323,6 +3353,7 @@ mod tests {
             status: BindingStatus::Provisioning,
             locked: false,
             repos: Vec::new(),
+            recut: None,
             init: None,
         };
         bindings.insert(ulid::Ulid(1), blank);
@@ -3574,6 +3605,7 @@ mod tests {
         fn flags(&self, branch: &str, upstream: Option<&str>, seen: Option<ContentSeen>) -> Flags {
             let base_oid = branch_tip(&self.dir, "main");
             let inputs = vec![FlagInput {
+                recut: None,
                 ticket: ulid::Ulid(1),
                 branch: branch.to_string(),
                 base_oid,
@@ -3638,6 +3670,7 @@ mod tests {
         let Some(r) = Repo::new("captured") else { return };
         let tip = |b: &str| branch_tip(&r.dir, b);
         let input = |branch: &str, base_oid: &str, seen: Option<ContentSeen>| FlagInput {
+            recut: None,
             ticket: ulid::Ulid(1),
             branch: branch.to_string(),
             base_oid: base_oid.to_string(),
@@ -3735,6 +3768,7 @@ mod tests {
         r.run(&["branch", "work"]);
         let sample = |branch: &str, base_oid: &str| -> RepoFlags {
             let inputs = vec![FlagInput {
+                recut: None,
                 ticket: ulid::Ulid(1),
                 branch: branch.into(),
                 base_oid: base_oid.into(),
@@ -3789,6 +3823,7 @@ mod tests {
     ) -> RepoFlags {
         let since = last.filter(|l| !l.merged).map(|_| base_oid.to_string()).unwrap_or_default();
         let inputs = vec![FlagInput {
+            recut: None,
             ticket: ulid::Ulid(1),
             branch: branch.into(),
             base_oid: base_oid.into(),
@@ -3806,6 +3841,7 @@ mod tests {
     /// answer against `main`, cut at `base_oid`.
     fn root_flags(got: WtFlags, base_oid: &str, branch: &str) -> RepoFlags {
         let leg = Leg {
+            recut: None,
             name: String::new(),
             repo: PathBuf::new(),
             path: PathBuf::new(),
@@ -4288,6 +4324,7 @@ mod tests {
         r.run(&["checkout", "-q", "main"]);
         let count = |forge: bool| {
             let inputs = vec![FlagInput {
+                recut: None,
                 ticket: ulid::Ulid(1),
                 branch: "work".into(),
                 base_oid: up.clone(),
@@ -4423,6 +4460,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, b)| FlagInput {
+                recut: None,
                 ticket: ulid::Ulid(i as u128 + 1),
                 branch: b.to_string(),
                 base_oid: base_oid.clone(),
@@ -4507,6 +4545,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, b)| FlagInput {
+                recut: None,
                 ticket: ulid::Ulid(i as u128 + 1),
                 branch: b.to_string(),
                 base_oid: if *b == "fresh" { new_tip.clone() } else { old_tip.clone() },
@@ -4591,6 +4630,7 @@ mod tests {
         run(&web, &["branch", branch]);
         let input = |base_oid: &str| {
             vec![FlagInput {
+                recut: None,
                 ticket: ulid::Ulid(1),
                 branch: branch.into(),
                 base_oid: base_oid.into(),
@@ -4647,6 +4687,7 @@ mod tests {
             locked: false,
             repos: vec![
                 RepoBinding {
+                    recut: None,
                     name: String::new(),
                     base: "master".into(),
                     default_base: "trunk".into(),
@@ -4654,6 +4695,7 @@ mod tests {
                     branch_oid: "r0".into(),
                 },
                 RepoBinding {
+                    recut: None,
                     name: name.into(),
                     base: "main".into(),
                     default_base: "main".into(),
@@ -4661,6 +4703,7 @@ mod tests {
                     branch_oid: "a1".into(),
                 },
             ],
+            recut: None,
             init: None,
         }
     }
@@ -5174,6 +5217,7 @@ mod tests {
                 upstream: None,
                 forge: false,
                 inputs: vec![FlagInput {
+                    recut: None,
                     ticket: ulid::Ulid(1),
                     branch: b.branch.clone(),
                     base_oid: leg.base_oid.clone(),
@@ -5267,6 +5311,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(&wt).unwrap();
         let leg = Leg {
+            recut: None,
             name: String::new(),
             repo: repo.clone(),
             path: wt.clone(),

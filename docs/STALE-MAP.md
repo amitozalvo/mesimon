@@ -60944,3 +60944,24 @@ answer "pipeline not read" for good (review B1): `Costs::opened_owed` / `opened_
 pull, and a crown's column has none. Tests: `arrival_tests::the_crown_is_never_pulled_or_held_by_a_forge_arrival`,
 `the_crowns_acts_on_workers_prs_are_not_named_on_it`. The full workspace suite is owed after
 merge (`server.rs`).
+## Idle standing worktrees follow the provisioning cut (T-1773)
+
+An attached worktree created for a ticket can advance on the flags pass while its
+seat is empty, parked or idle. Every leg must still be at its recorded cut, on
+the ticket branch, with clean tracked files and index. The worker captures the
+same local or fetched target as provisioning. A landed branch with zero commits
+ahead can still have work of its own, so ahead counts cannot establish eligibility.
+
+The writer saves each moving leg’s old and new cuts before dispatch. Both cuts
+denote untouched work to readers until reconciliation. Git can outlive the
+daemon that started it: finding the old tip on restart leaves the intent pending.
+A descendant of the new tip keeps that cut beneath the ticket’s subsequent
+work. The flags generation and the ticket’s turn-probe generation cover reads
+already in flight, including checkouts with reflogs disabled.
+
+The move disables hooks, checks changed gitlinks and target filter attributes,
+and lets Git protect untracked and ignored files. A refusal is a ticket fact
+for that tip and target. Board-delivered words wait through the move.
+The awake-idle and orphaned-Git fixtures exercise the flags pass through the
+daemon; the latter holds the old Git process through restart and a replacement
+worker’s index-lock refusal.

@@ -2075,6 +2075,7 @@ pub(super) enum Found {
 
 /// A probe's answer, landing as `Msg::TurnProbed`.
 pub(super) struct TurnProbe {
+    cut_gen: u64,
     worker: ulid::Ulid,
     /// The crown the probe was asked for; another one wearing it by the
     /// time it lands is owed nothing.
@@ -2567,10 +2568,18 @@ impl Daemon {
         }
         let tx = self.tx.clone();
         let gen = self.merge_target_gen;
+        let cut_gen = self.standing.generation.get(&worker).copied().unwrap_or_default();
         std::thread::spawn(move || {
             let found = look.run(worker);
-            let _ =
-                tx.send(Msg::TurnProbed(TurnProbe { worker, crown, why, gen, found, hand_tip }));
+            let _ = tx.send(Msg::TurnProbed(TurnProbe {
+                cut_gen,
+                worker,
+                crown,
+                why,
+                gen,
+                found,
+                hand_tip,
+            }));
         });
     }
 
@@ -2584,7 +2593,9 @@ impl Daemon {
     /// the queue has had the turn's end.
     pub(super) fn on_turn_probed(&mut self, p: TurnProbe) {
         let worker = p.worker;
-        if p.gen != self.merge_target_gen {
+        if p.gen != self.merge_target_gen
+            || p.cut_gen != self.standing.generation.get(&worker).copied().unwrap_or_default()
+        {
             if let Some(h) = self.crown_heard.get_mut(&worker) {
                 h.looks = h.looks.saturating_sub(1);
             }
@@ -5126,6 +5137,7 @@ pub(in crate::server) mod tests {
         b.d.board.merge_into = MergeInto::Branch("target-b".into());
         b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
+            cut_gen: 0,
             hand_tip: None,
             worker: b.worker,
             crown: b.crown,
@@ -5140,6 +5152,21 @@ pub(in crate::server) mod tests {
     }
 
     #[test]
+    fn a_turn_probe_started_before_a_recut_cannot_report_its_tip_as_work() {
+        let mut b = watched_bed("stale-cut-probe", None);
+        b.d.board.sessions.clear();
+        b.d.standing.generation.insert(b.worker,2);
+        b.d.crown_heard.get_mut(&b.worker).unwrap().looks=1;
+        b.d.on_turn_probed(TurnProbe{
+            worker:b.worker, crown:b.crown, why:ProbeWhy::Turn{asked:None,fresh:true,tasks:None},
+            gen:b.d.merge_target_gen, cut_gen:0, hand_tip:None,
+            found:Found::Branch(BranchLook{ahead:1,tip:"new-base".into(),..Default::default()},Vec::new())
+        });
+        assert!(b.d.crown_wakes.is_empty());
+        assert_eq!(b.d.crown_heard[&b.worker].looks,0);
+    }
+
+    #[test]
     fn a_turn_probe_keeps_its_delivery_across_an_ordinary_flag_refresh() {
         let mut b = watched_bed("same-target-probe", None);
         b.d.board.sessions.clear();
@@ -5147,6 +5174,7 @@ pub(in crate::server) mod tests {
         let gen = b.d.merge_target_gen;
         b.d.wt_gen = b.d.wt_gen.wrapping_add(1); // A merge refreshed flags meanwhile.
         b.d.on_turn_probed(TurnProbe {
+            cut_gen: 0,
             hand_tip: None,
             worker: b.worker,
             crown: b.crown,
@@ -6532,6 +6560,7 @@ pub(in crate::server) mod tests {
                 .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
             let asked = b.d.turn_asks.get(&w).copied();
             b.d.on_turn_probed(TurnProbe {
+                cut_gen: 0,
                 worker: w,
                 crown,
                 why: ProbeWhy::Turn { asked, fresh: true, tasks: None },
@@ -6645,6 +6674,7 @@ pub(in crate::server) mod tests {
         let probe = |b: &mut crate::server::crownask::ledger_tests::Bed, tip: &str, ahead| {
             b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
             b.d.on_turn_probed(TurnProbe {
+                cut_gen: 0,
                 hand_tip: None,
                 worker: b.worker,
                 crown: b.crown,
@@ -6722,6 +6752,7 @@ pub(in crate::server) mod tests {
         };
         b.d.crown_heard.get_mut(&w).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
+            cut_gen: 0,
             hand_tip: None,
             worker: w,
             crown: b.crown,
@@ -8147,6 +8178,7 @@ pub(in crate::server) mod tests {
             b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
             let gen = b.d.merge_target_gen;
             b.d.on_turn_probed(TurnProbe {
+                cut_gen: 0,
                 hand_tip: None,
                 worker: b.worker,
                 crown: b.crown,

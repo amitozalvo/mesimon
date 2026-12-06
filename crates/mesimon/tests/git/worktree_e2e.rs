@@ -728,3 +728,107 @@ fn a_forge_boards_worktree_starts_at_the_fetched_upstream() {
         std::thread::sleep(Duration::from_millis(150));
     }
 }
+
+#[test]
+fn idle_standing_worktree_follows_main_while_dirty_neighbor_keeps_its_files() {
+    use mesimon_core::board::SessionState;
+    let Some(h) = Harness::boot_staged(
+        "standing-idle",
+        Some(&claude_stub(SILENT_STUB)),
+        &[("MESIMON_WT_REFRESH_TICKS", "4")],
+        |_, repo| init_repo(repo, "base", "original"),
+    ) else {
+        return;
+    };
+    let mut c = h.client("standing");
+    let (clean, cs, _, path) = cut(&mut c, "reviewer");
+    let (_, ds, _, dirty) = cut(&mut c, "dirty reviewer");
+    let from = git(&dirty, &["rev-parse", "HEAD"]);
+    std::fs::write(dirty.join("base"), "mine").unwrap();
+    for sid in [cs, ds] {
+        hook_send(
+            &h.paths.hook_sock(),
+            &sid.to_string(),
+            "UserPromptSubmit",
+            r#"{"prompt":"review"}"#,
+        );
+        c.await_state(sid, "working", |s| *s == SessionState::Running);
+        hook_send(&h.paths.hook_sock(), &sid.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
+        c.await_state(sid, "idle", |s| matches!(s, SessionState::Idle { .. }));
+    }
+    git(&h.repo, &["checkout", "-qb", "delivery"]);
+    commit(&h.repo, "delivered");
+    git(&h.repo, &["checkout", "-q", "main"]);
+    git(&h.repo, &["merge", "--ff-only", "delivery"]);
+    wait_until(Duration::from_secs(20), "standing files at merged tip", || {
+        path.join("delivered").exists()
+    });
+    assert_eq!(git(&dirty, &["rev-parse", "HEAD"]), from);
+    assert_eq!(std::fs::read_to_string(dirty.join("base")).unwrap(), "mine");
+    assert!(!wt_of(&mut c, clean).unwrap().merged);
+}
+
+#[test]
+fn pending_cut_survives_restart_and_an_orphan_landing_never_reads_merged() {
+    let Some(h) = Harness::boot_staged(
+        "standing-restart",
+        Some(&claude_stub(SILENT_STUB)),
+        &[("MESIMON_WT_REFRESH_TICKS", "4")],
+        |fixture, repo| {
+            init_repo(repo, "base", "original");
+            git(repo, &["config", "core.logAllRefUpdates", "false"]);
+            let wrapper = fixture.dir.join("git");
+            std::fs::write(
+                &wrapper,
+                r#"#!/bin/sh
+case " $* " in
+  *" --no-overwrite-ignore "*)
+    if mkdir "$RECUT_GATE/started" 2>/dev/null; then
+      while [ ! -f "$RECUT_GATE/release" ]; do sleep .05; done
+    else
+      echo "fatal: index.lock already exists" >&2
+      exit 128
+    fi ;;
+esac
+PATH="$REAL_GIT_PATH" exec git "$@"
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let path = std::env::var("PATH").unwrap();
+            fixture.set_env("RECUT_GATE", fixture.dir.display().to_string());
+            fixture.set_env("REAL_GIT_PATH", &path);
+            fixture.set_env("PATH", format!("{}:{path}", fixture.dir.display()));
+        },
+    ) else {
+        return;
+    };
+    let mut c = h.client("orphan");
+    let (id, sid, _, path) = cut(&mut c, "verifier");
+    quiet(&mut c, id, sid);
+    commit(&h.repo, "delivered");
+    wait_until(Duration::from_secs(20), "old daemon git waiting", || {
+        h.dir.join("started").exists()
+    });
+    let binding = || mesimon_daemon::worktree::load_bindings(&h.paths).unwrap()[&id].clone();
+    assert!(binding().recut.is_some());
+    drop(c);
+    h.restart();
+    let mut c = h.client("orphan-restarted");
+    wait_until(Duration::from_secs(20), "replacement git refused by lock", || {
+        wt_of(&mut c, id).and_then(|w| w.detail).is_some_and(|s| s.contains("index.lock"))
+    });
+    assert!(binding().recut.is_some());
+    assert!(
+        matches!(c.prompt(id, "review the delivered files"), Response::Queued { .. }),
+        "board words must wait for the orphan"
+    );
+    std::fs::write(h.dir.join("release"), "").unwrap();
+    wait_until(Duration::from_secs(20), "orphan tip reconciled", || {
+        assert!(!wt_of(&mut c, id).unwrap().merged);
+        path.join("delivered").exists() && binding().recut.is_none()
+    });
+    assert_eq!(binding().base_oid, git(&path, &["rev-parse", "HEAD"]).trim());
+    assert_ne!(c.board().ticket(id).unwrap().column, "MERGED");
+}

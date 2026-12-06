@@ -25,7 +25,7 @@ impl BranchQuery {
                 }
                 let tip = worktree::branch_tip(&leg.repo, &self.branch);
                 let merged = ancestry
-                    && tip != leg.base_oid
+                    && leg.touched(&tip)
                     && !tip.is_empty()
                     && !leg.base.is_empty()
                     && worktree::is_merged(&leg.repo, &tip, &format!("refs/heads/{}", leg.base));
@@ -96,7 +96,7 @@ impl Daemon {
             .then(|| self.branch_query(ticket))
             .flatten()
             .filter(|q| !q.branch.is_empty());
-        let tails = pipeline && !pipelined && !self.tearing_down.contains(&ticket);
+        let tails = pipeline && !pipelined && !self.tree_busy(&ticket);
         Some(ViewPlan { query, ancestry, tails })
     }
 
