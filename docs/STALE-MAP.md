@@ -60650,27 +60650,38 @@ run, environment) is byte-identical. The remote is read live on the same worker 
 three callers (`SendHandAnswers`, the pre-paste re-check, Mesophon's `reply_hand`) pass the root
 as they did and get parity with no change.
 
-**The boundary** (round 2, after a cold Neon + Astra HOLD on three findings). A candidate's
-remote is read only once it is the board's:
+**The boundary** (rounds 2 and 3, after cold Neon + Astra HOLDs). A candidate's remote is read
+only once it is the board's:
 - `own_toplevel`: its `.git` is there and no link, and `git rev-parse --show-toplevel` under
   `GIT_CEILING_DIRECTORIES=<its parent>` names the directory itself. `git -C` climbs into an
   enclosing repository from a folder with no `.git` or an empty one; round 1 read that
   repository's remote and ran the CLI against it. The root is held to this too (before T-1776
   `remote_of(root)` climbed alike). A linked worktree's gitfile at the root still counts.
+- The remote itself is read under the same ceiling (`remotes_in`, round 3: `remote -v` and the
+  tracking-branch read through `gitstatus::remote_in`), so a `.git` gone between the two reads
+  is no remote, never the enclosing repository's.
 - `own_child`: a census child is a directory and no link, its `.git` a directory and no link,
-  its real path directly in the root's. The census follows a linked child for the header and the
-  diff, unchanged; a grant never does.
-- `workspace::submodule_paths` reads `.gitmodules` as git's `parse_value` does (quotes, the four
-  escapes, `#`/`;` comments, `Path` in any case, a key after its header on one line), so
-  `path = "sub"` excludes `sub`; a leading `./` and a trailing `/` are dropped. A line it cannot
-  read as git would (a continuation, an unclosed quote or header, an unknown escape, a bare
-  `path`) is `None`, and the census lists nothing, as for an unreadable manifest (T-1532). This
-  is the census's rule for every screen, not only a grant's.
+  its real path directly in the root's, and not the directory (by device and inode) any path the
+  root's `.gitmodules` declares reaches (round 3): on a case-insensitive volume `path = Sub` is
+  the child `sub`, which the census's name comparison misses. A manifest `declared_submodules`
+  cannot read lists no child. The census follows a linked child for the header and the diff,
+  unchanged; a grant never does.
+- `workspace::submodule_paths` reads `.gitmodules` as git 2.54 does (checked with `git config
+  --file`): quotes, the five escapes, `#`/`;` comments, `Path` in any case, a key after its
+  header on one line, interior whitespace kept character for character (a tab stays a tab,
+  round 3), git's own `isspace`; a leading `./` and a trailing `/` are dropped. Section headers
+  follow `get_base_var` (round 3): a name of letters, digits, `-` and `.`, or whitespace then a
+  quoted subsection closed by `]` straight after. Anything git refuses (`[]`, `[sub_module "s"]`,
+  `[submodule "s" ]`, an unclosed quote or header, an unknown escape) and what this reader
+  declines to guess (a continuation, a bare `path`) is `None`, and the census lists nothing, as
+  for an unreadable manifest (T-1532). This is the census's rule for every screen, not only a
+  grant's.
 Still held, the CLI never run: a project no board repository has as its remote, the same path
 on another host, a repository two levels down. Only the primary remote matches, as before (no
 fork `upstream`). A nested `git init` plus `remote add` is the authority an agent already had
-over the root's `origin`. The checks and the read are separate forks, so a `.git` swapped
-between them is not covered; the person's checkout is the trust root either way.
+over the root's `origin`. The checks and the reads are separate forks: a `.git` removed between
+them fails closed; one replaced by another repository's in that window is not covered, and the
+person's checkout is the trust root either way.
 
 **Refuted.** `forge.remotes` as the source (only the root and bound legs, filled only by a
 pull-request board's pass, never refreshed: the check is a fresh read); a repository list from
@@ -60681,11 +60692,13 @@ the census's link-following (the header's workspace count would change for no gr
 
 **Checks.** `forge::ask_repo` (nested match, outside repo, other host, moved head, closed PR,
 root before census; an enclosing repository from a bare folder, an empty `.git` and an empty
-child `.git`; a linked child outside the board; a quoted-path submodule, read once undeclared),
-each refusal asserting no CLI call, the first two run red against round 1;
+child `.git`; a linked child outside the board; a quoted-path submodule, read once undeclared;
+round 3: an interior-tab path, `x/../sub` and `Sub` for `sub` (case-insensitive `/tmp`), a header
+git refuses, and `remotes_in` under a ceiling where `remotes_of` climbs), each refusal asserting
+no CLI call; round 1's first two and round 3's first three run red against the round before;
 `workspace::gitmodules_paths_are_read_as_git_reads_them`, its values checked against
 `git config --file`;
 `check_targets_reads_a_workspace_repository_and_holds_one_outside_the_board`; and
 `forge_e2e::phase2_permission_on_a_workspace_reads_the_nested_repository_it_names` (no
-`through_prs`). Round 2: `cargo ut` 5,021 passed; `forge_e2e` 50 passed, hooks road. `server.rs`
+`through_prs`). Round 3: `cargo ut` 5,025 passed; `forge_e2e` 50 passed, hooks road. `server.rs`
 is untouched: no post-merge suite is owed.

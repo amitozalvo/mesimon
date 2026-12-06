@@ -1968,7 +1968,21 @@ pub type RemoteRead = Result<Remotes, RemoteMissing>;
 /// `ssh -G` per SSH host, which names the host an `~/.ssh/config` alias
 /// reaches (T-800): `git@github-work:o/r.git` is github.com's.
 pub fn remotes_of(repo: &Path, base: &str) -> RemoteRead {
-    let out = crate::git::git(repo)
+    remotes_in(repo, base, None)
+}
+
+/// `remotes_of`, every git call barred from looking above `ceiling`
+/// (`GIT_CEILING_DIRECTORIES`, T-1776): a `.git` gone from `repo` is no
+/// remote, never an enclosing repository's.
+fn remotes_in(repo: &Path, base: &str, ceiling: Option<&Path>) -> RemoteRead {
+    let git = || {
+        let mut cmd = crate::git::git(repo);
+        if let Some(ceiling) = ceiling {
+            cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+        }
+        cmd
+    };
+    let out = git()
         .args(["--no-optional-locks", "remote", "-v"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1995,7 +2009,7 @@ pub fn remotes_of(repo: &Path, base: &str) -> RemoteRead {
             names.push(name);
         }
     }
-    let tracking = crate::gitstatus::remote_of(repo, base);
+    let tracking = crate::gitstatus::remote_in(git(), base);
     let mut order: Vec<&str> = tracking.iter().map(String::as_str).collect();
     order.push("origin");
     if let [only] = names.as_slice() {
@@ -5642,62 +5656,73 @@ mod tests {
 /// The board's own repository a permission names: the root, else a census
 /// child (`gitstatus::census`, T-1776), whose remote is exactly `project` on
 /// the URL's host. Nothing outside the board is ever a candidate: each is a
-/// repository's own top level (`own_toplevel`) before its remote is read,
-/// and a child is a real directory in the root (`own_child`). The census is
-/// read only when the root does not match.
+/// repository's own top level (`own_toplevel`) and its remote is read with
+/// git barred from looking above it; a child is a real directory in the
+/// root and no submodule the root declares (`own_child`). The census is read
+/// only when the root does not match.
 fn board_repo(root: &Path, project: &str, url: &str) -> Option<(PathBuf, Remote)> {
+    use std::os::unix::fs::MetadataExt;
     let names = |dir: &Path| {
-        own_toplevel(dir).then(|| remote_of(dir, "HEAD")).flatten().filter(|remote| {
-            remote.path == project
-                && url.starts_with(&format!("https://{}/{}/", remote.host, remote.path))
-        })
+        let real = own_toplevel(dir)?;
+        let remote = remotes_in(&real, "HEAD", Some(real.parent()?)).ok()?.remote;
+        (remote.path == project
+            && url.starts_with(&format!("https://{}/{}/", remote.host, remote.path)))
+        .then_some(remote)
     };
     if let Some(remote) = names(root) {
         return Some((root.to_path_buf(), remote));
     }
     let real_root = root.canonicalize().ok()?;
+    // The directories the manifest declares, by identity: on a
+    // case-insensitive volume `path = Sub` is the child `sub`.
+    let declared: Vec<(u64, u64)> = crate::gitstatus::declared_submodules(root)?
+        .iter()
+        .filter_map(|p| std::fs::metadata(root.join(p)).ok())
+        .map(|m| (m.dev(), m.ino()))
+        .collect();
     crate::gitstatus::census(root).into_iter().find_map(|name| {
         let dir = root.join(name);
-        own_child(&real_root, &dir).then(|| names(&dir)).flatten().map(|remote| (dir, remote))
+        own_child(&real_root, &declared, &dir)
+            .then(|| names(&dir))
+            .flatten()
+            .map(|remote| (dir, remote))
     })
 }
 
-/// `dir` is a repository's own top level, so a read there never climbs into
-/// an enclosing one (T-1776): its `.git` is there and no link (a directory,
-/// or a linked worktree's gitfile), and git, barred from looking above `dir`
-/// (`GIT_CEILING_DIRECTORIES`), names `dir` itself. An empty or bogus `.git`,
-/// or one whose `core.worktree` is elsewhere, is not.
-fn own_toplevel(dir: &Path) -> bool {
-    let Ok(git) = std::fs::symlink_metadata(dir.join(".git")) else { return false };
-    let Ok(real) = dir.canonicalize() else { return false };
+/// `dir`'s real path where it is a repository's own top level, so a read
+/// there never climbs into an enclosing one (T-1776): its `.git` is there
+/// and no link (a directory, or a linked worktree's gitfile), and git,
+/// barred from looking above `dir` (`GIT_CEILING_DIRECTORIES`), names `dir`
+/// itself. An empty or bogus `.git`, or one whose `core.worktree` is
+/// elsewhere, is not.
+fn own_toplevel(dir: &Path) -> Option<PathBuf> {
+    let git = std::fs::symlink_metadata(dir.join(".git")).ok()?;
+    let real = dir.canonicalize().ok()?;
     if git.file_type().is_symlink() {
-        return false;
+        return None;
     }
-    let mut cmd = crate::git::git(&real);
-    if let Some(parent) = real.parent() {
-        cmd.env("GIT_CEILING_DIRECTORIES", parent);
-    }
-    let out = cmd
+    let out = crate::git::git(&real)
+        .env("GIT_CEILING_DIRECTORIES", real.parent()?)
         .args(["--no-optional-locks", "rev-parse", "--show-toplevel"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output();
-    out.is_ok_and(|o| {
-        o.status.success()
-            && Path::new(String::from_utf8_lossy(&o.stdout).trim_end_matches('\n'))
-                .canonicalize()
-                .is_ok_and(|top| top == real)
-    })
+        .output()
+        .ok()?;
+    let top = Path::new(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'))
+        .canonicalize()
+        .ok()?;
+    (out.status.success() && top == real).then_some(real)
 }
 
 /// A census child that is physically the root's (T-1776): a directory and no
-/// link, its `.git` a directory and no link, and its real path directly in
-/// the root's. The census follows a linked child for the header; a forge
-/// grant never does.
-fn own_child(real_root: &Path, dir: &Path) -> bool {
-    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir());
-    real_dir(dir)
-        && real_dir(&dir.join(".git"))
+/// link, its `.git` a directory and no link, its real path directly in the
+/// root's, and not the directory any `declared` submodule path reaches. The
+/// census follows a linked child for the header; a forge grant never does.
+fn own_child(real_root: &Path, declared: &[(u64, u64)], dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.file_type().is_dir());
+    real_dir(dir).is_some_and(|m| !declared.contains(&(m.dev(), m.ino())))
+        && real_dir(&dir.join(".git")).is_some()
         && dir.canonicalize().is_ok_and(|real| real.parent() == Some(real_root))
 }
 
@@ -5981,6 +6006,73 @@ pub(crate) mod ask_repo {
         assert_eq!(f.calls(), "");
         std::fs::remove_file(manifest).unwrap();
         assert!(f.verify(&ask), "the same repository, undeclared, is the board's");
+    }
+
+    /// A meta repository, a nested `rel` whose remote matches, and the
+    /// root's `.gitmodules`: the review the board asks about, and the board.
+    fn declared(rel: &str, gitmodules: &str) -> (Fixture, AskSpec) {
+        let head = "ab".repeat(20);
+        let f = Fixture::new();
+        f.repo("", "https://github.com/acme/meta.git");
+        f.repo(rel, "https://github.com/acme/infra.git");
+        std::fs::write(f.root.join(".gitmodules"), gitmodules).unwrap();
+        f.serve("acme/infra", &head, "OPEN");
+        (f, review("acme/infra", &head))
+    }
+
+    /// Round 3: git keeps an unquoted tab inside a path, so `s<TAB>ub`
+    /// declares the child of that name. Undeclared, it is the board's.
+    #[test]
+    fn a_submodule_path_with_an_interior_tab_is_never_read() {
+        let (f, ask) = declared("s\tub", "[submodule \"s\"]\n\tpath = s\tub\n");
+        assert!(!f.verify(&ask));
+        assert_eq!(f.calls(), "");
+        std::fs::remove_file(f.root.join(".gitmodules")).unwrap();
+        assert!(f.verify(&ask));
+    }
+
+    /// Round 3: a declared path reaching the child's directory by another
+    /// spelling is the child. `x/../sub` holds on any volume; `Sub` on a
+    /// case-insensitive one (APFS's default), where it is `sub` itself.
+    #[test]
+    fn a_submodule_declared_by_another_spelling_of_its_directory_is_never_read() {
+        let (f, ask) = declared("sub", "[submodule \"s\"]\n\tpath = x/../sub\n");
+        std::fs::create_dir(f.root.join("x")).unwrap();
+        assert_eq!(crate::gitstatus::census(&f.root), ["sub"], "the census reads names");
+        assert!(!f.verify(&ask));
+        assert_eq!(f.calls(), "");
+        std::fs::write(f.root.join(".gitmodules"), "[submodule \"s\"]\n\tpath = Sub\n").unwrap();
+        let insensitive = f.root.join("SUB").exists();
+        assert_eq!(f.verify(&ask), !insensitive, "Sub is sub only on a case-insensitive volume");
+        if insensitive {
+            assert_eq!(f.calls(), "");
+        } else {
+            eprintln!("case-sensitive volume: Sub is another directory, and sub is read");
+        }
+    }
+
+    /// Round 3: a manifest whose header git refuses may declare anything:
+    /// no child is read. Mended, the child is the board's.
+    #[test]
+    fn a_manifest_with_a_header_git_refuses_reads_no_child() {
+        let (f, ask) = declared("sub", "[sub_module \"s\"]\n\tpath = other\n");
+        assert!(crate::gitstatus::census(&f.root).is_empty());
+        assert!(!f.verify(&ask));
+        assert_eq!(f.calls(), "");
+        std::fs::write(f.root.join(".gitmodules"), "[submodule \"s\"]\n\tpath = other\n").unwrap();
+        assert!(f.verify(&ask));
+    }
+
+    /// Round 3: the remote read is barred from climbing too. A child whose
+    /// `.git` is gone between the two reads names no remote.
+    #[test]
+    fn a_remote_read_never_climbs_out_of_its_repository() {
+        let f = Fixture::new();
+        f.repo("", "https://github.com/acme/infra.git");
+        let gone = f.root.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        assert!(super::remotes_of(&gone, "HEAD").is_ok(), "git -C climbs without a ceiling");
+        assert!(super::remotes_in(&gone, "HEAD", Some(&f.root)).is_err());
     }
 }
 

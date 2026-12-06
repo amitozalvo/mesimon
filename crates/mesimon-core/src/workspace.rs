@@ -168,10 +168,10 @@ pub fn repos_word(n: usize) -> String {
 pub fn submodule_paths(gitmodules: &str) -> Option<Vec<String>> {
     let mut paths = Vec::new();
     for line in gitmodules.trim_start_matches('\u{feff}').lines() {
-        let mut rest = line.trim_start();
+        let mut rest = line.trim_start_matches(git_space);
         // A key may follow its section header on the same line.
-        if rest.starts_with('[') {
-            rest = after_section_header(rest)?.trim_start();
+        if let Some(header) = rest.strip_prefix('[') {
+            rest = after_section_header(header)?.trim_start_matches(git_space);
         }
         if rest.is_empty() || rest.starts_with(['#', ';']) {
             continue;
@@ -196,44 +196,69 @@ pub fn submodule_paths(gitmodules: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// What follows a `[section]` or `[section "sub"]` header on its line, or
-/// `None` where the header never closes.
-fn after_section_header(line: &str) -> Option<&str> {
-    let mut quoted = false;
-    let mut chars = line.char_indices().skip(1);
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' if quoted => {
+/// git's `isspace` (its own ctype table): no vertical tab, no form feed.
+fn git_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// What follows a section header on its line, the text after its `[`, as
+/// git's `get_base_var` reads one: `[name]` with a name of letters, digits,
+/// `-` and `.`, or `[name "sub"]` with whitespace before the quote, any
+/// character escaped inside it and `]` straight after it. `None` for a
+/// header git refuses (T-1776, round 3): `[]`, `[sub_module "s"]`,
+/// `[submodule x"s"]`, `[submodule "s" ]`, or one that never closes.
+fn after_section_header(header: &str) -> Option<&str> {
+    let mut chars = header.char_indices();
+    loop {
+        match chars.next()? {
+            (0, ']') => return None,
+            (i, ']') => return Some(&header[i + 1..]),
+            (_, c) if git_space(c) => break,
+            (_, c) if c.is_ascii_alphanumeric() || c == '-' || c == '.' => {}
+            _ => return None,
+        }
+    }
+    loop {
+        match chars.next()? {
+            (_, c) if git_space(c) => {}
+            (_, '"') => break,
+            _ => return None,
+        }
+    }
+    loop {
+        match chars.next()? {
+            (_, '\\') => {
                 chars.next()?;
             }
-            '"' => quoted = !quoted,
-            ']' if !quoted => return Some(&line[i + 1..]),
+            (_, '"') => break,
             _ => {}
         }
     }
-    None
+    match chars.next()? {
+        (i, ']') => Some(&header[i + 1..]),
+        _ => None,
+    }
 }
 
-/// One line's config value after its `=`, as git's `parse_value` reads it:
-/// whitespace outside quotes trimmed at the ends and kept inside, `#` or `;`
+/// One line's config value after its `=`, as git's `parse_value` reads it
+/// (2.54): whitespace outside quotes dropped at the ends and kept inside
+/// character for character, a tab a tab (T-1776, round 3), `#` or `;`
 /// outside quotes a comment, quotes removed, `\\ \" \n \t \b` taken. `None`
 /// for a continuation (a trailing `\`), an unknown escape or an unclosed quote.
 fn config_value(raw: &str) -> Option<String> {
-    let (mut out, mut quoted, mut space) = (String::new(), false, 0usize);
+    let (mut out, mut quoted, mut pending) = (String::new(), false, String::new());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
-        if !quoted && c.is_ascii_whitespace() {
+        if !quoted && git_space(c) {
             if !out.is_empty() {
-                space += 1;
+                pending.push(c);
             }
             continue;
         }
         if !quoted && (c == '#' || c == ';') {
             break;
         }
-        for _ in 0..std::mem::take(&mut space) {
-            out.push(' ');
-        }
+        out.push_str(&std::mem::take(&mut pending));
         match c {
             '\\' => out.push(match chars.next()? {
                 't' => '\t',
@@ -472,10 +497,31 @@ mod tests {
         assert_eq!(one("\tpath = s\"u\"b;x"), Some("sub".into()));
         assert_eq!(one("\tpath = \"a b\\\"c\""), Some("a b\"c".into()));
         assert_eq!(one("\tpath =   a  b  "), Some("a  b".into()));
+        assert_eq!(one("\tpath = s  \t ub \t"), Some("s  \t ub".into()), "a tab stays a tab");
+        assert_eq!(one("\tpath = \"s\"\t\"ub\""), Some("s\tub".into()));
+        assert_eq!(one("\tpath = \"s \"  ub"), Some("s   ub".into()));
         assert_eq!(one("\turl = \"https://h/x?path=y\""), Some(String::new()));
         assert_eq!(one("\tactive"), Some(String::new()), "a bare key is a boolean");
         assert_eq!(read("[submodule \"s\"] path = sub\n"), Some("sub".into()));
         assert_eq!(read("\u{feff}[submodule \"s]\"]\npath = sub\n"), Some("sub".into()));
+        // Headers git takes, each checked with `git config --file` (2.54).
+        for header in
+            ["[submodule\t\"s\"]", "[ \"s\"]", "[sub.mod]", "[.x]", "[submodule \"s\\q\"]"]
+        {
+            assert_eq!(read(&format!("{header}\npath = p\n")), Some("p".into()), "{header}");
+        }
+        // And headers git refuses.
+        for header in [
+            "[]",
+            "[sub module \"s\"]",
+            "[submodule \"s\" ]",
+            "[sub_module \"s\"]",
+            "[submodule x\"s\"]",
+            "[submodule \"s",
+            "[submodule",
+        ] {
+            assert_eq!(read(&format!("{header}\npath = p\n")), None, "{header}");
+        }
         for bad in [
             "\tpath = \"sub",
             "\tpath = sub\\",

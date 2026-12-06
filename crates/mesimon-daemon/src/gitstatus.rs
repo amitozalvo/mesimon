@@ -250,7 +250,7 @@ pub fn commit_dir(root: &Path, repo: Option<&str>) -> Result<std::path::PathBuf,
 /// of `<child>/.git` each. Depth one, never recursive; 1.5 ms on the
 /// author's twenty-repo workspace. An unreadable root is an empty census.
 pub fn census(root: &Path) -> Vec<String> {
-    use mesimon_core::workspace::{nested_repos, submodule_paths, GitMark};
+    use mesimon_core::workspace::{nested_repos, GitMark};
     let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
     let mut children: Vec<(String, GitMark)> = Vec::new();
     for e in entries.flatten() {
@@ -267,20 +267,22 @@ pub fn census(root: &Path) -> Vec<String> {
         };
         children.push((name, mark));
     }
-    let submodules = match read_manifest(&root.join(".gitmodules")) {
-        Manifest::Absent => Vec::new(),
-        // A manifest git would read otherwise than this reader can (T-1776)
-        // is as unverified as one that cannot be read.
-        Manifest::Text(text) => match submodule_paths(&text) {
-            Some(paths) => paths,
-            None => return Vec::new(),
-        },
-        // A manifest that is there and cannot be read as one (past the
-        // bound, a pipe, a link) may declare any child a submodule: none is
-        // listed as a repository of its own (T-1532, round 4).
-        Manifest::Unverified => return Vec::new(),
-    };
+    // A manifest that is there and cannot be read as one may declare any
+    // child a submodule: none is listed as a repository of its own.
+    let Some(submodules) = declared_submodules(root) else { return Vec::new() };
     nested_repos(children.iter().map(|(n, m)| (n.as_str(), *m)), &submodules)
+}
+
+/// The submodule paths the root's `.gitmodules` declares: none where there
+/// is no manifest, `None` where one is there and cannot be read as one
+/// (past the bound, a pipe, a link: T-1532, round 4) or reads otherwise
+/// than git would (`workspace::submodule_paths`, T-1776).
+pub fn declared_submodules(root: &Path) -> Option<Vec<String>> {
+    match read_manifest(&root.join(".gitmodules")) {
+        Manifest::Absent => Some(Vec::new()),
+        Manifest::Text(text) => mesimon_core::workspace::submodule_paths(&text),
+        Manifest::Unverified => None,
+    }
 }
 
 /// A `.gitmodules`, as the census can read it.
@@ -381,11 +383,17 @@ pub fn parse(bytes: &[u8]) -> RepoGit {
 /// None when there is none or it is `.` (a local branch as upstream — nothing
 /// to reach over the network for).
 pub fn remote_of(repo: &Path, branch: &str) -> Option<String> {
+    remote_in(crate::git::git(repo), branch)
+}
+
+/// `remote_of` through a `git` command the caller made, its environment set
+/// (T-1776: `GIT_CEILING_DIRECTORIES` for a forge grant's read).
+pub fn remote_in(mut git: std::process::Command, branch: &str) -> Option<String> {
     if branch.is_empty() {
         return None;
     }
     let key = format!("branch.{branch}.remote");
-    let out = crate::git::git(repo)
+    let out = git
         .args(["--no-optional-locks", "config", "--get", &key])
         .stdin(Stdio::null())
         .output()
