@@ -9,9 +9,9 @@
              ╭─ KEYS ∙ board ─────────────────────────────────────────────────────────────────────────────╮
              │ MOVE AROUND                    TICKETS                         APP                         │
              │   hjkl      move around          o         new ticket            ,         settings        │
-             │   enter     column settings      HJKL      move column           esc       menu            │
-             │   /         search               O         new column            q         quit            │
-             │                                  r         rename column         ?         keys            │
+             │   { }       column ends          HJKL      move column           esc       menu            │
+             │   enter     column settings      O         new column            q         quit            │
+             │   /         search               r         rename column         ?         keys            │
              │                                  d         delete column         ^L        redraw          │
              │                                                                  ^Z        suspend mesimon │
              │                                VIEW                                                        │

@@ -3055,7 +3055,7 @@ fn golden_ticket_richtext_120() {
 }
 
 #[test]
-fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
+fn codex_block_glyphs_keep_their_inline_styles_in_preview_and_conversation() {
     let reply = "Yes. I’d use **`▂`**, the *lower one-quarter block*, repeated across the row \
                  immediately above `SESSIONS`. Start it where the preview ends and carry it to \
                  the rightmost cell.\n\n\
@@ -3076,17 +3076,6 @@ fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
     seat.kind = SessionKind::Codex;
     seat.state = SessionState::Sleeping;
     let mut app = app_graphite(board);
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    assert!(matches!(app.mode, Mode::Transcript { .. }), "{:?}", app.mode);
-    let transcript = app.open_transcript_view().unwrap();
-    assert_eq!(
-        transcript.copy_text(transcript.message().unwrap()),
-        reply.replace(['\u{1b}', '\u{202e}'], "")
-    );
-    let dialog = cells(&app, 120, 30);
-    app.mode = Mode::Normal;
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     let rollout_preview = cells(&app, 120, 30);
     let artifact = path.with_file_name("preview.json");
@@ -3101,7 +3090,6 @@ fn codex_block_glyphs_keep_their_inline_styles_in_transcript_and_preview() {
 
     let code_bg = app.theme.code_bg().unwrap();
     for (surface, frame) in [
-        ("TRANSCRIPT", dialog),
         ("rollout PREVIEW", rollout_preview),
         ("artifact PREVIEW", artifact_preview),
         ("conversation PREVIEW", conversation.clone()),
@@ -3160,13 +3148,11 @@ fn transcript_trees_fences_prose_and_dividers_keep_their_cell_layout() {
     let source = "Layout:\n\n```text\nrepo\n├── crates\n└── docs\nshape: `▂`\n```\n\n\
                   A plain ▂ mark and `▁▂` sample.\n────────\nAfter the divider.";
     let (mut app, dir) = linked_transcript("message-structure", &[source], false);
-    press(&mut app, '}');
-    let dialog = render(&app, 120, 30).join("\n");
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    app.mode = Mode::Normal;
     assert!(app.poll_page_transcript());
     let preview = render(&app, 120, 30).join("\n");
-    for frame in [dialog, preview] {
+    {
+        let frame = preview;
         assert!(frame.contains("   crates") && frame.contains("   docs"), "{frame}");
         assert!(frame.contains("shape: ``"), "{frame}");
         let rows: Vec<_> = frame.lines().collect();
@@ -7332,6 +7318,45 @@ fn golden_table_board_80() {
     golden("board_table_80x24", &render(&app, 80, 24));
 }
 
+/// In the table (T-1240) the column below is the next one, so `}` walks
+/// every column's ends in turn and `{` walks them back (T-1777).
+#[test]
+fn braces_walk_every_columns_ends_in_the_table() {
+    let mut app = table_board("braces_walk_every_columns_ends_in_the_table");
+    let ends = |app: &App| {
+        let mut stops = Vec::new();
+        for (c, name) in app.columns().iter().enumerate() {
+            let n = app.board.column_tickets(name).len();
+            let mut add = |row: Option<usize>| {
+                if stops.last() != Some(&(c, row)) {
+                    stops.push((c, row));
+                }
+            };
+            if n == 0 {
+                add(None);
+            } else {
+                add(Some(0));
+                add(Some(n - 1));
+            }
+        }
+        stops
+    };
+    let stops = ends(&app);
+    assert!(stops.len() > 3, "a table with more than one column: {stops:?}");
+    app.cursor_col = stops[0].0;
+    app.cursor_row = stops[0].1;
+    for want in &stops[1..] {
+        press(&mut app, '}');
+        assert_eq!((app.cursor_col, app.cursor_row), *want);
+    }
+    press(&mut app, '}');
+    assert_eq!((app.cursor_col, app.cursor_row), *stops.last().unwrap(), "the last end stays");
+    for want in stops[..stops.len() - 1].iter().rev() {
+        press(&mut app, '{');
+        assert_eq!((app.cursor_col, app.cursor_row), *want);
+    }
+}
+
 /// `P` opens every row's line, never more than one.
 #[test]
 fn table_rows_open_one_line_at_most() {
@@ -7910,8 +7935,7 @@ fn golden_summary_dialog_120() {
 }
 
 /// A board whose T-3 agent has a conversation on disk (T-921): the
-/// person's ask, a progress note and its steps, and a reply longer than
-/// the dialog's window.
+/// person's ask, a progress note and its steps, and a long reply.
 fn app_transcript(name: &str) -> (App, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("msmn-transcript-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -7953,17 +7977,13 @@ fn app_transcript(name: &str) -> (App, std::path::PathBuf) {
     (app, dir)
 }
 
-/// `}` on the card opens the dialog under it on the newest message; the
-/// rest of the board recedes and the footer wears the dialog's keys.
-#[test]
-fn golden_transcript_dialog_120() {
-    let (mut app, dir) = app_transcript("golden");
-    press(&mut app, '}');
-    assert!(matches!(app.mode, Mode::Transcript { .. }), "{:?}", app.mode);
-    // The first frame measures the message; the keys follow it.
-    let _ = render(&app, 120, 30);
-    golden("transcript_dialog_120x30", &render(&app, 120, 30));
-    let _ = std::fs::remove_dir_all(&dir);
+/// Where `words` start in a 120x30 frame: the column, counted in cells
+/// drawn, and the row.
+fn find_words(buf: &ratatui::buffer::Buffer, words: &str) -> Option<(u16, u16)> {
+    (0..30u16).find_map(|y| {
+        let row: String = (0..120u16).map(|x| buf[(x, y)].symbol()).collect();
+        row.find(words).map(|ix| (row[..ix].chars().count() as u16, y))
+    })
 }
 
 /// T-3's hand raised by its agent (T-1155), whose conversation is on disk.
@@ -7987,275 +8007,6 @@ fn a_hand_is_its_raisers_own() {
     let hand = crate::transcript::hand_of(&app.board, ulid_n(3), uuid_n(31)).expect("its own");
     assert_eq!((hand.ms, hand.reason.as_str()), (100_000, "Auth0 or cookie?"));
     assert_eq!(crate::transcript::hand_of(&app.board, ulid_n(3), uuid_n(32)), None, "another's");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A raised hand is the conversation's newest message (T-1155): the
-/// dialog opens on it, its head says what it is and its words wear the
-/// needs-you colour, as the card's hand does; lowered, it is gone.
-#[test]
-fn golden_transcript_dialog_hand_120() {
-    let (mut app, dir) = app_transcript("dialog-hand");
-    // A board-only hand for the person (phase 1): no call in the file.
-    let raised = mesimon_core::person_hand::OpenHand {
-        details: Default::default(),
-        id: "h1".into(),
-        by: format!("agent:{}", uuid_n(31)),
-        at_ms: 100_000,
-        reason: "Two ways to keep the session: an Auth0 tenant or a signed cookie. Which one?"
-            .into(),
-    };
-    std::sync::Arc::make_mut(&mut app.board)
-        .tickets
-        .iter_mut()
-        .find(|t| t.id == ulid_n(3))
-        .expect("T-3")
-        .open_hands = vec![raised.clone()];
-    press(&mut app, '}');
-    let _ = render(&app, 120, 30);
-    let lines = render(&app, 120, 30);
-    assert!(lines.iter().any(|l| l.contains("✻ TRANSCRIPT ∙ 5 of 5")), "{lines:#?}");
-    // Inside the dialog: the open card above it shows the same words.
-    let top = lines.iter().position(|l| l.contains("TRANSCRIPT ∙")).expect("the dialog");
-    let (hx, head) = spot_of(&lines[top..], "! claude raised a hand");
-    let (x, words) = spot_of(&lines[top..], "Two ways to keep");
-    let (head, words) = (head + top as u16, words + top as u16);
-    let buf = cells(&app, 120, 30);
-    assert_eq!(buf[(x, words)].fg, app.theme.attn, "the words wear attn");
-    assert_eq!(buf[(hx, head)].fg, app.theme.attn, "the head wears attn");
-    golden("transcript_dialog_hand_120x30", &lines);
-    // Lowered, the board-only row stays, quiet, saying who and when.
-    std::sync::Arc::make_mut(&mut app.board).tickets.iter_mut().for_each(|t| {
-        t.open_hands.clear();
-        t.closed_hands = vec![mesimon_core::person_hand::ClosedHand {
-            hand: raised.clone(),
-            closed_by: "local".into(),
-            closed_ms: 160_000,
-        }];
-    });
-    assert!(app.poll_transcript(), "the lowered hand moves the dialog");
-    let lines = render(&app, 120, 30);
-    assert!(
-        lines.iter().any(|l| l.contains("claude raised a hand") && l.contains("lowered by you")),
-        "{lines:#?}"
-    );
-    assert!(lines.iter().any(|l| l.contains("✻ TRANSCRIPT ∙ 5 of 5")), "{lines:#?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A hand stays in the conversation once it comes down (T-1155): the
-/// `raise_hand` call's reason is a message for good, behind `¡` and in the
-/// needs-you colour faded, as the board's hand row keeps a lowered one;
-/// while the board's hand is up with its words, the same message is up.
-#[test]
-fn golden_transcript_dialog_lowered_hand_120() {
-    let (mut app, dir) = app_transcript("dialog-lowered");
-    let reason = "Two ways to keep the session: an Auth0 tenant or a signed cookie. Which one?";
-    let call = serde_json::json!({ "uuid": "h1", "type": "assistant", "message": {
-        "role": "assistant", "content": [{ "type": "tool_use", "id": "h1",
-            "name": "mcp__mesimon__raise_hand", "input": { "reason": reason } }] } });
-    let path = dir.join("t.jsonl");
-    let mut f = std::fs::OpenOptions::new().append(true).open(&path).expect("transcript");
-    std::io::Write::write_all(&mut f, format!("{call}\n").as_bytes()).expect("append");
-    press(&mut app, '}');
-    let _ = render(&app, 120, 30);
-    let lines = render(&app, 120, 30);
-    let lowered = crate::glyphs::lowered_mark(app.theme.glyph_tier());
-    let head = lines
-        .iter()
-        .position(|l| l.contains(&format!("{lowered} claude raised a hand")))
-        .unwrap_or_else(|| panic!("the lowered hand's head: {lines:#?}"));
-    let words = head + 2;
-    assert!(lines[words].contains("Two ways to keep"), "the words under it: {lines:#?}");
-    assert!(lines.iter().any(|l| l.contains("✻ TRANSCRIPT ∙ 5 of 5")), "{lines:#?}");
-    let buf = cells(&app, 120, 30);
-    let col = |y: usize, needle: &str| spot_of(&lines[y..], needle).0;
-    let faded = app.theme.attn_faded().fg;
-    assert_ne!(faded, Some(app.theme.attn), "faded is not the needs-you colour itself");
-    let x = col(words, "Two ways");
-    assert_eq!(Some(buf[(x, words as u16)].fg), faded, "words faded");
-    golden("transcript_dialog_lowered_hand_120x30", &lines);
-    // The board's hand up with those words: the same message, up, once.
-    raise_t3(&mut app, reason);
-    assert!(app.poll_transcript(), "the raised hand moves the dialog");
-    let lines = render(&app, 120, 30);
-    let head = lines.iter().position(|l| l.contains("! claude raised a hand")).expect("up");
-    assert!(lines.iter().any(|l| l.contains("✻ TRANSCRIPT ∙ 5 of 5")), "one hand: {lines:#?}");
-    let buf = cells(&app, 120, 30);
-    let words = head + 2;
-    let x = spot_of(&lines[words..], "Two ways").0;
-    assert_eq!(buf[(x, words as u16)].fg, app.theme.attn, "words in attn");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The card the dialog hangs from stays open under it, as under the note
-/// reader (T-1145): its rows above the dialog are the rows it had before.
-#[test]
-fn test_transcript_dialog_keeps_its_card_open() {
-    let (mut app, dir) = app_transcript("peek");
-    app.peek = true;
-    let before = render(&app, 120, 30);
-    press(&mut app, '}');
-    let _ = render(&app, 120, 30);
-    let after = render(&app, 120, 30);
-    let top = after.iter().position(|l| l.contains("TRANSCRIPT ∙")).expect("dialog");
-    // Under the header, which names the dialog (T-1152).
-    let card: Vec<&String> = before.iter().take(top).skip(1).collect();
-    let kept: Vec<&String> = after.iter().take(top).skip(1).collect();
-    assert!(
-        card.iter().any(|l| l.contains("Fixed the OSC-11")),
-        "the open card shows its reply above the dialog:\n{}",
-        after.join("\n")
-    );
-    assert_eq!(card, kept, "the card above the dialog is unchanged:\n{}", after.join("\n"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// `{ }` step the messages and land where each was left; `jk` scrolls the
-/// one on show; Esc closes. A person's words wear the prompt mark.
-#[test]
-fn test_transcript_dialog_steps_messages_and_scrolls_the_one_on_show() {
-    let (mut app, dir) = app_transcript("keys");
-    press(&mut app, '{');
-    let lines = render(&app, 120, 30);
-    let text = lines.join("\n");
-    assert!(text.contains("✻ TRANSCRIPT ∙ 4 of 4"), "{text}");
-    assert!(text.contains("claude"), "{text}");
-    assert!(text.contains("Fixed the OSC-11 race"), "{text}");
-    assert!(text.contains("jk scroll"), "a long reply scrolls, offered on its first frame");
-    let lines = render(&app, 120, 30);
-    assert!(lines.last().is_some_and(|l| l.contains("esc close")), "esc is the footer's");
-    press(&mut app, 'j');
-    press(&mut app, 'j');
-    // The dialog's rows alone: the open card above it keeps the reply's
-    // start (T-1145).
-    let dialog = |app: &App| {
-        let lines = render(app, 120, 30);
-        let top = lines.iter().position(|l| l.contains("TRANSCRIPT ∙")).expect("dialog");
-        lines[top..].join("\n")
-    };
-    let after = dialog(&app);
-    assert!(!after.contains("Fixed the OSC-11 race"), "two rows down:\n{after}");
-    press(&mut app, '{');
-    let prompt = render(&app, 120, 30).join("\n");
-    assert!(prompt.contains("✻ TRANSCRIPT ∙ 3 of 4"), "{prompt}");
-    assert!(prompt.contains("❯ Go ahead"), "a person's words behind the prompt mark:\n{prompt}");
-    assert!(prompt.contains("you"), "{prompt}");
-    press(&mut app, '{');
-    let first = render(&app, 120, 30).join("\n");
-    assert!(first.contains("✻ TRANSCRIPT ∙ 2 of 4"), "{first}");
-    assert!(first.contains("3 steps ∙ Read, Grep"), "the steps that followed:\n{first}");
-    press(&mut app, '}');
-    press(&mut app, '}');
-    let back = dialog(&app);
-    assert!(!back.contains("Fixed the OSC-11 race"), "landed where it was left:\n{back}");
-    // A small terminal still frames it, under the card or over it.
-    for (w, h) in [(80, 24), (60, 20), (120, 20)] {
-        let small = render(&app, w, h).join("\n");
-        assert!(small.contains("TRANSCRIPT ∙"), "{w}x{h}:\n{small}");
-    }
-    press(&mut app, 'c');
-    assert!(app.status.contains("message"), "{}", app.status);
-    {
-        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).expect("esc");
-    }
-    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
-    assert!(
-        app.transcript.is_none() || render(&app, 120, 30).iter().all(|l| !l.contains("TRANSCRIPT"))
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Where `words` start in a 120x30 frame: the column, counted in cells
-/// drawn, and the row.
-fn find_words(buf: &ratatui::buffer::Buffer, words: &str) -> Option<(u16, u16)> {
-    (0..30u16).find_map(|y| {
-        let row: String = (0..120u16).map(|x| buf[(x, y)].symbol()).collect();
-        row.find(words).map(|ix| (row[..ix].chars().count() as u16, y))
-    })
-}
-
-/// The cell column `needle` starts at on `line`.
-fn col_of(line: &str, needle: &str) -> u16 {
-    let byte = line.find(needle).unwrap_or_else(|| panic!("{needle} on {line}"));
-    line[..byte].width() as u16
-}
-
-/// A dialog's edges: its top row, and its frame's left and right columns.
-fn dialog_edges(lines: &[String], title: &str) -> (usize, u16, u16) {
-    let top = lines.iter().position(|l| l.contains(title)).unwrap_or_else(|| panic!("{title}"));
-    (top, col_of(&lines[top], "╭"), col_of(&lines[top], "╮"))
-}
-
-/// The transcript and the note reader hang in the same place under their
-/// card (T-1152, the author: "transcript and notes quick view is too
-/// similar"): the reader stands on the card's surface, the editor's, and
-/// the transcript on the board's ground; the header names which is open.
-#[test]
-fn the_note_reader_and_the_transcript_stand_on_different_grounds() {
-    let (mut app, dir) = app_transcript("grounds");
-    let raised = app.theme.selected_bg.expect("graphite paints a card surface");
-    press(&mut app, '}');
-    let _ = render(&app, 120, 30);
-    let buf = cells(&app, 120, 30);
-    let lines = lines_of(&buf);
-    assert!(lines[0].starts_with(" TRANSCRIPT "), "the header names it: {lines:?}");
-    let (top, left, _) = dialog_edges(&lines, "✻ TRANSCRIPT ∙");
-    let y = top as u16 + 3;
-    assert!(lines[y as usize].contains("Fixed the OSC-11"), "{lines:?}");
-    assert_ne!(buf[(left + 1, y)].bg, raised, "the transcript is on the board's ground");
-    let _ = std::fs::remove_dir_all(&dir);
-
-    let mut b = fixture_tagged();
-    if let Some(t) = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)) {
-        t.notes.push(note_meta(90, "What changed", "local"));
-    }
-    let mut app = app_graphite(b);
-    app.cursor_col = 1;
-    let mut ed = editor_on(
-        crate::app::EditorPurpose::Note { ticket: ulid_n(3), note: Some(ulid_n(90)) },
-        "Fix OSC-11 detection",
-        READER_NOTE,
-    );
-    ed.reader = Some(crate::app::Reader::default());
-    ed.reading = true;
-    app.mode = Mode::Editor(ed);
-    let _ = render(&app, 120, 30);
-    let buf = cells(&app, 120, 30);
-    let lines = lines_of(&buf);
-    assert!(lines[0].starts_with(" NOTE "), "{lines:?}");
-    let (top, left, right) = dialog_edges(&lines, "DESCRIPTION");
-    let row = top as u16 + 3;
-    for x in [left, left + 1, right - 1, right] {
-        assert_eq!(buf[(x, row)].bg, raised, "the reader is on the card's surface at {x}");
-    }
-    let (x, y) = spot_of(&lines, "What changed");
-    assert_eq!(buf[(x, y)].fg, app.theme.sel.base, "in the surface's own ink");
-}
-
-/// A person's message in the transcript reads as the ticket page draws it
-/// (T-1152): `you` as bold as the agent's name, the words on the raised
-/// ground from frame to frame behind the prompt mark.
-#[test]
-fn a_persons_message_in_the_transcript_reads_as_on_the_ticket_page() {
-    let (mut app, dir) = app_transcript("prompt-look");
-    let raised = app.theme.selected_bg.expect("graphite paints a card surface");
-    press(&mut app, '{');
-    press(&mut app, '{');
-    let _ = render(&app, 120, 30);
-    let buf = cells(&app, 120, 30);
-    let lines = lines_of(&buf);
-    let (top, left, right) = dialog_edges(&lines, "✻ TRANSCRIPT ∙ 3 of 4");
-    let head = top + 1;
-    let you = col_of(&lines[head], "you");
-    assert!(buf[(you, head as u16)].modifier.contains(Modifier::BOLD), "{lines:?}");
-    assert_eq!(buf[(you, head as u16)].fg, app.theme.rest.base, "in the agent name's ink");
-    let y = lines.iter().position(|l| l.contains("❯ Go ahead")).expect("the prompt mark") as u16;
-    assert_eq!(col_of(&lines[y as usize], "❯"), left + 1, "the mark sits in the pad");
-    for x in [left + 1, left + 3, right - 1] {
-        assert_eq!(buf[(x, y)].bg, raised, "the raised ground at {x}");
-    }
-    assert_ne!(buf[(right, y)].bg, raised, "the frame stays the board's");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -8294,212 +8045,10 @@ fn linked_transcript(name: &str, messages: &[&str], archived: bool) -> (App, std
     (app, dir)
 }
 
-fn transcript_enter(app: &mut App) {
-    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-}
-
-/// The marker on the terminal, not merely an internal cursor index.
-fn transcript_mark(
-    theme: &Theme,
-    buffer: &ratatui::buffer::Buffer,
-    row_word: &str,
-    needle: &str,
-    marked: bool,
-) {
-    let lines = lines_of(buffer);
-    // Inside the dialog: the open card above it can show the same words.
-    let top = lines.iter().position(|line| line.contains("TRANSCRIPT ∙")).unwrap_or(0);
-    let y = top + lines[top..].iter().position(|line| line.contains(row_word)).expect(row_word);
-    let line = &lines[y];
-    let byte = line.find(needle).expect(needle);
-    let x = line[..byte].width() as u16;
-    for col in x..x + needle.width() as u16 {
-        assert_eq!(
-            picked_cell(&buffer[(col, y as u16)], theme),
-            marked,
-            "{row_word}: {needle} at {col}, {y}"
-        );
-    }
-}
-
+/// `^k` lists a link or command as written in the agent's words and copies
+/// the literal source, not the glyph-stripped words the rows show.
 #[test]
-fn transcript_links_mark_the_enter_target_despite_repeated_labels_and_prose() {
-    let (mut app, dir) = linked_transcript(
-        "link-labels",
-        &["prose same\n\nfirst [same](https://a.test)\n\nsecond [same](https://b.test)"],
-        false,
-    );
-    app.opener = Some("open".into());
-    press(&mut app, '}');
-    transcript_enter(&mut app);
-    assert!(app.pending_open.is_none(), "opening the dialog selects nothing");
-    // `^n` starts at the bottom (T-1231): the second link first.
-    next_link(&mut app);
-    let buf = cells(&app, 120, 30);
-    transcript_mark(&app.theme, &buf, "prose same", "same", false);
-    transcript_mark(&app.theme, &buf, "first same", "same", false);
-    transcript_mark(&app.theme, &buf, "second same", "same", true);
-    transcript_mark(&app.theme, &buf, "second same", "second", false);
-    let cached = app.rich_cache.borrow().as_ref().unwrap().rows.clone();
-    let candidates = app.open_transcript_view().unwrap().links();
-    let _ = cells(&app, 120, 30);
-    assert!(std::rc::Rc::ptr_eq(&cached, &app.rich_cache.borrow().as_ref().unwrap().rows));
-    assert!(std::rc::Rc::ptr_eq(&candidates, &app.open_transcript_view().unwrap().links()));
-    transcript_enter(&mut app);
-    assert_eq!(app.pending_open, Some(vec!["open".into(), "https://b.test".into()]));
-    assert!(matches!(app.mode, Mode::Transcript { .. }), "the dialog stays under the flash");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn a_transcript_path_changes_without_a_key_or_snapshot() {
-    let path = std::env::temp_dir().join(format!("mesimon-link-{}.txt", uuid::Uuid::new_v4()));
-    let (mut app, dir) =
-        linked_transcript("path-wake", &[&format!("[note]({})", path.display())], false);
-    press(&mut app, '}');
-    let empty = app.transcript_links();
-    assert!(empty.is_empty());
-    let _ = render(&app, 120, 30);
-    assert!(std::rc::Rc::ptr_eq(&empty, &app.transcript_links()));
-    std::fs::write(&path, "note").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while app.transcript_links().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the file became a link");
-        app.poll_transcript();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn transcript_links_reveal_and_mark_wrapped_labels_and_bare_urls() {
-    let label = "label".repeat(20);
-    let url = format!("https://b.test/{}", "path".repeat(20));
-    for (name, target, link) in [
-        ("wrapped-label", "https://b.test".to_string(), format!("[{label}](https://b.test)")),
-        ("wrapped-url", url.clone(), url.clone()),
-    ] {
-        let text = format!("https://a.test\n\n{}before {link} after", "filler\n\n".repeat(20));
-        let (mut app, dir) = linked_transcript(name, &[&text], false);
-        app.opener = Some("open".into());
-        press(&mut app, '}');
-        let _ = cells(&app, 120, 30);
-        prev_link(&mut app);
-        let _ = cells(&app, 120, 30);
-        prev_link(&mut app);
-        let buf = cells(&app, 120, 30);
-        assert!(app.open_transcript_view().unwrap().pager.view.get().offset > 0);
-        let lines = lines_of(&buf);
-        let start =
-            lines.iter().position(|line| line.contains("before ")).expect("selected link revealed");
-        let end = (start..lines.len())
-            .find(|&y| lines[y].contains(" after"))
-            .expect("whole wrapped link");
-        assert!(end > start, "link wraps");
-        let marked: String = (start..=end)
-            .flat_map(|y| (0..120).map(move |x| (x, y)))
-            .filter_map(|(x, y)| {
-                let cell = &buf[(x, y as u16)];
-                picked_cell(cell, &app.theme).then(|| cell.symbol().to_string())
-            })
-            .collect();
-        let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        let expected =
-            if name == "wrapped-label" { format!("{label}{target}") } else { target.clone() };
-        assert_eq!(compact(&marked), expected, "only the selected link's cells are marked");
-        transcript_mark(&app.theme, &buf, "before ", "before", false);
-        transcript_mark(&app.theme, &buf, " after", "after", false);
-        transcript_enter(&mut app);
-        assert_eq!(app.pending_open, Some(vec!["open".into(), target]));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn transcript_links_reveal_clipped_literal_targets_without_reflowing() {
-    let target = format!("https://example.test/{}", "path".repeat(30));
-    for fenced in [true, false] {
-        for hidden in [false, true] {
-            let prefix = if hidden { "before ".repeat(20) } else { "before ".into() };
-            let literal = if fenced {
-                format!("```text\n{prefix}{target}\n```")
-            } else {
-                format!("| {prefix}{target} |")
-            };
-            let text = format!("https://a.test\n\n{}{literal}\n\nend", "filler\n\n".repeat(20));
-            let name = format!("clipped-{fenced}-{hidden}");
-            let (mut app, dir) = linked_transcript(&name, &[&text], false);
-            app.opener = Some("open".into());
-            press(&mut app, '}');
-            let _ = cells(&app, 120, 30);
-            let baseline = app.rich_cache.borrow().as_ref().unwrap().rows.clone();
-            prev_link(&mut app);
-            prev_link(&mut app);
-            let buf = cells(&app, 120, 30);
-            assert!(
-                app.open_transcript_view().unwrap().pager.view.get().offset > 0,
-                "the literal target's row is revealed: {name}"
-            );
-            let rendered = app.rich_cache.borrow().as_ref().unwrap().rows.clone();
-            let words = |rows: &[ratatui::text::Line<'static>]| -> Vec<String> {
-                rows.iter()
-                    .map(|row| row.spans.iter().map(|s| s.content.as_ref()).collect())
-                    .collect()
-            };
-            assert_eq!(
-                words(&baseline),
-                words(&rendered),
-                "selection cannot reflow code or raw text"
-            );
-            transcript_mark(&app.theme, &buf, "before ", "before", false);
-            transcript_mark(&app.theme, &buf, "before ", "~", true);
-            if !hidden {
-                transcript_mark(&app.theme, &buf, "before ", "https://example.test/", true);
-            }
-            transcript_enter(&mut app);
-            assert_eq!(app.pending_open, Some(vec!["open".into(), target.clone()]));
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-/// T-1141: a shell fence's command is a link of its own. Tab lands on it,
-/// its rows are marked past the prompt (a continuation row too, and no
-/// other row of the fence), `c` copies it as written, and Enter opens
-/// nothing. With nothing selected `c` copies the message, as before.
-#[test]
-fn transcript_commands_are_selected_marked_and_copied() {
-    let copied = || crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
-    let text = "Run:\n\n```bash\n$ cargo test -p x \\\n    --test hook_e2e\nls src/lib.rs\n```";
-    let (mut app, dir) = linked_transcript("commands", &[text], false);
-    app.opener = Some("open".into());
-    press(&mut app, '}');
-    press(&mut app, 'c');
-    assert_eq!(copied().as_deref(), Some(text), "nothing selected: the message");
-    prev_link(&mut app);
-    let buf = cells(&app, 120, 30);
-    transcript_mark(&app.theme, &buf, "cargo test", "cargo test -p x \\", true);
-    transcript_mark(&app.theme, &buf, "cargo test", "$", false);
-    transcript_mark(&app.theme, &buf, "--test hook_e2e", "--test hook_e2e", true);
-    transcript_mark(&app.theme, &buf, "ls src/lib.rs", "ls src/lib.rs", false);
-    assert!(app.ctx().link_command);
-    press(&mut app, 'c');
-    assert_eq!(copied().as_deref(), Some("cargo test -p x \\\n--test hook_e2e"));
-    assert!(app.status.starts_with("command"), "{}", app.status);
-    assert!(matches!(app.mode, Mode::Transcript { .. }), "copying keeps the dialog");
-    assert!(!app.ctx().link_picked, "an acted pick flashes, then is let go (T-1192)");
-    // The fence's words are commands, not paths: two links in all. The
-    // key after the copy meets the dialog with nothing picked, so `^n`
-    // starts at the bottom (T-1231).
-    next_link(&mut app);
-    assert_eq!(app.transcript_cursor_link().unwrap().text, "ls src/lib.rs");
-    assert_eq!(app.transcript_links().len(), 2);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn selected_transcript_and_links_copy_the_literal_source() {
+fn links_copy_the_literal_source() {
     let copied = || crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
     for (name, message, display, source) in [
         ("inline", "Run `rg '▂|▁' crates/`.", "rg '|' crates/", "rg '▂|▁' crates/"),
@@ -8512,16 +8061,6 @@ fn selected_transcript_and_links_copy_the_literal_source() {
         ),
     ] {
         let (mut app, dir) = linked_transcript(name, &[message], false);
-        press(&mut app, '}');
-        press(&mut app, 'c');
-        assert_eq!(copied().as_deref(), Some(message), "whole {name}");
-        next_link(&mut app);
-        let frame = cells(&app, 120, 30);
-        press(&mut app, 'c');
-        assert_eq!(copied().as_deref(), Some(source), "selected {name}");
-        transcript_mark(&app.theme, &frame, display, display, true);
-
-        app.mode = Mode::Normal;
         app.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
         assert!(matches!(app.mode, Mode::Links { .. }));
         let lines = render(&app, 120, 30).join("\n");
@@ -8533,124 +8072,6 @@ fn selected_transcript_and_links_copy_the_literal_source() {
         assert_eq!(copied().as_deref(), Some(source), "Links {name}");
         std::fs::remove_dir_all(dir).unwrap();
     }
-}
-
-#[test]
-fn an_agents_bang_line_and_a_code_span_are_commands_too() {
-    // The shape that was missed: `! ` in an untagged fence, then a command
-    // in a code span beside an email in another.
-    let copied = || crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
-    let text = "Run:\n\n```\n! bash /tmp/s/reset.sh\n```\n\nThen `cat ~/.cache/s/owner.pw`, type it in as `a@b.test`.";
-    let (mut app, dir) = linked_transcript("loose-commands", &[text], false);
-    press(&mut app, '}');
-    prev_link(&mut app);
-    let buf = cells(&app, 120, 30);
-    transcript_mark(&app.theme, &buf, "reset.sh", "bash /tmp/s/reset.sh", true);
-    transcript_mark(&app.theme, &buf, "reset.sh", "!", false);
-    transcript_mark(&app.theme, &buf, "owner.pw", "cat ~/.cache/s/owner.pw", false);
-    press(&mut app, 'c');
-    assert_eq!(copied().as_deref(), Some("bash /tmp/s/reset.sh"));
-    // The copy lets the pick go (T-1192): the walk starts over, and `^n`
-    // starts at the bottom (T-1231).
-    next_link(&mut app);
-    let buf = cells(&app, 120, 30);
-    transcript_mark(&app.theme, &buf, "owner.pw", "cat ~/.cache/s/owner.pw", true);
-    transcript_mark(&app.theme, &buf, "reset.sh", "bash /tmp/s/reset.sh", false);
-    press(&mut app, 'c');
-    assert_eq!(copied().as_deref(), Some("cat ~/.cache/s/owner.pw"));
-    assert_eq!(app.transcript_links().len(), 2, "the email is no link");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// T-1192: a ticket link picked in the transcript keeps the card it names
-/// lit on the board (T-820's blink), though the pick recedes everything
-/// else: the card is how the board says which ticket the link is.
-#[test]
-fn a_picked_ticket_link_keeps_its_card_lit_on_the_board() {
-    let (mut app, dir) = linked_transcript("named-card", &["newer T-2"], false);
-    let rest = cells(&app, 120, 30);
-    press(&mut app, '}');
-    next_link(&mut app);
-    assert_eq!(app.link_hovered(), Some(ulid_n(2)));
-    // The blink's lit phase: frame 0 of the spinner clock.
-    app.spin_epoch.set(Some(std::time::Instant::now()));
-    let buf = cells(&app, 120, 30);
-    let card = *app.spots.borrow().card(ulid_n(2)).expect("T-2's card is on the board");
-    let lit: Vec<(u16, u16)> = (card.y..card.y + card.rows)
-        .flat_map(|y| (card.x..card.x + card.width).map(move |x| (x, y)))
-        .filter(|&(x, y)| rest[(x, y)].symbol().trim() != "")
-        .collect();
-    assert!(!lit.is_empty(), "the card has words");
-    for (x, y) in lit {
-        assert_eq!(buf[(x, y)].fg, rest[(x, y)].fg, "the named card at {x},{y} is not receded");
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn transcript_links_clear_when_messages_change_and_enter_waits_for_selection() {
-    let (mut app, dir) = linked_transcript("unselect", &["older T-1", "newer T-2"], false);
-    press(&mut app, '}');
-    next_link(&mut app);
-    assert_eq!(app.link_hovered(), Some(ulid_n(2)));
-    let _ = cells(&app, 120, 30);
-    press(&mut app, '{');
-    assert!(app.transcript_cursor_link().is_none());
-    assert!(app.link_hovered().is_none());
-    let buf = cells(&app, 120, 30);
-    transcript_mark(&app.theme, &buf, "older T-1", "T-1", false);
-    assert!(!app.ctx().link_picked);
-    transcript_enter(&mut app);
-    assert!(matches!(app.mode, Mode::Transcript { .. }));
-    assert_eq!(app.selected_ticket().unwrap().id, ulid_n(3));
-    prev_link(&mut app); // backward from unselected chooses the last link
-    assert_eq!(app.link_hovered(), Some(ulid_n(1)));
-    press(&mut app, '}');
-    assert!(app.transcript_cursor_link().is_none());
-    transcript_enter(&mut app);
-    assert!(matches!(app.mode, Mode::Transcript { .. }));
-    next_link(&mut app);
-    transcript_enter(&mut app);
-    assert!(matches!(app.mode, Mode::Normal));
-    assert_eq!(app.selected_ticket().unwrap().id, ulid_n(2));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn transcript_links_load_archived_ids_and_keep_them_across_snapshots() {
-    let (mut app, dir) = linked_transcript("archived-links", &["archived T-2"], true);
-    assert!(app.board.ticket(ulid_n(2)).is_none(), "the normal snapshot omits it");
-    press(&mut app, '}');
-    assert_eq!(app.transcript_links().len(), 1);
-    next_link(&mut app);
-    app.refresh().unwrap();
-    app.poll_archive();
-    assert_eq!(app.transcript_cursor_link().unwrap().text, "T-2");
-    transcript_mark(&app.theme, &cells(&app, 120, 30), "archived T-2", "T-2", true);
-    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    assert!(matches!(app.mode, Mode::Transcript { .. }), "esc lets the pick go first");
-    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    app.refresh().unwrap();
-    assert!(app.board.ticket(ulid_n(2)).is_none(), "leaving the dialog releases the archive");
-    press(&mut app, '}');
-    next_link(&mut app);
-    transcript_enter(&mut app);
-    assert!(matches!(app.screen, Screen::Ticket { ticket, .. } if ticket == ulid_n(2)));
-    app.refresh().unwrap();
-    assert!(app.board.ticket(ulid_n(2)).unwrap().is_archived(), "the page now holds it");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A card with no agent conversation offers no `{ }`, and the key is inert.
-#[test]
-fn test_transcript_needs_a_conversation() {
-    let mut app = app_graphite(fixture(false));
-    app.cursor_col = 0;
-    app.cursor_row = Some(0);
-    let footer = render(&app, 120, 30).join("\n");
-    assert!(!footer.contains("{ } transcript"), "{footer}");
-    press(&mut app, '}');
-    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
 }
 
 /// At rest the title wears the boxes as an underline (T-696): the done
@@ -16936,17 +16357,6 @@ fn narrow_transcripts_wrap_both_rename_titles_literally() {
     };
     // The preview first appears beside Sessions at 107 columns.
     check(&render(&app, 107, 48), 1);
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    app.poll_transcript();
-    // From the newest reply, step back past the crown's ask to the rename.
-    press(&mut app, '{');
-    press(&mut app, '{');
-    let lines = render(&app, 80, 48);
-    let dialog = lines.iter().position(|l| l.contains("TRANSCRIPT ∙")).expect("dialog");
-    check(&lines[dialog..], 2);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 

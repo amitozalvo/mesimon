@@ -1210,7 +1210,7 @@ impl TranscriptRow {
         Some(TranscriptRow { at, kind, text: text.to_string(), ms })
     }
     /// The row cut at `max` bytes, saying so: a phone's `TRANSCRIPT_ROW_MAX_BYTES`
-    /// (T-626), or the more the board's transcript dialog reads (T-921).
+    /// (T-626), or the more the ticket page reads (T-921's measure).
     pub fn capped(mut self, max: usize) -> Self {
         if self.text.len() > max {
             let cut = crate::text::cap_bytes(&self.text, max.saturating_sub(3)).trim_end();

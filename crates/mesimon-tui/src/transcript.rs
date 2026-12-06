@@ -1,13 +1,12 @@
-//! The transcript dialog's conversation (T-921): the cursor card's agent,
-//! read straight from its transcript file the way the card's peek is
-//! (`peek.rs`), a page at a time through the reader Remote Control pages
-//! with (T-626). No daemon round-trip: the snapshot carries the path and
-//! the read is observe-tier.
+//! An agent's conversation as the ticket page reads it (T-1143; first the
+//! board's transcript dialog's, T-921, gone in T-1777): read straight from
+//! its transcript file the way the card's peek is (`peek.rs`), a page at a
+//! time through the reader Remote Control pages with (T-626). No daemon
+//! round-trip: the snapshot carries the path and the read is observe-tier.
 //!
-//! The newest page is read on the key, so the dialog opens on its last
-//! message at once; the pages before it are read on a thread of their own,
-//! back to the file's start, so `i of n` counts the whole conversation
-//! once they land. While the dialog is open the UI thread only stats the
+//! The newest page is read first, so the newest words show at once; the
+//! pages before it are read on a thread of their own, back to the file's
+//! start. While the conversation is held the UI thread only stats the
 //! file, every `FRESH`; what was written since is read on another thread,
 //! one read at a time, and lands in `pump`, as a snapshot does (T-812).
 //! That read resolves the file again, so a `/clear`, a `/resume` or a
@@ -15,7 +14,6 @@
 //! so a row's `at` is its place for good and a page joins where the held
 //! part begins.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,9 +24,7 @@ use mesimon_core::board::{SessionKind, SessionRecord};
 use mesimon_core::mesophon::{Reply, RowKind, TranscriptRow};
 use mesimon_daemon::agents::transcript::Ask;
 
-use crate::app::Pager;
-
-/// How often an open dialog stats the file for what was written since.
+/// How often a held conversation stats the file for what was written since.
 const FRESH: Duration = Duration::from_millis(250);
 /// How often a Codex conversation is looked for its continuation rollout
 /// while the dialog is open: a walk of `~/.codex/sessions`, on the tail
@@ -760,9 +756,10 @@ fn read_tail(kind: SessionKind, record: &Path, path: &Path, conv: &str, end: u64
     Some(Tail { path: file, stat, page, over: true })
 }
 
-/// The open dialog's conversation and where the reader stands in it.
+/// An agent's conversation as the ticket page reads it (T-1143): the
+/// rows held, the messages composed from them, and the reads that keep
+/// them current.
 pub(crate) struct Transcript {
-    pub ticket: ulid::Ulid,
     pub kind: SessionKind,
     /// The record's transcript path, as the board last said it.
     record: PathBuf,
@@ -794,19 +791,6 @@ pub(crate) struct Transcript {
     /// The `crownacts::Acts::version` the acts were read from.
     pub acts_seen: Option<u64>,
     messages: Vec<Message>,
-    /// The message on show.
-    pub idx: usize,
-    /// The newest message the reader has been on: what came after it is
-    /// `new`.
-    seen: Option<(u64, usize)>,
-    /// Where each message was left (`Pager` rows hidden above), so a step
-    /// back to one lands where the reader was.
-    left: HashMap<(u64, usize), usize>,
-    pub pager: Pager,
-    /// Parsed once per displayed message, then resolved against the current board.
-    links: RefCell<Option<(u64, Rc<Vec<ScopedLink>>)>>,
-    /// A link-cycle press asks the next measured frame to reveal its mark.
-    pub reveal_link: Cell<bool>,
     earlier: Option<Receiver<Page>>,
     /// The tail read in flight, one at a time; `again` when the file moved
     /// meanwhile, so another follows it.
@@ -859,7 +843,6 @@ impl Transcript {
             return None;
         }
         let mut t = Transcript {
-            ticket: rec.ticket,
             kind: rec.kind,
             record,
             path,
@@ -877,12 +860,6 @@ impl Transcript {
             acts_stamp: stamp_acts(&[], true),
             acts_seen: None,
             messages: Vec::new(),
-            idx: 0,
-            seen: None,
-            left: HashMap::new(),
-            pager: Pager::default(),
-            links: RefCell::new(None),
-            reveal_link: Cell::new(false),
             earlier: None,
             tail: None,
             again: false,
@@ -894,28 +871,21 @@ impl Transcript {
         Some(t)
     }
 
-    /// A page as the whole of what is held, on its newest message: the
-    /// dialog's first read, and a new conversation's.
+    /// A page as the whole of what is held: the first read, and a new
+    /// conversation's.
     fn start_over(&mut self, page: Page) {
-        self.links.get_mut().take();
-        self.reveal_link.set(false);
         self.conversation = page.conversation;
         self.rows = page.rows;
         self.end = page.end;
         self.floor = page.next_before;
         self.messages = self.composed();
         self.answered = self.place_answers();
-        self.idx = self.messages.len().saturating_sub(1);
-        self.seen = None;
-        self.saw();
-        self.left.clear();
-        self.pager.reset();
         self.read_earlier();
     }
 
     /// Every page before the held part, read off this thread back to the
-    /// file's start. Dropping the dialog drops the receiver, and the reader
-    /// stops at its next send.
+    /// file's start. Dropping the conversation drops the receiver, and the
+    /// reader stops at its next send.
     fn read_earlier(&mut self) {
         let Some(mut before) = self.floor else {
             self.earlier = None;
@@ -955,10 +925,6 @@ impl Transcript {
         &self.messages
     }
 
-    pub(crate) fn message(&self) -> Option<&Message> {
-        self.messages.get(self.idx)
-    }
-
     /// A message's words, whole up to `ROW_MAX`.
     pub(crate) fn is_rename(&self, m: &Message) -> bool {
         m.crown.as_ref().and_then(|c| c.act).is_some_and(|i| self.acts[i].rename)
@@ -992,18 +958,6 @@ impl Transcript {
             (Some(h), Some(Raise::Board)) => &h.reason,
             _ => self.row_slice(m),
         }
-    }
-
-    /// What `c` copies when no link is selected on `m`: raw `text(m)`, falling
-    /// back to the header sentence on a bodyless `CrownAct`.
-    pub(crate) fn copy_text<'a>(&'a self, m: &'a Message) -> &'a str {
-        let body = self.text(m);
-        if body.is_empty() {
-            if let Some(c) = &m.crown {
-                return &c.head;
-            }
-        }
-        body
     }
 
     /// The rows' messages, the board's hand among them: up on the newest
@@ -1292,26 +1246,6 @@ impl Transcript {
         true
     }
 
-    pub(crate) fn links(&self) -> Rc<Vec<ScopedLink>> {
-        let Some(m) = self.message() else { return Rc::new(Vec::new()) };
-        let key = doc_key(m);
-        let mut cache = self.links.borrow_mut();
-        if let Some((held, links)) = cache.as_ref() {
-            if *held == key {
-                return Rc::clone(links);
-            }
-        }
-        let links = Rc::new(message_scoped_links(self, m));
-        *cache = Some((key, Rc::clone(&links)));
-        links
-    }
-
-    /// Messages that came after the newest one the reader has been on.
-    /// A thought is never one (T-1536, T-1601).
-    pub(crate) fn unseen(&self) -> usize {
-        self.messages.iter().rev().take_while(|m| Some(m.key) > self.seen).count()
-    }
-
     /// The thought the agent is on (T-1601): the newest `Thought` row after
     /// the last prompt or reply (a raised hand's reason is neither, so a
     /// turn that raised one is still the same turn), with its time. The
@@ -1321,47 +1255,16 @@ impl Transcript {
     }
 
     /// Whether the conversation holds no message: a page of thoughts and
-    /// steps alone, which the dialog never opens on.
+    /// steps alone.
     pub(crate) fn is_empty(&self) -> bool {
         self.messages.is_empty()
     }
 
-    /// `{ }`: one message older or newer, landing where that one was left.
-    pub(crate) fn step(&mut self, dir: isize) {
-        let Some(last) = self.messages.len().checked_sub(1) else { return };
-        let to = self.idx.saturating_add_signed(dir).min(last);
-        if to == self.idx {
-            return;
-        }
-        if let Some(m) = self.messages.get(self.idx) {
-            self.left.insert(m.key, self.pager.view.get().offset);
-        }
-        self.idx = to;
-        self.pager.reset();
-        if let Some(m) = self.messages.get(to) {
-            if let Some(&at) = self.left.get(&m.key) {
-                self.pager.request.set(Some((doc_key(m), at)));
-            }
-        }
-        self.saw();
-    }
-
-    fn saw(&mut self) {
-        self.seen = self.seen.max(self.message().map(|m| m.key));
-    }
-
     /// The messages again from the rows, once per poll however many pages
-    /// landed; the message on show stays on show, found by its key.
+    /// landed.
     fn rebuild(&mut self) {
-        self.links.get_mut().take();
-        let on = self.message().map(|m| m.key);
         self.messages = self.composed();
         self.answered = self.place_answers();
-        self.idx = match on {
-            Some(k) => self.messages.partition_point(|m| m.key <= k).saturating_sub(1),
-            None => self.messages.len().saturating_sub(1),
-        };
-        self.saw();
     }
 
     /// Land what the earlier pages' reader sent and what the tail read
@@ -1553,11 +1456,6 @@ fn find_coalesced_wake_line(sub: &str, want_words: u64) -> Option<std::ops::Rang
         }
     }
     None
-}
-
-/// The pager's document key for a message.
-pub(crate) fn doc_key(m: &Message) -> u64 {
-    crate::text::hash64((7u8, m.key))
 }
 
 #[cfg(test)]
@@ -1757,15 +1655,14 @@ pub(crate) mod tests {
             row(30, RowKind::Thought, "second thought"),
         ];
         t.rebuild();
-        assert_eq!(t.idx, 0, "stays on the prompt");
-        assert_eq!(t.unseen(), 0, "thoughts are not counted as new messages");
+        assert_eq!(texts(&t), ["fix it"], "thoughts are not messages");
         assert_eq!(t.thinking().map(|(text, _)| text), Some("second thought"));
         t.rows.push(row(40, RowKind::Reply, "Fixed."));
         t.rebuild();
-        assert_eq!(t.unseen(), 1, "the real reply counts as 1 new");
+        assert_eq!(texts(&t), ["fix it", "Fixed."], "the real reply is one");
         assert_eq!(t.thinking(), None);
-        // A page of thoughts alone holds no message: the dialog never opens
-        // on it, while the page draws its thinking block.
+        // A page of thoughts alone holds no message, while the page draws
+        // its thinking block.
         t.rows =
             vec![row(60, RowKind::Thought, "only a thought"), row(60, RowKind::Tool, "Read a.rs")];
         t.rebuild();
@@ -1930,7 +1827,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The dialog's hand follows the board's (phase 1): raised, a new
+    /// The conversation's hand follows the board's (phase 1): raised, a new
     /// message at its raise time, whose words are the reason; lowered, the
     /// same row for good, quiet, saying who closed it.
     #[test]
@@ -1949,19 +1846,18 @@ pub(crate) mod tests {
         };
         assert!(t.set_person_hands(vec![hand.clone()]));
         assert!(!t.set_person_hands(vec![hand.clone()]), "the same hand moves nothing");
-        assert_eq!((t.idx, t.messages().len(), t.unseen()), (1, 3, 1));
-        t.step(1);
-        let on = t.message().map(|m| (m.hand, t.text(m)));
+        assert_eq!(t.messages().len(), 3);
+        let on = t.messages().last().map(|m| (m.hand, t.text(m)));
         assert_eq!(on, Some((Some(Raise::Board), "Auth0 or cookie?")));
         let closed = PersonHand { closed: Some("lowered by you".into()), ..hand.clone() };
         assert!(t.set_person_hands(vec![closed]));
         assert_eq!(texts(&t), ["pick one", "asking", "Auth0 or cookie?"]);
-        assert_eq!(t.idx, 2, "still on the row it was");
-        let on = t.message().map(|m| (m.hand, t.person_hand(m).and_then(|h| h.closed.clone())));
+        let on =
+            t.messages().last().map(|m| (m.hand, t.person_hand(m).and_then(|h| h.closed.clone())));
         assert_eq!(on, Some((Some(Raise::Down), Some("lowered by you".into()))));
-        // Opened with the hand up, the dialog is on it.
+        // Opened with the hand up, it is the newest message.
         let t = Transcript::open_with(&rec(&path), None, vec![hand]).expect("a conversation");
-        assert!(t.message().is_some_and(|m| m.hand.is_some()));
+        assert!(t.messages().last().is_some_and(|m| m.hand.is_some()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2236,36 +2132,24 @@ pub(crate) mod tests {
         dir
     }
 
+    /// What is written after the open lands as messages after the ones held.
     #[test]
-    fn opens_on_the_newest_and_counts_what_comes_after_as_new() {
+    fn opens_on_the_file_and_follows_what_is_written_after() {
         let dir = scratch("newest");
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "fix the race"), ("a", "found it")])).unwrap();
         let rec = rec(&path);
         let mut t = Transcript::open(&rec, None).expect("a conversation");
-        assert_eq!((t.idx, t.messages().len(), t.unseen()), (1, 2, 0));
-        assert_eq!(t.message().map(|m| t.text(m)), Some("found it"));
-        // The agent says more: the reader stays where they are.
+        assert_eq!(texts(&t), ["fix the race", "found it"]);
         append(&path, "a", "fixed");
         settle(&mut t, &rec, |t| t.messages().len() == 3);
-        assert_eq!((t.idx, t.unseen()), (1, 1));
-        t.step(1);
-        assert_eq!((t.idx, t.unseen()), (2, 0), "the newest on show is seen");
-        t.step(1);
-        assert_eq!(t.idx, 2, "nothing past the newest");
-        t.step(-1);
-        t.step(-1);
-        t.step(-1);
-        assert_eq!(t.idx, 0, "nothing before the first");
-        // Back on an older one, what comes next counts from the newest seen.
         append(&path, "user", "ship it");
         settle(&mut t, &rec, |t| t.messages().len() == 4);
-        assert_eq!((t.idx, t.unseen()), (0, 1));
+        assert_eq!(texts(&t), ["fix the race", "found it", "fixed", "ship it"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A long reply reads whole, past the 8 KiB a phone is sent, so `c`
-    /// copies all of it.
+    /// A long reply reads whole, past the 8 KiB a phone is sent.
     #[test]
     fn a_long_reply_is_held_whole() {
         let dir = scratch("long");
@@ -2273,12 +2157,12 @@ pub(crate) mod tests {
         let long = "word ".repeat(4096);
         std::fs::write(&path, lines(&[("user", "plan it"), ("a", &long)])).unwrap();
         let t = Transcript::open(&rec(&path), None).expect("a conversation");
-        assert_eq!(t.message().map(|m| t.text(m).len()), Some(long.trim_end().len()));
+        assert_eq!(t.messages().last().map(|m| t.text(m).len()), Some(long.trim_end().len()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `/clear` (or `/resume`) moves the record to another file: the dialog
-    /// follows it and starts over on its newest message.
+    /// `/clear` (or `/resume`) moves the record to another file: the
+    /// conversation follows it and starts over.
     #[test]
     fn a_new_conversation_is_followed() {
         let dir = scratch("moved");
@@ -2286,21 +2170,19 @@ pub(crate) mod tests {
         std::fs::write(&old, lines(&[("user", "first"), ("a", "first reply")])).unwrap();
         let mut rec = rec(&old);
         let mut t = Transcript::open(&rec, None).expect("a conversation");
-        t.step(-1);
         std::fs::write(&new, lines(&[("user", "second"), ("a", "on it"), ("a", "done")])).unwrap();
         rec.transcript_path = Some(new.to_string_lossy().into_owned());
         settle(&mut t, &rec, |t| t.messages().len() == 3);
         assert_eq!(texts(&t), ["second", "on it", "done"]);
-        assert_eq!((t.idx, t.unseen()), (2, 0), "on the new conversation's newest");
         // And its tail is read from there on.
         append(&new, "a", "merged");
         settle(&mut t, &rec, |t| t.messages().len() == 4);
-        assert_eq!((t.idx, t.unseen()), (2, 1));
+        assert_eq!(texts(&t), ["second", "on it", "done", "merged"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A file cut short leaves the dialog open on nothing said yet, and a
-    /// step there is inert.
+    /// A file cut short leaves nothing said yet, and what is written next
+    /// is read from its start.
     #[test]
     fn a_file_cut_short_starts_over() {
         let dir = scratch("cut");
@@ -2310,12 +2192,9 @@ pub(crate) mod tests {
         let mut t = Transcript::open(&rec, None).expect("a conversation");
         std::fs::write(&path, "").unwrap();
         settle(&mut t, &rec, |t| t.messages().is_empty());
-        t.step(1);
-        t.step(-1);
-        assert!(t.message().is_none() && t.unseen() == 0);
         std::fs::write(&path, lines(&[("user", "again")])).unwrap();
         settle(&mut t, &rec, |t| t.messages().len() == 1);
-        assert_eq!(t.message().map(|m| t.text(m)), Some("again"));
+        assert_eq!(texts(&t), ["again"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2362,7 +2241,6 @@ pub(crate) mod tests {
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "boot")])).unwrap();
         let mut t = Transcript::open(&rec(&path), None).expect("open");
-        t.ticket = crown;
         t.rows = vec![timed(10, RowKind::Prompt, "boot", 1_000)];
         t.set_acts(acts_of(&board, &book, &acts, crown), true);
 
@@ -2372,7 +2250,6 @@ pub(crate) mod tests {
         let unlanded = &t.messages()[1];
         assert!(unlanded.crown.as_ref().is_some_and(|c| c.act.is_some()));
         assert_eq!(t.text(unlanded), detail);
-        assert_eq!(t.copy_text(unlanded), detail);
         assert_eq!(
             unlanded.crown.as_ref().and_then(|c| c.wake.as_deref()).map(Vec::as_slice),
             Some(
@@ -2396,15 +2273,14 @@ pub(crate) mod tests {
         );
 
         // Once the prompt row lands: upgrades in place to `act: None` with full
-        // hand-raise quote parsed from raw prompt, while `text`/`copy_text`
-        // preserve the exact raw wake string.
+        // hand-raise quote parsed from raw prompt, while `text` preserves the
+        // exact raw wake string.
         t.rows.push(timed(20, RowKind::Prompt, raw_wake, 5_010));
         t.rebuild();
         assert_eq!(t.messages().len(), 2);
         let landed = &t.messages()[1];
         assert!(landed.crown.as_ref().is_some_and(|c| c.act.is_none()));
         assert_eq!(t.text(landed), raw_wake);
-        assert_eq!(t.copy_text(landed), raw_wake);
         assert_eq!(
             landed
                 .crown
@@ -2452,7 +2328,6 @@ pub(crate) mod tests {
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "boot")])).unwrap();
         let mut t = Transcript::open(&rec(&path), None).expect("open");
-        t.ticket = crown;
         t.kind = SessionKind::Agy;
         t.rows = vec![
             timed(10, RowKind::Prompt, "boot", 1_000),
@@ -2580,7 +2455,6 @@ pub(crate) mod tests {
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines(&[("user", "boot")])).unwrap();
         let mut t = Transcript::open(&rec(&path), None).expect("open");
-        t.ticket = crown;
         t.rows = vec![
             timed(10, RowKind::Prompt, "boot", 1_000),
             timed(20, RowKind::Prompt, wake_raw, 3_010),
@@ -2610,7 +2484,6 @@ pub(crate) mod tests {
 
         // Worker's page: `cause_row` links `T-841` under `crown moved this ticket to REVIEW`.
         let mut wt = Transcript::open(&rec(&path), None).expect("open");
-        wt.ticket = w2;
         wt.rows = vec![timed(10, RowKind::Prompt, "work", 1_000)];
         wt.set_acts(acts_of(&board, &book, &acts, w2), true);
         let cause_links = message_scoped_links(&wt, &wt.messages()[1]);

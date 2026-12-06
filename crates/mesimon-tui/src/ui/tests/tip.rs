@@ -456,29 +456,6 @@ fn a_tip_on_the_narrow_page_stays_in_the_preview() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// The transcript dialog: the tip hangs inside its frame.
-#[test]
-fn a_tip_in_the_transcript_dialog_hangs_inside_its_frame() {
-    let (mut app, path) = app_saying("tip-transcript", "The walk came from T-1, measured since.");
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    assert!(matches!(app.mode, Mode::Transcript { .. }), "{:?}", app.mode);
-    let _ = cells(&app, 120, 30);
-    next_link(&mut app);
-    let lines = lines_of(&risen(&mut app, 120, 30));
-    let text = lines.join("\n");
-    assert!(shows_tip(&lines), "{text}");
-    let (kx, ky) = spot(&lines, "T-1,");
-    let row = &lines[ky as usize + 2];
-    let right = row.rfind("│").unwrap_or_else(|| panic!("{text}"));
-    let inner = row[..right].rfind("│").unwrap();
-    assert!(inner > kx as usize, "the box's edge inside the dialog's:\n{text}");
-    golden("transcript_link_tip_120x30", &lines);
-    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
-}
-
 /// The reader with `body` as a note of T-3's, on the board (a dialog) or
 /// on the ticket page (the whole screen).
 fn reader_on(purpose: crate::app::EditorPurpose, body: &str, page: bool) -> App {
@@ -525,17 +502,6 @@ fn possessive_ticket_keys_on_the_page() {
         check_possessive_tip(&mut app, "T-1’s", w, h);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
-}
-
-#[test]
-fn possessive_ticket_keys_in_the_transcript() {
-    let (mut app, path) = app_saying("possessive-transcript", "See T-1's branch.");
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    check_possessive_tip(&mut app, "T-1's", 120, 30);
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]
@@ -1252,7 +1218,7 @@ fn pr_tip_frames_at_terminal_sizes() {
 }
 
 #[test]
-fn pr_tip_keeps_mixed_marks_exact_in_conversation_and_dialog() {
+fn pr_tip_keeps_mixed_marks_exact_in_the_conversation() {
     let (mut app, path) = app_saying("pr-tip-mixed", "Fix [界](api!66)[other](T-2) next.");
     set_pr_inventory(&mut app);
     app.take_prs(vec![tip_pr()]);
@@ -1275,13 +1241,6 @@ fn pr_tip_keeps_mixed_marks_exact_in_conversation_and_dialog() {
         "https://gitlab.example/group/api/-/merge_requests/66"
     );
     app.let_go_link();
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    assert!(matches!(app.mode, Mode::Transcript { .. }));
-    let text = point(&app, "界", 1).join("\n");
-    assert!(text.contains("│ Fix retry ordering"), "{text}");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -1508,28 +1467,6 @@ fn crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24()
     let page_80 = render(&app, 80, 24);
     assert!(!page_80.join("\n").contains("get_ticket"));
 
-    // Open `{ }` transcript dialog on the wake message at 120x30 and 80x24.
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    app.poll_transcript();
-    press(&mut app, '{');
-    assert!(matches!(app.mode, Mode::Transcript { .. }));
-    let dialog_120 = render(&app, 120, 30);
-    let dialog_80 = render(&app, 80, 24);
-    assert!(dialog_120.join("\n").contains("T-2    raised its hand"), "{}", dialog_120.join("\n"));
-    assert!(dialog_80.join("\n").contains("T-2    raised its hand"), "{}", dialog_80.join("\n"));
-    assert!(!dialog_120.join("\n").contains("get_ticket"));
-    assert!(!dialog_80.join("\n").contains("get_ticket"));
-    golden("crown_wake_dialog_120x30", &dialog_120);
-    golden("crown_wake_dialog_80x24", &dialog_80);
-
-    // `c` with no link picked copies the untouched raw wake prompt verbatim.
-    press(&mut app, 'c');
-    let copied_raw = crate::clipboard::COPIED.with(|c| c.borrow().last().cloned());
-    assert_eq!(copied_raw.as_deref(), Some(raw_wake));
-
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -1647,21 +1584,6 @@ fn synthetic_transcript_rows_walk_and_hover_links_with_worker_pr_scope() {
     next_link(&mut app);
     assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
     app.let_go_link();
-
-    // 2. `{ }` transcript dialog on `CrownAct` row: `T-2` in header walks & tips inside dialog.
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    press(&mut app, '}');
-    app.poll_transcript();
-    press(&mut app, '{'); // on `♛ crown moved T-2 ...`
-    let _ = render(&app, 120, 30);
-    next_link(&mut app);
-    assert_eq!(app.picked_link().unwrap().copied().1, "T-2");
-    let dialog_act = lines_of(&risen(&mut app, 120, 30)).join("\n");
-    assert!(dialog_act.contains("│ Fix T-1 validator"), "{dialog_act}");
-    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
 
     // 3. Worker's page (`T-2`): `cause_row` (`after the board told the crown: T-1 delivered`)
     //    walks and hovers `T-1`.

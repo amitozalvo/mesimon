@@ -322,6 +322,81 @@ fn j_and_k_walk_across_the_pair() {
     assert_eq!(at(&app), ("backlog".into(), None), "the empty upper's header");
 }
 
+/// `}` walks the column ends down through the pair (T-1777): the upper's
+/// last card, the lower's first, its last, then stays; `{` walks the same
+/// stops back up to the upper's first card, then stays.
+#[test]
+fn braces_walk_the_column_ends_across_the_pair() {
+    let mut app = app_graphite(six(3, 3));
+    app.cursor_col = col(&app, "backlog");
+    app.cursor_row = Some(0);
+    let _ = render(&app, 120, 30);
+    let down = [("backlog", 2), ("todo", 0), ("todo", 2), ("todo", 2)];
+    for (name, row) in down {
+        key(&mut app, '}');
+        assert_eq!(at(&app), (name.into(), Some(row)), "down to {name} {row}");
+    }
+    let up = [("todo", 0), ("backlog", 2), ("backlog", 0), ("backlog", 0)];
+    for (name, row) in up {
+        key(&mut app, '{');
+        assert_eq!(at(&app), (name.into(), Some(row)), "up to {name} {row}");
+    }
+}
+
+/// A column with nothing stacked under it has its two ends and no more:
+/// the braces never step sideways.
+#[test]
+fn braces_stop_at_an_unstacked_columns_ends() {
+    let mut app = app_graphite(six(1, 1));
+    app.cursor_col = col(&app, "in progress");
+    app.cursor_row = Some(0);
+    let _ = render(&app, 120, 30);
+    key(&mut app, '}');
+    assert_eq!(at(&app), ("in progress".into(), Some(1)));
+    key(&mut app, '}');
+    assert_eq!(at(&app), ("in progress".into(), Some(1)), "nothing below");
+    key(&mut app, '{');
+    assert_eq!(at(&app), ("in progress".into(), Some(0)));
+    key(&mut app, '{');
+    assert_eq!(at(&app), ("in progress".into(), Some(0)), "nothing above");
+}
+
+/// An empty column's end is its header, and a one-card column is one stop:
+/// the walk passes each once.
+#[test]
+fn braces_land_on_an_empty_header_and_pass_one_card_once() {
+    let mut app = app_graphite(six(1, 0));
+    app.cursor_col = col(&app, "backlog");
+    app.cursor_row = Some(0);
+    let _ = render(&app, 120, 30);
+    key(&mut app, '}');
+    assert_eq!(at(&app), ("todo".into(), None), "the empty lower's header");
+    key(&mut app, '}');
+    assert_eq!(at(&app), ("todo".into(), None), "nothing below it");
+    key(&mut app, '{');
+    assert_eq!(at(&app), ("backlog".into(), Some(0)), "the one card, once");
+    key(&mut app, '{');
+    assert_eq!(at(&app), ("backlog".into(), Some(0)));
+}
+
+/// On a header with cards, `}` is its last card and `{` the column above's
+/// last card; the upper's header has nothing above it.
+#[test]
+fn braces_from_a_header() {
+    let mut app = app_graphite(six(2, 3));
+    app.cursor_col = col(&app, "todo");
+    app.cursor_row = None;
+    let _ = render(&app, 120, 30);
+    key(&mut app, '}');
+    assert_eq!(at(&app), ("todo".into(), Some(2)));
+    app.cursor_row = None;
+    key(&mut app, '{');
+    assert_eq!(at(&app), ("backlog".into(), Some(1)), "the column above's last card");
+    app.cursor_row = None;
+    key(&mut app, '{');
+    assert_eq!(at(&app), ("backlog".into(), None), "nothing above the upper");
+}
+
 /// `h`/`l` step by place: into a pair, the member level with the cursor
 /// card, and the card nearest its row (B4); off a header, or into a folded
 /// pair, the upper one.

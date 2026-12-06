@@ -897,7 +897,7 @@ fn a_later_turn_and_a_page_come_back_to_never_cross_over_from_old_words() {
 }
 
 #[test]
-fn a_page_of_thoughts_alone_draws_the_block_and_the_dialog_never_opens_on_it() {
+fn a_page_of_thoughts_alone_draws_the_block() {
     let jsonl = agy_step(1, T1, Some("Reading the ticket."), None);
     let (mut app, path) = page_on("arrive-only", &jsonl, SessionKind::Agy, false);
     turn_began(&mut app, T0);
@@ -910,11 +910,6 @@ fn a_page_of_thoughts_alone_draws_the_block_and_the_dialog_never_opens_on_it() {
         "never twice"
     );
     assert!(app.page_transcripts[&uuid_n(31)].is_empty());
-    app.screen = Screen::Board;
-    app.cursor_col = 1;
-    app.cursor_row = Some(0);
-    app.open_transcript();
-    assert!(!matches!(app.mode, Mode::Transcript { .. }), "no `0 of 0` dialog");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

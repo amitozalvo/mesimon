@@ -245,12 +245,6 @@ impl App {
             links.iter().position(|(_, link)| link.matches_target(&previous.target))
         };
         match &self.mode {
-            Mode::Transcript { link_idx: Some(_), .. } => {
-                let found = index(&self.transcript_links());
-                if let Mode::Transcript { link_idx, .. } = &mut self.mode {
-                    *link_idx = found;
-                }
-            }
             Mode::Editor(ed) if ed.reading => {
                 let found = index(&self.reader_links(ed));
                 if let Mode::Editor(ed) = &mut self.mode {

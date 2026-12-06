@@ -797,6 +797,11 @@ fn draw_body(
     })
 }
 
+/// The reader's inner rows and width, terminal permitting: a medium
+/// window, a reply's reading measure (first the transcript dialog's, T-921).
+const READER_ROWS: u16 = 14;
+const READER_WIDTH: u16 = 68;
+
 /// The note reader over the board (T-1139): a card's dialog, hung one row
 /// under the card with its notch while the rest of the board recedes — the
 /// transcript's place and measure (T-817, T-921), so the card stays in
@@ -804,13 +809,12 @@ fn draw_body(
 /// below it"). The heading counts the notes in the top edge, the context
 /// row leads, the note follows; the reading keys sit in the bottom edge
 /// and Esc is the footer's. It stands on the card's surface, the editor's
-/// (T-1152): the transcript hangs in the same place on the board's ground,
-/// and the ground is what tells a note from a conversation at a glance.
+/// (T-1152).
 fn draw_reader_dialog(f: &mut Frame, app: &App, ed: &Editor) {
     let theme = &app.theme;
     let (surface, ink) = surface(theme);
     let screen = f.area();
-    let mut area = dialog::placed(app, screen, super::transcript::ROWS, super::transcript::WIDTH);
+    let mut area = dialog::placed(app, screen, READER_ROWS, READER_WIDTH);
     // The row above the footer stays the screen's, as a list's does.
     let whole_y = screen.bottom().saturating_sub(2);
     area.height = area.height.min(whole_y.saturating_sub(area.y)).max(3);

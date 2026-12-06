@@ -320,8 +320,8 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         // The card the cursor rode away leaves a ghost that is open as it
         // was under the cursor, its rows listed, without the cursor's look.
         let shown = selected || (glide && app.glide_was_cursor(t.id));
-        // Under its transcript dialog the card stays as it was, open or
-        // not, as under the note reader (T-1145).
+        // Under the note reader the card stays as it was, open or not
+        // (T-1145).
         let open = !bare && (app.peek_all || (shown && app.peek_showing(t.id)));
         let peek_of = || card_peek(app, &sessions);
         // The pointer's card opens in place too, as `p` opens the cursor's

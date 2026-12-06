@@ -2280,7 +2280,7 @@ pub(super) const GUTTER: &str = "  ";
 /// A row of a person's words as Claude Code draws them (the author, 2026-11-06:
 /// "use same theme like claude code does (the background color + >)"): the
 /// prompt mark in the gutter on the message's `first` row, the raised surface
-/// out to `total` cells. The ticket page's and the transcript dialog's (T-1152).
+/// out to `total` cells (T-1152).
 pub(super) fn persons_row(
     theme: &crate::theme::Theme,
     line: Line<'static>,
@@ -3109,7 +3109,7 @@ fn rail_shin(
 
 /// The whole conversation the zone reads (T-1143): every message the
 /// page's transcript holds, oldest first, each under a row saying who and
-/// when, as the transcript dialog heads a message — a person's words on
+/// when — a person's words on
 /// the raised ground behind the prompt mark, a notice in the quiet ink. Each message's rows
 /// and links are rendered once (`App::page_messages`), so a conversation
 /// of hundreds lays out again only the message that grew; the document's
@@ -4623,8 +4623,7 @@ pub(super) fn ink_message(
 }
 
 /// A message's first row in the zone's conversation: who, when, and at the
-/// right the steps that followed it. The transcript dialog draws the same
-/// head at its own width.
+/// right the steps that followed it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn message_head(
     theme: &crate::theme::Theme,

@@ -60710,3 +60710,36 @@ fixes through `3b12f93d`. Warm-tree Clippy caught a large error variant in
 `lay_ask`. Its only error is a fixed message, so `c9338d05` constructs the
 same response at the two callers. The offline lock update changed only the
 seven workspace package versions.
+
+## `{ }` on the board walk the column ends; the transcript popup is gone (T-1777, 2026-12-06, the author: "} bottom - } top column below - } bottom column below ∙ remove transcript popup, ticket page is enough")
+
+**Now:** `}` on a board card puts the cursor on its column's last card; off the last card, on the
+first card of the column below, then on that one's last; `{` walks the same stops up (first card,
+then the column above's last, then its first). An empty column's end is its header; a header with
+cards takes `}` to its last card and `{` to the column above's last card; nothing beyond is inert
+(no wrap, no step sideways). "Below" is what `j`/`k` already read: a stacked pair's lower column in
+the columns view (T-1465), the next column in the table (T-1240). One binding on `static BOARD`,
+`Verb::ColumnEndDown` (`{` → `ColumnEndUp` in `directional`), `avail: has_ticket || col_header`,
+overlay-only (`prio: 0`, as `g`/`G`); `App::column_end` beside `nav`.
+**Gone:** the transcript dialog (T-921) whole — `Scope::Transcript`, `static TRANSCRIPT`,
+`Verb::Transcript`/`TranscriptNewer`/`TranscriptOlder`, `Ctx::{ticket_transcript,
+transcript_messages, transcript_links, transcript_scrolls}`, `Mode::Transcript`, `App::transcript`,
+the dialog's link cache (`ResolvedTranscript`) and its arms in the link pick, copy, wheel, tip and
+PR-preview code, its renderer, and `Transcript`'s reading position (`idx`, `seen`, `left`, `pager`,
+the message link cache, `reveal_link`, `step`, `unseen`, `copy_text`, `doc_key`). The ticket page
+reads the same conversation through the same `transcript::Transcript` (`page_transcripts`), so
+it, Remote Control and the card's peek are untouched. `ui/transcript.rs` keeps only `when` and
+`steps_word`, which the page draws with; the note reader took the dialog's 68×14 measure as its
+own `READER_ROWS`/`READER_WIDTH`. The `Link` pick now spans two surfaces, the page and the reader.
+**Goldens:** five board footers lose `{ } transcript` (the room goes to `tab description` or
+`HJKL move card`), three `?` overlays gain `{ } column ends`; six popup goldens deleted
+(`transcript_dialog*`, `transcript_link_tip`, `crown_wake_dialog_*`).
+**Refuted:** moving the popup to another key — the page already reads the whole conversation, and
+a second road to the same words was the author's complaint.
+**Tests:** `stacked::{braces_walk_the_column_ends_across_the_pair, braces_stop_at_an_unstacked_columns_ends,
+braces_land_on_an_empty_header_and_pass_one_card_once, braces_from_a_header}`,
+`braces_walk_every_columns_ends_in_the_table`, `keymap::braces_walk_the_column_ends_on_the_board`;
+the dialog's own tests went with it, and the mixed ones kept their page half.
+**Owed:** a CHANGELOG line at the next bump — **Changed:** on the board `{` and `}` jump to the
+first and last card of a column, then on to the column below (stacked, or the next one in the table
+view); the transcript popup is gone, the ticket page reads the conversation.

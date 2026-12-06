@@ -9,10 +9,10 @@
    │   hjkl      move around           o         new ticket                              x         sleep sessions   │
    │   g         top of column         c         copy id                                                            │
    │   G         bottom of column      C         collect                               VIEW                         │
-   │   enter     ticket                > <       move card, stay on original column      !         terminal         │
-   │   space     ticket                HJKL      move card                               P         show every reply │
-   │   /         search                O         new column                              $         show costs       │
-   │                                   r         rename                                                             │
+   │   { }       column ends           > <       move card, stay on original column      !         terminal         │
+   │   enter     ticket                HJKL      move card                               P         show every reply │
+   │   space     ticket                O         new column                              $         show costs       │
+   │   /         search                r         rename                                                             │
    │                                   ^o        crown                                 APP                          │
    │                                   tab       description                             ,         settings         │
    │                                   n         note                                    esc       menu             │

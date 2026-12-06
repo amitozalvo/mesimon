@@ -785,13 +785,6 @@ pub enum Mode {
         ticket: ulid::Ulid,
         idx: usize,
     },
-    /// The transcript dialog (T-921): the ticket's agent conversation, one
-    /// message at a time, hung under its card. The conversation and the
-    /// reading position are `App::transcript`.
-    Transcript {
-        ticket: ulid::Ulid,
-        link_idx: Option<usize>,
-    },
     /// The pull requests dialog (T-759): every PR the forge bound to the
     /// ticket, over the board or the ticket page. Read off the snapshot each
     /// frame, the summary's way, so a pipeline turning over shows in place;
@@ -1922,28 +1915,10 @@ pub enum LinkTarget {
 
 /// One row of the links dialog: the markdown label when there was one,
 /// the target as written (`text` — what `c` copies) and where it goes.
-/// The open transcript's links: each candidate the message held beside
-/// what it resolved to on the live board.
+/// A surface's resolved links (the page's conversation, the reader's
+/// note): each candidate the words held beside what it resolved to on the
+/// live board.
 pub(crate) type TranscriptLinks = Vec<(mesimon_core::links::Found, TicketLink)>;
-
-struct ResolvedTranscript {
-    message: u64,
-    dir: PathBuf,
-    links: std::rc::Rc<TranscriptLinks>,
-    scopes: Vec<Option<ulid::Ulid>>,
-    paths: Vec<(PathBuf, bool)>,
-    checked: Instant,
-}
-
-impl ResolvedTranscript {
-    fn paths_changed(&mut self) -> bool {
-        if self.paths.is_empty() || self.checked.elapsed() < Duration::from_millis(100) {
-            return false;
-        }
-        self.checked = Instant::now();
-        self.paths.iter().any(|(path, existed)| path.is_file() != *existed)
-    }
-}
 
 /// One link of the conversation the ticket page's zone shows (T-1143):
 /// the row it is on in the zone's document, where it is (`LinkAt`) and
@@ -2767,8 +2742,6 @@ pub struct App {
     /// second performs what it names, Esc declines, or a stray key cancels
     /// — never while a merge is running inside it.
     pub(crate) merge_dialog: Option<MergeDialog>,
-    /// The transcript dialog's conversation (T-921), while it is open.
-    pub(crate) transcript: Option<crate::transcript::Transcript>,
     /// Enter on the terminal's ghost row armed adoption of this ticket's
     /// terminal (T-366): the next Enter adopts, any other key stands down.
     /// Two presses because adoption grows a session record that the archive
@@ -2968,7 +2941,7 @@ pub struct App {
     /// ticket's page drops them, the board in between does not.
     pub page_ticket: Option<ulid::Ulid>,
     /// Each agent session's conversation, whole, for the ticket page's zone
-    /// (T-1143): the transcript dialog's reader, opened the first time the
+    /// (T-1143): read by `transcript::Transcript`, opened the first time the
     /// rail's cursor is on the session and kept for as long as the page is
     /// this ticket's (the author: "at least while on the ticket page it
     /// should be cached"; a 12 MB conversation took 96 ms to open and
@@ -3159,9 +3132,6 @@ pub struct App {
     /// The note reader draws its lines unwrapped (`w`, T-1139). The App's,
     /// not one reader's: the choice holds from note to note for the run.
     pub reader_unwrapped: bool,
-    /// The open transcript's links resolved against the live board, once
-    /// per message. A snapshot, archive landing or changed path refreshes them.
-    transcript_links_cache: std::cell::RefCell<Option<ResolvedTranscript>>,
     /// Where the board last drew the cursor card — the composer's phantom
     /// card, or the ticket under the cursor — which is the rectangle Tab's
     /// dialog grows out of. Draw-side, like `preview.view`: the card's place
@@ -3576,7 +3546,6 @@ impl App {
             copy_cycle: None,
             collect: Default::default(),
             merge_dialog: None,
-            transcript: None,
             adopt_armed: None,
             shell_close_armed: None,
             merge_sent: None,
@@ -3744,7 +3713,6 @@ impl App {
             preview: Pager::default(),
             rich_cache: std::cell::RefCell::new(None),
             reader_unwrapped: false,
-            transcript_links_cache: std::cell::RefCell::new(None),
             cursor_card: Cell::new(None),
             frames: std::cell::RefCell::new(Vec::new()),
             hits: std::cell::RefCell::new(crate::mouse::Map::default()),
@@ -4265,46 +4233,6 @@ impl App {
     /// card stays lit under the dialog, the dialog hangs from it, and the
     /// rest of the board recedes, so the board says which card it was. The
     /// ticket page has no board under it: `None` there.
-    /// The transcript dialog's conversation, while its mode is up (T-921).
-    pub(crate) fn open_transcript_view(&self) -> Option<&crate::transcript::Transcript> {
-        match self.mode {
-            Mode::Transcript { ticket, .. } => {
-                self.transcript.as_ref().filter(|t| t.ticket == ticket)
-            }
-            _ => None,
-        }
-    }
-
-    /// Resolve the cached candidates against the live board, just as Links
-    /// does. Parsing the whole message belongs to Transcript's message cache.
-    pub(crate) fn transcript_links(&self) -> std::rc::Rc<TranscriptLinks> {
-        let Some(t) = self.open_transcript_view() else { return std::rc::Rc::new(Vec::new()) };
-        // The memo is the message's: a turn of the page misses it.
-        let key = t.message().map_or(0, crate::transcript::doc_key);
-        let dir = self.link_dir(t.ticket);
-        if let Some(cache) = self.transcript_links_cache.borrow().as_ref() {
-            if cache.message == key && cache.dir == dir {
-                return std::rc::Rc::clone(&cache.links);
-            }
-        }
-        let mut paths = Vec::new();
-        let (links, scopes) = self.resolve_scoped_links(t.ticket, &t.links(), |path| {
-            let exists = path.is_file();
-            paths.push((path.to_owned(), exists));
-            exists
-        });
-        let links = std::rc::Rc::new(links);
-        *self.transcript_links_cache.borrow_mut() = Some(ResolvedTranscript {
-            message: key,
-            dir,
-            links: std::rc::Rc::clone(&links),
-            scopes,
-            paths,
-            checked: Instant::now(),
-        });
-        links
-    }
-
     fn acts_version(&self) -> u64 {
         let resolved_keys = self.key_cache.values().flatten().count();
         crate::text::hash64((
@@ -4336,27 +4264,20 @@ impl App {
         )
     }
 
-    /// Forget the resolved links: the next `transcript_links` read resolves
-    /// them again.
-    fn transcript_links_dirty(&self) {
-        self.transcript_links_cache.borrow_mut().take();
-    }
-
-    /// The link under the cursor of `^k`, the transcript or the reader:
+    /// The link under the cursor of `^k`, the page or the reader:
     /// what Enter would open and `c` copy.
     fn cursor_link(&self) -> Option<TicketLink> {
         match &self.mode {
             Mode::Links { links, idx, .. } => links.get(*idx).cloned(),
-            Mode::Transcript { .. } => self.transcript_cursor_link(),
             Mode::Editor(ed) if ed.reading => self.reader_cursor_link(ed),
             Mode::Normal if matches!(self.screen, Screen::Ticket { .. }) => self.page_cursor_link(),
             _ => None,
         }
     }
 
-    /// The link or command picked on one of the three surfaces that walk
-    /// them (T-1192): the ticket page's conversation, the transcript
-    /// dialog, the note reader. `^k`'s row is a list's cursor, not a pick.
+    /// The link or command picked on one of the two surfaces that walk
+    /// them (T-1192): the ticket page's conversation, the note reader.
+    /// `^k`'s row is a list's cursor, not a pick.
     pub(crate) fn picked_link(&self) -> Option<TicketLink> {
         match self.mode {
             Mode::Links { .. } => None,
@@ -4365,14 +4286,14 @@ impl App {
     }
 
     /// Whether the mode and screen show a surface a key's tip hangs on
-    /// (T-1576): the ticket page, the transcript dialog, the note reader,
+    /// (T-1576): the ticket page, the note reader,
     /// and the page with its own ask field open (T-1655), whose words are
     /// still read while an answer is typed (the field holds no walk, so no
     /// walked tip claims its Enter). The tip's painter and the PR preview's
     /// fetch ask the same gate, so a tip never waits on a fetch not sent.
     pub(crate) fn tip_surface(&self) -> bool {
         match (&self.mode, &self.screen) {
-            (Mode::Normal, Screen::Ticket { .. }) | (Mode::Transcript { .. }, _) => true,
+            (Mode::Normal, Screen::Ticket { .. }) => true,
             (
                 Mode::Input {
                     purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. },
@@ -4387,13 +4308,6 @@ impl App {
 
     pub(crate) fn picked_link_scope(&self) -> Option<ulid::Ulid> {
         match self.mode {
-            Mode::Transcript { link_idx: Some(idx), .. } => {
-                let _ = self.transcript_links();
-                self.transcript_links_cache
-                    .borrow()
-                    .as_ref()
-                    .and_then(|c| c.scopes.get(idx).copied().flatten())
-            }
             Mode::Normal if matches!(self.screen, Screen::Ticket { .. }) => {
                 self.page_selected().and_then(|(_, l)| l.scope_ticket)
             }
@@ -4430,7 +4344,6 @@ impl App {
     pub(crate) fn let_go_link(&mut self) {
         self.link_ack = None;
         match &mut self.mode {
-            Mode::Transcript { link_idx, .. } => *link_idx = None,
             Mode::Editor(ed) if ed.reading => {
                 if let Some(r) = ed.reader.as_mut() {
                     r.link = None;
@@ -4536,11 +4449,6 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn transcript_cursor_link(&self) -> Option<TicketLink> {
-        let Mode::Transcript { link_idx: Some(idx), .. } = self.mode else { return None };
-        self.transcript_links().get(idx).map(|(_, link)| link.clone())
-    }
-
     /// The reader's note's links (T-1139), resolved against the live board
     /// the way the transcript's are, once per document: the words drawn,
     /// so the same scrubbed text the draw reads.
@@ -4575,87 +4483,6 @@ impl App {
         self.reader_links(ed).get(idx).map(|(source, _)| source.clone())
     }
 
-    pub(crate) fn transcript_cursor_source(&self) -> Option<mesimon_core::links::Found> {
-        let Mode::Transcript { link_idx: Some(idx), .. } = self.mode else { return None };
-        self.transcript_links().get(idx).map(|(source, _)| source.clone())
-    }
-
-    /// `{ }` on a card: its agent's conversation under it, on the newest
-    /// message. Nothing said yet is a status line, never an empty dialog
-    /// (the summary's rule).
-    pub(crate) fn open_transcript(&mut self) {
-        let Some(ticket) = self.subject() else { return };
-        let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
-        match crate::transcript::session_of(&self.board, ticket).and_then(|rec| {
-            let hand = crate::transcript::hand_of(&self.board, ticket, rec.id);
-            let hands = crate::transcript::hands_for(&self.board, rec);
-            // A page of thoughts and steps alone has no message to open on
-            // (T-1601): the dialog says nothing was said yet.
-            crate::transcript::Transcript::open_with(rec, hand, hands).filter(|t| !t.is_empty())
-        }) {
-            Some(t) => {
-                self.transcript = Some(t);
-                self.mode = Mode::Transcript { ticket, link_idx: None };
-                self.rich_cache.borrow_mut().take();
-                self.transcript_links_dirty();
-                self.poll_archive();
-            }
-            None => self.status = format!("nothing in {key}'s transcript yet"),
-        }
-    }
-
-    /// The open transcript's pages landing and its tail read again (T-921),
-    /// following the conversation the board says the card's agent holds.
-    pub(crate) fn poll_transcript(&mut self) -> bool {
-        if !matches!(self.mode, Mode::Transcript { .. }) {
-            self.transcript = None;
-            return false;
-        }
-        let selected = self.transcript_cursor_source();
-        let Some(t) = self.transcript.as_mut() else { return false };
-        let before = t.message().map(crate::transcript::doc_key);
-        let session = crate::transcript::session_of(&self.board, t.ticket);
-        let record = session.and_then(|s| Some((s.kind, s.transcript_path.as_deref()?)));
-        let mut changed = t.poll(record);
-        let hand = session.and_then(|s| crate::transcript::hand_of(&self.board, t.ticket, s.id));
-        changed |= t.set_hand(hand);
-        let hands =
-            session.map(|s| crate::transcript::hands_for(&self.board, s)).unwrap_or_default();
-        changed |= t.set_person_hands(hands);
-        let acts_moved = self.crown_acts.poll();
-        let version = self.acts_version();
-        let lines = (acts_moved
-            || self.transcript.as_ref().is_some_and(|t| t.acts_seen != Some(version)))
-        .then(|| {
-            let ticket = self.transcript.as_ref().expect("held above").ticket;
-            self.acts_for(ticket)
-        });
-        let t = self.transcript.as_mut().expect("held above");
-        if let Some(lines) = lines {
-            t.acts_seen = Some(version);
-            changed |= t.set_acts(lines, true);
-        }
-        // A path can appear or vanish without either a message or a board
-        // update. Check the open message on the wire poll's idle cadence.
-        changed |= self
-            .transcript_links_cache
-            .get_mut()
-            .as_mut()
-            .is_some_and(ResolvedTranscript::paths_changed);
-        if changed {
-            let same_message = before == t.message().map(crate::transcript::doc_key);
-            self.rich_cache.borrow_mut().take();
-            self.transcript_links_dirty();
-            let idx = selected.filter(|_| same_message).and_then(|source| {
-                self.transcript_links().iter().position(|(target, _)| *target == source)
-            });
-            if let Mode::Transcript { link_idx, .. } = &mut self.mode {
-                *link_idx = idx;
-            }
-        }
-        changed
-    }
-
     pub(crate) fn dialog_card(&self) -> Option<ulid::Ulid> {
         if !matches!(self.screen, Screen::Board) {
             return None;
@@ -4663,11 +4490,10 @@ impl App {
         match &self.mode {
             Mode::Links { ticket, .. }
             | Mode::Summary { ticket, .. }
-            | Mode::Transcript { ticket, .. }
             | Mode::PullRequests { ticket, .. } => Some(*ticket),
-            // The note reader (T-1139) hangs under its card, as the
-            // transcript does; the editor on a ticket's note or prompt
-            // stands beside its card and leaves it lit (T-1144).
+            // The note reader (T-1139) hangs under its card; the editor on
+            // a ticket's note or prompt stands beside its card and leaves it
+            // lit (T-1144).
             Mode::Editor(Editor {
                 purpose:
                     EditorPurpose::Note { ticket, .. }
@@ -4697,10 +4523,6 @@ impl App {
                     _ => None,
                 }
             }
-            Mode::Transcript { .. } => self.transcript_cursor_link().and_then(|l| match l.target {
-                LinkTarget::Ticket(id) => Some(id),
-                _ => None,
-            }),
             _ => None,
         }
     }
@@ -5003,9 +4825,7 @@ impl App {
     /// place a paging verb asks which screen it is on.
     pub fn pager(&self) -> Option<&Pager> {
         match self.screen {
-            // The transcript dialog's message (T-921) is the board's one
-            // paged document.
-            Screen::Board => self.open_transcript_view().map(|t| &t.pager),
+            Screen::Board => None,
             Screen::Ticket { .. } => Some(&self.preview),
             Screen::Diff => self.diff.as_ref().map(|d| &d.pager),
             Screen::Releases => self.releases.as_ref().map(|r| &r.pager),
@@ -6782,7 +6602,6 @@ impl App {
             dirty |= self.poll_notes();
             dirty |= self.poll_proposals();
             dirty |= self.poll_summaries();
-            dirty |= self.poll_transcript();
             dirty |= self.poll_archive();
             dirty |= self.poll_key_resolve();
             dirty |= self.poll_held();
@@ -7598,13 +7417,7 @@ impl App {
         let hit = self.hits.borrow().at(at.0, at.1);
         if self.hits.borrow().dialog() {
             let on_it = matches!(hit, Hit::Spot(_) | Hit::Nothing);
-            // The transcript dialog's wheel scrolls its message (T-921).
-            let reads = matches!(self.mode, Mode::Transcript { .. });
-            return if on_it && (self.list_idx().is_some() || reads) {
-                self.press(&[key])
-            } else {
-                Ok(false)
-            };
+            return if on_it && self.list_idx().is_some() { self.press(&[key]) } else { Ok(false) };
         }
         let target = match hit {
             Hit::Spot(Spot { target, .. }) => Some(target),
@@ -7728,8 +7541,8 @@ impl App {
         } else if let Mode::Search(s) = &mut self.mode {
             ("a search query", s.query.paste(text), s.query.limit())
         } else if let Mode::Editor(ed) = &mut self.mode {
-            // The reader is no field: a paste there goes nowhere, as over
-            // the transcript dialog, never into the body it shows.
+            // The reader is no field: a paste there goes nowhere, never
+            // into the body it shows.
             if ed.reading {
                 return Ok(false);
             }
@@ -8669,8 +8482,7 @@ impl App {
         changed
     }
 
-    /// A message's link candidates resolved against the live board, as
-    /// the transcript dialog resolves its message's.
+    /// A message's link candidates resolved against the live board.
     pub(crate) fn page_links(&self, ticket: ulid::Ulid, text: &str) -> TranscriptLinks {
         self.resolve_links(ticket, &mesimon_core::links::extract(text), Path::is_file)
     }
@@ -11120,7 +10932,7 @@ impl App {
     /// the crown or another client — or carries archived.
     fn wants_archive(&self, board: &Board) -> bool {
         match &self.mode {
-            Mode::Archived { .. } | Mode::Links { .. } | Mode::Transcript { .. } => return true,
+            Mode::Archived { .. } | Mode::Links { .. } => return true,
             Mode::Search(s) if s.archived => return true,
             _ => {}
         }
@@ -11243,9 +11055,9 @@ impl App {
     }
 
     /// Forget every surface's resolved links (T-1584): the page's messages
-    /// and their composed conversations, the open reader's and the
-    /// transcript dialog's. The next draw resolves them against the board
-    /// and the key cache as they are now.
+    /// and their composed conversations and the open reader's. The next
+    /// draw resolves them against the board and the key cache as they are
+    /// now.
     fn links_dirty(&self) {
         self.page_messages.borrow_mut().clear();
         for c in self.page_composed.borrow_mut().values_mut() {
@@ -11257,7 +11069,6 @@ impl App {
             }
         }
         self.rich_cache.borrow_mut().take();
-        self.transcript_links_dirty();
     }
 
     /// Ask for the archived tickets (T-842) while something shows them:
@@ -11560,7 +11371,6 @@ impl App {
             Mode::CrownPlaybook { .. } => Scope::CrownPlaybook,
             Mode::Links { .. } => Scope::Links,
             Mode::Summary { .. } => Scope::Summary,
-            Mode::Transcript { .. } => Scope::Transcript,
             Mode::PullRequests { .. } => Scope::PullRequests,
             Mode::Tour => Scope::Tour,
             Mode::Setup => Scope::Setup,
@@ -11632,7 +11442,6 @@ impl App {
                     | Scope::Theme
                     | Scope::ColumnSettings
                     | Scope::Summary
-                    | Scope::Transcript
                     | Scope::Reader
                     | Scope::PullRequests
                     | Scope::Tour
@@ -11860,15 +11669,6 @@ impl App {
             ticket_linkable: subject.is_some_and(|t| self.ticket_linkable(t)),
             ticket_note_links: subject.is_some_and(|t| self.ticket_note_links(t)),
             ticket_summarised: subject.is_some_and(|t| self.ticket_summarised(t)),
-            ticket_transcript: matches!(self.screen, Screen::Board)
-                && subject.is_some_and(|t| crate::transcript::session_of(&self.board, t).is_some()),
-            transcript_messages: self
-                .open_transcript_view()
-                .is_some_and(|t| t.messages().len() > 1),
-            transcript_links: !self.transcript_links().is_empty(),
-            transcript_scrolls: self
-                .open_transcript_view()
-                .is_some_and(|t| t.pager.view.get().max > 0),
             has_prs: subject.is_some_and(|t| self.all_prs().any(|p| p.ticket == t)),
             summary_on_task: self.summary_cursor().is_some(),
             summary_on_link: self
@@ -12805,6 +12605,9 @@ impl App {
             Verb::Last => {
                 self.cursor_row = Some(usize::MAX);
                 self.clamp_cursor();
+            }
+            Verb::ColumnEndDown | Verb::ColumnEndUp => {
+                self.column_end(verb == Verb::ColumnEndDown)
             }
             Verb::Act => self.act(scope)?,
             Verb::Back => self.back(scope),
@@ -14414,29 +14217,8 @@ impl App {
             }
             Verb::Links => self.open_links(),
             Verb::Summary => self.open_summary(),
-            Verb::Transcript => self.open_transcript(),
-            Verb::TranscriptNewer | Verb::TranscriptOlder => {
-                let dir = if verb == Verb::TranscriptNewer { 1 } else { -1 };
-                if let Some(t) = self.transcript.as_mut() {
-                    t.step(dir);
-                }
-                if let Mode::Transcript { link_idx, .. } = &mut self.mode {
-                    *link_idx = None;
-                }
-                if let Some(t) = self.transcript.as_ref() { t.reveal_link.set(false); }
-            }
-            // The page's walk and the transcript's are one (T-1192): `^n`
-            // walks bottom up, where the newest words are, and `^p` top
-            // down (T-1231); round to none past either end.
-            Verb::LinkNext | Verb::LinkPrev if matches!(self.mode, Mode::Transcript { .. }) => {
-                let len = self.transcript_links().len();
-                if let Mode::Transcript { link_idx, .. } = &mut self.mode {
-                    *link_idx = walk_stop(*link_idx, len, verb == Verb::LinkNext);
-                }
-                if let Some(t) = self.transcript.as_ref() {
-                    t.reveal_link.set(true);
-                }
-            }
+            // The page's walk (T-1192): `^n` walks bottom up, where the
+            // newest words are, and `^p` top down (T-1231).
             Verb::LinkNext | Verb::LinkPrev => self.page_link_step(verb == Verb::LinkNext),
             // Asked through `key_link` only; a stray one does nothing.
             Verb::LinkAct | Verb::LinkLetGo => {}
@@ -14463,21 +14245,8 @@ impl App {
                     Mode::Summary { .. } => self.summary_cursor().map(|(_, r)| ("link", r.text)),
                     Mode::PullRequests { .. } => self.pr_cursor().map(|p| ("link", p.url.clone())),
                     // The selected link or command (T-1141), as `^k` copies it.
-                    Mode::Transcript { link_idx: Some(_), .. } => {
-                        self.transcript_cursor_link().as_ref().map(TicketLink::copied)
-                    }
                     Mode::Editor(ed) if ed.reading => {
                         self.reader_cursor_link(ed).as_ref().map(TicketLink::copied)
-                    }
-                    // The message whole, as the transcript holds it (T-921).
-                    Mode::Transcript { .. } => {
-                        let text = self
-                            .open_transcript_view()
-                            .and_then(|t| t.message().map(|m| t.copy_text(m).to_string()));
-                        if let Some(text) = text {
-                            self.status = self.copy("message", &text);
-                        }
-                        None
                     }
                     _ => None,
                 };
@@ -14912,6 +14681,49 @@ impl App {
             | RailRow::CrownGhost(_)
             | RailRow::Note(_) => None,
         }
+    }
+
+    /// `}` and `{` on the board (T-1777): the column ends below or above
+    /// the cursor. Off a column's far end (its last card down, its first
+    /// card or its header up) the cursor crosses to the near end of the
+    /// column below or above: a stacked pair's other member (T-1465), the
+    /// next column in the table (T-1240). An empty column's end is its
+    /// header; with nothing beyond, the key does nothing.
+    fn column_end(&mut self, down: bool) {
+        self.leave_pending_create();
+        self.last_ticket_up = None;
+        let len = |app: &Self, c: usize| {
+            app.columns().get(c).map_or(0, |name| app.board.column_tickets(name).len())
+        };
+        let n = len(self, self.cursor_col);
+        let far = if down { n.checked_sub(1) } else { (n > 0).then_some(0) };
+        let at_far = match (self.cursor_row, far) {
+            (_, None) => true,
+            (Some(r), Some(f)) => r == f,
+            // A header is above every card: `}` still has the last to reach.
+            (None, Some(_)) => !down,
+        };
+        if !at_far {
+            self.cursor_row = far;
+            return;
+        }
+        let to = if self.table_view() {
+            if down {
+                Some(self.cursor_col + 1).filter(|c| *c < self.columns().len())
+            } else {
+                self.cursor_col.checked_sub(1)
+            }
+        } else {
+            match self.place_of(self.cursor_col) {
+                (upper, Some(lower)) if down && upper == self.cursor_col => Some(lower),
+                (upper, Some(lower)) if !down && lower == self.cursor_col => Some(upper),
+                _ => None,
+            }
+        };
+        let Some(to) = to else { return };
+        let m = len(self, to);
+        self.cursor_col = to;
+        self.cursor_row = if down { (m > 0).then_some(0) } else { m.checked_sub(1) };
     }
 
     /// One motion verb, four surfaces. The target is resolved here; the verb
@@ -15618,10 +15430,6 @@ impl App {
             // Out of the tour, practice board and all.
             Scope::Tour => {
                 self.tour = None;
-                self.mode = Mode::Normal;
-            }
-            Scope::Transcript => {
-                self.transcript = None;
                 self.mode = Mode::Normal;
             }
             // Setup's q and Esc (T-850): out to the board as it is, nothing
@@ -26959,7 +26767,7 @@ mod tests {
     /// room into the editor on the same note. Out of the editor, `esc` and
     /// `^s` land back on the reader; `esc` there closes.
     /// The reader is no text field (T-1139): a paste there goes nowhere,
-    /// as over the transcript dialog, and the layout pause reads its keys.
+    /// and the layout pause reads its keys.
     #[test]
     fn a_paste_in_the_reader_leaves_the_note_alone() {
         let (mut app, _) = app_with_note();

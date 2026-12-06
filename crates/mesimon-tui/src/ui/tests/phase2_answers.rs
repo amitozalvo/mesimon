@@ -1768,21 +1768,6 @@ fn two_operations_with_the_same_words_are_two_delivered_prompts() {
     assert_eq!(prompts.len(), 2);
 }
 
-#[test]
-fn the_transcript_dialog_breaks_a_typed_asks_lines_as_the_page_does() {
-    let mut p = Page::new(renewed_board(true), (120, 30));
-    p.press(KeyCode::Esc);
-    assert!(matches!(p.app.screen, Screen::Board));
-    p.press(KeyCode::Char('{'));
-    p.app.poll_page_transcript();
-    let lines = p.lines();
-    assert!(matches!(p.app.mode, Mode::Transcript { .. }), "{}", lines.join("\n"));
-    // The why reads on a line of its own, after the question's.
-    let why = lines.iter().find(|l| l.contains(PAPER_WHY.split(';').next().unwrap()));
-    let why = why.unwrap_or_else(|| panic!("{}", lines.join("\n")));
-    assert!(!why.contains(RENEWED) && !why.contains(PAPER), "{why}");
-}
-
 // ---- cold read of the owner's round (T-1633) -------------------------------
 
 #[test]

@@ -292,20 +292,15 @@ pub enum Scope {
     Setup,
     /// Games over the live board; no global or board mutations fall through.
     Arcade,
-    /// The transcript dialog (T-921): the cursor card's agent conversation,
-    /// one message at a time under the card, over a receded board. `{ }`
-    /// opens it from the board and steps the messages inside it, `jk`
-    /// scrolls the message, `c` copies it.
-    Transcript,
     /// The note reader (T-1139): `tab` on a card with a description opens
     /// it drawn as markdown, read-only, in the editor's own dialog. `jk`
     /// scroll, `{ }` page, `w` turns the wrap off and `hl` then scroll
     /// sideways, `tab` walks the notes, Enter edits the one on screen.
     Reader,
-    /// A link or command picked on the ticket page's conversation, in the
-    /// transcript dialog or in the note reader (T-1192): one set of keys
-    /// for all three. Asked first while a pick is live; a key it does not
-    /// bind is the surface's, so nothing else stops working.
+    /// A link or command picked on the ticket page's conversation or in the
+    /// note reader (T-1192): one set of keys for both. Asked first while a
+    /// pick is live; a key it does not bind is the surface's, so nothing
+    /// else stops working.
     Link,
     /// Step 1 of the starter `CROWN.md` offer (`♛ CROWN`, T-1554): reached on
     /// `^o` when neither `CROWN.md` exists yet (while `crown_offer` is on).
@@ -332,7 +327,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 47] = [
+    pub const ALL: [Scope; 46] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -370,7 +365,6 @@ impl Scope {
         Scope::Setup,
         Scope::Arcade,
         Scope::Boards,
-        Scope::Transcript,
         Scope::Reader,
         Scope::Link,
         Scope::CrownOffer,
@@ -409,7 +403,6 @@ impl Scope {
             | Scope::Import
             | Scope::Usage
             | Scope::Summary
-            | Scope::Transcript
             | Scope::Reader
             | Scope::PullRequests
             | Scope::Answer
@@ -472,7 +465,6 @@ impl Scope {
             Scope::Releases => "RELEASES",
             Scope::Links => "LINKS",
             Scope::Summary => "SUMMARY",
-            Scope::Transcript => "TRANSCRIPT",
             Scope::Reader => "NOTE",
             Scope::Link => "LINK",
             Scope::PullRequests => "PULL REQUESTS",
@@ -522,6 +514,13 @@ pub enum Verb {
     CursorDown,
     First,
     Last,
+    /// `}` on the board (T-1777): the cursor to the next column end below
+    /// it — its column's last card, else the first card of the column
+    /// below (a stacked pair's lower one; the next column in the table).
+    ColumnEndDown,
+    /// `{`: the same walk upward — the first card, else the last card of
+    /// the column above.
+    ColumnEndUp,
     /// Enter: act on the selection. Board = get me working, ticket = focus,
     /// drawer = adopt + resume, archived = open, header = read the section
     /// under the cursor (T-305: the git clause's diff).
@@ -598,16 +597,8 @@ pub enum Verb {
     /// dialog: close it and open the ticket's prompt field with the row's
     /// words quoted, for the person to finish and send.
     SummaryAsk,
-    /// `{` or `}` on a board card with an agent: the TRANSCRIPT dialog
-    /// under it (T-921), on the conversation's newest message.
-    Transcript,
-    /// `}` in the transcript dialog: the next message, toward the newest.
-    TranscriptNewer,
-    /// `{` in the transcript dialog: the message before.
-    TranscriptOlder,
     /// `^n` (T-1192): pick the next link or command on the ticket page's
-    /// conversation, in the transcript dialog or in the note reader; past
-    /// the last, none again.
+    /// conversation or in the note reader; past the last, none again.
     LinkNext,
     /// `^p`: the same walk backward.
     LinkPrev,
@@ -1519,8 +1510,8 @@ pub struct Ctx {
     /// The ticket page's zone shows a row of the conversation with a link
     /// on it (T-1143): `^n` walks those rows' links.
     pub ticket_links: bool,
-    /// A link or command is picked on the page, in the transcript or in
-    /// the reader (T-1192): the `Link` scope's keys are asked first.
+    /// A link or command is picked on the page or in the reader (T-1192):
+    /// the `Link` scope's keys are asked first.
     pub link_picked: bool,
     /// The picked command can go to the ticket's agent: an ask field opens
     /// for it (no ask already waiting, the seat not mid-launch).
@@ -1603,17 +1594,6 @@ pub struct Ctx {
     /// row (T-696), as the TUI's cache last read them — never the disk. What
     /// `^j` gates on.
     pub ticket_summarised: bool,
-    /// The cursor card's agent has a transcript on this machine (T-921):
-    /// what the board's `{ }` gates on.
-    pub ticket_transcript: bool,
-    /// The transcript dialog holds more than one message, so `{ }` has
-    /// somewhere to step.
-    pub transcript_messages: bool,
-    /// The transcript's message holds a link or command: `^n` picks one.
-    pub transcript_links: bool,
-    /// The transcript dialog's message is longer than its window, so `jk`
-    /// has rows to scroll.
-    pub transcript_scrolls: bool,
     /// The note reader's document is longer than its window (T-1139).
     pub reader_scrolls: bool,
     /// The note reader draws its lines unwrapped (`w`, T-1139).
@@ -1624,8 +1604,8 @@ pub struct Ctx {
     /// The note on the reader holds a link it can open (T-1139): `^n`
     /// walks them.
     pub reader_links: bool,
-    /// The link under the cursor of `^k`, or the one picked on the page,
-    /// the transcript or the reader, is a shell command (T-1141): `c`
+    /// The link under the cursor of `^k`, or the one picked on the page or
+    /// the reader, is a shell command (T-1141): `c`
     /// copies it; `^k`'s Enter opens nothing, a pick's asks the agent.
     pub link_command: bool,
     pub link_unresolved: bool,
@@ -2360,7 +2340,6 @@ fn needs_repository(b: &Binding) -> bool {
                 | Verb::Terminal
                 | Verb::Peek
                 | Verb::PeekAll
-                | Verb::Transcript
                 | Verb::ExternalDrawer
         )
 }
@@ -2772,6 +2751,22 @@ static BOARD: &[Binding] = &[
         show: "G",
         hint: |_| "bottom of column",
         avail: |c| c.has_ticket,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        // The column ends (T-1777): `}` the last card, then the first and
+        // the last of the column below (a stacked pair's lower one, the
+        // next column in the table); `{` the same stops upward. The
+        // conversation they used to open (T-921) is the ticket page's.
+        // Overlay-only, as `g`/`G` are.
+        keys: &[Key::Char('}'), Key::Char('{')],
+        verb: Verb::ColumnEndDown,
+        show: "{ }",
+        hint: |_| "column ends",
+        avail: |c| c.has_ticket || c.col_header,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -3332,22 +3327,6 @@ static BOARD: &[Binding] = &[
         group: Group::Ticket,
         mutates: false,
         prio: 0,
-    },
-    Binding {
-        // The agent's conversation without entering its pane (T-921): the
-        // transcript dialog, hung under the card on the newest message.
-        // Both braces open it, since a dialog that is not open has no
-        // direction to step in; inside it they step the messages. Gated on
-        // a transcript on this machine, which is what the dialog reads.
-        keys: &[Key::Char('}'), Key::Char('{')],
-        verb: Verb::Transcript,
-        show: "{ }",
-        hint: |_| "transcript",
-        avail: |c| c.has_ticket && c.ticket_transcript,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 20,
     },
     Binding {
         // The ticket's summary (T-696): the boxes and lines its notes put
@@ -8829,81 +8808,15 @@ static SUMMARY: &[Binding] = &[
     },
 ];
 
-/// The transcript dialog (T-921). The braces step the messages and `jk`
-/// scrolls the one on show, the way the ticket page's preview reads a reply;
-/// `c` copies it whole. Esc is the footer's alone: the frame's edge names
-/// the keys that read.
-static TRANSCRIPT: &[Binding] = &[
-    Binding {
-        keys: &[Key::Char('}'), Key::Char('{')],
-        verb: Verb::TranscriptNewer,
-        show: "{ }",
-        hint: |_| "message",
-        avail: |c| c.transcript_messages,
-        class: Class::Plain,
-        group: Group::Navigate,
-        mutates: false,
-        prio: 10,
-    },
-    Binding {
-        // The page's walk (T-1192): `^n` forward and `^p` back, one
-        // binding so the footer spends one item on it; `n`/`N` are the same
-        // walk, unshown (`directional` tells the ways apart). A picked
-        // one's keys are the `Link` scope's.
-        keys: &[Key::Ctrl('n'), Key::Ctrl('p'), Key::Char('n'), Key::Char('N')],
-        verb: Verb::LinkNext,
-        show: "^n",
-        hint: |_| "link",
-        avail: |c| c.transcript_links,
-        class: Class::Plain,
-        group: Group::Navigate,
-        mutates: false,
-        prio: 12,
-    },
-    Binding {
-        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
-        verb: Verb::ScrollDown,
-        show: "jk",
-        hint: |_| "scroll",
-        avail: |c| c.transcript_scrolls,
-        class: Class::Plain,
-        group: Group::Navigate,
-        mutates: false,
-        prio: 15,
-    },
-    Binding {
-        keys: &[Key::Char('c')],
-        verb: Verb::LinkCopy,
-        show: "c",
-        hint: |_| "copy",
-        avail: always,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 30,
-    },
-    Binding {
-        keys: &[Key::Char('q'), Key::Esc],
-        verb: Verb::Back,
-        show: "esc",
-        hint: |_| "close",
-        avail: always,
-        class: Class::Plain,
-        group: Group::Navigate,
-        mutates: false,
-        prio: 250,
-    },
-];
-
 /// The note reader (T-1139, author: "tab on ticket with notes show readonly
 /// formatted presentation of the MD ∙ {} and hjkl and arrow keys for motion
 /// ∙ enter to edit"). A card's dialog hung under the card, the note drawn as
 /// the ticket page draws one. The wrap is on, so `hl` only scroll once `w`
 /// takes it off ("shouldn't we disable wordwrap? or at least allow user to
-/// toggle it, and then it becomes needed"). The transcript dialog's keys
-/// otherwise ("let's use { } to cycle the notes and tab to cycle links
-/// inside the current note like in transcript popup"): `{ }` walk the
-/// notes, `^n ^p` the note's links (T-1192), and a picked one's keys are
+/// toggle it, and then it becomes needed"). The keys the transcript
+/// dialog had otherwise ("let's use { } to cycle the notes and tab to cycle
+/// links inside the current note like in transcript popup"; the popup went
+/// in T-1777): `{ }` walk the notes, `^n ^p` the note's links (T-1192), and a picked one's keys are
 /// the `Link` scope's.
 static READER: &[Binding] = &[
     Binding {
@@ -8929,8 +8842,9 @@ static READER: &[Binding] = &[
         prio: 10,
     },
     Binding {
-        // The transcript's `{ }` (T-921), a note for a message: `}` the
-        // next, `{` the previous, round again (`directional`).
+        // The braces the transcript dialog stepped messages with (T-921,
+        // gone in T-1777), a note for a message: `}` the next, `{` the
+        // previous, round again (`directional`).
         keys: &[Key::Char('}'), Key::Char('{')],
         verb: Verb::NextNote,
         show: "{ }",
@@ -9002,14 +8916,14 @@ static READER: &[Binding] = &[
     },
 ];
 
-/// A picked link or command (T-1192), on the ticket page's conversation,
-/// in the transcript dialog or in the note reader: the same keys on all
-/// three (the author: "consolidate them"). Asked before the surface's own
-/// scope while a pick is live, so a key it does not bind is the
-/// surface's — the walk itself included, which each surface steps its own
-/// way. Enter on a command hands it to the agent the way the person did by
-/// hand (shift+enter, then `!` and the command); `c` copies either; Esc
-/// lets the pick go and leaves the surface where it was.
+/// A picked link or command (T-1192), on the ticket page's conversation
+/// or in the note reader: the same keys on both (the author: "consolidate
+/// them"; the transcript dialog was the third until T-1777). Asked before
+/// the surface's own scope while a pick is live, so a key it does not bind
+/// is the surface's — the walk itself included, which each surface steps
+/// its own way. Enter on a command hands it to the agent the way the person
+/// did by hand (shift+enter, then `!` and the command); `c` copies either;
+/// Esc lets the pick go and leaves the surface where it was.
 static LINK: &[Binding] = &[
     Binding {
         keys: &[Key::Enter],
@@ -10114,7 +10028,6 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Releases => RELEASES,
         Scope::Links => LINKS,
         Scope::Summary => SUMMARY,
-        Scope::Transcript => TRANSCRIPT,
         Scope::Reader => READER,
         Scope::Link => LINK,
         Scope::PullRequests => PULL_REQUESTS,
@@ -10203,7 +10116,7 @@ fn directional(verb: Verb, key: Key) -> Verb {
         (Verb::PageDown, Key::Char('}')) => Verb::HalfPageDown,
         (Verb::PageDown, Key::Char('{')) => Verb::HalfPageUp,
         (Verb::PageDown, Key::PageUp) => Verb::PageUp,
-        (Verb::TranscriptNewer, Key::Char('{')) => Verb::TranscriptOlder,
+        (Verb::ColumnEndDown, Key::Char('{')) => Verb::ColumnEndUp,
         (Verb::LinkNext, Key::Ctrl('p') | Key::Char('N')) => Verb::LinkPrev,
         (Verb::NextFile, Key::Char('N')) => Verb::PrevFile,
         (Verb::NextNote, Key::Char('{')) => Verb::PrevNote,
@@ -10214,7 +10127,7 @@ fn directional(verb: Verb, key: Key) -> Verb {
 /// The cursor card's own dialogs on the board's footer (T-1132): `^k`,
 /// `^h` and `^j` are overlay-only, and the footer names one exactly while
 /// the ticket has what it opens — links in its notes, a pull request, a
-/// summary — at the priority given here, after the transcript, in every
+/// summary — at the priority given here, after the ticket page, in every
 /// hint's own look (`chrome::footer_spans`).
 pub fn ticket_fact(b: &Binding, ctx: &Ctx) -> Option<u8> {
     match b.verb {
@@ -10637,16 +10550,15 @@ mod tests {
                 Scope::Setup => 34,
                 Scope::Arcade => 35,
                 Scope::Boards => 36,
-                Scope::Transcript => 37,
-                Scope::Reader => 38,
-                Scope::Link => 39,
-                Scope::CrownOffer => 40,
-                Scope::CrownPlaybook => 41,
-                Scope::Import => 42,
-                Scope::Answer => 43,
-                Scope::Clarify => 44,
-                Scope::AnswerNote => 45,
-                Scope::Change => 46,
+                Scope::Reader => 37,
+                Scope::Link => 38,
+                Scope::CrownOffer => 39,
+                Scope::CrownPlaybook => 40,
+                Scope::Import => 41,
+                Scope::Answer => 42,
+                Scope::Clarify => 43,
+                Scope::AnswerNote => 44,
+                Scope::Change => 45,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -12439,8 +12351,9 @@ mod tests {
 
     /// A column header is a cursor position (T-117): over an empty column it
     /// adds exactly the four column verbs — settings, rename, move, delete —
-    /// and nothing a ticket needs, so `x`, `a`, `z`, tags, `c`, `s` and the
-    /// rest stay as inert as they are on an empty column.
+    /// and the column-end walk (T-1777: `}` to its last card, `{` to the
+    /// column above), and nothing a ticket needs, so `x`, `a`, `z`, tags,
+    /// `c`, `s` and the rest stay as inert as they are on an empty column.
     #[test]
     fn a_header_offers_exactly_the_column_verbs() {
         let header =
@@ -12453,7 +12366,10 @@ mod tests {
             }
         }
         added.sort_by_key(|v| format!("{v:?}"));
-        assert_eq!(added, vec![Verb::Act, Verb::DeletePrefix, Verb::Nudge, Verb::Rename]);
+        assert_eq!(
+            added,
+            vec![Verb::Act, Verb::ColumnEndDown, Verb::DeletePrefix, Verb::Nudge, Verb::Rename]
+        );
         assert_eq!(hint_for(Scope::Board, Verb::Act, &header), Some(("enter", "column settings")));
         assert_eq!(hint_for(Scope::Board, Verb::Rename, &header), Some(("r", "rename column")));
         assert_eq!(hint_for(Scope::Board, Verb::Nudge, &header), Some(("HJKL", "move column")));
@@ -13429,52 +13345,31 @@ mod tests {
         assert!(!menu_items(&control_only).iter().any(|row| row.verb == Verb::Mesophon));
     }
 
-    /// `{ }` open the transcript dialog from a card with a conversation
-    /// (T-921), and inside it step the messages; `jk` scroll only a message
-    /// that overflows, and a content-only board has no transcript to read.
+    /// `{ }` walk the column ends on the board (T-1777), a card's or a
+    /// header's; the conversation they used to open is the ticket page's,
+    /// and no scope is left to step it.
     #[test]
-    fn braces_open_the_transcript_and_step_its_messages() {
-        let card = Ctx { has_ticket: true, ticket_transcript: true, ..Default::default() };
-        for key in [Key::Char('{'), Key::Char('}')] {
-            assert_eq!(resolve(Scope::Board, key, &card), Some(Verb::Transcript));
-            assert_eq!(
-                resolve(Scope::Board, key, &Ctx { has_ticket: true, ..Default::default() }),
-                None
-            );
-            let joined = Ctx { content_only: true, ..card.clone() };
-            assert_eq!(
-                resolve(Scope::Board, key, &joined),
-                None,
-                "no conversation on this machine"
-            );
+    fn braces_walk_the_column_ends_on_the_board() {
+        let card = Ctx { has_ticket: true, ..Default::default() };
+        let header = Ctx { col_header: true, ..Default::default() };
+        for ctx in [&card, &header] {
+            assert_eq!(resolve(Scope::Board, Key::Char('}'), ctx), Some(Verb::ColumnEndDown));
+            assert_eq!(resolve(Scope::Board, Key::Char('{'), ctx), Some(Verb::ColumnEndUp));
         }
-        assert_eq!(hint_for(Scope::Board, Verb::Transcript, &card), Some(("{ }", "transcript")));
-        let open = Ctx { transcript_messages: true, ..Default::default() };
-        assert_eq!(resolve(Scope::Transcript, Key::Char('}'), &open), Some(Verb::TranscriptNewer));
-        assert_eq!(resolve(Scope::Transcript, Key::Char('{'), &open), Some(Verb::TranscriptOlder));
-        assert_eq!(resolve(Scope::Transcript, Key::Char('}'), &Ctx::default()), None);
-        assert_eq!(resolve(Scope::Transcript, Key::Char('j'), &Ctx::default()), None);
-        let linked = Ctx { transcript_links: true, ..Default::default() };
-        for (key, verb) in [
-            (Key::Ctrl('n'), Verb::LinkNext),
-            (Key::Char('n'), Verb::LinkNext),
-            (Key::Ctrl('p'), Verb::LinkPrev),
-            (Key::Char('N'), Verb::LinkPrev),
-        ] {
-            assert_eq!(resolve(Scope::Transcript, key, &linked), Some(verb), "{key}");
-        }
-        assert_eq!(resolve(Scope::Transcript, Key::Ctrl('n'), &Ctx::default()), None);
-        assert_eq!(resolve(Scope::Transcript, Key::Tab, &linked), None, "tab is free (T-1192)");
-        assert_eq!(resolve(Scope::Transcript, Key::Char('l'), &linked), None, "l is free");
-        assert_eq!(resolve(Scope::Transcript, Key::Char('h'), &linked), None, "h is free");
-        assert_eq!(hint_for(Scope::Transcript, Verb::LinkNext, &linked), Some(("^n", "link")));
-        assert_eq!(resolve(Scope::Transcript, Key::Enter, &linked), None, "a pick's, in Link");
-        let long = Ctx { transcript_scrolls: true, ..Default::default() };
-        assert_eq!(resolve(Scope::Transcript, Key::Char('j'), &long), Some(Verb::ScrollDown));
-        assert_eq!(resolve(Scope::Transcript, Key::Char('k'), &long), Some(Verb::ScrollUp));
+        let joined = Ctx { content_only: true, ..card.clone() };
         assert_eq!(
-            resolve(Scope::Transcript, Key::Char('c'), &Ctx::default()),
-            Some(Verb::LinkCopy)
+            resolve(Scope::Board, Key::Char('}'), &joined),
+            Some(Verb::ColumnEndDown),
+            "motion needs no repository"
+        );
+        assert_eq!(resolve(Scope::Board, Key::Char('}'), &Ctx::default()), None, "an empty board");
+        assert_eq!(
+            hint_for(Scope::Board, Verb::ColumnEndDown, &card),
+            Some(("{ }", "column ends"))
+        );
+        assert!(
+            !footer_items(Scope::Board, &card).iter().any(|b| b.verb == Verb::ColumnEndDown),
+            "overlay-only, as g and G are"
         );
     }
 
@@ -13489,7 +13384,7 @@ mod tests {
         assert_eq!(resolve(Scope::Links, Key::Char('c'), &command), Some(Verb::LinkCopy));
     }
 
-    /// T-1192: a pick on the page, the transcript or the reader has one set
+    /// T-1192: a pick on the page or the reader has one set
     /// of keys. Enter opens a link and asks the agent with a command (only
     /// where an ask can go), `c` copies either, `^n ^p` walk, Esc lets go;
     /// with nothing picked the scope binds nothing, so every key is the
@@ -13552,7 +13447,6 @@ mod tests {
             Scope::Releases,
             Scope::Links,
             Scope::Summary,
-            Scope::Transcript,
             Scope::PullRequests,
             Scope::ColumnSettings,
             Scope::Header,
@@ -13746,7 +13640,7 @@ mod tests {
     }
 
     /// The board's footer on a card (T-1132): the card's own dialogs after
-    /// the transcript while it has what they open; `u`, `o`, `r` and `t`
+    /// the ticket page while it has what they open; `u`, `o`, `r` and `t`
     /// left to `?` (which still lists them); and the row cut at the first
     /// key that does not fit — `^k links` would fit where `shift+enter`
     /// did not, and does not take the gap.
@@ -13754,7 +13648,6 @@ mod tests {
     fn the_board_footer_names_the_cards_own_dialogs_in_order() {
         let card = Ctx {
             has_ticket: true,
-            ticket_transcript: true,
             ticket_note_links: true,
             ticket_linkable: true,
             has_prs: true,
@@ -13770,7 +13663,6 @@ mod tests {
             [
                 Verb::Act,
                 Verb::TicketScreen,
-                Verb::Transcript,
                 Verb::Links,
                 Verb::PullRequests,
                 Verb::Summary,

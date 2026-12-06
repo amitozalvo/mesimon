@@ -276,9 +276,6 @@ fn draw_screen(f: &mut Frame, app: &App) {
     if let Mode::Archived { idx } = &app.mode {
         dialog::draw_archived(f, app, *idx);
     }
-    if matches!(app.mode, Mode::Transcript { .. }) {
-        transcript::draw(f, app);
-    }
     draw_app_dialogs(f, app);
     draw_tag_picker(f, app, outer[5]);
     // The search picker, over the board it is a view of (T-349). Last of the
