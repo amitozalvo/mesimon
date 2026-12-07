@@ -61067,3 +61067,23 @@ the Settings row no longer fits three choices and shows the current word alone,
 as Pull requests on cards does. The sampled-ground tests now run the two scenes;
 `none_puts_the_pane_on_the_page_ground_and_ink` covers None in three themes with
 a sampled and an inherited pane background.
+
+**Authored ink on the page's ground (cold review HOLD on `c6fb49ca`).** Moving the
+pane onto the page also moved the agent's authored colours off the ground they were
+chosen for. `body_ink` measured contrast only for colours with a known RGB, and the
+sixteen palette colours have none, so `\e[30m` stayed ANSI black on Void's `#000000`
+(1:1; Horizon on a white terminal shows it at 21:1). The mirror case was bright white on
+Chalk. Under None on a painted page, `ScreenGround::measured` now reads a palette ink,
+and a palette page (Ansi16), as xterm draws it (`live::indexed_rgb`, the estimate the
+fades already use). Then `body_ink`'s existing rule decides: the authored ink at its
+T-1198 floor (1.5:1), else the page ink `rest.base` at 4.5:1, else black or white.
+Under a scene, or on a page the terminal owns (`bg: None`), a palette ink stays unmeasured
+and as authored, so Horizon and Shoreline draw as before. Reverse video keeps its own
+pair. `none_keeps_authored_pane_ink_readable_on_every_page` covers SGR 30–37 and 90–97,
+`38;5;0`–`15`, two extreme truecolour inks and two xterm-256 inks. It runs every flavor
+at TrueColor, Ansi256 and Ansi16, on a terminal ground that is either inherited or
+white. Without the fix it fails first on ANSI black on Graphite (1.14:1). Limit: the
+real terminal palette is unknown (no OSC 4 query), so a palette remapped far from
+xterm's is judged by xterm's.
+The remaining contrast limit is T-1790 (BACKLOG): authored mid-tones on a mismatched
+terminal and theme, plus the review's narrower findings. The owner merged this as it stands.
