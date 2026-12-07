@@ -1,0 +1,495 @@
+//! The ticket page's ask field lists the agent's commands (T-1761): a `/`
+//! at the start of the first line opens the list of the built-ins the agent
+//! takes (`mesimon_core::askmenu`), a name typed after it narrows it, and
+//! Tab or Enter writes the picked name into the field.
+//!
+//! Enter never sends a name the person did not type whole: on a partly
+//! typed or Hebrew-layout name it completes, and only a name already in
+//! the field goes. A name the list does not hold is sent as typed. Nothing
+//! here is a key of its own: the field's Tab, Enter, Esc and arrows do the
+//! list's work while it is open (`Ctx::ask_menu`), every other key of the
+//! field does what it does without it.
+
+use super::*;
+use mesimon_core::askmenu::{self, Builtin, Choices};
+use mesimon_core::board::AgentProvider;
+use mesimon_core::tier::ModelChoice;
+
+/// What the person did to the list that the field's words do not say. Each
+/// is kept with the text it was done on, and lapses once the text changes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct AskMenuMarks {
+    /// Esc closed the list on this text.
+    closed: Option<String>,
+    /// `↑`/`↓` picked this row on this text.
+    sel: Option<(String, usize)>,
+    /// Claude's model list was read for `/model` once this run.
+    models_read: bool,
+}
+
+impl AskMenuMarks {
+    /// The words changed, or the field closed: Esc's shutting and the
+    /// arrows' pick were about words no longer there.
+    pub(crate) fn lapse(&mut self) {
+        self.closed = None;
+        self.sel = None;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The agent's commands, by the name typed so far.
+    Commands,
+    /// One command's values: the word typed after its name.
+    Options { command: &'static str },
+    /// Nothing in the list by the name typed.
+    Unknown { typed: String },
+}
+
+/// What Enter does with the list open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Enter {
+    /// The field already holds the picked name whole: the ask goes.
+    Send,
+    /// The picked name goes into the field, and nothing is sent.
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    /// As drawn: `/compact`, or a value.
+    pub(crate) name: String,
+    /// Characters of `name` the typed letters matched.
+    pub(crate) at: Vec<usize>,
+    pub(crate) hint: &'static str,
+    pub(crate) about: String,
+    /// It opens the agent's own screen.
+    pub(crate) screen: bool,
+    /// The first line once the row is taken.
+    fill: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Menu {
+    pub(crate) phase: Phase,
+    pub(crate) rows: Vec<Row>,
+    pub(crate) sel: usize,
+    pub(crate) enter: Enter,
+    /// Claude's `/model`: older models are typed, not listed (T-951).
+    pub(crate) older: bool,
+    /// The bytes of the field a taken row replaces: the first line.
+    head: usize,
+}
+
+impl Menu {
+    pub(crate) fn title(&self) -> String {
+        match &self.phase {
+            Phase::Commands => format!("COMMANDS ∙ {}/{}", self.sel + 1, self.rows.len()),
+            Phase::Options { command } => {
+                format!("/{command} ∙ {}/{}", self.sel + 1, self.rows.len())
+            }
+            Phase::Unknown { typed } => format!("/{typed}"),
+        }
+    }
+
+    /// The list's own keys, on its bottom rule.
+    pub(crate) fn keys(&self) -> String {
+        match (&self.phase, self.enter) {
+            (Phase::Unknown { .. }, _) => "enter send ∙ esc close list".into(),
+            (_, Enter::Send) => "tab complete ∙ enter send ∙ ↑↓ select ∙ esc close list".into(),
+            (_, Enter::Complete) => {
+                "tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list".into()
+            }
+        }
+    }
+}
+
+/// The words of the unknown row: they name no agent (T-406).
+pub(crate) const UNKNOWN_ROW: &str =
+    "nothing in the list by that name ∙ enter sends it as you typed it";
+
+/// The word under a row that opens the agent's own screen.
+pub(crate) const SCREEN_MARK: &str = "its screen";
+
+/// The command a typed name stands for: by its name, else an alias.
+fn builtin(provider: AgentProvider, name: &str) -> Option<&'static Builtin> {
+    let table = askmenu::builtins(provider);
+    table
+        .iter()
+        .find(|b| b.name == name)
+        .or_else(|| table.iter().find(|b| b.aliases.contains(&name)))
+}
+
+/// A command's values, each with its words.
+fn values(b: &Builtin, models: Option<&[ModelChoice]>) -> Vec<(String, String)> {
+    match b.choices {
+        Choices::None => Vec::new(),
+        Choices::Fixed(v) => v.iter().map(|v| (v.to_string(), String::new())).collect(),
+        // The picker's own list, `default` first (the tier page's ring).
+        Choices::Models => std::iter::once(("default".into(), "the agent's own default".into()))
+            .chain(models.unwrap_or_default().iter().map(|m| {
+                let words = [m.name.as_str(), m.about.as_str()]
+                    .into_iter()
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ∙ ");
+                (m.model.clone(), words)
+            }))
+            .collect(),
+    }
+}
+
+/// The list the field's words open, or `None`: pure, for the keys, the
+/// footer and the frame to read alike. `text` and `cursor` are the field's;
+/// the list opens while the first line is a `/` and a name, or a command
+/// with values, one space and the value being typed, and the cursor is in
+/// that line.
+pub(crate) fn menu_of(
+    text: &str,
+    cursor: usize,
+    provider: AgentProvider,
+    models: Option<&[ModelChoice]>,
+    marks: &AskMenuMarks,
+) -> Option<Menu> {
+    let head = text.find('\n').unwrap_or(text.len());
+    let line = &text[..head];
+    let rest = line.strip_prefix('/')?;
+    if cursor > head || marks.closed.as_deref() == Some(text) {
+        return None;
+    }
+    let picked = marks.sel.as_ref().filter(|(on, _)| on == text).map(|(_, i)| *i);
+    match rest.find(char::is_whitespace) {
+        None => {
+            let table = askmenu::builtins(provider);
+            let names: Vec<(&str, &[&str])> = table.iter().map(|b| (b.name, b.aliases)).collect();
+            let mut found = askmenu::find(rest, &names);
+            if found.is_empty() {
+                return Some(Menu {
+                    phase: Phase::Unknown { typed: rest.to_string() },
+                    rows: Vec::new(),
+                    sel: 0,
+                    enter: Enter::Send,
+                    older: false,
+                    head,
+                });
+            }
+            // The name typed whole is the first row, wherever the list's
+            // own order put it.
+            if let Some(i) = found.iter().position(|f| table[f.index].name == rest) {
+                let exact = found.remove(i);
+                found.insert(0, exact);
+            }
+            let rows: Vec<Row> = found
+                .into_iter()
+                .map(|f| {
+                    let b = &table[f.index];
+                    let takes = !b.hint.is_empty() || b.choices != Choices::None;
+                    Row {
+                        name: format!("/{}", b.name),
+                        at: f.at.iter().map(|i| i + 1).collect(),
+                        hint: b.hint,
+                        about: b.about.to_string(),
+                        screen: b.screen,
+                        fill: format!("/{}{}", b.name, if takes { " " } else { "" }),
+                    }
+                })
+                .collect();
+            let sel = picked.unwrap_or(0).min(rows.len() - 1);
+            // Enter sends a name the field holds whole and that takes no
+            // value from the list; a command with values opens them.
+            let whole = rows[sel].name[1..] == *rest;
+            let opens = builtin(provider, rest).is_some_and(|b| b.choices != Choices::None);
+            let enter = if whole && !opens { Enter::Send } else { Enter::Complete };
+            Some(Menu { phase: Phase::Commands, rows, sel, enter, older: false, head })
+        }
+        Some(space) => {
+            let (name, after) = rest.split_at(space);
+            let value = after.strip_prefix(' ')?;
+            if value.contains(char::is_whitespace) || cursor < 1 + space + 1 {
+                return None;
+            }
+            let b = askmenu::builtins(provider).iter().find(|b| b.name == name)?;
+            let all = values(b, models);
+            let names: Vec<(&str, &[&str])> =
+                all.iter().map(|(v, _)| (v.as_str(), &[][..])).collect();
+            let found = askmenu::find(value, &names);
+            if found.is_empty() {
+                return None;
+            }
+            let rows: Vec<Row> = found
+                .into_iter()
+                .map(|f| {
+                    let (v, words) = &all[f.index];
+                    Row {
+                        name: v.clone(),
+                        at: f.at,
+                        hint: "",
+                        about: words.clone(),
+                        screen: false,
+                        fill: format!("/{} {v}", b.name),
+                    }
+                })
+                .collect();
+            let sel = picked.unwrap_or(0).min(rows.len() - 1);
+            let enter = if rows[sel].name == value { Enter::Send } else { Enter::Complete };
+            let older = b.choices == Choices::Models;
+            Some(Menu { phase: Phase::Options { command: b.name }, rows, sel, enter, older, head })
+        }
+    }
+}
+
+/// The command's own hint, dim after the cursor, once its name and a space
+/// are typed and nothing after them: what the agent takes next.
+pub(crate) fn hint_of(text: &str, cursor: usize, provider: AgentProvider) -> Option<&'static str> {
+    let name = text.strip_prefix('/')?.strip_suffix(' ')?;
+    if cursor != text.len() || name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    builtin(provider, name).map(|b| b.hint).filter(|h| !h.is_empty())
+}
+
+/// Does sending `text` open the agent's own screen?
+pub(crate) fn opens_screen(text: &str, provider: AgentProvider) -> bool {
+    let line = text.split('\n').next().unwrap_or_default();
+    let Some(rest) = line.trim_end().strip_prefix('/') else { return false };
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    builtin(provider, name).is_some_and(|b| b.screen)
+}
+
+impl App {
+    /// The field the list may open on: the ticket page's own ask to one
+    /// ticket, not plan feedback, not a walk through earlier asks. The
+    /// board's field, a column's ask, the room and every other field are
+    /// never the list's. The agent is the one the staged `^r` tier starts,
+    /// else the seat's.
+    pub(crate) fn ask_menu_field(&self) -> Option<(ulid::Ulid, AgentProvider, &EditBuffer)> {
+        if !matches!(self.screen, Screen::Ticket { .. }) {
+            return None;
+        }
+        let Mode::Input {
+            purpose:
+                InputPurpose::Prompt {
+                    target: AskTarget::Ticket(t),
+                    review: None,
+                    walk: None,
+                    tier,
+                    ..
+                },
+            buffer,
+        } = &self.mode
+        else {
+            return None;
+        };
+        let book = self.tiers();
+        let provider = tier
+            .as_deref()
+            .and_then(|id| book.get(id))
+            .map(|t| t.provider)
+            .unwrap_or_else(|| book.seat_provider(*t));
+        Some((*t, provider, buffer))
+    }
+
+    /// The list open on the field now, if any.
+    pub(crate) fn ask_menu(&self) -> Option<Menu> {
+        let (_, provider, buffer) = self.ask_menu_field()?;
+        let models = self.tier_models.of(provider);
+        menu_of(buffer.as_str(), buffer.cursor(), provider, models, &self.ask_menu_marks)
+    }
+
+    /// The dim hint after the cursor, where the list is shut.
+    pub(crate) fn ask_hint(&self) -> Option<&'static str> {
+        let (_, provider, buffer) = self.ask_menu_field()?;
+        if self.ask_menu().is_some() {
+            return None;
+        }
+        hint_of(buffer.as_str(), buffer.cursor(), provider)
+    }
+
+    /// The list's half of the field's keys: `↑`/`↓` pick a row, Tab takes
+    /// it, Esc shuts the list and keeps the words, and Enter takes the row
+    /// unless the field already holds it whole. `true` when the key was the
+    /// list's; any other key goes on to the field.
+    pub(super) fn key_ask_menu(&mut self, code: KeyCode, mods: KeyModifiers) -> bool {
+        let Some(menu) = self.ask_menu() else { return false };
+        let Some((_, _, buffer)) = self.ask_menu_field() else { return false };
+        let text = buffer.as_str().to_string();
+        let listed = !menu.rows.is_empty();
+        if listed && mods.is_empty() && matches!(code, KeyCode::Up | KeyCode::Down) {
+            let n = menu.rows.len();
+            let sel =
+                if code == KeyCode::Down { (menu.sel + 1) % n } else { (menu.sel + n - 1) % n };
+            self.ask_menu_marks.sel = Some((text, sel));
+            return true;
+        }
+        let key = crate::keys::to_key_text(code, mods);
+        match self.text_verb(Scope::Input, key) {
+            Some(Verb::Cancel) => {
+                self.ask_menu_marks.closed = Some(text);
+                true
+            }
+            Some(Verb::Describe) if listed => {
+                self.take_ask_row(&menu);
+                true
+            }
+            Some(Verb::Save)
+                if key == Some(keymap::Key::Enter) && menu.enter == Enter::Complete =>
+            {
+                self.take_ask_row(&menu);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn take_ask_row(&mut self, menu: &Menu) {
+        let Some(row) = menu.rows.get(menu.sel) else { return };
+        if let Mode::Input { buffer, .. } = &mut self.mode {
+            buffer.replace_head(menu.head, &row.fill);
+        }
+        self.read_ask_models();
+    }
+
+    /// Claude's `/model` lists the models its own picker does, read the
+    /// way the tier page reads them, once a run, when the field first
+    /// reaches the values.
+    pub(super) fn read_ask_models(&mut self) {
+        if self.ask_menu_marks.models_read {
+            return;
+        }
+        let Some((_, provider, buffer)) = self.ask_menu_field() else { return };
+        let Some(rest) = buffer.as_str().strip_prefix('/') else { return };
+        let name = rest.split(' ').next().unwrap_or_default();
+        if rest.contains(' ')
+            && builtin(provider, name).is_some_and(|b| b.choices == Choices::Models)
+            && self.tier_models.of(provider).is_none()
+        {
+            self.ask_menu_marks.models_read = true;
+            self.reload_tier_models();
+        }
+    }
+
+    /// An ask about to go that opens the agent's own screen: the ticket
+    /// whose pane takes the keyboard once it is sent now. A queued one
+    /// waits for the turn, and its screen with it.
+    pub(super) fn ask_screen_focus(
+        &self,
+        purpose: &InputPurpose,
+        text: &str,
+    ) -> Option<ulid::Ulid> {
+        let (ticket, provider, _) = self.ask_menu_field()?;
+        let InputPurpose::Prompt { queued: false, .. } = purpose else { return None };
+        opens_screen(text, provider).then_some(ticket)
+    }
+
+    /// The agent's pane takes the keyboard, the page's own focus: the
+    /// screen the command opened is used there, and `^5` comes back.
+    pub(super) fn focus_agent_screen(&mut self, ticket: ulid::Ulid) -> Result<()> {
+        if self.mode != Mode::Normal || self.board.pane_target(ticket).is_none() {
+            return Ok(());
+        }
+        let Some(sid) = self.board.live_agent(ticket).map(|s| s.id) else { return Ok(()) };
+        self.focus_session(sid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAUDE: AgentProvider = AgentProvider::ClaudeCode;
+
+    fn open(text: &str, p: AgentProvider) -> Option<Menu> {
+        menu_of(text, text.len(), p, None, &AskMenuMarks::default())
+    }
+
+    #[test]
+    fn a_partly_typed_name_completes_and_a_whole_one_sends() {
+        let m = open("/cl", CLAUDE).expect("the list");
+        assert_eq!(m.rows[0].name, "/clear");
+        assert_eq!(m.enter, Enter::Complete);
+        assert_eq!(m.rows[0].fill, "/clear ", "a hint, so a space for it");
+        let m = open("/clear", CLAUDE).expect("the list");
+        assert_eq!(m.enter, Enter::Send);
+        // A command with values opens them rather than going bare.
+        assert_eq!(open("/effort", CLAUDE).unwrap().enter, Enter::Complete);
+        // Picked away from the name typed, Enter takes the pick.
+        let marks = AskMenuMarks { sel: Some(("/c".into(), 1)), ..Default::default() };
+        let m = menu_of("/c", 2, CLAUDE, None, &marks).unwrap();
+        assert_eq!(m.sel, 1);
+        assert_eq!(m.enter, Enter::Complete);
+    }
+
+    #[test]
+    fn the_list_opens_only_on_a_first_line_name_under_the_cursor() {
+        assert!(open("compact", CLAUDE).is_none());
+        assert!(open(" /compact", CLAUDE).is_none());
+        assert!(open("/compact now", CLAUDE).is_none(), "words after a name without values");
+        assert!(menu_of("/co\nmore", 7, CLAUDE, None, &Default::default()).is_none());
+        assert!(menu_of("/co\nmore", 2, CLAUDE, None, &Default::default()).is_some());
+        let shut = AskMenuMarks { closed: Some("/co".into()), ..Default::default() };
+        assert!(menu_of("/co", 3, CLAUDE, None, &shut).is_none(), "esc shut it on these words");
+        assert!(menu_of("/com", 4, CLAUDE, None, &shut).is_some(), "a new letter opens it");
+    }
+
+    #[test]
+    fn values_list_under_their_command() {
+        let m = open("/effort ", CLAUDE).expect("its values");
+        assert_eq!(m.phase, Phase::Options { command: "effort" });
+        assert_eq!(m.rows[0].name, "low");
+        assert_eq!(m.enter, Enter::Complete);
+        let m = open("/effort hi", CLAUDE).unwrap();
+        assert_eq!(m.rows[0].fill, "/effort high");
+        assert_eq!(open("/effort high", CLAUDE).unwrap().enter, Enter::Send);
+        assert!(open("/effort nope", CLAUDE).is_none(), "a value the list lacks is the person's");
+        assert!(open("/effort high now", CLAUDE).is_none());
+        // `/model`: `default`, then the picker's own models; older ones typed.
+        let models = vec![ModelChoice {
+            model: "opus".into(),
+            name: "Opus 5.5".into(),
+            about: "For complex work".into(),
+            levels: Vec::new(),
+        }];
+        let m = menu_of("/model ", 7, CLAUDE, Some(&models), &Default::default()).unwrap();
+        let names: Vec<_> = m.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["default", "opus"]);
+        assert_eq!(m.rows[1].about, "Opus 5.5 ∙ For complex work");
+        assert!(m.older);
+        // Codex's `/model` is its own screen: no values.
+        assert!(open("/model ", AgentProvider::Codex).is_none());
+    }
+
+    /// R6: the row for a name the list lacks names no agent (T-406).
+    #[test]
+    fn the_unknown_row_names_no_agent() {
+        for p in [CLAUDE, AgentProvider::Codex, AgentProvider::Agy] {
+            let m = open("/frobnicate", p).expect("the unknown row");
+            assert_eq!(m.phase, Phase::Unknown { typed: "frobnicate".into() });
+            assert_eq!(m.enter, Enter::Send);
+            for words in [UNKNOWN_ROW.to_string(), m.title(), m.keys()] {
+                let lower = words.to_lowercase();
+                for name in ["claude", "codex", "agy", "gemini"] {
+                    assert!(!lower.contains(name), "{words:?} names {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hint_follows_a_name_and_its_space() {
+        assert_eq!(
+            hint_of("/compact ", 9, CLAUDE),
+            Some("<optional custom summarization instructions>")
+        );
+        assert_eq!(hint_of("/compact", 8, CLAUDE), None);
+        assert_eq!(hint_of("/compact x", 10, CLAUDE), None);
+        assert_eq!(hint_of("/context ", 9, CLAUDE), None, "no hint, nothing drawn");
+    }
+
+    #[test]
+    fn screens_are_read_off_the_first_word() {
+        assert!(opens_screen("/review", AgentProvider::Codex));
+        assert!(opens_screen("/mcp\n", AgentProvider::Agy));
+        assert!(!opens_screen("/compact", AgentProvider::Codex));
+        assert!(!opens_screen("please /review", AgentProvider::Codex));
+    }
+}

@@ -3,6 +3,7 @@
 //! and the M3.5 ticket screen (Enter opens it; the old session picker is its
 //! SESSIONS rail now).
 
+pub(crate) mod askmenu;
 mod background;
 pub(crate) mod boards;
 pub(crate) mod change_sheet;
@@ -2624,6 +2625,9 @@ pub struct App {
     pub(crate) model_homes: Option<tiers::ModelHomes>,
     /// The lists as a tier page read them when it opened: its Model ring.
     pub(crate) tier_models: mesimon_core::tier::ModelLists,
+    /// The ask field's command list (T-1761): what Esc and the arrows did
+    /// to it on the words they were pressed on.
+    pub(crate) ask_menu_marks: askmenu::AskMenuMarks,
     /// The model word the open tier page keeps on its ring though no list
     /// offers it (a typed name): stepping past it saves another word, and
     /// it stays a stop until the page closes.
@@ -3652,6 +3656,7 @@ impl App {
             machine_tiers: snap.machine_tiers,
             model_homes: None,
             tier_models: Default::default(),
+            ask_menu_marks: Default::default(),
             tier_kept_model: String::new(),
             agy_models: snap.agy_models,
             agy_models_asked: None,
@@ -7537,6 +7542,8 @@ impl App {
                 }
                 _ => buffer.paste(text),
             };
+            // New words open a list Esc shut (T-1761).
+            self.ask_menu_marks.lapse();
             (what, pasted, buffer.limit())
         } else if let Mode::Search(s) = &mut self.mode {
             ("a search query", s.query.paste(text), s.query.limit())
@@ -11398,6 +11405,7 @@ impl App {
     /// footer, the `?` overlay and the key dispatch cannot disagree.
     pub fn ctx(&self) -> Ctx {
         let subject = self.subject();
+        let menu = self.ask_menu();
         let sessions: Vec<&mesimon_core::board::SessionRecord> =
             subject.map(|t| self.rail_sessions(t)).unwrap_or_default();
         // The rail row under the cursor: a session, a note, or nothing. Every
@@ -11812,6 +11820,9 @@ impl App {
                     ..
                 })
             ),
+            ask_menu: menu.as_ref().is_some_and(|m| !m.rows.is_empty()),
+            ask_menu_unknown: menu.as_ref().is_some_and(|m| m.rows.is_empty()),
+            ask_menu_sends: menu.as_ref().is_some_and(|m| m.enter == askmenu::Enter::Send),
             page_asking: matches!(self.screen, Screen::Ticket { .. })
                 && matches!(
                     &self.mode,
@@ -17283,6 +17294,25 @@ impl App {
 
     /// The input barrier resolves its editing verbs and types unbound characters.
     fn key_input(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        // The command list's keys first (T-1761), while it is open. What
+        // Esc and the arrows did to it lapses once the words change or the
+        // field closes, so typing back to the same words opens it again.
+        if self.key_ask_menu(code, mods) {
+            return Ok(());
+        }
+        let before = match &self.mode {
+            Mode::Input { buffer, .. } => Some(buffer.as_str().to_string()),
+            _ => None,
+        };
+        let done = self.key_field(code, mods);
+        match &self.mode {
+            Mode::Input { buffer, .. } if before.as_deref() == Some(buffer.as_str()) => {}
+            _ => self.ask_menu_marks.lapse(),
+        }
+        done
+    }
+
+    fn key_field(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
         let Mode::Input { mut purpose, mut buffer } = self.mode.clone() else {
             return Ok(());
         };
@@ -17400,8 +17430,15 @@ impl App {
                 self.status = "clipboard read pending".into();
             }
             Some(Verb::Save) => {
+                // A command that opens the agent's own screen (T-1761): the
+                // pane takes the keyboard once it is sent, as the page's
+                // own focus, and `^5` comes back.
+                let screen = self.ask_screen_focus(&purpose, buffer.as_str());
                 self.mode = Mode::Normal;
                 self.commit_input(purpose, buffer.into_text(), false)?;
+                if let Some(ticket) = screen {
+                    self.focus_agent_screen(ticket)?;
+                }
                 return Ok(());
             }
             Some(Verb::SaveStart) => {
@@ -17608,6 +17645,7 @@ impl App {
             },
         }
         self.mode = Mode::Input { purpose, buffer };
+        self.read_ask_models();
         Ok(())
     }
 
@@ -41065,5 +41103,214 @@ mod tests {
         press(&mut board, 'J');
         assert_eq!(drawn_at(&board, ulid::Ulid(2)), ("todo".into(), 1), "the board stops");
         assert_eq!(sent.borrow().iter().filter(|c| c.starts_with("MoveTicket")).count(), 0);
+    }
+
+    // ------------------------------------------- the command list (T-1761)
+
+    /// The ticket page, `T-1` open, a `kind` seat between turns, the field
+    /// open on `text`.
+    fn page_field(
+        kind: SessionKind,
+        text: &str,
+    ) -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        let (mut app, sent, _) = app_with_session(
+            kind,
+            SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn },
+            false,
+        );
+        app.rich_keys = true;
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ask_menu_field().is_some(), "the page's field: {:?}", app.mode);
+        for c in text.chars() {
+            press(&mut app, c);
+        }
+        (app, sent)
+    }
+
+    fn enter(app: &mut App) {
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    }
+
+    /// R2: the list is the ticket page's ask alone. A path, a title, a
+    /// column's ask, plan feedback, a walk through earlier asks and the
+    /// board's field never open it.
+    #[test]
+    fn the_command_list_opens_on_the_page_ask_alone() {
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        assert!(app.ask_menu().is_some());
+        let Mode::Input { purpose, buffer } = app.mode.clone() else { panic!() };
+        let with = |app: &mut App, purpose: InputPurpose| {
+            app.mode = Mode::Input { purpose, buffer: buffer.clone() };
+            app.ask_menu().is_some()
+        };
+        let InputPurpose::Prompt { .. } = &purpose else { panic!() };
+        let mut column = purpose.clone();
+        if let InputPurpose::Prompt { target, .. } = &mut column {
+            *target = AskTarget::Column("todo".into(), Default::default());
+        }
+        assert!(!with(&mut app, column), "a column's ask");
+        let mut review = purpose.clone();
+        if let InputPurpose::Prompt { review: r, .. } = &mut review {
+            *r = Some(PlanReview {
+                session: uuid::Uuid::from_u128(7),
+                request: "r".into(),
+                mode: PlanReviewMode::Reject,
+            });
+        }
+        assert!(!with(&mut app, review), "plan feedback");
+        let mut walk = purpose.clone();
+        if let InputPurpose::Prompt { walk: w, .. } = &mut walk {
+            *w = Some(HistoryWalk { idx: 0, draft: String::new() });
+        }
+        assert!(!with(&mut app, walk), "a walk through earlier asks");
+        assert!(!with(&mut app, InputPurpose::FilePath(Box::new(Mode::Normal))), "a path");
+        assert!(!with(&mut app, InputPurpose::Rename { id: ulid::Ulid(1) }), "a title");
+        assert!(!with(&mut app, InputPurpose::SetMergeBranch), "a branch");
+        assert!(with(&mut app, purpose.clone()), "and back on the ask");
+        app.screen = Screen::Board;
+        assert!(!with(&mut app, purpose), "the board's field");
+    }
+
+    /// R4: Enter on a partly typed name writes the name and sends nothing;
+    /// Enter on the whole name sends it. Tab takes the row, `↓` picks.
+    #[test]
+    fn enter_completes_a_partial_name_and_sends_a_whole_one() {
+        let (mut app, sent) = page_field(SessionKind::Claude, "/cl");
+        sent.borrow_mut().clear();
+        enter(&mut app);
+        assert_eq!(field_text(&app), "/clear ");
+        assert!(!sent_contains(&sent, "PromptSession"), "nothing sent: {:?}", sent.borrow());
+        enter(&mut app);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(sent_contains(&sent, "/clear"), "sent: {:?}", sent.borrow());
+
+        let (mut app, sent) = page_field(SessionKind::Claude, "/co");
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert_eq!(field_text(&app), "/compact ", "tab takes the first row");
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.ask_menu().unwrap().sel, 1);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        let menu = app.ask_menu().unwrap();
+        assert_eq!(menu.sel, menu.rows.len() - 1, "↑ from the first row wraps");
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert_eq!(field_text(&app), format!("{} ", menu.rows[menu.sel].name).trim_end());
+        assert!(!sent_contains(&sent, "PromptSession"));
+
+        // A command's values: Enter on the name opens them, then completes
+        // the first, then sends it.
+        let (mut app, sent) = page_field(SessionKind::Claude, "/effort");
+        sent.borrow_mut().clear();
+        enter(&mut app);
+        assert_eq!(field_text(&app), "/effort ");
+        enter(&mut app);
+        assert_eq!(field_text(&app), "/effort low");
+        assert!(!sent_contains(&sent, "PromptSession"));
+        enter(&mut app);
+        assert!(sent_contains(&sent, "/effort low"), "{:?}", sent.borrow());
+
+        // A name the list lacks goes as typed.
+        let (mut app, sent) = page_field(SessionKind::Claude, "/frobnicate");
+        enter(&mut app);
+        assert!(sent_contains(&sent, "/frobnicate"), "{:?}", sent.borrow());
+    }
+
+    /// R5: the Hebrew layout finds by key and is never sent: Enter writes
+    /// the Latin name first.
+    #[test]
+    fn a_hebrew_layout_name_completes_to_the_latin_one() {
+        let (mut app, sent) = page_field(SessionKind::Claude, "/בם");
+        sent.borrow_mut().clear();
+        assert_eq!(app.ask_menu().unwrap().rows[0].name, "/compact");
+        enter(&mut app);
+        assert_eq!(field_text(&app), "/compact ");
+        assert!(!sent_contains(&sent, "PromptSession"), "a mapped name is never sent");
+        let (app, _) = page_field(SessionKind::Codex, "/רקהןק'");
+        assert_eq!(app.ask_menu().unwrap().rows[0].name, "/review", "' is W, so w is reached");
+    }
+
+    /// R3: the list takes Tab, Enter, Esc and the arrows; every other key of
+    /// the field does with it open what it does with it shut. The first Esc
+    /// shuts the list and keeps the words, the next cancels.
+    #[test]
+    fn the_fields_other_keys_work_with_the_list_open() {
+        let keys = [
+            (KeyCode::BackTab, KeyModifiers::SHIFT),
+            (KeyCode::Char(']'), KeyModifiers::CONTROL),
+            (KeyCode::Char('5'), KeyModifiers::CONTROL),
+            (KeyCode::Char('r'), KeyModifiers::CONTROL),
+            (KeyCode::Char('p'), KeyModifiers::CONTROL),
+            (KeyCode::Char('o'), KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::SHIFT),
+        ];
+        // `^v` reads the real clipboard, which no test may: the list
+        // leaves it to the field, whose `EditorPaste` arm is today's.
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        assert!(!app.key_ask_menu(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.text_verb(
+                Scope::Input,
+                crate::keys::to_key_text(KeyCode::Char('v'), KeyModifiers::CONTROL)
+            ),
+            Some(Verb::EditorPaste)
+        );
+        for (code, mods) in keys {
+            let after = |text: &str| {
+                let (mut app, sent) = page_field(SessionKind::Claude, text);
+                sent.borrow_mut().clear();
+                app.handle_key(code, mods).unwrap();
+                let drafts: Vec<String> =
+                    app.page_drafts.values().map(|d| format!("{d:?}")).collect();
+                let shown =
+                    format!("{:?} {:?} {drafts:?} {:?}", app.mode, app.status, sent.borrow());
+                (app.ask_menu().is_some(), shown.replace(text, "TEXT"))
+            };
+            let (open, _) = {
+                let (app, _) = page_field(SessionKind::Claude, "/co");
+                (app.ask_menu().is_some(), ())
+            };
+            assert!(open, "the list is open before {code:?}");
+            assert_eq!(after("/co").1, after("xco").1, "{code:?} {mods:?} with the list open");
+        }
+        // Esc: the list shuts, the words stay; again, the field goes.
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(app.ask_menu().is_none(), "the list shut");
+        assert_eq!(field_text(&app), "/co", "the words kept");
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+        assert!(app.ask_menu().is_none(), "a key that leaves the words keeps it shut");
+        press(&mut app, 'm');
+        assert!(app.ask_menu().is_some(), "a letter opens it again");
+        app.handle_key(KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        assert!(app.ask_menu().is_some(), "and the words Esc shut it on are new words now");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Normal, "the second Esc cancels");
+        // The footer says what the keys do to the list.
+        let (app, _) = page_field(SessionKind::Claude, "/co");
+        let c = app.ctx();
+        assert!(c.ask_menu && !c.ask_menu_sends);
+        let (app, _) = page_field(SessionKind::Claude, "/compact");
+        assert!(app.ctx().ask_menu_sends);
+    }
+
+    /// A command that opens the agent's own screen: Enter sends it and the
+    /// agent's pane takes the keyboard; a command that does not keeps the
+    /// page.
+    #[test]
+    fn a_screen_command_hands_the_keyboard_to_the_pane() {
+        let (mut app, sent) = page_field(SessionKind::Codex, "/review");
+        assert!(app.ask_menu().unwrap().rows[0].screen);
+        sent.borrow_mut().clear();
+        enter(&mut app);
+        assert!(sent_contains(&sent, "/review"), "{:?}", sent.borrow());
+        assert!(sent_contains(&sent, "FocusStart"), "the pane focused: {:?}", sent.borrow());
+        let (mut app, sent) = page_field(SessionKind::Codex, "/compact");
+        sent.borrow_mut().clear();
+        enter(&mut app);
+        assert!(sent_contains(&sent, "/compact"));
+        assert!(!sent_contains(&sent, "FocusStart"), "{:?}", sent.borrow());
     }
 }

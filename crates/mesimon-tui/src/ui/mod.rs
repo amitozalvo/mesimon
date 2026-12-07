@@ -4,6 +4,7 @@
 //! SGR policy 06 §5.1 — no dim/italic/reverse outside Mono/Ansi8, bold only
 //! in the five sanctioned places.
 
+mod askmenu;
 mod board;
 mod brief;
 pub(crate) mod card;

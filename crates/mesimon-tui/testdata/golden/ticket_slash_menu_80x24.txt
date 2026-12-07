@@ -1,0 +1,24 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  SESSIONS                                                                   2
+
+ ⠋ ✻ claude                                                                >1y
+ ◦ $ bash                                                                  >1y
+  x sleep
+
+
+ ╭─ COMMANDS ∙ 1/11 ──────────────────────────────────────────────────────────╮
+ │ › /compact               <optional custom su~ Free up context by summarizi~│
+ │   /context                                    Show current context usage   │
+ │   /config                key=value            Set a setting by key         │
+ │   /color                 [red|blue|green|yel~ Set the prompt bar color for~│
+ │   /code-review           [low|medium|high|xh~ Review the current diff or a~│
+ │   /claude-approvals      [what to change or ~ Edit, explain, or tune a Cla~│
+ │   /doctor                [prompt-audit [<pat~ Health-check your setup and ~│
+ │   /autocompact           [auto|<tokens>]      Set how full the context get~│
+ ╰─────────────── tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list ─╯
+   › /co
+   now  shift+tab
+ ASK  enter complete ∙ esc close list ∙ ^o attach file ∙ ^] keep draft

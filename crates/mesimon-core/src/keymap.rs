@@ -1789,6 +1789,14 @@ pub struct Ctx {
     /// page with its words kept, where the board's field has no page to
     /// leave.
     pub page_asking: bool,
+    /// The ticket page's ask field lists the agent's commands (T-1761):
+    /// Tab takes the picked row, Enter takes it unless the field holds it
+    /// whole, `↑`/`↓` pick, Esc shuts the list and keeps the words.
+    pub ask_menu: bool,
+    /// The list is open on a name it does not hold: Enter sends it as typed.
+    pub ask_menu_unknown: bool,
+    /// With the list open, Enter sends rather than completes.
+    pub ask_menu_sends: bool,
     /// The ticket page keeps a draft its ask field was left with (T-1262):
     /// Shift+Enter opens the field on it.
     pub ticket_draft: bool,
@@ -9111,7 +9119,9 @@ static INPUT: &[Binding] = &[
         // nothing lands on the board. The word has to be the one the press
         // actually does, or the footer is teaching the wrong screen.
         hint: |c| {
-            if c.prompting {
+            if c.ask_menu && !c.ask_menu_sends {
+                "complete"
+            } else if c.prompting {
                 if c.ask_agy_review {
                     "send plan back"
                 } else if c.ask_accepts_plan_words {
@@ -9241,7 +9251,15 @@ static INPUT: &[Binding] = &[
         keys: &[Key::Tab],
         verb: Verb::Describe,
         show: "tab",
-        hint: |c| if c.prompting { "expand" } else { "describe" },
+        hint: |c| {
+            if c.ask_menu {
+                "complete"
+            } else if c.prompting {
+                "expand"
+            } else {
+                "describe"
+            }
+        },
         avail: |c| c.composing || c.prompting,
         class: Class::Plain,
         group: Group::Ticket,
@@ -9267,7 +9285,9 @@ static INPUT: &[Binding] = &[
         keys: &[Key::Esc],
         verb: Verb::Cancel,
         show: "esc",
-        hint: |_| "cancel",
+        // The first Esc on the command list (T-1761) shuts it and keeps the
+        // words; the next cancels.
+        hint: |c| if c.ask_menu || c.ask_menu_unknown { "close list" } else { "cancel" },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -9334,8 +9354,9 @@ static INPUT: &[Binding] = &[
         keys: &[Key::Up],
         verb: Verb::HistoryPrev,
         show: "↑",
-        hint: |_| "earlier asks",
-        avail: |c| c.prompting && c.prompt_history,
+        // With the command list open the arrows walk its rows (T-1761).
+        hint: |c| if c.ask_menu { "select" } else { "earlier asks" },
+        avail: |c| c.prompting && (c.prompt_history || c.ask_menu),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -9348,7 +9369,7 @@ static INPUT: &[Binding] = &[
         verb: Verb::HistoryNext,
         show: "↓",
         hint: |_| "",
-        avail: |c| c.prompting && c.prompt_history,
+        avail: |c| c.prompting && (c.prompt_history || c.ask_menu),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,

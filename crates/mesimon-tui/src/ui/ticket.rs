@@ -769,10 +769,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             );
             // The hardware cursor in the prompt row (06 §5.7), as on the card;
             // on its line's row in a field of lines (T-1191).
+            let top_row = y;
             let y = y + *y_off;
             let at = (x + (*x_off).min(field_w.saturating_sub(1)), y);
             f.set_cursor_position(at);
             super::field_spot(app, Rect { x, y, width: field_w, height: 1 }, at);
+            // The command list over the field (T-1761), and a command's
+            // own hint after the cursor.
+            super::askmenu::draw_hint(f.buffer_mut(), app, at, x + field_w);
+            if let Some(menu) = app.ask_menu() {
+                super::askmenu::draw(f.buffer_mut(), app, &menu, x, x + field_w, top_row, body_y);
+            }
         }
     };
     if two_zone {
@@ -1041,6 +1048,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 let at = (x + cx.min(rect.width.saturating_sub(1)), field_y + cy);
                 f.set_cursor_position(at);
                 super::field_spot(app, Rect { y: at.1, height: 1, ..rect }, at);
+                super::askmenu::draw_hint(f.buffer_mut(), app, at, rect.right());
                 // The delivery row under the words, the card's, across the
                 // pane's width on the selected ground: where the eye goes
                 // after the words, with the key that cycles it.
@@ -1070,6 +1078,12 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     };
                     let rect = Rect { x: c.x, y: under, width: c.right - c.x, height: 1 };
                     f.render_widget(Paragraph::new(line), rect);
+                }
+                // The command list (T-1761), on the pane's rows over the
+                // box's top rule, which stays: the words keep their frame.
+                if let Some(menu) = app.ask_menu() {
+                    let bottom = if c.bare { field_y } else { field_y.saturating_sub(1) };
+                    super::askmenu::draw(f.buffer_mut(), app, &menu, c.x, c.right, bottom, body_y);
                 }
             }
             _ => draw_field(f, area.x + 1, field_y),

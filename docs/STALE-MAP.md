@@ -61319,3 +61319,52 @@ A handover during a notice turn can lose its in-memory movement marker. Neither 
 collision required a restart. T-1793 retains the other four sender pairs and the
 partial paste/Enter failure. The live MN4 crown case exercises a busy refusal and an
 explicit retry into the running worker.
+## The ticket page's ask field lists the agent's commands (T-1761, 2026-12-08)
+
+Slices 1 and 2 of the proposal (the Proposal note and Artifact on T-1761; the owner's eight
+choices in its "Owner go to build" note). A `/` at the start of the field's first line on the
+ticket page opens a list over the field's top rule: the seat's agent's built-in commands
+(`core::askmenu`, three tables, pure data), narrowed by the name typed. Names that begin with
+it come first, then names holding its letters in order, then a command whose alias begins
+with it. The agent is the staged `^r` tier's, else the seat's (`Book::seat_provider`).
+
+- **Gate.** `App::ask_menu_field`: `Screen::Ticket`, `InputPurpose::Prompt` to
+  `AskTarget::Ticket`, `review: None`, `walk: None`; the cursor on the first line. The
+  board's field, a column's ask, plan feedback, the room, a path, a title and the hand fields
+  never open it (R2: `the_command_list_opens_on_the_page_ask_alone`).
+- **Keys stay `Scope::Input`.** No binding or scope was added. `Ctx::ask_menu`,
+  `ask_menu_unknown` and `ask_menu_sends` change four hints (Tab `complete`, Enter
+  `complete`/send word, Esc `close list`, `↑ select`). `↑`/`↓` are live while the list is open.
+  `App::key_ask_menu` runs first in `key_input` and takes only `↑`/`↓`, Tab, Esc and an Enter
+  that completes. Everything else reaches the field unchanged (R3 compares every other key
+  on `/co` against `xco`).
+- **Enter never sends a partly typed or Hebrew-layout name.** It sends only when the picked
+  row is the name the field holds whole and that command takes no listed values. Otherwise it
+  writes the row (`/cl` → `/clear `, `/בם` → `/compact `) and sends nothing (R4, R5). A name the
+  list lacks is sent as typed. Its one row names no agent (T-406, R6).
+- **Hebrew.** `askmenu::key_letter` reads SI-1452 as the Latin key under each letter (`'` → w,
+  `/` → q), for finding only.
+- **Esc** shuts the list on the words it was pressed on (`AskMenuMarks`). The mark lapses on
+  any change to the words, a paste or the field closing. The walk caught the first version
+  keeping it across fields, so typing `/co` again in a new field found the list shut.
+- **Values** (slice 2). These are the values the agent's own hint spells out (Claude's
+  `effort`, `fast`, `focus`, `color`, `advisor`, `mcp`, `autocompact`, `code-review`, and
+  `output-style` from its style list). Claude's `/model` gets `default` plus the model list the
+  tier page reads (`ModelHomes`, read once a run when the field reaches the values), with an
+  inert "an older model: type its name" row. The same Enter rule applies to a value. A
+  command's hint is drawn dim after the cursor once its name and a space are typed.
+- **`its screen`.** Codex's `model`, `new`, `resume`, `review` and `rename` (its binary's
+  dialogs) and agy's TUI overlays measured on 1.5.17 (T-1502) are marked. Enter on one sends
+  it now and then focuses the agent's pane (`focus_session`, the page's own focus); a queued
+  one is not focused. `^]`/`^5` come back (walked on the agy fixture: `/mcp`, its panel, back).
+- **Left out, not measured without starting a provider.** Claude's terminal-only commands
+  (`resume`, `permissions`, `status`, `memory`, `hooks`, `rewind`, `help` and the rest are not
+  in its `initialize` list), so no Claude row is marked `its screen`. Also left out: agy's
+  `/help` and `/usage`, and plugin commands and MCP prompts (owner choice 6).
+- **Frames.** Goldens `ticket_slash_menu_120x30`, `ticket_slash_menu_80x24` and
+  `ticket_slash_options_120x30`; no other golden moved. Differences from the Artifact:
+  - The footer keeps the keymap's fixed order (`enter complete ∙ esc close list ∙ ^o ∙ ^] ∙
+    tab complete`), and at 120 columns `shift+tab` drops out of it while the list is open.
+  - `↑↓ select` is in the list's bottom edge.
+  - The truncation mark is the board's `~`.
+  - The box spans the composer's width.

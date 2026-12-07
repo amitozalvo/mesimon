@@ -1,0 +1,30 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  PREVIEW                                                              { } page preview    SESSIONS                  2
+   • step 8 of the plan
+   • step 9 of the plan                                                                   ⠋ ✻ claude               >1y
+   • step 10 of the plan                                                                  ◦ $ bash                 >1y
+   • step 11 of the plan                                                                   x sleep
+   • step 12 of the plan
+
+   you
+ ❯ Go on; measure the pane sizes too.
+
+ ╭─ COMMANDS ∙ 1/11 ────────────────────────────────────────────────────────────╮
+ │ › /compact               <optional custom su~ Free up context by summarizing~│ured
+ │   /context                                    Show current context usage     │ne
+ │   /config                key=value            Set a setting by key           │
+ │   /color                 [red|blue|green|yel~ Set the prompt bar color for t~│
+ │   /code-review           [low|medium|high|xh~ Review the current diff or a P~│
+ │   /claude-approvals      [what to change or ~ Edit, explain, or tune a Claud~│
+ │   /doctor                [prompt-audit [<pat~ Health-check your setup and fi~│
+ │   /autocompact           [auto|<tokens>]      Set how full the context gets ~│
+ ╰───────────────── tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list ─╯            ▀█ ▄▀▀   █▀
+ ──────────────────────────────────────────────────────────────────────────────             ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ ❯  /co                                                                                     ███▀▀████▀▀█ █▀████
+ ── now  shift+tab ──────────────────────────────────────────────────────────────           █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+   ~/…/T-1143-ticket-page-rehaul | ⎇ msmn/T-1143-ticket-page-rehaul | Fable 5.1             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+   ⏵⏵ auto mode on
+ ASK  enter complete ∙ esc close list ∙ ^o attach file ∙ ^] keep draft ∙ tab complete

@@ -326,6 +326,25 @@ impl EditBuffer {
         self.text
     }
 
+    /// The cursor's byte offset in the text.
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// The text's first `end` bytes become `with`, the cursor after it: the
+    /// ask menu's completion (T-1761). Refused past the limit.
+    pub(crate) fn replace_head(&mut self, end: usize, with: &str) -> bool {
+        let end = end.min(self.text.len());
+        if !self.text.is_char_boundary(end)
+            || self.text.len() - end + with.len() > self.limit.max(self.text.len())
+        {
+            return false;
+        }
+        self.text.replace_range(..end, with);
+        self.cursor = with.len();
+        true
+    }
+
     /// Display cells left of the cursor on its line — the renderer's
     /// scroll anchor.
     pub(crate) fn width_before_cursor(&self) -> usize {
