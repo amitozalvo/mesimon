@@ -7964,6 +7964,42 @@ async function ordinaryHandWalk(context, size) {
   }
 }
 
+// A hand whose words hold a long path (T-1785): the card, its words, the
+// answer box and its buttons stay inside the row and the page; the hand bar
+// keeps its one line.
+async function longPathHandWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + "/?answer=question&long-path");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const row = page.locator('#chat [data-hand="reviewer"]');
+    await row.getByRole("button", { name: "Answer", exact: true }).click();
+    await row.getByRole("textbox", { name: "Your answer" }).waitFor();
+    await row.getByText(/backend-monolith-service-account/).waitFor();
+    await row.getByRole("button", { name: "Send answer", exact: true }).scrollIntoViewIfNeeded();
+    await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+    const spill = await row.evaluate(el => {
+      const box = el.getBoundingClientRect(), width = document.documentElement.clientWidth;
+      const out = [...el.querySelectorAll("*")].filter(n => n.getClientRects().length).map(n => {
+        const r = n.getBoundingClientRect();
+        return { what: n.tagName.toLowerCase() + (n.className && typeof n.className === "string" ? "." + n.className.split(" ")[0] : ""),
+          left: Math.round(r.left), right: Math.round(r.right) };
+      }).filter(r => r.left < box.left - 0.5 || r.right > box.right + 0.5);
+      const bar = document.querySelector("#hand-bar")?.getBoundingClientRect();
+      return { out, row: box.right <= width, chat: document.querySelector("#chat").scrollWidth <= document.querySelector("#chat").clientWidth,
+        bar: !bar || bar.right <= width, page: document.documentElement.scrollWidth <= width };
+    });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-hand-long-path.png"), animations: "disabled" });
+    assert.deepEqual(spill, { out: [], row: true, chat: true, bar: true, page: true },
+      "a hand with a long path stays inside its card and the page");
+  } finally { await page.close(); }
+}
+
 async function revisedHandDraftWalk(context) {
   const page = await context.newPage();
   try {
@@ -8142,6 +8178,14 @@ async function decisionFlow(browser, engine, size, viewport) {
       f.handDetails = {reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined}};
       if (kind === "question") f.transcript = Array.from({length:18},(_,i)=>({at:i*10,ms:ms-(18-i)*60000,
         kind:i%2 ? "reply":"prompt",text:"Review pass "+(i+1)+" checked the keyboard and the ticket panel."}));
+      // The owner's hand (T-1785): words that hold a path no line can break.
+      if (new URLSearchParams(location.search).has("long-path")) {
+        target.reason = "Local stack now runs without the v1 key: your step, move backend-monolith.json out of the workspace";
+        f.handDetails.reviewer.why = "Switch-over done: six local containers recreated on a generated fake credential, all healthy. " +
+          "Your step, when convenient: move /Users/person/code/studio/infrastructure/environments/staging/gcp_credentials/backend-monolith-service-account.json " +
+          "out of the workspace. Reply 'moved' and I close the ticket's last box.";
+        t.hand.reason = target.reason + " " + "/Users/person/code/studio/gcp_credentials/backend-monolith.json";
+      }
     }
     const recovery = new URLSearchParams(location.search).get("review");
     if (recovery) {
@@ -8190,6 +8234,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
+    await longPathHandWalk(context, size);
     await revisedHandDraftWalk(context);
     await reviewedHandWalk(context, size);
     await page.locator('button[data-mode="board"]:visible').first().click();

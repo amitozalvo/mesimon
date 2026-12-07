@@ -61027,3 +61027,17 @@ pasting the list's words into an ask still cleared the list.
 `a_copy_in_an_open_hand_forgets_the_collections_offer` (phase2_answers) covers both copies and
 fails without the change. The walk on `answerable-asks` ran with OSC 52 into the walk's own
 tmux buffer. The unfixed binary printed "list cleared" and the fixed one kept `1 collected`.
+## A raised hand with a long path stays inside its card on the phone (T-1785, 2026-12-07)
+
+The owner's phone showed a hand whose detail line held a file path running past
+the card's right edge, and the answer box, divider and buttons with it. Cause:
+`.hand-status` (the hand's why line) had no `overflow-wrap`, and `.hand-editor`
+is a grid whose implicit `auto` column grows to its widest unbreakable word, so
+one long path widened every row of the open hand. Fix: `.hand-status` and
+`.hand-receipt p` break anywhere, and `.hand-editor` has one `minmax(0, 1fr)`
+column. The question line and the hand bar already held (`overflow-wrap:
+anywhere`; the bar's one line ellipsizes). `ux.test.js`'s decision flow gains
+`longPathHandWalk` (`?answer=question&long-path`): every box in the open hand
+stays inside the row, the chat never scrolls sideways, the bar stays in the
+page. It fails at phone and desktop on the old CSS (the path is long enough to
+outrun the desktop panel too) and passes on the new.

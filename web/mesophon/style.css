@@ -7178,7 +7178,9 @@ a.set-row {
 }
 
 /* An option is selected locally until Send confirms it. */
-.hand-editor { display: grid; gap: 4px; min-width: 0; }
+/* One column no wider than the card (T-1785): a word no line can break
+   wraps inside it instead of widening the answer box and its buttons. */
+.hand-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
 .hand-actions, .hand-link { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .hand-actions .btn, .hand-link .btn { min-height: 44px; }
 .hand-actions .chat-hand-lower { margin: 0; }
@@ -7191,7 +7193,7 @@ a.set-row {
 .hand-write .hand-actions { margin-top: 6px; }
 .hand-words { white-space: pre-wrap; overflow-wrap: anywhere; }
 .decision-open { container-type: inline-size; }
-.hand-status, .hand-receipt p { margin: 0; color: var(--ink2); font-size: .875rem; line-height: 1.5; }
+.hand-status, .hand-receipt p { margin: 0; color: var(--ink2); font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
 .hand-forge-target code { display: block; width: fit-content; max-width: 100%; font-size: .75rem; overflow-wrap: anywhere; }
 .decision-radios { display: grid; margin-block: 3px 0; }
 @container (min-width: 290px) {
