@@ -208,7 +208,7 @@ def validate_case(case):
             start_keys.add(key)
             if until.get("woke") != "unstarted":
                 check_worker_base()
-                owners.setdefault(key, "crown")
+                owners[key] = "crown"
         if re.search(r"\bmerge_ticket\b", words) and not (forge or guard == "fixture"):
             fail("a local merge needs a fixture branch; a train hold cannot stop the crown")
         # Claude denies a standalone foreground sleep in the crown's Bash.

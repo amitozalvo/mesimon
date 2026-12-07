@@ -138,6 +138,8 @@ mod mesophon;
 mod notified;
 #[cfg(test)]
 mod own_pane_tests;
+#[cfg(test)]
+mod parked_takeover_tests;
 mod peer;
 mod person_hands;
 mod pr_preview;
@@ -467,6 +469,8 @@ enum TeardownWhy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResumeCause {
     ParkedWake,
+    /// Explicit crown start on a sleeping seat the person owns, until launch.
+    CrownTakeover(ulid::Ulid),
     Relaunch,
     Resume,
 }
@@ -11147,6 +11151,11 @@ impl Daemon {
     /// wakes go, its train holds stand as the person's, its sends wait, its
     /// shell close asks are revoked and its rules are said again to the next.
     fn crown_leaves(&mut self) {
+        for r in &mut self.pending_resumes {
+            if matches!(r.cause, ResumeCause::CrownTakeover(_)) {
+                r.cause = ResumeCause::ParkedWake;
+            }
+        }
         self.drop_crown_wakes();
         self.release_crown_holds();
         self.hold_crown_sends();
@@ -11865,7 +11874,7 @@ impl Daemon {
                     // send-now over the words (`send_queued_ask` reads the
                     // entry's level).
                     AskRoad::SentNow | AskRoad::SentImmediately => {
-                        if let err @ Response::Err { .. } = self.send_queued_ask(target) {
+                        if let err @ Response::Err { .. } = self.dispatch_queued_ask(target) {
                             return err;
                         }
                         if deliver == Deliver::Now {
@@ -12084,7 +12093,14 @@ impl Daemon {
                     Ok(start) => start,
                     Err(message) => return Response::Err { message },
                 };
-                if let Some(message) = self.crown_budget_refusal() {
+                if matches!(start, crown::Start::Wake { takeover: true, .. })
+                    && self.pending_resumes.iter().any(|r| r.ticket == target)
+                {
+                    return Response::Err {
+                        message: format!("{key}'s agent already has a wake pending"),
+                    };
+                }
+                if let Some(message) = self.crown_budget_refusal(target) {
                     return Response::Err { message };
                 }
                 // Another of the person's computers holds it (T-1612 D2): a
@@ -12105,10 +12121,10 @@ impl Daemon {
                     }
                 }
                 let (session_started, woken, kind, prompt) = match start {
-                    // The crown's own parked agent (T-583): the person's `c`,
+                    // A parked agent (T-583): the person's `c`,
                     // the conversation kept, in the cwd it was parked in. Or
                     // its exited one (T-1190): the rail's Enter on the corpse.
-                    crown::Start::Wake(id) => {
+                    crown::Start::Wake { session: id, takeover } => {
                         let kind = self
                             .board
                             .sessions
@@ -12116,7 +12132,12 @@ impl Daemon {
                             .find(|s| s.id == id)
                             .map(|s| s.kind)
                             .unwrap_or(SessionKind::Claude);
-                        let resp = self.resume_session_in(id, false, plan);
+                        let cause = if takeover {
+                            ResumeCause::CrownTakeover(ticket)
+                        } else {
+                            self.resume_cause(id)
+                        };
+                        let resp = self.resume_session_for(id, false, plan, cause);
                         self.persist_and_notify();
                         let prompt = self.words_waiting_for(target, id);
                         match resp {
@@ -12569,7 +12590,8 @@ impl Daemon {
     /// behind a worktree provision — those
     /// have no record yet and would otherwise let a burst of worktree
     /// tickets outrun the cap — and the parked agents the crown's own ask
-    /// is waiting to wake (T-550). The second value is how many starts are
+    /// is waiting to wake (T-550), including deferred resumes of owned seats
+    /// and accepted takeovers. The second value is how many fresh starts are
     /// parked.
     fn crown_seats(&self) -> (Vec<String>, usize) {
         let mut keys: Vec<String> = self
@@ -12592,6 +12614,15 @@ impl Daemon {
             )
             .filter_map(|t| self.board.ticket(t).map(|t| t.short_key.clone()))
             .collect();
+        keys.extend(
+            self.pending_resumes
+                .iter()
+                .filter(|r| {
+                    matches!(r.cause, ResumeCause::CrownTakeover(_))
+                        || self.board.session(r.session).is_some_and(|s| s.started_by.is_some())
+                })
+                .filter_map(|r| self.board.ticket(r.ticket).map(|t| t.short_key.clone())),
+        );
         let n = parked.len();
         keys.extend(parked);
         // A wake the crown's own ask will make (T-550): the agent is
@@ -12611,9 +12642,12 @@ impl Daemon {
     /// Why the crown may not start another agent right now, if it may not:
     /// the cap and the tickets holding it, so the agent can wait for one to
     /// finish, or relay the number to the person who sets it.
-    fn crown_budget_refusal(&self) -> Option<String> {
+    fn crown_budget_refusal(&self, target: ulid::Ulid) -> Option<String> {
         let budget = self.board.crown_budget;
-        let (held, _) = self.crown_seats();
+        let (mut held, _) = self.crown_seats();
+        if let Some(t) = self.board.ticket(target) {
+            held.retain(|k| k != &t.short_key);
+        }
         if held.len() < budget as usize {
             return None;
         }
@@ -20282,6 +20316,9 @@ impl Daemon {
                 // `Provisioning` counts with the starts and the wakes: the
                 // session is owed, parked behind its worktree, not refused.
                 _ if word == "wake" => {
+                    if let Some(id) = self.parked_agent(ticket) {
+                        self.cancel_pending_takeover(id);
+                    }
                     self.feed.board("local", "prompt_column_woke", Some(ticket));
                     woke += 1;
                 }
@@ -20638,6 +20675,7 @@ impl Daemon {
         accept_plan: bool,
         plan: bool,
     ) -> Result<(), String> {
+        let person = matches!(asker, Asker::Person);
         let board_relaunch = matches!(asker, Asker::BoardRelaunch);
         let (by, peer) = match asker {
             Asker::Person | Asker::BoardRelaunch => (None, None),
@@ -20715,6 +20753,10 @@ impl Daemon {
         // The feed names the author and never the words: a person's ask is
         // `queued_ask`; the crown's is `ask_agent` with actor `agent`,
         // written by its handler with the road the words took (T-600).
+        let person_wakes = match seat {
+            QueuedSeat::Wake(id) if person => Some(id),
+            _ => None,
+        };
         let fresh = format!("queued_{word}");
         // A person's words over the crown's (T-568): the crown's are dropped,
         // and its `get_ticket` says so. The crown's own new ask supersedes
@@ -20814,6 +20856,9 @@ impl Daemon {
             }
         } else {
             self.persist_queue();
+        }
+        if let Some(id) = person_wakes {
+            self.cancel_pending_takeover(id);
         }
         Ok(())
     }
@@ -22078,6 +22123,16 @@ impl Daemon {
     }
 
     fn send_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
+        let reply = self.dispatch_queued_ask(ticket);
+        if matches!(reply, Response::Provisioning) {
+            if let Some(id) = self.parked_agent(ticket) {
+                self.cancel_pending_takeover(id);
+            }
+        }
+        reply
+    }
+
+    fn dispatch_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
         if self.recutting(ticket) {
             return Response::Err { message: "worktree is busy".into() };
         }
@@ -23973,7 +24028,14 @@ impl Daemon {
                     Some(BindingStatus::Queued) | Some(BindingStatus::Provisioning) => Ok(None),
                     Some(BindingStatus::Evicted) | Some(BindingStatus::Error { .. }) | None => {
                         self.queue_provision(ticket);
-                        Ok(None)
+                        // Creating the root can fail on this turn, before a
+                        // waiter exists. No completion will arrive to replay it.
+                        match self.worktrees.get(&ticket).map(|b| &b.status) {
+                            Some(BindingStatus::Error { stage, message }) => {
+                                Err(worktree::error_words(stage, message))
+                            }
+                            _ => Ok(None),
+                        }
                     }
                 }
             }
@@ -24201,6 +24263,11 @@ impl Daemon {
                     }
                     eprintln!("mesimon: parked wake replay failed: {message}");
                     self.feed.board("daemon", "resume_replay_failed", Some(ticket));
+                    if let ResumeCause::CrownTakeover(crown) = r.cause {
+                        if self.board.is_crowned(crown) {
+                            self.hear_unstarted(crown, ticket, message);
+                        }
+                    }
                     self.crown_ask_dropped(
                         r.ticket,
                         None,
@@ -24286,8 +24353,11 @@ impl Daemon {
                     self.pending_spawns
                         .iter()
                         .any(|s| s.ticket == ticket && s.started_by.is_some() && s.ticket != c)
-                        || (self.pending_resumes.iter().any(|r| r.ticket == ticket)
-                            && self.board.started_by_crown(ticket))
+                        || self.pending_resumes.iter().any(|r| {
+                            r.ticket == ticket
+                                && (r.cause == ResumeCause::CrownTakeover(c)
+                                    || self.board.started_by_crown(ticket))
+                        })
                 });
                 self.pending_spawns.retain(|s| s.ticket != ticket);
                 let failed: Vec<_> =
@@ -26723,7 +26793,7 @@ impl Daemon {
             }
         };
         let now = now_ms();
-        if cause == ResumeCause::ParkedWake {
+        if matches!(cause, ResumeCause::ParkedWake | ResumeCause::CrownTakeover(_)) {
             if let Some(t) = self.board.ticket_mut(ticket) {
                 t.last_agent_wake_at = Some(now);
                 if let Err(e) = store::save_ticket(&self.paths, t) {
@@ -26741,8 +26811,15 @@ impl Daemon {
         let first_brief = first_codex_turn
             && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(w) if w == id))
             && !(self.board.is_crowned(ticket) && !self.crown_wakes.is_empty());
+        let takeover = match cause {
+            ResumeCause::CrownTakeover(crown) if self.board.is_crowned(crown) => Some(crown),
+            _ => None,
+        };
         self.reseat_pane(id, pane);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            if let Some(crown) = takeover {
+                rec.started_by = Some(crown);
+            }
             rec.argv = argv;
             rec.road = road;
             rec.native = pick.native();
@@ -26836,6 +26913,12 @@ impl Daemon {
         self.recovery.remove(&id); // reset provider cursors for the new launch
         self.machines.insert(id, Machine::new(SessionState::Spawning, now));
         self.stamp_tier(id);
+        if takeover.is_some() {
+            self.persist_sessions();
+            if self.crown_watched.contains(&ticket) {
+                self.session_saves.end_watch_after_save(ticket, id);
+            }
+        }
         if first_brief {
             let brief = Parked { text: String::new(), brief: true, title: true };
             self.owed.insert(id, Owed::launch(ticket, brief, Ack::PROMPT));
@@ -27207,6 +27290,16 @@ impl Daemon {
             .map(|s| s.id)
     }
 
+    fn cancel_pending_takeover(&mut self, id: uuid::Uuid) {
+        if let Some(r) = self
+            .pending_resumes
+            .iter_mut()
+            .find(|r| r.session == id && matches!(r.cause, ResumeCause::CrownTakeover(_)))
+        {
+            r.cause = ResumeCause::ParkedWake;
+        }
+    }
+
     /// A person woke or resumed agent seat `id` and `resp` says it is coming
     /// up (T-1091). With no crown worn every worker is the person's
     /// (`Board::started_by_crown`), and a person's wake is a person's start:
@@ -27219,9 +27312,11 @@ impl Daemon {
     /// automation's relaunch is no person's start (T-927's handover).
     fn person_woke(&mut self, id: Option<uuid::Uuid>, resp: &Response) {
         let Some(id) = id else { return };
-        if self.board.crown_holder().is_some()
-            || matches!(resp, Response::Err { .. } | Response::NeedsConfirm { .. })
-        {
+        if matches!(resp, Response::Err { .. } | Response::NeedsConfirm { .. }) {
+            return;
+        }
+        self.cancel_pending_takeover(id);
+        if self.board.crown_holder().is_some() {
             return;
         }
         let rec = self.board.sessions.iter_mut().find(|s| s.id == id && s.kind.is_agent());

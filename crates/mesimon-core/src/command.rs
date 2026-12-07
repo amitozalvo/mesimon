@@ -1490,8 +1490,8 @@ pub enum Command {
     /// what Shift+Enter does — the title and the brief submitted, a worktree
     /// provisioned lazily when the ticket asks for one. Crown only, behind
     /// `Board::crown_budget`; refused on a ticket that already holds an
-    /// agent seat and on the crown's own — except a seat the crown started
-    /// and parked, which this wakes (T-583). The daemon spawns; the agent
+    /// agent seat and on the crown's own — except a parked seat or a crown-owned
+    /// resumable corpse. Waking a parked person-owned seat takes ownership. The daemon spawns; the agent
     /// only asks, and `SpawnSession` itself stays in the never-tier.
     AgentStartTicket {
         key: String,
@@ -1502,7 +1502,7 @@ pub enum Command {
         plan: bool,
         /// The tier to start it on (T-584): an id (or a name) from
         /// `list_board`'s `tiers`, applied first under `SetTicketTier`'s
-        /// rules. Refused on a ticket a person has started, whose tier is the
+        /// rules. A person-owned seat keeps its current tier, the
         /// person's pick. Absent starts it on the ticket's own tier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tier: Option<String>,

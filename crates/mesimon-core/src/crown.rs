@@ -12,11 +12,9 @@
 //!    workspace is its record's cwd, not the ticket's field: a wake replays
 //!    the cwd it was parked in (`resume_session` never relocates), and the
 //!    field may have moved under a parked record since.
-//! 2. **The crown wakes what it parked.** A start on a ticket whose only
-//!    agent sleeps and was started by the crown is that agent's wake; a
-//!    person's parked agent stays the person's. An agent that exited with
-//!    its conversation kept (a crash, a kill, a logout) is the same seat by
-//!    the same rule (T-1190): the crown's is woken, a person's refused.
+//! 2. **A crown may take a parked seat by waking it.** An exited seat with
+//!    history belongs to its existing owner (T-1190). A tier relaunch or
+//!    runtime still stopping is not a parked seat available for takeover.
 //! 3. **No second agent on a held checkout.** A `shared_checkout` start is
 //!    refused while another ticket's agent is live there — working, idle, or
 //!    still stopping. A safely parked conversation releases the checkout;
@@ -26,7 +24,7 @@
 //!    crown's own ticket is the caller, not a holder: it coordinates, and a
 //!    crown on the checkout would otherwise never start a checkout worker.
 
-use crate::board::{Board, SessionRecord, WorkspaceStrategy};
+use crate::board::{Board, SessionRecord, SessionState, WorkspaceStrategy};
 use crate::principal::Principal;
 
 /// A workspace as the tools spell it: `worktree` or `shared_checkout`. An
@@ -120,9 +118,9 @@ pub enum Start {
     /// A fresh agent. `apply` says the ticket's workspace has to be set to
     /// the crown's choice first, as `set_workspace` would.
     Spawn { apply: bool },
-    /// The agent the crown started, parked or exited with its conversation
+    /// A parked agent, or a crown-owned agent that exited with its conversation
     /// kept (T-1190), woken where it last ran.
-    Wake(uuid::Uuid),
+    Wake { session: uuid::Uuid, takeover: bool },
 }
 
 /// The crown's start on `target` in `wanted`, judged (T-583): what to do,
@@ -150,16 +148,6 @@ pub fn judge(
     let Some(t) = board.ticket(target) else { return Err("no such ticket".into()) };
     let key = t.short_key.as_str();
     let seat = board.live_agent(target);
-    // How the seat's agent left its pane, as the refusals say it.
-    let (was, is, wake) = match seat {
-        Some(_) => ("parked", "is parked", "a person wakes it (c on its card)"),
-        None => (
-            "exited",
-            "exited",
-            "a person resumes it (enter on its row on the ticket's page), or dismisses it there \
-             (x) for start_agent to seat a new one",
-        ),
-    };
     let start = match seat.or(corpse) {
         Some(rec) if rec.state.has_pane() => {
             return Err(format!(
@@ -167,10 +155,17 @@ pub fn judge(
                 rec.state_word()
             ))
         }
-        Some(rec) if rec.started_by.is_none() => {
-            return Err(format!("{key}'s agent was started by a person and {is}; {wake}"))
+        Some(rec) if rec.tier_wake => return Err(format!("{key}'s agent is changing tier")),
+        Some(rec) if rec.codex_stopping => return Err(format!("{key}'s Codex is still stopping")),
+        Some(rec) if rec.started_by.is_none() && rec.state != SessionState::Sleeping => {
+            return Err(format!(
+                "{key}'s agent was started by a person and exited; a person resumes it (enter on \
+                 its row on the ticket's page), or dismisses it there (x) for start_agent to \
+                 seat a new one"
+            ))
         }
         Some(rec) => {
+            let was = if rec.state == SessionState::Sleeping { "parked" } else { "exited" };
             let has = runs_in(rec, checkout);
             if has != wanted {
                 return Err(format!(
@@ -182,7 +177,7 @@ pub fn judge(
                     workspace_word(has)
                 ));
             }
-            Start::Wake(rec.id)
+            Start::Wake { session: rec.id, takeover: rec.started_by.is_none() }
         }
         None if has_worktree => {
             if wanted != WorkspaceStrategy::Worktree {
@@ -320,7 +315,7 @@ mod tests {
             b.sessions.push(agent(TARGET, "/wt/T-2-x", exited(reason), true));
             assert_eq!(
                 judge_on(&b, WorkspaceStrategy::Worktree, true),
-                Ok(Start::Wake(target)),
+                Ok(Start::Wake { session: target, takeover: false }),
                 "{reason:?}"
             );
             assert_eq!(
@@ -399,28 +394,35 @@ mod tests {
         }
     }
 
-    /// The crown wakes what it parked, where it was parked; a person's
-    /// parked agent stays the person's.
     #[test]
-    fn a_parked_agent_is_the_crowns_to_wake_only_if_the_crown_started_it() {
+    fn a_parked_agent_of_either_owner_can_be_woken_in_its_workspace() {
         let mut b = board();
         b.sessions.push(agent(TARGET, CHECKOUT, SessionState::Sleeping, false));
         assert_eq!(
             judge_on(&b, WorkspaceStrategy::SharedCheckout, false),
-            Err("T-2's agent was started by a person and is parked; a person wakes it \
-                 (c on its card)"
-                .into())
+            Ok(Start::Wake { session: uuid::Uuid::from_u128(TARGET), takeover: true })
         );
+        b.sessions.last_mut().unwrap().tier_wake = true;
+        assert!(judge_on(&b, WorkspaceStrategy::SharedCheckout, false)
+            .unwrap_err()
+            .contains("changing tier"));
+        let rec = b.sessions.last_mut().unwrap();
+        rec.tier_wake = false;
+        rec.codex_stopping = true;
+        rec.set_state(exited(crate::board::ExitReason::Crashed));
+        assert!(judge_on(&b, WorkspaceStrategy::SharedCheckout, false)
+            .unwrap_err()
+            .contains("stopping"));
         let mut b = board();
         b.sessions.push(agent(TARGET, "/wt/T-2-x", SessionState::Sleeping, true));
         assert_eq!(
             judge_on(&b, WorkspaceStrategy::Worktree, true),
-            Ok(Start::Wake(uuid::Uuid::from_u128(TARGET)))
+            Ok(Start::Wake { session: uuid::Uuid::from_u128(TARGET), takeover: false })
         );
         // Its worktree reclaimed under it: still the worktree it was.
         assert_eq!(
             judge_on(&b, WorkspaceStrategy::Worktree, false),
-            Ok(Start::Wake(uuid::Uuid::from_u128(TARGET)))
+            Ok(Start::Wake { session: uuid::Uuid::from_u128(TARGET), takeover: false })
         );
     }
 
@@ -439,7 +441,7 @@ mod tests {
         );
         assert_eq!(
             judge_on(&b, WorkspaceStrategy::SharedCheckout, false),
-            Ok(Start::Wake(uuid::Uuid::from_u128(TARGET)))
+            Ok(Start::Wake { session: uuid::Uuid::from_u128(TARGET), takeover: false })
         );
         let mut b = board();
         b.sessions.push(agent(TARGET, "/wt/T-2-x", SessionState::Sleeping, true));

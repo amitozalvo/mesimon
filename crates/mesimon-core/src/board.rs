@@ -412,8 +412,8 @@ pub struct SessionRecord {
     pub confidence: Confidence,
     #[serde(default)]
     pub provenance: Provenance,
-    /// The crown's ticket when the crown's agent asked for this session
-    /// (`start_agent`, T-412); `None` for every seat a person started. The
+    /// The crown's ticket when it started this session or took its parked seat
+    /// (`start_agent`, T-412); `None` while the person owns the seat. The
     /// spawn budget counts records that carry it while they hold a seat
     /// awake on a ticket the board shows (`Board::crown_started`), and a
     /// ticket whose agent carries it can never be crowned — so the graph of
@@ -4540,9 +4540,9 @@ impl Board {
     /// it, owns what a crown started (T-927): a worker an earlier crown
     /// started is the crown's now, as `ask_agent`, `sleep_agent`,
     /// `answer_agent` and the spawn budget already took it, so a crown
-    /// moved to another ticket hears its workers. A person's agent
-    /// (`started_by: None`) never becomes one. The daemon's wakes and the
-    /// person's banners (T-678) ask this one predicate, so a worker's news
+    /// moved to another ticket hears its workers. A crown can take a sleeping
+    /// person-owned seat by waking it. The daemon's wakes and the person's
+    /// banners (T-678) ask this one predicate, so a worker's news
     /// goes to exactly one of the two.
     pub fn started_by_crown(&self, ticket: ulid::Ulid) -> bool {
         let Some(crown) = self.crown_holder().map(|t| t.id) else { return false };

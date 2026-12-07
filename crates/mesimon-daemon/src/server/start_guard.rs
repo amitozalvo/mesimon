@@ -89,6 +89,9 @@ impl Daemon {
         };
         self.seat_arm_takeover(None);
         if matches!(answer, Response::Spawned { .. } | Response::Provisioning) {
+            if let Some(id) = parked {
+                self.cancel_pending_takeover(id);
+            }
             self.seat_took_over(ticket);
             self.feed.board_detail("person", "seat_takeover", "started", &from);
         }

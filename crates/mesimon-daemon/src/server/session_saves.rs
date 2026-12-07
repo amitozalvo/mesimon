@@ -22,6 +22,9 @@ pub(super) struct Saves {
     active: Option<u64>,
     error: Option<String>,
     waiting: VecDeque<(u64, AfterSave)>,
+    // End a taken-over seat's watch only after its owner is durable.
+    // Unlike a client waiting for a receipt, these survive a failed write.
+    ending_watches: VecDeque<(u64, ulid::Ulid, uuid::Uuid)>,
 }
 
 impl Saves {
@@ -47,6 +50,7 @@ impl Saves {
             active: None,
             error: None,
             waiting: VecDeque::new(),
+            ending_watches: VecDeque::new(),
         }
     }
 
@@ -54,6 +58,10 @@ impl Saves {
     /// for its call's records compares it before and after the call.
     pub(super) fn revision(&self) -> u64 {
         self.requested
+    }
+
+    pub(super) fn end_watch_after_save(&mut self, ticket: ulid::Ulid, session: uuid::Uuid) {
+        self.ending_watches.push_back((self.requested, ticket, session));
     }
 
     /// No save is out.
@@ -155,6 +163,26 @@ impl Daemon {
         }
         if result.is_ok() {
             self.session_saves.durable = saved;
+            let watches = self.crown_watched.len();
+            while let Some(&(revision, ticket, session)) = self.session_saves.ending_watches.front()
+            {
+                if revision > saved {
+                    break;
+                }
+                self.session_saves.ending_watches.pop_front();
+                if !self.sessions_barred
+                    && self
+                        .board
+                        .agent_or_corpse(ticket)
+                        .is_some_and(|s| s.id == session && s.started_by.is_some())
+                {
+                    self.crown_watched.remove(&ticket);
+                }
+            }
+            if self.crown_watched.len() != watches {
+                self.persist_crown();
+                self.broadcast();
+            }
         }
         self.session_saves.error = result.as_ref().err().cloned();
         if self.session_saves.requested > saved {
@@ -222,9 +250,15 @@ mod tests {
         let tmp = d.paths.sessions_file().with_extension("tmp");
         std::fs::create_dir(&tmp).unwrap();
         let (outcomes, receipts) = channel();
+        let (worker, session) = (d.board.sessions[0].ticket, d.board.sessions[0].id);
+        d.board.sessions[0].started_by = Some(ulid::Ulid::new());
+        d.crown_watched.insert(worker);
         for title in ["first", "second", "third"] {
             d.board.sessions[0].title = Some(title.into());
             d.persist_sessions();
+            if title == "first" {
+                d.session_saves.end_watch_after_save(worker, session);
+            }
             let outcomes = outcomes.clone();
             d.after_session_save(true, move |_, result| outcomes.send((title, result)).unwrap());
         }
@@ -234,6 +268,7 @@ mod tests {
         assert!(failed.is_err());
         std::fs::remove_dir(&tmp).unwrap();
         d.sessions_saved(failed);
+        assert!(d.crown_watched.contains(&worker));
         let (title, result) = receipts.try_recv().unwrap();
         assert_eq!(title, "first");
         assert!(result.is_err());
@@ -243,6 +278,7 @@ mod tests {
         };
         assert!(saved.is_ok());
         d.sessions_saved(saved);
+        assert!(!d.crown_watched.contains(&worker));
         assert_eq!(receipts.try_recv().unwrap(), ("second", Ok(())));
         assert_eq!(receipts.try_recv().unwrap(), ("third", Ok(())));
         assert!(d.session_saves.active.is_none());

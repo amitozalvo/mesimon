@@ -271,8 +271,16 @@ impl Daemon {
         // round 2): the switch is on disk with the board, the ledger only at
         // the tick after it.
         let watching = self.board.crown_watches;
-        self.crown_watched =
-            ledger.watched.into_iter().filter(|w| watching && *w != crown && on_board(w)).collect();
+        self.crown_watched = ledger
+            .watched
+            .into_iter()
+            .filter(|w| {
+                watching
+                    && *w != crown
+                    && on_board(w)
+                    && !self.board.agent_or_corpse(*w).is_some_and(|s| s.started_by.is_some())
+            })
+            .collect();
         // A hold the flag no longer stands behind is no hold to return.
         let flagged = |w: &ulid::Ulid| self.board.ticket(*w).is_some_and(|t| t.manual_merge);
         self.crown_held = ledger.held.into_iter().filter(|w| *w != crown && flagged(w)).collect();

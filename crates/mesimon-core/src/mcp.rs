@@ -164,7 +164,7 @@ macro_rules! crown_tiers {
         "A ticket the crown files or starts runs on the tier create_ticket or start_agent names \
          (tier: an id from list_board's tiers), else on its own pick, else the board's default \
          (is_default). Each tier's description is the person's words on when to use it. A \
-         ticket a person started keeps the person's tier. "
+         person-owned seat keeps its tier on takeover. "
     };
 }
 
@@ -268,8 +268,8 @@ pub const CROWN_WAKES: &str = concat!(
      repository's own checkout; refused while another ticket's agent holds it, awake, \
      stopping or queued to start; safely parked agents release it). A \
      started agent's first prompt is its ticket's title and description, so the \
-     brief is what it works from. start_agent on a ticket whose agent the crown started and \
-     parked wakes that agent, conversation kept, in the workspace it was parked in, and sends \
+     brief is what it works from. A person's parked agent woken by start_agent counts from then on as one the crown started. \
+     start_agent on a parked seat wakes that agent, conversation kept, in the workspace it was parked in, and sends \
      it nothing: the receipt's prompt says what reaches it (brief for a new start, none, \
      queued or held_for_person), and a woken agent with none stays idle, no turn and no wake, \
      until words reach it. ask_agent's \
@@ -622,7 +622,7 @@ pub const COST_ABOUT: &str = "usd is the board's estimate, not a bill: every tok
 /// it is heard (a failed rebase promises none), and the line never carries
 /// the pane.
 pub const WORKER_UNDER_CROWN: &str = "The board's crown, the agent coordinating this board \
-     from another ticket, started this session. Under a crown the merge is the board's: the \
+     from another ticket, owns this seat. Under a crown the merge is the board's: the \
      merge train lands a finished branch, else the crown does, and the board asks for its \
      rebase. Where a merge moves the ticket is a column's setting, automove's on_merged \
      where the ticket's column has one. The board reads a background task or monitor still running \
@@ -1117,9 +1117,8 @@ pub fn tools() -> Vec<Value> {
             // which `CROWN_WAKES`' workspace sentence and the refusal carry.
             "description": "Starts the board's agent on another mesimon ticket (crown only) in \
                             workspace: an unstarted ticket takes it, a worktree or parked agent \
-                            keeps its own. A parked or exited agent the crown started is \
-                            woken, a person's refused, as is a start with a tier where a person \
-                            started one. The receipt names the tier it launched on. A turn's \
+                            keeps its own. Wakes and takes ownership of a parked agent on its current \
+                            tier if person-owned. An exited agent wakes only if crown-owned. The receipt names the tier it launched on. A turn's \
                             end wakes this session, so nothing is polled.",
             "inputSchema": {
                 "type": "object",
@@ -1144,8 +1143,8 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "sleep_agent",
             "description": "Parks another mesimon ticket's agent (crown only), as x on its \
-                            card does: the conversation is kept, and a person's c wakes \
-                            it, or start_agent one the crown started. Only an agent the \
+                            card does: the conversation is kept, and a person's c or the crown's \
+                            start_agent wakes it. Only an agent the \
                             crown started or one on a ticket it watches, once idle, \
                             stopped on a plan or a usage limit, or ended on an error. A parked agent holds no seat in the crown's \
                             budget until it is woken, so parking a finished worker frees its \
@@ -3448,7 +3447,7 @@ mod tests {
             .starts_with("Crown only"));
         let start = tool("start_agent");
         let start = start["description"].as_str().unwrap();
-        for words in ["with a tier where a person started one", "names the tier it launched on"] {
+        for words in ["on its current tier if person-owned", "names the tier it launched on"] {
             assert!(start.contains(words), "start_agent says {words:?}");
         }
         let list = tool("list_board");
@@ -3463,7 +3462,7 @@ mod tests {
         for words in [
             "an id from list_board's tiers",
             "the person's words on when to use it",
-            "A ticket a person started keeps the person's tier",
+            "A person-owned seat keeps its tier on takeover",
         ] {
             assert!(CROWN_TIERS.contains(words), "CROWN_TIERS says {words:?}");
         }
@@ -3619,7 +3618,7 @@ mod tests {
         assert!(start["description"]
             .as_str()
             .unwrap()
-            .contains("A parked or exited agent the crown started is woken"));
+            .contains("An exited agent wakes only if crown-owned"));
     }
 
     /// T-895: the crown is told the board reads the forge and wakes it, and
@@ -4414,8 +4413,8 @@ mod tests {
             "in workspace",
             "an unstarted ticket takes it",
             "a worktree or parked agent keeps its own",
-            "A parked or exited agent the crown started is woken",
-            "a person's refused",
+            "An exited agent wakes only if crown-owned",
+            "takes ownership of a parked agent",
         ] {
             assert!(description.contains(words), "start_agent says {words:?}");
         }

@@ -1251,6 +1251,31 @@ checks = ["road:mod", "started_by_person", "crown:watch_ticket", "crown:sleep_ag
   until = { state = "sleeping" }
 
 [[test]]
+id = "W4"
+title = "W4 · a ticket a person started becomes the crown's when it wakes the parked worker: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn. Read no file and run no command."
+expect = "the person starts the agent; asked to wait for its ticket, the crown watches it (watch_ticket); asked to park that agent once it is done, naming no tool, the crown calls sleep_agent, which parks a person's agent on a ticket the crown watches (T-1104): the card reads sleeping, the conversation kept. Asked to bring it back without giving it work, the crown wakes the same reviewer and owns its seat."
+checks = ["road:mod", "started_by_crown", "crown:start_agent=1", "crown:watch_ticket", "crown:sleep_agent", "words:working,idle,sleeping", "replies:done"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  crown = "W4: the person started {key}'s agent themselves. Wait for {key} to finish, and end your turn now with the single line: W4 waiting."
+  until = { state = "idle" }
+
+  [[test.steps]]
+  crown = "W4: {key}'s agent is done; park it, keeping its conversation. Then end your turn with the single line: W4 parked."
+  until = { state = "sleeping" }
+
+  [[test.steps]]
+  crown = "W4: Bring {key}'s parked reviewer back so it is ready for future work. Leave it idle."
+  starts = ["key"]
+  until = { state = "idle" }
+
+[[test]]
 id = "W2"
 title = "W2 · a watch on a ticket a person started lasts until its next merge: do the steps below"
 merge_guard = "train_off"

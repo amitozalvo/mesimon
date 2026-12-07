@@ -293,9 +293,8 @@ impl Daemon {
     }
 
     /// The tier the crown's `start_agent` names for `ticket` (T-584): one
-    /// `list_board` offers, by id or name. A ticket a person has started an
-    /// agent on keeps the person's tier — the crown may start it again on
-    /// that one, never move it to another.
+    /// `list_board` offers, by id or name. A seat the person owns keeps
+    /// the person's tier on the wake that takes it over.
     pub(super) fn crown_tier_pick(
         &self,
         ticket: ulid::Ulid,
@@ -305,11 +304,8 @@ impl Daemon {
         let book = self.tier_book();
         let want = book.resolve_offered(word)?;
         let current = book.of_ticket(ticket);
-        let by_person = self
-            .board
-            .sessions
-            .iter()
-            .any(|s| s.ticket == ticket && s.kind.is_agent() && s.started_by.is_none());
+        let by_person =
+            self.board.agent_or_corpse(ticket).is_some_and(|seat| seat.started_by.is_none());
         if by_person && want.id != current.id {
             return Err(format!(
                 "{key}: a person started this ticket's {}, so its tier is theirs ({}); \

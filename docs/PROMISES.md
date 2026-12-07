@@ -62,19 +62,31 @@ as the agent last read it and lit on the card as it happens. Where *Settings ›
 Proposes setup* lets it (on by default), the crown may also propose changes to the crown
 instructions, the agent tiers, the columns and their settings, and new tags: a proposal writes nothing,
 and only your Apply on the board at the computer that holds it writes the changes you keep,
-each checked then against what is on disk. Starts are capped by a per-board budget (Settings › Crown, three by default),
-a ticket the crown started can never itself be crowned, and an agent you started is yours
-alone to sleep. *Settings › Crown › Mode* is autonomous by default: words the crown
+each checked then against what is on disk. Starts are capped by a per-board budget
+(Settings › Crown, three by default). A watch lets the crown park your agent once it is
+eligible to sleep.
+
+A crown can wake a parked agent with `start_agent`, whoever parked it. If you own the seat,
+the wake keeps its tier. When the agent launches, the crown owns the seat and its watch ends.
+If you wake it or send it words while that launch is pending, you keep the seat. An agent
+that exited while you owned it stays yours to resume.
+
+A seat the crown takes over counts as one it started. A held ask still waits for your send
+or the crown’s replacement. The crown receives the worker’s news. Your banners for that news
+stop unless you also show crown notifications. Waking the agent yourself while a crown is
+worn keeps it crown-owned. A ticket with a crown-owned seat cannot itself wear the crown.
+
+*Settings › Crown › Mode* is autonomous by default: words the crown
 leaves for an agent it started reach that agent once it is idle, and the crown may answer a
 question that agent stops on, typed into that agent's dialog, or accept a plan that
 agent stops on, with one Enter on the plan dialog's first row (`♛ accepted plan`), or, for
 a Claude agent, send the plan back with words typed into the dialog's `Tell Claude what to
 change` row (`♛ sent plan back`), each shown on its card and in the activity feed.
 Supervised keeps them for you: the crown's words wait on the card until you send them, and
-every question and plan waits for you. Words for an agent you started wait for you under
+every question and plan waits for you. Words for an agent you own wait for you under
 either mode, unless the crown watches its ticket. A plan beyond the brief, a question about
 secrets, spend, anything destructive or beyond the brief is raised to you, and every other stop, and every
-question or plan from an agent you started, still waits for you. Only you can
+question or plan from an agent you own, still waits for you. Only you can
 crown a ticket; an agent that asks for it is told to ask you.
 `mesimon doctor --mcp` prints the current tool registry verbatim.
 

@@ -5701,7 +5701,7 @@ impl Daemon {
                 Some(corpse)
             }
         };
-        if self.control_starting(id) {
+        if self.control_starting(id, true) {
             return reject("an agent is already starting on this ticket");
         }
         // A start queued at the terminal behind a busy checkout is this
@@ -7514,7 +7514,7 @@ impl Daemon {
             return Some("words are still going in to the agent: send keys once they are in");
         }
         let ticket = rec.ticket;
-        if self.control_starting(ticket) {
+        if self.control_starting(ticket, false) {
             return Some("the agent is still starting: send keys once it has its first words");
         }
         None
@@ -7522,11 +7522,15 @@ impl Daemon {
 
     /// A start or resume of `ticket`'s agent is on its way: a phone's
     /// receipt still followed, a spawn waiting for its worktree, or a
-    /// resume not yet run.
-    fn control_starting(&self, ticket: ulid::Ulid) -> bool {
+    /// resume not yet run. A person's launch can take priority over a pending
+    /// crown takeover. Sending keys still waits for every launch.
+    fn control_starting(&self, ticket: ulid::Ulid, person_launch: bool) -> bool {
         self.control.starts.contains_key(&ticket)
             || self.pending_spawns.iter().any(|s| s.ticket == ticket && s.kind.is_agent())
-            || self.pending_resumes.iter().any(|r| r.ticket == ticket)
+            || self.pending_resumes.iter().any(|r| {
+                r.ticket == ticket
+                    && !(person_launch && matches!(r.cause, super::ResumeCause::CrownTakeover(_)))
+            })
     }
 
     /// A queued ask as a phone reads it (T-568): the board's own row
@@ -19614,6 +19618,33 @@ mod seat_control_tests {
         // And the relay answered its publish listing the phone (T-1672).
         d.control.effective = Some([phone.id()].into());
         Bed { _dir: dir, d, rx, wires, host, team_board, phone, grant, peer }
+    }
+
+    #[test]
+    fn a_phone_start_with_or_without_words_supersedes_a_pending_crown_takeover() {
+        use super::super::parked_takeover_tests::{parked, start};
+        let grant = BoardId::random();
+        let device = DeviceKeys::generate().id();
+        let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
+        for words in [None, Some("from the phone".to_string())] {
+            let mut b = parked();
+            assert!(matches!(start(&mut b, "T-2"), Response::AgentStarted { woken: true, .. }));
+            let reply = b.d.control_start_agent(
+                &by,
+                (grant, device, 1),
+                &b.worker.to_string(),
+                words.clone(),
+                None,
+            );
+            assert!(
+                matches!(reply, Reply::Delivery { ref status, .. } if status == "provisioning"),
+                "{reply:?}"
+            );
+            let resume = &b.d.pending_resumes[0];
+            assert_eq!(resume.cause, ResumeCause::ParkedWake);
+            assert_eq!(resume.prompt, words);
+            assert!(b.d.crown_seats().0.is_empty());
+        }
     }
 
     #[test]

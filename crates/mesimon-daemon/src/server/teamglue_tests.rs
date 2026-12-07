@@ -3162,6 +3162,73 @@ fn a_ticket_a_sibling_holds_stays_its_own_asleep_until_released() {
     assert!(b.d.seat_start_refusal(t).is_none());
 }
 
+/// A sibling can acquire the seat after the local crown's wake has queued.
+#[test]
+fn a_remote_claim_refuses_a_parked_takeover_at_admission_and_replay() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let worker = ulid::Ulid::new();
+    let crown = ulid::Ulid::new();
+    for (ticket_id, name) in [(worker, "worker"), (crown, "crown")] {
+        b.apply(b.record_by(&studio, ObjectId::from(ticket_id), 1, 0, ticket(name)));
+    }
+    b.d.board.crown = Some(crown);
+    let id = uuid::Uuid::new_v4();
+    let caller = uuid::Uuid::new_v4();
+    for (sid, t, state) in
+        [(caller, crown, SessionState::Running), (id, worker, SessionState::Sleeping)]
+    {
+        b.d.board.sessions.push(SessionRecord::new(
+            sid,
+            SessionKind::Claude,
+            t,
+            vec!["claude".into()],
+            b.d.paths.repo_root.display().to_string(),
+            state,
+        ));
+    }
+    let sid = b.d.board.session(id).unwrap().sid16();
+    b.d.responsive.reaping.insert(sid, Instant::now());
+    assert!(matches!(
+        b.d.resume_session_for(id, false, false, ResumeCause::CrownTakeover(crown)),
+        Response::Provisioning
+    ));
+    // The studio acquired this seat after the local computer. A heartbeat
+    // alone does not outrank a later local claim.
+    b.d.team.state.as_mut().unwrap().seat_held_since.insert(worker, 1);
+    let now = crate::team::seat_plane::now_ms();
+    let presence =
+        b.presence(&studio, &seat, 1, now, vec![SharedSeatRun { since_ms: now, ..held(worker) }]);
+    assert_eq!(b.d.team_apply_record(&presence), ApplyOutcome::Applied);
+    assert!(b.d.seat_start_refusal(worker).is_some());
+    let pending = std::mem::take(&mut b.d.pending_resumes);
+    let key = b.d.board.ticket(worker).unwrap().short_key.clone();
+    let seen = Some(b.d.seen_token(worker));
+    let reply = b.d.handle_agent(
+        caller,
+        Command::AgentStartTicket {
+            key,
+            seen,
+            plan: false,
+            tier: None,
+            workspace: Some("shared_checkout".into()),
+            expect_secs: None,
+        },
+    );
+    assert!(
+        matches!(reply, Response::Err { ref message } if message.contains("Studio")),
+        "{reply:?}"
+    );
+    b.d.replay_resumes(pending);
+    assert!(b.d.pending_resumes.is_empty());
+    assert_eq!(b.d.board.session(id).unwrap().started_by, None);
+    assert_eq!(b.d.board.session(id).unwrap().state, SessionState::Sleeping);
+    assert!(b
+        .d
+        .crown_wakes
+        .iter()
+        .any(|w| w.worker == worker && w.cause == crownwake::WakeCause::Unstarted));
+}
+
 /// S3: a seat-plane record opens only from this computer's own seat and
 /// only under the seat key; a seat kind at a board id, or a board kind at a
 /// seat id, is refused before anything is written.

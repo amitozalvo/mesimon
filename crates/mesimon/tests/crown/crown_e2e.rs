@@ -1672,7 +1672,7 @@ fn the_board_wakes_the_crown_when_a_started_worker_delivers() {
     assert!(!c.board().crown_started().iter().any(|s| s.ticket == w2), "a parked seat is free");
     // ---- the crown wakes what it parked, where it parked it (T-583) --------
     // A wake in the other workspace is refused in words naming its own; a
-    // person's parked agent is no crown's to wake (the unit tests); in its
+    // person-owned parked agent can also be claimed (the watch test); in its
     // worktree, the start is W2's wake: the same record, the conversation
     // kept, the card lit `♛ woken`, the seat taken back.
     match start_in(&mut c, &kw2, "shared_checkout") {
@@ -10466,27 +10466,57 @@ fn the_crown_picks_a_tier_by_the_persons_words() {
     let read = c.agent_read(sp, &kw).unwrap();
     assert_eq!((read.tier, read.asks_sent), (None, None));
 
-    // ---- a ticket a person started keeps the person's tier --------------------
+    // The older person-owned record must not veto the current seat's tier.
     let _ = c.request(Command::KillSession { id: sp });
-    wait_until(std::time::Duration::from_secs(10), "the person's agent gone", || {
+    wait_until(std::time::Duration::from_secs(10), "old seat exited", || {
         c.board().live_agent(p).is_none()
     });
-    match start(&mut c, &kp, Some("01DEEP")) {
-        Response::Err { message } => {
-            assert!(message.contains("a person started"), "{message}");
-            assert!(message.contains("(claude)"), "names the person's tier: {message}");
-        }
-        other => panic!("the crown's tier over a person's start: {other:?}"),
-    }
-    assert_eq!(c.board().ticket(p).unwrap().tier, None, "the pick is untouched");
-    assert!(c.board().live_agent(p).is_none(), "and nothing started");
-    // The person's own tier is the crown's to start it on again.
-    match start(&mut c, &kp, Some("claude")) {
-        Response::AgentStarted { tier, .. } => assert_eq!(tier, "claude"),
-        other => panic!("a start on the person's own tier: {other:?}"),
-    }
-    landed(&mut c, p);
-    assert_eq!(flag(&mut c, p, "--model"), None, "the built-in passes no model");
+    let current = c.spawn_claude(p);
+    h.one_turn(&mut c, current);
+    assert!(matches!(c.request(Command::SleepSession { id: current }), Response::Ok));
+    let start_person = |c: &mut TestClient, tier: &str| {
+        let seen = c.agent_read(sa, &kp).unwrap().seen;
+        c.send(
+            Principal::Agent { session: sa },
+            Command::AgentStartTicket {
+                key: kp.clone(),
+                seen,
+                plan: false,
+                tier: Some(tier.into()),
+                workspace: Some("shared_checkout".into()),
+                expect_secs: None,
+            },
+        )
+    };
+    let checkout_free = |c: &mut TestClient| {
+        wait_until(std::time::Duration::from_secs(20), "park releases the checkout", || {
+            !c.crown_board(sa).checkout_held_by.contains(&kp)
+        });
+    };
+    checkout_free(&mut c);
+    let refused = start_person(&mut c, "01DEEP");
+    assert!(
+        matches!(refused, Response::Err { ref message } if message.contains("tier is theirs")),
+        "{refused:?}"
+    );
+    assert_eq!(c.board().live_agent(p).unwrap().started_by, None);
+    assert!(matches!(c.request(Command::SetCrownWatches { on: false }), Response::Ok));
+    let taken = start_person(&mut c, "claude");
+    assert!(
+        matches!(taken, Response::AgentStarted { woken: true, budget_left: 0, .. }),
+        "{taken:?}"
+    );
+    assert_eq!(c.board().session(current).unwrap().started_by, Some(a));
+    assert_eq!(c.board().session(sp).unwrap().started_by, None);
+    h.one_turn(&mut c, current);
+    assert!(matches!(c.crown_sleep(sa, &kp), Response::AgentTicketUpdated { .. }));
+    checkout_free(&mut c);
+    let retiered = start_person(&mut c, "01DEEP");
+    assert!(
+        matches!(retiered, Response::AgentStarted { woken: true, ref tier, .. } if tier == "updated"),
+        "{retiered:?}"
+    );
+    assert_eq!(flag(&mut c, p, "--model").as_deref(), Some("sonnet"));
 }
 
 /// A worker idle at its composer with background tasks still running
@@ -11687,6 +11717,53 @@ fn the_crown_watches_a_ticket_a_person_started() {
     wait_until(std::time::Duration::from_secs(5), "the sleep_agent feed line", || {
         feed_has("sleep_agent", w)
     });
+
+    // The fast-forward merge lets archive remove the branch and its tree.
+    // A takeover waits for the worktree to be rebuilt before the owner changes.
+    assert!(matches!(c.request(Command::ArchiveTicket { id: w }), Response::Ok));
+    wait_until(std::time::Duration::from_secs(20), "the parked worker's tree reclaimed", || {
+        !path.exists() && feed_has("worktree_torn_down", w)
+    });
+    assert!(matches!(c.request(Command::UnarchiveTicket { id: w }), Response::Ok));
+    assert!(matches!(watch(&mut c, &kw, false), Response::AgentTicketUpdated { .. }));
+
+    assert!(sample(&mut c, sa, &kw).unwrap_err().contains("person's to read"));
+    assert!(matches!(
+        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
+        Response::Ok
+    ));
+    assert_eq!(ask(&mut c, "held until approved", Deliver::Idle).0, AskRoad::HeldForPerson);
+    let reply = c.crown_start(sa, &kw, "worktree");
+    assert!(
+        matches!(
+            reply,
+            Response::AgentStarted {
+                woken: true,
+                session_started: false,
+                prompt: Some(StartPrompt::HeldForPerson),
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    wait_until(std::time::Duration::from_secs(20), "takeover launches after the rebuild", || {
+        c.board().session(ws).is_some_and(|s| s.state.has_pane() && s.started_by == Some(a))
+            && !c.agent_read(sa, &kw).unwrap().watched
+    });
+    let board = c.board();
+    assert_eq!(board.live_agent(w).unwrap().id, ws);
+    assert_eq!(board.live_agent(w).unwrap().started_by, Some(a));
+    assert!(!c.agent_read(sa, &kw).unwrap().watched);
+    assert!(!row(&mut c).unwrap().sends);
+    assert!(sample(&mut c, sa, &kw).is_ok());
+
+    h.restart();
+    let mut c = h.client("taken_over_after_restart");
+    assert_eq!(c.board().session(ws).unwrap().started_by, Some(a));
+    assert!(!c.agent_read(sa, &kw).unwrap().watched);
+    // A queue addressed to a pane ends at daemon restart (T-418).
+    assert!(row(&mut c).is_none());
+    assert!(!landed("held until approved"));
 
     // Nothing of the crown's reached W's pane but its asks: its other words
     // there are the wake lines, which name W and land at the crown.

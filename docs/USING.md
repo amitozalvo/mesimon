@@ -602,9 +602,10 @@ question, because Claude Code submits them together. A Codex agent's question is
 too: the crown picks one of its options and the board presses it in Codex's own dialog; words
 typed in its place and several questions at once stay yours. The card lights `♛ answered` and reads
 `answered by T-411: Okta` while the agent works on the answer (several answers are joined by `;`),
-and the activity feed records the answer as the agent's. Words for an agent you started, and every
-question or plan from one, wait for you under either mode, and so does a permission, a secret or a
-form. mesimon does not read the question to decide. The crown is told that a question about
+and the activity feed records the answer as the agent's. A question or plan from a seat you own
+waits for you under either mode. Words from the crown wait for you unless a watch admits them.
+A permission, a secret or a form waits for you. mesimon does not read the question to decide.
+The crown is told that a question about
 secrets or credentials, spend or quota, something destructive or irreversible (deleting,
 force-pushing, publishing, sending to people), a preference its brief leaves open, or anything
 beyond the brief is yours, and that one such question in a batch makes the whole batch yours.
@@ -649,9 +650,10 @@ and the watch ends at the merge. While it watches,
 words the crown leaves for that ticket's agent go to it as they go to an agent the crown
 started (under autonomous mode) instead of waiting for your `^y`; when the watch ends, words
 still waiting go back to you. The agent otherwise stays yours: its questions and plans wait for
-you, and the crown cannot answer, park or merge it. The crown is told that a loop that polls a ticket keeps its
-session busy, which holds the merge train and the watch's own wake. While the row is off, the
-crown is refused in words that name it, and says so to you. Turned off, every watch ends.
+you. The watch also lets the crown park the agent once it is eligible to sleep. The crown is told
+that a loop that polls a ticket keeps its session busy, which holds the merge train and the
+watch's own wake. While the row is off, the crown is refused in words that name it, and says
+so to you. Turned off, every watch ends.
 
 **Settings › Crown › Reads context** (on by default) puts each agent's context fill on the
 crown's `get_ticket` of its ticket: the input of the agent's last request against its
@@ -667,8 +669,8 @@ agent's conversation.
 at the moment it asks: how long its turn has run, the tool it is running and for how long (the
 call its transcript shows with no result yet), its last five tools, the last text it wrote, its
 background tasks and the last 40 rows of its pane. Each is bounded and scrubbed, nothing is
-sent to the agent, and an agent you started is never read, watched or not. While the row is
-off, the crown is refused in words that name it.
+sent to the agent. A seat you own stays outside the crown’s sample, even on a watched ticket.
+While the row is off, the crown is refused in words that name it.
 
 **Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to crown
 instructions (the board's and the machine's `CROWN.md`), agent tiers, columns and their settings.
@@ -723,9 +725,9 @@ The crown may name an agent tier for each ticket it files or starts; a ticket it
 runs on the ticket's own tier, else the default. Give each tier a description in **Settings ›
 Agents › Tiers**: when to use it, in your own words (`docs, renames, one-file fixes`, `cross-crate
 refactors and anything touching the daemon`). The crown reads every description as your words on
-when to use that tier; how it chooses is its own, or yours to tell it in a prompt. A ticket you
-started keeps your tier: the crown may start it again, but not on another
-tier. Other agents can read the descriptions but cannot choose a tier for a ticket they file;
+when to use that tier; how it chooses is its own, or yours to tell it in a prompt. A seat you own
+keeps your tier on the wake that transfers it to the crown. Other agents can read the descriptions
+but cannot choose a tier for a ticket they file;
 that choice stays with you when you pick the ticket up. mesimon does not judge how hard a ticket
 is. The crown makes the choice, against what you wrote.
 
@@ -736,14 +738,13 @@ the conversation is kept, `c` wakes it, and while it sleeps its seat is free for
 The crown chooses each ticket's workspace when it files or starts it, a worktree of its own or the
 shared checkout. It is refused the shared checkout while another ticket's agent is awake or still
 stopping there. A safely sleeping agent releases it without archiving its ticket. The crown
-wakes an agent it parked itself, in the workspace it was parked in. An agent the crown started
-that exited (a crash, a restart of the machine) is brought back the same way, in the
-conversation it had, and no second agent is started beside it; one you started yourself stays
-yours to resume with `enter` on its row, or to dismiss with `x` so the crown can start a new
-one. A wake sends
-the agent nothing: it comes back to its prompt box, as after `c`, and sits idle until words reach
-it. The crown is told so when it wakes one (to carry a worker on with another model after a
-usage limit, say), and sends its words to go on once, the same way it asks anything else.
+can wake a parked agent in its existing workspace. A crown’s explicit `start_agent` takes
+ownership when the agent launches. If you wake the agent or send it words while that launch
+is pending, you keep the seat. After a crash or machine restart, the crown can resume a
+conversation it owned. One you owned stays yours to resume with `enter` on its row or dismiss
+with `x` so the crown can start a new one. An ordinary wake resumes the conversation idle.
+The receipt reports any queued or held words. Missing history can require a fresh conversation
+in the same seat, and a Codex seat parked before its first turn can receive its ticket brief.
 Who merges a finished worker's branch depends on the board. The merge train lands it where the
 train is on and the ticket's column reaches a merge. Where the train will not — it is off, you
 took the ticket off it with `t`, or its column's train setting stops short of a merge — the crown
@@ -773,8 +774,7 @@ a merged, clean worktree after its panes close while keeping the card, branch an
 It is on for DONE on new kanban boards; existing boards opt in through the column dialog.
 Uncommitted changes and untracked files keep the tree, with the reason on its card. Waking
 the agent rebuilds the directory on the retained branch before resuming it.
-An agent you started yourself is never slept by
-the crown; it is told to leave that to you. Crowning types nothing into the agent's conversation: the crowned agent learns
+Crowning types nothing into the agent's conversation: the crowned agent learns
 it through its tools. Reading its own ticket, it is told first what the crown is for: your words
 in its session are its brief, even on a ticket with no description; it can file a ticket for
 work you ask for and start an agent there, which does that ticket's work; and the board's own

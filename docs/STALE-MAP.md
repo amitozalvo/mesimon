@@ -61087,3 +61087,23 @@ real terminal palette is unknown (no OSC 4 query), so a palette remapped far fro
 xterm's is judged by xterm's.
 The remaining contrast limit is T-1790 (BACKLOG): authored mid-tones on a mismatched
 terminal and theme, plus the review's narrower findings. The owner merged this as it stands.
+
+## A crown can wake and own a parked seat the person started (T-1787, 2026-12-07)
+
+T-1104 let the crown park a watched reviewer but left its next wake to the person.
+That stranded T-1493. The owner authorized an explicit `start_agent` on any
+eligible sleeping seat, including one parked by the person or by inactivity.
+Parking and watching alone preserve the owner. T-1190 still governs a retained
+person-owned corpse. A Codex runtime stopping or changing tier also keeps its seat.
+
+The wake uses the existing session and tier. The daemon records the calling crown
+as owner only after launch, then removes the watch after the session save. A
+deferred wake reserves budget through its pending entry. A person's wake or words
+take precedence, a departing crown loses its claim, and a failed rebuild releases
+the reservation and tells the waiting crown. A different tier on the takeover
+call would change a seat the person could still keep. Later tier choices follow
+the current seat, so a dismissed personal session cannot veto its replacement.
+
+W3 still ends at the park with a person-owned worker. In its new sibling W4, a
+live claude-opus-5-5 crown watched, parked and explicitly started the reviewer
+once each. The reviewer resumed idle under crown ownership.
