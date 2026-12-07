@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::{
-    live::{contrast, fixed_rgb, Background},
+    live::{contrast, fixed_rgb, indexed_rgb, Background},
     prefs::{AgentScreen, Prefs},
     theme::{Profile, Theme},
 };
@@ -26,6 +26,8 @@ pub(super) struct ScreenGround {
     edge: Background,
     terminal_background: Option<Color>,
     tide: bool,
+    /// None on a painted page: the ground is the theme's, not the terminal's.
+    page_ground: bool,
 }
 
 impl ScreenGround {
@@ -50,7 +52,15 @@ impl ScreenGround {
         } else {
             edge
         };
-        Self { pane, foreground, page, edge, terminal_background, tide: has_tide(theme, prefs) }
+        Self {
+            pane,
+            foreground,
+            page,
+            edge,
+            terminal_background,
+            tide: has_tide(theme, prefs),
+            page_ground: plain && theme.has_colour() && page != Color::Reset,
+        }
     }
 
     /// Fill the body before drawing runs, including the unoccupied cells.
@@ -105,7 +115,8 @@ impl ScreenGround {
             }
             ink => (ink, 1.5),
         };
-        let Some((fg, bg)) = fixed_rgb(ink).zip(self.body_rgb()) else { return ink };
+        let ground = if self.page_ground { self.measured(self.page) } else { self.body_rgb() };
+        let Some((fg, bg)) = self.measured(ink).zip(ground) else { return ink };
         if contrast(fg, bg) >= minimum {
             return ink;
         }
@@ -123,6 +134,39 @@ impl ScreenGround {
             black
         } else {
             white
+        }
+    }
+
+    /// A colour's RGB for the contrast check. The terminal's sixteen palette
+    /// colours are unknown, and on its own ground (a scene) they are left as
+    /// authored. On the page's ground (None, T-1782) a palette ink chosen for
+    /// the terminal can vanish, so it is measured as xterm draws it, as the
+    /// fades measure an index (`indexed_rgb`), and so is a palette page.
+    fn measured(&self, colour: Color) -> Option<(u8, u8, u8)> {
+        let index = match colour {
+            Color::Black => 0,
+            Color::Red => 1,
+            Color::Green => 2,
+            Color::Yellow => 3,
+            Color::Blue => 4,
+            Color::Magenta => 5,
+            Color::Cyan => 6,
+            Color::Gray => 7,
+            Color::DarkGray => 8,
+            Color::LightRed => 9,
+            Color::LightGreen => 10,
+            Color::LightYellow => 11,
+            Color::LightBlue => 12,
+            Color::LightMagenta => 13,
+            Color::LightCyan => 14,
+            Color::White => 15,
+            Color::Indexed(n) if n < 16 => n,
+            other => return fixed_rgb(other),
+        };
+        if self.page_ground {
+            fixed_rgb(indexed_rgb(index))
+        } else {
+            None
         }
     }
 

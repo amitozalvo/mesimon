@@ -892,3 +892,110 @@ fn none_puts_the_pane_on_the_page_ground_and_ink() {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+/// Authored pane ink under None (T-1782 review): a colour the agent chose for
+/// the terminal's ground can match the page's, as ANSI black does Void's
+/// #000000 or bright white Chalk's cream. Each authored ink on the live row
+/// reads on every bundled page at the pane's own floor, measuring the sixteen
+/// palette colours as xterm draws them; reverse video keeps its pair, and a
+/// scene keeps the palette ink as authored.
+#[test]
+fn none_keeps_authored_pane_ink_readable_on_every_page() {
+    use crate::live::{contrast, fixed_rgb, indexed_rgb, Live, Shot};
+    const NAMED: [Color; 16] = [
+        Color::Black,
+        Color::Red,
+        Color::Green,
+        Color::Yellow,
+        Color::Blue,
+        Color::Magenta,
+        Color::Cyan,
+        Color::Gray,
+        Color::DarkGray,
+        Color::LightRed,
+        Color::LightGreen,
+        Color::LightYellow,
+        Color::LightBlue,
+        Color::LightMagenta,
+        Color::LightCyan,
+        Color::White,
+    ];
+    let xterm = |c: Color| {
+        let index = match c {
+            Color::Indexed(n) if n < 16 => Some(n),
+            _ => NAMED.iter().position(|&n| n == c).map(|i| i as u8),
+        };
+        index.map_or_else(|| fixed_rgb(c), |n| fixed_rgb(indexed_rgb(n)))
+    };
+    let mut inks: Vec<String> = (30..=37).chain(90..=97).map(|n| n.to_string()).collect();
+    inks.extend((0..16).map(|n| format!("38;5;{n}")));
+    inks.extend(["38;2;0;0;0", "38;2;255;255;255", "38;5;16", "38;5;231"].map(String::from));
+    let (mut app, path) = app_live("screen-none-inks", false);
+    for chunk in inks.chunks(8) {
+        let mut raw: Vec<String> =
+            chunk.iter().map(|sgr| format!("\x1b[{sgr}mInk{sgr} Build failed\x1b[0m")).collect();
+        raw.push("\x1b[7mInkReverse selection\x1b[0m".into());
+        for (fg, bg) in
+            [(Color::Reset, Color::Reset), (Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255))]
+        {
+            let shot = {
+                // The live window starts under the pane's first row.
+                let text = format!("pane top\n{}", raw.join("\n"));
+                Shot { rows: crate::live::parse(&text), cols: 88, fg, bg, cursor: None }
+            };
+            app.live = Some(Live::fixed(uuid_n(31), shot));
+            // Ansi8 and Mono paint no page: the pane stays on the terminal's.
+            for profile in [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16] {
+                for flavor in Flavor::ALL {
+                    app.theme = Theme::new(flavor, profile);
+                    let find = |frame: &ratatui::buffer::Buffer, label: &str| {
+                        let rows = lines_of(frame);
+                        let y = rows
+                            .iter()
+                            .position(|r| r.contains(label))
+                            .unwrap_or_else(|| panic!("{label}: {rows:#?}"));
+                        frame[(rows[y][..rows[y].find(label).unwrap()].width() as u16, y as u16)]
+                            .clone()
+                    };
+                    app.seed_pref(|p| p.agent_screen = AgentScreen::None);
+                    let none = cells(&app, 120, 40);
+                    // The scene's draw does not depend on the profile's page.
+                    let horizon = (profile == Profile::TrueColor).then(|| {
+                        app.seed_pref(|p| p.agent_screen = AgentScreen::Horizon);
+                        cells(&app, 120, 40)
+                    });
+                    if let Some(horizon) = &horizon {
+                        let reverse = "InkReverse selection";
+                        assert_eq!(find(horizon, reverse), find(&none, reverse), "{flavor:?}");
+                    }
+                    let Some(page) = app.theme.bg.and_then(xterm) else { continue };
+                    for (sgr, row) in chunk.iter().zip(&raw) {
+                        let label = format!("Ink{sgr} ");
+                        let authored = crate::live::parse(row)[0].runs[0].1.fg.unwrap();
+                        let palette = matches!(authored, Color::Indexed(n) if n < 16)
+                            || NAMED.contains(&authored);
+                        if let Some(horizon) = horizon.as_ref().filter(|_| palette) {
+                            // A scene keeps the terminal's palette as authored.
+                            assert_eq!(find(horizon, &label).fg, authored, "{flavor:?} {sgr}");
+                        }
+                        let cell = find(&none, &label);
+                        assert_eq!(cell.bg, app.theme.bg.unwrap(), "{flavor:?} {profile:?} {sgr}");
+                        if cell.fg == app.theme.rest.base {
+                            continue; // the page's own ink
+                        }
+                        let ink = xterm(cell.fg).unwrap_or_else(|| {
+                            panic!("{flavor:?} {profile:?} {sgr}: {:?}", cell.fg)
+                        });
+                        let ratio = contrast(ink, page);
+                        assert!(
+                            ratio >= 1.5,
+                            "{flavor:?} {profile:?} \\e[{sgr}m drawn {:?}: {ratio:.2}:1",
+                            cell.fg
+                        );
+                    }
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
