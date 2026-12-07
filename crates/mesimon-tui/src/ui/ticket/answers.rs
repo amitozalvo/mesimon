@@ -829,6 +829,15 @@ fn draft_words(app: &App, lit: bool, s: &Sheet, who: &str, width: usize) -> Vec<
 /// item spans (a proposal's: the window keeps them).
 type Block = (Vec<Built>, Option<(usize, u16)>, Option<(usize, usize)>);
 
+/// The rows hand `id`'s open sheet lays under its words, none where its
+/// sheet is not open: what its folded `why` leaves room for (T-1786).
+pub(super) fn sheet_lines(app: &App, id: &str, width: usize) -> usize {
+    match app.sheet_hand() {
+        Some((s, h)) if s.id == id => block(app, s, h, width).0.len(),
+        _ => 0,
+    }
+}
+
 fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
     // A crown's setup proposal on its own rows (T-1573 S3).
     if let Some(c) = s.change.as_ref().filter(|_| crate::app::App::change_live(s, h)) {

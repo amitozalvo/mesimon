@@ -41,7 +41,11 @@ pub(super) fn csv_ticket() -> App {
 fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
     let mut app = csv_ticket();
     let initial = render(&app, 80, 24);
-    assert!(!initial.join("\n").contains("Three things in this are mine"), "{}", initial.join("\n"));
+    assert!(
+        !initial.join("\n").contains("Three things in this are mine"),
+        "{}",
+        initial.join("\n")
+    );
     select_open_hand(&mut app, "h3");
     let shown = cells(&app, 80, 24);
     let selected = lines_of(&shown);

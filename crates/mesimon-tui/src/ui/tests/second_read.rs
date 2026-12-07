@@ -74,6 +74,7 @@ fn personal(id: &str, millis: u64, reason: &str) -> PersonHand {
         closed: None,
         typed: false,
         latest: None,
+        parts: None,
     }
 }
 

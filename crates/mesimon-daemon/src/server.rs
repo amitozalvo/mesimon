@@ -26090,8 +26090,7 @@ impl Daemon {
                 }
             }
             let repos = worktree::compute_repo_flags(&queries);
-            let recut =
-                candidates.into_iter().find_map(|c| c.inspect(&repos, prs));
+            let recut = candidates.into_iter().find_map(|c| c.inspect(&repos, prs));
             Msg::WorktreeFlags(WorktreeSample { recut, gen, seq, base, remotes, repos })
         });
     }

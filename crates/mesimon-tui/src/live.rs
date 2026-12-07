@@ -502,7 +502,9 @@ impl Shot {
                 && self.rows[p].text.starts_with('>')
                 && self.rows.get(anchor).is_some_and(|r| is_agy_spinner(&r.text))
             {
-                view.retain(|&row| !(anchor < row && row < top && self.rows[row].unpainted_blank()));
+                view.retain(|&row| {
+                    !(anchor < row && row < top && self.rows[row].unpainted_blank())
+                });
             }
         }
         let at = view.partition_point(|&row| row < anchor);

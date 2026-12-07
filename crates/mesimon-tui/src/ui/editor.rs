@@ -74,9 +74,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
     // room the composer no longer opens, kept for the shape) the title is
     // typed on row 2 and the context sits under it.
     let leaf = match &ed.purpose {
-        EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } | EditorPurpose::Ask { .. } => {
-            Some(ed.title.as_str().to_string())
-        }
+        EditorPurpose::Note { .. }
+        | EditorPurpose::CrownDoc { .. }
+        | EditorPurpose::Ask { .. }
+        | EditorPurpose::Hand { .. } => Some(ed.title.as_str().to_string()),
         EditorPurpose::Compose { .. } => None,
     };
     chrome::draw_header(
@@ -95,7 +96,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
     ctx.spans.insert(0, Span::raw(" ".repeat(PAGE_PAD as usize)));
     let mut cursor = None;
     let top = match &ed.purpose {
-        EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } | EditorPurpose::Ask { .. } => {
+        EditorPurpose::Note { .. }
+        | EditorPurpose::CrownDoc { .. }
+        | EditorPurpose::Ask { .. }
+        | EditorPurpose::Hand { .. } => {
             vec![Line::default(), Line::default(), ctx, Line::default()]
         }
         EditorPurpose::Compose { .. } => {
@@ -449,6 +453,17 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
         Some(mesimon_core::board::WorkspaceStrategy::SharedCheckout) | None => "shared",
     };
     match &ed.purpose {
+        // Who raised it and when (T-1786), as the page's head says it.
+        EditorPurpose::Hand { ticket, id } => {
+            if !framed {
+                ctx_spans.push(Span::styled(format!("{} ∙ ", heading(app, ed)), dim2));
+            }
+            if let Some(h) = app.any_hand(*ticket, id) {
+                let when = super::transcript::when(Some(h.at_ms), now);
+                ctx_spans.push(Span::styled(format!("{} raised a hand", app.asker_word(h)), dim1));
+                ctx_spans.push(Span::styled(format!(" ∙ {when}"), dim2));
+            }
+        }
         EditorPurpose::Compose { workspace, tags, plan, tier } => {
             let word = workspace_word(app.compose_workspace(*workspace));
             // Framed, the top edge already says NEW TICKET; the row starts
@@ -692,6 +707,7 @@ fn edge_heading(app: &App, ed: &Editor, ink: &Ramp) -> Vec<Span<'static>> {
 fn heading_word(app: &App, ed: &Editor) -> &'static str {
     match &ed.purpose {
         EditorPurpose::Compose { .. } => "NEW TICKET",
+        EditorPurpose::Hand { .. } => "RAISED HAND",
         // Who the words reach — the one-line field's own hint, in capitals.
         // A shell line (T-1211) is a command the agents' boxes run.
         EditorPurpose::Ask { target: AskTarget::Ticket(_), .. }
@@ -728,6 +744,7 @@ fn body_hint(app: &App, ed: &Editor) -> &'static str {
     let describes = match &ed.purpose {
         EditorPurpose::Compose { .. } => true,
         EditorPurpose::CrownDoc { .. } => return "write crown instructions",
+        EditorPurpose::Hand { .. } => return "",
         EditorPurpose::Note { ticket, note } => {
             app.board.ticket(*ticket).is_some_and(|t| t.description().map(|d| d.id) == *note)
         }

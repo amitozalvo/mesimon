@@ -81,6 +81,19 @@ fn old_shim_receipt_and_typed_dedup_withdrawal_and_replacement_share_the_real_wr
         .expect("get_ticket lists open hands")
         .iter()
         .any(|h| h["id"] == old && h["withdrawal_reason"] == "The CSV export was cancelled."));
+    // T-1786 R2: a `why` keeps its lines through the real shim and writer,
+    // its `\r\n` and tabs normalised; a lone `\r` is still refused.
+    let ask = |why: &str| {
+        json!({"reason":"Upload the build","ask":{"kind":"step","why":why},
+               "operation":uuid::Uuid::new_v4()})
+    };
+    let lined = s.call_ok("raise_hand", ask("Done:\r\n\t1. Build\r\n2. Upload"));
+    let lined = lined["id"].as_str().expect("raise_hand returns its hand id").to_owned();
+    let hands = serde_json::to_value(c.board().ticket(t).unwrap()).unwrap()["open_hands"].clone();
+    let why =
+        hands.as_array().unwrap().iter().find(|h| h["id"] == lined).unwrap()["ask"]["why"].clone();
+    assert_eq!(why, "Done:\n    1. Build\n2. Upload");
+    assert!(s.call_err("raise_hand", ask("one\rtwo")).contains("line breaks, no other controls"));
 }
 
 // The fixture records complete input lines but never reports a native acceptance.

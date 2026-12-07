@@ -1444,11 +1444,8 @@ impl Daemon {
             self.control_delivery_allowed(id);
         }
         self.control_follow_starts();
-        let identity = self
-            .team
-            .device()
-            .and_then(|d| d.credential.as_ref())
-            .map(|c| hex::encode(&c.hash()));
+        let identity =
+            self.team.device().and_then(|d| d.credential.as_ref()).map(|c| hex::encode(&c.hash()));
         if identity != self.control.identity {
             self.control_revoke_all();
             self.control.jobs = None;

@@ -1641,6 +1641,11 @@ pub enum EditorPurpose {
         plan: bool,
         tier: Option<String>,
     },
+    /// A raised hand's whole words, read-only (T-1786): `tab` on the hand
+    /// opens it over the page and Esc or `tab` closes it, the hand's open
+    /// sheet and its draft untouched beneath. Never an editor: nothing is
+    /// saved, and Enter edits nothing.
+    Hand { ticket: ulid::Ulid, id: String },
 }
 
 impl EditorPurpose {
@@ -1651,7 +1656,8 @@ impl EditorPurpose {
             EditorPurpose::Ask { .. } => mesimon_core::command::PROMPT_MAX_BYTES,
             EditorPurpose::Compose { .. }
             | EditorPurpose::Note { .. }
-            | EditorPurpose::CrownDoc { .. } => mesimon_core::board::NOTE_MAX_BYTES,
+            | EditorPurpose::CrownDoc { .. }
+            | EditorPurpose::Hand { .. } => mesimon_core::board::NOTE_MAX_BYTES,
         }
     }
 }
@@ -4461,7 +4467,8 @@ impl App {
         let (
             Some(r),
             EditorPurpose::Note { ticket, .. }
-            | EditorPurpose::CrownDoc { ticket: Some(ticket), .. },
+            | EditorPurpose::CrownDoc { ticket: Some(ticket), .. }
+            | EditorPurpose::Hand { ticket, .. },
         ) = (ed.reader.as_ref(), &ed.purpose)
         else {
             return std::rc::Rc::new(Vec::new());
@@ -12003,6 +12010,8 @@ impl App {
             reader_links: editor
                 .filter(|e| e.reading)
                 .is_some_and(|e| !self.reader_links(e).is_empty()),
+            reader_hand: editor
+                .is_some_and(|e| e.reading && matches!(e.purpose, EditorPurpose::Hand { .. })),
             link_command: self.cursor_link().is_some_and(|l| l.target == LinkTarget::Command),
             link_unresolved: self
                 .cursor_link()
@@ -14484,6 +14493,7 @@ impl App {
             | Verb::AnswerClarify
             | Verb::AnswerNote
             | Verb::AnswerCopy
+            | Verb::HandRead
             | Verb::ChangeSkip
             | Verb::ChangeEdit => {}
         }
@@ -17861,6 +17871,14 @@ impl App {
     /// place; Enter turns the same room into the editor on the same note.
     fn key_reader(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
         let Some(key) = crate::keys::to_key(code, mods) else { return Ok(()) };
+        // A hand's reader (T-1786): `tab` goes back as it came, to the hand
+        // and its sheet as they were.
+        let hand =
+            matches!(&self.mode, Mode::Editor(Editor { purpose: EditorPurpose::Hand { .. }, .. }));
+        if hand && key == keymap::Key::Tab {
+            self.close_hand_reader();
+            return Ok(());
+        }
         let ctx = self.ctx();
         let Some(verb) = keymap::resolve(Scope::Reader, key, &ctx) else { return Ok(()) };
         let Mode::Editor(mut ed) = std::mem::replace(&mut self.mode, Mode::Normal) else {
@@ -17949,6 +17967,11 @@ impl App {
             }
             // Esc lets a selected link go before it closes the reader.
             Verb::Back if r.link.is_some() => r.link = None,
+            Verb::Back if matches!(ed.purpose, EditorPurpose::Hand { .. }) => {
+                self.mode = Mode::Editor(ed);
+                self.close_hand_reader();
+                return Ok(());
+            }
             Verb::Back => return Ok(()),
             _ => {
                 self.mode = Mode::Editor(ed);
@@ -18017,7 +18040,9 @@ impl App {
                 EditorPurpose::Compose { plan, .. } | EditorPurpose::Ask { plan, .. } => {
                     *plan = !*plan
                 }
-                EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
+                EditorPurpose::Note { .. }
+                | EditorPurpose::CrownDoc { .. }
+                | EditorPurpose::Hand { .. } => {}
             },
             // The field's `^r` (T-443) in the room, and on an unstarted
             // ticket's note editor (T-1535, mirroring `CycleWorkspace`).
@@ -18035,7 +18060,8 @@ impl App {
                         return self.cycle_ticket_tier(ticket, back);
                     }
                     EditorPurpose::Ask { target: AskTarget::Column(..), .. }
-                    | EditorPurpose::CrownDoc { .. } => {}
+                    | EditorPurpose::CrownDoc { .. }
+                    | EditorPurpose::Hand { .. } => {}
                 }
             }
             Some(Verb::AttachFile) => {
@@ -18081,7 +18107,7 @@ impl App {
                     self.mode = Mode::Editor(ed);
                     return self.set_ticket_workspace(ticket);
                 }
-                EditorPurpose::CrownDoc { .. } => {}
+                EditorPurpose::CrownDoc { .. } | EditorPurpose::Hand { .. } => {}
                 // The ask field's delivery ring, in the bigger room.
                 EditorPurpose::Ask { review, target, queued, immediately, accept_plan, .. } => {
                     let target = target.clone();
@@ -18158,6 +18184,7 @@ impl App {
                 format!("ask-{}.md", mesimon_core::workspace::slug(name))
             }
             EditorPurpose::CrownDoc { scope, .. } => format!("{}-CROWN.md", scope.word()),
+            EditorPurpose::Hand { .. } => "hand.md".into(),
             EditorPurpose::Note { ticket, note } => {
                 let t = self.board.ticket(*ticket);
                 let key = t.map(|t| t.short_key.as_str()).unwrap_or("ticket");
@@ -18220,9 +18247,9 @@ impl App {
                             self.write_crown_doc(&mut ed, scope, ticket, body)?;
                         }
                     }
-                    EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {
-                        self.status = "unchanged".into()
-                    }
+                    EditorPurpose::Note { .. }
+                    | EditorPurpose::CrownDoc { .. }
+                    | EditorPurpose::Hand { .. } => self.status = "unchanged".into(),
                     EditorPurpose::Compose { .. } => {
                         self.status = format!("edited in {} ∙ ^s saves", self.editor_name())
                     }
@@ -18287,7 +18314,9 @@ impl App {
                     self.fold_ask(ed);
                     return Ok(());
                 }
-                EditorPurpose::Note { .. } | EditorPurpose::CrownDoc { .. } => {}
+                EditorPurpose::Note { .. }
+                | EditorPurpose::CrownDoc { .. }
+                | EditorPurpose::Hand { .. } => {}
             }
         }
         if let EditorPurpose::CrownDoc { scope, from_playbook: Some(from_settings), .. } =
@@ -18659,7 +18688,7 @@ impl App {
             // Unbound in the ask room; the one thing the press could mean.
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, true),
-            EditorPurpose::CrownDoc { .. } => {
+            EditorPurpose::CrownDoc { .. } | EditorPurpose::Hand { .. } => {
                 self.mode = Mode::Editor(ed);
                 Ok(())
             }
@@ -18789,6 +18818,11 @@ impl App {
         match ed.purpose.clone() {
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, false),
+            // A hand's words are read, never saved (T-1786).
+            EditorPurpose::Hand { .. } => {
+                self.mode = Mode::Normal;
+                Ok(())
+            }
             EditorPurpose::CrownDoc { ticket, scope, from_playbook } => {
                 if ticket.is_some_and(|t| !self.board.is_crowned(t)) {
                     self.status = "ticket is no longer crowned".into();

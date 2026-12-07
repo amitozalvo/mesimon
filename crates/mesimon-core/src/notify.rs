@@ -1731,7 +1731,8 @@ mod tests {
         b.sessions[0].unsent = None;
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "taken says nothing");
         b.sessions[0].state = SessionState::Sleeping;
-        b.sessions[0].unsent = Some(crate::board::Unsent { text: "go".into(), ..Default::default() });
+        b.sessions[0].unsent =
+            Some(crate::board::Unsent { text: "go".into(), ..Default::default() });
         assert!(
             d.scan(&b, true, Hush::default()).is_empty(),
             "a parked seat has no box to resend into"

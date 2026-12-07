@@ -61776,3 +61776,53 @@ fold already shipped on T-1736 at `7eb07fb1`).
   and stale `peer_hosts` strip; board-switch/revoked delayed reads; four-sample triple
   semilattice checks) plus multi-tab IndexedDB and two-computer reload steps in `ux.test.js`.
   19 single-rule mutations (`M1`–`M17b`), each reverted alone: all 19 red.
+## Raised hands: short and formatted, Tab reads more (T-1786, 2026-12-07)
+
+Slices 1 and 2 of the proposal (the board takes lines, and the ticket page). The phone (slice 3)
+and `raise_hand`'s text (slice 4) are separate tickets. Mesophon and its wire are untouched.
+
+**Intake.** A typed ask's `why` may hold line breaks. `typed_hand` normalises `\r\n` to `\n` and
+a tab to four spaces *before* the operation fingerprint, so a retry with the same bytes replays.
+`validate` then requires `scrub_lines(why) == why`: a lone `\r`, ESC, NUL or a bidi control is
+refused ("line breaks, no other controls"), never silently deleted. The cap stays 1,024 bytes;
+`reason` stays one line. The crown's copy of a worker's ask collapses every whitespace run to
+one space (`one_line`), so `1. A\n2. B` no longer reaches the crown as `1. A2. B`.
+
+**The page.** `PersonHand.parts` carries a typed ask's reason, why and link apart, and both
+`conversation()` and `hand_rows()` lay them through `ui/ticket/hand_words.rs`. The reason is
+bold in the needs-you ink, and the `why` renders as Markdown (`Newline::Space`) in the page's
+own ink. A hand the person is not on is its reason alone (D3). The selected or read hand shows
+at most four `why` rows (D1), fewer where the room is short: `fit` measures
+`app.answers.room` against the head, the reason, the link, the hint and the open sheet's rows,
+so the answer rows and the hint are never pushed off. A cut ends in `~` (`mark_cut`), never on
+the blank between paragraphs, with a dim `+ N more rows ∙ tab more` under it. The board's own
+`∙` replaces the proposal's `·`. The cached message's stamp now carries each hand's fold, and
+only links on laid rows are registered, in both paths: a folded URL or command is never what
+`^n` or Enter reaches on the page.
+
+**Tab.** `tab` on a NEEDS YOU row (open, answered or lowered) and in every step of the open
+sheet (choose, note, reply, clarify, change) opens the read-only reader on the hand's whole
+Markdown, through `EditorPurpose::Hand`: header `HAND`, heading `RAISED HAND`, `tab back ∙ esc
+close`, no `enter edit` and no note walk. Esc or `tab` returns with the sheet, its step, cursor
+and draft exactly as they were. A link picked on the page is let go when the reader opens.
+`Verb::HandRead` (prio 0) lists it in `?` only; the folded row's hint says it on the page.
+
+**Measured.** At 80×24 with the sheet open and two hands on the rail, the owner's hand shows
+three `why` rows; with four hands on the rail, two. At 120×30 it shows four. The owner's
+first fixture cannot tell the room rule from a fixed four (its fourth row is the blank between
+paragraphs, which the cut drops), so the room test uses the unbroken vendor fixture instead.
+The second example's unbroken paragraph stays one paragraph: the board does not guess at
+inline `1) 2) 3)` numbering. On the page it is four wrapped rows and a hint, and in the reader
+it is the whole paragraph wrapped to the measure, its link and path walkable there. Both
+pictures' fixtures are rewritten in neutral words (no other project's names, tickets or paths).
+
+**Refuted.** Unfolding in place on `tab`: at 80×24 the room is 6 to 12 rows, `answers::splice`
+anchors on the cursor with no key to scroll up, and `tab` would be unreachable in Clarify.
+
+Tests: `person_hands` intake and crown-copy units (R1, R3); `phase2_answers_e2e` raises a
+`\r\n`/tab why over the real shim and reads it back normalised, refusing a lone `\r` (R2);
+`hand_detail` and `hand_follow` (R4–R6) on both paths. Seven mutations (no fold, no fold in
+the stamp, no ink split, no room, no `tab`, no visible-row link filter in either path, no
+let-go) each turn a test red. New scenario `ci/demo/scenarios/folded-hands.toml`.
+Goldens changed: ten `answer_*_120x30` frames lose the unselected hands' `why` row (D3);
+fourteen new ones.

@@ -1,0 +1,48 @@
+# Raised hands, short first (T-1786): the selected hand is its reason in the
+# needs-you colour and the first rows of its `why` as Markdown, folded to the
+# room with `~` and `+ N more rows ∙ tab more`; the rest of the hands are
+# their reason alone; Tab reads the whole hand and comes back to the answer
+# as it was. The release ticket's scripted agent raises a step written with
+# lines, a question, and one more step twice: once as one unbroken paragraph
+# (what agents send while the board refused lines), once with lines and a
+# list. Scripted agents, offline: `--check` asserts the asks landed.
+
+title = "Folded hands"
+start_here = [
+    "Space on the release ticket opens its page. NEEDS YOU lists its agent's four asks: the up arrow from the session enters it. The selected ask shows its reason in the needs-you colour and the first rows of why it asks; the others show their reason alone.",
+    "Where an ask says + N more rows ∙ tab more, Tab opens all of it in the reader; Esc or Tab comes back. Press Enter to answer, start a reply, then Tab: the reply is still there when you come back.",
+    "The two vendor asks are the same words: one as a single paragraph, one with lines and a list. Compare them on the page and in the reader. To quit: Esc back to the board, then q stops the test board and removes everything.",
+]
+
+[[ticket]]
+name = "Release"
+title = "iPhone test build"
+steps = [
+    { say = "Uploading the build…" },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store Connect and add your tester", ask = { kind = "step", why = "Apple accepted the corrected upload at 12:56. The CI job is red only because the upload tool misread a harmless log line after Apple's receipt — **do not retry it**.\n\n1. **App Store Connect › Harbor › TestFlight › iOS:** wait for build 3332 to finish processing. If Apple e-mails a problem, tell me what it says.\n2. If it shows **Missing Compliance:** Manage › *no non-exempt encryption* › Save.\n3. **Internal Testing › group › Add Builds › 3332 › Invite Testers** (your tester must be an App Store Connect user), or External Testing (needs Apple's beta review).\n4. **On an iPhone:** install over the old 1.0.0 app, sign in, scan a code, then read a tag written from Android.\n\nNot verified: Apple's processing and everything on a real iPhone." } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "What should the tester group be called?", ask = { kind = "question", why = "TestFlight needs a name for the internal group before it can invite anyone." } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Submit the signed vendor form in the supplier portal — the finance seat is preparing the export it needs now", ask = { kind = "step", why = "The finance seat is still building the quarterly vendor export, and it has to finish before anything else can happen, so there is nothing for you to do yet. I will say \"export ready\" on this ticket the moment it lands. Then: 1) open Settings > Vendors > Forms in the supplier portal and choose New submission; 2) pick Quarterly terms > Upload and attach the export, together with the note \"Q4 terms\" from the contracts ticket; 3) check that build 4471 appears under Submissions > Pending. The portal is at https://portal.example.com/vendors/forms and the file will be at ~/exports/vendor-q4.csv. Reply done once it shows as pending, or tell me what the portal said." } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Submit the signed vendor form in the supplier portal (written with lines)", ask = { kind = "step", why = "Nothing to do yet: the finance seat is still building the quarterly vendor export. I will say **export ready** on this ticket when it lands.\n\nThen, in the supplier portal:\n\n1. **Settings › Vendors › Forms** › New submission.\n2. **Quarterly terms › Upload**: attach `~/exports/vendor-q4.csv` and the note *Q4 terms* from the contracts ticket.\n3. Check that build 4471 shows under **Submissions › Pending**.\n\nThe portal: https://portal.example.com/vendors/forms\n\nReply **done** once it is pending, or tell me what the portal said." } }, mark = "asked" },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Release:asked"
+
+[[check]]
+settle = 1
+
+[[check]]
+expect = "the four asks are open, in raise order, their lines kept"
+ticket = "Release"
+reasons = [
+    "iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store Connect and add your tester",
+    "What should the tester group be called?",
+    "Submit the signed vendor form in the supplier portal — the finance seat is preparing the export it needs now",
+    "Submit the signed vendor form in the supplier portal (written with lines)",
+]
+kinds = ["step", "question", "step", "step"]

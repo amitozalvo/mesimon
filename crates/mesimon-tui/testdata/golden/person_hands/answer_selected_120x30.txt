@@ -10,11 +10,11 @@
 
    ! agy raised a hand  >1y                                                                SESSIONS                  1
    How many copies should we print?
-   A short run costs 5 cents more a copy.                                                 ✓ ᐱ agy                  >1y
-
+                                                                                          ✓ ᐱ agy                  >1y
    ! agy raised a hand  >1y
    What should the back cover say?
-   The printer needs it today.
+
+
 
 
 

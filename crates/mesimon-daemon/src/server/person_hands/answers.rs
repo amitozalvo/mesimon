@@ -56,6 +56,29 @@ fn valid_words(words: &str, max: usize) -> bool {
     !words.trim().is_empty() && words.len() <= max && mesimon_core::text::scrub_text(words) == words
 }
 
+/// An ask's `why` may span lines (T-1786): Markdown the ticket page draws
+/// folded. Every other control still refuses, never deleted in silence.
+fn valid_lines(words: &str, max: usize) -> bool {
+    !words.trim().is_empty()
+        && words.len() <= max
+        && mesimon_core::text::scrub_lines(words) == words
+}
+
+/// An ask's `why` as the board keeps it (T-1786): a Windows line end is a
+/// line end and a tab is four spaces, Markdown's own reading of both. Laid
+/// before the call is fingerprinted, so a retry with the same bytes
+/// replays; a lone `\r` and every other control stay for `validate` to refuse.
+pub(in crate::server) fn normal_why(why: &str) -> String {
+    why.replace("\r\n", "\n").replace('\t', "    ")
+}
+
+/// A typed ask as one line (T-1786), for the crown's copy of a worker's
+/// hand: its lines and runs of blanks are single spaces, so `1. A\n2. B`
+/// reads `1. A 2. B`, never `1. A2. B`.
+pub(in crate::server) fn one_line(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A literal path may begin with a slash. Only a standalone command name
 /// or the shell-input prefix selects a provider action.
 pub(super) fn command_input(words: &str) -> bool {
@@ -70,8 +93,11 @@ pub(super) fn command_input(words: &str) -> bool {
 }
 
 fn validate(reason: &str, ask: &AskSpec) -> Result<(), &'static str> {
-    if !valid_words(reason, 512) || !valid_words(&ask.why, 1024) {
-        return Err("the question and its reason each need one readable line");
+    if !valid_words(reason, 512) {
+        return Err("the question needs one readable line");
+    }
+    if !valid_lines(&ask.why, 1024) {
+        return Err("the reason needs readable text: line breaks, no other controls");
     }
     if !matches!(ask.kind.as_str(), "decision" | "notice" | "question" | "step") {
         return Err("unknown ask kind");
@@ -182,6 +208,7 @@ impl Daemon {
         let mut edit = edit;
         if let Some(a) = &mut edit.ask {
             a.forge_target = None;
+            a.why = normal_why(&a.why);
         }
         let request = json!(["ask", recipient, id, reason, edit]).to_string();
         if let Some(r) = replay(&hands, operation, &request) {
@@ -260,7 +287,7 @@ impl Daemon {
                     Err(message) => return error(message),
                 }
             } else if self.hand_is_the_crowns(ticket) {
-                let mut words = format!("{reason} {}", a.why);
+                let mut words = one_line(&format!("{reason} {}", a.why));
                 for option in &a.options {
                     words.push_str(" · ");
                     words.push_str(option);

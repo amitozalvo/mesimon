@@ -73,6 +73,9 @@ fn screen_word(app: &App) -> String {
         // The note editor covers its screen whole; the composer's editor
         // and the ask room (T-380) are dialogs over the board and the board
         // is still the room.
+        (_, Mode::Editor(ed)) if matches!(ed.purpose, crate::app::EditorPurpose::Hand { .. }) => {
+            "HAND".into()
+        }
         (_, Mode::Editor(ed)) if !ed.composing() && !ed.asking() => "NOTE".into(),
         (Screen::Board, _) => "BOARD".into(),
         (Screen::Ticket { ticket, .. }, _) => match app.board.ticket(*ticket) {

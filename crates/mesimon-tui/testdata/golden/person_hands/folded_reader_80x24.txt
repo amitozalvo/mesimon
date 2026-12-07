@@ -1,0 +1,24 @@
+ HAND   mesimon › kanban-tui  !1  › Print the winter catalogue
+
+ RAISED HAND ∙ agy raised a hand ∙ >1y
+
+ iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store
+ Connect and add your tester
+
+ Apple accepted the corrected upload at 12:56 IST. The GitLab job is red only
+ because the upload tool misread a harmless log line after Apple's receipt — do
+ not retry it.
+
+ 1. App Store Connect › Harbor › TestFlight › iOS: wait for build 3332 to
+    finish processing. If Apple e-mails a problem, tell me what it says.
+ 2. If it shows Missing Compliance: Manage › no non-exempt encryption › Save.
+ 3. Internal Testing › group › Add Builds › 3332 › Invite Testers (your tester
+    must be an App Store Connect user), or External Testing (needs Apple's beta
+    review).
+ 4. On an iPhone: install over the old 1.0.0 app, Google sign-in, camera scan,
+    read an NFC tag written from Android, then a brand-new blank tag (predicted
+    to time out; filed as T-12).
+
+ Not verified: Apple's processing and everything on a real iPhone.
+
+ w unwrap ∙ tab back ∙ esc close                                         ? keys

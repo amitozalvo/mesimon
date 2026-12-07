@@ -433,3 +433,61 @@ fn a_note_naming_another_option_is_queued_with_its_choice() {
         }
     });
 }
+
+/// T-1786: an ask's `why` may span lines. A Windows line end and a tab are
+/// laid plain before the call is fingerprinted, so the plain retry of the
+/// same operation replays; every other control is refused, never deleted.
+#[test]
+fn a_why_keeps_its_lines_normalised_before_the_fingerprint_and_refuses_other_controls() {
+    with_hand(|d, t, s| {
+        let raw = |op: uuid::Uuid, why: &str| {
+            json!({"cmd":"agent_hand","operation":op,"reason":"Check the build",
+                   "ask":{"kind":"step","why":why}})
+        };
+        let op = uuid::Uuid::new_v4();
+        let first = call(d, Principal::Agent { session: s }, raw(op, "Done:\r\n\t1. A\r\n2. B"));
+        assert_eq!(first["status"], "opened", "{first}");
+        let id = first["id"].clone();
+        let why = |d: &Daemon| {
+            let hands = d.board.ticket(t).unwrap().person_hands();
+            hands.open(id.as_str().unwrap()).unwrap().ask.as_ref().unwrap().why.clone()
+        };
+        assert_eq!(why(d), "Done:\n    1. A\n2. B");
+        assert_eq!(row(&disk(d, t), &id)["ask"]["why"], "Done:\n    1. A\n2. B", "saved as kept");
+        // The same operation, spelled as the board keeps it, is the same call.
+        let again = call(d, Principal::Agent { session: s }, raw(op, "Done:\n    1. A\n2. B"));
+        assert_eq!(
+            (again["id"].clone(), again["status"].clone()),
+            (id.clone(), first["status"].clone()),
+            "{again}"
+        );
+        for bad in ["one\rtwo", "esc \u{1b}[31m red", "bidi \u{202e} flip", "nul \u{0} here"] {
+            let r = call(d, Principal::Agent { session: s }, raw(uuid::Uuid::new_v4(), bad));
+            failed(r, "line breaks, no other controls");
+        }
+        assert_eq!(why(d), "Done:\n    1. A\n2. B");
+    });
+}
+
+/// T-1786: the crown's one-line copy of a worker's multi-line ask has a
+/// space where each line ended, never two words glued.
+#[test]
+fn a_crown_claimed_multi_line_ask_reads_as_one_spaced_line() {
+    with_hand(|d, t, s| {
+        let id = ulid::Ulid(2);
+        let mut ticket = worker_ticket(id, "TODO", "b");
+        ticket.short_key = "T-2".into();
+        d.board.tickets.push(ticket);
+        d.board.crown = Some(id);
+        d.crown_watched.insert(t);
+        let r = call(
+            d,
+            Principal::Agent { session: s },
+            json!({"cmd":"agent_hand","operation":uuid::Uuid::new_v4(),"reason":"Which one?",
+                   "ask":{"kind":"question","why":"Two ways:\n1. Ship\n2.  Hold"}}),
+        );
+        assert_eq!(r["route"], "crown", "{r}");
+        let raised = d.board.ticket(t).unwrap().raised.clone().expect("the crown's copy");
+        assert_eq!(raised.reason, "Which one? Two ways: 1. Ship 2. Hold");
+    });
+}

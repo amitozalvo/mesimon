@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  2
+
+  ! Which paper for the winter catalogue?
+  ! iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store C~
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y                                              2 of 2
+ ▎ iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store
+ ▎ Connect and add your tester
+ ▎ Apple accepted the corrected upload at 12:56 IST. The GitLab job is red only
+ ▎ because the upload tool misread a harmless log line after Apple's receipt —
+ ▎ do not retry it.~
+ ▎ + 12 more rows ∙ tab more
+ ▎
+ ▎ ❯ I’ve done it                                                       n note
+ ▎   Reply…  write agy an answer
+ ▎
+ ▎   Clarify…  ask agy a question first                            shift+enter
+ ANSWER  ↑↓ choose ∙ enter send ∙ n note ∙ shift+enter ask agent         ? keys

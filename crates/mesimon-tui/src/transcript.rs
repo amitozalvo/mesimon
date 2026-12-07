@@ -173,6 +173,40 @@ pub(crate) struct PersonHand {
     /// its `→ latest ask` row leads to. Its own `id` is `<id>@<ms>`, so it
     /// is never the selected hand.
     pub latest: Option<String>,
+    /// A typed ask's words apart (T-1786): the page draws its reason in the
+    /// needs-you ink and its `why` as Markdown in the body's, folded.
+    pub parts: Option<AskParts>,
+}
+
+/// A typed ask's reason, `why` and link, as `ask_words` joins them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct AskParts {
+    pub reason: String,
+    pub why: String,
+    pub url: Option<String>,
+}
+
+impl AskParts {
+    pub(crate) fn of(h: &mesimon_core::person_hand::OpenHand) -> Option<Self> {
+        let spec = h.ask.as_ref()?;
+        Some(AskParts {
+            reason: h.reason.clone(),
+            why: spec.why.clone(),
+            url: spec.url.clone().or_else(|| spec.context_url.clone()),
+        })
+    }
+
+    /// The whole ask as Markdown, for the reader (T-1786).
+    pub(crate) fn markdown(&self) -> String {
+        let mut out = self.reason.clone();
+        for part in [Some(self.why.as_str()), self.url.as_deref()].into_iter().flatten() {
+            if !part.trim().is_empty() {
+                out.push_str("\n\n");
+                out.push_str(part);
+            }
+        }
+        out
+    }
 }
 
 impl PersonHand {
@@ -185,6 +219,7 @@ impl PersonHand {
             closed,
             typed: h.ask.is_some(),
             latest: None,
+            parts: AskParts::of(h),
         }
     }
 
@@ -211,6 +246,7 @@ impl PersonHand {
                 closed: Some(format!("renewed {}", crate::ui::transcript_when(Some(next), now))),
                 typed: old.ask.is_some(),
                 latest: Some(h.id.clone()),
+                parts: AskParts::of(old),
             });
         }
         out
@@ -1750,6 +1786,7 @@ pub(crate) mod tests {
             closed: None,
             typed: false,
             latest: None,
+            parts: None,
         };
         held.set_person_hands(vec![
             native("h1", 2_000, "first ask, reworded"),
@@ -1792,6 +1829,7 @@ pub(crate) mod tests {
             closed: closed.then(|| "lowered by you".into()),
             typed: false,
             latest: None,
+            parts: None,
         };
         t.set_person_hands(vec![
             hand("c1", 2_100, true),
@@ -1843,6 +1881,7 @@ pub(crate) mod tests {
             closed: None,
             typed: false,
             latest: None,
+            parts: None,
         };
         assert!(t.set_person_hands(vec![hand.clone()]));
         assert!(!t.set_person_hands(vec![hand.clone()]), "the same hand moves nothing");

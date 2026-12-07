@@ -320,3 +320,67 @@ fn selecting_before_the_first_native_history_opens_lands_on_the_raise() {
     assert!(app.poll_page_transcript());
     at_two(&app, 120);
 }
+
+/// The step's `why` given as a typed ask, on the conversation's own raise.
+fn typed_two(app: &mut App, why: &str) {
+    let t = app.board_mut().ticket_mut(ulid_n(5)).unwrap();
+    let mut two = serde_json::to_value(&t.open_hands[1]).unwrap();
+    two["ask"] = serde_json::json!({"kind":"step","why":why});
+    two["revision"] = serde_json::json!(1);
+    two["status"] = serde_json::json!("open");
+    t.open_hands[1] = serde_json::from_value(two).unwrap();
+}
+
+/// T-1786 R4 on the conversation's own raise: the reason in the needs-you
+/// ink and the `why` folded in the page's, at both sizes; and the drawn
+/// message follows the selection (E15): folded to its reason while another
+/// hand is selected, open again when it is, never a stale drawing.
+#[test]
+fn a_typed_raise_in_its_conversation_folds_with_the_selection() {
+    use super::hand_detail::{ink_of, UPLOADED_WHY};
+    for (w, h) in [(120u16, 30u16), (80, 24)] {
+        let (mut app, _history) = csv("csv-typed", usize::MAX, 3);
+        typed_two(&mut app, UPLOADED_WHY);
+        select_open_hand(&mut app, "h2");
+        let buf = cells(&app, w, h);
+        let text = lines_of(&buf).join("\n");
+        assert!(text.contains("Apple accepted") && text.contains("more rows ∙ tab more"), "{text}");
+        assert!(!text.contains("Not verified"), "{text}");
+        let attn = app.theme.attn_text().fg;
+        // The rail cuts its copy of the reason before these words at 120.
+        if w == 120 {
+            assert_eq!(ink_of(&buf, "two-place decimals?").fg, attn);
+        }
+        assert_ne!(ink_of(&buf, "Apple accepted").fg, attn, "the why is no alarm");
+    }
+    let (mut app, _history) = csv("csv-refold", usize::MAX, 3);
+    typed_two(&mut app, UPLOADED_WHY);
+    let tall = |app: &App| lines_of(&cells(app, 120, 160)).join("\n");
+    select_open_hand(&mut app, "h1");
+    let text = tall(&app);
+    assert!(text.contains(STEP_TWO) && !text.contains("Apple accepted"), "{text}");
+    select_open_hand(&mut app, "h2");
+    assert!(tall(&app).contains("Apple accepted"), "opened again: {}", tall(&app));
+    select_open_hand(&mut app, "h1");
+    assert!(!tall(&app).contains("Apple accepted"), "folded again: {}", tall(&app));
+}
+
+/// T-1786 R6 on the conversation's own raise: a link and a command folded
+/// away are never what `^n` picks on the page.
+#[test]
+fn a_folded_link_in_a_conversation_is_never_walked() {
+    let (mut app, _history) = csv("csv-tail", usize::MAX, 3);
+    typed_two(&mut app, super::hand_detail::TAIL_WHY);
+    select_open_hand(&mut app, "h2");
+    let text = lines_of(&cells(&app, 120, 30)).join("\n");
+    assert!(text.contains("tab more") && !text.contains("example.com/hidden"), "{text}");
+    for _ in 0..6 {
+        app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+        cells(&app, 120, 30);
+        let picked = app.picked_link().map(|l| l.text);
+        assert!(
+            !picked.as_deref().is_some_and(|t| t.contains("hidden") || t.contains("xtask")),
+            "{picked:?}"
+        );
+    }
+}

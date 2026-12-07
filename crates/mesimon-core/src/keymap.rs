@@ -1123,6 +1123,9 @@ pub enum Verb {
     /// ticket's description. In the ask field (T-380): the same room on the
     /// prompt, cursor at its end, where Enter is a line break and `^s` sends.
     Describe,
+    /// `Tab` on a raised hand (T-1786): its whole words in the reader, over
+    /// the page; its open sheet and draft stay as they are.
+    HandRead,
     // ---- editor ----
     /// `^s`: save. Composing, the description is kept and the dialog folds
     /// back into the one-line composer it grew out of, where Enter mints. In
@@ -1604,6 +1607,8 @@ pub struct Ctx {
     /// The note on the reader holds a link it can open (T-1139): `^n`
     /// walks them.
     pub reader_links: bool,
+    /// The reader holds a raised hand's words (T-1786): `tab` goes back.
+    pub reader_hand: bool,
     /// The link under the cursor of `^k`, or the one picked on the page or
     /// the reader, is a shell command (T-1141): `c`
     /// copies it; `^k`'s Enter opens nothing, a pick's asks the agent.
@@ -3551,6 +3556,19 @@ static BOARD: &[Binding] = &[
 ];
 
 static TICKET: &[Binding] = &[
+    Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: |c| c.hand_focused,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
     // `,` opens Settings (T-717), the shortcut many apps give their
     // preferences; overlay-only, since the menu's row names it already.
     Binding {
@@ -8385,6 +8403,19 @@ static LINKS: &[Binding] = &[
 /// digits' hint counts the choices; every send is at once.
 static ANSWER: &[Binding] = &[
     Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
         keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
         verb: Verb::CursorDown,
         show: "↑↓",
@@ -8493,6 +8524,19 @@ static ANSWER: &[Binding] = &[
 /// applies), Space keeps or skips. Digits do nothing here.
 static CHANGE: &[Binding] = &[
     Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
         keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
         verb: Verb::CursorDown,
         show: "↑↓",
@@ -8588,6 +8632,19 @@ const HAND_PASTE: Binding = Binding {
 /// The open ask's text fields (T-1607, T-1633): the written answer and the
 /// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
+    Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
     HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
@@ -8650,6 +8707,19 @@ static CLARIFY: &[Binding] = &[
 
 /// The open ask's note field (T-1607, T-1633): one line, in its foot row.
 static ANSWER_NOTE: &[Binding] = &[
+    Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
     HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
@@ -8839,7 +8909,8 @@ static READER: &[Binding] = &[
         verb: Verb::NoteEdit,
         show: "enter",
         hint: |_| "edit",
-        avail: always,
+        // A raised hand's words are the agent's, never edited (T-1786).
+        avail: |c| !c.reader_hand,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -8917,6 +8988,18 @@ static READER: &[Binding] = &[
         group: Group::View,
         mutates: false,
         prio: 30,
+    },
+    Binding {
+        // A hand's reader goes back the way it came (T-1786).
+        keys: &[Key::Tab],
+        verb: Verb::Back,
+        show: "tab",
+        hint: |_| "back",
+        avail: |c| c.reader_hand,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 249,
     },
     Binding {
         keys: &[Key::Char('q'), Key::Esc],
@@ -10534,6 +10617,10 @@ mod tests {
         assert_eq!(resolve(Scope::Reader, Key::Ctrl('n'), &linked), Some(Verb::LinkNext));
         assert_eq!(resolve(Scope::Reader, Key::Ctrl('p'), &linked), Some(Verb::LinkPrev));
         assert_eq!(resolve(Scope::Reader, Key::Tab, &linked), None, "tab is free (T-1192)");
+        // A raised hand's reader goes back on it (T-1786).
+        let hand = Ctx { reader_hand: true, ..linked.clone() };
+        assert_eq!(resolve(Scope::Reader, Key::Tab, &hand), Some(Verb::Back));
+        assert_eq!(resolve(Scope::Reader, Key::Enter, &hand), None, "nothing to edit");
         assert_eq!(hint_for(Scope::Reader, Verb::NoteEdit, &linked), Some(("enter", "edit")));
     }
 
@@ -11884,6 +11971,15 @@ mod tests {
         assert_eq!(resolve(Scope::Board, Key::Tab, &Ctx::default()), None, "no card, no tab");
         for scope in [Scope::Ticket, Scope::Diff, Scope::Global] {
             assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
+        }
+        // On a raised hand, and in its open sheet whatever it holds, `tab`
+        // reads the whole hand (T-1786); the hand's own row says so, never
+        // the footer.
+        let hand = Ctx { hand_focused: true, ..card.clone() };
+        assert_eq!(resolve(Scope::Ticket, Key::Tab, &hand), Some(Verb::HandRead));
+        assert!(!footer_items(Scope::Ticket, &hand).iter().any(|b| b.verb == Verb::HandRead));
+        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify, Scope::Change] {
+            assert_eq!(resolve(scope, Key::Tab, &card), Some(Verb::HandRead), "{scope:?}");
         }
         // Its shift is another verb entirely — the workspace pick, on the two
         // screens that have a card (`the_workspace_choice_is_open_until_work_starts`).

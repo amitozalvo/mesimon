@@ -290,6 +290,49 @@ impl App {
         self.ticket_hand(self.ticket_page()?, id)
     }
 
+    /// The reader on hand `id`'s whole words (T-1786), over the page: its
+    /// reason, its `why` as Markdown and its link. The open sheet, its step
+    /// and draft stay as they are underneath; a picked link on the page is
+    /// let go, its row may be folded away when the reader closes.
+    pub(crate) fn open_hand_reader(&mut self, ticket: Ulid, id: String) {
+        let Some(h) = self.any_hand(ticket, &id) else { return };
+        let words =
+            crate::transcript::AskParts::of(h).map_or_else(|| h.reason.clone(), |p| p.markdown());
+        let title = self.board.ticket(ticket).map(|t| t.title.clone()).unwrap_or_default();
+        if self.page_link.borrow().is_some() {
+            self.let_go_link();
+        }
+        let mut ed = Editor::new(
+            EditorPurpose::Hand { ticket, id },
+            crate::text::EditBuffer::from_text(title, mesimon_core::board::TITLE_MAX_BYTES),
+            crate::text::TextArea::from_text(&words, mesimon_core::board::NOTE_MAX_BYTES),
+            Field::Body,
+        );
+        ed.reader = Some(crate::app::Reader::default());
+        ed.reading = true;
+        self.mode = Mode::Editor(ed);
+        self.ctx_dirty();
+    }
+
+    /// The hand's reader closed (T-1786): the page, its sheet and draft as
+    /// they were.
+    pub(crate) fn close_hand_reader(&mut self) {
+        if matches!(&self.mode, Mode::Editor(Editor { purpose: EditorPurpose::Hand { .. }, .. })) {
+            self.mode = Mode::Normal;
+            self.ctx_dirty();
+        }
+    }
+
+    /// `ticket`'s hand `id`, open or closed (T-1786): the reader's words.
+    pub(crate) fn any_hand(&self, ticket: Ulid, id: &str) -> Option<&OpenHand> {
+        let t = self.board.ticket(ticket)?;
+        t.open_hands
+            .iter()
+            .find(|h| h.id == id)
+            .or_else(|| t.closed_hands.iter().rev().find(|c| c.hand.id == id).map(|c| &c.hand))
+            .or_else(|| self.answers.sheet.as_ref().filter(|s| s.id == id).map(|s| &s.seen))
+    }
+
     /// `ticket`'s open hand `id`.
     pub(crate) fn ticket_hand(&self, ticket: Ulid, id: &str) -> Option<&OpenHand> {
         self.board.ticket(ticket)?.open_hands.iter().find(|h| h.id == id)
@@ -962,6 +1005,18 @@ impl App {
         };
         if self.answers.sheet.as_ref().is_some_and(|s| s.ticket != ticket) {
             self.fold_sheet();
+        }
+        // `tab` reads the whole hand (T-1786): the open sheet's, whatever
+        // its step or field, else the NEEDS YOU row's, open or closed.
+        if code == KeyCode::Tab && mods.is_empty() {
+            let id = match self.sheet_hand() {
+                Some((s, _)) => Some(s.id.clone()),
+                None => self.reading_hand(ticket),
+            };
+            if let Some(id) = id.filter(|id| self.any_hand(ticket, id).is_some()) {
+                self.open_hand_reader(ticket, id);
+                return Ok(true);
+            }
         }
         if self.answers.sheet.is_some() {
             if self.sheet_hand().is_none() {

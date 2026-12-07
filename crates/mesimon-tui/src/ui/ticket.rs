@@ -2,6 +2,7 @@
 
 pub(crate) mod answers;
 mod ground;
+pub(crate) mod hand_words;
 use ground::ScreenGround;
 use mesimon_core::board::{NoteMeta, Reason, SessionKind, SessionState, StopReason};
 use ratatui::layout::Rect;
@@ -3294,8 +3295,13 @@ fn conversation_body(
     // shape, or the one closed under the person's words.
     let lit = app.lit_hand().cloned();
     let picked = picked.or_else(|| lit.as_ref().map(|h| h.id.clone()));
+    // How much of each typed ask is laid (T-1786): the reason alone, or the
+    // rows the room leaves the one the person is on.
+    let fold_of =
+        |h: &crate::transcript::PersonHand| hand_fold(app, rec.ticket, h, picked.as_deref(), width);
+    let folds: Vec<_> = t.person_hands().iter().map(fold_of).collect();
     let stamp = crate::text::hash64((
-        key,
+        (key, &folds),
         prompt_width,
         messages.len(),
         last,
@@ -3333,10 +3339,16 @@ fn conversation_body(
                   text: &str,
                   body_width: usize,
                   newline: Newline,
+                  fold: Option<hand_words::Fold>,
                   selected_found: Option<&mesimon_core::links::Found>|
      -> (Vec<Line<'static>>, Vec<crate::rich::MarkedLink>) {
         crate::rich::with_marking(|| {
-            let body = if t.is_rename(m) {
+            // A typed ask lays its own words and inks (T-1786).
+            let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
+            let body = if let Some((fold, parts)) = words {
+                let ink = hand_ink(theme, m.hand.unwrap_or(crate::transcript::Raise::Board));
+                hand_words::lay(parts, body_width, theme, ink, fold, selected_found)
+            } else if t.is_rename(m) {
                 rename_rows(&crate::peek::sanitize(text), width)
             } else if let Some(events) = m.crown.as_ref().and_then(|c| c.wake.as_deref()) {
                 crate::rich::render_wake(events, width, theme, selected_found, |k| {
@@ -3358,7 +3370,9 @@ fn conversation_body(
             body.into_iter()
                 .enumerate()
                 .map(|(r, mut line)| {
-                    ink_message(theme, m, &mut line);
+                    if words.is_none() {
+                        ink_message(theme, m, &mut line);
+                    }
                     if !prompt {
                         return guttered(line);
                     }
@@ -3384,20 +3398,33 @@ fn conversation_body(
         let newline =
             if m.kind == RowKind::Prompt || typed { Newline::Break } else { Newline::Space };
         let text = t.text(m);
+        let fold = t.person_hand(m).and_then(fold_of);
         // A hand's words change in place when it is raised again, and a
         // prompt's head when the crown's act that carried it lands.
         let size = match (m.hand, &m.crown) {
-            (Some(raise), _) => crate::text::hash64((text, raise)) as usize,
+            (Some(raise), _) => crate::text::hash64((text, raise, fold)) as usize,
             (None, Some(c)) => crate::text::hash64((text, c)) as usize,
             (None, None) => text.len(),
         };
         let body_width = if persons(m) { prompt_width } else { width };
         let stamp = (size, body_width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
-            let (finished, keys) = finish(m, text, body_width, newline, None);
+            let (finished, keys) = finish(m, text, body_width, newline, fold, None);
             let scoped = crate::transcript::message_scoped_links(t, m);
-            let (found, link_scopes) =
+            let (mut found, mut link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
+            // A folded ask's links are only those on its rows: the rest are
+            // the reader's (T-1786), never a target `^n` or Enter reaches.
+            if fold.is_some() {
+                let shown: Vec<bool> = found
+                    .iter()
+                    .map(|(source, _)| row_in(&finished, &source.spelling()).is_some())
+                    .collect();
+                let mut keep = shown.iter().copied();
+                found.retain(|_| keep.next().unwrap_or(false));
+                let mut keep = shown.iter().copied();
+                link_scopes.retain(|_| keep.next().unwrap_or(false));
+            }
             let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
             let link_rows = found
                 .iter()
@@ -3491,7 +3518,7 @@ fn conversation_body(
         let table = tables.len() as u32;
         match source {
             Some(sel) => {
-                let (finished, marked) = finish(m, text, body_width, newline, Some(sel));
+                let (finished, marked) = finish(m, text, body_width, newline, fold, Some(sel));
                 tables.push(Rc::new(marked));
                 rows.extend(finished);
             }
@@ -3969,6 +3996,7 @@ fn alone_layout(
                     closed: None,
                     typed: false,
                     latest: None,
+                    parts: None,
                 },
             },
             None,
@@ -4022,8 +4050,10 @@ fn open_first(
     room: usize,
 ) -> Vec<(crate::transcript::PersonHand, Option<&'static str>)> {
     // A head, its words, and the blank row between two hands.
+    // A typed ask is its reason until the person is on it (T-1786).
     let rows_of = |h: &crate::transcript::PersonHand| {
-        2 + crate::peek::wrap(&h.reason, width.max(8), usize::MAX).len()
+        let words = h.parts.as_ref().map_or(h.reason.as_str(), |p| p.reason.as_str());
+        2 + crate::peek::wrap(words, width.max(8), usize::MAX).len()
     };
     let mut total: usize = hands.iter().map(|(h, _)| rows_of(h)).sum();
     while total > room.saturating_add(1) {
@@ -4038,6 +4068,30 @@ fn open_first(
 /// agent at all where none is recorded (a legacy hand with no author).
 pub(super) fn asker_words(word: Option<&str>) -> &str {
     word.filter(|w| !w.is_empty()).unwrap_or("an agent")
+}
+
+/// How much of hand `h`'s words the page lays (T-1786), `None` for a hand
+/// of words alone: the reason alone (D3) unless the person is on it, the
+/// selected or lit hand (`picked`) or the hand row they read; then the
+/// `why` rows its room leaves under its head, reason, link, hint and open
+/// sheet (D1).
+fn hand_fold(
+    app: &App,
+    ticket: ulid::Ulid,
+    h: &crate::transcript::PersonHand,
+    picked: Option<&str>,
+    width: usize,
+) -> Option<hand_words::Fold> {
+    let parts = h.parts.as_ref()?;
+    let on = !h.id.is_empty()
+        && (picked == Some(h.id.as_str())
+            || app.reading_hand(ticket).as_deref() == Some(h.id.as_str()));
+    if !on {
+        return Some(hand_words::Fold::Reason);
+    }
+    let fixed = hand_words::fixed_rows(parts, width, &app.theme);
+    let below = answers::sheet_lines(app, &h.id, width);
+    Some(hand_words::Fold::Open(hand_words::fit(app.answers.room.get(), fixed, below)))
 }
 
 /// Hands for the person, each its head (`word` names its asker, `None`
@@ -4104,24 +4158,42 @@ fn hand_rows(
                 rows.push(guttered(head));
             }
             let clean = crate::peek::sanitize(&h.reason);
-            let found = app.page_links(ticket, &clean);
+            let mut found = app.page_links(ticket, &clean);
+            let body_at = rows.len();
+            // A typed ask's reason in the needs-you ink, its `why` folded
+            // in the body's (T-1786); its links only those laid.
+            let fold = hand_fold(app, ticket, h, picked, width);
+            let lay = |sel: Option<&mesimon_core::links::Found>| -> Vec<Line<'static>> {
+                let words = fold.zip(h.parts.as_ref()).map(|(fold, parts)| {
+                    hand_words::lay(parts, width.max(8), theme, ink, fold, sel)
+                });
+                match words {
+                    Some(rows) => rows
+                        .into_iter()
+                        .map(|mut l| {
+                            l.spans.insert(0, Span::raw(GUTTER));
+                            l
+                        })
+                        .collect(),
+                    None => crate::peek::wrap(&h.reason, width.max(8), usize::MAX)
+                        .into_iter()
+                        .map(|row| {
+                            let mut spans = vec![Span::raw(GUTTER)];
+                            spans.extend(crate::rich::style_plain_links(&row, ink, sel));
+                            Line::from(spans)
+                        })
+                        .collect(),
+                }
+            };
+            if fold.is_some() {
+                let laid = lay(None);
+                found.retain(|(source, _)| row_in(&laid, &source.spelling()).is_some());
+            }
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
                 .map(|(f, _)| f);
-            let body_at = rows.len();
-            // A typed ask's question, reason and link are a line each
-            // (T-1607); with its sheet open it folds to the question.
-            let words = h.reason.clone();
-            let mut body_lines: Vec<Line<'static>> = words
-                .split(if h.typed { '\n' } else { '\u{0}' })
-                .flat_map(|line| crate::peek::wrap(line, width.max(8), usize::MAX))
-                .map(|row| {
-                    let mut spans = vec![Span::raw(GUTTER)];
-                    spans.extend(crate::rich::style_plain_links(&row, ink, sel_source));
-                    Line::from(spans)
-                })
-                .collect();
+            let mut body_lines = lay(sel_source);
             // A folded setup proposal's closing line (T-1573 S3).
             if let Some(words) = answers::change_trailer(app, &h.id) {
                 body_lines
@@ -4461,6 +4533,7 @@ fn standalone_hands(
             closed: None,
             typed: false,
             latest: None,
+            parts: None,
         };
         let order = crate::transcript::raise_order(&mark);
         let at = hands
@@ -4690,6 +4763,12 @@ pub(super) fn message_head(
 /// text, or its first dozen characters where the wrap split it; the first
 /// row when neither is found.
 fn row_of(rows: &[Line<'static>], text: &str) -> usize {
+    row_in(rows, text).unwrap_or(0)
+}
+
+/// `row_of`'s row, or `None` where no row holds the link: a link in the
+/// folded part of a hand's words is not on the page (T-1786).
+fn row_in(rows: &[Line<'static>], text: &str) -> Option<usize> {
     let text = mesimon_core::text::scrub_cells(text, true);
     let needle: String = text.chars().take(12).collect();
     let find = |needle: &str| {
@@ -4698,7 +4777,7 @@ fn row_of(rows: &[Line<'static>], text: &str) -> usize {
             row.contains(needle)
         })
     };
-    find(&text).or_else(|| find(&needle)).unwrap_or(0)
+    find(&text).or_else(|| find(&needle))
 }
 
 /// Use the sampled ground under the pane's ink. Reverse-video selections

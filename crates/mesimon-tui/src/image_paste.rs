@@ -64,10 +64,7 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Landing {
     /// The body of the editor with this draft id.
-    Editor {
-        draft: Ulid,
-        body: crate::text::TextArea,
-    },
+    Editor { draft: Ulid, body: crate::text::TextArea },
     /// The ask field itself (T-1210): a picture stays in the field rather
     /// than growing it into the ask room.
     Field(crate::text::EditBuffer),
