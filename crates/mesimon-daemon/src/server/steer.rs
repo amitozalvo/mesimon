@@ -318,11 +318,12 @@ impl Daemon {
                     if ack.board_authored && codex::composer_holds_text(&screen) {
                         return Err(COMPOSER_NOT_OURS.to_owned());
                     }
-                    if road::is_shell(&words) && codex::composer_holds_text(&screen) {
-                        return Err(
-                            "the prompt box holds text ∙ a `!` line runs only from an empty box"
-                                .to_owned(),
-                        );
+                    if road::is_command(&words) && codex::composer_holds_text(&screen) {
+                        let what =
+                            if road::is_shell(&words) { "a `!` line" } else { "a `/` command" };
+                        return Err(format!(
+                            "the prompt box holds text ∙ {what} runs only from an empty box"
+                        ));
                     }
                     Ok(screen)
                 })?;

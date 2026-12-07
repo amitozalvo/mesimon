@@ -61120,3 +61120,16 @@ notice, the crown answered `OWNER PERSON`, and the never-prompted worker ran
 its brief on the person's wake. An earlier run with an established thread
 delivered the notice too, but the native worker exited during thread selection
 after its worktree was rebuilt.
+## A slash command sent now to a running Codex seat respects a draft (T-1791, 2026-12-07)
+
+`codex_park` routes an immediate send during a running turn to `codex_steer`.
+The idle path can wait with a parked slash command. The steer now refuses before
+the paste when the composer holds text, as it already did for a `!` line.
+The board reports “the prompt box holds text ∙ a `/` command runs only from an
+empty box”. The phone’s pending delivery settles as `rejected`. An empty composer
+takes the same paste and Enter as before.
+
+Type `x` and press Home. The idle slash guard, the `!` guard and the running slash
+guard can all read this draft as empty because the tmux screen drops styling and
+`composer_holds_text` (`crates/mesimon-daemon/src/agents/codex/mod.rs:335`) cannot
+distinguish typed words from Codex’s placeholder with the cursor at the first input cell.

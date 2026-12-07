@@ -25673,16 +25673,15 @@ exit 1
     const PERSON_X: &str = "first line β\n  keep these two spaces";
     const CROWN_Y: &str = "the crown's different input";
 
-    fn admit_steer(b: &mut Bed) {
+    fn finish_steer_worker(b: &mut Bed) -> Result<(), String> {
         loop {
             match b.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Msg::SteerCheck(session, receipt, look, reply) => {
                     reply.send(b.d.steer_check(session, receipt, look)).unwrap();
                 }
                 Msg::SteerPasted(job, result) => {
-                    result.as_ref().expect("worker admitted the bound steer");
-                    b.d.steer_pasted(job, result);
-                    break;
+                    b.d.steer_pasted(job, result.clone());
+                    return result;
                 }
                 Msg::SessionsSaved(result) => b.d.sessions_saved(result),
                 _ => {}
@@ -25694,7 +25693,7 @@ exit 1
     // after the daemon has published the bound steer in its real mailbox.
     fn published_steer(b: &mut Bed, id: uuid::Uuid, words: &str) -> uuid::Uuid {
         use crate::agents::codex::{dispatch, snapshot_path};
-        admit_steer(b);
+        finish_steer_worker(b).expect("worker admitted the bound steer");
         land_saves(b);
         let path = dispatch::mailbox(&snapshot_path(&b.d.paths, id), 1);
         let request: dispatch::Request =
@@ -25783,6 +25782,44 @@ exit 1
             b.d.modroad.seat_bridge(id, &["submit"]);
         }
         (b, id, ticket, reader)
+    }
+
+    #[test]
+    fn a_phone_command_steered_into_codex_preserves_the_draft() {
+        let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Codex);
+        let sid = b.d.board.sessions[0].sid16();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !b
+            .d
+            .backend
+            .capture_input_screen(&sid)
+            .is_ok_and(|s| crate::agents::codex::input_ready(&s))
+        {
+            assert!(Instant::now() < until, "composer did not paint");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        b.d.backend.send_text(&sid, "my draft").unwrap();
+        let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+        let reply = b.d.control_prompt(
+            &by,
+            (b.grant, b.phone.id(), 31),
+            (&ticket.to_string(), &id.to_string()),
+            "/compact".into(),
+            false,
+            None,
+        );
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
+            "{reply:?}"
+        );
+        assert_eq!(
+            finish_steer_worker(&mut b),
+            Err("the prompt box holds text ∙ a `/` command runs only from an empty box".into())
+        );
+        assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("rejected"));
+        assert!(!b.d.owed.contains_key(&id));
+        let screen = b.d.backend.capture_input_screen(&sid).unwrap();
+        assert_eq!(crate::agents::codex::composer_text(&screen).as_deref(), Some("my draft"));
     }
 
     fn manual_receipt(b: &mut Bed, id: uuid::Uuid, words: &str, accepted: bool) {
@@ -25974,7 +26011,7 @@ exit 1
             park_manual_ask(&mut b, id, ticket, CROWN_Y);
             assert!(matches!(b.d.send_queued_ask(ticket), Response::Ok));
             let ask = b.d.owed[&id].ask.unwrap();
-            admit_steer(&mut b);
+            finish_steer_worker(&mut b).expect("worker admitted the bound steer");
             let delivery = b.d.board.sessions[0].codex_dispatch.unwrap();
             assert!(b.d.crown_ask_mut(ticket, ask).unwrap().codex.is_none());
             let mailbox = dispatch::mailbox(&snapshot_path(&b.d.paths, id), 1);

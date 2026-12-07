@@ -2133,6 +2133,44 @@ fn a_steer_goes_into_a_running_codex_turn_and_is_acked_by_the_runtime() {
     assert_eq!(submits(&h, id), before + 2);
 }
 
+#[test]
+fn a_command_steered_into_codex_requires_an_empty_composer() {
+    let Some(h) = Fixture::boot("provider-steer-command") else { return };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let ticket = ticket(&mut c, "command mid-turn", None);
+    let id = c.spawn_claude(ticket);
+    h.codex_ready(&mut c, id);
+    h.control(
+        id,
+        json!({"state":{"state":"running"},"turn_id":"busy",
+        "screen":"› my draft","cursor":[10,0]}),
+    );
+    c.await_state(id, "running with a draft", |s| *s == SessionState::Running);
+    let before = input(&h, id);
+    for (words, kind) in [("!pwd", "a `!` line"), ("/compact", "a `/` command")] {
+        let reply = c.prompt(ticket, words);
+        assert!(
+            matches!(&reply, Response::Err { message }
+                if message == &format!("the prompt box holds text ∙ {kind} runs only from an empty box")),
+            "{words}: {reply:?}"
+        );
+        assert_eq!(input(&h, id), before, "no paste or Enter into the draft");
+    }
+
+    h.control(id, json!({"screen":"› Ask Codex to do anything","cursor":[2,0],"barrier":"empty"}));
+    wait_until(Duration::from_secs(5), "empty composer painted", || {
+        std::fs::read_to_string(h.owner.dir.join(format!("{id}.paint"))).is_ok_and(|s| s == "empty")
+    });
+    assert!(matches!(c.prompt(ticket, "/compact"), Response::Ok));
+    wait_until(Duration::from_secs(10), "one steer acknowledged", || {
+        fed(&h, "codex_steered", ticket) == 1
+    });
+    let after = input(&h, id);
+    assert_eq!(after[before.len()..].matches("/compact").count(), 1);
+    assert_eq!(submits(&h, id), 1);
+}
+
 /// A running Codex turn redraws its status line with the box's cursor hidden
 /// (T-907): a steer read in that frame reads again and goes in, and one that
 /// never finds the box says so, never that a dialog waits on the person.
