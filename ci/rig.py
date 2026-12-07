@@ -2800,7 +2800,8 @@ Reply with the single word ready and end your turn."""
             os.chmod(runtime, 0o700)
             self.wire.request({"cmd": "set_ticket_tier", "id": test["ticket"], "tier": "codex"})
             return self.restart({"MESIMON_CODEX_RUNTIME_BIN": runtime})
-        if what in ("codex_refuse_steer", "codex_hold_draft", "codex_release_draft"):
+        if what in ("codex_refuse_steer", "codex_hold_draft", "codex_release_draft",
+                    "hold_merge_notice", "release_merge_notice", "verify_merge_retry"):
             worker = self.agent_of(self.board(), test["ticket"])
             if not worker or worker["kind"] != "codex":
                 record["failures"].append("the bound Codex worker was not seated")
@@ -2821,6 +2822,53 @@ Reply with the single word ready and end your turn."""
                         return json.load(source).get("bound_input")
                 return self.wait_for("bound relay", bound, 20, self.watch)
             idle = {"state": {"state": "idle", "stop_reason": "end_turn"}}
+            if what in ("hold_merge_notice", "release_merge_notice", "verify_merge_retry"):
+                from rebase import git as fixture_git
+                ticket = test["ticket"]
+                checkout = test["fixture_checkout"]
+                worker_dir = worker["cwd"]
+                rpc = os.path.join(self.out, "refused-steer", sid + ".rpc")
+
+                def requests():
+                    if not os.path.exists(rpc):
+                        return []
+                    with open(rpc) as log:
+                        return [json.loads(line)["action"] for line in log]
+
+                def worker_idle():
+                    seat = self.agent_of(self.board(), ticket)
+                    return word_of(seat["state"]) == "idle" and not seat.get("pending_submit")
+
+                if what == "hold_merge_notice":
+                    publish({**idle, "hold_receipt": True, "screen": "Codex\r\n› ", "cursor": [2, 1]})
+                    if not self.wait_for("bound idle worker", worker_idle, 30, self.watch):
+                        return False
+                    if (self.board().get("merge_into") != test["fixture_target"]
+                            or fixture_git(worker_dir, "rev-parse", "HEAD") != test["fixture_base"]):
+                        record["failures"].append("unexpected merge target or worker base")
+                        return False
+                    fixture_git(worker_dir, "commit", "--allow-empty", "-m", "Deliver fixture")
+                    test["notice_rpc_offset"] = len(requests())
+                    merged = self.wire.request({"cmd": "merge_ticket", "id": ticket})
+                    if not merged.get("notified") or fixture_git(checkout, "rev-parse", "HEAD") != fixture_git(worker_dir, "rev-parse", "HEAD"):
+                        record["failures"].append("fixture did not fast-forward with a notice")
+                        return False
+                    return self.wait_for("notice received by the bound mailbox", lambda:
+                        len(requests()) > test["notice_rpc_offset"], 30, self.watch)
+                if what == "release_merge_notice":
+                    publish({"consume_rpc": True})
+                    return self.wait_for("notice receipt before the crown retries", lambda:
+                        any(row.get("cmd") == "merge_notice_landed" and row.get("ticket") == ticket
+                            for row in self.feed_lines), 30, self.watch)
+                actions = requests()[test["notice_rpc_offset"]:]
+                record["merge_inputs"] = actions
+                if (len(actions) != 2 or "Start" not in actions[0] or "Steer" not in actions[1]
+                        or "check the branch name" != actions[1]["Steer"]["text"]
+                        or "merged" not in actions[0]["Start"]["text"]):
+                    record["failures"].append("expected one merged notice and one ask into its running turn")
+                    return False
+                publish(idle)
+                return self.wait_for("fixture worker finishes the steered turn", worker_idle, 30, self.watch)
             if what == "codex_hold_draft":
                 publish({**idle, "screen": "Codex\r\n› a personal draft", "cursor": [18, 1]})
                 return self.wait_for("idle behind draft", lambda: word_of(

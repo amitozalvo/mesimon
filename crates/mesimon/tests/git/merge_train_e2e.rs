@@ -148,11 +148,13 @@ fn a_grinding_worktree_does_not_hold_another_tickets_merge() {
     ));
     // The card does not claim to be waiting on B: nothing holds this merge.
     wait_until(Duration::from_secs(10), "A to be owed a merge", || {
-        pending_of(&mut c, Some(a)).iter().any(|p| p.action == PendingAction::Merge)
+        let pending = pending_of(&mut c, Some(a));
+        let Some(merge) = pending.iter().find(|p| p.action == PendingAction::Merge) else {
+            return false;
+        };
+        assert!(merge.waits_on.is_empty(), "a worktree bystander is not a wait: {merge:?}");
+        true
     });
-    let owed = pending_of(&mut c, Some(a));
-    let merge = owed.iter().find(|p| p.action == PendingAction::Merge).unwrap();
-    assert!(merge.waits_on.is_empty(), "a worktree bystander is not a wait: {merge:?}");
 
     // And it merges, with B still running.
     wait_until(Duration::from_secs(15), "A to merge past a grinding B", || {
@@ -174,6 +176,7 @@ import os, select, sys, tty
 from pathlib import Path
 tty.setcbreak(sys.stdin.fileno())
 got = Path(__file__).with_name('got.txt')
+seat = got.with_name('got-' + os.environ['MESIMON_TICKET'] + '.txt')
 while True:
     print('.', end='', flush=True)
     if select.select([sys.stdin], [], [], 0.1)[0]:
@@ -182,7 +185,20 @@ while True:
             break
         with got.open('ab') as output:
             output.write(data)
+        with seat.open('ab') as output:
+            output.write(data)
 "#;
+
+/// The two workers may write to the shared log between a paste and its Enter.
+/// A submit hook reports the input of the worker that actually received it.
+fn received_notice(h: &Harness, key: &str, branch: &str, base: &str) -> String {
+    let log = h.dir.join(format!("got-{key}.txt"));
+    let words = format!("Your branch {branch} has been merged into {base}.");
+    wait_until(Duration::from_secs(10), "the notice on its worker's own input", || {
+        std::fs::read_to_string(&log).unwrap_or_default().lines().any(|line| line == words)
+    });
+    words
+}
 
 #[test]
 fn the_train_merges_asks_to_rebase_once_and_stops_with_its_board() {
@@ -210,6 +226,7 @@ fn the_train_merges_asks_to_rebase_once_and_stops_with_its_board() {
     let (b, sb, branch_b, wt_b) = ready(&mut c, "beta");
     // Both stubs reading before anything is pasted.
     panes_up(&h, 2);
+    h.submit_stub_line(sa);
     // A turn each: automove lands both in REVIEW, the later one on top —
     // so B first, then A, and A is the first candidate.
     for sid in [sb, sa] {
@@ -247,11 +264,10 @@ fn the_train_merges_asks_to_rebase_once_and_stops_with_its_board() {
     assert_eq!(c.board().ticket(a).unwrap().column, "DONE");
     assert!(!is_ancestor(&repo, &branch_a, "main"), "train targets staging without promoting main");
     assert!(feed().contains("\"on_merged\""), "{}", feed());
-    wait_until(Duration::from_secs(10), "A's agent to hear it", || {
-        h.got().contains(&format!("Your branch {branch_a} has been merged into staging"))
-    });
+    let notice = received_notice(&h, "T-1", &branch_a, "staging");
     // The notice started a turn on A: the train waits for it. Ack and end it.
-    h.one_turn(&mut c, sa);
+    h.prompt_turn_with(&mut c, sa, &notice);
+    h.end_turn(&mut c, sa);
     assert_eq!(c.board().ticket(a).unwrap().column, "DONE", "DONE drags no turn back");
     // B fell behind: asked to rebase — once.
     wait_until(Duration::from_secs(15), "B to be asked to rebase", || {
@@ -335,6 +351,7 @@ fn a_finished_turn_is_held_until_the_train_is_done_with_it() {
     git(&wt_a, &["reset", "-q", "--hard", "main"]);
     let (m, sm, _, _) = ready(&mut c, "manual");
     panes_up(&h, 2);
+    h.submit_stub_line(sa);
     assert!(matches!(c.request(Command::SetManualMerge { id: m, on: true }), Response::Ok));
     assert!(matches!(
         c.request(Command::SetAutomation { merge_train: true, merge_notice: true }),
@@ -362,12 +379,11 @@ fn a_finished_turn_is_held_until_the_train_is_done_with_it() {
     h.end_turn(&mut c, sa);
     assert!(holding(&mut c).contains(&a), "held from the turn's end");
     wait_until(Duration::from_secs(15), "A to be merged", || is_ancestor(&repo, &branch_a, "main"));
-    wait_until(Duration::from_secs(10), "A's agent to hear it", || {
-        h.got().contains(&format!("Your branch {branch_a} has been merged into main"))
-    });
+    let notice = received_notice(&h, "T-1", &branch_a, "main");
     assert!(holding(&mut c).contains(&a), "merged, its notice not yet taken");
     // The notice's turn ends: done with, and let go.
-    h.one_turn(&mut c, sa);
+    h.prompt_turn_with(&mut c, sa, &notice);
+    h.end_turn(&mut c, sa);
     wait_until(Duration::from_secs(10), "A to be let go once its notice turn ended", || {
         !holding(&mut c).contains(&a)
     });

@@ -25,7 +25,7 @@ use mesimon_core::command::{
     AgentTagView, AgentTicketRow, AgentTicketView, AskRoad, AskWake, Command, CrownTouch, Deliver,
     DiffTarget, Envelope, Event, ExternalItem, GraceItem, MergeOutcome, Notice, Pending,
     PendingAction, PromotionOutcome, Resources, Response, StartPrompt, TerminalItem, WorktreeItem,
-    WorktreeRepoItem, PROTOCOL_VERSION,
+    WorktreeRepoItem, PROMPT_WAITING, PROTOCOL_VERSION,
 };
 use mesimon_core::crown;
 use mesimon_core::mcp;
@@ -353,9 +353,6 @@ const AGY_SURVEY_OPEN: &str = "agy's feedback survey is open in its pane";
 const AGY_NOT_READY_RETRY_MS: u64 = 2_000;
 /// The tail `paste_at` puts on a refusal before any key.
 const NOT_SENT: &str = " ∙ the words were not sent";
-/// Why words for a seat are refused while another's still wait to go in
-/// (T-961): the seat holds one owed entry, and it is not replaced.
-const PROMPT_WAITING: &str = "a prompt is already waiting for this session";
 /// The same refusal when the words waiting are a start's brief (T-1290):
 /// no person is at the pane, the board's own launch is ahead of them.
 const BRIEF_WAITING: &str = "its start's brief has not gone in yet";
@@ -8935,6 +8932,16 @@ impl Daemon {
             return false;
         }
         if let Some(o) = self.owed.get_mut(&id) {
+            if from.notice {
+                if let Some(receipt) =
+                    self.board.sessions.iter_mut().find(|s| s.id == id).and_then(|s| {
+                        s.board_prompts.iter_mut().find(|p| p.delivery == o.receipt_id)
+                    })
+                {
+                    receipt.delivery = from.receipt_id;
+                }
+            }
+            o.notice = from.notice;
             o.asked = from.asked;
             o.ask = from.ask;
             o.receipt_id = from.receipt_id;
@@ -9315,6 +9322,7 @@ impl Daemon {
                             o.phone_grants = owed.phone_grants.clone();
                         }
                         if let Some(o) = self.owed.get_mut(&id) {
+                            o.notice = owed.notice;
                             o.asked = owed.asked;
                             o.ask = owed.ask;
                         }
@@ -9496,7 +9504,20 @@ impl Daemon {
         if let Some(o) = self.owed.get_mut(&id).filter(|_| awaiting_resend_frame) {
             o.resend_hook_seen |= matches_resend(o);
         }
-        let waits_for_mod = awaiting_resend_frame
+        // A different lead prompt may arrive first, including after the bridge
+        // took the frame. Only the notice's rendered words own its prompt receipt.
+        let native_notice =
+            board_prompt && words.is_none() && self.session_kind(id) == SessionKind::Codex;
+        let other_prompt = self.owed.get(&id).is_some_and(|o| {
+            let expected = o.sent.as_ref().map(|p| p.text.as_str());
+            o.notice
+                && !native_notice
+                && (!o.screen_acked || o.agy_queued)
+                && (o.sent_at.is_none()
+                    || !expected.is_some_and(|text| words == Some(text) || paste == Some(text)))
+        });
+        let awaiting_receipt = other_prompt
+            || awaiting_resend_frame
             || self.fill_pending(id)
             || self.owed.get(&id).is_some_and(|o| {
                 let Some(frame) = &o.frame else { return false };
@@ -9509,7 +9530,8 @@ impl Daemon {
         // A `/` command or a `!` line acked off the screen (T-876, T-894)
         // is the box's own, not a prompt: words still unsent stay so, and
         // a queued ask stays queued.
-        let command = self.owed.get(&id).is_some_and(|o| o.screen_acked);
+        let command =
+            self.owed.get(&id).is_some_and(|o| o.screen_acked && !(o.notice && o.agy_queued));
         // When our own words went in: a queued ask from after them is a
         // follow-up the ack must not take with it (T-894 review: a person
         // queued words behind a `/compact`, and its ack deleted them).
@@ -9543,7 +9565,7 @@ impl Daemon {
         // A person's prompt supersedes a bare brief or a refused crown ask.
         // A person's own saved words belong to their explicit resend.
         let confirmed = self.owed.get(&id).filter(|o| {
-            !waits_for_mod
+            !awaiting_receipt
                 && o.sent_at.is_some()
                 && if rec.kind == SessionKind::Codex {
                     o.codex_dispatch.is_none() && !codex_submit_unconfirmed
@@ -9551,7 +9573,7 @@ impl Daemon {
                     (command && words.is_none()) || matches_resend(o)
                 }
         });
-        let ask_entered = !waits_for_mod
+        let ask_entered = !awaiting_receipt
             && ahead.is_none()
             && self.owed.get(&id).is_some_and(|o| o.ask.is_some() && o.sent_at.is_some());
         let mut changed = !board_prompt
@@ -9575,9 +9597,11 @@ impl Daemon {
         // gone. A prompt that reaches the daemon before the pane's
         // `SessionStart` takes the ordinary ack: a stated limit. One entry
         // takes one of these branches, never two.
-        let ahead_of_launch = self.owed.get(&id).is_some_and(|o| {
-            o.parked.is_some() && o.next_press.is_some() && o.ack.word != Ack::CROWN_WAKE.word
-        }) && crate::agents::pastes(self.session_kind(id));
+        let ahead_of_launch = !other_prompt
+            && self.owed.get(&id).is_some_and(|o| {
+                o.parked.is_some() && o.next_press.is_some() && o.ack.word != Ack::CROWN_WAKE.word
+            })
+            && crate::agents::pastes(self.session_kind(id));
         if !command {
             let ahead_of_codex_brief = codex_submit_unconfirmed
                 && self.owed.get(&id).is_some_and(|o| {
@@ -9589,7 +9613,7 @@ impl Daemon {
                     || ahead_of_launch
                     || ahead_of_steer
                     || ahead_of_codex_brief
-                    || waits_for_mod,
+                    || awaiting_receipt,
             );
             // A prompt begins a turn of its own: only the notice's ack,
             // below, marks it as the notice's (T-1247).
@@ -9614,7 +9638,7 @@ impl Daemon {
                 &[],
             );
             changed = true;
-        } else if ahead_of_steer {
+        } else if ahead_of_steer && !other_prompt {
             self.drop_owed(id);
             changed = true;
         } else if ahead_of_launch {
@@ -9629,7 +9653,7 @@ impl Daemon {
                 self.control_unsent(id);
             }
             changed = true;
-        } else if waits_for_mod {
+        } else if awaiting_receipt {
             // Neither settled nor dropped: a person's prompt ahead of it.
         } else if let Some(owed) = self.drop_owed(id) {
             acked_owed = true;
@@ -9993,6 +10017,19 @@ impl Daemon {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
+            // A notice already sent to a live input can wait behind a turn.
+            // Its eventual hook still owns movement even after the ordinary paste timeout.
+            let o = &self.owed[&id];
+            if o.notice
+                && o.parked.is_none()
+                && o.sent_at.is_some()
+                && o.frame.as_ref().is_none_or(|frame| self.mod_frame_handed(id, frame))
+                && (!o.screen_acked || o.agy_queued)
+                && self.session_kind(id) != SessionKind::Codex
+            {
+                self.owed.get_mut(&id).expect("expired entry").expires = None;
+                continue;
+            }
             // A phone's frame withheld while the seat holds Remote Control
             // (T-1674, Carbon B4): the hold spends none of its clock.
             let frame = self.owed.get(&id).and_then(|o| o.frame.clone());
@@ -10080,7 +10117,12 @@ impl Daemon {
         let shells: Vec<(uuid::Uuid, String, u64, SessionKind)> = self
             .owed
             .iter()
-            .filter(|(_, o)| o.screen_acked && o.parked.is_none() && !o.awaits_agy_command())
+            .filter(|(_, o)| {
+                o.screen_acked
+                    && !(o.notice && o.agy_queued)
+                    && o.parked.is_none()
+                    && !o.awaits_agy_command()
+            })
             .filter_map(|(id, o)| {
                 let rec = self.board.session(*id)?;
                 Some((*id, rec.sid16(), o.screen_after + SHELL_RENDER_MS, rec.kind))
@@ -11849,6 +11891,12 @@ impl Daemon {
                 // board lets the crown send and the crown started this agent.
                 let held_because = self.crown_ask_hold(ticket, target, &seat);
                 let sends = held_because.is_none();
+                if sends
+                    && deliver.at_once()
+                    && matches!(seat, QueuedSeat::Pane(id) if self.merge_input_out(id))
+                {
+                    return Response::Err { message: PROMPT_WAITING.into() };
+                }
                 // A second ask while the first is out with the agent (T-938):
                 // refused, naming it, so a resend never puts a second copy in
                 // behind the board's back. One still on the queue is replaced.
@@ -18411,6 +18459,18 @@ impl Daemon {
             };
         }
         let branch = b.branch.clone();
+        // The automatic notice is one-shot. Hold its destination before moving Git.
+        if let Some(detail) = self.merge_input_wait(id, true) {
+            if (!by.is_human() || self.board.live_agent(id).is_some_and(|s| s.started_by.is_some()))
+                && self.merged_notice_wanted()
+            {
+                return Response::Merge {
+                    outcome: MergeOutcome::Refused,
+                    detail: detail.into(),
+                    notified: false,
+                };
+            }
+        }
         // Quiet-tickets rule (author): never merge under a working agent.
         // A CLAUDE — a shell is pinned `Running` for the life of its pane
         // (D15), and an ff-merge never touches the worktree it sits in
@@ -18424,19 +18484,6 @@ impl Daemon {
             return Response::Merge {
                 outcome: MergeOutcome::Refused,
                 detail: "sessions still working — wait for them to finish".into(),
-                notified: false,
-            };
-        }
-        // The notice is one-shot after the fast-forward. Wait before changing Git
-        // if this merge will notify a seat that still owns a hand delivery.
-        if self.hand_reserves_merge_pane(id)
-            && (!by.is_human() || self.board.live_agent(id).is_some_and(|s| s.started_by.is_some()))
-            && self.merged_notice_wanted()
-        {
-            return Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "hand answer is being delivered — the merge can run when input is free"
-                    .into(),
                 notified: false,
             };
         }
@@ -18623,6 +18670,9 @@ impl Daemon {
                 message: "this ticket requires a human to request a merge or rebase".into(),
             };
         }
+        if self.merge_input_wait(id, true).is_some() {
+            return Response::Err { message: PROMPT_WAITING.into() };
+        }
         if by.is_human() {
             self.train.hand_touched(id);
         }
@@ -18689,11 +18739,11 @@ impl Daemon {
         }
         // The turn that takes these words is a merge step: the crown is not
         // woken for it (T-469).
-        self.tag_owed(id, TurnAsk::Merge);
-        // The merged notice's turn moves no card (T-1247), whoever sent it.
-        if matches!(request, mesimon_core::command::MergeRequest::MergedNotice) {
-            if let Some(o) = self.owed.values_mut().find(|o| o.ticket == id) {
-                o.notice = true;
+        if let Some(o) = self.board.pane_target(id).and_then(|s| self.owed.get_mut(&s.id)) {
+            o.asked = Some(TurnAsk::Merge);
+            o.notice = matches!(request, mesimon_core::command::MergeRequest::MergedNotice);
+            if o.notice && o.sent.is_none() && o.parked.is_none() {
+                o.sent = Some(Parked { text, brief: false, title: false });
             }
         }
         // A delivered rebase ask is remembered against the base tip, by hand
@@ -18895,7 +18945,7 @@ impl Daemon {
         let Some(rec) = self.board.pane_target(ticket) else {
             return Err("no live agent session on this ticket — start or wake one first".into());
         };
-        if self.hand_input_reserved(rec.id) {
+        if self.hand_input_reserved(rec.id) || self.merge_input_out(rec.id) {
             self.refuse_before_keys(rec.id, ticket, PROMPT_WAITING);
             return Err(PROMPT_WAITING.into());
         }
@@ -19498,12 +19548,25 @@ impl Daemon {
             && self.board.pane_target(ticket).is_some_and(|s| self.hand_input_reserved(s.id))
     }
 
+    fn merge_input_out(&self, id: uuid::Uuid) -> bool {
+        self.owed.get(&id).is_some_and(|o| o.asked == Some(TurnAsk::Merge))
+    }
+
+    fn merge_input_wait(&self, ticket: ulid::Ulid, notice: bool) -> Option<&'static str> {
+        if notice && self.hand_reserves_merge_pane(ticket) {
+            Some("hand answer is being delivered — the merge can run when input is free")
+        } else if self.owed_on(ticket) {
+            Some("a prompt is being delivered — the merge can run when input is free")
+        } else {
+            None
+        }
+    }
+
     /// The ticket's seat as the train reads it, words owed included: the
     /// one reading the pass, the crown's hold and `get_ticket`'s merge share
     /// (T-809).
     pub(super) fn train_seat(&self, ticket: ulid::Ulid) -> mesimon_core::train::Seat {
-        let owed =
-            self.owed_on(ticket) || (self.train.notice() && self.hand_reserves_merge_pane(ticket));
+        let owed = self.merge_input_wait(ticket, self.train.notice()).is_some();
         mesimon_core::train::seat(&self.board, ticket, owed)
     }
 
@@ -19516,11 +19579,11 @@ impl Daemon {
         let conflict_asked = self.train.conflict_asked();
         let fused: std::collections::HashSet<ulid::Ulid> =
             self.train.fused_tickets().copied().collect();
-        let mut owed: std::collections::HashSet<ulid::Ulid> =
-            self.owed.values().map(|o| o.ticket).collect();
-        if self.train.notice() {
-            owed.extend(flags.keys().copied().filter(|&t| self.hand_reserves_merge_pane(t)));
-        }
+        let owed = flags
+            .keys()
+            .copied()
+            .filter(|&t| self.merge_input_wait(t, self.train.notice()).is_some())
+            .collect();
         let mut plan = mesimon_core::train::plan(&mesimon_core::train::Input {
             board: &self.board,
             flags: &flags,
@@ -20160,6 +20223,12 @@ impl Daemon {
             return Response::Err {
                 message: "external session — resume it to take over before sending a prompt".into(),
             };
+        }
+        if !queued
+            && !accept_plan
+            && self.board.pane_target(ticket).is_some_and(|s| self.merge_input_out(s.id))
+        {
+            return Response::Err { message: PROMPT_WAITING.into() };
         }
         // The ask field's tier pick (T-443) lands on the ticket before the
         // seat is read: an empty seat starts on it, a parked one wakes on
@@ -22236,7 +22305,7 @@ impl Daemon {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
-            if self.hand_input_reserved(id) {
+            if self.hand_input_reserved(id) || self.merge_input_out(id) {
                 return Response::Err {
                     message: format!("{PROMPT_WAITING} ∙ the words stay queued"),
                 };

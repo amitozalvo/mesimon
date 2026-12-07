@@ -932,7 +932,7 @@ impl Daemon {
                 return true;
             }
         }
-        if self.owed.get(&session).is_some_and(|o| !o.agy_queued) {
+        if self.owed.get(&session).is_some_and(|o| !o.agy_queued || o.notice) {
             return self.ack_owed(session, words);
         }
         let ask =

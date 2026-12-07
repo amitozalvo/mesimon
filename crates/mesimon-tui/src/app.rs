@@ -21247,11 +21247,10 @@ impl App {
         uploads: Vec<ulid::Ulid>,
         retry: Option<Mode>,
     ) -> Result<()> {
+        let agy = matches!(&purpose, InputPurpose::Prompt { target: AskTarget::Ticket(id), .. }
+            if self.board.pane_target(*id).is_some_and(|s| s.kind == SessionKind::Agy));
         let recovery = match &purpose {
-            InputPurpose::Prompt { target: AskTarget::Ticket(id), .. }
-                if retry.is_none()
-                    && self.board.pane_target(*id).is_some_and(|s| s.kind == SessionKind::Agy) =>
-            {
+            InputPurpose::Prompt { target: AskTarget::Ticket(_), .. } if retry.is_none() => {
                 Some(Mode::Input {
                     purpose: purpose.clone(),
                     buffer: EditBuffer::from_text(
@@ -21401,7 +21400,9 @@ impl App {
                 _ => String::new(),
             };
             if refused {
-                if let Some(mode) = recovery {
+                if let Some(mode) =
+                    recovery.filter(|_| agy || app.status == mesimon_core::command::PROMPT_WAITING)
+                {
                     app.recover_submission(mode);
                 }
                 app.shake(ticket);
@@ -24810,6 +24811,41 @@ mod tests {
             matches!(&app.write_recovery, Some(Mode::Input { buffer, .. }) if buffer.as_str() == "refused draft")
         );
         assert_eq!(app.status, "save refused");
+    }
+
+    #[test]
+    fn merge_delivery_busy_keeps_the_persons_draft_on_every_provider() {
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            for typing in [false, true] {
+                let (mut app, _, _) = app_with_session(kind, SessionState::Running, false);
+                app.screen = Screen::Ticket { ticket: app.board.sessions[0].ticket, rail_idx: 0 };
+                app.rich_keys = true;
+                let hold = hold_background(&mut app);
+                app.on_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+                app.on_paste("first line\nsecond line").unwrap();
+                app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+                if typing {
+                    app.on_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+                    app.on_paste("newer draft").unwrap();
+                }
+                hold.borrow_mut().replies.front_mut().unwrap().0 =
+                    Ok(Response::Err { message: mesimon_core::command::PROMPT_WAITING.into() });
+                release(&hold);
+                app.poll_submission().unwrap();
+                let recovered = if typing {
+                    assert!(
+                        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "newer draft")
+                    );
+                    app.write_recovery.as_ref()
+                } else {
+                    Some(&app.mode)
+                };
+                assert!(
+                    matches!(recovered, Some(Mode::Input { buffer, .. }) if buffer.as_str() == "first line\nsecond line"),
+                    "{kind:?}"
+                );
+            }
+        }
     }
 
     #[test]

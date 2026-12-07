@@ -11,6 +11,7 @@ recipient_log=root/(config['session']+'.rpc')
 paint_log=root/(config['session']+'.paint')
 side_input=root/(config['session']+'.side-input')
 receipt=None
+held_request=None
 thread=config['resume'] or ('synthetic-'+config['session'])
 state={'state':'idle','stop_reason':'unknown'}; turn=None; sequence=1
 last_turn=None; turn_number=0
@@ -94,6 +95,10 @@ while not stopping:
         mailbox.unlink()
         with recipient_log.open('a') as log:
             log.write(json.dumps(request)+'\n')
+        held_request=request
+        receipt={'id':request['id'],'outcome':'Pending'}
+    if held_request is not None and not instruction.get('hold_receipt'):
+        request,held_request=held_request,None
         action=request['action']
         if isinstance(action,dict) and 'Start' in action:
             turn='rpc-turn-'+request['id']

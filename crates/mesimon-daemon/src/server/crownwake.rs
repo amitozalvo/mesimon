@@ -2329,18 +2329,6 @@ impl Daemon {
             && self.forge.carries_pr(ticket)
     }
 
-    /// The words just pasted or parked on `ticket`'s claude were asked for
-    /// this reason: stamped on the owed entry, so its ack — the words
-    /// reaching the agent — is what marks the turn. The crown's ask wins
-    /// over a merge step on the same entry.
-    pub(super) fn tag_owed(&mut self, ticket: ulid::Ulid, ask: TurnAsk) {
-        if let Some(o) = self.owed.values_mut().find(|o| o.ticket == ticket) {
-            if o.asked.is_none() || ask.crown().is_some() {
-                o.asked = Some(ask);
-            }
-        }
-    }
-
     /// The owed words reached the agent: the turn now running is theirs.
     pub(super) fn mark_turn(&mut self, ticket: ulid::Ulid, ask: TurnAsk) {
         self.hand_new_ask(ticket, ask);

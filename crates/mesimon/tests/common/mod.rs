@@ -1143,8 +1143,24 @@ impl Harness {
 
     /// A turn's first half: `UserPromptSubmit`, then running.
     pub fn prompt_turn(&self, c: &mut TestClient, sid: uuid::Uuid) {
-        let hook_sock = self.paths.hook_sock();
-        hook_send(&hook_sock, &sid.to_string(), "UserPromptSubmit", r#"{"prompt":"go"}"#);
+        self.prompt_turn_with(c, sid, "go");
+    }
+
+    /// A shell recording stub keeps the launch title on stdin until Enter.
+    /// Finish that fixture line when simulating its first turn, before a
+    /// later board delivery whose submit hook must report the actual words.
+    pub fn submit_stub_line(&self, sid: uuid::Uuid) {
+        let target = sid.simple().to_string();
+        assert!(tmux(&self.paths.tmux_sock())
+            .args(["send-keys", "-t", &target[..16], "Enter"])
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    pub fn prompt_turn_with(&self, c: &mut TestClient, sid: uuid::Uuid, words: &str) {
+        let body = serde_json::json!({"prompt": words}).to_string();
+        hook_send(&self.paths.hook_sock(), &sid.to_string(), "UserPromptSubmit", &body);
         c.await_state(sid, "running", |s| *s == SessionState::Running);
     }
 

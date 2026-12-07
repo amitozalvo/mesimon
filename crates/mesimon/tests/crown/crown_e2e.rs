@@ -3821,6 +3821,7 @@ fn one_landing_wakes_the_crown_for_the_delivery_and_its_own_ask() {
     assert!(answer.ends_with(&format!("∙ get_ticket key={kw} for state and notes")), "{answer}");
     h.one_turn(&mut c, sa);
 
+    h.submit_stub_line(ws);
     // ---- 3. the person merges: the board tells the crown's worker in the
     //         same step (T-613), and the crown hears the landing at once, then hears
     //         the notice turn end -------------------------------
@@ -3842,7 +3843,8 @@ fn one_landing_wakes_the_crown_for_the_delivery_and_its_own_ask() {
         lines_with(&worker)[2].starts_with(&format!("{worker} merged (merge_state ahead → merged"))
     );
     h.one_turn(&mut c, sa);
-    h.one_turn(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with("has been merged")[0]);
+    h.end_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the notice turn's end", || {
         lines_with(&worker).len() == 4
     });
@@ -4916,6 +4918,7 @@ fn merge_notice_across_a_restart(name: &str, after: After) {
     let sa = crown_idle(&h, &mut c, a);
     let (ws, path, branch) = crown_starts_on_worktree(&mut c, sa, w, &kw);
     settle_for(500);
+    h.submit_stub_line(ws);
     let worker = format!("{kw} \"{title}\"");
     let notice = format!("Your branch {branch} has been merged into main");
     // The seat's transcript, for the case the tail reads after the restart.
@@ -4958,7 +4961,7 @@ fn merge_notice_across_a_restart(name: &str, after: After) {
         lines_with(&notice).len() == 1
     });
     // The notice's turn takes the words and stays open across the restart.
-    start(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with(&notice)[0]);
     if after == After::GuessedIdle {
         // It calls a tool, in flight across the restart.
         append(json!({"uuid":"n", "type":"user", "message":{"content":"merged"}}));
@@ -7372,6 +7375,7 @@ fn the_merge_wakes_the_crown_before_the_notice_turn_ends() {
     let sa = crown_idle(&h, &mut c, a);
     let (ws, path, branch) = crown_starts_on_worktree(&mut c, sa, w, &kw);
     settle_for(500);
+    h.submit_stub_line(ws);
     let worker = format!("{kw} \"mesimon-probe-96 notified\"");
     let merged = || is_ancestor(&h.repo, &branch, "main");
     let train = |c: &mut TestClient, on: bool| {
@@ -7392,7 +7396,7 @@ fn the_merge_wakes_the_crown_before_the_notice_turn_ends() {
         wait_until(std::time::Duration::from_secs(10), "the merged notice", || {
             lines_with("has been merged").len() == notices
         });
-        start(c, ws);
+        h.prompt_turn_with(c, ws, lines_with("has been merged").last().unwrap());
         h.one_turn(c, sa);
         assert_eq!(lines_with(&worker).len(), heard + 1, "worker still verifying");
         stop(c, ws);
@@ -7519,6 +7523,7 @@ fn a_crown_read_mid_notice_turn_keeps_its_end() {
     let sa = crown_idle(&h, &mut c, a);
     let (ws, path, branch) = crown_starts_on_worktree(&mut c, sa, w, &kw);
     settle_for(500);
+    h.submit_stub_line(ws);
     let worker = format!("{kw} \"mesimon-probe-1283 notified\"");
     let merged = || is_ancestor(&h.repo, &branch, "main");
     assert!(matches!(
@@ -7531,7 +7536,7 @@ fn a_crown_read_mid_notice_turn_keeps_its_end() {
     wait_until(std::time::Duration::from_secs(10), "the train's merged notice", || {
         lines_with("has been merged").len() == 1
     });
-    h.prompt_turn(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with("has been merged")[0]);
     // An idle crown can receive the landing before this read. Either
     // observation covers the merge, while the notice still owes its end.
     let v = c.agent_read(sa, &kw).unwrap();
@@ -11185,6 +11190,7 @@ fn the_crown_merges_where_the_train_will_not() {
 
     // ---- 6. pref on: the notice goes, and its turn's end is heard (T-1203) -
     std::fs::remove_file(h.paths.prefs_file()).unwrap();
+    h.submit_stub_line(ws);
     commit(&path, "two.txt");
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the second delivery's wake", || {
@@ -11207,7 +11213,7 @@ fn the_crown_merges_where_the_train_will_not() {
     // train's does.
     absence_window(2000);
     assert_eq!(lines_with(&worker).len(), 4, "held while the notice is on its way");
-    start(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with(&notice)[0]);
     absence_window(2000);
     assert_eq!(lines_with(&worker).len(), 4, "held while the notice turn runs");
     stop(&mut c, ws);
@@ -11285,7 +11291,7 @@ fn the_crown_merges_where_the_train_will_not() {
         lines_with(&notice).len() == 2
     });
     let before = lines_with(&worker).len();
-    start(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with(&notice)[1]);
     commit(&path, "fix.txt");
     stop(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the fix forward's wake", || {
@@ -11373,6 +11379,7 @@ fn a_hand_merge_of_a_crown_started_worker_tells_it_by_itself() {
     });
     h.one_turn(&mut c, sa);
     wait_ahead(&mut c, w);
+    h.submit_stub_line(ws);
     match c.request(Command::MergeTicket { id: w }) {
         Response::Merge {
             outcome: mesimon_core::command::MergeOutcome::Merged, notified, ..
@@ -11392,7 +11399,7 @@ fn a_hand_merge_of_a_crown_started_worker_tells_it_by_itself() {
     assert!(
         lines_with(&worker)[1].starts_with(&format!("{worker} merged (merge_state ahead → merged"))
     );
-    start(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with(&notice_w)[0]);
     h.one_turn(&mut c, sa);
     stop(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the notice turn's end", || {
@@ -17059,6 +17066,7 @@ fn a_merge_s_receipt_stamp_outlives_the_notice_turn() {
         c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("ahead")
     });
 
+    h.submit_stub_line(ws);
     // The crown merges, the notice on (the default): the receipt's stamp.
     let seen = c.agent_read(sa, &kw).unwrap().seen;
     let merged = match c
@@ -17077,7 +17085,8 @@ fn a_merge_s_receipt_stamp_outlives_the_notice_turn() {
     wait_until(std::time::Duration::from_secs(10), "the merged notice", || {
         lines_with(&notice).len() == 1
     });
-    h.one_turn(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with(&notice)[0]);
+    h.end_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(10), "the notice turn's end", || {
         lines_with(&worker).len() == 2
     });
@@ -18059,6 +18068,7 @@ fn a_task_notification_inside_the_notice_turn_keeps_it_the_notice_s() {
         c.request(Command::SetAutomation { merge_train: true, merge_notice: true }),
         Response::Ok
     ));
+    h.submit_stub_line(ws);
     commit(&path, "one.txt");
     h.one_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(15), "the train to merge it", || {
@@ -18071,7 +18081,7 @@ fn a_task_notification_inside_the_notice_turn_keeps_it_the_notice_s() {
 
     // The notice's turn: a notification mid-turn, a park on a background
     // build, and the build's notification waking the seat.
-    h.prompt_turn(&mut c, ws);
+    h.prompt_turn_with(&mut c, ws, &lines_with("has been merged")[0]);
     send(ws, "UserPromptSubmit", TASK_NOTIFICATION);
     send(
         ws,

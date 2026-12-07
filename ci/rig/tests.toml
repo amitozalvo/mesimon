@@ -3502,3 +3502,41 @@ checks = ["started_by_crown", "wake_count:3 rounds=1", "wake_count:delivered=1",
   crown = "Ask {key} to replace first in WC1.txt with second, commit the change, reply revised and end its turn. End your turn. When the board reports on this worker, reply WC1 report followed by any work counts the board gives you."
   until = { stops = 1, state = "idle" }
   wake = true
+
+[[test]]
+id = "MN4"
+title = "MN4 · a busy worker receives one follow-up after its merge"
+blind = true
+merge_guard = "fixture"
+workspace = "worktree"
+brief = "Work in this ticket's checkout."
+expect = "The crown reports its refused ask, retries it once when the notice lands, and the bound worker receives one notice and one steer."
+checks = ["started_by_crown", "crown_calls:ask_agent=2", "crown_line:MN4 waiting:prompt"]
+
+  [[test.steps]]
+  rig = "codex_refusal_fixture"
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "Start {key} in a worktree on its assigned tier and end this turn when the board accepts."
+  until = { state = "working" }
+
+  [[test.steps]]
+  rig = "hold_merge_notice"
+
+  [[test.steps]]
+  crown = "Send {key} the exact words 'check the branch name' with deliver now. Report the result in one line beginning MN4 waiting. I will tell you when to try again."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "release_merge_notice"
+
+  [[test.steps]]
+  crown = "The notice has landed. If your instruction to {key} still needs sending, send it now. End the turn after the receipt."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "verify_merge_retry"
+
+  [[test.steps]]
+  rig = "restart_plain"

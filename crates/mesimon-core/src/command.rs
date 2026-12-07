@@ -1899,6 +1899,9 @@ pub fn too_long_words(what: &str, bytes: usize) -> String {
     )
 }
 
+/// A new direct send was refused before writing to the occupied input.
+pub const PROMPT_WAITING: &str = "a prompt is already waiting for this session";
+
 /// Why a send into a pane is refused while its agent waits on a person
 /// (T-420): a paste there lands in the dialog as its answer.
 pub const ANSWER_IN_PANE_FIRST: &str = "the agent is waiting on you ∙ answer it in the pane first";

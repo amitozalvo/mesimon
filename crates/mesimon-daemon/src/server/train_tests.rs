@@ -151,3 +151,443 @@ fn the_pass_waits_for_the_look_at_a_branch_just_off_its_rebase_turn() {
     drop(d);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Exercise the public writer commands against one disposable Git target. A held
+/// receipt is released explicitly, independently of the other sender's reply.
+mod merge_delivery {
+    use super::*;
+    use mesimon_core::command::MergeRequest;
+    use mesimon_core::prompts::AgentPrompt;
+    use queued_person_push_tests::{daemon, worker_ticket};
+
+    #[derive(Debug, Copy, Clone, PartialEq)]
+    enum Input {
+        Hooks,
+        Mod,
+        Codex,
+    }
+    use Input::*;
+
+    struct Fixture {
+        d: Daemon,
+        _dir: tempfile::TempDir,
+        _arm: Option<Arc<Mutex<UnixStream>>>,
+        id: ulid::Ulid,
+        worker: uuid::Uuid,
+        crown: uuid::Uuid,
+        input: Input,
+        frames: Vec<String>,
+        base: String,
+        tip: String,
+    }
+
+    impl Fixture {
+        fn new(input: Input, train: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, sid, _rx) = daemon(dir.path());
+            let repo = d.paths.repo_root.clone();
+            crate::testrepo::init(&repo, "a", "initial");
+            let base = worktree::branch_tip(&repo, "main");
+            crate::testrepo::run(&repo, &["checkout", "-qb", "topic"]);
+            crate::testrepo::commit(&repo, "b", "delivered", "deliver");
+            let tip = worktree::branch_tip(&repo, "topic");
+            crate::testrepo::run(&repo, &["checkout", "-q", "main"]);
+            let owner = ulid::Ulid::new();
+            let seat = &mut d.board.sessions[0];
+            let (id, worker) = (seat.ticket, seat.id);
+            seat.confidence = Confidence::High;
+            seat.started_by = Some(owner);
+            seat.observation_hold = false;
+            let mut crown_seat = seat.clone();
+            crown_seat.id = uuid::Uuid::new_v4();
+            crown_seat.ticket = owner;
+            let crown = crown_seat.id;
+            match input {
+                Hooks => {
+                    d.backend
+                        .spawn(
+                            &sid,
+                            &repo,
+                            &["/bin/sh".into(), "-c".into(), "exec cat > received".into()],
+                        )
+                        .unwrap();
+                }
+                Mod => {
+                    seat.road = Road::Mod;
+                    seat.pane_key = Some("100:%1".into());
+                    d.mod_next(worker, None, Some("100:%1".into()), vec!["submit".into()]);
+                }
+                Codex => seat.kind = SessionKind::Codex,
+            }
+            d.board.sessions.push(crown_seat);
+            let mut card = worker_ticket(owner, "IN PROGRESS", "b");
+            card.short_key = "T-2".into();
+            d.board.tickets.extend([card, worker_ticket(id, "REVIEW", "a")]);
+            d.board.crown = Some(owner);
+            d.board.crown_mode = CrownMode::Autonomous;
+            d.board.merge_into = MergeInto::Main;
+            d.base_branch = Some("main".into());
+            d.board.prompts.set(AgentPrompt::Merged, Some("M receipt".into()));
+            d.worktrees.insert(
+                id,
+                Binding::new(
+                    dir.path().join("worker"),
+                    "topic".into(),
+                    base.clone(),
+                    tip.clone(),
+                    BindingStatus::Attached,
+                ),
+            );
+            d.wt_agg.insert(
+                id,
+                worktree::Aggregate {
+                    ahead: 1,
+                    tip: tip.clone(),
+                    base_tip: base.clone(),
+                    ..Default::default()
+                },
+            );
+            d.queued.clear();
+            let arm = train.then(|| {
+                let (socket, _peer) = UnixStream::pair().unwrap();
+                let client = Arc::new(Mutex::new(socket));
+                d.train.arm(&client, true);
+                client
+            });
+            Self {
+                d,
+                _dir: dir,
+                _arm: arm,
+                id,
+                worker,
+                crown,
+                input,
+                frames: Vec::new(),
+                base,
+                tip,
+            }
+        }
+
+        fn direct(&mut self, ask: bool) -> Response {
+            if ask {
+                let seen = Some(self.d.seen_token(self.id));
+                self.d.handle_agent(
+                    self.crown,
+                    Command::AgentAskTicket {
+                        key: "T-1".into(),
+                        text: "A receipt".into(),
+                        seen,
+                        plan: false,
+                        deliver: Deliver::Now,
+                        expect_secs: Some(60),
+                    },
+                )
+            } else {
+                self.d.prompt_session(self.id, "P receipt".into(), false, false, false, false, None)
+            }
+        }
+
+        fn merge(&mut self, ask: bool, busy: bool) {
+            let waiting = "a prompt is being delivered — the merge can run when input is free";
+            if self._arm.is_some() {
+                assert_eq!(self.d.train_pass(), !busy, "train action");
+                assert!(self.d.train.refusal(self.id, &self.tip, &self.base).is_none());
+            } else if ask {
+                let r = self.d.handle_agent(
+                    self.crown,
+                    Command::AgentMergeTicket {
+                        key: "T-1".into(),
+                        seen: Some(self.d.seen_token(self.id)),
+                    },
+                );
+                if busy {
+                    assert!(
+                        matches!(&r, Response::Err { message } if message == &format!("T-1: {waiting}")),
+                        "{r:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(&r, Response::AgentMerged { notice, .. } if notice == "sent"),
+                        "{r:?}"
+                    );
+                }
+            } else {
+                let r = self.d.hand_merge(self.id);
+                if busy {
+                    assert!(
+                        matches!(&r, Response::Merge { outcome: MergeOutcome::Refused, detail, notified: false } if detail == waiting),
+                        "{r:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(
+                            r,
+                            Response::Merge { outcome: MergeOutcome::Merged, notified: true, .. }
+                        ),
+                        "{r:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                worktree::branch_tip(&self.d.paths.repo_root, "main"),
+                if busy { &self.base } else { &self.tip }.as_str()
+            );
+        }
+
+        fn take_frame(&mut self) {
+            if self.input == Mod {
+                let frame = self.d.owed[&self.worker].frame.clone().unwrap();
+                let pane = self.d.board.session(self.worker).unwrap().pane_key.clone();
+                let next = self.d.mod_next(
+                    self.worker,
+                    None,
+                    pane.clone(),
+                    vec!["submit".into(), "fill".into()],
+                );
+                let Response::ModFrames { frames } = next else {
+                    panic!("expected frame: {next:?}")
+                };
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0]["id"], frame);
+                self.frames.push(frames[0]["text"].as_str().unwrap().to_owned());
+                self.d.mod_next(
+                    self.worker,
+                    Some(frame),
+                    pane,
+                    vec!["submit".into(), "fill".into()],
+                );
+                assert!(self.d.owed[&self.worker].taken);
+            }
+        }
+
+        fn receipt(&mut self, words: &str) {
+            // Codex has a bound dispatch acknowledgment instead of a text hook.
+            if self.input == Codex {
+                let o = self.d.owed.get_mut(&self.worker).unwrap();
+                assert_eq!(o.parked.take().unwrap().text, words);
+                o.sent_at = Some(now_ms());
+                self.d.board.sessions[0].observation_hold = false;
+            }
+            if self.input == Mod {
+                let o = &self.d.owed[&self.worker];
+                assert_eq!(o.sent.as_ref().unwrap().text, words);
+                self.d.on_mod_submit(
+                    self.worker,
+                    &HookFrame {
+                        session: self.worker.to_string(),
+                        pane: self.d.board.sessions[0].pane_key.clone(),
+                        road: Road::Mod,
+                        event: "ModSubmit".into(),
+                        reason: o.frame.clone(),
+                        payload: serde_json::json!({"outcome": "entered"}),
+                    },
+                );
+            }
+            self.d.settle_prompt(
+                self.worker,
+                (self.input != Codex).then_some(words),
+                words == "M receipt",
+            );
+            assert!(!self.d.owed.contains_key(&self.worker), "{words}");
+        }
+
+        fn rows(&mut self, word: &str) -> usize {
+            self.d.feed.flush().unwrap();
+            std::fs::read_to_string(self.d.paths.activity_log())
+                .unwrap()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter(|r| r["cmd"] == word)
+                .count()
+        }
+    }
+
+    fn orders(input: Input, ask: bool, notice_first: bool, train: bool) {
+        let mut f = Fixture::new(input, train);
+        let words = if ask { "A receipt" } else { "P receipt" };
+        let landed = if train { "merge_train_notice_landed" } else { "merge_notice_landed" };
+        let direct = if ask { "queued_ask_delivered" } else { "prompt_submitted" };
+        if notice_first {
+            f.merge(ask, false);
+            f.take_frame();
+            let delivery = f.d.owed[&f.worker].receipt_id;
+            let r = f.direct(ask);
+            assert!(matches!(&r, Response::Err { message } if message == PROMPT_WAITING), "{r:?}");
+            assert!(f.d.queued.is_empty() && f.d.crown_asks.is_empty());
+            assert_eq!(f.rows("ask_agent"), 0);
+            assert_eq!(f.rows(landed), 0);
+            assert_eq!(f.d.owed[&f.worker].receipt_id, delivery);
+            f.receipt("M receipt");
+            assert_eq!((f.rows(landed), f.rows(direct)), (1, 0));
+            assert!(f.d.notice_turns.contains(&f.worker));
+            if input != Codex {
+                f.d.board.sessions[0].state = SessionState::Running;
+            }
+            let r = f.direct(ask);
+            assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+            f.take_frame();
+            f.receipt(words);
+        } else {
+            let r = f.direct(ask);
+            assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+            f.take_frame();
+            let delivery = f.d.owed[&f.worker].receipt_id;
+            f.merge(ask, true);
+            assert_eq!(f.d.owed[&f.worker].receipt_id, delivery);
+            assert_eq!((f.rows(landed), f.rows(direct)), (0, 0));
+            f.receipt(words);
+            assert_eq!((f.rows(landed), f.rows(direct)), (0, 1));
+            if ask {
+                assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "handed");
+            }
+            assert!(!f.d.notice_turns.contains(&f.worker));
+            f.merge(ask, false);
+            f.take_frame();
+            f.receipt("M receipt");
+        }
+        assert_eq!((f.rows(landed), f.rows(direct)), (1, 1));
+        assert_eq!(f.rows("crown_wake_unconfirmed"), 0);
+        if ask {
+            assert_eq!(f.d.crown_asks[&f.id].len(), 1);
+            assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "handed");
+            f.d.turn_ended(f.id, true);
+            assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "taken");
+        }
+        if input == Mod {
+            let expected = if notice_first { ["M receipt", words] } else { [words, "M receipt"] };
+            assert_eq!(f.frames, expected);
+        }
+        if input == Hooks {
+            let expected = if notice_first {
+                format!("M receipt\n{words}\n")
+            } else {
+                format!("{words}\nM receipt\n")
+            };
+            let path = f.d.paths.repo_root.join("received");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+        }
+    }
+
+    macro_rules! order {
+        ($name:ident, $input:ident, $ask:expr, $first:expr, $train:expr) => {
+            #[test]
+            fn $name() {
+                orders($input, $ask, $first, $train);
+            }
+        };
+    }
+    order!(am_hooks, Hooks, true, false, false);
+    order!(ma_hooks, Hooks, true, true, false);
+    order!(pm_hooks, Hooks, false, false, false);
+    order!(mp_hooks, Hooks, false, true, false);
+    order!(am_mod, Mod, true, false, false);
+    order!(ma_mod, Mod, true, true, false);
+    order!(pm_mod, Mod, false, false, false);
+    order!(mp_mod, Mod, false, true, false);
+    order!(am_codex, Codex, true, false, false);
+    order!(ma_codex, Codex, true, true, false);
+    order!(pm_codex, Codex, false, false, false);
+    order!(mp_codex, Codex, false, true, false);
+    order!(train_am, Mod, true, false, true);
+    order!(train_ma, Mod, true, true, true);
+    order!(train_pm, Mod, false, false, true);
+    order!(train_mp, Mod, false, true, true);
+
+    #[test]
+    fn other_hook_cannot_take_the_notice() {
+        let mut f = Fixture::new(Hooks, false);
+        f.d.board.prompts.set(AgentPrompt::Merged, Some("line one\nline two".into()));
+        f.merge(false, false);
+        f.d.settle_owed(now_ms() + INFLIGHT_MS + 1);
+        f.d.ack_owed(f.worker, Some("from the pane"));
+        assert!(f.d.owed.contains_key(&f.worker));
+        assert_eq!(f.rows("merge_notice_landed"), 0);
+        f.d.ack_owed(f.worker, Some("<pasted_content>\nline one\nline two\n</pasted_content>"));
+        assert_eq!(f.rows("merge_notice_landed"), 1);
+    }
+
+    #[test]
+    fn agy_queued_notice_waits_for_its_own_first_invocation() {
+        let mut f = Fixture::new(Hooks, false);
+        f.merge(false, false);
+        let r = &mut f.d.board.sessions[0];
+        r.kind = SessionKind::Agy;
+        r.pane_key = Some("100:%1".into());
+        r.agy_conversation_id = Some("original".into());
+        f.d.owed.get_mut(&f.worker).unwrap().agy_entered_during_turn(false);
+        for (iteration, words, landed) in
+            [(1, "M receipt", 0), (0, "personal prompt", 0), (0, "M receipt", 1)]
+        {
+            f.d.on_hook(HookFrame {
+                session: f.worker.to_string(), road: Road::Hooks, event: crate::agents::agy::PRE_INVOCATION.into(),
+                pane: Some("100:%1".into()), reason: None,
+                payload: serde_json::json!({"conversationId":"original", "invocationNum":iteration, "lastUserInput":words}),
+            });
+            assert_eq!(f.rows("merge_notice_landed"), landed);
+            assert_eq!(f.d.owed.contains_key(&f.worker), landed == 0);
+        }
+    }
+
+    #[test]
+    fn post_fill_held_ask_and_manual_notice_wait() {
+        let mut f = Fixture::new(Mod, false);
+        let sid = f.d.board.sessions[0].sid16();
+        f.d.backend.spawn(&sid, &f.d.paths.repo_root, &["/bin/cat".into()]).unwrap();
+        // A manual notice may steer a running worker after the person's merge.
+        f.d.board.sessions[0].state = SessionState::Running;
+        let pane = f.d.board.sessions[0].pane_key.clone();
+        f.d.mod_next(f.worker, None, pane.clone(), vec!["submit".into(), "fill".into()]);
+        let r =
+            f.d.merge_to_agent(f.id, MergeRequest::MergedNotice, &Principal::Local, Ack::PROMPT);
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        let frame = f.d.owed[&f.worker].frame.clone().unwrap();
+        assert!(f.d.owed[&f.worker].fill == Some(FillKey::Enter));
+        f.take_frame();
+        f.d.on_mod_fill(
+            f.worker,
+            &HookFrame {
+                session: f.worker.to_string(),
+                pane,
+                road: Road::Mod,
+                event: "ModFill".into(),
+                reason: Some(frame),
+                payload: serde_json::json!({"outcome": "filled"}),
+            },
+        );
+        assert!(f.d.owed[&f.worker].filled);
+        assert!(!f.d.mod_words_owed(f.worker));
+        let queue = |d: &mut Daemon, deliver| {
+            d.handle_agent(
+                f.crown,
+                Command::AgentAskTicket {
+                    key: "T-1".into(),
+                    seen: Some(d.seen_token(f.id)),
+                    text: "queued first".into(),
+                    plan: false,
+                    deliver,
+                    expect_secs: None,
+                },
+            )
+        };
+        assert!(matches!(queue(&mut f.d, Deliver::Idle), Response::AgentAsked { .. }));
+        let original = f.d.crown_asks[&f.id][0].id;
+        let r = f.d.dispatch_queued_ask(f.id);
+        assert!(
+            matches!(&r, Response::Err { message } if message.ends_with(" ∙ the words stay queued")),
+            "{r:?}"
+        );
+        assert!(matches!(queue(&mut f.d, Deliver::Immediately), Response::Err { .. }));
+        assert!(matches!(f.direct(true), Response::Err { .. }));
+        assert!(matches!(f.direct(false), Response::Err { .. }));
+        assert_eq!(f.d.queued[0].text, "queued first");
+        assert_eq!(f.d.crown_asks[&f.id].len(), 1);
+        assert_eq!(f.d.crown_asks[&f.id][0].id, original);
+        assert!(f.d.crown_expects.is_empty());
+        for req in [MergeRequest::MergedNotice, MergeRequest::Rebase] {
+            assert!(matches!(
+                f.d.merge_to_agent(f.id, req, &Principal::Local, Ack::PROMPT),
+                Response::Err { .. }
+            ));
+        }
+    }
+}

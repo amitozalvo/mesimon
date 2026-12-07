@@ -61278,3 +61278,30 @@ Claude reviewers alone (`20261207T233253Z-20b38cc6`). The required provider
 family remains the caller's choice. On the Claude wire, Opus 5.5/high saw
 zero waiting before the first ask, one waiting on both board and keyed reads,
 and one waiting before the successful replacement (`20261208-013319`).
+## A merge notice and a direct send keep separate receipts (T-1742)
+
+A crown could get `sent_now` for an ask, fast-forward the same worker’s branch and then
+see the ask become unconfirmed. Its hook could credit the merge notice. In the reverse
+order the notice lost its turn marker. A person’s direct prompt and a train-first notice
+had the same failure. The recorded inputs on hooks were two separate submissions.
+
+A notifying merge checks outstanding input before moving Git. The train uses the same
+check when deciding which ticket to take, so transient input cannot poison its Git-refusal
+cache. The worker’s notice or rebase request reserves its input through receipt. A
+direct person prompt keeps its draft on a busy refusal. A refused autonomous now-ask
+creates no ask, expectation or queue entry. A person’s release of an already queued
+ask keeps that entry. An idle ask can still wait, and a person can steer after the input
+receipt while the worker is still running. A notice from the manual second merge step
+uses the same guard. Notice-off merges retain their existing behavior.
+
+Claude’s bridge taking Submit or reporting Fill does not establish that the corresponding
+prompt hook arrived. Compare the notice’s words, including Claude’s multiline paste
+envelope. A normal agy Enter queued during a turn waits for its own invocation. Bound
+Codex uses its native receipt. The regression fixtures release each input separately
+and inspect Git, the native stream, both replies, the feed and the ask ledger.
+
+A hard crash between the fast-forward and notice publication can still lose the notice.
+A handover during a notice turn can lose its in-memory movement marker. Neither reproduced
+collision required a restart. T-1793 retains the other four sender pairs and the
+partial paste/Enter failure. The live MN4 crown case exercises a busy refusal and an
+explicit retry into the running worker.

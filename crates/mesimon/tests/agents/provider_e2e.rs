@@ -3204,3 +3204,159 @@ fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
         "{typed:?}"
     );
 }
+
+/// Hold the actual bound worker's receipt. The daemon, Git refs, crown
+/// commands and input mailbox all remain live while the second caller acts.
+#[test]
+fn bound_merge_notice_and_direct_input_keep_their_own_receipts() {
+    for (ask, notice_first) in [(true, false), (true, true), (false, false), (false, true)] {
+        bound_merge_order(ask, notice_first);
+    }
+}
+
+fn bound_merge_order(ask: bool, notice_first: bool) {
+    use mesimon_core::command::MergeOutcome;
+    let Some(h) =
+        Fixture::boot_configured("bound-merge-order", false, &[("MESIMON_WT_REFRESH_TICKS", "2")])
+    else {
+        return;
+    };
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let desk = ticket(&mut c, "coordinator", None);
+    let crown = c.spawn_claude(desk);
+    h.codex_ready(&mut c, crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: desk }), Response::Ok));
+    h.control(crown, json!({"state":{"state":"running"},"turn_id":"crown-active"}));
+    c.await_state(crown, "crown in turn", |s| *s == SessionState::Running);
+    let worker = ticket(&mut c, "worker", None);
+    assert!(matches!(c.crown_start(crown, "T-2", "worktree"), Response::AgentStarted { .. }));
+    wait_until(Duration::from_secs(15), "worker seated", || c.board().live_agent(worker).is_some());
+    let id = c.board().live_agent(worker).unwrap().id;
+    h.codex_ready(&mut c, id);
+    wait_until(Duration::from_secs(12), "launch brief submitted", || submits(&h, id) == 1);
+    h.control(id, json!({"state":{"state":"running"},"turn_id":"initial"}));
+    c.await_state(id, "brief started", |s| *s == SessionState::Running);
+    let hold = json!({"state":{"state":"idle","stop_reason":"end_turn"},
+        "bound_input":true, "consume_rpc":true, "hold_receipt":true});
+    h.control(id, hold.clone());
+    c.await_state(id, "worker idle", |s| {
+        matches!(s, SessionState::Idle { stop_reason: StopReason::EndTurn })
+    });
+    assert!(matches!(
+        c.request(Command::SetAgentPrompt {
+            which: mesimon_core::prompts::AgentPrompt::Merged,
+            text: Some("M receipt".into())
+        }),
+        Response::Ok
+    ));
+    let base = git(&h.repo, &["rev-parse", "HEAD"]);
+    let cwd = PathBuf::from(session(&mut c, id).cwd);
+    commit(&cwd, "delivered.txt");
+    wait_until(Duration::from_secs(15), "ahead", || {
+        c.agent_read(crown, "T-2").unwrap().merge_state.as_deref() == Some("ahead")
+    });
+    let feed = h.paths.activity_log();
+    let mark = std::fs::read_to_string(&feed).unwrap_or_default().len();
+    let count = |name: &str| {
+        std::fs::read_to_string(&feed)
+            .unwrap_or_default()
+            .get(mark..)
+            .unwrap_or("")
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["cmd"] == name && v["ticket"] == worker.to_string())
+            .count()
+    };
+    let words = if ask { "A receipt" } else { "P receipt" };
+    let direct = |c: &mut TestClient| {
+        if ask {
+            c.crown_ask(crown, "T-2", words, Deliver::Now, None)
+        } else {
+            c.prompt(worker, words)
+        }
+    };
+    let merge = |c: &mut TestClient| {
+        if ask {
+            let seen = c.agent_read(crown, "T-2").unwrap().seen;
+            c.send(
+                Principal::Agent { session: crown },
+                Command::AgentMergeTicket { key: "T-2".into(), seen },
+            )
+        } else {
+            c.request(Command::MergeTicket { id: worker })
+        }
+    };
+    let send = |c: &mut TestClient, notice| {
+        let r = if notice { merge(c) } else { direct(c) };
+        let accepted = match &r {
+            Response::AgentMerged { notice, .. } => notice == "sent",
+            Response::Merge { outcome: MergeOutcome::Merged, notified, .. } => *notified,
+            Response::AgentAsked { road, .. } => {
+                *road == Some(mesimon_core::command::AskRoad::SentNow)
+            }
+            Response::Ok => true,
+            _ => false,
+        };
+        assert!(accepted, "{r:?}");
+    };
+    let log = h.owner.dir.join(format!("{id}.rpc"));
+    let rpc = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["action"].clone())
+            .collect::<Vec<_>>()
+    };
+    send(&mut c, notice_first);
+    wait_until(Duration::from_secs(10), "one native request with receipt held", || {
+        rpc().len() == 1
+    });
+    let first = if notice_first { "M receipt" } else { words };
+    assert_eq!(rpc()[0]["Start"]["text"], first);
+    if notice_first {
+        let r = direct(&mut c);
+        assert!(
+            matches!(&r,Response::Err {message} if message == mesimon_core::command::PROMPT_WAITING),
+            "{r:?}"
+        );
+        assert!(c.agent_read(crown, "T-2").unwrap().asked.is_none());
+    } else {
+        let r = merge(&mut c);
+        assert!(
+            matches!(
+                r,
+                Response::Err { .. } | Response::Merge { outcome: MergeOutcome::Refused, .. }
+            ),
+            "{r:?}"
+        );
+        assert_eq!(git(&h.repo, &["rev-parse", "HEAD"]), base);
+    }
+    let landed = "merge_notice_landed";
+    let accepted = if ask { "queued_ask_delivered" } else { "prompt_submitted" };
+    assert_eq!((count(landed), count(accepted)), (0, 0));
+    h.control(id, json!({"bound_input":true,"consume_rpc":true}));
+    c.await_state(id, "first input opens a turn", |s| *s == SessionState::Running);
+    wait_until(Duration::from_secs(8), "only first receipt", || {
+        count(if notice_first { landed } else { accepted }) == 1
+    });
+    assert_eq!(count(if notice_first { accepted } else { landed }), 0);
+    assert_eq!(rpc().len(), 1);
+    if !notice_first {
+        h.control(id, hold.clone());
+        c.await_state(id, "worker eligible to merge", |s| matches!(s, SessionState::Idle { .. }));
+    } else {
+        // Keep the original turn running for the retry.
+        h.control(id, json!({"bound_input":true,"consume_rpc":true,"hold_receipt":true}));
+    }
+    send(&mut c, !notice_first);
+    wait_until(Duration::from_secs(10), "second request", || rpc().len() == 2);
+    let method = if notice_first { "Steer" } else { "Start" };
+    assert_eq!(rpc()[1][method]["text"], if notice_first { words } else { "M receipt" });
+    h.control(id, json!({"bound_input":true,"consume_rpc":true,"hold_receipt":false}));
+    wait_until(Duration::from_secs(8), "both receipts", || {
+        count(landed) == 1 && count(accepted) == 1
+    });
+    assert_eq!(git(&h.repo, &["rev-parse", "HEAD"]), git(&cwd, &["rev-parse", "HEAD"]));
+    assert_eq!(rpc().len(), 2);
+}
