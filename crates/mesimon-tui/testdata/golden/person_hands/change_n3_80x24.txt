@@ -9,9 +9,9 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ▎   ↑ 2 more rows
- ▎
- ▎   [x] 1  New column QA ∙ after REVIEW ∙ 2 settings
  ▎   [~] 2  REVIEW ∙ 1 of 2 settings                            acts by itself
  ▎       GOING OUT
  ▎       [x] Branch merged           DONE → QA                  acts by itself

@@ -7,21 +7,22 @@ use ratatui::style::Modifier;
 use serde_json::Value;
 
 pub(super) const UPLOADED: &str =
-    "iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store Connect and add your tester";
+    "Desktop build 2.4.7 (5120) is uploaded to the store — check it in Release Desk and add your tester";
 
-/// The owner's hand from the ticket's picture, its `why` as an agent can
-/// send it once the board takes lines.
-pub(super) const UPLOADED_WHY: &str = "Apple accepted the corrected upload at 12:56 IST. The GitLab job is red only because the upload tool misread a harmless log line after Apple's receipt — **do not retry it**.
+/// The owner's first picture's shape, in invented words: a two-thought
+/// reason, and a `why` as an agent can send it once the board takes lines,
+/// a lead paragraph, four bold-led steps and a closing line.
+pub(super) const UPLOADED_WHY: &str = "The store accepted the corrected upload at 12:56 UTC. The CI job is red only because the upload tool misread a harmless log line after the receipt — **do not retry it**.
 
-1. **App Store Connect › Harbor › TestFlight › iOS:** wait for build 3332 to finish processing. If Apple e-mails a problem, tell me what it says.
-2. If it shows **Missing Compliance:** Manage › *no non-exempt encryption* › Save.
-3. **Internal Testing › group › Add Builds › 3332 › Invite Testers** (your tester must be an App Store Connect user), or External Testing (needs Apple's beta review).
-4. **On an iPhone:** install over the old 1.0.0 app, Google sign-in, camera scan, read an NFC tag written from Android, then a brand-new blank tag (predicted to time out; filed as T-12).
+1. **Release Desk › Fernlight › Previews › Desktop:** wait for build 5120 to finish processing. If the store e-mails a problem, tell me what it says.
+2. If it shows **Missing Signature:** Manage › *no unsigned plugins at all* › Save.
+3. **Preview Rings › group › Add Builds › 5120 › Invite Testers** (your tester must be a Release Desk user), or the Public Preview (needs the store's own review).
+4. **On a test laptop:** install over the old 2.3.0 app, single sign-on, webcam scan, open a project saved on Linux, then a brand-new blank project (predicted to time out; filed).
 
-Not verified: Apple's processing and everything on a real iPhone.";
+Not verified: the store's processing and everything on a real laptop.";
 
 pub(super) fn uploaded() -> Value {
-    hand("ios", UPLOADED, json!({"kind":"step","why":UPLOADED_WHY}), 1730973780000)
+    hand("desk", UPLOADED, json!({"kind":"step","why":UPLOADED_WHY}), 1730973780000)
 }
 
 /// The owner's second example's shape (2026-12-07), in invented words: a
@@ -85,7 +86,7 @@ fn why_rows(lines: &[String], reason_end: &str) -> usize {
 #[test]
 fn the_owners_hand_is_its_reason_and_the_why_the_room_takes() {
     let cases =
-        [((120, 30), "add your tester", 4, 4), ((80, 24), "Connect and add your tester", 3, 3)];
+        [((120, 30), "add your tester", 4, 4), ((80, 24), "Desk and add your tester", 3, 3)];
     for (size, reason_end, closed, open) in cases {
         let mut p = Page::new(snapshot(vec![uploaded()]), size);
         let lines = p.lines();
@@ -138,12 +139,9 @@ fn only_the_reason_wears_the_needs_you_ink() {
         let reason = ink_of(&buf, "add your tester");
         assert_eq!(reason.fg, attn, "{size:?}");
         assert!(reason.add_modifier.contains(Modifier::BOLD), "{reason:?}");
-        let why = ink_of(&buf, "Apple accepted");
+        let why = ink_of(&buf, "store accepted");
         assert_ne!(why.fg, attn, "{size:?}: the why is no alarm");
-        assert!(
-            ink_of(&buf, "do not retry it").add_modifier.contains(Modifier::BOLD),
-            "**…** kept"
-        );
+        assert!(ink_of(&buf, "not retry it").add_modifier.contains(Modifier::BOLD), "**…** kept");
     }
 }
 
@@ -181,9 +179,9 @@ fn unselected_hands_are_their_reason_alone() {
         }
     }
     let mut p = Page::new(snapshot(vec![paper(), uploaded()]), (120, 30));
-    assert!(p.text().contains(PAPER_WHY) && !p.text().contains("Apple accepted"));
+    assert!(p.text().contains(PAPER_WHY) && !p.text().contains("store accepted"));
     select_hand_from_top(&mut p.app, 1);
-    assert!(!p.text().contains(PAPER_WHY) && p.text().contains("Apple accepted"));
+    assert!(!p.text().contains(PAPER_WHY) && p.text().contains("store accepted"));
 }
 
 /// The open reader on a raised hand, and its words.
@@ -252,9 +250,9 @@ fn tab_reads_an_answered_hand() {
     b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
         serde_json::from_value(json!([closed])).unwrap();
     p.refresh(b);
-    assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("ios"));
+    assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("desk"));
     p.press(KeyCode::Tab);
-    assert!(reader_words(&p).contains("Not verified: Apple's processing"));
+    assert!(reader_words(&p).contains("Not verified: the store's processing"));
 }
 
 /// A `why` whose link and command are only in its folded tail.
@@ -371,4 +369,211 @@ fn a_listed_step_reads_its_first_words_and_its_steps_on_their_rows() {
         }
         golden_at("listed_reader", &p);
     }
+}
+
+// ---- the cold review's inputs (T-1786) -------------------------------------
+
+/// Every link `^n` reaches on the page, walked to its end.
+fn walked(p: &mut Page) -> Vec<String> {
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        match p.app.picked_link() {
+            Some(l) if !seen.contains(&l.text) => seen.push(l.text),
+            _ => break,
+        }
+    }
+    seen
+}
+
+/// Blocker 1: a folded link that shares its first characters with a drawn
+/// one, or a folded command whose words the reason says as prose, is not
+/// on the page's walk: what is drawn is decided by the occurrence the
+/// renderer laid, never by matching text.
+#[test]
+fn a_folded_link_is_not_walked_however_like_a_drawn_one_it_reads() {
+    let why =
+        "One.\n\nTwo.\n\nThree.\n\nFour.\n\nThen https://example.org/private and `cargo check`.";
+    for size in SIZES {
+        let h = hand(
+            "twin",
+            "Read https://example.org/public then run cargo check",
+            json!({"kind":"step","why":why}),
+            1,
+        );
+        let mut p = Page::new(snapshot(vec![h]), size);
+        assert!(!p.text().contains("private"), "{}", p.text());
+        let walked = walked(&mut p);
+        assert_eq!(walked, ["https://example.org/public"], "{size:?}");
+    }
+}
+
+/// Blocker 2: a pick whose link the fold takes away is let go, never moved
+/// to the link after it.
+#[test]
+fn a_pick_folded_away_is_let_go_never_moved() {
+    // The first two items are a row each at 150 columns and two at 80.
+    let long = "words that take one row at a hundred and fifty columns and two at eighty";
+    let why =
+        format!("- one, {long}\n- two, {long}\n- three, at https://example.org/b\n- four\n- five");
+    let h = hand(
+        "pick",
+        "Check https://example.org/a",
+        json!({"kind":"step","why":why.as_str(),"url":"https://example.org/c"}),
+        1,
+    );
+    let mut p = Page::new(snapshot(vec![paper(), h]), (150, 40));
+    select_open_hand(&mut p.app, "pick");
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://example.org/b".into()));
+    p.size = (80, 24);
+    p.frame();
+    assert!(!p.text().contains("example.org/b"), "folded at 80×24: {}", p.text());
+    p.frame();
+    assert_eq!(p.app.picked_link(), None, "let go, never moved to another link");
+}
+
+/// Blocker 4a: the hint takes a row only where rows are cut: four one-row
+/// bullets where three and a hint fit are four rows and no hint.
+#[test]
+fn the_hint_takes_a_row_only_where_rows_are_cut() {
+    let h = hand("four", "Check the list", json!({"kind":"step","why":"- a\n- b\n- c\n- d"}), 1);
+    let mut p = Page::new(snapshot(vec![paper(), vendor(VENDOR_UNBROKEN), h]), (80, 24));
+    select_open_hand(&mut p.app, "four");
+    p.enter();
+    let text = p.text();
+    for item in ["• a", "• b", "• c", "• d"] {
+        assert!(text.contains(item), "{item}: {text}");
+    }
+    assert!(!text.contains("more row"), "{text}");
+}
+
+/// Blocker 4b: a sheet taller than the room scrolls its own rows; the
+/// hand's words and the hint stay.
+#[test]
+fn a_tall_sheet_scrolls_under_the_words_and_the_hint_stays() {
+    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
+    let h = hand(
+        "stock",
+        "Which stock for the cover?",
+        json!({"kind":"decision","why":"One.\n\nTwo.\n\nThree.\n\nFour.","options":options}),
+        1730973600000,
+    );
+    let mut p = Page::new(snapshot(vec![h, run()]), (80, 24));
+    p.enter();
+    for _ in 0..8 {
+        p.press(KeyCode::Down);
+    }
+    let text = p.text();
+    assert!(text.contains("❯ 9  Stock number 9"), "{text}");
+    assert!(text.contains("Which stock for the cover?"), "{text}");
+    assert!(text.contains("tab more"), "the hint stays: {text}");
+}
+
+/// Blocker 5: the reader's link and the reader leave on Esc, one each; a
+/// pick in the open sheet does not outlive a trip to the reader.
+#[test]
+fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
+    let mut p = Page::new(snapshot(vec![tail_links()]), (120, 30));
+    p.press(KeyCode::Tab);
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert!(p.app.picked_link().is_some(), "a link picked in the reader");
+    p.press(KeyCode::Esc);
+    assert_eq!(p.app.picked_link(), None, "the first Esc lets the link go");
+    reader_words(&p);
+    p.press(KeyCode::Esc);
+    assert!(matches!(p.app.mode, crate::app::Mode::Normal), "the second leaves");
+
+    // A decision of before the target was its own: two addresses, the
+    // second never drawn, both walked in the sheet.
+    let mut both = paper();
+    both["ask"]["url"] = json!("https://example.com/quote");
+    both["ask"]["context_url"] = json!("https://example.com/hidden-proof");
+    let mut p = Page::new(snapshot(vec![both]), (120, 30));
+    p.enter();
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert!(p.app.answers.sheet.as_ref().unwrap().link.is_some());
+    p.press(KeyCode::Tab);
+    p.press(KeyCode::Esc);
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, None, "no pick survives the trip");
+    p.enter();
+    assert!(!p.app.status.contains("hidden-proof"), "{}", p.app.status);
+}
+
+/// Blocker 6: a lowered row the board no longer keeps a record of still
+/// reads on `tab`: the reader opens on the words the row holds.
+#[test]
+fn a_kept_row_with_no_record_reads_its_words() {
+    let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
+    p.press(KeyCode::Char('X'));
+    p.refresh(snapshot(vec![]));
+    assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("paper"), "the row stays");
+    p.press(KeyCode::Tab);
+    assert_eq!(reader_words(&p), PAPER);
+}
+
+/// Blocker 7: the reason is text, never Markdown: `---` is three dashes.
+#[test]
+fn a_reason_is_drawn_as_it_was_written() {
+    for reason in ["---", "# not a heading", "1. not a list"] {
+        let h = hand("lit", reason, json!({"kind":"question","why":"Why not."}), 1);
+        let p = Page::new(snapshot(vec![h]), (120, 30));
+        assert!(p.lines().iter().any(|l| l.contains(&format!("▎ {reason}"))), "{}", p.text());
+    }
+}
+
+/// Blocker 2, the review's own input: the report picked at 150×40 folds away
+/// at 80×24 and the pick is let go, not handed to the form; widening again
+/// does not bring it back.
+#[test]
+fn the_reviews_report_pick_is_let_go_on_the_fold() {
+    let why = format!("{}https://a.example/report\n\nMore.\n\nEnd.", "One more item. ".repeat(21));
+    let h = hand(
+        "export",
+        "Check the export",
+        json!({"kind":"step","why":why.as_str(),"url":"https://b.example/form"}),
+        1,
+    );
+    let mut p = Page::new(snapshot(vec![h]), (150, 40));
+    for _ in 0..4 {
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        if p.app.picked_link().is_some_and(|l| l.text.contains("report")) {
+            break;
+        }
+    }
+    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://a.example/report".into()));
+    p.size = (80, 24);
+    p.frame();
+    assert!(!p.text().contains("a.example/report"), "{}", p.text());
+    p.frame();
+    assert_eq!(p.app.picked_link(), None, "never the form");
+    p.size = (150, 40);
+    p.frame();
+    p.frame();
+    assert_eq!(p.app.picked_link(), None, "let go for good");
+}
+
+/// Blocker 4b, the review's own input: three hands, a decision of six
+/// one-word paragraphs and nine choices, the cursor on the ninth: the fold's
+/// hint is still on screen.
+#[test]
+fn the_reviews_batch_keeps_its_hint_at_the_ninth_choice() {
+    let options: Vec<String> = (1..=9).map(|n| format!("Batch {n}")).collect();
+    let h = hand(
+        "batch",
+        "Choose a batch",
+        json!({"kind":"decision","why":"One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.","options":options}),
+        1730973600000,
+    );
+    let mut p = Page::new(snapshot(vec![paper(), run(), h]), (80, 24));
+    select_open_hand(&mut p.app, "batch");
+    p.enter();
+    for _ in 0..8 {
+        p.press(KeyCode::Down);
+    }
+    let text = p.text();
+    assert!(text.contains("❯ 9  Batch 9"), "{text}");
+    assert!(text.contains("Choose a batch") && text.contains("tab more"), "{text}");
 }

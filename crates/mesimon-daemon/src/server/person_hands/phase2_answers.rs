@@ -491,3 +491,26 @@ fn a_crown_claimed_multi_line_ask_reads_as_one_spaced_line() {
         assert_eq!(raised.reason, "Which one? Two ways: 1. Ship 2. Hold");
     });
 }
+
+/// The whole crown copy is one spaced line, the options appended after the
+/// why included (T-1786 review): `Keep  both` reads `Keep both`.
+#[test]
+fn a_crown_claimed_decision_reads_its_options_spaced_too() {
+    with_hand(|d, t, s| {
+        let id = ulid::Ulid(2);
+        let mut ticket = worker_ticket(id, "TODO", "b");
+        ticket.short_key = "T-2".into();
+        d.board.tickets.push(ticket);
+        d.board.crown = Some(id);
+        d.crown_watched.insert(t);
+        let r = call(
+            d,
+            Principal::Agent { session: s },
+            json!({"cmd":"agent_hand","operation":uuid::Uuid::new_v4(),"reason":"Which one?",
+                   "ask":{"kind":"decision","why":"Two ways.","options":["Keep  both","Drop one"]}}),
+        );
+        assert_eq!(r["route"], "crown", "{r}");
+        let raised = d.board.ticket(t).unwrap().raised.clone().expect("the crown's copy");
+        assert_eq!(raised.reason, "Which one? Two ways. · Keep both · Drop one");
+    });
+}

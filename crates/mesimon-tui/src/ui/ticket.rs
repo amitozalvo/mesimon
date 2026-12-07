@@ -3400,9 +3400,12 @@ fn conversation_body(
         let text = t.text(m);
         let fold = t.person_hand(m).and_then(fold_of);
         // A hand's words change in place when it is raised again, and a
-        // prompt's head when the crown's act that carried it lands.
+        // prompt's head when the crown's act that carried it lands. A typed
+        // ask's fields are stamped apart: a line moved from its `why` to its
+        // link joins to the same text and draws differently (T-1786).
+        let parts = t.person_hand(m).and_then(|h| h.parts.as_ref());
         let size = match (m.hand, &m.crown) {
-            (Some(raise), _) => crate::text::hash64((text, raise, fold)) as usize,
+            (Some(raise), _) => crate::text::hash64((text, parts, raise, fold)) as usize,
             (None, Some(c)) => crate::text::hash64((text, c)) as usize,
             (None, None) => text.len(),
         };
@@ -3411,20 +3414,24 @@ fn conversation_body(
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let (finished, keys) = finish(m, text, body_width, newline, fold, None);
             let scoped = crate::transcript::message_scoped_links(t, m);
-            let (mut found, mut link_scopes) =
+            let (found, link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
-            // A folded ask's links are only those on its rows: the rest are
-            // the reader's (T-1786), never a target `^n` or Enter reaches.
-            if fold.is_some() {
-                let shown: Vec<bool> = found
-                    .iter()
-                    .map(|(source, _)| row_in(&finished, &source.spelling()).is_some())
-                    .collect();
-                let mut keep = shown.iter().copied();
-                found.retain(|_| keep.next().unwrap_or(false));
-                let mut keep = shown.iter().copied();
-                link_scopes.retain(|_| keep.next().unwrap_or(false));
-            }
+            // A folded ask's links are only those it draws: the rest are the
+            // reader's (T-1786), never a target `^n` or Enter reaches. Each
+            // keeps its place in the list, so a pick held by place is never
+            // another link's after a fold; a hidden one has no row.
+            let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
+            let drawn: Vec<Option<usize>> = found
+                .iter()
+                .map(|(source, _)| match words {
+                    Some((fold, parts)) => {
+                        let ink =
+                            hand_ink(theme, m.hand.unwrap_or(crate::transcript::Raise::Board));
+                        hand_words::drawn_row(parts, body_width, theme, ink, fold, source)
+                    }
+                    None => Some(row_of(&finished, &source.spelling())),
+                })
+                .collect();
             let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
             let link_rows = found
                 .iter()
@@ -3435,9 +3442,9 @@ fn conversation_body(
                             *source == mesimon_core::links::Found::Ticket(k.to_string())
                         })
                     {
-                        None
+                        crate::app::LinkRow::Head
                     } else {
-                        Some(row_of(&finished, &source.spelling()))
+                        drawn[j].map_or(crate::app::LinkRow::Hidden, crate::app::LinkRow::Body)
                     }
                 })
                 .collect();
@@ -3500,9 +3507,10 @@ fn conversation_body(
         }
         let body_at = rows.len();
         for (j, (_, link)) in entry.links.iter().enumerate() {
-            let row = match entry.link_rows.get(j).copied().flatten() {
-                Some(r) => body_at + r,
-                None => head_at,
+            let row = match entry.link_rows.get(j).copied().unwrap_or(crate::app::LinkRow::Head) {
+                crate::app::LinkRow::Body(r) => body_at + r,
+                crate::app::LinkRow::Head => head_at,
+                crate::app::LinkRow::Hidden => continue,
             };
             links.push(crate::app::PageLink {
                 row,
@@ -4158,7 +4166,7 @@ fn hand_rows(
                 rows.push(guttered(head));
             }
             let clean = crate::peek::sanitize(&h.reason);
-            let mut found = app.page_links(ticket, &clean);
+            let found = app.page_links(ticket, &clean);
             let body_at = rows.len();
             // A typed ask's reason in the needs-you ink, its `why` folded
             // in the body's (T-1786); its links only those laid.
@@ -4185,10 +4193,16 @@ fn hand_rows(
                         .collect(),
                 }
             };
-            if fold.is_some() {
-                let laid = lay(None);
-                found.retain(|(source, _)| row_in(&laid, &source.spelling()).is_some());
-            }
+            // A folded ask's links are only those it draws (T-1786), each
+            // where the renderer laid it; the rest keep their places in the
+            // list, so a pick held by place is never moved to another link.
+            let drawn: Vec<Option<usize>> = match fold.zip(h.parts.as_ref()) {
+                Some((fold, parts)) => found
+                    .iter()
+                    .map(|(f, _)| hand_words::drawn_row(parts, width.max(8), theme, ink, fold, f))
+                    .collect(),
+                None => found.iter().map(|_| Some(0)).collect(),
+            };
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
@@ -4203,7 +4217,9 @@ fn hand_rows(
                 answers::lit_body(app, l, &mut body_lines);
             }
             for (j, (source, link)) in found.iter().enumerate() {
-                let r = row_of(&body_lines, &source.spelling());
+                let Some(drawn) = drawn[j] else { continue };
+                let r =
+                    if fold.is_some() { drawn } else { row_of(&body_lines, &source.spelling()) };
                 doc_links.push(crate::app::PageLink {
                     row: body_at + r,
                     at: ((0, idx), j),
@@ -4763,12 +4779,6 @@ pub(super) fn message_head(
 /// text, or its first dozen characters where the wrap split it; the first
 /// row when neither is found.
 fn row_of(rows: &[Line<'static>], text: &str) -> usize {
-    row_in(rows, text).unwrap_or(0)
-}
-
-/// `row_of`'s row, or `None` where no row holds the link: a link in the
-/// folded part of a hand's words is not on the page (T-1786).
-fn row_in(rows: &[Line<'static>], text: &str) -> Option<usize> {
     let text = mesimon_core::text::scrub_cells(text, true);
     let needle: String = text.chars().take(12).collect();
     let find = |needle: &str| {
@@ -4777,7 +4787,7 @@ fn row_in(rows: &[Line<'static>], text: &str) -> Option<usize> {
             row.contains(needle)
         })
     };
-    find(&text).or_else(|| find(&needle))
+    find(&text).or_else(|| find(&needle)).unwrap_or(0)
 }
 
 /// Use the sampled ground under the pane's ink. Reverse-video selections

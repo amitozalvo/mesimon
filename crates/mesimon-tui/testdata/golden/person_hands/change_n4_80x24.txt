@@ -9,7 +9,9 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 6 more rows
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.
+ ▎   ↑ 4 more rows
  ▎ ❯ [x] 4  Board CROWN.md ∙ this board ∙ 137 → 224 of 16384 B     crown rules
  ▎       @@ Review & merge preferences
  ▎            2  - **Review & merge preferences:**
@@ -18,7 +20,5 @@
  ▎       +    4  - raise a hand before any merge that touches ci/ or a release
  ▎       ↳       script
  ▎            5  - **Workflow & conventions:**
- ▎       does    this board's crown reads it, from its next turn
- ▎       claude  “The playbook should say what QA is for.”
- ▎   ↓ 5 more rows
+ ▎   ↓ 7 more rows
  CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ e edit it yourself         ? keys

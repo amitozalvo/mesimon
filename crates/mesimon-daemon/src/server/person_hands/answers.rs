@@ -287,7 +287,9 @@ impl Daemon {
                     Err(message) => return error(message),
                 }
             } else if self.hand_is_the_crowns(ticket) {
-                let mut words = one_line(&format!("{reason} {}", a.why));
+                // The crown's copy is one spaced line, options and link
+                // included (T-1786).
+                let mut words = format!("{reason} {}", a.why);
                 for option in &a.options {
                     words.push_str(" · ");
                     words.push_str(option);
@@ -296,7 +298,7 @@ impl Daemon {
                     words.push(' ');
                     words.push_str(url);
                 }
-                let sent = self.agent_raise_hand(&by, ticket, &words);
+                let sent = self.agent_raise_hand(&by, ticket, &one_line(&words));
                 if matches!(sent, Response::Err { .. }) {
                     return sent;
                 }

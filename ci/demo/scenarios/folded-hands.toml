@@ -16,13 +16,13 @@ start_here = [
 
 [[ticket]]
 name = "Release"
-title = "iPhone test build"
+title = "Desktop preview build"
 steps = [
     { say = "Uploading the build…" },
     { wait = 1 },
-    { call = "raise_hand", args = { reason = "iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store Connect and add your tester", ask = { kind = "step", why = "Apple accepted the corrected upload at 12:56. The CI job is red only because the upload tool misread a harmless log line after Apple's receipt — **do not retry it**.\n\n1. **App Store Connect › Harbor › TestFlight › iOS:** wait for build 3332 to finish processing. If Apple e-mails a problem, tell me what it says.\n2. If it shows **Missing Compliance:** Manage › *no non-exempt encryption* › Save.\n3. **Internal Testing › group › Add Builds › 3332 › Invite Testers** (your tester must be an App Store Connect user), or External Testing (needs Apple's beta review).\n4. **On an iPhone:** install over the old 1.0.0 app, sign in, scan a code, then read a tag written from Android.\n\nNot verified: Apple's processing and everything on a real iPhone." } } },
+    { call = "raise_hand", args = { reason = "Desktop build 2.4.7 (5120) is uploaded to the store — check it in Release Desk and add your tester", ask = { kind = "step", why = "The store accepted the corrected upload at 12:56. The CI job is red only because the upload tool misread a harmless log line after the receipt — **do not retry it**.\n\n1. **Release Desk › Fernlight › Previews › Desktop:** wait for build 5120 to finish processing. If the store e-mails a problem, tell me what it says.\n2. If it shows **Missing Signature:** Manage › *no unsigned plugins at all* › Save.\n3. **Preview Rings › group › Add Builds › 5120 › Invite Testers** (your tester must be a Release Desk user), or the Public Preview (needs the store's own review).\n4. **On a test laptop:** install over the old 2.3.0 app, sign in, scan a code, then open a project saved on Linux.\n\nNot verified: the store's processing and everything on a real laptop." } } },
     { wait = 1 },
-    { call = "raise_hand", args = { reason = "What should the tester group be called?", ask = { kind = "question", why = "TestFlight needs a name for the internal group before it can invite anyone." } } },
+    { call = "raise_hand", args = { reason = "What should the tester group be called?", ask = { kind = "question", why = "The store needs a name for the preview group before it can invite anyone." } } },
     { wait = 1 },
     { call = "raise_hand", args = { reason = "Submit the signed vendor form in the supplier portal — the finance seat is preparing the export it needs now", ask = { kind = "step", why = "The finance seat is still building the quarterly vendor export, and it has to finish before anything else can happen, so there is nothing for you to do yet. I will say \"export ready\" on this ticket the moment it lands. Then: 1) open Settings > Vendors > Forms in the supplier portal and choose New submission; 2) pick Quarterly terms > Upload and attach the export, together with the note \"Q4 terms\" from the contracts ticket; 3) check that build 4471 appears under Submissions > Pending. The portal is at https://portal.example.com/vendors/forms and the file will be at ~/exports/vendor-q4.csv. Reply done once it shows as pending, or tell me what the portal said." } } },
     { wait = 1 },
@@ -40,7 +40,7 @@ settle = 1
 expect = "the four asks are open, in raise order, their lines kept"
 ticket = "Release"
 reasons = [
-    "iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store Connect and add your tester",
+    "Desktop build 2.4.7 (5120) is uploaded to the store — check it in Release Desk and add your tester",
     "What should the tester group be called?",
     "Submit the signed vendor form in the supplier portal — the finance seat is preparing the export it needs now",
     "Submit the signed vendor form in the supplier portal (written with lines)",

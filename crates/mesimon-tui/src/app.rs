@@ -2027,6 +2027,14 @@ impl Composed {
     }
 }
 
+/// Where a page message draws one of its links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkRow {
+    Head,
+    Body(usize),
+    Hidden,
+}
+
 /// One message's rows and links, rendered once for its words, width and
 /// theme (T-1143): the zone's document is the held messages' entries end
 /// to end, so a conversation of hundreds re-renders only the one message
@@ -2035,8 +2043,9 @@ pub(crate) struct PageMessage {
     pub stamp: (usize, usize, crate::theme::Flavor),
     pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
     pub links: std::rc::Rc<TranscriptLinks>,
-    /// Each link's row within `rows` (`None` when on `message_head`).
-    pub link_rows: Vec<Option<usize>>,
+    /// Where each link is drawn: on `message_head`, on a row of `rows`, or
+    /// nowhere, folded away with a hand's words (T-1786).
+    pub link_rows: Vec<LinkRow>,
     /// Optional worker ticket scope for each link (for bare PR/MR refs in crown wakes).
     pub link_scopes: Vec<Option<ulid::Ulid>>,
     /// The keys `rows`' ticket marks name, by place (T-1576).
@@ -8614,6 +8623,19 @@ impl App {
             *held = None;
         }
         let (_, at) = held.as_ref()?;
+        // A pick whose link the layout no longer draws anywhere (a hand's
+        // words folded to fewer rows, T-1786) is let go, never moved.
+        let gone = {
+            let v = self.preview.view.get();
+            let doc = self.page_doc.borrow();
+            doc.as_ref()
+                .filter(|d| Some(d.key) == v.key)
+                .is_some_and(|d| !d.links.iter().any(|l| l.at == *at))
+        };
+        if gone {
+            *held = None;
+            return None;
+        }
         self.page_visible(false, |mut on| {
             Iterator::find(&mut on, |(_, l)| l.at == *at).map(|(i, l)| (i, l.clone()))
         })

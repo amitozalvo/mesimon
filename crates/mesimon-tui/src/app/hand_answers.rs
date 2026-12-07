@@ -291,17 +291,22 @@ impl App {
     }
 
     /// The reader on hand `id`'s whole words (T-1786), over the page: its
-    /// reason, its `why` as Markdown and its link. The open sheet, its step
-    /// and draft stay as they are underneath; a picked link on the page is
-    /// let go, its row may be folded away when the reader closes.
-    pub(crate) fn open_hand_reader(&mut self, ticket: Ulid, id: String) {
-        let Some(h) = self.any_hand(ticket, &id) else { return };
-        let words =
-            crate::transcript::AskParts::of(h).map_or_else(|| h.reason.clone(), |p| p.markdown());
+    /// reason, its `why` as Markdown and its link; a lowered row the board
+    /// keeps no record of any more (its closures are capped) reads the words
+    /// the row holds. The open sheet, its step and draft stay as they are
+    /// underneath; every pick is let go, the page's and the sheet's, as it
+    /// is again on the way back. `false` where there is nothing to read.
+    pub(crate) fn open_hand_reader(&mut self, ticket: Ulid, id: String) -> bool {
+        let words = match self.any_hand(ticket, &id) {
+            Some(h) => crate::transcript::AskParts::of(h)
+                .map_or_else(|| h.reason.clone(), |p| p.markdown()),
+            None => match self.rail_hand().filter(|(row, _)| row.id == id) {
+                Some((row, _)) => row.reason,
+                None => return false,
+            },
+        };
         let title = self.board.ticket(ticket).map(|t| t.title.clone()).unwrap_or_default();
-        if self.page_link.borrow().is_some() {
-            self.let_go_link();
-        }
+        self.let_go_hand_picks();
         let mut ed = Editor::new(
             EditorPurpose::Hand { ticket, id },
             crate::text::EditBuffer::from_text(title, mesimon_core::board::TITLE_MAX_BYTES),
@@ -312,14 +317,26 @@ impl App {
         ed.reading = true;
         self.mode = Mode::Editor(ed);
         self.ctx_dirty();
+        true
     }
 
     /// The hand's reader closed (T-1786): the page, its sheet and draft as
-    /// they were.
+    /// they were, with no pick held on either side.
     pub(crate) fn close_hand_reader(&mut self) {
         if matches!(&self.mode, Mode::Editor(Editor { purpose: EditorPurpose::Hand { .. }, .. })) {
+            self.let_go_hand_picks();
             self.mode = Mode::Normal;
             self.ctx_dirty();
+        }
+    }
+
+    /// Every pick the reader's trip crosses: the page's, the reader's own
+    /// and the open sheet's (T-1786). A link picked on one side is never what
+    /// Enter opens on the other.
+    fn let_go_hand_picks(&mut self) {
+        self.let_go_link();
+        if let Some(s) = self.answers.sheet.as_mut() {
+            s.link = None;
         }
     }
 
@@ -1013,9 +1030,10 @@ impl App {
                 Some((s, _)) => Some(s.id.clone()),
                 None => self.reading_hand(ticket),
             };
-            if let Some(id) = id.filter(|id| self.any_hand(ticket, id).is_some()) {
-                self.open_hand_reader(ticket, id);
-                return Ok(true);
+            if let Some(id) = id {
+                if self.open_hand_reader(ticket, id) {
+                    return Ok(true);
+                }
             }
         }
         if self.answers.sheet.is_some() {

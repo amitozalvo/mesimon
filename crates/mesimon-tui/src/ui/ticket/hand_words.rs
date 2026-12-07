@@ -35,28 +35,25 @@ fn render(
 }
 
 /// The reason's rows in `ink`, bold: the one line of the hand that is the
-/// person's to act on (D2).
+/// person's to act on (D2). Drawn as the text it is, as a hand of words alone
+/// draws its reason: no Markdown, so `---` is three dashes, never a rule.
 fn reason_rows(
     parts: &AskParts,
     width: usize,
-    theme: &crate::theme::Theme,
     ink: Style,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Line<'static>> {
-    let mut rows = render(&parts.reason, width, theme, selected);
     let ink = ink.add_modifier(Modifier::BOLD);
-    for row in &mut rows {
-        for s in &mut row.spans {
-            s.style = s.style.patch(ink);
-        }
-    }
-    rows
+    crate::peek::wrap(&parts.reason, width, usize::MAX)
+        .into_iter()
+        .map(|row| Line::from(crate::rich::style_plain_links(&row, ink, selected)))
+        .collect()
 }
 
 /// How many rows the open hand's reason and link take at `width`: the room
 /// left for its `why` is measured against them.
 pub(crate) fn fixed_rows(parts: &AskParts, width: usize, theme: &crate::theme::Theme) -> usize {
-    render(&parts.reason, width, theme, None).len()
+    crate::peek::wrap(&parts.reason, width, usize::MAX).len()
         + parts.url.as_deref().map_or(0, |u| render(u, width, theme, None).len())
 }
 
@@ -72,7 +69,9 @@ pub(crate) fn fit(room: usize, fixed: usize, below: usize) -> usize {
 
 /// `parts` laid at `width` for `fold`, unguttered. The `why` keeps the
 /// page's own ink and its Markdown; a cut ends in `~` with a dim
-/// `+ N more rows ∙ tab more` under it.
+/// `+ N more rows ∙ tab more` under it. `Open(n)` is `n` rows and the
+/// hint's: a `why` that fits in both whole is drawn whole, no hint (up to
+/// `WHY_ROWS`), as the hint is only ever there for rows it cut.
 pub(crate) fn lay(
     parts: &AskParts,
     width: usize,
@@ -81,11 +80,11 @@ pub(crate) fn lay(
     fold: Fold,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Line<'static>> {
-    let mut rows = reason_rows(parts, width, theme, ink, selected);
+    let mut rows = reason_rows(parts, width, ink, selected);
     let Fold::Open(most) = fold else { return rows };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
-    if total > most.max(1) {
+    if total > (most + 1).min(WHY_ROWS).max(1) {
         why.truncate(most.max(1));
         // The cut mark ends words, never a blank between paragraphs.
         while why.len() > 1 && why.last().is_some_and(blank) {
@@ -102,6 +101,23 @@ pub(crate) fn lay(
         rows.extend(render(url, width, theme, selected));
     }
     rows
+}
+
+/// The first of `lay`'s rows that draws `found` (T-1786): the renderer marks
+/// each occurrence it lays of the selected link, so this is where a drawn
+/// occurrence is, never where text like it happens to be; `None` where the
+/// fold hides every one.
+pub(crate) fn drawn_row(
+    parts: &AskParts,
+    width: usize,
+    theme: &crate::theme::Theme,
+    ink: Style,
+    fold: Fold,
+    found: &mesimon_core::links::Found,
+) -> Option<usize> {
+    lay(parts, width, theme, ink, fold, Some(found))
+        .iter()
+        .position(|l| l.spans.iter().any(|s| crate::rich::is_picked(s.style)))
 }
 
 fn blank(line: &Line<'static>) -> bool {

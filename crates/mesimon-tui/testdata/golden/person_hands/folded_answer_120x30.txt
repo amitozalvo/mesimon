@@ -5,15 +5,15 @@
   PREVIEW                                                                                  NEEDS YOU                 2
 
    ! agy raised a hand  >1y                                                                ! Which paper for the wint~
-   Which paper for the winter catalogue?                                                   ! iPhone build 1.0.13 (333~
+   Which paper for the winter catalogue?                                                   ! Desktop build 2.4.7 (512~
 
  ▎ ! agy raised a hand  >1y                                                      2 of 2    SESSIONS                  1
- ▎ iPhone build 1.0.13 (3332) is uploaded to Apple — check it in App Store Connect and
+ ▎ Desktop build 2.4.7 (5120) is uploaded to the store — check it in Release Desk and
  ▎ add your tester                                                                        ✓ ᐱ agy                  >1y
- ▎ Apple accepted the corrected upload at 12:56 IST. The GitLab job is red only because
- ▎ the upload tool misread a harmless log line after Apple's receipt — do not retry it.
+ ▎ The store accepted the corrected upload at 12:56 UTC. The CI job is red only because
+ ▎ the upload tool misread a harmless log line after the receipt — do not retry it.
  ▎
- ▎ 1. App Store Connect › Harbor › TestFlight › iOS: wait for build 3332 to finish~
+ ▎ 1. Release Desk › Fernlight › Previews › Desktop: wait for build 5120 to finish~
  ▎ + 9 more rows ∙ tab more
  ▎
  ▎ ❯ I’ve done it                                                               n note

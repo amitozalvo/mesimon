@@ -61786,25 +61786,41 @@ a tab to four spaces *before* the operation fingerprint, so a retry with the sam
 `validate` then requires `scrub_lines(why) == why`: a lone `\r`, ESC, NUL or a bidi control is
 refused ("line breaks, no other controls"), never silently deleted. The cap stays 1,024 bytes;
 `reason` stays one line. The crown's copy of a worker's ask collapses every whitespace run to
-one space (`one_line`), so `1. A\n2. B` no longer reaches the crown as `1. A2. B`.
+one space (`one_line`) over the whole copy, options and link included, so `1. A\n2. B` no longer
+reaches the crown as `1. A2. B` and an option `Keep  both` reads `Keep both`.
 
 **The page.** `PersonHand.parts` carries a typed ask's reason, why and link apart, and both
 `conversation()` and `hand_rows()` lay them through `ui/ticket/hand_words.rs`. The reason is
-bold in the needs-you ink, and the `why` renders as Markdown (`Newline::Space`) in the page's
-own ink. A hand the person is not on is its reason alone (D3). The selected or read hand shows
+bold in the needs-you ink and drawn as the text it is (`peek::wrap` and `style_plain_links`, as a
+hand of words alone draws its reason): never Markdown, so a reason `---` is three dashes, not a
+rule. The `why` renders as Markdown (`Newline::Space`) in the page's own ink. A hand the person is not on is its reason alone (D3). The selected or read hand shows
 at most four `why` rows (D1), fewer where the room is short: `fit` measures
 `app.answers.room` against the head, the reason, the link, the hint and the open sheet's rows,
-so the answer rows and the hint are never pushed off. A cut ends in `~` (`mark_cut`), never on
-the blank between paragraphs, with a dim `+ N more rows ∙ tab more` under it. The board's own
-`∙` replaces the proposal's `·`. The cached message's stamp now carries each hand's fold, and
-only links on laid rows are registered, in both paths: a folded URL or command is never what
-`^n` or Enter reaches on the page.
+so the answer rows and the hint are never pushed off. The hint's row is the `why`'s where
+nothing is cut: a `why` that fits in its rows and the hint's (four at most) is drawn whole with
+no hint. A cut ends in `~` (`mark_cut`), never on the blank between paragraphs, with a dim
+`+ N more rows ∙ tab more` under it. An open sheet taller than the room scrolls its own rows
+under the hand's words, which stay with the head while they leave the sheet four rows
+(`answers::splice`): the hint is never scrolled away. This holds for a change proposal too, so
+its 80×24 frames keep the reason and `why` above `↑ N more rows`. The board's own
+`∙` replaces the proposal's `·`. The cached message's stamp carries each hand's fold and its
+reason, `why` and link apart (a line moved from the `why` to the link joins to the same text).
+Only links the fold draws are registered, in both paths, decided by the occurrence the renderer
+lays (`hand_words::drawn_row` lays the hand with the link selected and finds its pick mark),
+never by matching text: a folded URL that shares its first characters with a drawn one, or a
+folded command whose words the reason says as prose, is never what `^n` or Enter reaches. A
+folded link keeps its place in the message's list (`LinkRow::Hidden`), so a held pick is never
+re-pointed by a fold, and `page_selected` lets go of a pick whose link the layout no longer draws.
 
 **Tab.** `tab` on a NEEDS YOU row (open, answered or lowered) and in every step of the open
 sheet (choose, note, reply, clarify, change) opens the read-only reader on the hand's whole
 Markdown, through `EditorPurpose::Hand`: header `HAND`, heading `RAISED HAND`, `tab back ∙ esc
 close`, no `enter edit` and no note walk. Esc or `tab` returns with the sheet, its step, cursor
-and draft exactly as they were. A link picked on the page is let go when the reader opens.
+and draft exactly as they were. Every pick is let go on the way in and on the way back: the
+page's, the reader's own and the open sheet's, so a sheet's hidden second address is never what
+Enter opens after the trip. In the reader the first Esc lets a picked link go (`esc let go`) and
+the next leaves, as everywhere a link is picked. A kept lowered row the board no longer holds a
+record of (its closures are capped at 16) reads the reason the row still holds.
 `Verb::HandRead` (prio 0) lists it in `?` only; the folded row's hint says it on the page.
 
 **Measured.** At 80×24 with the sheet open and two hands on the rail, the owner's hand shows
@@ -61814,15 +61830,25 @@ paragraphs, which the cut drops), so the room test uses the unbroken vendor fixt
 The second example's unbroken paragraph stays one paragraph: the board does not guess at
 inline `1) 2) 3)` numbering. On the page it is four wrapped rows and a hint, and in the reader
 it is the whole paragraph wrapped to the measure, its link and path walkable there. Both
-pictures' fixtures are rewritten in neutral words (no other project's names, tickets or paths).
+pictures' fixtures are invented words of the same shape and length (a desktop preview build on
+a made-up release portal, a vendor form): no other project's names, versions, tickets or paths.
+
+**Stated limit.** A renewed hand's earlier occurrence is keyed `id@time` in its conversation, and
+no rail row selects it, so it is drawn folded to its reason; its old `why` and link are not
+readable from it. `latest ask` and the reader show the current revision.
+
+**Not this ticket's.** With a link picked on the page, the LINK footer also lists the page's hand
+keys (`enter answer ∙ shift+enter ask agent ∙ … ∙ enter open`), Enter twice. Main at `e66346e7`
+draws the same for a hand of words alone, so it predates T-1786 and is unchanged here.
 
 **Refuted.** Unfolding in place on `tab`: at 80×24 the room is 6 to 12 rows, `answers::splice`
 anchors on the cursor with no key to scroll up, and `tab` would be unreachable in Clarify.
 
 Tests: `person_hands` intake and crown-copy units (R1, R3); `phase2_answers_e2e` raises a
 `\r\n`/tab why over the real shim and reads it back normalised, refusing a lone `\r` (R2);
-`hand_detail` and `hand_follow` (R4–R6) on both paths. Seven mutations (no fold, no fold in
+`hand_detail` and `hand_follow` (R4–R6) on both paths, and one test per cold-review input
+(T-1786 HOLD), each red at `7010a2aa`. Seven mutations (no fold, no fold in
 the stamp, no ink split, no room, no `tab`, no visible-row link filter in either path, no
 let-go) each turn a test red. New scenario `ci/demo/scenarios/folded-hands.toml`.
 Goldens changed: ten `answer_*_120x30` frames lose the unselected hands' `why` row (D3);
-fourteen new ones.
+fourteen new ones; `change_n3`–`n6_80x24` keep the proposal's words above the scroll cue.

@@ -1061,8 +1061,12 @@ pub(super) fn splice(
             .collect();
         (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
-        // The head stays; the ask's words and the rows scroll under it.
-        let mut all: Vec<Built> = rows[head + 1..end].iter().cloned().map(Built::of).collect();
+        // The head stays, and the ask's words with it while they leave
+        // the sheet's rows room to scroll (T-1786): a folded `why`'s hint is
+        // never scrolled away. Words that leave too little scroll with them.
+        let pinned = if room >= 1 + body + 4 { body } else { 0 };
+        let mut all: Vec<Built> =
+            rows[head + 1 + pinned..end].iter().cloned().map(Built::of).collect();
         let off = all.len();
         all.extend(lines);
         // The cursor's item, its last line kept in, its first too where
@@ -1072,7 +1076,7 @@ pub(super) fn splice(
             Some((_, bottom)) => bottom,
             None => active_line(&all, caret.map(|(y, x)| (y + off, x)), s.cursor),
         };
-        let want = room - 1;
+        let want = room - 1 - pinned;
         let lit = needs(app, h);
         let cue = |n: usize, up: bool| {
             let arrow = match (theme.glyph_tier() == crate::glyphs::Tier::Ascii, up) {
@@ -1116,8 +1120,8 @@ pub(super) fn splice(
         }
         let shown_n = shown_of(from);
         let top_cut = from > 0;
-        let mut out = Vec::new();
-        let mut meta = Vec::new();
+        let mut out: Vec<Line<'static>> = rows[head + 1..head + 1 + pinned].to_vec();
+        let mut meta = vec![DrawnLine::default(); pinned];
         if top_cut {
             out.push(cue(from, true));
             meta.push(DrawnLine::default());
