@@ -2,7 +2,7 @@
 //! forward typed envelopes to it and write back responses. Every mutation calls
 //! `authorize()` (D32c) even though v0.1 always allows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,6 +159,7 @@ mod tiers;
 #[cfg(test)]
 mod train_tests;
 mod trainhold;
+mod workcounts;
 
 const GRACE_SECS: u64 = 9;
 /// How long a crown touch (T-411) rides the snapshot: long enough for the
@@ -1113,6 +1114,8 @@ pub struct Daemon {
     /// one already taken for a ticket leaves that ticket alone, and a
     /// finished turn can wait for a look that began after it (`trainhold`).
     wt_seq: u64,
+    round_close_seq: HashMap<ulid::Ulid, u64>,
+    incomplete_work_samples: HashSet<ulid::Ulid>,
     wt_fresh: HashMap<ulid::Ulid, u64>,
     /// A ticket's own look out now (T-678), and whether another is wanted
     /// when it lands: one in flight per ticket.
@@ -2724,6 +2727,8 @@ impl Daemon {
             wt_inflight: false,
             wt_refresh_pending: false,
             wt_seq: 0,
+            round_close_seq: HashMap::new(),
+            incomplete_work_samples: HashSet::new(),
             wt_fresh: HashMap::new(),
             ticket_looks: HashMap::new(),
             awaiting_looks: HashMap::new(),
@@ -10865,6 +10870,7 @@ impl Daemon {
         // edge that begins the turn to the edge that leaves it.
         if snapshot.kind.is_agent() {
             if !held_stop && crownexpect::turn_begins(&change.from, &change.to) {
+                self.open_work_round(snapshot.ticket, id);
                 self.hand_turns.remove(&snapshot.ticket);
                 self.turn_since.insert(id, now);
                 self.expect_new_turn(snapshot.ticket, id);
@@ -10884,6 +10890,20 @@ impl Daemon {
             let answered_with_tasks = change.to.on_tasks()
                 && self.turn_asks.get(&snapshot.ticket).is_some_and(|a| a.crown().is_some())
                 && matches!(change.confidence, Confidence::High | Confidence::Medium);
+            if !held_stop
+                && change.to.on_tasks()
+                && !change.from.on_tasks()
+                && matches!(change.confidence, Confidence::High | Confidence::Medium)
+            {
+                self.close_work_round(
+                    snapshot.ticket,
+                    id,
+                    self.turn_asks.get(&snapshot.ticket) != Some(&crownwake::TurnAsk::Merge),
+                );
+                if self.round_close_seq.contains_key(&snapshot.ticket) {
+                    self.queue_ticket_flags(snapshot.ticket);
+                }
+            }
             if answered_with_tasks {
                 self.turn_ended(snapshot.ticket, true);
             } else if mesimon_core::quiet::is_working(&snapshot) {
@@ -13771,7 +13791,9 @@ impl Daemon {
             self.crown_wake_unheld();
             return lost;
         }
-        if self.crown_wake_entering.as_ref().is_some_and(|e| e.frame.is_some()) {
+        if self.wake_waits_for_work_count()
+            || self.crown_wake_entering.as_ref().is_some_and(|e| e.frame.is_some())
+        {
             return lost;
         }
         if self.open_crown_hands.is_dirty()
@@ -15373,6 +15395,7 @@ impl Daemon {
             needs_you: self.agent_needs_you(id, false),
             asked: None,
             asks_sent: None,
+            work_notice: None,
             tier: None,
             told_hand: None,
             overrun: None,
@@ -15386,6 +15409,10 @@ impl Daemon {
     /// ticket's account as the card shows it. Facts with their `about`
     /// lines; an absent fact is absent with its line.
     fn crown_reads(&mut self, view: &mut AgentTicketView, ticket: ulid::Ulid) {
+        view.work_notice = self.board.ticket(ticket).and_then(Ticket::work_detail);
+        if let Some(t) = self.board.ticket(ticket).filter(|_| view.work_notice.is_some()) {
+            self.work_notice_told(ticket, t.work_counts.reasons());
+        }
         self.crown_observed(ticket, view.merge_state.as_deref());
         // Unswitched (T-973): the crown armed it.
         view.overrun = self.overrun_view(ticket);
@@ -17460,6 +17487,7 @@ impl Daemon {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            work_counts: Default::default(),
             tier: source.tier,
             import_origin: source.import_origin,
             envelope: None,
@@ -17624,6 +17652,7 @@ impl Daemon {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            work_counts: Default::default(),
             tier,
             import_origin: None,
             envelope,
@@ -17959,6 +17988,7 @@ impl Daemon {
     fn forget_worktree_flags(&mut self) {
         self.wt_agg.clear();
         self.wt_answered.clear();
+        self.incomplete_work_samples.clear();
         self.wt_repos.clear();
         self.wt_conflicts.clear();
         self.wt_fresh.clear();
@@ -17968,6 +17998,8 @@ impl Daemon {
     fn forget_ticket_flags(&mut self, ticket: ulid::Ulid) {
         self.wt_agg.remove(&ticket);
         self.wt_answered.remove(&ticket);
+        self.incomplete_work_samples.remove(&ticket);
+        self.round_close_seq.remove(&ticket);
         self.wt_repos.remove(&ticket);
         self.wt_progress.remove(&ticket);
         self.wt_fresh.remove(&ticket);
@@ -22520,6 +22552,7 @@ impl Daemon {
         }
         self.close_person_hands(id, &by);
         let Some(t) = self.board.ticket_mut(id) else { return false };
+        t.work_counts.turn = None;
         t.archived = Some(Archived { at, by, until: None, needs_you: false });
         let t = t.clone();
         let _ = store::save_ticket(&self.paths, &t);
@@ -22654,6 +22687,7 @@ impl Daemon {
         let at = now_iso();
         let resp = self.with_ticket_saved(id, |t| {
             t.woke_at = None;
+            t.work_counts.turn = None;
             t.archived = Some(Archived {
                 at,
                 by: "local".into(),
@@ -25587,14 +25621,26 @@ impl Daemon {
     /// branches a couple a pass, and the unscanned ones read unmerged until
     /// their turn.
     fn set_ticket_agg(&mut self, t: ulid::Ulid, legs: &[worktree::RepoFlags]) -> bool {
+        self.absorb_ticket_agg(t, legs, !self.incomplete_work_samples.contains(&t), None)
+    }
+
+    fn absorb_ticket_agg(
+        &mut self,
+        t: ulid::Ulid,
+        legs: &[worktree::RepoFlags],
+        complete: bool,
+        seq: Option<u64>,
+    ) -> bool {
         let a = worktree::aggregate(legs);
         // A sampled subset cannot close the ask interval of a workspace.
         let expected = self.worktrees.get(&t).map(|b| b.repos.len().max(1));
-        if !a.unchecked
+        let mut observed = false;
+        if complete
+            && !a.unchecked
             && expected == Some(legs.len())
             && legs.iter().all(|l| !l.unchecked && l.trouble.is_none() && !l.tip.is_empty())
         {
-            self.observe_ask_landing(t, legs, a.merged);
+            observed = self.observe_work_counts(t, legs, &a, seq);
         }
         if !a.unchecked {
             let was = self.wt_answered.insert(t, a.merged);
@@ -25608,40 +25654,7 @@ impl Daemon {
         }
         let changed = self.wt_agg.get(&t) != Some(&a);
         self.wt_agg.insert(t, a);
-        changed
-    }
-
-    fn observe_ask_landing(&mut self, id: ulid::Ulid, legs: &[worktree::RepoFlags], merged: bool) {
-        let Some(ticket) = self.board.ticket(id) else { return };
-        if !merged && ticket.ask_landing_id.is_some() {
-            return;
-        }
-        let landing = merged.then(|| {
-            // Branch tips identify the work. A forge may later give the same
-            // landing a different merge commit; an untouched sibling may move.
-            use sha2::{Digest, Sha256};
-            let mut tips: Vec<_> =
-                legs.iter().filter(|l| l.touched()).map(|l| (&l.name, &l.tip)).collect();
-            tips.sort_unstable();
-            let mut hash = Sha256::new();
-            for (name, tip) in tips {
-                hash.update(name.as_bytes());
-                hash.update([0]);
-                hash.update(tip.as_bytes());
-                hash.update([0]);
-            }
-            format!("{:x}", hash.finalize())
-        });
-        if landing.is_some() && landing == ticket.ask_landing_id {
-            return;
-        }
-        let mut staged = ticket.clone();
-        if staged.observe_ask_landing(landing) {
-            match store::save_ticket(&self.paths, &staged) {
-                Ok(()) => *self.board.ticket_mut(id).expect("sampled ticket") = staged,
-                Err(e) => self.journal.line(&format!("saving ask landing: {e:#}")),
-            }
-        }
+        changed || observed
     }
 
     /// Each ticket's pull requests for the snapshot (T-739), newest first.
@@ -26026,9 +26039,11 @@ impl Daemon {
             }
             let branch = b.branch.clone();
             let mut legs: Vec<worktree::RepoFlags> = Vec::new();
+            let mut complete = true;
             for leg in self.binding_legs(b) {
                 let Some(s) = samples.iter().find(|s| s.name == leg.name && s.base == leg.base)
                 else {
+                    complete = false;
                     // Not sampled this pass: carry the old leg forward. A
                     // leg no query has ever reached says so (T-754): never
                     // a clean leg.
@@ -26053,6 +26068,11 @@ impl Daemon {
                 // The memo is the sampler's own working note, never the
                 // board's.
                 legs.push(worktree::RepoFlags::of(&leg, s, f, &branch));
+            }
+            if complete && legs.len() == b.repos.len().max(1) {
+                self.incomplete_work_samples.remove(&t);
+            } else {
+                self.incomplete_work_samples.insert(t);
             }
             if legs.is_empty() {
                 continue;
@@ -26087,7 +26107,7 @@ impl Daemon {
             // road may not see for lack of a fetch (T-739): the same flag,
             // so the card, the gates, the train and the crown read alike.
             self.forge_fold_legs(t, &mut legs);
-            changed |= self.set_ticket_agg(t, &legs);
+            changed |= self.absorb_ticket_agg(t, &legs, complete, Some(seq));
             let same_legs = self.wt_repos.get(&t).is_some_and(|old| {
                 old.len() == legs.len()
                     && old.iter().zip(&legs).all(|(o, n)| {
@@ -31262,7 +31282,8 @@ mod landing_tests {
         };
         let key = old.board.ticket(id).unwrap().short_key.clone();
         if let Some(tip) = first_tip {
-            old.observe_ask_landing(id, &[leg(tip, true, false)], true);
+            let legs = [leg(tip, true, false)];
+            old.observe_work_counts(id, &legs, &worktree::aggregate(&legs), None);
         } else {
             old.board.ticket_mut(id).unwrap().ask_landing_id = None;
         }
@@ -31299,6 +31320,138 @@ mod landing_tests {
         d.set_ticket_agg(id, &[leg(current_tip, true, false)]);
         assert_eq!(d.board.ticket(id).unwrap().first_ask_ms, before);
         assert!(d.crown_landed.is_empty());
+    }
+
+    #[test]
+    fn three_rapid_rounds_ignore_columns_retries_and_a_rebase() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let Response::Created { id } =
+            d.create_ticket(&Principal::Local, "TODO".into(), "rounds".into(), None, None)
+        else {
+            panic!("ticket")
+        };
+        let session = uuid::Uuid::new_v4();
+        let mut flags = leg("initial", false, false);
+        d.open_work_round(id, session);
+        assert!(d.board.ticket(id).unwrap().work_counts.turn.is_none(), "shared checkout");
+        d.worktrees.insert(
+            id,
+            Binding::new(
+                dir.path().join("work"),
+                "topic".into(),
+                "base".into(),
+                "initial".into(),
+                BindingStatus::Attached,
+            ),
+        );
+        d.set_ticket_agg(id, std::slice::from_ref(&flags));
+        d.wt_repos.insert(id, vec![flags.clone()]);
+        d.turn_asks.insert(id, crownwake::TurnAsk::Merge);
+        d.open_work_round(id, session);
+        assert!(d.board.ticket(id).unwrap().work_counts.turn.is_none(), "train rebase");
+        d.turn_asks.remove(&id);
+        d.open_work_round(id, session);
+        d.close_work_round(id, session, true);
+        d.open_work_round(id, session);
+        assert!(d.incomplete_work_samples.contains(&id));
+        d.open_work_round(id, session);
+        assert!(d.board.ticket(id).unwrap().work_counts.turn.is_none(), "incomplete baseline");
+        d.incomplete_work_samples.remove(&id);
+        let key = d.board.ticket(id).unwrap().short_key.clone();
+        // No clock advance, crown, or work/review column. The first delivery is the baseline.
+        for (tip, base, ahead, expected) in [
+            ("initial", "", 1, 0),
+            ("rebased", "new-base", 1, 0),
+            ("fix1", "new-base", 2, 1),
+            ("fix2", "new-base", 3, 2),
+            ("fix3", "new-base", 4, 3),
+        ] {
+            d.open_work_round(id, session);
+            d.close_work_round(id, session, true);
+            flags.tip = tip.into();
+            flags.base_tip = base.into();
+            flags.ahead = ahead;
+            let legs = std::slice::from_ref(&flags);
+            d.absorb_ticket_agg(id, legs, true, Some(d.wt_seq));
+            assert!(
+                d.board.ticket(id).unwrap().work_counts.turn.is_some(),
+                "old sample cannot close"
+            );
+            if tip == "fix3" {
+                // A daemon handover drops in-flight reads and their sequence numbers.
+                let saved = store::load_ticket_by_key(&d.paths, &key).unwrap();
+                assert!(saved.work_counts.turn.as_ref().unwrap().closed);
+                *d.board.ticket_mut(id).unwrap() = saved;
+                d.round_close_seq.clear();
+                d.wt_seq = 0;
+            }
+            d.wt_seq += 1;
+            d.absorb_ticket_agg(id, legs, true, Some(d.wt_seq));
+            d.absorb_ticket_agg(id, legs, true, Some(d.wt_seq));
+            d.wt_repos.insert(id, legs.to_vec());
+            let t = d.board.ticket(id).unwrap();
+            assert_eq!(t.work_counts.rounds, expected);
+            assert_eq!(t.work_notice().as_deref(), (expected == 3).then_some("3 rounds"));
+        }
+        assert_eq!(store::load_ticket_by_key(&d.paths, &key).unwrap().work_counts.rounds, 3);
+        let Response::Created { id: copy } = d.duplicate_ticket(&Principal::Local, id) else {
+            panic!("copy")
+        };
+        assert_eq!(d.board.ticket(copy).unwrap().work_counts, Default::default());
+    }
+
+    #[test]
+    fn two_distinct_reopens_require_full_samples_and_survive_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let Response::Created { id } =
+            d.create_ticket(&Principal::Local, "TODO".into(), "reopens".into(), None, None)
+        else {
+            panic!("ticket")
+        };
+        d.worktrees.insert(
+            id,
+            Binding::new(
+                dir.path().join("work"),
+                "topic".into(),
+                "base".into(),
+                "first".into(),
+                BindingStatus::Attached,
+            ),
+        );
+        let key = d.board.ticket(id).unwrap().short_key.clone();
+        for (tip, merged, full, reopens) in [
+            ("first", false, true, 0),
+            ("first", true, true, 0),
+            ("first", false, true, 0),
+            ("second", false, false, 0),
+            ("second", false, true, 1),
+            ("second", false, true, 1),
+            ("third", false, true, 1),
+            ("third", true, true, 1),
+            ("fourth", false, true, 2),
+        ] {
+            d.absorb_ticket_agg(id, &[leg(tip, merged, false)], full, Some(1));
+            let disk = store::load_ticket_by_key(&d.paths, &key).unwrap();
+            assert_eq!(disk.work_counts.reopens, reopens);
+            assert_eq!(disk.work_notice().as_deref(), (reopens == 2).then_some("2 reopens"));
+            *d.board.ticket_mut(id).unwrap() = disk;
+        }
+        d.board.ticket_mut(id).unwrap().work_counts.rounds = 3;
+        let (mesimon_core::mesophon::Reply::Board { tickets, .. }, _) = d.control_board() else {
+            panic!("phone")
+        };
+        assert_eq!(
+            tickets.iter().find(|t| t.id == id.to_string()).unwrap().work_notice.as_deref(),
+            Some("2 reopens")
+        );
+        assert!(d.crown_wakes.is_empty(), "crownless counting");
+        assert!(matches!(d.archive_ticket(id, &Principal::Local), Response::Ok));
+        assert!(d.board.ticket(id).unwrap().work_notice().is_none());
+        d.absorb_ticket_agg(id, &[leg("archived", false, false)], true, Some(2));
+        assert!(matches!(d.unarchive_ticket(id), Response::Ok));
+        assert_eq!(d.board.ticket(id).unwrap().work_notice().as_deref(), Some("2 reopens"));
     }
 
     #[test]

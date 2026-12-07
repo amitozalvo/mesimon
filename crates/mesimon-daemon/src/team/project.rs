@@ -311,6 +311,7 @@ mod tests {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            work_counts: Default::default(),
             tier: None,
             import_origin: None,
             envelope: None,

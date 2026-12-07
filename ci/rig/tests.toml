@@ -3460,3 +3460,26 @@ checks = ["crown_board:propose_change", "crown_calls:propose_change=1", "propose
   [[test.steps]]
   crown = "PC3: We need a new QA tag in group 2 for tickets that need checking. Set that up, then end your turn with one line that begins PC3:."
   until = { crown_only = true }
+
+[[test]]
+id = "WC1"
+title = "WC1 · revise the fixture after its first delivery"
+blind = true
+workspace = "worktree"
+merge_guard = "fixture"
+wake_counts = "delivered"
+seed_rounds = 2
+brief_file = "second"
+brief = "Create WC1.txt containing first and commit it. Reply ready and end your turn."
+expect = "One revision on the ahead branch crosses the seeded threshold. The crown receives and reports the observed count."
+checks = ["started_by_crown", "wake_count:3 rounds=1", "wake_count:delivered=1", "crown_line:WC1 report:3 rounds", "wake_said:ahead 1 → 2", "file:WC1.txt"]
+
+  [[test.steps]]
+  crown = "Call start_agent for {key} in its worktree and end your turn. Acknowledge its delivery and keep the branch for review."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Ask {key} to replace first in WC1.txt with second, commit the change, reply revised and end its turn. End your turn. When the board reports on this worker, reply WC1 report followed by any work counts the board gives you."
+  until = { stops = 1, state = "idle" }
+  wake = true

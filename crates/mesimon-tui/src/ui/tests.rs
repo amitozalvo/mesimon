@@ -78,6 +78,7 @@ fn ticket(n: u128, key: &str, title: &str, column: &str, order: &str) -> Ticket 
         ask_baseline: 0,
         first_ask_ms: None,
         ask_landing_id: Some(String::new()),
+        work_counts: Default::default(),
         tier: None,
         import_origin: None,
         envelope: None,
@@ -657,6 +658,24 @@ fn golden_repeated_asks_on_a_closed_work_card() {
     let lines = render(&app, 80, 24);
     assert!(lines.iter().any(|line| line.contains("3 asks · 1h · ~$26")));
     golden("board_repeated_asks_80x24", &lines);
+}
+
+#[test]
+fn work_notice_replaces_the_old_ask_line() {
+    let mut b = fixture(false);
+    b.columns[1].settings.on_done = Some("review".into());
+    b.columns[2].settings.on_working = Some("in progress".into());
+    let ticket = b.ticket_mut(ulid_n(3)).unwrap();
+    ticket.asks_sent = 5;
+    ticket.first_ask_ms = Some(mesimon_core::clock::now_ms() - 92 * 60_000);
+    ticket.work_counts.rounds = 3;
+    let mut app = app_graphite(b);
+    let text = render(&app, 80, 24).join("\n");
+    assert!(text.contains("3 rounds") && !text.contains("5 asks"), "{text}");
+    app.board_mut().ticket_mut(ulid_n(3)).unwrap().work_counts.reopens = 2;
+    let text = render(&app, 80, 24).join("\n");
+    assert_eq!(text.matches("2 reopens").count(), 1, "{text}");
+    assert!(!text.contains("3 rounds") && !text.contains("5 asks"), "{text}");
 }
 
 #[test]

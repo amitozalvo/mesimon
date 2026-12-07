@@ -743,6 +743,8 @@ pub struct Ticket {
     pub holder_since_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeated_asks: Option<crate::board::RepeatedAsks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_notice: Option<String>,
 }
 
 /// A card's hands (phase 1): the oldest open reason and the rest's count.
@@ -2201,6 +2203,7 @@ mod tests {
             holder_device: None,
             holder_since_ms: None,
             repeated_asks: None,
+            work_notice: None,
             file_tools_off: false,
             crown_wake_notice: None,
             queued: None,
@@ -2551,6 +2554,7 @@ mod tests {
             holder_device: None,
             holder_since_ms: None,
             repeated_asks: None,
+            work_notice: None,
             file_tools_off: false,
             crown_wake_notice: None,
             queued: Some("next".into()),

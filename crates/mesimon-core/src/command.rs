@@ -3394,6 +3394,8 @@ pub struct AgentTicketView {
     /// The number of crown asks dispatched to this ticket. Crown keyed reads only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks_sent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_notice: Option<String>,
     /// The settings this ticket's agent launched on. Crown keyed reads only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<crate::tier::ActiveTier>,
@@ -5413,6 +5415,7 @@ mod tests {
             needs_you: None,
             asked: None,
             asks_sent: None,
+            work_notice: None,
             tier: None,
             told_hand: None,
             overrun: None,

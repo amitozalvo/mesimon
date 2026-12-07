@@ -6008,6 +6008,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-repeated-asks-offline.png`) });
     await context.setOffline(false);
     await askLine.waitFor();
+    await page.evaluate(() => { fixture.tickets[0].work_notice = "2 reopens"; fixture.update(); });
+    const workNotice = page.locator('#tickets .ticket[data-id="ticket-0"] .work-notice');
+    await workNotice.waitFor();
+    assert.equal(await workNotice.textContent(), "2 reopens");
+    assert.equal(await askLine.count(), 0);
+    await page.evaluate(() => { delete fixture.tickets[0].work_notice; fixture.update(); });
+    await askLine.waitFor();
     await page.evaluate(() => { delete fixture.tickets[0].repeated_asks; fixture.update(); });
     await askLine.waitFor({ state: "detached" });
     // A glyph never moves a card's lower lines (T-948): two neighbouring

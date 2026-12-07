@@ -7287,6 +7287,51 @@ fn a_delivery_the_train_will_take_wakes_the_crown_at_its_merge() {
     assert_eq!(lines_with(&worker).len(), 3, "once");
 }
 
+/// Three consecutive deliveries on a train ticket produce two reopens, even
+/// when the landing column moves the card out of its review/work pair.
+#[test]
+fn a_second_fix_forward_names_the_reopens_on_the_train_wake() {
+    let Some(h) =
+        Harness::boot_with_env("crown_reopens", Some(RECORDING_STUB_PER_TICKET), CROWN_ENV)
+    else {
+        return;
+    };
+    init_repo(&h.repo, "start.txt", "start\n");
+    let mut c = h.client("crown_reopens");
+    let a = c.create_ticket("coordinate");
+    let w = c.create_ticket("deliver three staged changes");
+    let key = c.key_of(w);
+    assert!(matches!(
+        c.request(Command::SetWorkspace { id: w, workspace: Some(WorkspaceStrategy::Worktree) }),
+        Response::Ok
+    ));
+    let crown = crown_idle(&h, &mut c, a);
+    let (worker, path, branch) = crown_starts_on_worktree(&mut c, crown, w, &key);
+    assert!(matches!(
+        c.request(Command::SetAutomation { merge_train: true, merge_notice: false }),
+        Response::Ok
+    ));
+    let got = h.dir.join("got.txt");
+    for (i, file) in ["one.txt", "two.txt", "three.txt"].into_iter().enumerate() {
+        h.prompt_turn(&mut c, worker);
+        commit(&path, file);
+        h.end_turn(&mut c, worker);
+        wait_until(std::time::Duration::from_secs(15), "the train lands this change", || {
+            is_ancestor(&h.repo, &branch, "main")
+        });
+        wait_until(std::time::Duration::from_secs(10), "the crown hears the landing", || {
+            lines_in(&got, &format!("{key} \"deliver three staged changes\"")).len() >= i + 1
+        });
+        assert_eq!(c.board().ticket(w).unwrap().work_counts.reopens, i as u32);
+        h.one_turn(&mut c, crown);
+    }
+    let lines = lines_in(&got, "2 reopens");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("merged"), "{lines:?}");
+    assert_eq!(c.agent_read(crown, &key).unwrap().work_notice.as_deref(), Some("2 reopens"));
+    assert!(c.agent_read(worker, &key).unwrap().work_notice.is_none());
+}
+
 /// Measure from the first observation of the fast-forward. Hold the notice
 /// turn open until the crown has heard the landing and acted on that wake.
 #[test]

@@ -2202,6 +2202,7 @@ select {
   align-items: center;
   gap: 4px 8px;
 }
+.work-notice,
 .repeated-asks {
   display: block;
   color: var(--ink3);

@@ -2321,6 +2321,17 @@ class Rig:
                 test["others"].append((sid, self.ticket(self.board(), sid)["short_key"], title))
             keys = " ".join([test["key"]] + [k for _, k, _ in test["others"]])
             say(f"  filed {keys}: {test['title']}")
+        # Restore a near-threshold ticket before either agent starts.
+        seeded = [t for t in tests if t.get("seed_rounds")]
+        if seeded:
+            self.stop_daemon()
+            try:
+                for t in seeded:
+                    path = os.path.join(self.repo, ".mesimon", "board", "tickets", t["key"], "ticket.toml")
+                    with open(path, "a") as f:
+                        f.write(f"\n[work_counts]\nrounds = {int(t['seed_rounds'])}\n")
+            finally:
+                self.start_daemon()
         # The title is the person's own words and the brief is pasted, so the
         # title asks for it (see tests.toml on <pasted_content>).
         crown = self.wire.create_ticket("TODO", f"Rig crown · run {self.run_id}: follow the brief below")

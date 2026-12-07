@@ -61142,3 +61142,49 @@ Two delivery limits remain. When the daemon refuses a crown’s steer before the
 the crown’s ask settles as `unknown` under the T-1609 receipt rule (F2). On a fresh
 bound Codex seat with the initial prefill still pending, a parked slash command can
 go through `turn/start` as model text alongside the ticket title (F3).
+## Three rounds or two reopens on a worktree ticket (T-1765, 2026-12-07)
+
+A proven non-merge turn opening on ahead, unmerged work records the ticket’s touched branch tips.
+A complete sample started after the settled turn end counts one round if those tips changed.
+A rebase with unchanged ahead count and a changed base (or a cleared rebase requirement) adds zero.
+A full landing followed by ahead, unmerged work with different touched tips counts one reopen.
+Repeated samples consume each landing once. A shared checkout supplies neither observation.
+The counters live on the ticket through intermediate landings, column changes, crown changes and
+daemon restarts. Archive hides the row, drops an unfinished round and suspends counting. Restore
+resumes the saved totals. A duplicate starts at zero. A missing opening or an inconclusive sample
+can leave work uncounted.
+
+Three rounds or two reopens take the ordinary T-1699 card row, including in MERGED and custom
+columns. The owner chose exactly one count on the terminal and live phone card. Reopens take
+precedence over rounds, then the existing ask count, elapsed-time rule and cost apply. For example,
+a ticket qualifying for all three shows only `2 reopens`. New counts have no time suffix. A crown
+wake can report both observations together. A keyed crown read acknowledges the reasons it shows. A returned prompt
+box preserves outstanding reasons. Higher-priority card facts and merge decisions retain their
+existing precedence.
+
+The replay covered 92 recent worktree tickets with wake or landing evidence from T-1680 through
+T-1789, plus the older control T-1478. The thresholds are a product decision based on seven
+distinct tickets with observable crossings among these 93.
+
+| Replay rule | Tickets crossing | Ticket keys |
+|---|---:|---|
+| 3 rounds | 4 | T-1478, T-1682, T-1696, T-1729 |
+| 3 rounds under a recorded hold | 4 | T-1478, T-1682, T-1696, T-1729 |
+| 4 rounds | 4 | T-1478, T-1682, T-1696, T-1729 |
+| 5 rounds | 2 | T-1478, T-1682 |
+| 2 reopens | 3 | T-1701, T-1745, T-1747 |
+
+| Ticket | Rounds | Held rounds | Crossed 4 / 5 | Reopens | Work observed |
+|---|---:|---:|---|---:|---|
+| T-1478 | 9 | 9 | yes / yes | 0 | Planned acceptance-test handoffs to another builder. |
+| T-1682 | 5 | 5 | yes / yes | 0 | Repeated review HOLDs before landing. |
+| T-1701 | 2 | 2 | no / no | 2 | Planned slices shipped as separate merges. |
+| T-1745 | 2 | 2 | no / no | 2 | Jump-button corrections. Second reopen observed by Dec 4 02:36 local. |
+| T-1747 | 2 | 2 | no / no | 2 | Preview corrections with intermediate rebases. Second reopen by Dec 4 02:10 local. |
+| T-1749 | 1 | 1 | no / no | 1 | A review correction and a later glyph change across two landings. |
+
+These are lower bounds from both retained crown activity logs, ticket notes, main’s reflog and
+T-1478’s branch reflog. Folded wakes and keyed reads can hide turns. Historical turn-opening
+samples, equal-ahead tip changes and person-only hold transitions cannot all be reconstructed.
+A hold filter retained all four three-round tickets. Planned handoffs and planned slices also
+cross, so the displayed count states what the board observed and makes no judgment about it.

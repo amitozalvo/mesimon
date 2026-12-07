@@ -606,6 +606,8 @@ pub(super) struct Telling {
     raised: Vec<ulid::Ulid>,
     #[serde(default)]
     pub(super) news: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    work_notices: Vec<(ulid::Ulid, mesimon_core::board::WorkReasons)>,
 }
 
 /// The crown's wake pasted into a Codex crown's box (T-918) and not yet
@@ -2214,6 +2216,67 @@ impl Daemon {
             && self.crown_held.contains(&worker)
     }
 
+    /// The turn probe and the fresh flags look run independently. Keep its
+    /// delivery for the latter only when it can carry a first count; hands
+    /// and unrelated news can still go immediately.
+    pub(super) fn wake_waits_for_work_count(&self) -> bool {
+        use mesimon_core::board::WorkCounts;
+        !self.crown_wakes.is_empty()
+            && self.crown_wakes.iter().all(|w| {
+                if !w.turn_news() || !self.ticket_looks.contains_key(&w.worker) {
+                    return false;
+                }
+                let Some(t) = self.board.ticket(w.worker) else { return false };
+                !t.is_archived()
+                    && ((t.work_counts.rounds == WorkCounts::ROUND_THRESHOLD - 1
+                        && t.work_counts.turn.as_ref().is_some_and(|r| r.closed))
+                        || (t.work_counts.reopens == WorkCounts::REOPEN_THRESHOLD - 1
+                            && t.ask_landing_id != t.work_counts.consumed_landing
+                            && w.to.as_ref().is_some_and(|to| to.mergeable())))
+            })
+    }
+
+    /// A threshold rides the existing delivery, including one held for the train.
+    /// The sampler can also see the work after its turn wake was already drained.
+    pub(super) fn hear_work_count(&mut self, worker: ulid::Ulid, legs: &[worktree::RepoFlags]) {
+        let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
+        if worker == crown
+            || !self.crown_hears(worker, crown)
+            || self.crown_wakes.iter().any(|w| w.worker == worker)
+        {
+            return;
+        }
+        let look = BranchLook::of(legs);
+        let now = look.told(self.board.ticket(worker).expect("sampled ticket").column.clone());
+        let cause = if look.merged { WakeCause::Merged } else { WakeCause::Delivered };
+        let heard = self.crown_heard.entry(worker).or_default();
+        if heard.deferred.is_some() || heard.forging.is_some() || heard.stepped.is_some() {
+            return;
+        }
+        if heard.looks > 0 && !look.merged {
+            // Judge the actual turn with this delivery, including a hand
+            // at its tip. hear_deferred releases it if the probe is silent.
+            heard.deferred = Some(Held { cause, look });
+            self.persist_crown();
+            return;
+        }
+        let from = heard.told.clone();
+        match due(Some(cause), None, &self.pending_on(worker, Some(&look))) {
+            Due::Hold(cause) => {
+                self.crown_heard.entry(worker).or_default().deferred = Some(Held { cause, look });
+                self.persist_crown();
+            }
+            Due::Step(cause) => {
+                self.wake_during_step(crown, worker, cause, now, false);
+            }
+            Due::Wake(cause) => {
+                self.enter_wake(crown, worker, cause, from, Some(now), Owed::default());
+                self.persist_crown();
+            }
+            Due::Silent => {}
+        }
+    }
+
     /// The crown is owed the worker's news: a crown started the worker, it
     /// watches the ticket (T-712) or holds it out of the train (T-927), or
     /// the ticket has no agent and carries a pull request
@@ -2342,11 +2405,17 @@ impl Daemon {
         // What the end left running, read at the edge as the end listed
         // them (T-1278): the line may go out minutes later.
         let tasks = seat.filter(|s| s.state.on_tasks()).map(SessionRecord::background_task_count);
+        let round_seat = seat.map(|s| (s.id, s.state.has_pane()));
         let hand_tip =
             settles.then(|| self.take_hand_tip(worker)).flatten().filter(|_| tasks.is_none());
         // Read before it is taken, so an edge that keeps the ask, or finds
         // none, leaves the ledger unmarked (T-839).
         let asked = self.turn_asks.get(&worker).copied();
+        if let Some((session, has_pane)) = round_seat {
+            if settles || !has_pane {
+                self.close_work_round(worker, session, end_turn && asked != Some(TurnAsk::Merge));
+            }
+        }
         let keep = (dialog || !settles) && matches!(asked, Some(TurnAsk::Asked { .. }));
         if asked.is_some() && !keep {
             self.turn_asks.remove(&worker);
@@ -3865,7 +3934,17 @@ impl Daemon {
             .filter(|w| w.cause == WakeCause::Raised)
             .map(|w| w.worker)
             .collect();
-        Telling { columns, raised, news: self.crown_wake_news() }
+        let work_notices = self
+            .crown_wakes
+            .iter()
+            .filter_map(|w| {
+                let t = self.board.ticket(w.worker)?;
+                let reasons = t.work_counts.reasons();
+                (!t.is_archived() && reasons.includes_new(t.work_counts.told))
+                    .then_some((w.worker, reasons))
+            })
+            .collect();
+        Telling { columns, raised, work_notices, news: self.crown_wake_news() }
     }
 
     /// The crown has the sentence `telling` was taken with: its columns
@@ -3902,7 +3981,10 @@ impl Daemon {
                 self.consume_merge_news(wake.worker, &to.tip);
             }
         }
-        let Telling { columns, raised, news } = telling;
+        let Telling { columns, raised, work_notices, news } = telling;
+        for (worker, seen) in work_notices {
+            self.work_notice_told(worker, seen);
+        }
         for (worker, column) in columns {
             if let Some(told) = self.crown_heard.get_mut(&worker).and_then(|h| h.told.as_mut()) {
                 told.column = column;
@@ -4453,6 +4535,9 @@ impl Daemon {
                 format!("{} {}", t.short_key, w.clause())
             };
             let mut changed = w.changed();
+            if let Some(reason) = self.untold_work_notice(w.worker) {
+                changed.push(reason);
+            }
             // The hand's own line (T-1266), in the crown's sentence alone:
             // the card under the crown's title has the worker's card for it.
             if let Some(reason) = w.hand.as_ref().filter(|_| titled && w.cause == WakeCause::Raised)
@@ -6461,6 +6546,37 @@ pub(in crate::server) mod tests {
         b.d.crown_watched.insert(b.worker);
         b.d.crown_heard.insert(b.worker, heard(told.clone(), told));
         b
+    }
+
+    #[test]
+    fn work_counts_ride_the_same_wake_through_return_delivery_and_keyed_read() {
+        let mut b = watched_bed("work-count", None);
+        let w = b.worker;
+        b.d.board.ticket_mut(w).unwrap().work_counts.rounds = 2;
+        b.d.board.ticket_mut(w).unwrap().work_counts.turn =
+            Some(mesimon_core::board::RoundStart { closed: true, ..Default::default() });
+        b.d.ticket_looks.insert(w, false);
+        b.d.enter_wake(b.crown, w, WakeCause::Answered, None, None, Owed::default());
+        assert!(b.d.wake_waits_for_work_count());
+        b.d.board.ticket_mut(w).unwrap().work_counts.rounds = 3;
+        assert!(!b.d.wake_waits_for_work_count());
+        let original = b.d.telling();
+        assert!(original.news.contains("3 rounds"));
+        let boxed = std::mem::take(&mut *b.d.crown_wakes);
+        restore_wakes(&mut b.d.crown_wakes, boxed);
+        assert_eq!(b.d.telling().news, original.news);
+        // A second threshold crosses after composing the box. Enter only
+        // acknowledges what was in it; a read can take the new fact first.
+        b.d.board.ticket_mut(w).unwrap().work_counts.reopens = 2;
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        b.d.apply_telling(original, &wakes);
+        assert_eq!(b.d.untold_work_notice(w).as_deref(), Some("3 rounds · 2 reopens"));
+        b.d.enter_wake(b.crown, w, WakeCause::Delivered, None, None, Owed::default());
+        let mut view = b.d.agent_ticket_view(w).unwrap();
+        b.d.crown_reads(&mut view, w);
+        assert_eq!(view.work_notice.as_deref(), Some("3 rounds · 2 reopens"));
+        assert!(b.d.untold_work_notice(w).is_none());
+        assert!(!b.d.crown_wake_news().contains("rounds"));
     }
 
     /// The wake owed for the bed's worker, if any.

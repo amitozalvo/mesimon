@@ -2426,6 +2426,8 @@ pub struct Ticket {
     /// scalar fields (TOML serialize order).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceStrategy>,
+    #[serde(default, skip_serializing_if = "WorkCounts::is_empty")]
+    pub work_counts: WorkCounts,
     /// Durable correlation for externally imported content; never an identity
     /// assertion or an authorization grant. No command edits this field. Copies
     /// retain it, and its presence imposes the OwnerOnly execution floor even
@@ -3025,6 +3027,110 @@ impl WorkspaceStrategy {
 /// column left alone, so this is the answer for a ticket minted before
 /// either.
 pub const DEFAULT_WORKSPACE: WorkspaceStrategy = WorkspaceStrategy::SharedCheckout;
+
+/// Persistent observations of work on this ticket's own branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkCounts {
+    pub rounds: u32,
+    pub reopens: u32,
+    pub consumed_landing: Option<String>,
+    pub told: WorkReasons,
+    pub turn: Option<RoundStart>,
+}
+
+/// Thresholds acknowledged by a keyed read or a delivered crown wake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkReasons {
+    pub rounds: bool,
+    pub reopens: bool,
+}
+
+impl WorkReasons {
+    pub fn includes_new(self, previous: Self) -> bool {
+        (self.rounds && !previous.rounds) || (self.reopens && !previous.reopens)
+    }
+
+    pub fn acknowledge(&mut self, seen: Self) {
+        self.rounds |= seen.rounds;
+        self.reopens |= seen.reopens;
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoundStart {
+    pub session: uuid::Uuid,
+    pub tips: String,
+    pub base: String,
+    pub ahead: u32,
+    pub needs_rebase: bool,
+    pub closed: bool,
+}
+
+impl WorkCounts {
+    pub const ROUND_THRESHOLD: u32 = 3;
+    pub const REOPEN_THRESHOLD: u32 = 2;
+
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn reasons(&self) -> WorkReasons {
+        WorkReasons {
+            rounds: self.rounds >= Self::ROUND_THRESHOLD,
+            reopens: self.reopens >= Self::REOPEN_THRESHOLD,
+        }
+    }
+
+    fn describe(&self, reasons: WorkReasons) -> Option<String> {
+        let rounds = reasons.rounds.then(|| format!("{} rounds", self.rounds));
+        let reopens = reasons.reopens.then(|| format!("{} reopens", self.reopens));
+        match (rounds, reopens) {
+            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub fn observe_unmerged(&mut self, landing: Option<&str>, tips: &str) {
+        let Some(landing) = landing.filter(|id| !id.is_empty() && *id != tips) else { return };
+        if self.consumed_landing.as_deref() != Some(landing) {
+            self.reopens = self.reopens.saturating_add(1);
+            self.consumed_landing = Some(landing.to_owned());
+        }
+    }
+
+    pub fn finish_round(&mut self, tips: &str, base: &str, ahead: u32, needs_rebase: bool) {
+        if let Some(start) = self.turn.take() {
+            let rebase = start.ahead == ahead
+                && (start.base != base || (start.needs_rebase && !needs_rebase));
+            if start.ahead > 0 && start.tips != tips && !rebase {
+                self.rounds = self.rounds.saturating_add(1);
+            }
+        }
+    }
+}
+
+impl Ticket {
+    pub fn work_notice(&self) -> Option<String> {
+        if self.is_archived() {
+            return None;
+        }
+        let mut reasons = self.work_counts.reasons();
+        if reasons.reopens {
+            reasons.rounds = false;
+        }
+        self.work_counts.describe(reasons)
+    }
+
+    pub fn work_detail(&self) -> Option<String> {
+        if self.is_archived() {
+            return None;
+        }
+        self.work_counts.describe(self.work_counts.reasons())
+    }
+}
 
 /// Person-facing facts for a single work card. Cost is the whole ticket's estimate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6221,6 +6327,7 @@ mod tests {
             ask_baseline: 0,
             first_ask_ms: None,
             ask_landing_id: Some(String::new()),
+            work_counts: Default::default(),
             tier: None,
             import_origin: None,
             envelope: None,

@@ -62,7 +62,10 @@ impl Daemon {
         if self.train_could_take(ticket) {
             let need = self.wt_seq.wrapping_add(1);
             self.awaiting_looks.insert(ticket, AwaitingLook { need, since_ms: now_ms() });
-        } else if !self.crown_hears_turn(ticket) && !self.forge_follows(ticket) {
+        } else if !self.crown_hears_turn(ticket)
+            && !self.forge_follows(ticket)
+            && !self.round_close_seq.contains_key(&ticket)
+        {
             return;
         }
         self.queue_ticket_flags(ticket);

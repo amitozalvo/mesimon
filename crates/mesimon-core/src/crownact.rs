@@ -937,6 +937,14 @@ fn apply_changed(
             answered_delivered = true;
             continue;
         }
+        if part.split(" · ").all(|item| {
+            item.split_once(' ').is_some_and(|(n, unit)| {
+                n.parse::<u32>().is_ok() && matches!(unit, "rounds" | "reopens")
+            })
+        }) {
+            qualifiers.push(part.to_string());
+            continue;
+        }
         if part.starts_with("commit ") {
             commit_sha = Some(part.to_string());
             continue;
@@ -1347,6 +1355,14 @@ mod tests {
             round.contains(r#""cause":{"by":"board","board":"relay","reply":true}"#),
             "{round}"
         );
+    }
+
+    #[test]
+    fn count_qualifiers_survive_a_coalesced_wake() {
+        let raw = r#"T-1 "a" delivered (3 rounds · 2 reopens); T-2 "b" merged (2 reopens) ∙ get_ticket key=T-1, T-2 for state and notes"#;
+        let events = parse_wake(raw, None).unwrap();
+        assert!(events[0].qualifiers.contains(&"3 rounds · 2 reopens".into()));
+        assert!(events[1].qualifiers.contains(&"2 reopens".into()));
     }
 
     #[test]

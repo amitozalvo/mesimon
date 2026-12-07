@@ -1516,7 +1516,11 @@ pub(super) fn render(
     }
     if !drew_line2 && !ctx.row && !trail && !held && !doomed && !ghost {
         let room = t_cells.saturating_sub(glyph_cells + brief_room);
-        if let Some(words) = repeated.and_then(|asks| asks.line(room)) {
+        let words = match ticket.work_notice() {
+            Some(reason) => (reason.len() <= room).then_some(reason),
+            None => repeated.and_then(|asks| asks.line(room)),
+        };
+        if let Some(words) = words {
             let mut row = bar_spans();
             row.push(Span::raw(" ".repeat(1 + glyph_cells)));
             let ink = if cursorish { theme.sel.dim2 } else { theme.rest.dim2 };

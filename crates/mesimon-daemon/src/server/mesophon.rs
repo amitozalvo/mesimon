@@ -6966,6 +6966,7 @@ impl Daemon {
                     }
                     if live && person {
                         let now = now_ms();
+                        row.work_notice = t.work_notice();
                         row.repeated_asks = self
                             .board
                             .card_ask_interval(t)
@@ -7254,6 +7255,7 @@ impl Daemon {
             holder_device: None,
             holder_since_ms: None,
             repeated_asks: None,
+            work_notice: None,
             crown_wake_notice: self
                 .board
                 .crown_wake_notice
@@ -9936,6 +9938,7 @@ fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>)
         ask_baseline: 0,
         first_ask_ms: None,
         ask_landing_id: Some(String::new()),
+        work_counts: Default::default(),
         tier: None,
         envelope: None,
         workspace: None,
@@ -13643,6 +13646,7 @@ mod tests {
                 holder_device: None,
                 holder_since_ms: None,
                 repeated_asks: None,
+                work_notice: None,
                 file_tools_off: false,
                 crown_wake_notice: None,
                 queued: None,

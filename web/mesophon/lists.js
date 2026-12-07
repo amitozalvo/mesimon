@@ -258,7 +258,8 @@ function Card({ store, ticket, board, column, drag, onBoard }) {
       drag.end();
     })}>
     <${Face} store=${store} ticket=${ticket} board=${board} column=${column} />
-    ${onBoard && store.live && !board.cached && ticket.repeated_asks && html`
+    ${onBoard && store.live && !board.cached && ticket.work_notice && html`<span class="work-notice">${ticket.work_notice}</span>`}
+    ${onBoard && store.live && !board.cached && !ticket.work_notice && ticket.repeated_asks && html`
       <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`}
   </button>`;
 }
