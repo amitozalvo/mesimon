@@ -1126,6 +1126,55 @@ fn gate_agy_raw(
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// A pre-seat-facts shim can stay in a crown pane across U and decode both
+/// the additive success receipt and the original error variant with its suffix.
+#[test]
+fn a_surviving_shim_reads_ask_occupancy_after_handover() {
+    let Some(h) = Harness::boot("old-seat-shim", Some(RECORDING_STUB)) else { return };
+    let mut c = h.client("old-seat-shim");
+    let own = c.create_ticket("coordinate");
+    let other = c.create_ticket("standing reviewer");
+    let key = c.key_of(other);
+    let sid = c.spawn_claude(own);
+    let reviewer = c.spawn_claude(other);
+    assert!(matches!(c.request(Command::CrownTicket { id: own }), Response::Ok));
+    let binary = std::env::var_os("MESIMON_TEST_PRE_SEAT_SHIM")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_mesimon").into());
+    let mut shim = Shim::start_binary(&binary, &h.paths.orch_sock(), sid, &[]);
+    shim.rpc("initialize", json!({"protocolVersion": "2025-11-25"}));
+    shim.notify("notifications/initialized");
+    shim.call_ok("get_ticket", json!({}));
+    h.restart();
+    let mut c = h.client("after-handover");
+    let view = shim.call_ok("get_ticket", json!({"key": key}));
+    let held = shim.call_ok("ask_agent", json!({"key":key,"seen":view["seen"],"text":"Review A"}));
+    assert_eq!(held["asked"]["status"], "queued");
+    if std::env::var_os("MESIMON_TEST_PRE_SEAT_SHIM").is_some() {
+        assert!(held.get("seat_before").is_none(), "the old renderer omits the added data");
+    } else {
+        assert_eq!(held["seat_before"]["queued"], 0);
+    }
+    hook_send(
+        &h.paths.hook_sock(),
+        &reviewer.to_string(),
+        "UserPromptSubmit",
+        r#"{"prompt":"work"}"#,
+    );
+    c.await_state(reviewer, "reviewer working", |s| {
+        *s == mesimon_core::board::SessionState::Running
+    });
+    let view = shim.call_ok("get_ticket", json!({"key":key}));
+    let reason = shim.call_err(
+        "ask_agent",
+        json!({"key":key,"seen":view["seen"],"text":"Review B","deliver":"now","plan":true}),
+    );
+    assert!(
+        reason.contains("mid-turn") && reason.contains("(seat: claude/claude, working, queued:"),
+        "{reason}"
+    );
+}
+
 /// T-1031: sizes are the UTF-8 bytes actually delivered in MCP text blocks,
 /// on one fixed fixture. The first rules delivery is measured separately.
 #[test]
@@ -1168,7 +1217,14 @@ fn crown_ticket_reply_sizes() {
     let own_read = measured(&mut shim, "own repeated", "get_ticket", json!({}));
     assert!(own_read.get("crown").is_none());
     assert!(own_read.get("asks_sent").is_none());
-    assert!(own_read.get("tier").is_none());
+    assert_eq!(own_read["provider"], "claude");
+    assert_eq!(own_read["tier"]["name"], "claude");
+    let listed = shim.call_ok("list_board", json!({}));
+    let row =
+        listed["tickets"].as_array().unwrap().iter().find(|r| r["key"] == own_read["key"]).unwrap();
+    assert_eq!(row["provider"], own_read["provider"]);
+    assert_eq!(row["tier"], own_read["tier"]["name"]);
+    assert!(row.get("queued").is_none() && row.get("in_flight").is_none());
     assert_eq!(own_read["description"], "A worker's brief.\n".repeat(240));
     let explicit = shim.call_ok("get_ticket", json!({"full": true}));
     assert_eq!(explicit["crown"], first["crown"]);

@@ -1831,6 +1831,11 @@ fn refused_bound_crown_steer_reaches_next_idle_once() {
             a.ask == sent.ask && a.status == "queued" && a.why.contains("turn ended")
         })
     });
+    let waiting = c.agent_read(coordinator, "T-2").unwrap();
+    assert_eq!(
+        (waiting.provider.as_deref(), waiting.queued, waiting.in_flight),
+        (Some("codex"), Some(1), Some(0))
+    );
     assert!(session(&mut c, id).unsent.is_none());
     h.control(id, idle.clone());
     wait_until(Duration::from_secs(25), "idle Start handed", || {

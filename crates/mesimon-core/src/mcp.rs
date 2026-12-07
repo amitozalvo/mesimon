@@ -731,7 +731,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "This session's brief. With key (crown only): title, column, workspace, branch, who merges (merge), PRs, the summary, state, asks_sent, tier (name, model, effort), context and cost (crown only: Crown reads context / cost), seen. Another ticket: last five notes, notes_omitted counts the rest. Full adds the whole index, description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. This session's own open hands include id, reason and age. Full on the crown's ticket repeats its rules. The prompt may be the title. The full index starts with the description.",
+            "description": "Ticket brief: title, column, workspace, branch, who merges (merge), PRs, the summary, state, seen. Crown: provider, tier, queued, in_flight, keyed asks_sent, context and cost (crown only: Crown reads context / cost). Others: last five notes, notes_omitted counts the rest. Full adds the whole index, description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. This session's own open hands include id, reason and age. Full on the crown's ticket repeats its rules. The prompt may be the title. The full index starts with the description.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -750,8 +750,7 @@ pub fn tools() -> Vec<Value> {
                             ticket's key, title and column, the agent tiers a ticket may \
                             start on (crown only), each with when to use it in the user's words (tiers: \
                             description, is_default), and the other tickets whose agent holds \
-                            the shared checkout (checkout_held_by). Session information is \
-                            excluded.",
+                            the shared checkout (checkout_held_by). Crown rows identify each seat's provider and launch tier. queued counts waiting entries and in_flight counts outstanding crown asks; absent counts are zero. get_ticket on the selected seat supplies its seen for ask_agent.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true },
         }),
@@ -1178,7 +1177,7 @@ pub fn tools() -> Vec<Value> {
                             as deliver says. Refused with no agent, \
                             at once at a dialog, or while its last ask is still outstanding, \
                             except now or immediately in a running turn. A turn ending after \
-                            them wakes this session.",
+                            them wakes this session. seat_before gives prior state, tier, provider and ask counts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

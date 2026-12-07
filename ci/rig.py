@@ -474,6 +474,29 @@ def keyed_calls(rows, tool, key):
             if (c.name or "").endswith(f"__{tool}") and c.input.get("key") == key and c.result]
 
 
+def reviewer_seat(rows, key):
+    """The model's rendered board row, keyed read, and both ask receipts."""
+    reads, receipts, listed = [], [], []
+    for call in calls(rows):
+        if call.tool not in ("get_ticket", "ask_agent", "list_board") or not call.result or call.result["is_error"]:
+            continue
+        try:
+            view = json.loads(call.text)
+        except ValueError as error:
+            return False, f"unreadable {call.tool} result: {error}"
+        if call.tool == "list_board":
+            listed.extend(r for r in view["tickets"] if r["key"] == key)
+        elif call.key == key:
+            (receipts if call.tool == "ask_agent" else reads).append(view)
+    before = [r.get("seat_before", {}) for r in receipts]
+    ok = (any(r.get("provider") == "claude" and r.get("tier") == "rig-cr4" and r.get("queued") == 1 for r in listed)
+          and any(r.get("provider") == "claude" and r.get("tier", {}).get("name") == "rig-cr4"
+                  and r.get("queued") == 1 and r.get("in_flight") == 0 for r in reads)
+          and [s.get("queued") for s in before] == [0, 1]
+          and [r.get("replaced") for r in receipts] == [False, True])
+    return ok, f"rows={listed}, receipts before={before}"
+
+
 def reviewer_note_index(rows, key, ids):
     """CR3's two keyed replies, checked against the board's own ordered note IDs."""
     views = {}
@@ -5548,6 +5571,8 @@ Reply with the single word ready and end your turn."""
                 # so a read between the filing and the start fails too.
                 ok, seen = create_start_outcome(crown_all)
                 check(c, ok and arg == "accepted", seen)
+            elif name == "reviewer_seat":
+                check(c, *reviewer_seat(crown_rows, key))
             elif name == "reviewer_notes":
                 ids = [n["id"] for n in self.ticket(board, tid)["notes"]]
                 check(c, *reviewer_note_index(crown_rows, key, ids))

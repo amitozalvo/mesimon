@@ -536,6 +536,7 @@ fn render(resp: Response) -> Value {
             road,
             wake,
             asked,
+            seat_before,
         } => {
             let mut body = json!({
                 "key": key,
@@ -543,6 +544,7 @@ fn render(resp: Response) -> Value {
                 "held_for_person": held_for_person,
                 "wakes": mcp::CROWN_RULES_AT
             });
+            put(&mut body, "seat_before", seat_before);
             match asked {
                 Some(asked) => body["asked"] = json!(asked),
                 None => body["road"] = json!(AskRoad::of(road, held_for_person).word()),
@@ -959,6 +961,7 @@ mod tests {
     fn an_ask_receipt_names_its_road() {
         let body = |held_for_person, road| {
             let v = render(Response::AgentAsked {
+                seat_before: None,
                 key: "T-7".into(),
                 replaced: false,
                 seen: None,
@@ -986,6 +989,7 @@ mod tests {
     #[test]
     fn an_ask_receipt_prints_the_record_in_place_of_the_road() {
         let v = render(Response::AgentAsked {
+            seat_before: None,
             key: "T-7".into(),
             replaced: false,
             seen: None,
@@ -994,6 +998,7 @@ mod tests {
             road: Some(AskRoad::SentNow),
             wake: None,
             asked: Some(mesimon_core::command::AgentAskedView {
+                released: false,
                 status: "sent".into(),
                 by: String::new(),
                 since_secs: Some(0),
@@ -1014,6 +1019,7 @@ mod tests {
     fn an_ask_receipt_says_the_words_woke_a_parked_agent() {
         let body = |wake| {
             let v = render(Response::AgentAsked {
+                seat_before: None,
                 key: "T-7".into(),
                 replaced: false,
                 seen: None,

@@ -1402,6 +1402,7 @@ pub fn pending_of(c: &mut TestClient, ticket: Option<ulid::Ulid>) -> Vec<Pending
 /// on stdout, so every test's tool calls hold on both roads.
 pub struct Shim {
     child: Child,
+    binary: PathBuf,
     out: BufReader<std::process::ChildStdout>,
     next_id: i64,
     argv: Vec<String>,
@@ -1415,10 +1416,14 @@ impl Shim {
     /// The shim with extra argv — `--tools <tier>`, the way the daemon's
     /// blob starts it (T-117).
     pub fn start_with(sock: &Path, session: uuid::Uuid, extra: &[&str]) -> Self {
+        Self::start_binary(Path::new(mesimon_binary()), sock, session, extra)
+    }
+
+    pub fn start_binary(binary: &Path, sock: &Path, session: uuid::Uuid, extra: &[&str]) -> Self {
         let mut argv: Vec<String> = vec!["mcp".into(), "--sock".into(), sock.display().to_string()];
         argv.extend(["--session".into(), session.to_string()]);
         argv.extend(extra.iter().map(|a| a.to_string()));
-        let mut child = Proc::new(mesimon_binary())
+        let mut child = Proc::new(binary)
             .args(&argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1426,7 +1431,7 @@ impl Shim {
             .spawn()
             .expect("spawn mcp shim");
         let out = BufReader::new(child.stdout.take().unwrap());
-        Self { child, out, next_id: 1, argv }
+        Self { child, binary: binary.into(), out, next_id: 1, argv }
     }
 
     /// The shim past MCP's handshake: `initialize`, its reply unread, then
@@ -1450,7 +1455,7 @@ impl Shim {
         if let Some(id) = params["_meta"]["claudecode/toolUseId"].as_str() {
             argv.extend(["--tool-use-id".into(), id.into()]);
         }
-        let mut child = Proc::new(mesimon_binary())
+        let mut child = Proc::new(&self.binary)
             .args(&argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

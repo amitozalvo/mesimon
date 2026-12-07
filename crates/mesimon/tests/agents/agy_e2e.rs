@@ -3456,6 +3456,13 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
             .any(|row| row["cmd"] == "queued_ask_delivered")
     });
     assert_eq!(read(&mut c).status, "sent");
+    // The handed ask, the alt+m steer and the Enter all block here. Only the
+    // last is waiting inside agy. None is a waiting board queue entry.
+    let view = c.agent_read(crown, &key).unwrap();
+    assert_eq!(
+        (view.provider.as_deref(), view.queued, view.in_flight),
+        (Some("agy"), Some(0), Some(3))
+    );
     bed.cue("stop");
     bed.await_prompt(3, "queued", queued_words);
     wait_until(Duration::from_secs(10), "queued turn names its ask", || {
@@ -3470,6 +3477,8 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
             && a.earlier.iter().any(|e| e.ask == steer && e.status == "unknown")
             && a.earlier.iter().any(|e| e.ask == first && e.status == "taken")
     });
+    let view = c.agent_read(crown, &key).unwrap();
+    assert_eq!((view.queued, view.in_flight), (Some(0), Some(0)));
     let follow_up = ask(&mut c, "Read line five.", Deliver::Idle);
     assert_eq!(read(&mut c).ask, follow_up, "the crown can queue its next idle ask");
 }

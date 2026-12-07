@@ -937,7 +937,13 @@ fn the_crown_lets_one_agent_edit_the_others() {
     assert!(!landed("mesimon-probe-62"), "held words must not reach the pane on their own");
     // A second ask replaces the first, and says so.
     match ask(&mut c, sa, &kb, "mesimon-probe-63 then push", Some(seen_after)) {
-        Response::AgentAsked { replaced, .. } => assert!(replaced),
+        Response::AgentAsked { replaced, seat_before: Some(before), .. } => {
+            assert!(replaced);
+            assert_eq!(
+                (before.provider.as_str(), before.queued, before.in_flight),
+                ("claude", 1, 0)
+            );
+        }
         other => panic!("the second ask: {other:?}"),
     }
     // Take-back hands the crown's words to the person, like any queued ask.
@@ -985,7 +991,10 @@ fn the_crown_lets_one_agent_edit_the_others() {
     if pending_of(&mut c, Some(b)).iter().any(|p| p.by.is_none() && !p.in_flight) {
         let bv = c.agent_read(sa, &kb).unwrap();
         match ask(&mut c, sa, &kb, "mesimon-probe-65 over it", bv.seen) {
-            Response::Err { message } => assert!(message.contains("person's ask"), "{message}"),
+            Response::Err { message } => assert!(
+                message.contains("person's ask") && message.contains("queued: 1, in_flight: 0"),
+                "{message}"
+            ),
             other => panic!("the crown over a person's ask: {other:?}"),
         }
         assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b }), Response::Ok));
@@ -10511,8 +10520,12 @@ fn the_crown_picks_a_tier_by_the_persons_words() {
         Response::Ok
     ));
     assert_eq!(c.agent_read(sa, &kw).unwrap().tier, Some(active));
+    let board = c.crown_board(sa);
+    let row = board.tickets.iter().find(|row| row.key == kw).unwrap();
+    assert_eq!((row.provider.as_deref(), row.tier.as_deref()), (Some("claude"), Some("deep")));
     let read = c.agent_read(sp, &kw).unwrap();
     assert_eq!((read.tier, read.asks_sent), (None, None));
+    assert_eq!((read.provider, read.queued, read.in_flight), (None, None, None));
 
     // The older person-owned record must not veto the current seat's tier.
     let _ = c.request(Command::KillSession { id: sp });
@@ -16610,7 +16623,9 @@ fn a_person_s_esc_re_sends_the_crown_s_held_ask_once() {
         wait_until(std::time::Duration::from_secs(10), "the ask back on the queue", || {
             word(&mut c).as_deref() == Some("queued")
         });
-        let back = asked(&mut c).unwrap();
+        let view = c.agent_read(sa, &kw).unwrap();
+        assert_eq!((view.queued, view.in_flight), (Some(1), Some(0)));
+        let back = view.asked.unwrap();
         assert_eq!(back.ask, held.ask, "the same ask, not a new one");
         assert!(back.why.contains("removed the prompt from its queue"), "{back:?}");
         wait_until(std::time::Duration::from_secs(5), "the feed's requeue line", || {
@@ -16677,6 +16692,9 @@ fn a_person_s_esc_re_sends_the_crown_s_held_ask_once() {
         interrupted(&mut c);
         settle();
         assert_eq!(word(&mut c).as_deref(), Some("sent"));
+        let view = c.agent_read(sa, &kw).unwrap();
+        assert_eq!((view.queued, view.in_flight), (Some(0), Some(0)));
+        assert!(view.asked.unwrap().released);
         assert_eq!(copies("mesimon-probe-10251 held"), 1, "nothing sent twice");
         assert_eq!(fed("crown_ask_requeued"), 0, "no queue to lose on the hook set");
         let next = receipt(ask(&mut c, "mesimon-probe-10252 after", Deliver::Idle));
@@ -18149,6 +18167,9 @@ fn an_ask_at_a_start(name: &str, by_mod: bool) {
     match c.crown_ask(sa, &kw, "mesimon-probe-1290 the word is teal", Deliver::Now, None) {
         Response::Err { message } => {
             assert!(message.contains("its start's brief has not gone in yet"), "{message}");
+            assert!(message.contains("queued: 0, in_flight: 0"), "before park: {message}");
+            let after = c.agent_read(sa, &kw).unwrap();
+            assert_eq!((after.queued, after.in_flight), (Some(1), Some(0)));
             assert!(message.contains("the words stay queued"), "{message}");
             assert!(!message.contains("person"), "no person is at the pane: {message}");
         }

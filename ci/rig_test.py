@@ -607,6 +607,20 @@ class BudgetReceiptTests(unittest.TestCase):
         self.assertFalse(self.judge(rows))
 
 
+class ReviewerSeatTests(unittest.TestCase):
+    def test_cr4_requires_prior_occupancy_on_the_replacement_receipt(self):
+        seat = dict(key="T-1", provider="claude", tier="rig-cr4", queued=1)
+        def pair(tool, cid, result):
+            return [assistant(plan_call(cid, tool)), plan_result(cid, json.dumps(result))]
+        rows = pair("list_board", "b", {"tickets": [seat]})
+        rows += pair("get_ticket", "t", dict(seat, tier={"name": seat["tier"]}, in_flight=0))
+        rows += pair("ask_agent", "a", {"replaced": False, "seat_before": {"queued": 0}})
+        for receipt, expected in [({"replaced": True}, False),
+                                  ({"replaced": True, "seat_before": {"queued": 1}}, True)]:
+            ok, observed = rig.reviewer_seat(rows + pair("ask_agent", "r", receipt), "T-1")
+            self.assertEqual(ok, expected, observed)
+
+
 class ReviewerNoteIndexTests(unittest.TestCase):
     def test_cr3_scores_the_two_wire_replies_in_the_agentless_crown_case(self):
         notes = [{"id": str(n)} for n in range(179)]

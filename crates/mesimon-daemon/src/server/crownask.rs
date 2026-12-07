@@ -226,6 +226,7 @@ impl CrownAsk {
             _ => (String::new(), String::new()),
         };
         mesimon_core::command::AgentAskedView {
+            released: self.released && self.stage == Stage::Sent,
             status: self.stage.word().into(),
             by,
             since_secs: Some(now.saturating_sub(self.since_ms) / 1000),
@@ -2036,6 +2037,129 @@ pub(in crate::server) mod ledger_tests {
     }
 
     #[test]
+    fn seat_counts_ignore_unrelated_deliveries_and_report_a_previous_crowns_slot() {
+        let mut b = bed("seat-before");
+        let brief = Parked { text: "brief".into(), brief: true, title: true };
+        let mut merged = Owed::pasted(b.worker, Ack::PROMPT, 1);
+        merged.notice = true;
+        for owed in [
+            Owed::launch(b.worker, brief, Ack::PROMPT),
+            merged,
+            Owed::pasted(b.worker, Ack::CROWN_WAKE, 1),
+        ] {
+            b.d.owed.insert(b.seat, owed);
+            let before = b.d.seat_before(b.worker).unwrap();
+            assert_eq!((before.queued, before.in_flight), (0, 0));
+        }
+        b.d.owed.clear();
+        b.d.board.crown_mode = CrownMode::Supervised;
+        let mut crown = b.d.board.sessions[0].clone();
+        crown.ticket = b.crown;
+        crown.id = uuid::Uuid::new_v4();
+        let sid = crown.id;
+        b.d.board.sessions.push(crown);
+        b.d.park_ask(
+            b.worker,
+            QueuedSeat::Pane(b.seat),
+            "old diff".into(),
+            Asker::Agent(ulid::Ulid(3)),
+            false,
+            false,
+        )
+        .unwrap();
+        let ask = Command::AgentAskTicket {
+            key: "T-2".into(),
+            text: "new diff".into(),
+            seen: Some(b.d.seen_token(b.worker)),
+            plan: false,
+            deliver: Deliver::Idle,
+            expect_secs: None,
+        };
+        let receipt = b.d.handle_agent(sid, ask);
+        let Response::AgentAsked { seat_before: Some(before), replaced, .. } = receipt else {
+            panic!("{receipt:?}")
+        };
+        assert!(replaced);
+        assert_eq!((before.state.as_str(), before.queued, before.in_flight), ("working", 1, 0));
+        assert_eq!(b.d.queued.len(), 1);
+        assert_eq!(b.d.queued[0].text, "new diff");
+    }
+
+    #[test]
+    fn crown_board_seat_facts_on_120_tickets() {
+        let mut b = bed("board-bytes");
+        for n in 4..=120 {
+            b.d.board.tickets.push(ticket(n, &format!("T-{n}")));
+        }
+        // Sixteen occupied seats in a board of 120, including sleeping and exited.
+        for n in 4..=18 {
+            let mut seat = b.d.board.sessions[0].clone();
+            seat.ticket = ulid::Ulid(n);
+            seat.id = uuid::Uuid::from_u128(n);
+            seat.kind = SessionKind::Codex;
+            seat.state = if n % 2 == 0 {
+                SessionState::Sleeping
+            } else {
+                SessionState::Exited { reason: ExitReason::Crashed }
+            };
+            seat.tier = "custom".into();
+            seat.active_tier = Some(mesimon_core::tier::ActiveTier {
+                name: "Carbon".into(),
+                model: None,
+                effort: Default::default(),
+            });
+            b.d.board.sessions.push(seat);
+        }
+        b.ask(Stage::Handed, true);
+        let board = serde_json::to_value(b.d.agent_board_view(b.crown)).unwrap();
+        let bytes = serde_json::to_vec(&board).unwrap().len();
+        let mut base = board.clone();
+        assert!(base.as_object_mut().unwrap().remove("seats_about").unwrap().is_string());
+        let rows = base["tickets"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 120);
+        assert_eq!(rows.iter().filter(|r| r["provider"].is_string()).count(), 16);
+        for row in rows {
+            let object = row.as_object_mut().unwrap();
+            for name in ["provider", "tier", "queued", "in_flight"] {
+                object.remove(name);
+            }
+        }
+        let old = serde_json::to_vec(&base).unwrap().len();
+        println!("120-ticket list_board: {old} -> {bytes} bytes (+{})", bytes - old);
+        assert!(bytes > old && bytes - old < 900);
+        let row = |board: &serde_json::Value, key: &str| {
+            board["tickets"].as_array().unwrap().iter().find(|r| r["key"] == key).unwrap().clone()
+        };
+        assert_eq!(row(&board, "T-2")["in_flight"], 1);
+        assert_eq!(row(&board, "T-5")["tier"], "Carbon");
+        assert_eq!(row(&board, "T-5")["provider"], "codex");
+        // A single turn can settle many steers. Their IDs and history never grow a row.
+        let ledger = b.d.crown_asks.get_mut(&b.worker).unwrap();
+        for _ in 0..100 {
+            let mut settled = CrownAsk::queued(b.crown, 0);
+            settled.set(Stage::Taken, 1);
+            ledger.push(settled);
+        }
+        assert_eq!(
+            serde_json::to_value(b.d.agent_board_view(b.crown)).unwrap()["tickets"],
+            board["tickets"]
+        );
+        let worker = serde_json::to_value(b.d.agent_board_view(b.worker)).unwrap();
+        assert_eq!(worker["tickets"], base["tickets"]);
+        assert!(worker.get("seats_about").is_none());
+        b.d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Crashed };
+        b.d.board.sessions[0].tier.clear();
+        let mut exited = b.d.agent_ticket_view(b.worker).unwrap();
+        b.d.crown_reads(&mut exited, b.worker);
+        assert_eq!(exited.provider.as_deref(), Some("claude"));
+        assert_eq!(exited.tier.unwrap().name, "claude");
+        b.d.board.sessions[0].tier = "old custom".into();
+        assert_eq!(b.d.seat_before(b.worker).unwrap().tier, None);
+        b.d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Dismissed };
+        assert_eq!(b.d.seat_before(b.worker), None);
+    }
+
+    #[test]
     fn a_short_note_index_keeps_the_working_state_outstanding_ask_and_told_hand() {
         let mut b = bed("short-note-index");
         let mut crown = b.d.board.session(b.seat).unwrap().clone();
@@ -2163,6 +2287,7 @@ pub(in crate::server) mod ledger_tests {
         b.d.mark_turn(b.worker, TurnAsk::Asked { crown, ask: first, said: Said::Handed });
         let steer = b.ask(Stage::Sent, false);
         assert_eq!(b.d.crown_asks[&b.worker].len(), 2, "the first stays beside the steer");
+        assert_eq!(b.d.seat_before(b.worker).unwrap().in_flight, 2);
         let refusal = b.d.crown_ask_blocks(b.worker, "T-2", false).unwrap();
         assert!(refusal.contains(&first.to_string()), "the oldest out is named: {refusal}");
         // The steer's prompt hook: a mark, which leaves the turn the first's.
@@ -2186,6 +2311,8 @@ pub(in crate::server) mod ledger_tests {
             None,
             "the steer went into that turn"
         );
+        assert!(b.d.crown_asked_view(b.worker).unwrap().released);
+        assert_eq!(b.d.seat_before(b.worker).unwrap().in_flight, 0);
         // The next ask drops what no longer blocks.
         let next = b.ask(Stage::Queued, false);
         let ids: Vec<_> = b.d.crown_asks[&b.worker].iter().map(|a| a.id).collect();

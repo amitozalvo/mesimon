@@ -197,6 +197,23 @@ def said(role, text, phase=None):
 
 
 class CrownTests(unittest.TestCase):
+    def test_reviewer_wire_records_only_the_real_board_mcp_server(self):
+        wire = rig.module("rig_reviewer_wire", "rig/reviewer_wire.py")
+        mcp = 'mcp_servers.mesimon={command="/path/mesimon",args=["mcp","--sock","fixture"]}'
+        hook = 'hooks=[{command="/path/mesimon gate --provider codex --from-env"}]'
+        argv = ["-c", mcp, "-c", hook, "-c", mcp.replace("mesimon={", "other={")]
+        expected = argv.copy()
+        expected[1] = mcp.replace('command="/path/mesimon"', 'command="/fixture/recorder"')
+        self.assertEqual(wire.codex_args("/path/mesimon", "/fixture/recorder", argv), expected)
+
+    def test_reviewer_routing_scores_each_mcp_request_in_a_batch(self):
+        own, selected = "T-1", "T-4"
+        calls = [("list_board", None), ("get_ticket", own), ("get_ticket", selected), ("ask_agent", selected)]
+        self.assertTrue(rig.reviewer_routing_calls(calls, own, selected))
+        self.assertFalse(rig.reviewer_routing_calls(calls[:2] + [("get_ticket", "T-3")] + calls[2:], own, selected))
+        self.assertTrue(rig.reviewer_routing_calls(calls[:1], own, None))
+        self.assertFalse(rig.reviewer_routing_calls(calls, own, None))
+
     """T-916: the crowned Codex cases' selection, budgets and evidence readers."""
 
     def test_a_proposal_case_reads_the_hand_and_an_unwritten_board(self):

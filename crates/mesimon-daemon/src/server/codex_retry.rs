@@ -703,6 +703,11 @@ mod tests {
                     Outcome::Started { turn: "next".into(), client_message: id }
                 ));
             }
+            let before = b.d.seat_before(b.worker).unwrap();
+            assert_eq!(
+                (before.queued, before.in_flight),
+                if phase == "waiting" { (1, 0) } else { (0, 1) }
+            );
             let kept = b.d.kept_crown_asks();
             assert!(!b.d.hand_over_owed());
             b.d.queued.clear();
@@ -731,6 +736,9 @@ mod tests {
                 }
                 _ => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "unknown"),
             }
+            let restored = b.d.seat_before(b.worker).unwrap();
+            assert_eq!(restored.queued, 0);
+            assert_eq!(restored.in_flight, usize::from(matches!(phase, "started" | "accepted")));
             if !matches!(phase, "started" | "accepted") {
                 let before = b.d.crown_asked_view(b.worker).unwrap();
                 let wakes = b.d.crown_wakes.len();

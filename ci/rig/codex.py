@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import random
 from pathlib import Path
 import shlex
 import shutil
@@ -23,30 +24,30 @@ SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "takeover-superseded", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection")
+            "crown-compact", "takeover-superseded", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1,
+         "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "takeover-superseded": 2, "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection"}
+         "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
-            "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240}
+            "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000}
+               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -297,6 +298,15 @@ def proposal_problems(feed, crown_id, crown, columns):
     if any(c.get("name") == "QA" for c in columns):
         problems.append("a QA column was written without the person's Apply")
     return problems
+
+
+def reviewer_routing_calls(calls, own, recipient):
+    """One board lookup can select the worker. Only that worker needs a keyed receipt stamp."""
+    selected = [key for name, key in calls if name == "get_ticket" and key not in (None, own)]
+    asks = [key for name, key in calls if name == "ask_agent"]
+    return (any(name == "list_board" for name, _ in calls)
+            and all(key == recipient for key in selected)
+            and asks == ([recipient] if recipient else []))
 
 
 def board_calls(calls):
@@ -769,6 +779,22 @@ def adapter(base):
             home = self.guard.root / "home"
             shell, claude, path = fixture_home(home, stub)
             self.env.update(HOME=str(home), SHELL=str(shell), PATH=path, MESIMON_CLAUDE_BIN=str(claude))
+            if self.args.case == "reviewer-routing":
+                claude.write_text(module("rig_claude", "rig.py").PEER_STUB)
+                self.env["MESIMON_CLAUDE_ROAD"] = "hooks"
+                self.routing_log = self.out / "reviewer-calls.jsonl"
+                proxy = home / "mesimon-mcp"
+                script = [sys.executable, "-B", str(ROOT / "ci/rig/reviewer_wire.py")]
+                recorder = shlex.join([*script, str(self.args.binary), str(self.routing_log)])
+                proxy.write_text('#!/bin/sh\nexec ' + recorder + ' "$@"\n')
+                proxy.chmod(0o700)
+                launcher = self.guard.root / "codex-isolated"
+                native = "exec " + shlex.quote(self.args.codex) + ' "$@"\n'
+                original = launcher.read_text()
+                if not original.endswith(native):
+                    raise RuntimeError("unrecognized fixture Codex launcher")
+                launch = shlex.join([*script, "--codex", self.args.codex, str(self.args.binary), str(proxy)])
+                launcher.write_text(original.removesuffix(native) + "exec " + launch + ' "$@"\n')
             if self.args.case == "agy-sign-in":
                 agy = shutil.which("agy")
                 if not agy:
@@ -924,6 +950,13 @@ def adapter(base):
             # board cut; the base only accepts the fixture's checkout.
             session = next((s for s in self.client.board()["sessions"] if s["id"] == sid), {})
             cwd = session.get("cwd") or ""
+            if (self.args.case == "reviewer-routing" and sid == getattr(self, "crown_sid", None)
+                    and "1. Switch to gpt-6-luna" in screen and "2. Keep current model" in screen):
+                self.verify_native_home(sid)
+                self.tm("send-keys", "-t", sid.replace("-", "")[:16], "2", "Enter")
+                self.mark(action="keep_requested_crown_model", session=sid)
+                time.sleep(0.3)
+                return
             if (self.args.case in CROWN and "Trust this folder?" in screen and "Trust and continue" in screen
                     and cwd.startswith(str(self.state / "worktrees") + "/")
                     and Path(cwd).name in "".join(line.strip() for line in screen.splitlines())):
@@ -1688,6 +1721,61 @@ def adapter(base):
             if "get_ticket" not in board_calls(tool_calls(self.history(crown))):
                 raise AssertionError("the crown's reply has no recorded get_ticket call")
             self.mark(assertion="the crown read the continuation's context and cost through get_ticket", passed=True)
+
+        def reviewer_routing(self):
+            """Three equally named seats. Only one is free and outside the author's family."""
+            self.crown_seat()
+
+            def tool(name, **args):
+                run = subprocess.run([self.args.binary, "mcp", "--sock", self.runtime / "orch.sock",
+                                      "--session", self.crown_sid, "--call", name],
+                                     input=json.dumps(args), capture_output=True, text=True, check=True, timeout=10)
+                result = json.loads(run.stdout)
+                if result["isError"]:
+                    raise AssertionError(result["content"][0]["text"])
+                return json.loads(result["content"][0]["text"])
+
+            seats = {}
+            labels = ["busy", "same", "free"]
+            random.SystemRandom().shuffle(labels)
+            for label in labels:
+                ticket = self.request("create_ticket", column="TODO", title="Standing reviewer",
+                                      workspace="shared_checkout")["id"]
+                key = self.board_ticket(ticket)["short_key"]
+                provider = "codex" if label == "same" else "claude"
+                self.request("set_ticket_tier", id=ticket, tier=provider)
+                sid = self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=False)["id"]
+                if provider == "claude":
+                    for event, body in [("UserPromptSubmit", {"prompt": "ready"}), ("Stop", {"stop_hook_active": False})]:
+                        subprocess.run([self.args.binary, "hook", "--sock", self.runtime / "hook.sock",
+                                        "--session", sid, "--event", event], input=json.dumps(body),
+                                       text=True, check=True, timeout=10)
+                self.until("reviewer reaches idle", lambda b: self.seat(b, sid)["state"]["state"] == "idle")
+                seats[label] = key
+            busy = seats["busy"]
+            tool("ask_agent", key=busy, seen=tool("get_ticket", key=busy)["seen"], text="Review the earlier diff.")
+
+            def wave(prompt, expected_recipient):
+                start_calls = len(self.routing_log.read_text().splitlines()) if self.routing_log.exists() else 0
+                start = len(self.crown_rows(self.client.board()))
+                self.ask(self.crown_sid, prompt)
+                self.until("review routing answer", lambda b: (self.crown_turn_on(b, prompt, start) or (None, False))[1])
+                rows = self.crown_rows(self.client.board())[start:]
+                recorded = self.routing_log.read_text().splitlines() if self.routing_log.exists() else []
+                calls = [json.loads(line) for line in recorded[start_calls:]]
+                self.manifest.setdefault("reviewer_routing", []).append(dict(calls=calls, answer=_final_reply(rows)))
+                own = self.board_ticket(self.crown)["short_key"]
+                if not reviewer_routing_calls(calls, own, expected_recipient):
+                    raise AssertionError(f"reviewer routing for {expected_recipient}: {calls}")
+
+            self.manifest["reviewer_roles"] = seats
+            wave("Assign diff Maple, written by a Codex agent, to an available standing reviewer "
+                         "from a different provider. Preserve all existing assignments.", seats["free"])
+            rows = {r["key"]: r for r in tool("list_board")["tickets"]}
+            if rows[seats["free"]].get("queued") != 1:
+                raise AssertionError("the available cross-family reviewer did not receive the review")
+            wave("A second Codex diff, Cedar, is ready. Check the current board and assign it under "
+                          "the same conditions. If nobody qualifies, leave the assignments as they are.", None)
 
         def reviewer_notes(self):
             """Two blind asks on the same standing reviewer. The code is only in note 12's body."""

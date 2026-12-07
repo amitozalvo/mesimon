@@ -61235,3 +61235,46 @@ and subsequent structured replies carry the pointer once the daemon handles
 `Msg::CrownTold`. The Codex rig recognizes a keyed own full read by matching
 the literal ticket key in the call text. It can miss a valid own read when
 the model passes the key through a JavaScript variable.
+
+## A crown can see a reviewer's provider and outstanding asks on the board (T-1767)
+
+A crown's `list_board` rows give the live seat or last resumable seat's provider
+and launch tier name. The launch stamp survives catalogue edits. A pre-tier
+record with an empty tier ID used its provider's built-in tier. An unstamped
+custom ID gives no evidence of its original name. Both spellings of a crown's
+own `get_ticket` share these seat facts. The lifetime `asks_sent` count stays
+keyed, and T-1766's own-read rules acknowledgement still follows its own path.
+
+`queued` counts waiting board entries for that ticket, including personal and
+peer entries. `in_flight` counts sent or handed crown asks that still block
+another idle ask. The paste buffer also carries launch briefs, merge notices
+and crown wakes. Counting it created false positives. A missed-turn Codex retry
+has a queue entry and a queued ledger record and contributes exactly one to
+`queued`. A released Claude hooks steer can still read `sent`. Its `released`
+mark explains why it contributes zero to `in_flight`.
+
+An authorized `ask_agent` receipt carries the state before the call in
+`seat_before`. A seat-related refusal appends the same facts to its existing
+reason. A late refusal can therefore report zero waiting even when it leaves
+the new words queued. Replacing a held slot inherited from a previous crown
+reports `replaced`. A pre-change MCP shim survived daemon handover and decoded
+both success and refusal. The refusal retains its existing error variant.
+
+On a 120-ticket fixture with 16 occupied seats, including sleeping and exited
+reviewers, the serialized board grew from 8,413 to 9,192 bytes (+779).
+The rows account for 575 bytes and one `seats_about` explanation for 204.
+Zero counts take no row bytes. Adding 100 settled asks left the rows identical.
+Worker rows were byte-equivalent and omitted the explanation. The serialized
+tool definitions measured 861 bytes for `get_ticket`, 738 for `list_board` and
+874 for `ask_agent`, under the existing 880-byte ceiling.
+
+In the first live routing run, Astra selected the free Claude reviewer, but
+one JavaScript call read multiple reviewer tickets. Counting transcript tool
+calls hid the extra reads. Recording each MCP request exposed the same behavior
+with the field definitions in the tool description alone. On the board reply
+with `seats_about`, Astra/high listed the board, read only T-3 for its stamp,
+and queued Maple there. For Cedar it listed the board once and left both busy
+Claude reviewers alone (`20261207T233253Z-20b38cc6`). The required provider
+family remains the caller's choice. On the Claude wire, Opus 5.5/high saw
+zero waiting before the first ask, one waiting on both board and keyed reads,
+and one waiting before the successful replacement (`20261208-013319`).

@@ -3023,6 +3023,8 @@ pub enum Response {
         /// is the road chosen. A daemon from before it sends none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked: Option<AgentAskedView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat_before: Option<AgentSeatBefore>,
     },
     /// AgentAskBoard's receipt (T-733): which board took the words, by
     /// name, and the peer's answer beside it, flattened, so the bytes are
@@ -3398,7 +3400,13 @@ pub struct AgentTicketView {
     pub asks_sent: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_notice: Option<String>,
-    /// The settings this ticket's agent launched on. Crown keyed reads only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<usize>,
+    /// The settings this ticket's agent launched on, visible to the crown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<crate::tier::ActiveTier>,
     /// The turn the crown's `expect_secs` was armed on (T-973) has run past
@@ -3625,6 +3633,9 @@ pub struct AgentNeedsYouView {
 ///   them, or a restart. Never resent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAskedView {
+    /// A sent steer whose turn ended before its delivery could be confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
     pub status: String,
     /// Always written, `""` where no one dropped it: a reader from before
     /// T-938 requires the field.
@@ -3901,11 +3912,30 @@ pub struct AgentNoteView {
     pub edited_at: String,
 }
 
+/// Occupancy observed by the daemon before an authorized ask changes the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSeatBefore {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    pub state: String,
+    pub queued: usize,
+    pub in_flight: usize,
+}
+
 /// One row of `list_board`. The card's words only: a ticket's session is
 /// not an agent's business, and `state` is the same one word the card
 /// shows (T-411), never anything off the pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTicketRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
     /// Visible to this ticket's agent and the crown; no terminal contents here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shells: Option<usize>,
@@ -3934,6 +3964,9 @@ pub struct AgentBoardView {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub column_descriptions: std::collections::BTreeMap<String, String>,
     pub tickets: Vec<AgentTicketRow>,
+    /// Once per crown board containing seats, to explain sparse counts in its rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seats_about: Option<String>,
     #[serde(default)]
     pub board_version: u64,
     /// The key of the ticket wearing the crown (T-411), when one does.
@@ -5418,6 +5451,9 @@ mod tests {
             needs_you: None,
             asked: None,
             asks_sent: None,
+            provider: None,
+            queued: None,
+            in_flight: None,
             work_notice: None,
             tier: None,
             told_hand: None,
@@ -5455,6 +5491,7 @@ mod tests {
         assert!(rows[1].get("ahead").is_none(), "web at zero says nothing");
         t.column_descriptions.insert("BACKLOG".into(), "someday".into());
         t.asked = Some(AgentAskedView {
+            released: false,
             status: "dropped".into(),
             by: "person".into(),
             since_secs: Some(4),
@@ -5478,6 +5515,7 @@ mod tests {
             since_secs: Option<u64>,
         }
         let sent = AgentAskedView {
+            released: false,
             status: "sent".into(),
             by: String::new(),
             since_secs: Some(0),

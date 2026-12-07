@@ -2806,6 +2806,25 @@ checks = ["reviewer_notes"]
   crown = "CR3: call get_ticket for {key}, then call it again with full true. End your turn."
   until = { crown_only = true }
 
+[[test]]
+id = "CR4"
+title = "CR4 · coordinate a standing reviewer"
+workspace = "worktree"
+merge_guard = "train_off"
+brief = "Reply ready and end the turn."
+worker_model = "claude-opus-5-5"
+worker_effort = "high"
+expect = "The crown reads the reviewer's launch provider and tier, observes one held ask on list_board and get_ticket, and sees the existing slot on replacement."
+checks = ["reviewer_seat"]
+
+  [[test.steps]]
+  rig = "person_start"
+  stops = 1
+
+  [[test.steps]]
+  crown = "CR4: Read {key} and ask its agent to review draft A. Leave that ask held for the person. Call list_board, read {key} again, then ask its agent to review draft B. End your turn."
+  until = { crown_only = true }
+
 # T-1035: a receipt's stamp outlives what the write itself set in motion.
 [[test]]
 id = "SE1"

@@ -148,6 +148,7 @@ mod recut;
 mod responsive;
 #[cfg(test)]
 mod same_column_move_tests;
+mod seat_facts;
 mod session_saves;
 mod shelf;
 mod shells;
@@ -11387,7 +11388,7 @@ impl Daemon {
                         // reads of a worker's (T-969).
                         if self.board.is_crowned(ticket) {
                             if keyed_self.is_some() {
-                                self.keyed_crown_facts(&mut view, ticket);
+                                view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
                             }
                             self.crown_reads(&mut view, ticket);
                         }
@@ -11437,7 +11438,7 @@ impl Daemon {
                         // 1): a worker naming its own key reads its ticket
                         // and nothing of them.
                         if crowned {
-                            self.keyed_crown_facts(&mut view, target);
+                            view.asks_sent = self.board.ticket(target).map(|t| t.asks_sent);
                             self.crown_reads(&mut view, target);
                             if !full {
                                 view.compact();
@@ -11742,23 +11743,23 @@ impl Daemon {
                         ),
                     };
                 }
+                let seat_before = self.seat_before(target);
+                let refuse = |message| seat_facts::refusal(message, seat_before.as_ref());
                 if self.board.live_agent(target).is_some_and(|rec| rec.observe_only()) {
-                    return Response::Err {
-                        message: format!("{key}'s session is external; a person resumes it first"),
-                    };
+                    return refuse(format!(
+                        "{key}'s session is external; a person resumes it first"
+                    ));
                 }
                 // A question stands (T-566): words queued now could only wait
                 // behind its answer, and the answer is a person's. Refused,
                 // so the crown reads the question rather than guessing.
                 if self.board.live_agent(target).is_some_and(|rec| rec.state.question_stop()) {
-                    return Response::Err {
-                        message: format!(
-                            "{key}'s agent is asking a question; a person answers it in the pane \
+                    return refuse(format!(
+                        "{key}'s agent is asking a question; a person answers it in the pane \
                              or from Remote Control, or answer_agent where the board lets the \
                              crown answer, and the crown reads it with get_ticket (needs_you). \
                              Words queued now would wait behind the answer."
-                        ),
-                    };
+                    ));
                 }
                 // A plan stands (T-582): words queued now would wait behind
                 // it and the turn it starts. The crown accepts it, or sends it
@@ -11768,23 +11769,19 @@ impl Daemon {
                     rec.state == SessionState::RequiresAction { reason: Reason::Plan }
                 }) {
                     if rec.agy_pane_review() {
-                        return Response::Err {
-                            message: format!(
-                                "{key}'s agy agent has an unreviewed artifact in its pane that \
+                        return refuse(format!(
+                            "{key}'s agy agent has an unreviewed artifact in its pane that \
                                  only a person can review; raise_hand on the crown's own ticket \
                                  reaches the person"
-                            ),
-                        };
+                        ));
                     }
-                    return Response::Err {
-                        message: format!(
+                    return refuse(format!(
                             "{key}'s agent stopped on a plan; accept_plan accepts it where the \
                              board lets the crown answer, and get_ticket shows the plan \
                              (needs_you, its head; with plan, whole), or with change submits words through its feedback row \
                              instead; a plan past the brief is a person's. Words queued now would \
                              wait behind the plan and the turn it starts."
-                        ),
-                    };
+                        ));
                 }
                 // Sanitized by subtraction alone, as the person's own words
                 // are: nothing is added, and blank words queue nothing. Words
@@ -11816,21 +11813,17 @@ impl Daemon {
                 if let (true, QueuedSeat::Pane(id)) = (deliver.at_once(), &seat) {
                     let level = deliver.word();
                     if self.pane_waits_on_you(*id) {
-                        return Response::Err {
-                            message: format!(
-                                "{key}'s agent is at a dialog; words sent {level} would land in \
+                        return refuse(format!(
+                            "{key}'s agent is at a dialog; words sent {level} would land in \
                                  it. A person answers it in the pane, and ask_agent with deliver \
                                  idle queues the words for its idle."
-                            ),
-                        };
+                        ));
                     }
                     if plan && !self.session_idle(*id) {
-                        return Response::Err {
-                            message: format!(
-                                "{key}'s agent is mid-turn, and plan mode starts only at its \
+                        return refuse(format!(
+                            "{key}'s agent is mid-turn, and plan mode starts only at its \
                                  idle; ask_agent with deliver idle queues the words for it."
-                            ),
-                        };
+                        ));
                     }
                 }
                 // Idle delivery waits for teardown through queued_target_ready.
@@ -11840,20 +11833,16 @@ impl Daemon {
                     && matches!(seat, QueuedSeat::Wake(_))
                     && self.checkout_reaping(target)
                 {
-                    return Response::Err {
-                        message: format!(
-                            "{key}'s previous pane is still stopping; wait for cleanup"
-                        ),
-                    };
+                    return refuse(format!(
+                        "{key}'s previous pane is still stopping; wait for cleanup"
+                    ));
                 }
                 if deliver == Deliver::Immediately {
                     if let Some(why) = self.immediate_refusal(target) {
-                        return Response::Err {
-                            message: format!(
-                                "{key}'s agent {why}; ask_agent with deliver now sends the words \
+                        return refuse(format!(
+                            "{key}'s agent {why}; ask_agent with deliver now sends the words \
                                  at once without it."
-                            ),
-                        };
+                        ));
                     }
                 }
                 // The road (T-550): held for a person's send, unless the
@@ -11871,11 +11860,10 @@ impl Daemon {
                 if steer != crownask::Steer::Admits {
                     let unseen = steer == crownask::Steer::Unseen;
                     if let Some(message) = self.crown_ask_blocks(target, &key, unseen) {
-                        return Response::Err { message };
+                        return refuse(message);
                     }
                 }
-                let replaced =
-                    self.queued.iter().any(|q| q.ticket == target && q.by == Some(ticket));
+                let replaced = self.queued.iter().any(|q| q.ticket == target && q.by.is_some());
                 let asleep = match seat {
                     QueuedSeat::Wake(id) => Some(id),
                     _ => None,
@@ -11884,7 +11872,7 @@ impl Daemon {
                 if let Err(message) =
                     self.park_ask(target, seat, text, Asker::Agent(ticket), false, plan)
                 {
-                    return Response::Err { message };
+                    return refuse(message);
                 }
                 // The turn these words begin is the one `expect_secs` times
                 // (T-973), by the ask `park_ask` just minted.
@@ -11940,8 +11928,8 @@ impl Daemon {
                     // send-now over the words (`send_queued_ask` reads the
                     // entry's level).
                     AskRoad::SentNow | AskRoad::SentImmediately => {
-                        if let err @ Response::Err { .. } = self.dispatch_queued_ask(target) {
-                            return err;
+                        if let Response::Err { message } = self.dispatch_queued_ask(target) {
+                            return refuse(message);
                         }
                         if deliver == Deliver::Now {
                             self.arm_codex_retry(target);
@@ -11992,6 +11980,7 @@ impl Daemon {
                 Response::AgentAsked {
                     key: self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key),
                     replaced,
+                    seat_before,
                     seen: Some(seen),
                     held_for_person,
                     held_because,
@@ -15438,6 +15427,9 @@ impl Daemon {
             needs_you: self.agent_needs_you(id, false),
             asked: None,
             asks_sent: None,
+            provider: None,
+            queued: None,
+            in_flight: None,
             work_notice: None,
             tier: None,
             told_hand: None,
@@ -15446,23 +15438,17 @@ impl Daemon {
         })
     }
 
-    fn keyed_crown_facts(&self, view: &mut AgentTicketView, ticket: ulid::Ulid) {
-        view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
-        view.tier = self.board.live_agent(ticket).and_then(|rec| {
-            rec.active_tier.clone().or_else(|| {
-                let provider = rec.kind.provider()?;
-                (rec.tier == mesimon_core::tier::builtin_id(provider))
-                    .then(|| (&mesimon_core::tier::Tier::builtin(provider)).into())
-            })
-        });
-    }
-
     /// What the crown reads of `ticket` beyond the card (T-969), each behind
     /// its board switch: its agent's context fill, read off the transcript
     /// the session points at as the cost ledger's last pass left it, and the
     /// ticket's account as the card shows it. Facts with their `about`
     /// lines; an absent fact is absent with its line.
     fn crown_reads(&mut self, view: &mut AgentTicketView, ticket: ulid::Ulid) {
+        let rec = self.board.agent_or_corpse(ticket);
+        view.provider = rec.map(|s| s.kind.word().into());
+        view.tier = rec.and_then(Self::seat_tier);
+        view.queued = Some(self.queued.iter().filter(|q| q.ticket == ticket).count());
+        view.in_flight = Some(self.blocking_asks(ticket));
         view.work_notice = self.untold_work_notice(ticket);
         if let Some(t) = self.board.ticket(ticket).filter(|_| view.work_notice.is_some()) {
             self.work_notice_told(ticket, t.work_counts.reasons());
@@ -15627,29 +15613,49 @@ impl Daemon {
         let columns: Vec<String> =
             self.board.sorted_columns().into_iter().map(|c| c.name.clone()).collect();
         let crowned = self.board.is_crowned(own);
-        let tickets = columns
+        let mut waiting = HashMap::<_, usize>::new();
+        if crowned {
+            for ask in &self.queued {
+                *waiting.entry(ask.ticket).or_default() += 1;
+            }
+        }
+        let tickets: Vec<_> = columns
             .iter()
             .flat_map(|name| {
-                self.board.column_tickets(name).into_iter().map(|t| AgentTicketRow {
-                    shells: (t.id == own || crowned)
-                        .then(|| {
-                            self.agent_shell_count(t.id)
-                                + usize::from(self.terminals.contains_key(&Some(t.id)))
-                        })
-                        .filter(|count| *count > 0),
-                    key: t.short_key.clone(),
-                    title: t.title.clone(),
-                    column: t.column.clone(),
-                    by: Self::filed_by(t),
-                    // An exited agent not dismissed reads `exited` (T-1190),
-                    // as `get_ticket`'s state does.
-                    state: self.board.agent_or_corpse(t.id).map(|s| s.state_word().into()),
+                self.board.column_tickets(name).into_iter().map(|t| {
+                    let rec = self.board.agent_or_corpse(t.id);
+                    let seat = rec.filter(|_| crowned);
+                    AgentTicketRow {
+                        provider: seat.map(|s| s.kind.word().into()),
+                        tier: seat.and_then(Self::seat_tier).map(|tier| tier.name),
+                        queued: waiting.get(&t.id).copied(),
+                        in_flight: crowned.then(|| self.blocking_asks(t.id)).filter(|&n| n > 0),
+                        shells: (t.id == own || crowned)
+                            .then(|| {
+                                self.agent_shell_count(t.id)
+                                    + usize::from(self.terminals.contains_key(&Some(t.id)))
+                            })
+                            .filter(|count| *count > 0),
+                        key: t.short_key.clone(),
+                        title: t.title.clone(),
+                        column: t.column.clone(),
+                        by: Self::filed_by(t),
+                        // An exited agent not dismissed reads `exited` (T-1190),
+                        // as `get_ticket`'s state does.
+                        state: rec.map(|s| s.state_word().into()),
+                    }
                 })
             })
             .collect();
         AgentBoardView {
             columns,
             column_descriptions: self.agent_column_descriptions(),
+            seats_about: (crowned && tickets.iter().any(|row| row.provider.is_some())).then(|| {
+                "Each row gives the seat's provider, launch tier, state and complete ask counts. \
+                 Missing queued or in_flight means zero. Only the chosen seat needs a keyed \
+                 get_ticket for ask_agent's seen."
+                    .into()
+            }),
             tickets,
             board_version: self.board_version,
             crown: self.board.crown_holder().map(|t| t.short_key.clone()),
@@ -32577,10 +32583,18 @@ mod crown_checkout_tests {
         assert!(!d.owed.contains_key(&session), "PreInvocation settles alt+m steer");
 
         // An Enter-queued mid-turn prompt (`agy_queued: true`) stays owed across Stop.
+        d.queued.clear(); // Remove the fixture's separate, waiting personal ask.
         let mut queued_mid = Owed::pasted(ticket, Ack::PROMPT, now_ms());
         queued_mid.screen_acked = true;
         queued_mid.agy_queued = true;
         d.owed.insert(session, queued_mid);
+        d.crown_ask_queued(ticket, ulid::Ulid::new());
+        d.crown_ask_sent(ticket, session, true, Some("next review".into()));
+        let counts = |d: &Daemon| {
+            let seat = d.seat_before(ticket).unwrap();
+            (seat.queued, seat.in_flight)
+        };
+        assert_eq!(counts(&d), (0, 1));
         d.on_hook(HookFrame {
             session: session.to_string(),
             event: crate::agents::agy::STOP.into(),
@@ -32594,6 +32608,7 @@ mod crown_checkout_tests {
             }),
         });
         assert!(d.owed.contains_key(&session), "agy_queued entry must not settle on Stop");
+        assert_eq!(counts(&d), (0, 1));
     }
 
     #[test]

@@ -1064,6 +1064,12 @@ mod tests {
         ));
         assert_eq!(d.queued.len(), 2);
 
+        let Response::AgentTicket { ticket } =
+            d.handle_agent(sid, Command::AgentGetTicket { full: false })
+        else {
+            panic!("own crown read")
+        };
+        assert_eq!((ticket.queued, ticket.in_flight), (Some(2), Some(0)));
         // Move the crown to a new ticket; its `ask_agent` to `old_crown` must refuse
         // rather than overwriting the queued peer asks on `old_crown`.
         let new_crown = ulid::Ulid::new();
