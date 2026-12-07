@@ -25786,19 +25786,22 @@ exit 1
 
     #[test]
     fn a_phone_command_steered_into_codex_preserves_the_draft() {
+        use crate::agents::codex;
+
         let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Codex);
         let sid = b.d.board.sessions[0].sid16();
-        let until = Instant::now() + Duration::from_secs(5);
-        while !b
-            .d
-            .backend
-            .capture_input_screen(&sid)
-            .is_ok_and(|s| crate::agents::codex::input_ready(&s))
-        {
-            assert!(Instant::now() < until, "composer did not paint");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let wait_for_composer = |expected: Option<&str>| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !b.d.backend.capture_input_screen(&sid).is_ok_and(|screen| {
+                codex::input_ready(&screen) && codex::composer_text(&screen).as_deref() == expected
+            }) {
+                assert!(Instant::now() < until, "composer did not show {expected:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for_composer(None);
         b.d.backend.send_text(&sid, "my draft").unwrap();
+        wait_for_composer(Some("my draft"));
         let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
         let reply = b.d.control_prompt(
             &by,

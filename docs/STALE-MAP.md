@@ -61120,6 +61120,7 @@ notice, the crown answered `OWNER PERSON`, and the never-prompted worker ran
 its brief on the person's wake. An earlier run with an established thread
 delivered the notice too, but the native worker exited during thread selection
 after its worktree was rebuilt.
+
 ## A slash command sent now to a running Codex seat respects a draft (T-1791, 2026-12-07)
 
 `codex_park` routes an immediate send during a running turn to `codex_steer`.
@@ -61133,3 +61134,11 @@ Type `x` and press Home. The idle slash guard, the `!` guard and the running sla
 guard can all read this draft as empty because the tmux screen drops styling and
 `composer_holds_text` (`crates/mesimon-daemon/src/agents/codex/mod.rs:335`) cannot
 distinguish typed words from Codex’s placeholder with the cursor at the first input cell.
+
+Both regression tests wait for the draft to appear in the tmux pane before steering.
+The provider test also waits for the visible empty composer before sending again.
+
+Two delivery limits remain. When the daemon refuses a crown’s steer before the paste,
+the crown’s ask settles as `unknown` under the T-1609 receipt rule (F2). On a fresh
+bound Codex seat with the initial prefill still pending, a parked slash command can
+go through `turn/start` as model text alongside the ticket title (F3).

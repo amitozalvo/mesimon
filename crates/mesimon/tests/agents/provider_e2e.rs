@@ -2146,7 +2146,19 @@ fn a_command_steered_into_codex_requires_an_empty_composer() {
         json!({"state":{"state":"running"},"turn_id":"busy",
         "screen":"› my draft","cursor":[10,0]}),
     );
-    c.await_state(id, "running with a draft", |s| *s == SessionState::Running);
+    c.await_state(id, "running turn", |s| *s == SessionState::Running);
+    let sid = session(&mut c, id).sid16();
+    let pane =
+        mesimon_backend_tmux::TmuxBackend::new(h.paths.tmux_sock(), &h.owner.dir, None).unwrap();
+    let wait_for_composer = |row: &str, cursor_x| {
+        wait_until_says(
+            Duration::from_secs(5),
+            row,
+            || pane.capture_input_screen(&sid).unwrap(),
+            |s| s.lines.first().is_some_and(|line| line == row) && s.cursor == Some((cursor_x, 0)),
+        );
+    };
+    wait_for_composer("› my draft", 10);
     let before = input(&h, id);
     for (words, kind) in [("!pwd", "a `!` line"), ("/compact", "a `/` command")] {
         let reply = c.prompt(ticket, words);
@@ -2158,10 +2170,8 @@ fn a_command_steered_into_codex_requires_an_empty_composer() {
         assert_eq!(input(&h, id), before, "no paste or Enter into the draft");
     }
 
-    h.control(id, json!({"screen":"› Ask Codex to do anything","cursor":[2,0],"barrier":"empty"}));
-    wait_until(Duration::from_secs(5), "empty composer painted", || {
-        std::fs::read_to_string(h.owner.dir.join(format!("{id}.paint"))).is_ok_and(|s| s == "empty")
-    });
+    h.control(id, json!({"screen":"› Ask Codex to do anything","cursor":[2,0]}));
+    wait_for_composer("› Ask Codex to do anything", 2);
     assert!(matches!(c.prompt(ticket, "/compact"), Response::Ok));
     wait_until(Duration::from_secs(10), "one steer acknowledged", || {
         fed(&h, "codex_steered", ticket) == 1
