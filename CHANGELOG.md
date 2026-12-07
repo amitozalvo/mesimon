@@ -10,6 +10,24 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.27 — 2026-12-07
+
+- You can answer a raised hand even when its forge link points to a list or
+  its target has changed. This removes beta.26’s target check. Links open
+  for reference, and hands raised before the upgrade still accept replies.
+- When an agent asks you to take a step, choose **Reply…** on the board or
+  in Mesophon to send a written answer. Choose **I’ve done it** to confirm
+  completion or **Clarify…** to ask the agent to revise the request.
+- On the board, `}` jumps to the last card in the column, then to the first
+  card in the column below. `{` walks the same stops in reverse. Open the
+  ticket page to read the conversation. The board transcript popup is gone.
+- Clean, untouched ticket worktrees now follow their configured base while
+  idle. Mesimon records the update so it can recover after a restart.
+- Reviewing a worker’s pull request keeps it on the worker’s card. Its
+  forge status no longer moves the crown or holds up the crown’s gates.
+- Sandboxed agy sessions in managed worktrees can read Git status, history
+  and diffs. Teams and Remote Control reuse this computer’s device ID.
+
 ## v0.1.0-beta.26 — 2026-12-06
 
 - When an agent raises a decision or step with a forge permission link,

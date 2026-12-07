@@ -61007,3 +61007,11 @@ approval and value-fetch steps in raise order. The file also passed `py_compile`
 Inspected the step rows at 80×24 and 120×30 and the written field at 120×30.
 Regenerating `step_two_120x30` reproduced the original buffer: that fixture
 shows a focused transcript hand with the answer sheet folded.
+
+## Prepare stable v0.1.0-beta.27 (T-1783, 2026-12-07)
+
+The stable cut covers the eight tickets through `bc7c239a`, including the
+removal of beta.26’s forge-target check and written replies to step hands.
+Warm-tree Clippy found three warnings in the idle-worktree changes.
+`efacc807` names the already-checked binding in the recut assertion and
+drops two redundant borrows in the landing checks. Pre-bump Clippy passed.
