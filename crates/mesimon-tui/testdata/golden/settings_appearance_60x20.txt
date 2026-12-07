@@ -12,7 +12,7 @@
   │  New replies              ● on                       │
   │  Pull requests on cards   always                     │
   │  Card corner              ● age         ○ cost       │
-  │  Agent screen             ● horizon     ○ shoreline  │
+  │  Agent screen             horizon                    │
   │                                                      │
   │                                                      │
   │ this board only ∙ the columns side by side           │

@@ -62,13 +62,19 @@ fn doctor_reports_the_agent_screen_from_older_preferences() {
     init_repo(&repo, "README.md", "doctor fixture\n");
     let prefs = home.join(".local/state/mesimon/prefs.json");
     std::fs::create_dir_all(prefs.parent().unwrap()).unwrap();
-    let saved = r#"{"schema_version":1,"theme":"graphite","agent_screen":"shoreline","fade_reach":10,"screen_depth":40}"#;
-    std::fs::write(&prefs, saved).unwrap();
+    // "none" is a choice again (T-1782) after T-1762 read it as horizon.
+    for word in ["shoreline", "none"] {
+        let saved = format!(
+            r#"{{"schema_version":1,"theme":"graphite","agent_screen":"{word}","fade_reach":10,"screen_depth":40}}"#
+        );
+        std::fs::write(&prefs, &saved).unwrap();
 
-    let (code, out) = run_mesimon(&repo, &home, &[], &["doctor", "environment", "--verbose"]);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.lines().any(|line| line.ends_with(" ∙ agent screen shoreline")), "{out}");
-    assert_eq!(std::fs::read_to_string(&prefs).unwrap(), saved);
+        let (code, out) = run_mesimon(&repo, &home, &[], &["doctor", "environment", "--verbose"]);
+        assert_eq!(code, 0, "{out}");
+        let line = format!(" ∙ agent screen {word}");
+        assert!(out.lines().any(|l| l.ends_with(&line)), "{out}");
+        assert_eq!(std::fs::read_to_string(&prefs).unwrap(), saved);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 

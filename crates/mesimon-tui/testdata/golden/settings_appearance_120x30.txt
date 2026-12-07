@@ -20,7 +20,7 @@
       │                      New replies              ● on                                                       │
       │  About               Pull requests on cards   ● always      ○ news        ○ off                          │
       │                      Card corner              ● age         ○ cost                                       │
-      │                      Agent screen             ● horizon     ○ shoreline                                  │
+      │                      Agent screen             ● horizon     ○ shoreline   ○ none                         │
       │                                                                                                          │
       │                                                                                                          │
       │                                                                                                          │

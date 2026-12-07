@@ -61049,3 +61049,21 @@ queued. `.hand-receipt` now breaks anywhere (inherited by the option);
 `longOptionReceiptWalk` sends that option and checks the Queued and Answered
 receipts at phone and desktop, failing on the old rule. Both walks share
 `handSpill`.
+## Agent screen offers None again, on the page's ground (T-1782, 2026-12-07)
+
+Appearance › Agent screen cycles Horizon, Shoreline and None; Horizon stays the
+default. None draws no scene: the live pane's body, painted runs, left margin and
+seam take the page's own background (`theme.bg`), and unstyled pane text and the
+typed Ask draft take the page ink (`rest.base`), so the pane reads as part of the
+transcript above it. It keeps Horizon's layout, seam row included. T-1762 retired
+the old None because it skipped that row; this None does not, so the layout
+regression it fixed does not come back. The change is one branch in
+`ScreenGround::new` (edge = page colour, foreground reset).
+
+T-1762's load-time rewrite of `"none"` to `"horizon"` is gone: a file still
+holding `"none"` (never saved since) now loads as None, and a file it already
+rewrote stays Horizon. Doctor's line reads `agent screen none`. At 60 columns
+the Settings row no longer fits three choices and shows the current word alone,
+as Pull requests on cards does. The sampled-ground tests now run the two scenes;
+`none_puts_the_pane_on_the_page_ground_and_ink` covers None in three themes with
+a sampled and an inherited pane background.

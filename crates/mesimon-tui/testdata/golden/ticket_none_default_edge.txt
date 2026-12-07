@@ -1,0 +1,30 @@
+graphite   seam |                                                                                        |
+row  left      5 from edge   last fill   edge (glyph, ink, background)
+ 21    131417  131417        131417      | |        131417
+ 22    131417  131417        131417      | |        131417
+ 23    131417  131417        131417      | |        131417
+ 24    131417  131417        131417      | |        131417
+ 25    131417  131417        131417      | |        131417
+ 26    131417  131417        131417      | |        131417
+ 27    131417  131417        131417      | |        131417
+ 28    131417  131417        131417      | |        131417
+chalk   seam |                                                                                        |
+row  left      5 from edge   last fill   edge (glyph, ink, background)
+ 21    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 22    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 23    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 24    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 25    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 26    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 27    faf8f4  faf8f4        faf8f4      | |        faf8f4
+ 28    faf8f4  faf8f4        faf8f4      | |        faf8f4
+void   seam |                                                                                        |
+row  left      5 from edge   last fill   edge (glyph, ink, background)
+ 21    000000  000000        000000      | |        000000
+ 22    000000  000000        000000      | |        000000
+ 23    000000  000000        000000      | |        000000
+ 24    000000  000000        000000      | |        000000
+ 25    000000  000000        000000      | |        000000
+ 26    000000  000000        000000      | |        000000
+ 27    000000  000000        000000      | |        000000
+ 28    000000  000000        000000      | |        000000

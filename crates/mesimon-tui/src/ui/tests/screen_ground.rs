@@ -1,6 +1,10 @@
 use super::*;
 use crate::prefs::AgentScreen;
 
+/// The choices that draw a scene on the pane's sampled ground; None takes
+/// the page's (`none_puts_the_pane_on_the_page_ground_and_ink`).
+const SCENES: [AgentScreen; 2] = [AgentScreen::Horizon, AgentScreen::Shoreline];
+
 #[test]
 fn blue_ticket_paints_to_the_preview_edges() {
     let (mut app, path) = app_live("blue-preview-edges", false);
@@ -244,7 +248,7 @@ fn the_pane_fallback_fills_painted_and_empty_rows() {
     for bg in [Color::Rgb(39, 56, 73), Color::Indexed(31), Color::Reset] {
         let shot = Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None };
         app.live = Some(Live::fixed(uuid_n(31), shot));
-        for &style in AgentScreen::ALL {
+        for style in SCENES {
             app.seed_pref(|p| p.agent_screen = style);
             let frame = cells(&app, 120, 30);
             let rows = lines_of(&frame);
@@ -431,7 +435,7 @@ fn queued_and_multiline_editor_rows_use_the_pane_background() {
             } else {
                 &["queued words", "after its turn"]
             };
-            for &style in AgentScreen::ALL {
+            for style in SCENES {
                 app.seed_pref(|p| p.agent_screen = style);
                 let frame = cells(&app, 120, 30);
                 let rows = lines_of(&frame);
@@ -477,7 +481,7 @@ fn typed_ask_uses_the_live_pane_colour_pair() {
             uuid_n(31),
             Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg },
         ));
-        for &style in AgentScreen::ALL {
+        for style in SCENES {
             app.seed_pref(|p| p.agent_screen = style);
             let frame = cells(&app, 120, 30);
             let (x, y) = lines_of(&frame)
@@ -521,7 +525,7 @@ fn typed_ask_uses_the_sampled_background_over_a_painted_placeholder() {
     for (fg, bg) in [(white, dark), (Color::Reset, Color::Reset)] {
         let shot = Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg };
         app.live = Some(Live::fixed(uuid_n(31), shot.clone()));
-        for &style in AgentScreen::ALL {
+        for style in SCENES {
             app.seed_pref(|p| p.agent_screen = style);
             let closed = cells(&app, 120, 30);
             let closed_rect = app.live_rect.get().expect("the closed preview");
@@ -826,4 +830,65 @@ fn closed_keycaps_match_the_footers_resolved_contrast() {
     for path in [path, held_path, trust_path] {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+}
+
+/// None (T-1782) keeps Horizon's place for the pane and draws no scene: the
+/// body, the margin, the seam and the typed draft are the page's own ground
+/// and ink, whatever the pane samples. Painted runs take it too, as they take
+/// the sample under a scene.
+#[test]
+fn none_puts_the_pane_on_the_page_ground_and_ink() {
+    use crate::live::{Live, Shot};
+    let (mut app, path) = app_live("screen-none", false);
+    let raw = format!(
+        "\x1b[48;2;140;40;30mold surface{}\n{}\n\x1b[49mpane default",
+        " ".repeat(77),
+        " ".repeat(88),
+    );
+    for flavor in [Flavor::Chalk, Flavor::Graphite, Flavor::Blue] {
+        app.theme = Theme::new(flavor, Profile::TrueColor);
+        let page = app.theme.bg.unwrap_or(Color::Reset);
+        let ink = app.theme.rest.base;
+        for (fg, bg) in
+            [(Color::Rgb(238, 238, 238), Color::Rgb(72, 39, 24)), (Color::Reset, Color::Reset)]
+        {
+            let shot = Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None };
+            app.live = Some(Live::fixed(uuid_n(31), shot));
+            app.seed_pref(|p| p.agent_screen = AgentScreen::Horizon);
+            let _ = cells(&app, 120, 30);
+            let horizon = app.live_rect.get().unwrap();
+
+            app.seed_pref(|p| p.agent_screen = AgentScreen::None);
+            let frame = cells(&app, 120, 30);
+            let rect = app.live_rect.get().unwrap();
+            assert_eq!(rect, horizon, "{flavor:?}: None keeps Horizon's layout");
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    assert_eq!(frame[(x, y)].bg, page, "{flavor:?} {bg:?} {x},{y}");
+                    assert!(!frame[(x, y)].modifier.contains(Modifier::REVERSED));
+                }
+            }
+            let rows = lines_of(&frame);
+            let y = rows.iter().position(|r| r.contains("pane default")).unwrap() as u16;
+            let x = rows[usize::from(y)].find("pane default").unwrap() as u16;
+            assert_eq!(
+                frame[(x, y)].fg,
+                ink,
+                "{flavor:?} {fg:?}: unstyled text takes the page ink"
+            );
+
+            ask_field_on(&mut app, ulid_n(3), "Winter proof", false, false);
+            let frame = cells(&app, 120, 30);
+            let (x, y) = lines_of(&frame)
+                .iter()
+                .enumerate()
+                .find_map(|(y, row)| {
+                    row.find("Winter proof").map(|at| (row[..at].width() as u16, y as u16))
+                })
+                .expect("the draft is drawn");
+            assert_eq!((frame[(x, y)].fg, frame[(x, y)].bg), (ink, page), "{flavor:?} draft");
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

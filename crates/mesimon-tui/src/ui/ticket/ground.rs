@@ -37,15 +37,20 @@ impl ScreenGround {
         edge: Background,
         terminal_background: Option<Color>,
     ) -> Self {
-        let foreground = if theme.has_colour() { foreground } else { Color::Reset };
-        Self {
-            pane,
-            foreground,
-            page: theme.bg.unwrap_or(Color::Reset),
-            edge: if theme.has_colour() { edge } else { Background::Colour(Color::Reset) },
-            terminal_background,
-            tide: has_tide(theme, prefs),
-        }
+        let page = theme.bg.unwrap_or(Color::Reset);
+        // None draws no scene (T-1782): the pane's unpainted cells, margin
+        // and seam take the page's ground and unstyled text its ink, as the
+        // conversation over it does. Horizon's layout stays, seam row included.
+        let plain = prefs.agent_screen == AgentScreen::None;
+        let foreground = if theme.has_colour() && !plain { foreground } else { Color::Reset };
+        let edge = if !theme.has_colour() {
+            Background::Colour(Color::Reset)
+        } else if plain {
+            Background::Colour(page)
+        } else {
+            edge
+        };
+        Self { pane, foreground, page, edge, terminal_background, tide: has_tide(theme, prefs) }
     }
 
     /// Fill the body before drawing runs, including the unoccupied cells.
@@ -271,6 +276,7 @@ mod tests {
                             assert_eq!(buf[(pane.right() + 1, y)], Cell::default());
                         }
                     }
+                    AgentScreen::None => unreachable!(),
                 }
                 assert!((21..29).all(|y| buf[(0, y)].symbol() == " "));
             }
@@ -299,6 +305,35 @@ mod tests {
         assert_eq!(buf[(last, pane.y - 1)].fg, background);
         assert_eq!(buf[(last, pane.y)].bg, background);
         assert_eq!(buf[(last + 1, pane.y - 1)].symbol(), " ");
+    }
+
+    #[test]
+    fn none_takes_the_page_ground_and_ink_over_any_sample() {
+        let theme = Theme::new(Flavor::Blue, Profile::TrueColor);
+        let page = theme.bg.expect("Blue paints its page");
+        let mut prefs = Prefs::default();
+        prefs.agent_screen = AgentScreen::None;
+        let pane = Rect::new(1, 21, 86, 8);
+        for sample in [Color::Reset, Color::Rgb(72, 39, 24)] {
+            let ground = ScreenGround::new(
+                &theme,
+                &prefs,
+                pane,
+                Color::Rgb(238, 238, 238),
+                Background::Colour(sample),
+                None,
+            );
+            let mut buf = Buffer::empty(Rect::new(0, 20, 90, 9));
+            ground.fill(&mut buf);
+            ground.paint_edge(&mut buf, 0);
+            for y in 20..29 {
+                for x in 0..pane.right() {
+                    assert_eq!(buf[(x, y)].bg, page, "{sample:?} {x},{y}");
+                    assert_eq!(buf[(x, y)].symbol(), " ");
+                }
+            }
+            assert_eq!(ground.body_ink(&theme, None), theme.rest.base);
+        }
     }
 
     #[test]
