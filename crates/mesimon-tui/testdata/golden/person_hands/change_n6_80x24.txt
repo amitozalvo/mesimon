@@ -9,9 +9,9 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
- ▎ Set up a QA lane before DONE
- ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ▎   ↑ 10 more rows
+ ▎       +    3    a ticket leaves REVIEW once the verifier tier read it
+ ▎       +    4  - raise a hand before any merge that touches ci/ or a release
  ▎       ↳       script
  ▎            5  - **Workflow & conventions:**
  ▎       does    this board's crown reads it, from its next turn

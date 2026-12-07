@@ -196,9 +196,18 @@ impl AskParts {
         })
     }
 
-    /// The whole ask as Markdown, for the reader (T-1786).
+    /// The whole ask as Markdown, for the reader (T-1786). A reason the
+    /// renderer leaves no words of (`---`) goes in escaped, so the reader
+    /// draws it as its text, as the page does.
     pub(crate) fn markdown(&self) -> String {
-        let mut out = self.reason.clone();
+        let mut out = if crate::rich::plain(&self.reason).trim().is_empty() {
+            self.reason
+                .chars()
+                .flat_map(|c| (c.is_ascii_punctuation().then_some('\\')).into_iter().chain([c]))
+                .collect()
+        } else {
+            self.reason.clone()
+        };
         for part in [Some(self.why.as_str()), self.url.as_deref()].into_iter().flatten() {
             if !part.trim().is_empty() {
                 out.push_str("\n\n");

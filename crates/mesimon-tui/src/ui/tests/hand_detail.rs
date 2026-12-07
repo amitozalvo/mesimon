@@ -408,32 +408,6 @@ fn a_folded_link_is_not_walked_however_like_a_drawn_one_it_reads() {
     }
 }
 
-/// Blocker 2: a pick whose link the fold takes away is let go, never moved
-/// to the link after it.
-#[test]
-fn a_pick_folded_away_is_let_go_never_moved() {
-    // The first two items are a row each at 150 columns and two at 80.
-    let long = "words that take one row at a hundred and fifty columns and two at eighty";
-    let why =
-        format!("- one, {long}\n- two, {long}\n- three, at https://example.org/b\n- four\n- five");
-    let h = hand(
-        "pick",
-        "Check https://example.org/a",
-        json!({"kind":"step","why":why.as_str(),"url":"https://example.org/c"}),
-        1,
-    );
-    let mut p = Page::new(snapshot(vec![paper(), h]), (150, 40));
-    select_open_hand(&mut p.app, "pick");
-    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://example.org/b".into()));
-    p.size = (80, 24);
-    p.frame();
-    assert!(!p.text().contains("example.org/b"), "folded at 80×24: {}", p.text());
-    p.frame();
-    assert_eq!(p.app.picked_link(), None, "let go, never moved to another link");
-}
-
 /// Blocker 4a: the hint takes a row only where rows are cut: four one-row
 /// bullets where three and a hint fit are four rows and no hint.
 #[test]
@@ -447,28 +421,6 @@ fn the_hint_takes_a_row_only_where_rows_are_cut() {
         assert!(text.contains(item), "{item}: {text}");
     }
     assert!(!text.contains("more row"), "{text}");
-}
-
-/// Blocker 4b: a sheet taller than the room scrolls its own rows; the
-/// hand's words and the hint stay.
-#[test]
-fn a_tall_sheet_scrolls_under_the_words_and_the_hint_stays() {
-    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
-    let h = hand(
-        "stock",
-        "Which stock for the cover?",
-        json!({"kind":"decision","why":"One.\n\nTwo.\n\nThree.\n\nFour.","options":options}),
-        1730973600000,
-    );
-    let mut p = Page::new(snapshot(vec![h, run()]), (80, 24));
-    p.enter();
-    for _ in 0..8 {
-        p.press(KeyCode::Down);
-    }
-    let text = p.text();
-    assert!(text.contains("❯ 9  Stock number 9"), "{text}");
-    assert!(text.contains("Which stock for the cover?"), "{text}");
-    assert!(text.contains("tab more"), "the hint stays: {text}");
 }
 
 /// Blocker 5: the reader's link and the reader leave on Esc, one each; a
@@ -514,66 +466,174 @@ fn a_kept_row_with_no_record_reads_its_words() {
     assert_eq!(reader_words(&p), PAPER);
 }
 
-/// Blocker 7: the reason is text, never Markdown: `---` is three dashes.
+// ---- round 3 (T-1786): the page's stops, the sheet's window, the reason ---
+
+/// The Reader's walk, from the page: Tab, then `^n` to its end.
+fn reader_walk(p: &mut Page) -> Vec<String> {
+    p.press(KeyCode::Tab);
+    reader_words(p);
+    walked(p)
+}
+
+/// Review round 2, 1: a link inside the `why` is never a page stop, drawn
+/// or folded, so an address cut off a long fenced line is never Enter's;
+/// the Reader walks it.
 #[test]
-fn a_reason_is_drawn_as_it_was_written() {
-    for reason in ["---", "# not a heading", "1. not a list"] {
-        let h = hand("lit", reason, json!({"kind":"question","why":"Why not."}), 1);
-        let p = Page::new(snapshot(vec![h]), (120, 30));
-        assert!(p.lines().iter().any(|l| l.contains(&format!("▎ {reason}"))), "{}", p.text());
+fn a_why_link_is_the_readers_never_a_page_stop() {
+    let fenced = format!("```text\n{} https://hidden.example/report\n```", "x".repeat(100));
+    for (why, size) in [
+        (fenced.as_str(), (80, 24)),
+        ("See https://shown.example/doc before you start.", (120, 30)),
+    ] {
+        let h = hand("why", "Read the report", json!({"kind":"step","why":why}), 1);
+        let mut p = Page::new(snapshot(vec![h]), size);
+        assert_eq!(walked(&mut p), Vec::<String>::new(), "{why}");
+        let read = reader_walk(&mut p);
+        assert_eq!(read.len(), 1, "the Reader walks it: {read:?}");
     }
 }
 
-/// Blocker 2, the review's own input: the report picked at 150×40 folds away
-/// at 80×24 and the pick is let go, not handed to the form; widening again
-/// does not bring it back.
+/// Review round 2, 2: a revision that adds a link to the `why` leaves a
+/// pick on the hand's link row where it is.
 #[test]
-fn the_reviews_report_pick_is_let_go_on_the_fold() {
-    let why = format!("{}https://a.example/report\n\nMore.\n\nEnd.", "One more item. ".repeat(21));
+fn a_why_revision_keeps_the_link_row_picked() {
+    let raise = |last: &str| {
+        let why = format!("One.\n\nTwo.\n\nThree.\n\nFour.\n\n{last}");
+        let h = hand(
+            "export",
+            "Check the export",
+            json!({"kind":"step","why":why,"url":"https://q.example/form"}),
+            1,
+        );
+        snapshot(vec![h])
+    };
+    let mut p = Page::new(raise("No address."), (120, 30));
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://q.example/form".into()));
+    p.refresh(raise("Extra https://h.example/new"));
+    p.frame();
+    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://q.example/form".into()));
+}
+
+/// A pick on a hand's link row is let go once the hand folds to its
+/// reason, never moved, and does not come back with it.
+#[test]
+fn a_link_row_pick_is_let_go_when_its_hand_folds() {
     let h = hand(
-        "export",
-        "Check the export",
-        json!({"kind":"step","why":why.as_str(),"url":"https://b.example/form"}),
+        "pick",
+        "Check the form",
+        json!({"kind":"step","why":"One.","url":"https://example.org/c"}),
         1,
     );
-    let mut p = Page::new(snapshot(vec![h]), (150, 40));
-    for _ in 0..4 {
-        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-        if p.app.picked_link().is_some_and(|l| l.text.contains("report")) {
-            break;
-        }
-    }
-    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://a.example/report".into()));
-    p.size = (80, 24);
+    let mut p = Page::new(snapshot(vec![paper(), h]), (120, 30));
+    select_open_hand(&mut p.app, "pick");
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://example.org/c".into()));
+    select_open_hand(&mut p.app, "paper");
     p.frame();
-    assert!(!p.text().contains("a.example/report"), "{}", p.text());
+    assert_eq!(p.app.picked_link(), None);
+    select_open_hand(&mut p.app, "pick");
     p.frame();
-    assert_eq!(p.app.picked_link(), None, "never the form");
-    p.size = (150, 40);
-    p.frame();
-    p.frame();
-    assert_eq!(p.app.picked_link(), None, "let go for good");
+    assert_eq!(p.app.picked_link(), None);
 }
 
-/// Blocker 4b, the review's own input: three hands, a decision of six
-/// one-word paragraphs and nine choices, the cursor on the ninth: the fold's
-/// hint is still on screen.
+/// Review round 2, 4: in a small room every line of a wrapped choice is
+/// reachable, the window the page had before T-1786.
 #[test]
-fn the_reviews_batch_keeps_its_hint_at_the_ninth_choice() {
-    let options: Vec<String> = (1..=9).map(|n| format!("Batch {n}")).collect();
-    let h = hand(
+fn every_line_of_a_wrapped_choice_is_reachable() {
+    let mut options: Vec<String> = (1..=9).map(|n| format!("Choice {n}")).collect();
+    options[4] =
+        (1..=7).map(|n| format!("LINE{n}{}", "x".repeat(58))).collect::<Vec<_>>().join(" ");
+    let batch = hand(
         "batch",
         "Choose a batch",
-        json!({"kind":"decision","why":"One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.","options":options}),
+        json!({"kind":"decision","why":"One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.","options":options}),
         1730973600000,
     );
-    let mut p = Page::new(snapshot(vec![paper(), run(), h]), (80, 24));
+    let other = |id: &str, at: u64| {
+        hand(id, &format!("Other {id}?"), json!({"kind":"question","why":"Short."}), at)
+    };
+    let hands = vec![paper(), other("o1", 1730973610000), other("o2", 1730973620000), batch];
+    let mut p = Page::new(snapshot(hands), (80, 24));
     select_open_hand(&mut p.app, "batch");
     p.enter();
-    for _ in 0..8 {
+    let mut seen = p.text();
+    for _ in 0..10 {
         p.press(KeyCode::Down);
+        seen.push_str(&p.text());
     }
-    let text = p.text();
-    assert!(text.contains("❯ 9  Batch 9"), "{text}");
-    assert!(text.contains("Choose a batch") && text.contains("tab more"), "{text}");
+    for n in 1..=7 {
+        assert!(seen.contains(&format!("LINE{n}")), "LINE{n} never shown");
+    }
+}
+
+/// The verifier's row 5: at 80×24 with six hands a decision's fold leaves
+/// room for its link row, with no cut mark on the hint; every choice and
+/// Clarify are reached with Down.
+#[test]
+fn a_short_room_keeps_the_link_row_and_every_choice() {
+    let para = "Each mirror region serves a different set of readers and costs a different amount to keep.";
+    let why = [para; 4].join("\n\n");
+    let options: Vec<String> = (1..=9).map(|n| format!("Option 0{n}: region r{n}")).collect();
+    let mirror = hand(
+        "mirror",
+        "Which region should the mirror use?",
+        json!({"kind":"decision","why":why,"options":options,"url":"https://example.org/sheet"}),
+        1730973700000,
+    );
+    let mut v2 = vendor(VENDOR_UNBROKEN);
+    v2["id"] = json!("v2");
+    let hands = vec![paper(), run(), question(), vendor(VENDOR_UNBROKEN), v2, mirror];
+    let mut p = Page::new(snapshot(hands), (80, 24));
+    select_open_hand(&mut p.app, "mirror");
+    let lines = p.lines();
+    let hint = &lines[row(&lines, "tab more")];
+    assert!(!hint.trim_end().ends_with('~'), "{}", lines.join("\n"));
+    row(&lines, "https://example.org/sheet");
+    p.enter();
+    let mut seen = p.text();
+    for _ in 0..9 {
+        p.press(KeyCode::Down);
+        seen.push_str(&p.text());
+    }
+    for n in 1..=9 {
+        assert!(seen.contains(&format!("Option 0{n}")), "choice {n}");
+    }
+    assert!(p.text().contains("❯ Clarify"), "Clarify after them: {}", p.text());
+}
+
+/// Review round 2, 7: the reason is drawn by the `why`'s renderer, so a
+/// wrapped address and a backticked command are stops, and a box-drawing
+/// character crosses the cell scrub.
+#[test]
+fn a_reasons_links_are_stops_and_its_text_is_scrubbed() {
+    let url = format!("https://site.example/{}", "z".repeat(95));
+    for (reason, stop) in [
+        (format!("Read {url}"), url.as_str()),
+        ("Please run `cargo check`".to_string(), "cargo check"),
+    ] {
+        let h = hand("r", &reason, json!({"kind":"step","why":"Why."}), 1);
+        let mut p = Page::new(snapshot(vec![h]), (80, 24));
+        assert_eq!(walked(&mut p), [stop], "{reason}");
+    }
+    let h = hand("r", "Approve \u{2500} build", json!({"kind":"step","why":"Why."}), 1);
+    let p = Page::new(snapshot(vec![h]), (80, 24));
+    let lines = p.lines();
+    let reason = &lines[row(&lines, "▎ Approve")];
+    assert!(!reason.contains('\u{2500}'), "{reason}");
+}
+
+/// The verifier's row 6: a reason the renderer leaves no words of is its
+/// text, on the page and as the Reader's first line.
+#[test]
+fn a_reason_of_a_rule_is_its_text_on_the_page_and_in_the_reader() {
+    let h = hand("rule", "---", json!({"kind":"step","why":"---\n\nA body under a rule."}), 1);
+    let mut p = Page::new(snapshot(vec![h]), (120, 30));
+    assert!(p.lines().iter().any(|l| l.contains("▎ ---")), "{}", p.text());
+    p.press(KeyCode::Tab);
+    reader_words(&p);
+    let lines = p.lines();
+    let first = lines.iter().position(|l| l.contains("RAISED HAND")).unwrap();
+    let body = lines[first + 1..].iter().find(|l| !l.trim().is_empty()).unwrap();
+    assert_eq!(body.trim(), "---", "{}", lines.join("\n"));
 }

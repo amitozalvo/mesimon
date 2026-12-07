@@ -3413,25 +3413,18 @@ fn conversation_body(
         let stamp = (size, body_width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let (finished, keys) = finish(m, text, body_width, newline, fold, None);
-            let scoped = crate::transcript::message_scoped_links(t, m);
+            // A typed ask's page stops are its reason's links and its link
+            // row (T-1786): a link inside its `why` is the reader's.
+            let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
+            let scoped = match words {
+                Some((fold, parts)) => hand_words::stops(parts, fold)
+                    .into_iter()
+                    .map(|link| crate::transcript::ScopedLink { link, scope_key: None })
+                    .collect(),
+                None => crate::transcript::message_scoped_links(t, m),
+            };
             let (found, link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
-            // A folded ask's links are only those it draws: the rest are the
-            // reader's (T-1786), never a target `^n` or Enter reaches. Each
-            // keeps its place in the list, so a pick held by place is never
-            // another link's after a fold; a hidden one has no row.
-            let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
-            let drawn: Vec<Option<usize>> = found
-                .iter()
-                .map(|(source, _)| match words {
-                    Some((fold, parts)) => {
-                        let ink =
-                            hand_ink(theme, m.hand.unwrap_or(crate::transcript::Raise::Board));
-                        hand_words::drawn_row(parts, body_width, theme, ink, fold, source)
-                    }
-                    None => Some(row_of(&finished, &source.spelling())),
-                })
-                .collect();
             let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
             let link_rows = found
                 .iter()
@@ -3442,9 +3435,14 @@ fn conversation_body(
                             *source == mesimon_core::links::Found::Ticket(k.to_string())
                         })
                     {
-                        crate::app::LinkRow::Head
+                        None
+                    } else if let Some((fold, parts)) = words {
+                        let spelling = source.spelling();
+                        Some(hand_words::stop_row(
+                            &finished, parts, body_width, theme, fold, &spelling,
+                        ))
                     } else {
-                        drawn[j].map_or(crate::app::LinkRow::Hidden, crate::app::LinkRow::Body)
+                        Some(row_of(&finished, &source.spelling()))
                     }
                 })
                 .collect();
@@ -3507,10 +3505,9 @@ fn conversation_body(
         }
         let body_at = rows.len();
         for (j, (_, link)) in entry.links.iter().enumerate() {
-            let row = match entry.link_rows.get(j).copied().unwrap_or(crate::app::LinkRow::Head) {
-                crate::app::LinkRow::Body(r) => body_at + r,
-                crate::app::LinkRow::Head => head_at,
-                crate::app::LinkRow::Hidden => continue,
+            let row = match entry.link_rows.get(j).copied().flatten() {
+                Some(r) => body_at + r,
+                None => head_at,
             };
             links.push(crate::app::PageLink {
                 row,
@@ -4165,12 +4162,20 @@ fn hand_rows(
             } else {
                 rows.push(guttered(head));
             }
-            let clean = crate::peek::sanitize(&h.reason);
-            let found = app.page_links(ticket, &clean);
             let body_at = rows.len();
             // A typed ask's reason in the needs-you ink, its `why` folded
-            // in the body's (T-1786); its links only those laid.
+            // in the body's (T-1786); its page stops are its reason's links
+            // and its link row, the `why`'s the reader's.
             let fold = hand_fold(app, ticket, h, picked, width);
+            let words = fold.zip(h.parts.as_ref());
+            let found = match words {
+                Some((fold, parts)) => app.resolve_links(
+                    ticket,
+                    &hand_words::stops(parts, fold),
+                    std::path::Path::is_file,
+                ),
+                None => app.page_links(ticket, &crate::peek::sanitize(&h.reason)),
+            };
             let lay = |sel: Option<&mesimon_core::links::Found>| -> Vec<Line<'static>> {
                 let words = fold.zip(h.parts.as_ref()).map(|(fold, parts)| {
                     hand_words::lay(parts, width.max(8), theme, ink, fold, sel)
@@ -4193,16 +4198,6 @@ fn hand_rows(
                         .collect(),
                 }
             };
-            // A folded ask's links are only those it draws (T-1786), each
-            // where the renderer laid it; the rest keep their places in the
-            // list, so a pick held by place is never moved to another link.
-            let drawn: Vec<Option<usize>> = match fold.zip(h.parts.as_ref()) {
-                Some((fold, parts)) => found
-                    .iter()
-                    .map(|(f, _)| hand_words::drawn_row(parts, width.max(8), theme, ink, fold, f))
-                    .collect(),
-                None => found.iter().map(|_| Some(0)).collect(),
-            };
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
@@ -4217,9 +4212,18 @@ fn hand_rows(
                 answers::lit_body(app, l, &mut body_lines);
             }
             for (j, (source, link)) in found.iter().enumerate() {
-                let Some(drawn) = drawn[j] else { continue };
-                let r =
-                    if fold.is_some() { drawn } else { row_of(&body_lines, &source.spelling()) };
+                let spelling = source.spelling();
+                let r = match words {
+                    Some((fold, parts)) => hand_words::stop_row(
+                        &body_lines,
+                        parts,
+                        width.max(8),
+                        theme,
+                        fold,
+                        &spelling,
+                    ),
+                    None => row_of(&body_lines, &spelling),
+                };
                 doc_links.push(crate::app::PageLink {
                     row: body_at + r,
                     at: ((0, idx), j),

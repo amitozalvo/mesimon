@@ -35,36 +35,93 @@ fn render(
 }
 
 /// The reason's rows in `ink`, bold: the one line of the hand that is the
-/// person's to act on (D2). Drawn as the text it is, as a hand of words alone
-/// draws its reason: no Markdown, so `---` is three dashes, never a rule.
+/// person's to act on (D2). Drawn as the `why` is, so its links and commands
+/// are marked and its text crosses the cell scrub; a reason the renderer
+/// leaves no words of (`---`, a thematic break) is drawn as its scrubbed
+/// text instead (T-1786).
 fn reason_rows(
     parts: &AskParts,
     width: usize,
+    theme: &crate::theme::Theme,
     ink: Style,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Line<'static>> {
     let ink = ink.add_modifier(Modifier::BOLD);
-    crate::peek::wrap(&parts.reason, width, usize::MAX)
-        .into_iter()
-        .map(|row| Line::from(crate::rich::style_plain_links(&row, ink, selected)))
-        .collect()
+    let mut rows = render(&parts.reason, width, theme, selected);
+    if rows.iter().all(blank) {
+        let plain = mesimon_core::text::scrub_cells(&parts.reason, true);
+        rows = crate::peek::wrap(&plain, width, usize::MAX).into_iter().map(Line::from).collect();
+    }
+    for row in &mut rows {
+        for s in &mut row.spans {
+            s.style = s.style.patch(ink);
+        }
+    }
+    rows
 }
 
 /// How many rows the open hand's reason and link take at `width`: the room
 /// left for its `why` is measured against them.
 pub(crate) fn fixed_rows(parts: &AskParts, width: usize, theme: &crate::theme::Theme) -> usize {
-    crate::peek::wrap(&parts.reason, width, usize::MAX).len()
+    reason_rows(parts, width, theme, Style::default(), None).len()
         + parts.url.as_deref().map_or(0, |u| render(u, width, theme, None).len())
+}
+
+/// A typed ask's page stops (`^n`), once each (T-1786): its reason's links
+/// and its link where the fold draws it. A link inside the `why`, shown or
+/// folded, is the reader's to walk, never the page's.
+pub(crate) fn stops(parts: &AskParts, fold: Fold) -> Vec<mesimon_core::links::Link> {
+    let mut text = crate::peek::reply_source(&parts.reason);
+    if let (Fold::Open(_), Some(url)) = (fold, parts.url.as_deref()) {
+        text.push('\n');
+        text.push_str(url);
+    }
+    let mut seen = std::collections::HashSet::new();
+    mesimon_core::links::extract(&text)
+        .into_iter()
+        .filter(|l| seen.insert(l.target.clone()))
+        .collect()
+}
+
+/// The row of `rows` (as `lay` laid them, guttered or not) a stop of
+/// `stops` is drawn on: the reason's row that holds its spelling (or its
+/// first dozen characters, where the wrap split it), else the link row.
+pub(crate) fn stop_row(
+    rows: &[Line<'static>],
+    parts: &AskParts,
+    width: usize,
+    theme: &crate::theme::Theme,
+    fold: Fold,
+    spelling: &str,
+) -> usize {
+    let reason = reason_rows(parts, width, theme, Style::default(), None).len().min(rows.len());
+    let text = mesimon_core::text::scrub_cells(spelling, true);
+    let head: String = text.chars().take(12).collect();
+    let find = |needle: &str| {
+        rows[..reason].iter().position(|line| {
+            let row: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            row.contains(needle)
+        })
+    };
+    let url = match (fold, parts.url.as_deref()) {
+        (Fold::Open(_), Some(u)) => {
+            let laid = lay(parts, width, theme, Style::default(), fold, None).len();
+            Some(laid.saturating_sub(render(u, width, theme, None).len()))
+        }
+        _ => None,
+    };
+    find(&text).or_else(|| find(&head)).or(url).unwrap_or(0)
 }
 
 /// The `why` rows `room` leaves an open hand under its head, its reason, its
 /// link, the hint row and `below` rows of its own (the open sheet): at
-/// most `WHY_ROWS`, at least one. A room not measured yet (0) gives the most.
+/// most `WHY_ROWS`, none where the room holds only those, so the link row is
+/// never cut off under the hint. A room not measured yet (0) gives the most.
 pub(crate) fn fit(room: usize, fixed: usize, below: usize) -> usize {
     if room == 0 {
         return WHY_ROWS;
     }
-    room.saturating_sub(1 + fixed + 1 + below).clamp(1, WHY_ROWS)
+    room.saturating_sub(1 + fixed + 1 + below).min(WHY_ROWS)
 }
 
 /// `parts` laid at `width` for `fold`, unguttered. The `why` keeps the
@@ -80,14 +137,14 @@ pub(crate) fn lay(
     fold: Fold,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Line<'static>> {
-    let mut rows = reason_rows(parts, width, ink, selected);
+    let mut rows = reason_rows(parts, width, theme, ink, selected);
     let Fold::Open(most) = fold else { return rows };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
     if total > (most + 1).min(WHY_ROWS).max(1) {
-        why.truncate(most.max(1));
+        why.truncate(most);
         // The cut mark ends words, never a blank between paragraphs.
-        while why.len() > 1 && why.last().is_some_and(blank) {
+        while why.last().is_some_and(blank) {
             why.pop();
         }
         crate::rich::mark_cut(&mut why, width, theme);
@@ -101,23 +158,6 @@ pub(crate) fn lay(
         rows.extend(render(url, width, theme, selected));
     }
     rows
-}
-
-/// The first of `lay`'s rows that draws `found` (T-1786): the renderer marks
-/// each occurrence it lays of the selected link, so this is where a drawn
-/// occurrence is, never where text like it happens to be; `None` where the
-/// fold hides every one.
-pub(crate) fn drawn_row(
-    parts: &AskParts,
-    width: usize,
-    theme: &crate::theme::Theme,
-    ink: Style,
-    fold: Fold,
-    found: &mesimon_core::links::Found,
-) -> Option<usize> {
-    lay(parts, width, theme, ink, fold, Some(found))
-        .iter()
-        .position(|l| l.spans.iter().any(|s| crate::rich::is_picked(s.style)))
 }
 
 fn blank(line: &Line<'static>) -> bool {
@@ -192,12 +232,13 @@ mod tests {
     }
 
     #[test]
-    fn the_room_fits_the_why_between_one_and_four_rows() {
+    fn the_room_fits_the_why_between_none_and_four_rows() {
         assert_eq!(fit(0, 2, 5), WHY_ROWS, "unmeasured");
         assert_eq!(fit(30, 2, 5), WHY_ROWS);
         // 80×24 with the sheet open: 12 rows, head 1, reason 2, hint 1, sheet 5.
         assert_eq!(fit(12, 2, 5), 3);
         assert_eq!(fit(6, 2, 0), 2);
-        assert_eq!(fit(3, 2, 5), 1, "never none");
+        assert_eq!(fit(4, 2, 0), 0, "the hint and the link row before any why row");
+        assert_eq!(fit(3, 2, 5), 0);
     }
 }

@@ -2027,14 +2027,6 @@ impl Composed {
     }
 }
 
-/// Where a page message draws one of its links.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LinkRow {
-    Head,
-    Body(usize),
-    Hidden,
-}
-
 /// One message's rows and links, rendered once for its words, width and
 /// theme (T-1143): the zone's document is the held messages' entries end
 /// to end, so a conversation of hundreds re-renders only the one message
@@ -2043,9 +2035,8 @@ pub(crate) struct PageMessage {
     pub stamp: (usize, usize, crate::theme::Flavor),
     pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
     pub links: std::rc::Rc<TranscriptLinks>,
-    /// Where each link is drawn: on `message_head`, on a row of `rows`, or
-    /// nowhere, folded away with a hand's words (T-1786).
-    pub link_rows: Vec<LinkRow>,
+    /// Each link's row within `rows` (`None` when on `message_head`).
+    pub link_rows: Vec<Option<usize>>,
     /// Optional worker ticket scope for each link (for bare PR/MR refs in crown wakes).
     pub link_scopes: Vec<Option<ulid::Ulid>>,
     /// The keys `rows`' ticket marks name, by place (T-1576).
@@ -8542,7 +8533,7 @@ impl App {
 
     /// Link candidates resolved against the live board: the ones that lead
     /// somewhere, each with the candidate it came from.
-    fn resolve_links(
+    pub(crate) fn resolve_links(
         &self,
         ticket: ulid::Ulid,
         links: &[mesimon_core::links::Link],
