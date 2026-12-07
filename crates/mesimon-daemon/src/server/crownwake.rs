@@ -3542,9 +3542,9 @@ impl Daemon {
         }
     }
 
-    /// A start the crown asked for could not be made (T-777): its worktree
-    /// failed to cut, and `why` is the card's words for it. The crown hears
-    /// it at once, with nothing pending to weigh, since no agent exists.
+    /// A crown start failed or the person superseded its pending takeover.
+    /// Retire the expectation and tell the requesting crown why, even when
+    /// it has no claim on the worker.
     pub(super) fn hear_unstarted(&mut self, crown: ulid::Ulid, worker: ulid::Ulid, why: String) {
         if worker == crown {
             return;

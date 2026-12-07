@@ -8575,7 +8575,11 @@ impl Daemon {
                 }
                 self.send_launch_words(id, ticket, brief, "prompt_brief")
             }
-            QueuedSeat::Wake(_) => self.wake_with(ticket, brief, plan, Ack::PROMPT),
+            QueuedSeat::Wake(id) => {
+                let reply = self.wake_with(ticket, brief, plan, Ack::PROMPT);
+                self.person_woke(Some(id), &reply);
+                reply
+            }
             QueuedSeat::Start(_) => Response::Err { message: "nothing to send".into() },
         }
     }
@@ -27291,12 +27295,16 @@ impl Daemon {
     }
 
     fn cancel_pending_takeover(&mut self, id: uuid::Uuid) {
-        if let Some(r) = self
-            .pending_resumes
-            .iter_mut()
-            .find(|r| r.session == id && matches!(r.cause, ResumeCause::CrownTakeover(_)))
-        {
-            r.cause = ResumeCause::ParkedWake;
+        let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) else { return };
+        let ResumeCause::CrownTakeover(crown) = r.cause else { return };
+        let worker = r.ticket;
+        r.cause = ResumeCause::ParkedWake;
+        if self.board.is_crowned(crown) {
+            self.hear_unstarted(
+                crown,
+                worker,
+                "the person took over the pending wake and keeps the seat".into(),
+            );
         }
     }
 

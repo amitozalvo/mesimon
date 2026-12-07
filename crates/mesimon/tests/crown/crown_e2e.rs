@@ -10303,7 +10303,7 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
 /// start launches with that tier's flags, and a start that names a tier
 /// switches the ticket to it first and says so in the receipt. A worker may
 /// not pick, a tier that does not resolve is refused with the ids it could
-/// have named, and a ticket a person started keeps the person's tier.
+/// have named, and a person-owned seat keeps its tier on takeover.
 #[test]
 fn the_crown_picks_a_tier_by_the_persons_words() {
     use mesimon_core::board::AgentProvider;
@@ -10471,6 +10471,15 @@ fn the_crown_picks_a_tier_by_the_persons_words() {
     wait_until(std::time::Duration::from_secs(10), "old seat exited", || {
         c.board().live_agent(p).is_none()
     });
+    let refused = start(&mut c, &kp, Some("01DEEP"));
+    assert!(
+        matches!(refused, Response::Err { ref message } if message.contains("tier is theirs (claude)")),
+        "{refused:?}"
+    );
+    let board = c.board();
+    assert_eq!(board.dead_agent(p).unwrap().id, sp);
+    assert_eq!(board.session(sp).unwrap().started_by, None);
+    assert_eq!(board.ticket(p).unwrap().tier, None);
     let current = c.spawn_claude(p);
     h.one_turn(&mut c, current);
     assert!(matches!(c.request(Command::SleepSession { id: current }), Response::Ok));

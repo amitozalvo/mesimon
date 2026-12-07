@@ -46,7 +46,7 @@ pub(super) fn start(b: &mut Bed, key: &str) -> Response {
             plan: false,
             tier: None,
             workspace: Some("worktree".into()),
-            expect_secs: None,
+            expect_secs: Some(90),
         },
     )
 }
@@ -108,6 +108,55 @@ fn a_person_keeps_a_pending_wake_in_either_order() {
         assert_eq!(b.d.pending_resumes.len(), 1);
         assert_eq!(b.d.pending_resumes[0].cause, ResumeCause::ParkedWake);
     }
+}
+
+#[test]
+fn blank_queued_enter_on_an_unprompted_seat_keeps_the_persons_pending_wake() {
+    let mut b = parked();
+    let ticket = b.worker;
+    let path = b.d.paths.repo_root.join("unwritten.jsonl");
+    b.d.board.sessions[0].transcript_path = Some(path.display().to_string());
+    assert!(b.d.unprompted(b.seat));
+    assert!(matches!(start(&mut b, "T-2"), Response::AgentStarted { session_started: false, .. }));
+    let reply = local(
+        &mut b,
+        Command::PromptSession {
+            ticket,
+            text: String::new(),
+            queued: true,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            recipient: None,
+            resend: false,
+            uploads: vec![],
+        },
+    );
+    assert!(matches!(reply, Response::Provisioning), "{reply:?}");
+    let wake = &b.d.pending_resumes[0];
+    assert!(wake.brief);
+    assert_eq!(wake.cause, ResumeCause::ParkedWake);
+}
+
+#[test]
+fn a_person_superseding_an_unwatched_takeover_tells_the_crown_once_and_retires_its_expectation() {
+    let mut b = parked();
+    b.d.crown_watched.clear();
+    let id = b.seat;
+    assert!(matches!(
+        start(&mut b, "T-2"),
+        Response::AgentStarted { session_started: false, woken: true, .. }
+    ));
+    assert!(b.d.crown_expects.contains_key(&b.worker));
+    assert!(matches!(local(&mut b, Command::WakeSession { id }), Response::Provisioning));
+    assert!(!b.d.crown_expects.contains_key(&b.worker));
+    assert_eq!(b.d.crown_wakes.len(), 1);
+    assert_eq!(b.d.crown_wake_text(), "T-2 \"T-2\" could not start (the person took over the pending wake and keeps the seat) ∙ get_ticket key=T-2 for state and notes");
+    // Once delivered, a repeated gesture cannot owe the line again.
+    b.d.crown_wakes.clear();
+    assert!(matches!(local(&mut b, Command::WakeSession { id }), Response::Provisioning));
+    assert!(b.d.crown_wakes.is_empty());
 }
 
 #[test]

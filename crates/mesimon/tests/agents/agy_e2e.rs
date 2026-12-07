@@ -1884,6 +1884,29 @@ fn a_person_can_park_an_agy_plan_and_resume_the_conversation() {
 }
 
 #[test]
+fn a_crown_wakes_a_person_parked_agy_seat_in_its_original_conversation() {
+    let Some(mut f) = ReviewFixture::start("agy-parked-takeover") else { return };
+    let plan = f.open_panel_request();
+    let crown = ticket(&mut f.client, "Coordinate");
+    assert!(matches!(f.client.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let caller = f.client.spawn_claude(crown);
+    let key = f.client.key_of(f.ticket);
+    assert!(matches!(f.client.request(Command::SleepSession { id: f.session }), Response::Ok));
+    wait_until(Duration::from_secs(15), "parked checkout released", || {
+        !f.client.crown_board(caller).checkout_held_by.contains(&key)
+    });
+    assert_eq!(f.client.record(f.session).started_by, None);
+    let wake = f.client.crown_start(caller, &key, "shared_checkout");
+    assert!(matches!(wake, Response::AgentStarted { woken: true, .. }), "{wake:?}");
+    wait_until(Duration::from_secs(10), "agy resumed its conversation", || {
+        f.bed.launches().last().is_some_and(|argv| pair(argv, "--conversation") == [MINTED])
+    });
+    let seat = f.client.record(f.session);
+    assert_eq!(seat.started_by, Some(crown));
+    assert_eq!(seat.agy_conversation_id, plan.agy_conversation_id);
+}
+
+#[test]
 fn narrow_review_note_write_must_succeed() {
     let Some(mut f) = ReviewFixture::start("blocked-note") else { return };
     let rec = f.open_panel_request();

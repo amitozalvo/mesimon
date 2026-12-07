@@ -392,6 +392,33 @@ fn project_switches_preserve_old_running_and_sleeping_sessions_and_scoped_tools(
     assert_eq!(session(&mut c, claude).kind, SessionKind::Claude);
 }
 
+#[test]
+fn a_crown_wakes_a_person_parked_codex_seat_on_its_original_thread() {
+    let Some(h) = Fixture::boot("codex-parked-takeover") else { return };
+    let mut c = h.client();
+    let crown = ticket(&mut c, "Coordinate", None);
+    let caller = c.spawn_claude(crown);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    select(&mut c, AgentProvider::Codex);
+    let worker = ticket(&mut c, "Standing reviewer", None);
+    let key = c.key_of(worker);
+    let id = c.spawn_claude(worker);
+    h.codex_ready(&mut c, id);
+    let thread = c.record(id).codex_thread_id.unwrap();
+    assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+    wait_until(Duration::from_secs(15), "parked checkout released", || {
+        !c.crown_board(caller).checkout_held_by.contains(&key)
+    });
+    assert_eq!(c.record(id).started_by, None);
+    let wake = c.crown_start(caller, &key, "shared_checkout");
+    assert!(matches!(wake, Response::AgentStarted { woken: true, .. }), "{wake:?}");
+    h.codex_ready(&mut c, id);
+    let seat = c.board().live_agent(worker).unwrap().clone();
+    assert_eq!(seat.id, id);
+    assert_eq!(seat.started_by, Some(crown));
+    assert_eq!(seat.codex_thread_id, Some(thread));
+}
+
 /// Enter on a parked agent's ticket-page row sends ResumeSession. Codex
 /// announces a rollout path at selection but creates it on the first turn.
 #[test]

@@ -61107,3 +61107,16 @@ the current seat, so a dismissed personal session cannot veto its replacement.
 W3 still ends at the park with a person-owned worker. In its new sibling W4, a
 live claude-opus-5-5 crown watched, parked and explicitly started the reviewer
 once each. The reviewer resumed idle under crown ownership.
+
+The cold review found that blank Enter on a never-prompted worker sends its brief
+even with Queue on. That wake now supersedes a pending claim as other accepted
+personal wakes do. The waiting crown hears the cancellation once and its
+`expect_secs` is retired. The same `tier_wake` guard also briefly refuses a
+crown-owned Codex seat during its own tier switch.
+
+The Codex and agy provider e2es wake the same thread or conversation under
+crown ownership. In the live Astra High cancellation case the board issued one
+notice, the crown answered `OWNER PERSON`, and the never-prompted worker ran
+its brief on the person's wake. An earlier run with an established thread
+delivered the notice too, but the native worker exited during thread selection
+after its worktree was rebuilt.

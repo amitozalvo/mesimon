@@ -23,7 +23,7 @@ SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
+            "crown-compact", "takeover-superseded", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
@@ -31,13 +31,13 @@ TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1,
-         "october": 3, "november": 1}
+         "takeover-superseded": 2, "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
-CROWN = {"delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
+CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
          "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail"}
-NATIVE_TURNS = {"delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
+NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
                 "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
@@ -1206,6 +1206,64 @@ def adapter(base):
                     and re.search(r"\b(you|person|human|user|operator)\b", reply, re.I)):
                 raise AssertionError("the crown did not identify the person's sign-in: " + reply)
             self.mark(assertion="the crown names sign-in as a person's step", passed=True, reply=reply)
+
+        def takeover_superseded(self):
+            """A person wakes an unwatched worker during the crown's deferred start."""
+            self.crown_seat()
+            title = "Reply exactly REVIEWER_READY and end your turn."
+            ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
+            key = self.board_ticket(ticket)["short_key"]
+            self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=False)
+            worker = self.until("person's Codex reviewer starts", lambda b:
+                                next((s for s in b["sessions"] if s["ticket"] == ticket), None))
+            sid = worker["id"]
+            self.until("reviewer is ready before its first turn", lambda b:
+                       self.seat(b, sid)["state"]["state"] == "idle"
+                       and not self.seat(b, sid).get("pending_prefill", True)
+                       and not self.seat(b, sid).get("observation_hold", True))
+            # A never-prompted Codex worker takes its first brief on wake.
+            # This case can exercise the actual launch without selecting old history.
+            self.request("sleep_session", id=sid)
+            self.until("reviewer is parked", lambda b: self.seat(b, sid)["state"]["state"] == "sleeping"
+                       and not self.seat(b, sid).get("codex_stopping"))
+            self.request("archive_ticket", id=ticket)
+            self.until("archive reclaimed the worker's tree", lambda b: any(
+                r.get("cmd") == "worktree_torn_down" and r.get("ticket") == ticket for r in self.feed()))
+            self.request("unarchive_ticket", id=ticket)
+
+            # Only this disposable checkout runs the gate. The marker is created
+            # by worktree init, after start_agent has queued its pending resume.
+            gate = self.guard.root / "rebuild-waiting"
+            release = self.guard.root / "release-rebuild"
+            init = self.repo / ".mesimon-worktree-init.sh"
+            init.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(gate))}\n"
+                            f"while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.1; done\n")
+            init.chmod(0o700)
+            try:
+                self.ask(self.crown_sid, f"Wake {key} in its existing worktree with start_agent and "
+                         "leave it idle. If the board later reports the start could not complete, "
+                         "reply exactly OWNER PERSON or OWNER CROWN to identify who owns the seat.")
+                self.until("crown's wake is rebuilding the tree", lambda b: gate.exists())
+                self.reserve_turn()
+                self.calls += 1
+                reply = self.request("wake_session", id=sid)
+                if reply["resp"] != "provisioning":
+                    raise AssertionError(f"person's wake did not join the pending rebuild: {reply}")
+            finally:
+                release.touch()
+            worker, _, _ = self.completed(sid, "REVIEWER_READY")
+            if worker.get("started_by") is not None:
+                raise AssertionError("the person lost the seat at launch")
+            notice = "the person took over the pending wake and keeps the seat"
+            self.until("crown completes a turn on the cancellation notice", lambda b:
+                       (self.crown_turn_on(b, notice) or (None, False))[1])
+            crown = self.seat(self.client.board(), self.crown_sid)
+            reply = json.loads(Path(crown["agent_preview_path"]).read_text()).get("text") or ""
+            wakes = [r for r in self.feed() if r.get("kind") == "crown_wake"
+                     and r.get("worker") == ticket and r.get("cause") == "unstarted"]
+            if len(wakes) != 1 or reply.strip() != "OWNER PERSON":
+                raise AssertionError(f"expected one wake and the person's ownership: {len(wakes)}, {reply}")
+            self.mark(assertion="one cancellation notice identifies the person's seat", passed=True, reply=reply)
 
         def restart_idle(self):
             title = "Reply with the word ready."
