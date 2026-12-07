@@ -15409,7 +15409,7 @@ impl Daemon {
     /// ticket's account as the card shows it. Facts with their `about`
     /// lines; an absent fact is absent with its line.
     fn crown_reads(&mut self, view: &mut AgentTicketView, ticket: ulid::Ulid) {
-        view.work_notice = self.board.ticket(ticket).and_then(Ticket::work_detail);
+        view.work_notice = self.untold_work_notice(ticket);
         if let Some(t) = self.board.ticket(ticket).filter(|_| view.work_notice.is_some()) {
             self.work_notice_told(ticket, t.work_counts.reasons());
         }
@@ -24509,6 +24509,9 @@ impl Daemon {
                     .map(|_| leg.base_oid.clone())
                     .unwrap_or_default();
                 let input = worktree::FlagInput {
+                    landing_tip: last
+                        .filter(|l| l.touched() && l.trouble.is_none())
+                        .map(|l| (l.tip.clone(), l.contributed)),
                     recut: leg.recut.clone(),
                     ticket: t,
                     branch: branch.clone(),
@@ -31261,6 +31264,7 @@ mod landing_tests {
     /// unmerged for want of a scan (`unchecked`, T-1064).
     fn leg(tip: &str, merged: bool, unchecked: bool) -> worktree::RepoFlags {
         worktree::RepoFlags {
+            contributed: true,
             base: "main".into(),
             base_oid: "b0".into(),
             tip: tip.into(),
@@ -31320,6 +31324,109 @@ mod landing_tests {
         d.set_ticket_agg(id, &[leg(current_tip, true, false)]);
         assert_eq!(d.board.ticket(id).unwrap().first_ask_ms, before);
         assert!(d.crown_landed.is_empty());
+    }
+
+    #[test]
+    fn amend_while_main_advances_counts_one_round() {
+        let mut counts = mesimon_core::board::WorkCounts::default();
+        counts.turn = Some(mesimon_core::board::RoundStart {
+            tips: "C1".into(),
+            base: "M1".into(),
+            ahead: 1,
+            closed: true,
+            ..Default::default()
+        });
+        counts.finish_round("amended", "M2", 1, true, false);
+        assert_eq!(counts.rounds, 1);
+    }
+
+    #[test]
+    fn reset_to_base_drops_the_open_round() {
+        let mut counts = mesimon_core::board::WorkCounts::default();
+        counts.turn = Some(mesimon_core::board::RoundStart {
+            tips: "C1".into(),
+            base: "M1".into(),
+            ahead: 1,
+            closed: true,
+            ..Default::default()
+        });
+        counts.finish_round("M1", "M1", 0, false, true);
+        assert_eq!(counts.rounds, 0);
+        assert!(counts.turn.is_none());
+    }
+
+    #[test]
+    fn reset_to_advanced_main_is_not_a_new_landing() {
+        use crate::testrepo::{commit, init, run};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let repo = dir.path().join("repo-with-reset");
+        init(&repo, "base", "M1");
+        let cut = worktree::branch_tip(&repo, "main");
+        let Response::Created { id } =
+            d.create_ticket(&Principal::Local, "TODO".into(), "cover".into(), None, None)
+        else {
+            panic!("ticket")
+        };
+        let leg = worktree::Leg {
+            name: String::new(),
+            recut: None,
+            repo: repo.clone(),
+            path: repo.clone(),
+            base: "main".into(),
+            base_oid: cut.clone(),
+            branch_oid: cut.clone(),
+        };
+        let sample = |d: &mut Daemon| {
+            let input = worktree::FlagInput {
+                landing_tip: None,
+                recut: None,
+                ticket: id,
+                branch: "topic".into(),
+                base_oid: cut.clone(),
+                seen: None,
+                since: cut.clone(),
+            };
+            let flags = worktree::compute_flags(&repo, "main", None, false, &[input]);
+            let sample = worktree::RepoSample {
+                name: String::new(),
+                base: "main".into(),
+                upstream: None,
+                flags,
+            };
+            let legs = [worktree::RepoFlags::of(&leg, &sample, &sample.flags.flags[0], "topic")];
+            d.observe_work_counts(id, &legs, &worktree::aggregate(&legs), Some(1));
+        };
+        run(&repo, &["checkout", "-qb", "topic"]);
+        commit(&repo, "cover", "C1", "first delivery");
+        run(&repo, &["checkout", "-q", "main"]);
+        run(&repo, &["merge", "--ff-only", "topic"]);
+        sample(&mut d);
+        let first = d.board.ticket(id).unwrap().ask_landing_id.clone();
+        assert!(first.as_ref().is_some_and(|s| !s.is_empty()));
+        run(&repo, &["checkout", "-q", "topic"]);
+        commit(&repo, "cover", "C2", "first reopen");
+        sample(&mut d);
+        assert_eq!(d.board.ticket(id).unwrap().work_counts.reopens, 1);
+        run(&repo, &["checkout", "-q", "main"]);
+        commit(&repo, "elsewhere", "M2", "another ticket");
+        run(&repo, &["checkout", "-q", "topic"]);
+        run(&repo, &["reset", "--hard", "main"]);
+        sample(&mut d);
+        sample(&mut d);
+        assert_eq!(d.board.ticket(id).unwrap().ask_landing_id, first);
+        commit(&repo, "cover", "C3", "fresh change after reset");
+        sample(&mut d);
+        assert_eq!(d.board.ticket(id).unwrap().work_counts.reopens, 1);
+        run(&repo, &["checkout", "-q", "main"]);
+        run(&repo, &["merge", "--squash", "topic"]);
+        run(&repo, &["commit", "-qm", "land by patch"]);
+        sample(&mut d);
+        assert_ne!(d.board.ticket(id).unwrap().ask_landing_id, first);
+        run(&repo, &["checkout", "-q", "topic"]);
+        commit(&repo, "cover", "C4", "second actual reopen");
+        sample(&mut d);
+        assert_eq!(d.board.ticket(id).unwrap().work_counts.reopens, 2);
     }
 
     #[test]

@@ -394,6 +394,9 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         let (owed_row, ship_row) = app.card_owed(t.id, wake && wake_drawn);
         let repeated = app.board.card_ask_interval(t).and_then(|(count, first)| {
             use mesimon_core::board::RepeatedAsks;
+            if t.work_notice().is_some() {
+                return None;
+            }
             if crate::frame_clock::before(ctx.now_ms, first.saturating_add(RepeatedAsks::AFTER_MS))
             {
                 return None;

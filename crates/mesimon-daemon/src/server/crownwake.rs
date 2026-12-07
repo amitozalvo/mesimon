@@ -2260,7 +2260,6 @@ impl Daemon {
             self.persist_crown();
             return;
         }
-        let from = heard.told.clone();
         match due(Some(cause), None, &self.pending_on(worker, Some(&look))) {
             Due::Hold(cause) => {
                 self.crown_heard.entry(worker).or_default().deferred = Some(Held { cause, look });
@@ -2270,6 +2269,9 @@ impl Daemon {
                 self.wake_during_step(crown, worker, cause, now, false);
             }
             Due::Wake(cause) => {
+                let heard = self.crown_heard.entry(worker).or_default();
+                heard.judged = Some(now.clone());
+                let from = heard.told.replace(now.clone());
                 self.enter_wake(crown, worker, cause, from, Some(now), Owed::default());
                 self.persist_crown();
             }
@@ -3115,6 +3117,7 @@ impl Daemon {
                 Due::Wake(cause) => {
                     let heard = self.crown_heard.entry(worker).or_default();
                     heard.deferred = None;
+                    heard.judged = Some(now.clone());
                     let from = heard.told.replace(now.clone());
                     self.owe_crown_wake(crown, worker, cause, from, Some(now), false);
                     woke = true;
@@ -6570,13 +6573,53 @@ pub(in crate::server) mod tests {
         b.d.board.ticket_mut(w).unwrap().work_counts.reopens = 2;
         let wakes = std::mem::take(&mut *b.d.crown_wakes);
         b.d.apply_telling(original, &wakes);
-        assert_eq!(b.d.untold_work_notice(w).as_deref(), Some("3 rounds · 2 reopens"));
+        assert_eq!(b.d.untold_work_notice(w).as_deref(), Some("2 reopens"));
         b.d.enter_wake(b.crown, w, WakeCause::Delivered, None, None, Owed::default());
+        let news = b.d.crown_wake_news();
+        assert!(news.contains("2 reopens") && !news.contains("3 rounds"));
         let mut view = b.d.agent_ticket_view(w).unwrap();
         b.d.crown_reads(&mut view, w);
-        assert_eq!(view.work_notice.as_deref(), Some("3 rounds · 2 reopens"));
+        assert_eq!(view.work_notice.as_deref(), Some("2 reopens"));
         assert!(b.d.untold_work_notice(w).is_none());
-        assert!(!b.d.crown_wake_news().contains("rounds"));
+        b.d.crown_reads(&mut view, w);
+        assert!(view.work_notice.is_none());
+        let news = b.d.crown_wake_news();
+        assert!(!news.contains("rounds") && !news.contains("reopens"));
+    }
+
+    #[test]
+    fn read_only_turn_after_a_sampled_reopen_does_not_deliver_the_same_tip_again() {
+        let mut b = watched_bed("reopen-turn", Some(branch("C2", "merged", 0, "TODO")));
+        let w = b.worker;
+        let leg = worktree::RepoFlags {
+            contributed: true,
+            tip: "C3".into(),
+            base_oid: "cut".into(),
+            ahead: 1,
+            ..Default::default()
+        };
+        let t = b.d.board.ticket_mut(w).unwrap();
+        t.ask_landing_id = Some("landing-C2".into());
+        t.work_counts.reopens = 1;
+        let legs = vec![leg];
+        let look = BranchLook::of(&legs);
+        b.d.observe_work_counts(w, &legs, &worktree::aggregate(&legs), Some(1));
+        let telling = b.d.telling();
+        assert!(telling.news.contains("2 reopens"));
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        assert_eq!(wakes[0].cause, WakeCause::Delivered);
+        b.d.apply_telling(telling, &wakes);
+        b.d.on_turn_probed(TurnProbe {
+            worker: w,
+            crown: b.crown,
+            cut_gen: 0,
+            gen: b.d.merge_target_gen,
+            hand_tip: None,
+            why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
+            found: Found::Branch(look, legs),
+        });
+        assert_ne!(owed_for(&b.d, w).map(|w| w.cause), Some(WakeCause::Delivered));
+        assert_eq!(b.d.crown_heard[&w].told.as_ref().unwrap().tip, "C3");
     }
 
     /// The wake owed for the bed's worker, if any.
@@ -6938,6 +6981,7 @@ pub(in crate::server) mod tests {
                     trouble: None,
                     ff: true,
                     moved_only,
+                    contributed: !moved_only,
                 }],
                 conflicts: Vec::new(),
             },

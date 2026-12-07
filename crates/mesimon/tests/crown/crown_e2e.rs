@@ -7328,7 +7328,10 @@ fn a_second_fix_forward_names_the_reopens_on_the_train_wake() {
     let lines = lines_in(&got, "2 reopens");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("merged"), "{lines:?}");
-    assert_eq!(c.agent_read(crown, &key).unwrap().work_notice.as_deref(), Some("2 reopens"));
+    assert!(
+        c.agent_read(crown, &key).unwrap().work_notice.is_none(),
+        "wake acknowledged the count"
+    );
     assert!(c.agent_read(worker, &key).unwrap().work_notice.is_none());
 }
 

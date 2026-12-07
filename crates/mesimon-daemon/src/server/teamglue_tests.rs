@@ -225,6 +225,30 @@ fn older_and_equal_records_with_later_sequences_leave_ticket_note_and_publicatio
 }
 
 #[test]
+fn paired_archive_discards_the_open_round_across_restore() {
+    let mut b = Bed::new();
+    let id = ulid::Ulid::new();
+    b.apply(b.record(id, 1, 0, ticket("revise")));
+    let session = uuid::Uuid::new_v4();
+    let start = mesimon_core::board::RoundStart { session, ahead: 1, ..Default::default() };
+    b.d.board.ticket_mut(id).unwrap().work_counts.turn = Some(start.clone());
+    let mut archived = ticket("revise");
+    let SharedObject::Ticket(t) = &mut archived.object else { unreachable!() };
+    t.archived = true;
+    b.apply(b.record(id, 2, 0, archived));
+    let t = b.d.board.ticket(id).unwrap();
+    assert!(t.is_archived() && t.work_counts.turn.is_none());
+    // A late close on an older archived record cannot settle a round.
+    b.d.board.ticket_mut(id).unwrap().work_counts.turn = Some(start);
+    b.d.close_work_round(id, session, true);
+    assert!(!b.d.board.ticket(id).unwrap().work_counts.turn.as_ref().unwrap().closed);
+    b.d.board.ticket_mut(id).unwrap().work_counts.turn = None;
+    b.apply(b.record(id, 3, 0, ticket("revise")));
+    let t = b.d.board.ticket(id).unwrap();
+    assert!(!t.is_archived() && t.work_counts.turn.is_none());
+}
+
+#[test]
 fn remote_tombstones_hold_after_local_removal_and_restart() {
     let mut b = Bed::new();
     let (t, n) = (ulid::Ulid::new(), ulid::Ulid::new());

@@ -663,13 +663,17 @@ fn golden_repeated_asks_on_a_closed_work_card() {
 #[test]
 fn work_notice_replaces_the_old_ask_line() {
     let mut b = fixture(false);
+    b.sessions.clear();
     b.columns[1].settings.on_done = Some("review".into());
     b.columns[2].settings.on_working = Some("in progress".into());
     let ticket = b.ticket_mut(ulid_n(3)).unwrap();
     ticket.asks_sent = 5;
     ticket.first_ask_ms = Some(mesimon_core::clock::now_ms() - 92 * 60_000);
-    ticket.work_counts.rounds = 3;
     let mut app = app_graphite(b);
+    let next = |app: &App| crate::frame_clock::collect(|| render(app, 80, 24)).1;
+    assert!(next(&app).is_some(), "timed asks have an hourly redraw");
+    app.board_mut().ticket_mut(ulid_n(3)).unwrap().work_counts.rounds = 3;
+    assert_eq!(next(&app), None, "the count row has no redraw deadline");
     let text = render(&app, 80, 24).join("\n");
     assert!(text.contains("3 rounds") && !text.contains("5 asks"), "{text}");
     app.board_mut().ticket_mut(ulid_n(3)).unwrap().work_counts.reopens = 2;

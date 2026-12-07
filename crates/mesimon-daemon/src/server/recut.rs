@@ -387,6 +387,7 @@ mod tests {
                 upstream: None,
                 forge: false,
                 inputs: vec![worktree::FlagInput {
+                    landing_tip: None,
                     ticket: id,
                     branch: "topic".into(),
                     base_oid: from,

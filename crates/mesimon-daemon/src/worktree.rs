@@ -1643,6 +1643,8 @@ pub fn content_merged(repo: &Path, branch: &str, target: &str, tip_time: u64) ->
 /// patch scan runs only when a tip has actually moved (T-267).
 #[derive(Debug, Clone)]
 pub struct FlagInput {
+    /// Provenance of the last sampled branch tip, cached across unchanged samples.
+    pub landing_tip: Option<(String, bool)>,
     pub recut: Option<Recut>,
     pub ticket: ulid::Ulid,
     pub branch: String,
@@ -1676,6 +1678,8 @@ pub struct ContentSeen {
 /// One binding's answer — the three flags the card and the train read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flags {
+    /// The tip records work on this branch, including when the forge supplies its merge verdict.
+    pub contributed: bool,
     pub ticket: ulid::Ulid,
     pub merged: bool,
     pub ahead: u32,
@@ -2011,7 +2015,15 @@ fn compute_flags_on(
             // branch's reflog tells whose work landed in either case.
             let moved_only =
                 merged && !i.since.is_empty() && only_moved(repo, &i.branch, &tip.oid, &i.since);
+            let contributed = trouble.is_none()
+                && !tip.oid.is_empty()
+                && Recut::touched(&i.base_oid, &i.recut, &tip.oid)
+                && match &i.landing_tip {
+                    Some((oid, credited)) if oid == &tip.oid => *credited,
+                    _ => contributed_tip(repo, &i.branch, &tip.oid),
+                };
             Flags {
+                contributed,
                 ticket: i.ticket,
                 merged,
                 ahead,
@@ -2032,6 +2044,28 @@ fn compute_flags_on(
     // and refusals are keyed on, so a forge merge re-arms them.
     let base_tip = if counted.is_empty() { base_tip.oid } else { target_tip };
     WtFlags { base, base_tip, counted, flags, conflicts }
+}
+
+/// Attribute a sampled tip to the branch that produced it. Ancestry alone also
+/// calls a reset to someone else's landed commit a merge. A rebase with local
+/// patches produces a new tip beyond its onto commit.
+fn contributed_tip(repo: &Path, branch: &str, tip: &str) -> bool {
+    let Ok(log) = git_read(
+        repo,
+        &["reflog", "show", "-64", "--format=%H%x09%gs", &format!("refs/heads/{branch}")],
+    ) else {
+        return false;
+    };
+    log.lines().filter_map(|line| line.split_once('\t')).any(|(oid, step)| {
+        oid == tip
+            && (matches!(
+                step.split([' ', ':']).next(),
+                Some("commit" | "merge" | "pull" | "cherry-pick" | "revert" | "am")
+            ) && mesimon_core::forge::wrote_commit(step)
+                && !mesimon_core::forge::moves_only(step)
+                || (step.starts_with("rebase (finish):")
+                    && step.rsplit_once(" onto ").is_some_and(|(_, onto)| onto != tip)))
+    })
 }
 
 /// The branch's reflog says it only moved since it stood at `cut` (T-1311,
@@ -2392,6 +2426,7 @@ pub fn compute_repo_flags(queries: &[RepoQuery]) -> Vec<RepoSample> {
 /// per-repo row, `ticket_merged`'s content memo, and `aggregate`'s input.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoFlags {
+    pub contributed: bool,
     pub recut: Option<Recut>,
     pub name: String,
     pub base: String,
@@ -2461,6 +2496,7 @@ impl RepoFlags {
             trouble: f.trouble.clone(),
             ff: f.ff,
             moved_only: f.moved_only,
+            contributed: f.contributed,
         }
     }
 
@@ -3605,6 +3641,7 @@ mod tests {
         fn flags(&self, branch: &str, upstream: Option<&str>, seen: Option<ContentSeen>) -> Flags {
             let base_oid = branch_tip(&self.dir, "main");
             let inputs = vec![FlagInput {
+                landing_tip: None,
                 recut: None,
                 ticket: ulid::Ulid(1),
                 branch: branch.to_string(),
@@ -3670,6 +3707,7 @@ mod tests {
         let Some(r) = Repo::new("captured") else { return };
         let tip = |b: &str| branch_tip(&r.dir, b);
         let input = |branch: &str, base_oid: &str, seen: Option<ContentSeen>| FlagInput {
+            landing_tip: None,
             recut: None,
             ticket: ulid::Ulid(1),
             branch: branch.to_string(),
@@ -3768,6 +3806,7 @@ mod tests {
         r.run(&["branch", "work"]);
         let sample = |branch: &str, base_oid: &str| -> RepoFlags {
             let inputs = vec![FlagInput {
+                landing_tip: None,
                 recut: None,
                 ticket: ulid::Ulid(1),
                 branch: branch.into(),
@@ -3823,6 +3862,7 @@ mod tests {
     ) -> RepoFlags {
         let since = last.filter(|l| !l.merged).map(|_| base_oid.to_string()).unwrap_or_default();
         let inputs = vec![FlagInput {
+            landing_tip: None,
             recut: None,
             ticket: ulid::Ulid(1),
             branch: branch.into(),
@@ -4324,6 +4364,7 @@ mod tests {
         r.run(&["checkout", "-q", "main"]);
         let count = |forge: bool| {
             let inputs = vec![FlagInput {
+                landing_tip: None,
                 recut: None,
                 ticket: ulid::Ulid(1),
                 branch: "work".into(),
@@ -4460,6 +4501,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, b)| FlagInput {
+                landing_tip: None,
                 recut: None,
                 ticket: ulid::Ulid(i as u128 + 1),
                 branch: b.to_string(),
@@ -4545,6 +4587,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, b)| FlagInput {
+                landing_tip: None,
                 recut: None,
                 ticket: ulid::Ulid(i as u128 + 1),
                 branch: b.to_string(),
@@ -4630,6 +4673,7 @@ mod tests {
         run(&web, &["branch", branch]);
         let input = |base_oid: &str| {
             vec![FlagInput {
+                landing_tip: None,
                 recut: None,
                 ticket: ulid::Ulid(1),
                 branch: branch.into(),
@@ -5217,6 +5261,7 @@ mod tests {
                 upstream: None,
                 forge: false,
                 inputs: vec![FlagInput {
+                    landing_tip: None,
                     recut: None,
                     ticket: ulid::Ulid(1),
                     branch: b.branch.clone(),

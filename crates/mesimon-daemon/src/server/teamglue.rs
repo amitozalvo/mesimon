@@ -3580,6 +3580,7 @@ impl Daemon {
             t.order = order;
             t.tags = tags;
             if archive && t.archived.is_none() {
+                t.work_counts.turn = None;
                 let closed_ms = now_ms();
                 t.with_person_hands(|h| {
                     mesimon_core::person_hand::change(

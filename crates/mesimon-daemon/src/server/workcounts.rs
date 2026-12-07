@@ -11,6 +11,10 @@ fn touched_identity(legs: &[worktree::RepoFlags], base: bool) -> String {
         .map(|l| (&l.name, if base { &l.base_tip } else { &l.tip }))
         .collect();
     tips.sort_unstable();
+    hash_tips(tips)
+}
+
+fn hash_tips<'a>(tips: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
     let mut hash = Sha256::new();
     for (name, tip) in tips {
         hash.update(name.as_bytes());
@@ -66,7 +70,12 @@ impl Daemon {
         session: uuid::Uuid,
         completed: bool,
     ) {
-        let Some(r) = self.board.ticket(id).and_then(|t| t.work_counts.turn.as_ref()) else {
+        let Some(r) = self
+            .board
+            .ticket(id)
+            .filter(|t| !t.is_archived())
+            .and_then(|t| t.work_counts.turn.as_ref())
+        else {
             return;
         };
         if r.session != session || r.closed {
@@ -104,29 +113,50 @@ impl Daemon {
             && seq.is_some_and(|n| n >= self.round_close_seq.get(&id).copied().unwrap_or(0));
         let reopen = active
             && !a.merged
-            && a.ahead > 0
+            && legs.iter().any(|l| l.touched() && !l.merged && l.ahead > 0)
             && ticket.ask_landing_id.as_deref().is_some_and(|l| !l.is_empty())
             && counts.consumed_landing != ticket.ask_landing_id;
         if !a.merged && !close && !reopen && ticket.ask_landing_id.is_some() {
             return false;
         }
-        let tips = touched_identity(legs, false);
-        if a.merged && !close && ticket.ask_landing_id.as_ref() == Some(&tips) {
-            return false;
+        // Only a leg's own work can advance the landing identity. Other legs
+        // can move to main while this ticket's previously landed work stands.
+        let mut landed_legs = counts.landed_legs.clone();
+        let mut landing = None;
+        if a.merged {
+            for leg in legs.iter().filter(|l| l.touched() && l.contributed) {
+                landed_legs.insert(leg.name.clone(), leg.tip.clone());
+            }
+            if !landed_legs.is_empty() {
+                landing = Some(hash_tips(&landed_legs));
+            }
+            if !close
+                && ticket.ask_landing_id.is_some()
+                && (landing.is_none() || landing == ticket.ask_landing_id)
+                && (legs.len() == 1 || landed_legs == counts.landed_legs)
+            {
+                return false;
+            }
         }
         let mut staged = ticket.clone();
+        if legs.len() > 1 && a.merged {
+            staged.work_counts.landed_legs = landed_legs;
+        }
         if close {
             staged.work_counts.finish_round(
-                &tips,
+                &touched_identity(legs, false),
                 &touched_identity(legs, true),
                 a.ahead,
                 a.needs_rebase,
+                a.merged,
             );
         }
         if reopen {
-            staged.work_counts.observe_unmerged(ticket.ask_landing_id.as_deref(), &tips);
+            staged
+                .work_counts
+                .observe_unmerged(ticket.ask_landing_id.as_deref(), &touched_identity(legs, false));
         }
-        let landed = staged.observe_ask_landing(a.merged.then_some(tips));
+        let landed = staged.observe_ask_landing(landing);
         if !landed && staged.work_counts == *counts {
             return false;
         }
@@ -151,7 +181,7 @@ impl Daemon {
         self.board
             .ticket(id)
             .filter(|t| t.work_counts.reasons().includes_new(t.work_counts.told))?
-            .work_detail()
+            .work_notice()
     }
 
     pub(super) fn work_notice_told(

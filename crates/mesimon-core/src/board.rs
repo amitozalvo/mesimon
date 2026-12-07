@@ -3035,6 +3035,9 @@ pub struct WorkCounts {
     pub rounds: u32,
     pub reopens: u32,
     pub consumed_landing: Option<String>,
+    /// Last contributed tip of each landed leg in a multi-repository ticket.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub landed_legs: std::collections::BTreeMap<String, String>,
     pub told: WorkReasons,
     pub turn: Option<RoundStart>,
 }
@@ -3079,17 +3082,16 @@ impl WorkCounts {
 
     pub fn reasons(&self) -> WorkReasons {
         WorkReasons {
-            rounds: self.rounds >= Self::ROUND_THRESHOLD,
+            rounds: self.reopens < Self::REOPEN_THRESHOLD && self.rounds >= Self::ROUND_THRESHOLD,
             reopens: self.reopens >= Self::REOPEN_THRESHOLD,
         }
     }
 
     fn describe(&self, reasons: WorkReasons) -> Option<String> {
-        let rounds = reasons.rounds.then(|| format!("{} rounds", self.rounds));
-        let reopens = reasons.reopens.then(|| format!("{} reopens", self.reopens));
-        match (rounds, reopens) {
-            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-            (a, b) => a.or(b),
+        if reasons.reopens {
+            Some(format!("{} reopens", self.reopens))
+        } else {
+            reasons.rounds.then(|| format!("{} rounds", self.rounds))
         }
     }
 
@@ -3101,11 +3103,18 @@ impl WorkCounts {
         }
     }
 
-    pub fn finish_round(&mut self, tips: &str, base: &str, ahead: u32, needs_rebase: bool) {
+    pub fn finish_round(
+        &mut self,
+        tips: &str,
+        base: &str,
+        ahead: u32,
+        needs_rebase: bool,
+        merged: bool,
+    ) {
         if let Some(start) = self.turn.take() {
-            let rebase = start.ahead == ahead
-                && (start.base != base || (start.needs_rebase && !needs_rebase));
-            if start.ahead > 0 && start.tips != tips && !rebase {
+            let rebase =
+                start.ahead == ahead && !needs_rebase && (start.base != base || start.needs_rebase);
+            if !merged && ahead > 0 && start.ahead > 0 && start.tips != tips && !rebase {
                 self.rounds = self.rounds.saturating_add(1);
             }
         }
@@ -3114,17 +3123,6 @@ impl WorkCounts {
 
 impl Ticket {
     pub fn work_notice(&self) -> Option<String> {
-        if self.is_archived() {
-            return None;
-        }
-        let mut reasons = self.work_counts.reasons();
-        if reasons.reopens {
-            reasons.rounds = false;
-        }
-        self.work_counts.describe(reasons)
-    }
-
-    pub fn work_detail(&self) -> Option<String> {
         if self.is_archived() {
             return None;
         }

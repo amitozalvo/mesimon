@@ -61145,22 +61145,31 @@ go through `turn/start` as model text alongside the ticket title (F3).
 ## Three rounds or two reopens on a worktree ticket (T-1765, 2026-12-07)
 
 A proven non-merge turn opening on ahead, unmerged work records the ticket’s touched branch tips.
-A complete sample started after the settled turn end counts one round if those tips changed.
-A rebase with unchanged ahead count and a changed base (or a cleared rebase requirement) adds zero.
+A complete sample started after the settled turn end counts one round if those tips changed and the
+ticket still has ahead, unmerged work. Resetting to the base drops the open round. With unchanged
+ahead count, a branch that now contains its new base or clears its rebase requirement adds zero.
+An amend while main advances still counts when the branch remains behind. A crown-worded rebase
+that changes the ahead count can still register as a round (F2).
 A full landing followed by ahead, unmerged work with different touched tips counts one reopen.
-Repeated samples consume each landing once. A shared checkout supplies neither observation.
+The sampler credits a landed tip when the ticket branch’s reflog records it producing that tip.
+A reset onto another ticket’s landed main commit cannot establish another landing. A workspace
+retains the last credited tip per leg through such moves. Missing or expired reflog evidence can
+leave a landing uncounted. Repeated samples consume each landing once. A shared checkout supplies
+neither observation.
 The counters live on the ticket through intermediate landings, column changes, crown changes and
 daemon restarts. Archive hides the row, drops an unfinished round and suspends counting. Restore
 resumes the saved totals. A duplicate starts at zero. A missing opening or an inconclusive sample
 can leave work uncounted.
 
 Three rounds or two reopens take the ordinary T-1699 card row, including in MERGED and custom
-columns. The owner chose exactly one count on the terminal and live phone card. Reopens take
-precedence over rounds, then the existing ask count, elapsed-time rule and cost apply. For example,
-a ticket qualifying for all three shows only `2 reopens`. New counts have no time suffix. A crown
-wake can report both observations together. A keyed crown read acknowledges the reasons it shows. A returned prompt
-box preserves outstanding reasons. Higher-priority card facts and merge decisions retain their
-existing precedence.
+columns. The owner chose one count on terminal, phone, crown wake and keyed crown read. Reopens
+take precedence over rounds. On cards the existing timed asks row follows both. A ticket qualifying
+for all three shows only `2 reopens`. New counts have no time suffix or redraw deadline. The wake
+and keyed read acknowledge the strongest count shown. A later reopen crossing reports only reopens.
+A keyed read after delivery omits the acknowledged count. A returned prompt box preserves
+outstanding reasons. A sampler delivery records its tip in both crown baselines, so a later
+read-only turn cannot deliver that tip again. Higher-priority card facts and merge decisions
+retain their existing precedence.
 
 The replay covered 92 recent worktree tickets with wake or landing evidence from T-1680 through
 T-1789, plus the older control T-1478. The thresholds are a product decision based on seven
