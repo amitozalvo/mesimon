@@ -17817,7 +17817,7 @@ impl Daemon {
         merged: impl FnOnce() -> bool,
         given_up: bool,
     ) -> bool {
-        !leg.touched(&tip)
+        !leg.touched(tip)
             || merged()
             || self.landed_beyond_ancestry(id, leg, tip)
             || (given_up && self.leg_given_up(id, &leg.repo, &leg.base_oid, tip).is_some())
@@ -17829,7 +17829,7 @@ impl Daemon {
         // branch has work of its own: a tip still at its cut lands
         // nothing, whatever PR names it (T-796).
         if let Some(Some(_)) = self.forge.remotes.get(&leg.repo) {
-            if leg.touched(&tip) && self.forge.merged_at(id, &leg.repo, tip).is_some() {
+            if leg.touched(tip) && self.forge.merged_at(id, &leg.repo, tip).is_some() {
                 return true;
             }
         }

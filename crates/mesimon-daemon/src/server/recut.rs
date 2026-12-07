@@ -277,7 +277,7 @@ impl Daemon {
         }
         if !p.recovery {
             let prior = b.clone();
-            let b = self.worktrees.get_mut(&id).unwrap();
+            let b = self.worktrees.get_mut(&id).expect("binding checked above");
             for (l, c) in &p.legs {
                 b.record_cut(&l.name, Some(c.clone()), None);
             }
