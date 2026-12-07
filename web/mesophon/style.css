@@ -7219,7 +7219,7 @@ a.set-row {
 .decision-confirm-controls input::placeholder { color: var(--ink3); opacity: 1; }
 .decision-confirm-controls input:focus-visible { outline: 1px solid var(--ink2); outline-offset: 0; }
 .decision-confirm-controls button { min-height: 44px; }
-.hand-receipt { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line2); color: var(--ink); }
+.hand-receipt { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line2); color: var(--ink); overflow-wrap: anywhere; }
 .hand-receipt > span { color: var(--ink2); font-size: .8125rem; font-weight: 600; }
 .hand-receipt p { margin-top: 5px; }
 :root[data-keyboard="up"]:has(.decision-confirm :is(input,textarea):focus) .composer-area { display: none; }

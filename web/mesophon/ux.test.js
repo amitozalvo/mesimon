@@ -7964,6 +7964,22 @@ async function ordinaryHandWalk(context, size) {
   }
 }
 
+// Every box of a hand row that reaches past the row, and whether the row,
+// the conversation, the hand bar and the page stay inside the page's width
+// (T-1785).
+function handSpill(el) {
+  const box = el.getBoundingClientRect(), width = document.documentElement.clientWidth;
+  const out = [...el.querySelectorAll("*")].filter(n => n.getClientRects().length).map(n => {
+    const r = n.getBoundingClientRect();
+    return { what: n.tagName.toLowerCase() + (n.className && typeof n.className === "string" ? "." + n.className.split(" ")[0] : ""),
+      left: Math.round(r.left), right: Math.round(r.right) };
+  }).filter(r => r.left < box.left - 0.5 || r.right > box.right + 0.5);
+  const bar = document.querySelector("#hand-bar")?.getBoundingClientRect();
+  return { out, row: box.right <= width, chat: document.querySelector("#chat").scrollWidth <= document.querySelector("#chat").clientWidth,
+    bar: !bar || bar.right <= width, page: document.documentElement.scrollWidth <= width };
+}
+const fits = { out: [], row: true, chat: true, bar: true, page: true };
+
 // A hand whose words hold a long path (T-1785): the card, its words, the
 // answer box and its buttons stay inside the row and the page; the hand bar
 // keeps its one line.
@@ -7982,21 +7998,46 @@ async function longPathHandWalk(context, size) {
     await row.getByText(/backend-monolith-service-account/).waitFor();
     await row.getByRole("button", { name: "Send answer", exact: true }).scrollIntoViewIfNeeded();
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
-    const spill = await row.evaluate(el => {
-      const box = el.getBoundingClientRect(), width = document.documentElement.clientWidth;
-      const out = [...el.querySelectorAll("*")].filter(n => n.getClientRects().length).map(n => {
-        const r = n.getBoundingClientRect();
-        return { what: n.tagName.toLowerCase() + (n.className && typeof n.className === "string" ? "." + n.className.split(" ")[0] : ""),
-          left: Math.round(r.left), right: Math.round(r.right) };
-      }).filter(r => r.left < box.left - 0.5 || r.right > box.right + 0.5);
-      const bar = document.querySelector("#hand-bar")?.getBoundingClientRect();
-      return { out, row: box.right <= width, chat: document.querySelector("#chat").scrollWidth <= document.querySelector("#chat").clientWidth,
-        bar: !bar || bar.right <= width, page: document.documentElement.scrollWidth <= width };
-    });
+    const spill = await row.evaluate(handSpill);
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, size + "-hand-long-path.png"), animations: "disabled" });
-    assert.deepEqual(spill, { out: [], row: true, chat: true, bar: true, page: true },
-      "a hand with a long path stays inside its card and the page");
+    assert.deepEqual(spill, fits, "a hand with a long path stays inside its card and the page");
+  } finally { await page.close(); }
+}
+
+// A chosen option no line can break (T-1785 review): the queued and the
+// delivered receipt keep it inside the card.
+async function longOptionReceiptWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const option = "W".repeat(80);
+  try {
+    await page.goto(origin + "/");
+    await page.evaluate(option => { fixture.decisionOptions = [option, "Review"]; }, option);
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const lane = page.locator('#chat [data-hand="lane"]');
+    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    await lane.getByRole("radio", { name: option, exact: true }).check();
+    await lane.getByRole("button", { name: "Send", exact: true }).click();
+    const receipt = async (label) => {
+      await lane.getByText(label, { exact: true }).waitFor();
+      assert.equal(await lane.locator(".hand-receipt strong").textContent(), option);
+      await lane.scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+      await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      await page.screenshot({ path: path.join(output, size + "-hand-long-option-" + label.toLowerCase() + ".png"), animations: "disabled" });
+      assert.deepEqual(await lane.evaluate(handSpill), fits, `the ${label.toLowerCase()} receipt keeps a long option inside its card`);
+    };
+    await receipt("Queued");
+    await page.evaluate(() => {
+      const hand = fixture.tickets[0].person_hands[0];
+      Object.assign(hand, { status: "delivered", waits: false, action: "", closed_by: "answered", revision: hand.revision + 1 });
+      fixture.update();
+    });
+    await receipt("Answered");
   } finally { await page.close(); }
 }
 
@@ -8235,6 +8276,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
     await longPathHandWalk(context, size);
+    await longOptionReceiptWalk(context, size);
     await revisedHandDraftWalk(context);
     await reviewedHandWalk(context, size);
     await page.locator('button[data-mode="board"]:visible').first().click();

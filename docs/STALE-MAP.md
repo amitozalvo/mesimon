@@ -61041,3 +61041,11 @@ anywhere`; the bar's one line ellipsizes). `ux.test.js`'s decision flow gains
 stays inside the row, the chat never scrolls sideways, the bar stays in the
 page. It fails at phone and desktop on the old CSS (the path is long enough to
 outrun the desktop panel too) and passes on the new.
+
+The cold review found the same spill in a sent decision's receipt: the chosen
+option is a bare `<strong>` in `.hand-receipt`, and only the receipt's `<p>`
+lines wrapped, so an 80-`W` option reached x=1199 on a 390 px phone once
+queued. `.hand-receipt` now breaks anywhere (inherited by the option);
+`longOptionReceiptWalk` sends that option and checks the Queued and Answered
+receipts at phone and desktop, failing on the old rule. Both walks share
+`handSpill`.
