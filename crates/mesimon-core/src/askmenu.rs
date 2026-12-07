@@ -236,9 +236,9 @@ pub struct Found {
 }
 
 /// The names `query` finds, best first: names that begin with it, then
-/// names that hold its letters in order, the earlier first letter first;
-/// an alias that begins with it finds its command last, with nothing
-/// raised. Ties keep the list's own order. `query` is matched as keys
+/// commands with an alias that begins with it (nothing raised), then
+/// names that hold its letters in order, the earlier first letter first.
+/// Ties keep the list's own order. `query` is matched as keys
 /// ([`as_keys`]); an empty one finds every name in order.
 pub fn find(query: &str, names: &[(&str, &[&str])]) -> Vec<Found> {
     let q: Vec<char> = as_keys(query).chars().collect();
@@ -250,6 +250,12 @@ pub fn find(query: &str, names: &[(&str, &[&str])]) -> Vec<Found> {
             if lower.starts_with(&q) {
                 return Some((0, 0, Found { index, at: (0..q.len()).collect() }));
             }
+            let alias = aliases.iter().any(|a| {
+                a.chars().map(|c| c.to_ascii_lowercase()).collect::<Vec<_>>().starts_with(&q)
+            });
+            if alias {
+                return Some((1, 0, Found { index, at: Vec::new() }));
+            }
             let mut at = Vec::with_capacity(q.len());
             let mut want = q.iter().peekable();
             for (i, c) in lower.iter().enumerate() {
@@ -258,13 +264,7 @@ pub fn find(query: &str, names: &[(&str, &[&str])]) -> Vec<Found> {
                     want.next();
                 }
             }
-            if want.peek().is_none() {
-                return Some((1, at[0], Found { index, at }));
-            }
-            let alias = aliases.iter().any(|a| {
-                a.chars().map(|c| c.to_ascii_lowercase()).collect::<Vec<_>>().starts_with(&q)
-            });
-            alias.then(|| (2, 0, Found { index, at: Vec::new() }))
+            want.peek().is_none().then(|| (2, at[0], Found { index, at }))
         })
         .collect();
     found.sort_by_key(|(tier, first, f)| (*tier, *first, f.index));
@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_comes_first_then_letters_in_order_then_an_alias() {
+    fn a_prefix_comes_first_then_an_alias_then_letters_in_order() {
         let claude = names(AgentProvider::ClaudeCode);
         let first = |q: &str| claude[find(q, &claude)[0].index].0;
         assert_eq!(first("co"), "compact");
@@ -337,10 +337,18 @@ mod tests {
         let found = find("cct", &claude);
         assert_eq!(claude[found[0].index].0, "compact");
         assert_eq!(found[0].at, vec![0, 5, 6]);
-        // An alias alone finds its command, after every name.
+        // An alias finds its command, nothing raised.
         let cost = find("cost", &claude);
         assert_eq!(claude[cost[0].index].0, "usage");
         assert!(cost[0].at.is_empty());
+        // ...ahead of a name that only holds its letters in order:
+        // `li[st]-[a]gen[ts]` (B2 of the review).
+        let stats = find("stats", &claude);
+        assert_eq!(claude[stats[0].index].0, "usage");
+        assert!(stats.iter().any(|f| claude[f.index].0 == "list-agents"), "still listed");
+        let sta: Vec<&str> = find("sta", &claude).iter().map(|f| claude[f.index].0).collect();
+        let at = |n: &str| sta.iter().position(|x| *x == n).unwrap();
+        assert!(at("usage") < at("list-agents"), "an alias prefix over a scattered name: {sta:?}");
         assert!(find("zzz", &claude).is_empty());
         assert_eq!(find("", &claude).len(), claude.len(), "nothing typed lists them all");
     }

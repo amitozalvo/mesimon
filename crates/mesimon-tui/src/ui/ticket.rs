@@ -763,10 +763,14 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let field_rows = if field.is_some() { field_rows } else { 0 };
     // Where the command list (T-1761) hangs: drawn last, over every ground
     // the page paints, the live pane's seam and sides included.
+    // The zone's right edge, where a box narrower than the zone cuts the
+    // rows beside it.
     let menu_at: std::cell::Cell<Option<(u16, u16, u16)>> = std::cell::Cell::new(None);
+    let menu_clear: std::cell::Cell<u16> = std::cell::Cell::new(0);
     let draw_menu = |f: &mut Frame| {
         if let (Some((x, right, bottom)), Some(menu)) = (menu_at.get(), app.ask_menu()) {
-            super::askmenu::draw(f.buffer_mut(), app, &menu, x, right, bottom, body_y);
+            let clear = menu_clear.get();
+            super::askmenu::draw(f.buffer_mut(), app, &menu, x, right, bottom, body_y, clear);
         }
     };
     let draw_field = |f: &mut Frame, x: u16, y: u16| {
@@ -948,6 +952,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             })
         });
         let zone = Rect { x: area.x + 1, y: body_y, width: left_w, height: content_h };
+        menu_clear.set(zone.right());
         page_zone = Some(zone);
         preview_area = Some(zone);
         preview_ground(f, zone, theme);
@@ -1095,13 +1100,14 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         if let Some(surface) = &surface {
             surface.paint_edge(f.buffer_mut(), grow);
         }
-        draw_menu(f);
         if let Some((stage, x, y)) = shin {
             stage.paint(f.buffer_mut(), x, y, rail);
             let drawn = stage.drawn(x, y);
             app.hits.borrow_mut().record(drawn.rect, crate::mouse::Target::Shin);
             *app.mascot.borrow_mut() = Some(drawn);
         }
+        // Over the shin too: nothing the page paints covers the list.
+        draw_menu(f);
     } else {
         // No zone, nothing to page: the footer must not offer `{ }`.
         app.preview.view.set(View::default());

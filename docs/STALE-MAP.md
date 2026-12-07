@@ -61392,3 +61392,31 @@ with it. The agent is the staged `^r` tier's, else the seat's (`Book::seat_provi
   environment". That refusal, measured per command on a release-watch machine where
   starting Claude is allowed, is what to read the mark from. Until then nothing is
   invented. Codex's marks come from its dialogs' strings; agy's were measured in T-1502.
+
+**Carbon's code review of `87d3356d..bb6e6a68` (HOLD), fixed.**
+- **A screen command hands the pane the keyboard only once the daemon says it was sent.** It
+  used to focus right after the send left: a refusal (a draft in the box), a park (a question
+  open) or a `^r` relaunch still took the keyboard into the pane, over the refusal and, on agy,
+  over the words given back. The focus now waits for `Response::Ok` of that `PromptSession`
+  (`commit_prompt_draft`'s `finish`), so the editor's `^s` takes it too. It goes to the session
+  seated when the ask left, and only if that session still is, the page still shows the
+  ticket and no field is open. A `^r` tier on another provider never focuses the outgoing
+  seat. `a_screen_command_hands_the_keyboard_over_once_sent` plays each reply. The walk on agy:
+  sent, the pane took it after `asked`; at rest with `my draft` in agy's box, the page showed
+  "agy's box is not ready for words", kept the keyboard and gave `/mcp` back to the field.
+- **Found on that walk, not this ticket's to change (the daemon):** mid-turn, the offline agy
+  fixture's box (an `esc to cancel` footer) is read as neither empty nor holding. The `/`
+  rule (`server.rs`, "runs only from an empty box") then refuses nothing, so `/mcp` was typed
+  after `my draft` and queued as `my draft/mcp`. Whether real agy draws that box is unmeasured.
+- **An alias typed whole is its command's row, first, and Enter sends it as typed.** `/stats`
+  (an alias of `/usage`) used to rank under `/list-agents`, whose name only holds its letters
+  in order, so Enter wrote `/list-agents`. `askmenu::find` now ranks a name prefix, then an
+  alias prefix, then letters in order. The menu raises the command the typed text names
+  (`builtin`, name or alias, compared as typed, so a Hebrew-layout name never is one).
+  `/co` now shows `/usage` (alias `cost`) above `/autocompact`: both goldens re-minted for that.
+- **The list cuts the zone's rows beside it** to the zone's edge, so no transcript word's tail
+  touches its right edge (`ured`, `ne` in `ticket_slash_menu_120x30`). It is drawn after the
+  shin, so the mascot can never paint over it.
+- **Left as limits:** an English `'` or `/` after the `/` maps to a Hebrew-layout key letter
+  (`w`, `q`) and finds by it; it can never send. Claude's screen commands stay unmarked until
+  measured (above).

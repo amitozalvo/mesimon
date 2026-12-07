@@ -30,6 +30,7 @@ pub(super) fn draw(
     right: u16,
     bottom: u16,
     top: u16,
+    clear: u16,
 ) {
     let theme = &app.theme;
     let w = right.saturating_sub(x);
@@ -151,6 +152,13 @@ pub(super) fn draw(
                 _ => ' ',
             };
             put(buf, cx, cy, ch.encode_utf8(&mut [0; 4]), frame);
+        }
+    }
+    // What a wider zone draws beside the box on its rows is cut there, on
+    // its own ground: no word's tail against the right edge.
+    for cy in y..y + h {
+        for cx in right..clear.min(buf.area.right()) {
+            buf[(cx, cy)].set_symbol(" ");
         }
     }
     // The title in the top edge, after one cell of rule.

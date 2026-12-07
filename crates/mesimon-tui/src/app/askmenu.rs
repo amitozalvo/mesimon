@@ -198,11 +198,15 @@ pub(crate) fn menu_of(
                     head,
                 });
             }
-            // The name typed whole is the first row, wherever the list's
-            // own order put it.
-            if let Some(i) = found.iter().position(|f| table[f.index].name == rest) {
-                let exact = found.remove(i);
-                found.insert(0, exact);
+            // The name or alias typed whole is the first row, wherever the
+            // list's own order put it. Compared as typed: a Hebrew-layout
+            // name is never one.
+            let exact = builtin(provider, rest);
+            if let Some(i) =
+                found.iter().position(|f| exact.is_some_and(|b| b.name == table[f.index].name))
+            {
+                let row = found.remove(i);
+                found.insert(0, row);
             }
             let rows: Vec<Row> = found
                 .into_iter()
@@ -220,10 +224,11 @@ pub(crate) fn menu_of(
                 })
                 .collect();
             let sel = pick(&rows);
-            // Enter sends a name the field holds whole and that takes no
-            // value from the list; a command with values opens them.
-            let whole = rows[sel].name[1..] == *rest;
-            let opens = builtin(provider, rest).is_some_and(|b| b.choices != Choices::None);
+            // Enter sends a name or alias the field holds whole, on its own
+            // row, and that takes no value from the list; a command with
+            // values opens them.
+            let whole = exact.is_some_and(|b| rows[sel].name[1..] == *b.name);
+            let opens = exact.is_some_and(|b| b.choices != Choices::None);
             let enter = if whole && !opens { Enter::Send } else { Enter::Complete };
             let tab = rows[sel].fill != line;
             let walks = rows.len() > 1;
@@ -310,13 +315,16 @@ impl App {
         else {
             return None;
         };
+        Some((*t, self.ask_provider(*t, tier.as_deref()), buffer))
+    }
+
+    /// The agent an ask to this ticket goes to: the staged `^r` tier's,
+    /// else the seat's.
+    fn ask_provider(&self, ticket: ulid::Ulid, tier: Option<&str>) -> AgentProvider {
         let book = self.tiers();
-        let provider = tier
-            .as_deref()
-            .and_then(|id| book.get(id))
+        tier.and_then(|id| book.get(id))
             .map(|t| t.provider)
-            .unwrap_or_else(|| book.seat_provider(*t));
-        Some((*t, provider, buffer))
+            .unwrap_or_else(|| book.seat_provider(ticket))
     }
 
     /// The list open on the field now, if any.
@@ -397,26 +405,52 @@ impl App {
         }
     }
 
-    /// An ask about to go that opens the agent's own screen: the ticket
-    /// whose pane takes the keyboard once it is sent now. A queued one
-    /// waits for the turn, and its screen with it.
-    pub(super) fn ask_screen_focus(
+    /// An ask about to go that opens the agent's own screen: the session
+    /// whose pane takes the keyboard once the daemon says the words were
+    /// sent (`Response::Ok`). Only the ticket page's own ask, sent now, to
+    /// the agent seated in the pane: a `^r` tier on another provider sends
+    /// it to an agent not yet started, and a queued one waits for the
+    /// turn, its screen with it.
+    pub(super) fn ask_screen_session(
         &self,
         purpose: &InputPurpose,
         text: &str,
-    ) -> Option<ulid::Ulid> {
-        let (ticket, provider, _) = self.ask_menu_field()?;
-        let InputPurpose::Prompt { queued: false, .. } = purpose else { return None };
-        opens_screen(text, provider).then_some(ticket)
+    ) -> Option<uuid::Uuid> {
+        let InputPurpose::Prompt {
+            target: AskTarget::Ticket(ticket),
+            review: None,
+            walk: None,
+            queued: false,
+            tier,
+            ..
+        } = purpose
+        else {
+            return None;
+        };
+        if !matches!(self.screen, Screen::Ticket { ticket: page, .. } if page == *ticket) {
+            return None;
+        }
+        let provider = self.ask_provider(*ticket, tier.as_deref());
+        if provider != self.tiers().seat_provider(*ticket) || !opens_screen(text, provider) {
+            return None;
+        }
+        self.board.pane_target(*ticket)?;
+        self.board.live_agent(*ticket).map(|s| s.id)
     }
 
-    /// The agent's pane takes the keyboard, the page's own focus: the
-    /// screen the command opened is used there, and `^5` comes back.
-    pub(super) fn focus_agent_screen(&mut self, ticket: ulid::Ulid) -> Result<()> {
-        if self.mode != Mode::Normal || self.board.pane_target(ticket).is_none() {
+    /// The pane that took the command takes the keyboard, the page's own
+    /// focus: the screen it opened is used there, and `^5` comes back. Not
+    /// once the person has moved on: another field open, another page, or
+    /// another agent in the seat.
+    pub(super) fn focus_agent_screen(&mut self, ticket: ulid::Ulid, sid: uuid::Uuid) -> Result<()> {
+        let here = matches!(self.screen, Screen::Ticket { ticket: page, .. } if page == ticket);
+        if self.mode != Mode::Normal
+            || !here
+            || self.board.pane_target(ticket).is_none()
+            || self.board.live_agent(ticket).map(|s| s.id) != Some(sid)
+        {
             return Ok(());
         }
-        let Some(sid) = self.board.live_agent(ticket).map(|s| s.id) else { return Ok(()) };
         self.focus_session(sid)
     }
 }
@@ -446,6 +480,27 @@ mod tests {
         let marks = AskMenuMarks { sel: Some(("/c".into(), second)), ..Default::default() };
         let m = menu_of("/c", 2, CLAUDE, None, &marks).unwrap();
         assert_eq!(m.sel, 1);
+        assert_eq!(m.enter, Enter::Complete);
+    }
+
+    /// B2 of the review: an alias typed whole is its command's row, first,
+    /// and Enter sends it as typed; `/stats` once completed to
+    /// `/list-agents`, whose name only holds its letters in order.
+    #[test]
+    fn an_alias_typed_whole_is_the_first_row_and_sends() {
+        for alias in ["/stats", "/cost"] {
+            let m = open(alias, CLAUDE).expect("the list");
+            assert_eq!(m.rows[0].name, "/usage", "{alias}: {:?}", m.rows);
+            assert_eq!(m.enter, Enter::Send, "{alias} goes as typed");
+        }
+        // Picked away from it, Enter takes the pick.
+        let m = open("/stats", CLAUDE).unwrap();
+        let other = m.rows.iter().find(|r| r.name != "/usage").expect("more rows").name.clone();
+        let marks = AskMenuMarks { sel: Some(("/stats".into(), other)), ..Default::default() };
+        assert_eq!(menu_of("/stats", 6, CLAUDE, None, &marks).unwrap().enter, Enter::Complete);
+        // A partly typed alias still completes.
+        let m = open("/stat", CLAUDE).unwrap();
+        assert_eq!(m.rows[0].name, "/usage", "an alias prefix over a scattered name");
         assert_eq!(m.enter, Enter::Complete);
     }
 
