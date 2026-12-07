@@ -1167,14 +1167,14 @@ impl App {
             // with none picked, the person's words that outlived the hand.
             KeyCode::Char('c') if mods.is_empty() => {
                 if let Some(url) = s.link.and_then(|i| links.get(i)) {
-                    self.status = crate::clipboard::copy_status("link", url);
+                    self.status = self.copy("link", url);
                 } else if Self::sheet_stale(&s, &h) {
                     let mut words = s.words();
                     if words.is_empty() {
                         words =
                             h.responses.last().map(|r| vec![r.text.clone()]).unwrap_or_default();
                     }
-                    self.status = crate::clipboard::copy_status("your words", &words.join("\n"));
+                    self.status = self.copy("your words", &words.join("\n"));
                 }
             }
             KeyCode::Enter if s.link.is_some() && mods.is_empty() => {

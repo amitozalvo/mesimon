@@ -1305,6 +1305,40 @@ fn a_picked_link_owns_enter_in_the_open_hand() {
     p.sent(json!([answer("proof", "done", "I’ve done it")]));
 }
 
+/// A copy from an open hand is a copy like any other (T-1770): the `C`
+/// collection's offer is forgotten, so a later paste of the list's words
+/// no longer reads as the list and clears nothing. Both of the hand's
+/// copies: its picked link, and the words that outlived a changed ask.
+#[test]
+fn a_copy_in_an_open_hand_forgets_the_collections_offer() {
+    let collect = |p: &mut Page| {
+        p.press(KeyCode::Char('C'));
+        assert_eq!(p.app.collected(), 1, "{}", p.app.status);
+        crate::collect::join(&p.app.collected_keys().iter().map(String::as_str).collect::<Vec<_>>())
+    };
+
+    let mut p = Page::new(snapshot(vec![step()]), (120, 30));
+    let list = collect(&mut p);
+    p.enter();
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    p.press(KeyCode::Char('c'));
+    assert_eq!(p.app.status, "link copied");
+    p.app.pasted_whole(&list);
+    assert_eq!(p.app.collected(), 1, "the clipboard holds the link, not the list");
+
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    let list = collect(&mut p);
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.typed("Is the silk heavier?");
+    let mut renewed = paper();
+    renewed["revision"] = json!(2);
+    p.refresh(snapshot(vec![renewed, run()]));
+    p.press(KeyCode::Char('c'));
+    assert_eq!(p.app.status, "your words copied");
+    p.app.pasted_whole(&list);
+    assert_eq!(p.app.collected(), 1, "the clipboard holds the words, not the list");
+}
+
 // ---- the transcript the hands came from (T-1633) ---------------------------
 
 fn agy_reply(index: u64, ms: u64, words: &str) -> Value {

@@ -61015,3 +61015,15 @@ removal of beta.26’s forge-target check and written replies to step hands.
 Warm-tree Clippy found three warnings in the idle-worktree changes.
 `efacc807` names the already-checked binding in the recut assertion and
 drops two redundant borrows in the landing checks. Pre-bump Clippy passed.
+
+## Copying in an open hand forgets the collection's offer (T-1770, 2026-12-07)
+
+The thirteenth simplify pass found the two `c` copies in an open hand (its picked link, and
+the words that outlived a changed or closed ask) calling `crate::clipboard::copy_status`
+directly. They now go through `App::copy`, so they forget the `C` collection's paste offer and
+honour the practice board, like every other copy in the client. `App::copy` is now the only
+caller of `copy_status`. Before the fix, collecting a ticket, copying a hand's link and then
+pasting the list's words into an ask still cleared the list.
+`a_copy_in_an_open_hand_forgets_the_collections_offer` (phase2_answers) covers both copies and
+fails without the change. The walk on `answerable-asks` ran with OSC 52 into the walk's own
+tmux buffer. The unfixed binary printed "list cleared" and the fixed one kept `1 collected`.
