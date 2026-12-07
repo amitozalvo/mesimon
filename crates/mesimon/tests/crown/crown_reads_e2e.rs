@@ -178,12 +178,7 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
         }
     }
     let mut crown = Shim::ready(&h.paths.orch_sock(), sa);
-    let compact = crown.call_ok("get_ticket", json!({"key": ka}));
-    assert_eq!(compact["context"]["tokens"], json!(400_000));
-    assert!(compact.get("cost").is_some());
-    assert!(compact.get("context_about").is_none());
-    assert!(compact.get("cost_about").is_none());
-    for args in [json!({}), json!({ "key": ka, "full": true })] {
+    for args in [json!({}), json!({"key": ka}), json!({ "key": ka, "full": true })] {
         let answer = crown.call_ok("get_ticket", args.clone());
         for f in four {
             assert!(answer.get(f).is_some(), "the crown's {args} read lacks {f}: {answer}");
@@ -191,6 +186,8 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
         assert_eq!(answer["context"]["tokens"], json!(400_000), "{args}");
     }
     let answer = crown.call_ok("get_ticket", json!({ "key": kw }));
+    assert!(answer.get("context_about").is_none());
+    assert!(answer.get("cost_about").is_none());
     assert_eq!(answer["context"]["tokens"], json!(92_957));
     assert_eq!(answer["cost"]["usd"], json!(cost.usd));
     assert!(read(&mut c, sa, &kn).cost.is_none(), "nothing counted, nothing said");

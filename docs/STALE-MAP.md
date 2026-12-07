@@ -61197,3 +61197,41 @@ T-1478’s branch reflog. Folded wakes and keyed reads can hide turns. Historica
 samples, equal-ahead tip changes and person-only hold transitions cannot all be reconstructed.
 A hold filter retained all four three-round tickets. Planned handoffs and planned slices also
 cross, so the displayed count states what the board observed and makes no judgment about it.
+## The crown acknowledges its rules on its own ticket (T-1766)
+
+A written `list_board` proves the socket accepted the reply. Codex can still
+project just `tickets` from its JSON and discard the rules. The daemon now tracks
+the first unsolicited copy separately from the crown's own read. After the
+piggyback lands, eligible structured replies carry the existing `CROWN_RULES_AT`
+pointer in `crown_rules_at`. An own compact read delivers the rules once and an
+explicit own full read repeats them. Independent write reservations allow a list
+and an own read to overlap. A written own read settles both reservations.
+`crown.json` records both outcomes; an older receipt establishes the piggyback
+alone. Real context boundaries and changed rule text rearm both.
+
+A key naming the caller's ticket selects the own-ticket projection. The daemon
+checks the requested operation, returned ticket and current holder after a deferred
+read. A legacy mutation can also return an `AgentTicket`; its response shape alone
+cannot establish an own read.
+
+A crown reading its own description now sees `description_from` when a different
+agent authored note zero's current revision. A source key is included only when
+the session resolves to another ticket. The T-1728 note retained its earlier
+author across the handover. Attributing that revision in a separate field preserves
+the description's byte limit and the person's launch text. The owner chose the
+existing tool-reply pointer for startup and compaction recovery.
+
+In the live Codex 0.173.0 run on gpt-6.2-astra/high
+(`20261207T215805Z-417e47f4`), Astra printed only the tickets array and
+saved the complete board reply in code-mode storage. Its full read of the
+worker exposed the pointer. In the same call it printed the saved board
+reply and recovered the correct release label. It never read its own
+ticket. After this run the owner chose to ship the pointer as built and
+keep the existing startup behavior.
+
+Two limits remain. While the first piggyback is in flight, a second non-own
+reply can omit both the rules and the pointer. The own read is still owed,
+and subsequent structured replies carry the pointer once the daemon handles
+`Msg::CrownTold`. The Codex rig recognizes a keyed own full read by matching
+the literal ticket key in the call text. It can miss a valid own read when
+the model passes the key through a JavaScript variable.

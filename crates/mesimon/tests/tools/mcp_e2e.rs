@@ -1355,7 +1355,15 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
                     Command::AgentReadTicket { key: key.clone(), full: false, plan: false },
                     protocol,
                 );
-                let read = &old["ticket"];
+                // Readers 1 and 2 understand the existing CrownRules envelope;
+                // the unversioned reader receives the bare ticket.
+                let response = if protocol.is_some() {
+                    assert_eq!(old["rules"], mesimon_core::mcp::CROWN_RULES_AT);
+                    &old["inner"]
+                } else {
+                    &old
+                };
+                let read = &response["ticket"];
                 assert_eq!(read["notes"], full["notes"], "protocol {protocol:?}");
                 assert!(read.get("notes_omitted").is_none());
                 assert_eq!(read.get("description").is_some(), protocol.is_none());

@@ -46,6 +46,7 @@ pub(super) struct ViewRead {
     facts: Facts,
     view: AgentTicketView,
     caller: Option<uuid::Uuid>,
+    ticket_read: Option<bool>,
     reply: Sender<ClientReply>,
 }
 
@@ -107,6 +108,7 @@ impl Daemon {
         view: AgentTicketView,
         reply: Sender<ClientReply>,
         caller: Option<uuid::Uuid>,
+        ticket_read: Option<bool>,
         wait: bool,
     ) {
         let Some((ticket, plan)) = self
@@ -114,7 +116,7 @@ impl Daemon {
             .ticket_by_key(&view.key)
             .and_then(|t| self.view_plan(&view, t.id).map(|plan| (t.id, plan)))
         else {
-            self.send_ticket_view(view, caller, reply, wait);
+            self.send_ticket_view(view, caller, ticket_read, reply, wait);
             return;
         };
         let acted = !self.board.is_crowned(ticket);
@@ -129,17 +131,17 @@ impl Daemon {
                     legs: plan.query.as_ref().map(|q| q.read(plan.ancestry)).unwrap_or_default(),
                     urls: tails.as_deref().and_then(|t| crate::cost::urls_in_tails(t, acted)),
                 };
-                let read = ViewRead { ticket, plan, view, caller, reply, facts };
+                let read = ViewRead { ticket, plan, view, caller, ticket_read, reply, facts };
                 Msg::TicketGates(Box::new(read))
             });
         });
     }
 
     pub(super) fn ticket_gates_read(&mut self, read: ViewRead) {
-        let ViewRead { ticket, plan, facts, mut view, caller, reply } = read;
+        let ViewRead { ticket, plan, facts, mut view, caller, ticket_read, reply } = read;
         if self.view_plan(&view, ticket).as_ref() != Some(&plan) {
             // A new binding or forge result can require different evidence.
-            self.reply_ticket_view(view, reply, caller, false);
+            self.reply_ticket_view(view, reply, caller, ticket_read, false);
             return;
         }
         let merged = self.reads_landed(ticket, &facts.legs, true);
@@ -154,17 +156,27 @@ impl Daemon {
                 .is_none()
             });
         }
-        self.send_ticket_view(view, caller, reply, false);
+        self.send_ticket_view(view, caller, ticket_read, reply, false);
     }
 
     fn send_ticket_view(
         &mut self,
         view: AgentTicketView,
         caller: Option<uuid::Uuid>,
+        ticket_read: Option<bool>,
         reply: Sender<ClientReply>,
         wait: bool,
     ) {
-        let (response, told) = self.caller_rules(caller, Response::AgentTicket { ticket: view });
-        self.session_reply(reply, response, told, wait);
+        self.after_session_save(wait, move |d, result| {
+            let response = result.map_or_else(
+                |message| Response::Err { message },
+                |()| Response::AgentTicket { ticket: view },
+            );
+            let (response, told) = match caller {
+                Some(session) => d.with_crown_rules(session, response, ticket_read),
+                None => (response, None),
+            };
+            d.session_reply(reply, response, told, false);
+        });
     }
 }

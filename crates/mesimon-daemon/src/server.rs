@@ -2358,6 +2358,12 @@ pub fn run(paths: Paths) -> Result<()> {
                     (Principal::Agent { session }, _) => Some(*session),
                     _ => None,
                 };
+                let ticket_read = match &env.command {
+                    Command::AgentGetTicket { full } | Command::AgentReadTicket { full, .. } => {
+                        Some(*full || protocol == 0)
+                    }
+                    _ => None,
+                };
                 let before = d.session_saves.revision();
                 let mutates = env.command.meta().action != Action::Read;
                 let shutdown = matches!(env.command, Command::Shutdown);
@@ -2422,6 +2428,7 @@ pub fn run(paths: Paths) -> Result<()> {
                             ticket,
                             reply,
                             caller,
+                            ticket_read,
                             d.session_saves.revision() != before,
                         );
                     } else {
@@ -11091,40 +11098,66 @@ impl Daemon {
         }
     }
 
-    /// A crowned session's reply, as it is emitted (deferred ones too), with
-    /// the crown's rules beside it until a reply carrying them has reached
-    /// that session's connection since it was crowned, compacted or cleared,
-    /// or since the daemon started where the start could not keep what an
-    /// earlier daemon told it (T-930, T-1279), whichever tool it called: a
-    /// person may crown an agent mid-run, which never read them. Its own
-    /// `get_ticket` receives them in `crown` once; other calls receive a
-    /// separate block. An explicit `full` own read always carries them.
-    /// The second value is what the connection writer reports once the line
-    /// is written; a failed write leaves the rules owed.
+    /// An agent-authored description can survive a ticket copy or a change of
+    /// seat. Attribute the revision actually read, using its immutable creator
+    /// for older notes without an editor.
+    fn description_from(
+        &self,
+        view: &AgentTicketView,
+        session: uuid::Uuid,
+        own: ulid::Ulid,
+    ) -> Option<String> {
+        let note = view.notes.first()?;
+        let author = if note.by.is_empty() {
+            &self.board.ticket(own)?.notes.iter().find(|n| n.id == note.id)?.created_by
+        } else {
+            &note.by
+        };
+        let earlier = uuid::Uuid::parse_str(author.strip_prefix("agent:")?).ok()?;
+        if earlier == session {
+            return None;
+        }
+        let source = self
+            .board
+            .session(earlier)
+            .filter(|s| s.ticket != own)
+            .and_then(|s| self.board.ticket(s.ticket));
+        Some(match source {
+            Some(t) => format!(
+                "An earlier agent session on {}.",
+                mesimon_core::text::scrub_text(&t.short_key)
+            ),
+            None => "An earlier agent session.".into(),
+        })
+    }
+
+    /// Recheck the live holder at the delivery boundary, including after a
+    /// ticket's gate facts arrive. Only a get_ticket request can settle the
+    /// own read: a legacy mutation receipt can also be an AgentTicket.
     fn with_crown_rules(
         &mut self,
         session: uuid::Uuid,
         mut resp: Response,
+        ticket_read: Option<bool>,
     ) -> (Response, Option<crownrules::Delivery>) {
-        // A full own read may have waited for ticket facts. Recompose it
-        // against the current crown and documents at the delivery boundary.
-        let explicit = match &mut resp {
-            Response::AgentTicket { ticket } => ticket.crown.take().is_some(),
-            _ => false,
-        };
-        let Some(crown_ticket) = self
-            .board
-            .sessions
-            .iter()
-            .find(|s| {
-                s.id == session && s.kind.is_agent() && !s.observe_only() && s.state.is_live()
-            })
-            .map(|rec| rec.ticket)
-            .filter(|&ticket| {
-                self.board.is_crowned(ticket)
-                    && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
-            })
-        else {
+        use crownrules::DeliveryKind;
+        let caller = self.board.session(session);
+        let crown = self.board.crown_holder().map(|t| t.id);
+        let mut own_read = false;
+        if let Response::AgentTicket { ticket } = &mut resp {
+            let target = self.board.ticket_by_key(&ticket.key).map(|t| t.id);
+            let own = caller.is_some_and(|s| target == Some(s.ticket));
+            let crowned = target.is_some() && target == crown;
+            ticket.crowned = (own || crowned).then_some(crowned);
+            ticket.crown = None;
+            ticket.crown_docs.clear();
+            own_read = own && ticket_read.is_some();
+        }
+        let Some(crown_ticket) = crown.filter(|&id| {
+            self.board
+                .live_agent(id)
+                .is_some_and(|s| s.id == session && !s.observe_only() && s.state.is_live())
+        }) else {
             return (resp, None);
         };
         if self.refresh_crown_docs() {
@@ -11138,25 +11171,42 @@ impl Daemon {
         {
             return (resp, None);
         }
-        let told = self.crown_rules.reserve(session, explicit);
-        if told.is_none() && !explicit {
-            return (resp, None);
-        }
-        let rules = self.crown_docs.crown_view();
         if let Response::AgentTicket { ticket } = &mut resp {
-            if ticket.crowned == Some(true) {
-                ticket.crown = Some(rules);
-                return (resp, told);
+            if own_read {
+                let full = ticket_read == Some(true);
+                if ticket.description.is_some() {
+                    ticket.description_from = self.description_from(ticket, session, crown_ticket);
+                }
+                let delivery = self.crown_rules.reserve(session, DeliveryKind::OwnRead, full);
+                if full || delivery.is_some() {
+                    ticket.crown = Some(self.crown_docs.crown_view());
+                }
+                if full {
+                    ticket.crown_docs = self.proposal_doc_views();
+                }
+                if ticket.crown.is_some() || !self.crown_rules.pointer_due(session) {
+                    return (resp, delivery);
+                }
+                // Another own write is in flight and the full piggyback has
+                // landed. This compact reply still carries the pointer.
             }
         }
-        let notes = self
-            .board
-            .ticket(crown_ticket)
-            .into_iter()
-            .flat_map(|t| &t.notes)
-            .map(|n| mesimon_core::command::CrownNoteView { id: n.id, name: n.name.clone() })
-            .collect();
-        (Response::CrownRules { rules, notes, inner: Box::new(resp) }, told)
+        let delivery = self.crown_rules.reserve(session, DeliveryKind::Piggyback, false);
+        let (rules, notes) = if delivery.is_some() {
+            let notes = self
+                .board
+                .ticket(crown_ticket)
+                .into_iter()
+                .flat_map(|t| &t.notes)
+                .map(|n| mesimon_core::command::CrownNoteView { id: n.id, name: n.name.clone() })
+                .collect();
+            (self.crown_docs.crown_view(), notes)
+        } else if self.crown_rules.pointer_due(session) {
+            (mcp::CROWN_RULES_AT.into(), Vec::new())
+        } else {
+            return (resp, None);
+        };
+        (Response::CrownRules { rules, notes, inner: Box::new(resp) }, delivery)
     }
 
     /// `with_crown_rules` for a reply whose caller is a session, where it is.
@@ -11166,7 +11216,7 @@ impl Daemon {
         resp: Response,
     ) -> (Response, Option<crownrules::Delivery>) {
         match caller {
-            Some(session) => self.with_crown_rules(session, resp),
+            Some(session) => self.with_crown_rules(session, resp, None),
             None => (resp, None),
         }
     }
@@ -11251,8 +11301,17 @@ impl Daemon {
         }
 
         let logged = cmd.meta().logged;
+        let keyed_self = match &cmd {
+            Command::AgentReadTicket { key, plan, full }
+                if self.board.ticket_by_key(key).is_some_and(|t| t.id == ticket) =>
+            {
+                Some((*plan, *full))
+            }
+            _ => None,
+        };
+        let cmd = keyed_self.map_or(cmd, |(_, full)| Command::AgentGetTicket { full });
         match cmd {
-            Command::AgentGetTicket { full } => {
+            Command::AgentGetTicket { .. } => {
                 let by = Principal::Agent { session };
                 if let Decision::Deny { reason } =
                     authorize(&by, &Action::Read, &Resource::Ticket { id: ticket })
@@ -11306,16 +11365,14 @@ impl Daemon {
                                 }.into());
                             }
                         }
-                        view.crowned = Some(self.board.is_crowned(ticket));
-                        if full
-                            && self.board.is_crowned(ticket)
-                            && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
-                        {
-                            view.crown = Some(self.crown_docs.crown_view());
-                            // What a proposal names (T-1573): each
-                            // `CROWN.md`'s rev and size.
-                            view.crown_docs = self.proposal_doc_views();
+                        if let Some((plan, _)) = keyed_self {
+                            view.asked = self.crown_asked_view(ticket);
+                            view.told_hand = self.told_hand_view(ticket, ticket);
+                            if plan {
+                                view.needs_you = self.agent_needs_you(ticket, true);
+                            }
                         }
+                        view.crowned = Some(self.board.is_crowned(ticket));
                         // A worker the board's crown started reads who merges
                         // under it (T-599): the crown worn now, whichever
                         // ticket wore it at the start (T-927).
@@ -11329,6 +11386,9 @@ impl Daemon {
                         // The crown reading its own ticket reads what it
                         // reads of a worker's (T-969).
                         if self.board.is_crowned(ticket) {
+                            if keyed_self.is_some() {
+                                self.keyed_crown_facts(&mut view, ticket);
+                            }
                             self.crown_reads(&mut view, ticket);
                         }
                         // The agent read its ticket: the page stops saying
@@ -11365,15 +11425,11 @@ impl Daemon {
                         // The crown's asks and watches are its own (T-1089):
                         // a worker reading another ticket reads the ticket.
                         let crowned = self.board.is_crowned(ticket);
-                        if crowned || target == ticket {
+                        if crowned {
                             view.asked = self.crown_asked_view(target);
                         }
                         view.told_hand = self.told_hand_view(ticket, target);
-                        if target == ticket {
-                            view.crowned = Some(crowned);
-                        }
-                        view.watched =
-                            crowned && target != ticket && self.crown_watched.contains(&target);
+                        view.watched = crowned && self.crown_watched.contains(&target);
                         if plan {
                             view.needs_you = self.agent_needs_you(target, true);
                         }
@@ -11381,29 +11437,15 @@ impl Daemon {
                         // 1): a worker naming its own key reads its ticket
                         // and nothing of them.
                         if crowned {
-                            view.asks_sent = self.board.ticket(target).map(|t| t.asks_sent);
-                            view.tier = self.board.live_agent(target).and_then(|rec| {
-                                rec.active_tier.clone().or_else(|| {
-                                    let provider = rec.kind.provider()?;
-                                    (rec.tier == mesimon_core::tier::builtin_id(provider)).then(
-                                        || (&mesimon_core::tier::Tier::builtin(provider)).into(),
-                                    )
-                                })
-                            });
+                            self.keyed_crown_facts(&mut view, target);
                             self.crown_reads(&mut view, target);
                             if !full {
                                 view.compact();
-                                if protocol >= 3 && target != ticket && view.notes.len() > 5 {
+                                if protocol >= 3 && view.notes.len() > 5 {
                                     let omitted = view.notes.len() - 5;
                                     view.notes.drain(..omitted);
                                     view.notes_omitted = Some(omitted);
                                 }
-                            }
-                            if full
-                                && target == ticket
-                                && self.board.live_agent(ticket).is_some_and(|s| s.id == session)
-                            {
-                                view.crown = Some(self.crown_docs.crown_view());
                             }
                         }
                         Response::AgentTicket { ticket: view }
@@ -15340,6 +15382,7 @@ impl Daemon {
             board_version: self.board_version,
             description: described.as_ref().map(|(head, _)| head.clone()),
             description_cut: described.and_then(|(_, cut)| cut),
+            description_from: None,
             notes: t
                 .notes
                 .iter()
@@ -15401,6 +15444,17 @@ impl Daemon {
             overrun: None,
             seen: Some(self.seen_token(id)),
         })
+    }
+
+    fn keyed_crown_facts(&self, view: &mut AgentTicketView, ticket: ulid::Ulid) {
+        view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
+        view.tier = self.board.live_agent(ticket).and_then(|rec| {
+            rec.active_tier.clone().or_else(|| {
+                let provider = rec.kind.provider()?;
+                (rec.tier == mesimon_core::tier::builtin_id(provider))
+                    .then(|| (&mesimon_core::tier::Tier::builtin(provider)).into())
+            })
+        });
     }
 
     /// What the crown reads of `ticket` beyond the card (T-969), each behind
@@ -30000,6 +30054,118 @@ mod mod_fill_dialog_tests {
 mod crown_rules_write_tests {
     use super::*;
 
+    #[test]
+    fn own_read_while_list_is_in_flight_rechecks_the_holder_and_attributes_only_its_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let old = d.board.sessions[0].id;
+        let old_ticket = d.board.sessions[0].ticket;
+        let mut t = queued_person_push_tests::worker_ticket(old_ticket, "IN PROGRESS", "a");
+        t.short_key = "T-900".into();
+        d.board.tickets.push(t);
+        d.board.crown = Some(old_ticket);
+        let brief = "Keep the release on hold.";
+        let filed = d.agent_create_ticket(
+            &Principal::Agent { session: old },
+            old_ticket,
+            AgentFiling {
+                title: "Coordinate".into(),
+                column: Some("TODO".into()),
+                workspace: Some("worktree".into()),
+                description: Some(brief.into()),
+                tags: vec![],
+                tier: None,
+            },
+        );
+        let Response::AgentCreated { key, .. } = filed else { panic!("{filed:?}") };
+        let ticket = d.board.ticket_by_key(&key).unwrap().id;
+        let session = uuid::Uuid::new_v4();
+        d.board.sessions.push(SessionRecord::new(
+            session,
+            SessionKind::Codex,
+            ticket,
+            vec!["codex".into()],
+            dir.path().display().to_string(),
+            SessionState::Running,
+        ));
+        let launch = Parked { title: true, brief: true, text: String::new() };
+        assert_eq!(d.launch_words(ticket, &launch), format!("Coordinate\n\n{brief}"));
+        let read = |d: &mut Daemon, session, full| {
+            let response = d.handle_agent(session, Command::AgentGetTicket { full });
+            let (response, delivery) = d.with_crown_rules(session, response, Some(full));
+            let Response::AgentTicket { ticket } = response else { panic!("{response:?}") };
+            (ticket, delivery)
+        };
+        let (worker, _) = read(&mut d, session, false);
+        assert_eq!(worker.description.as_deref(), Some(brief));
+        assert!(worker.description_from.is_none());
+        assert_eq!(worker.crowned, Some(false));
+        let former = d.handle_agent(old, Command::AgentGetTicket { full: true });
+        assert!(matches!(d.crown_ticket(ticket), Response::Ok));
+        let (former, ack) = d.with_crown_rules(old, former, Some(true));
+        assert!(matches!(former, Response::AgentTicket { ticket } if ticket.crowned == Some(false)
+            && ticket.crown.is_none() && ticket.crown_docs.is_empty()));
+        assert!(ack.is_none());
+
+        let list = d.handle_agent(session, Command::AgentListBoard);
+        let (_, piggy) = d.with_crown_rules(session, list, None);
+        // A legacy mutation can also return the caller's ticket.
+        let (receipt, ack) =
+            d.with_crown_rules(session, Response::AgentTicket { ticket: worker.clone() }, None);
+        assert!(
+            matches!(receipt, Response::AgentTicket { ticket } if ticket.crown.is_none() && ticket.description_from.is_none())
+        );
+        assert!(ack.is_none());
+        let (fresh, own) =
+            d.with_crown_rules(session, Response::AgentTicket { ticket: worker }, Some(false));
+        let Response::AgentTicket { ticket: fresh } = fresh else { panic!("{fresh:?}") };
+        assert_eq!(fresh.crowned, Some(true));
+        assert!(fresh.crown.is_some());
+        assert_eq!(fresh.description_from.as_deref(), Some("An earlier agent session on T-900."));
+        d.crown_rules.acked(own.unwrap(), 1);
+        d.crown_rules.acked(piggy.unwrap(), 2);
+        assert!(read(&mut d, session, false).0.crown.is_none());
+        assert_eq!(d.launch_words(ticket, &launch), format!("Coordinate\n\n{brief}"));
+
+        let note = d.board.ticket(ticket).unwrap().notes[0].id;
+        let long = "界".repeat(6000);
+        store::save_note(&d.paths, &key, note, &long).unwrap();
+        let (head, cut) = mcp::describe(&long, note, mcp::DESCRIPTION_MAX_BYTES);
+        // The previous seat moved to this same ticket, then disappeared.
+        d.board.sessions[0].ticket = ticket;
+        d.board.sessions[0].set_state(SessionState::Exited { reason: ExitReason::Crashed });
+        for missing in [false, true] {
+            if missing {
+                d.board.sessions.remove(0);
+            }
+            let view = read(&mut d, session, true).0;
+            assert_eq!(view.description_from.as_deref(), Some("An earlier agent session."));
+            assert_eq!(view.description.as_deref(), Some(head.as_str()));
+            assert_eq!(view.description_cut, cut);
+            assert_eq!(store::read_note(&d.paths, &key, note).unwrap(), long);
+        }
+        for editor in [
+            "device:phone",
+            "member:Lee",
+            "local",
+            &format!("agent:{session}"),
+            "agent:invalid",
+            "",
+        ] {
+            let meta = &mut d.board.ticket_mut(ticket).unwrap().notes[0];
+            meta.edited_by = editor.into();
+            if editor.is_empty() {
+                meta.created_by.clear();
+            }
+            assert!(read(&mut d, session, true).0.description_from.is_none(), "{editor}");
+        }
+        d.board.ticket_mut(ticket).unwrap().notes[0].created_by = format!("agent:{old}");
+        assert_eq!(
+            read(&mut d, session, true).0.description_from.as_deref(),
+            Some("An earlier agent session.")
+        );
+    }
+
     /// Replay the six ordinary replies on the T-1695 transcript, including
     /// both screen-inferred ends and the stale ask before row 4.
     #[test]
@@ -30046,11 +30212,11 @@ mod crown_rules_write_tests {
             }
         };
         let full = d.handle_agent(session, Command::AgentGetTicket { full: true });
-        let (full, telling) = d.with_crown_rules(session, full);
+        let (full, telling) = d.with_crown_rules(session, full, Some(true));
         assert!(matches!(full, Response::AgentTicket { ticket } if ticket.crown.is_some()));
         d.crown_rules.acked(telling.unwrap(), now_ms());
         let carries = |d: &mut Daemon, response| {
-            let (response, delivery) = d.with_crown_rules(session, response);
+            let (response, delivery) = d.with_crown_rules(session, response, None);
             let wrapped = matches!(&response, Response::CrownRules { rules, .. } if rules == &d.crown_docs.crown_view());
             assert_eq!(delivery.is_some(), wrapped);
             if let Some(delivery) = delivery {
@@ -30088,6 +30254,7 @@ mod crown_rules_write_tests {
         let (refused, delivery) = d.with_crown_rules(
             session,
             Response::Err { message: "changed since it was read".into() },
+            None,
         );
         assert!(matches!(refused, Response::Err { .. }) && delivery.is_none());
         hook(&mut d, "PreCompact", "auto");
@@ -30119,13 +30286,26 @@ mod crown_rules_write_tests {
         let (ours, _theirs) = UnixStream::pair().unwrap();
         ours.shutdown(std::net::Shutdown::Write).unwrap();
         assert!(
-            !write_reply(&Mutex::new(ours), "{}", Some(rules.reserve(s, false).unwrap()), &tx),
+            !write_reply(
+                &Mutex::new(ours),
+                "{}",
+                Some(rules.reserve(s, crownrules::DeliveryKind::Piggyback, false).unwrap()),
+                &tx
+            ),
             "a failed write"
         );
         assert!(rx.try_recv().is_err(), "nothing acknowledged");
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        assert!(write_reply(&Mutex::new(ours), "{}", Some(rules.reserve(s, false).unwrap()), &tx));
-        assert!(rules.reserve(s, false).is_none(), "ack in the queue still owns the reservation");
+        assert!(write_reply(
+            &Mutex::new(ours),
+            "{}",
+            Some(rules.reserve(s, crownrules::DeliveryKind::Piggyback, false).unwrap()),
+            &tx
+        ));
+        assert!(
+            rules.reserve(s, crownrules::DeliveryKind::Piggyback, false).is_none(),
+            "ack in the queue still owns the reservation"
+        );
         let Msg::CrownTold(written) = rx.try_recv().unwrap() else { panic!("missing ack") };
         rules.acked(written, 7);
         assert_eq!(rules.kept("rules")[&s].told_ms, 7);
@@ -30404,7 +30584,8 @@ mod claude_child_hook_tests {
                 json!({"source":"startup", "session_id":lead, "transcript_path":lead_path,
                     "permission_mode":"default", "prompt_id":"lead-prompt"}),
             ));
-            let delivery = daemon.crown_rules.reserve(id, false).unwrap();
+            let delivery =
+                daemon.crown_rules.reserve(id, crownrules::DeliveryKind::Piggyback, false).unwrap();
             daemon.crown_rules.acked(delivery, now_ms());
 
             daemon.on_hook(frame(
@@ -30426,11 +30607,17 @@ mod claude_child_hook_tests {
             assert!(!record.compacting);
             assert_eq!(record.state, before_failure);
             assert_eq!(daemon.prompt_ids.get(&id).map(String::as_str), Some("lead-prompt"));
-            assert!(daemon.crown_rules.reserve(id, false).is_none());
+            assert!(daemon
+                .crown_rules
+                .reserve(id, crownrules::DeliveryKind::Piggyback, false)
+                .is_none());
 
             daemon.on_hook(frame("SessionStart", json!({"source":"compact", "session_id":lead})));
             assert!(daemon.board.session(id).unwrap().compacting);
-            assert!(daemon.crown_rules.reserve(id, false).is_some());
+            assert!(daemon
+                .crown_rules
+                .reserve(id, crownrules::DeliveryKind::Piggyback, false)
+                .is_some());
             daemon.on_hook(frame("PostCompact", json!({"trigger":"manual"})));
             assert!(!daemon.board.session(id).unwrap().compacting);
         }
@@ -30940,7 +31127,7 @@ mod done_gate_leg_tests {
             let mut view = d.agent_ticket_view(ticket).unwrap();
             view.allowed_columns = Some(vec!["DONE".into()]);
             let (reply, waiting) = channel();
-            d.reply_ticket_view(view, reply, None, false);
+            d.reply_ticket_view(view, reply, None, None, false);
             loop {
                 if let Msg::TicketGates(read) = rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                     d.ticket_gates_read(*read);
@@ -31832,13 +32019,17 @@ mod crown_checkout_tests {
         let (note_resp, note_told) = d.with_crown_rules(
             crown_session,
             Response::Note { text: "# Verbatim\n".into(), meta: note_meta },
+            None,
         );
         assert!(note_told.is_none());
         assert!(matches!(note_resp, Response::Note { ref text, .. } if text == "# Verbatim\n"));
-        assert!(d.crown_rules.reserve(crown_session, false).is_some());
+        assert!(d
+            .crown_rules
+            .reserve(crown_session, crownrules::DeliveryKind::Piggyback, false)
+            .is_some());
 
         let (err_resp, err_told) =
-            d.with_crown_rules(crown_session, Response::Err { message: "denied".into() });
+            d.with_crown_rules(crown_session, Response::Err { message: "denied".into() }, None);
         assert!(err_told.is_none());
         assert!(matches!(err_resp, Response::Err { message } if message == "denied"));
 
@@ -31858,7 +32049,7 @@ mod crown_checkout_tests {
             SessionState::Running,
         ));
         let (_, Some(gen_in_flight)) =
-            d.with_crown_rules(crown_session, Response::NoteWritten { note: None })
+            d.with_crown_rules(crown_session, Response::NoteWritten { note: None }, None)
         else {
             panic!("crown rules owed");
         };
@@ -31885,14 +32076,16 @@ mod crown_checkout_tests {
         });
         d.crown_rules.acked(gen_in_flight, now_ms());
         assert!(
-            d.crown_rules.reserve(crown_session, false).is_none(),
+            d.crown_rules
+                .reserve(crown_session, crownrules::DeliveryKind::Piggyback, false)
+                .is_none(),
             "uncrowned agy worker hooks must not void an in-flight crown ack"
         );
 
         // By contrast, the crowned agy lead's own conversation switch voids an in-flight ack.
         d.crown_rules.forget(Some(crown_session));
         let (_, Some(crown_gen)) =
-            d.with_crown_rules(crown_session, Response::NoteWritten { note: None })
+            d.with_crown_rules(crown_session, Response::NoteWritten { note: None }, None)
         else {
             panic!("crown rules owed after forget");
         };
@@ -31909,18 +32102,20 @@ mod crown_checkout_tests {
         });
         d.crown_rules.acked(crown_gen, now_ms());
         assert!(
-            d.crown_rules.reserve(crown_session, false).is_some(),
+            d.crown_rules
+                .reserve(crown_session, crownrules::DeliveryKind::Piggyback, false)
+                .is_some(),
             "crowned agy lead conversation switch voids in-flight ack"
         );
 
         std::fs::write(d.paths.board_crown_file(), "Private board rule\n").unwrap();
         d.refresh_crown_docs();
         let (err_with_docs, err_doc_told) =
-            d.with_crown_rules(crown_session, Response::Err { message: "bad arg".into() });
+            d.with_crown_rules(crown_session, Response::Err { message: "bad arg".into() }, None);
         assert!(err_doc_told.is_none());
         assert!(matches!(err_with_docs, Response::Err { message } if message == "bad arg"));
         let (ok_with_docs, ok_doc_told) =
-            d.with_crown_rules(crown_session, Response::NoteWritten { note: None });
+            d.with_crown_rules(crown_session, Response::NoteWritten { note: None }, None);
         assert!(ok_doc_told.is_some());
         match ok_with_docs {
             Response::CrownRules { rules, .. } => {
@@ -31943,6 +32138,7 @@ mod crown_checkout_tests {
         let (exited_resp, exited_told) = d.with_crown_rules(
             exited_session,
             Response::Err { message: "session has exited".into() },
+            None,
         );
         assert!(exited_told.is_none());
         assert!(

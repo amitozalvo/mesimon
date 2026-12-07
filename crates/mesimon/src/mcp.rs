@@ -633,6 +633,9 @@ fn render(resp: Response) -> Value {
         // and `read_note` defer delivery at the daemon. An older daemon
         // may wrap a refusal, which renders as the original error alone.
         Response::CrownRules { rules, notes, inner } => {
+            // Reuse the existing wire wrapper so an older reader still sees
+            // the pointer. Only a structured object gains the optional field.
+            let pointer = rules == mcp::CROWN_RULES_AT;
             let is_note = matches!(&*inner, Response::Note { .. });
             let mut result = render(*inner);
             if result["isError"] == true {
@@ -641,7 +644,8 @@ fn render(resp: Response) -> Value {
             if !is_note {
                 if let Some(body) = result["content"][0]["text"].as_str() {
                     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(body) {
-                        map.insert("crown_rules".into(), json!(rules));
+                        let field = if pointer { "crown_rules_at" } else { "crown_rules" };
+                        map.insert(field.into(), json!(rules));
                         if !notes.is_empty() {
                             map.insert("crown_notes".into(), json!(notes));
                         }
@@ -651,6 +655,9 @@ fn render(resp: Response) -> Value {
                         }
                     }
                 }
+            }
+            if pointer {
+                return result;
             }
             let extra_val = if notes.is_empty() {
                 json!({ "crown_rules": rules })

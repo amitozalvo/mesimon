@@ -803,7 +803,7 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
     let crown_listed = |c: &mut TestClient| {
         matches!(
             c.send_raw(Principal::Agent { session: id }, Command::AgentListBoard),
-            Response::CrownRules { .. }
+            Response::CrownRules { rules, .. } if rules != mesimon_core::mcp::CROWN_RULES_AT
         )
     };
     assert!(crown_listed(&mut c), "crowned agy seat gets rules on first call");

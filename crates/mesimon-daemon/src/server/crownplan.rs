@@ -194,7 +194,7 @@ impl Daemon {
         if changes_session {
             self.persist_sessions();
         }
-        let (response, told) = self.with_crown_rules(session, response);
+        let (response, told) = self.with_crown_rules(session, response, None);
         self.session_reply(reply, response, told, changes_session);
     }
 

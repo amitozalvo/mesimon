@@ -3077,11 +3077,10 @@ pub enum Response {
         #[serde(default)]
         seen: Option<String>,
     },
-    /// A crowned session's call answered with the crown's rules and its own
-    /// ticket's note index (`id`, `name`) beside it (T-930, T-1511): `rules`
-    /// is `mcp::crown_view()`, `notes` the crown ticket's notes, and `inner`
-    /// the call's own answer. The MCP shim embeds both into `content[0]` JSON
-    /// so code-mode wrappers that parse `content[0]` alone keep them.
+    /// On the first structured piggyback, the composed rules and crown note
+    /// index accompany the call's answer in content[0]. Subsequent replies
+    /// carry CROWN_RULES_AT in the same wire slot, with an empty index,
+    /// until the crown has received its own ticket (T-930, T-1511, T-1766).
     CrownRules {
         rules: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3300,6 +3299,9 @@ pub struct AgentTicketView {
     /// cut said nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_cut: Option<String>,
+    /// Provenance of an earlier agent’s description on a crown’s own read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_from: Option<String>,
     /// Note metadata in index order. A compact crown read of another ticket keeps the last five.
     #[serde(default)]
     pub notes: Vec<AgentNoteView>,
@@ -5395,6 +5397,7 @@ mod tests {
             board_version: 1,
             description: None,
             description_cut: None,
+            description_from: None,
             notes: vec![],
             notes_omitted: None,
             summary: None,

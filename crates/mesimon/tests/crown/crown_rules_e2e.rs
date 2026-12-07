@@ -7,7 +7,7 @@ use crate::common;
 use common::*;
 
 use mesimon_core::command::{Command, CrownNoteView, Response};
-use mesimon_core::mcp::crown_view;
+use mesimon_core::mcp::{crown_view, CROWN_RULES_AT};
 use mesimon_core::Principal;
 
 const STUB: &str =
@@ -25,7 +25,7 @@ fn listed_with_notes(
     match c.send_raw(Principal::Agent { session }, Command::AgentListBoard) {
         Response::CrownRules { rules, notes, inner } => {
             assert!(matches!(*inner, Response::AgentBoard { .. }), "{inner:?}");
-            Some((rules, notes))
+            (rules != CROWN_RULES_AT).then_some((rules, notes))
         }
         Response::AgentBoard { .. } => None,
         other => panic!("list_board: {other:?}"),
@@ -117,6 +117,12 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
 
     // ---- a repeated own read omits them; an explicit full read restores them ----
     match c.send_raw(Principal::Agent { session: sa }, Command::AgentGetTicket { full: false }) {
+        Response::AgentTicket { ticket } => {
+            assert_eq!(ticket.crown, Some(crown_view()), "a list cannot acknowledge the own read")
+        }
+        other => panic!("own read: {other:?}"),
+    }
+    match c.send_raw(Principal::Agent { session: sa }, Command::AgentGetTicket { full: false }) {
         Response::AgentTicket { ticket } => assert_eq!(ticket.crown, None),
         other => panic!("the crown's own read: {other:?}"),
     }
@@ -158,6 +164,35 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     h.restart();
     let mut c = h.client("crown-rules-kept");
     assert_eq!(listed(&mut c, sa), None, "a restart that changed nothing tells nothing");
+    // Missing own_acked in a pre-change ledger means the same as a
+    // piggyback-only write. Both survive handover without another full list.
+    for legacy in [false, true] {
+        drop(c);
+        h.restart_after(|| {
+            let path = h.paths.crown_file();
+            let mut ledger: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let receipt = &mut ledger["rules"][sa.to_string()];
+            assert_eq!(receipt["own_acked"], false);
+            if legacy {
+                receipt.as_object_mut().unwrap().remove("own_acked");
+                std::fs::write(path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+            }
+        });
+        c = h.client("crown-rules-upgrade");
+        let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
+        let list = shim.call_ok("list_board", serde_json::json!({}));
+        assert!(list.get("crown_rules").is_none());
+        assert_eq!(list["crown_rules_at"], CROWN_RULES_AT);
+        if legacy {
+            let own = shim.call_ok("get_ticket", serde_json::json!({}));
+            assert_eq!(own["crown"], crown_view());
+            assert!(shim
+                .call_ok("list_board", serde_json::json!({}))
+                .get("crown_rules_at")
+                .is_none());
+        }
+    }
     // A compaction while no daemon listened: told again.
     drop(c);
     h.restart_after(|| {
@@ -579,6 +614,25 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
     // Second call omits `crown_rules` and `crown_notes`.
     let second = mcp.call_ok("list_board", json!({}));
     assert!(second.get("crown_rules").is_none() && second.get("crown_notes").is_none(), "{second}");
+
+    assert_eq!(second["crown_rules_at"], CROWN_RULES_AT);
+    let worker = mcp.call_ok("get_ticket", json!({ "key": worker_key }));
+    assert_eq!(worker["crown_rules_at"], CROWN_RULES_AT);
+    assert!(worker.get("description_from").is_none());
+    let own_key = c.key_of(crown_t);
+    let keyed = mcp.call_ok("get_ticket", json!({ "key": own_key }));
+    assert_eq!(keyed["crown"], crown_view());
+    assert_eq!(keyed["description"], "# Crown brief\n\nCoordinate the batch.");
+    assert!(keyed["open_hands"].is_array());
+    let next = mcp.call_ok("get_ticket", json!({}));
+    assert!(next.get("crown").is_none());
+    assert!(mcp.call_ok("list_board", json!({})).get("crown_rules_at").is_none());
+    for args in [json!({"full":true}), json!({"key":own_key, "full":true})] {
+        let own = mcp.call_ok("get_ticket", args);
+        assert_eq!(own["crown"], crown_view());
+        assert!(own["crown_docs"].is_array());
+        assert!(own["ask_route"].is_string());
+    }
 
     // 2. Own-ticket `get_ticket` on refresh preserves `crown` (no duplicate `crown_rules`).
     crown_again(&mut c, sa);
