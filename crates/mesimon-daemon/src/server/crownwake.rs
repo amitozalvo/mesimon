@@ -133,10 +133,9 @@ pub(super) use notice::WakeWatch;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Why the words a turn ran on were sent. Stamped on the paste's owed entry
-/// (`tag_owed`) and moved to `Daemon::turn_asks` by its ack, so the turn
-/// that TOOK the words knows it at its end — not the one that happened to
-/// be running when they were pasted.
+/// Why the words a turn ran on were sent. The sender tags the receiving
+/// session's owed entry. Its ack moves the tag to `Daemon::turn_asks` so
+/// the turn that took those words can account for them at its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum TurnAsk {
@@ -2534,7 +2533,7 @@ impl Daemon {
     /// list, each line read once. The train is judged on `look`, the branch
     /// as a turn's look or the train's sample saw it; with none — a merged
     /// branch — it has nothing to take. The merge flow's words are a merge
-    /// step from their paste (`tag_owed`) to the end of the turn that took
+    /// step from their paste (`merge_to_agent`) to the end of the turn that took
     /// them (`mark_turn`, taken by `turn_ended`); any other words are words.
     pub(super) fn pending_on(&self, worker: ulid::Ulid, look: Option<&BranchLook>) -> Pending {
         let agent = self.board.live_agent(worker);

@@ -3133,6 +3133,8 @@ impl Daemon {
 /// `UserPromptSubmit` is given up on (a modal in the pane, a box that is
 /// not reading).
 const INFLIGHT_MS: u64 = 10_000;
+/// Maximum time from a board send for a late prompt to identify its turn.
+const BOARD_PROMPT_MS: u64 = 120_000;
 
 /// Whose a mod's `entered` is (T-936), resolved before its effects: the
 /// crown's submitted wake, the delivery an owed entry holds, a crown ask
@@ -8733,6 +8735,7 @@ impl Daemon {
         if self.owed[&id].filled {
             return;
         }
+        let notice = self.owed[&id].notice;
         self.mod_unqueue(id, fid);
         self.mod_taken(id, fid);
         let Some(rec) = self.board.session(id) else { return };
@@ -8756,6 +8759,9 @@ impl Daemon {
                 if !self.control_delivery_allowed(id) || !self.control_owns(id) {
                     self.journal.line(&format!("fill key for session {id}: Remote Control held"));
                     self.feed.board_outcome("daemon", key.words().1, ticket, "held");
+                    if notice {
+                        self.drop_owed(id);
+                    }
                     self.persist_and_notify();
                     return;
                 }
@@ -8831,6 +8837,9 @@ impl Daemon {
                     };
                     self.feed.board_outcome("daemon", failed_word, ticket, word);
                     self.crown_ask_unread(id, fid, &why);
+                    if notice {
+                        self.drop_owed(id);
+                    }
                 }
             }
             self.persist_and_notify();
@@ -8842,8 +8851,8 @@ impl Daemon {
         // Only the known `refused` says the box was left as it was (T-1679,
         // Astra round 9 H4a): a fill that threw, or any word this build does
         // not read, may have left the words in the box. Nothing is sent
-        // again and no key follows; the entry waits for its ack, as after a
-        // key the board did not press, and the phone hears `unknown`.
+        // again and no key follows. A notice releases the seat, other
+        // deliveries keep their ack window, and the phone hears `unknown`.
         if outcome != "refused" {
             let ticket = self.owed.get(&id).map(|o| o.ticket);
             if let Some(o) = self.owed.get_mut(&id) {
@@ -8856,6 +8865,9 @@ impl Daemon {
             }
             self.crown_ask_unread(id, fid, FILL_UNREAD);
             self.feed.board_outcome("daemon", key.refused_word(), ticket, why);
+            if notice {
+                self.drop_owed(id);
+            }
             self.persist_and_notify();
             return;
         }
@@ -9413,7 +9425,7 @@ impl Daemon {
             delivery,
             words,
             frame,
-            expires: now + 120_000,
+            expires: now + BOARD_PROMPT_MS,
             waiting_for_turn: true,
         });
     }
@@ -9508,10 +9520,16 @@ impl Daemon {
         // took the frame. Only the notice's rendered words own its prompt receipt.
         let native_notice =
             board_prompt && words.is_none() && self.session_kind(id) == SessionKind::Codex;
+        // A person's native turn can overtake a notice before Codex gets its
+        // words. That turn already cleared pending_submit. Retire the old
+        // delivery without crediting the notice or pasting it at the next idle.
+        let unwritten_notice = codex_submit_unconfirmed
+            && self.owed.get(&id).is_some_and(|o| o.notice && o.sent_at.is_none());
         let other_prompt = self.owed.get(&id).is_some_and(|o| {
             let expected = o.sent.as_ref().map(|p| p.text.as_str());
             o.notice
                 && !native_notice
+                && !unwritten_notice
                 && (!o.screen_acked || o.agy_queued)
                 && (o.sent_at.is_none()
                     || !expected.is_some_and(|text| words == Some(text) || paste == Some(text)))
@@ -9612,6 +9630,7 @@ impl Daemon {
                 ahead.is_some()
                     || ahead_of_launch
                     || ahead_of_steer
+                    || unwritten_notice
                     || ahead_of_codex_brief
                     || awaiting_receipt,
             );
@@ -9638,10 +9657,10 @@ impl Daemon {
                 &[],
             );
             changed = true;
-        } else if ahead_of_steer && !other_prompt {
+        } else if ahead_of_steer {
             self.drop_owed(id);
             changed = true;
-        } else if ahead_of_launch {
+        } else if ahead_of_launch || unwritten_notice {
             self.drop_owed(id);
             self.feed.board_outcome(
                 "local",
@@ -10018,17 +10037,19 @@ impl Daemon {
             .collect();
         for id in expired {
             // A notice already sent to a live input can wait behind a turn.
-            // Its eventual hook still owns movement even after the ordinary paste timeout.
+            // Allow the same absolute window as its board prompt receipt.
             let o = &self.owed[&id];
             if o.notice
                 && o.parked.is_none()
-                && o.sent_at.is_some()
+                && (o.fill.is_none() || o.filled)
                 && o.frame.as_ref().is_none_or(|frame| self.mod_frame_handed(id, frame))
                 && (!o.screen_acked || o.agy_queued)
                 && self.session_kind(id) != SessionKind::Codex
             {
-                self.owed.get_mut(&id).expect("expired entry").expires = None;
-                continue;
+                if let Some(until) = o.sent_at.map(|t| t + BOARD_PROMPT_MS).filter(|t| now < *t) {
+                    self.owed.get_mut(&id).expect("expired entry").expires = Some(until);
+                    continue;
+                }
             }
             // A phone's frame withheld while the seat holds Remote Control
             // (T-1674, Carbon B4): the hold spends none of its clock.
@@ -20583,7 +20604,7 @@ impl Daemon {
         immediately: bool,
     ) -> Response {
         if let QueuedSeat::Pane(id) = seat {
-            if self.hand_input_reserved(id) {
+            if self.hand_input_reserved(id) || self.merge_input_out(id) {
                 self.refuse_before_keys(id, ticket, PROMPT_WAITING);
                 return Response::Err { message: PROMPT_WAITING.into() };
             }
@@ -27311,19 +27332,24 @@ impl Daemon {
                 self.revoke_receipt(ticket, "a park the crown did not make");
             }
         }
+        let owed = self.drop_owed(id);
+        if let Some(frame) = owed.as_ref().and_then(|o| o.frame.as_deref()) {
+            self.mod_unqueue(id, frame);
+        }
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            if let Some(o) = owed {
+                rec.board_prompts.retain(|p| p.delivery != o.receipt_id);
+            }
             rec.set_state(SessionState::Sleeping);
             rec.compacting = false;
             if rec.kind == SessionKind::Codex {
                 rec.codex_stopping = true;
                 rec.observation_hold = true;
-                rec.pending_submit = false;
                 rec.pending_prefill = false;
                 rec.codex_submit_sent = false;
                 rec.codex_pending_seq = None;
                 codex_input::clear_dispatch(rec);
                 self.codex_bound.remove(&id);
-                self.owed.remove(&id);
                 self.codex_input_due.remove(&id);
                 self.codex_ready.remove(&id);
             }

@@ -61287,7 +61287,7 @@ had the same failure. The recorded inputs on hooks were two separate submissions
 
 A notifying merge checks outstanding input before moving Git. The train uses the same
 check when deciding which ticket to take, so transient input cannot poison its Git-refusal
-cache. The worker’s notice or rebase request reserves its input through receipt. A
+cache. The worker’s notice or rebase request reserves its input while delivery is outstanding. A
 direct person prompt keeps its draft on a busy refusal. A refused autonomous now-ask
 creates no ask, expectation or queue entry. A person’s release of an already queued
 ask keeps that entry. An idle ask can still wait, and a person can steer after the input
@@ -61299,6 +61299,20 @@ prompt hook arrived. Compare the notice’s words, including Claude’s multilin
 envelope. A normal agy Enter queued during a turn waits for its own invocation. Bound
 Codex uses its native receipt. The regression fixtures release each input separately
 and inspect Git, the native stream, both replies, the feed and the ask ledger.
+
+Cold review found two ways a reservation could outlive its delivery. A Claude mod Fill
+whose Enter is withheld leaves the filled words with the person and releases the seat.
+A sent Claude or agy notice can still receive a late matching hook within the board
+prompt’s 120-second window, measured from the send. Parking any provider releases the
+old pane’s delivery immediately. The inactivity timer already skips a ticket with
+outstanding words; a deliberate park reaches this path.
+
+On either Codex road, a personal turn starting ahead of an unwritten notice cancels
+that notice. The board records the supersession, gives the personal turn its usual
+attribution and leaves the next idle composer free. A pending steer that reports
+`prompt_not_sent` also gives up its claim. A column send checks the same reservation
+before a tier relaunch. MN4 checks the worker’s input log and pending asks again
+after idle, when a leaked duplicate could drain.
 
 A hard crash between the fast-forward and notice publication can still lose the notice.
 A handover during a notice turn can lose its in-memory movement marker. Neither reproduced

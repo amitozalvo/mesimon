@@ -3214,13 +3214,10 @@ fn bound_merge_notice_and_direct_input_keep_their_own_receipts() {
     }
 }
 
-fn bound_merge_order(ask: bool, notice_first: bool) {
-    use mesimon_core::command::MergeOutcome;
-    let Some(h) =
-        Fixture::boot_configured("bound-merge-order", false, &[("MESIMON_WT_REFRESH_TICKS", "2")])
-    else {
-        return;
-    };
+fn merge_ready_worker(
+    h: &Fixture,
+    idle: Value,
+) -> (TestClient, uuid::Uuid, ulid::Ulid, uuid::Uuid) {
     let mut c = h.client();
     select(&mut c, AgentProvider::Codex);
     let desk = ticket(&mut c, "coordinator", None);
@@ -3234,12 +3231,10 @@ fn bound_merge_order(ask: bool, notice_first: bool) {
     wait_until(Duration::from_secs(15), "worker seated", || c.board().live_agent(worker).is_some());
     let id = c.board().live_agent(worker).unwrap().id;
     h.codex_ready(&mut c, id);
-    wait_until(Duration::from_secs(12), "launch brief submitted", || submits(&h, id) == 1);
+    wait_until(Duration::from_secs(12), "launch brief submitted", || submits(h, id) == 1);
     h.control(id, json!({"state":{"state":"running"},"turn_id":"initial"}));
     c.await_state(id, "brief started", |s| *s == SessionState::Running);
-    let hold = json!({"state":{"state":"idle","stop_reason":"end_turn"},
-        "bound_input":true, "consume_rpc":true, "hold_receipt":true});
-    h.control(id, hold.clone());
+    h.control(id, idle);
     c.await_state(id, "worker idle", |s| {
         matches!(s, SessionState::Idle { stop_reason: StopReason::EndTurn })
     });
@@ -3250,12 +3245,80 @@ fn bound_merge_order(ask: bool, notice_first: bool) {
         }),
         Response::Ok
     ));
-    let base = git(&h.repo, &["rev-parse", "HEAD"]);
     let cwd = PathBuf::from(session(&mut c, id).cwd);
     commit(&cwd, "delivered.txt");
     wait_until(Duration::from_secs(15), "ahead", || {
         c.agent_read(crown, "T-2").unwrap().merge_state.as_deref() == Some("ahead")
     });
+    (c, crown, worker, id)
+}
+
+#[test]
+fn bound_notice_releases_when_the_person_submits_their_draft() {
+    personal_turn_ahead_of_notice(true);
+}
+
+#[test]
+fn native_notice_releases_when_the_person_submits_their_draft() {
+    personal_turn_ahead_of_notice(false);
+}
+
+fn personal_turn_ahead_of_notice(bound: bool) {
+    let Some(h) =
+        Fixture::boot_configured("codex-notice-draft", false, &[("MESIMON_WT_REFRESH_TICKS", "2")])
+    else {
+        return;
+    };
+    let idle = json!({"state":{"state":"idle","stop_reason":"end_turn"},
+        "bound_input":bound,"consume_rpc":bound,"screen":"Codex\r\n› check status","cursor":[14,1]});
+    let (mut c, crown, worker, id) = merge_ready_worker(&h, idle);
+    let seen = c.agent_read(crown, "T-2").unwrap().seen;
+    let r = c.send(
+        Principal::Agent { session: crown },
+        Command::AgentMergeTicket { key: "T-2".into(), seen },
+    );
+    assert!(matches!(r,Response::AgentMerged {ref notice,..} if notice=="sent"), "{r:?}");
+    assert!(session(&mut c, id).pending_submit);
+    let rpc = || std::fs::read_to_string(h.owner.dir.join(format!("{id}.rpc"))).unwrap_or_default();
+    assert!(!input(&h, id).contains("M receipt") && rpc().is_empty());
+    h.control(
+        id,
+        json!({"state":{"state":"running"},"turn_id":"personal",
+        "bound_input":bound,"consume_rpc":bound,"screen":"Codex\r\n› ","cursor":[2,1]}),
+    );
+    c.await_state(id, "personal draft started its own turn", |s| *s == SessionState::Running);
+    h.control(
+        id,
+        json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":"personal",
+        "bound_input":bound,"consume_rpc":bound}),
+    );
+    c.await_state(id, "personal turn finished", |s| matches!(s, SessionState::Idle { .. }));
+    let r = c.prompt(worker, "next prompt");
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    wait_until(Duration::from_secs(10), "next prompt reached its own input", || {
+        if bound {
+            rpc().contains("next prompt")
+        } else {
+            input(&h, id).contains("next prompt")
+        }
+    });
+    assert!(!input(&h, id).contains("M receipt") && !rpc().contains("M receipt"));
+    let feed = std::fs::read_to_string(h.paths.activity_log()).unwrap_or_default();
+    assert!(!feed.contains("merge_notice_landed"));
+}
+
+fn bound_merge_order(ask: bool, notice_first: bool) {
+    use mesimon_core::command::MergeOutcome;
+    let Some(h) =
+        Fixture::boot_configured("bound-merge-order", false, &[("MESIMON_WT_REFRESH_TICKS", "2")])
+    else {
+        return;
+    };
+    let hold = json!({"state":{"state":"idle","stop_reason":"end_turn"},
+        "bound_input":true, "consume_rpc":true, "hold_receipt":true});
+    let (mut c, crown, worker, id) = merge_ready_worker(&h, hold.clone());
+    let base = git(&h.repo, &["rev-parse", "HEAD"]);
+    let cwd = PathBuf::from(session(&mut c, id).cwd);
     let feed = h.paths.activity_log();
     let mark = std::fs::read_to_string(&feed).unwrap_or_default().len();
     let count = |name: &str| {

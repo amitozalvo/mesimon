@@ -2868,7 +2868,15 @@ Reply with the single word ready and end your turn."""
                     record["failures"].append("expected one merged notice and one ask into its running turn")
                     return False
                 publish(idle)
-                return self.wait_for("fixture worker finishes the steered turn", worker_idle, 30, self.watch)
+                if not self.wait_for("fixture worker finishes the steered turn", worker_idle, 30, self.watch):
+                    return False
+                pending = self.snapshot()["pending"]
+                record["merge_inputs"] = requests()[test["notice_rpc_offset"]:]
+                if (record["merge_inputs"] != actions or
+                        any(p["ticket"] == ticket and p["action"] == "ask" for p in pending)):
+                    record["failures"].append("a second follow-up was queued or dispatched at idle")
+                    return False
+                return True
             if what == "codex_hold_draft":
                 publish({**idle, "screen": "Codex\r\n› a personal draft", "cursor": [18, 1]})
                 return self.wait_for("idle behind draft", lambda: word_of(

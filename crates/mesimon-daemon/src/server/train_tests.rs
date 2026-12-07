@@ -163,6 +163,7 @@ mod merge_delivery {
     #[derive(Debug, Copy, Clone, PartialEq)]
     enum Input {
         Hooks,
+        Agy,
         Mod,
         Codex,
     }
@@ -210,6 +211,13 @@ mod merge_delivery {
                             &repo,
                             &["/bin/sh".into(), "-c".into(), "exec cat > received".into()],
                         )
+                        .unwrap();
+                }
+                Agy => {
+                    seat.kind = SessionKind::Agy;
+                    let shell = r#"printf '────────────────────\n> \n────────────────────\n? for shortcuts\033[2;3H'; exec cat > received"#;
+                    d.backend
+                        .spawn(&sid, &repo, &["/bin/sh".into(), "-c".into(), shell.into()])
                         .unwrap();
                 }
                 Mod => {
@@ -528,9 +536,7 @@ mod merge_delivery {
         }
     }
 
-    #[test]
-    fn post_fill_held_ask_and_manual_notice_wait() {
-        let mut f = Fixture::new(Mod, false);
+    fn manual_notice_fill(f: &mut Fixture) -> HookFrame {
         let sid = f.d.board.sessions[0].sid16();
         f.d.backend.spawn(&sid, &f.d.paths.repo_root, &["/bin/cat".into()]).unwrap();
         // A manual notice may steer a running worker after the person's merge.
@@ -543,17 +549,96 @@ mod merge_delivery {
         let frame = f.d.owed[&f.worker].frame.clone().unwrap();
         assert!(f.d.owed[&f.worker].fill == Some(FillKey::Enter));
         f.take_frame();
-        f.d.on_mod_fill(
-            f.worker,
-            &HookFrame {
-                session: f.worker.to_string(),
-                pane,
-                road: Road::Mod,
-                event: "ModFill".into(),
-                reason: Some(frame),
-                payload: serde_json::json!({"outcome": "filled"}),
-            },
-        );
+        HookFrame {
+            session: f.worker.to_string(),
+            pane,
+            road: Road::Mod,
+            event: "ModFill".into(),
+            reason: Some(frame),
+            payload: serde_json::json!({"outcome": "filled"}),
+        }
+    }
+
+    #[test]
+    fn notice_release_when_dialog_withholds_fill_enter() {
+        let mut f = Fixture::new(Mod, false);
+        f.d.board.sessions[0].started_by = None;
+        let report = manual_notice_fill(&mut f);
+        f.d.board.sessions[0].state = SessionState::RequiresAction { reason: Reason::Permission };
+        f.d.on_mod_fill(f.worker, &report);
+        assert_eq!(f.rows("prompt_enter_failed"), 1);
+        assert_eq!(f.rows("prompt_sent_by_mod_fill"), 0);
+        assert!(!f.d.owed_on(f.id), "a withheld Enter must release the input");
+        f.d.on_mod_fill(f.worker, &report);
+        assert_eq!(f.rows("prompt_sent_by_mod_fill"), 0);
+        assert!(!f.d.notice_turns.contains(&f.worker));
+    }
+
+    #[test]
+    fn notice_release_at_absolute_receipt_deadline() {
+        let mut f = Fixture::new(Hooks, false);
+        f.merge(false, false);
+        let sent = f.d.owed[&f.worker].sent_at.unwrap();
+        f.d.settle_owed(sent + INFLIGHT_MS + 1);
+        let deadline = f.d.board.sessions[0].board_prompts.last().unwrap().expires;
+        f.d.settle_owed(deadline);
+        assert!(!f.d.owed_on(f.id));
+        assert_eq!(f.rows("merge_notice_landed"), 0);
+    }
+
+    fn park_sent_notice(input: Input) {
+        let mut f = Fixture::new(input, false);
+        f.merge(true, false);
+        assert!(f.d.owed[&f.worker].sent_at.is_some());
+        f.d.sleep_one(f.worker, false, Park::Deliberate).unwrap();
+        assert_eq!(f.d.board.sessions[0].state, SessionState::Sleeping);
+        assert!(!f.d.owed_on(f.id), "the old pane still reserves the ticket");
+        assert!(!f.d.board.sessions[0].pending_submit);
+        assert_eq!(f.rows("merge_notice_landed"), 0);
+    }
+
+    #[test]
+    fn notice_release_on_claude_park() {
+        park_sent_notice(Hooks);
+    }
+
+    #[test]
+    fn notice_release_on_agy_park() {
+        park_sent_notice(Agy);
+    }
+
+    #[test]
+    fn notice_release_prevents_column_tier_relaunch() {
+        let mut f = Fixture::new(Hooks, false);
+        f.merge(false, false);
+        f.d.board.sessions[0].tier_owed = true;
+        assert!(f.d.relaunches(f.worker, false));
+        let column = f.d.board.ticket(f.id).unwrap().column.clone();
+        let receipt = f.d.owed[&f.worker].receipt_id;
+        let r = f.d.prompt_column(&column, "column".into(), false, false, Default::default());
+        assert!(matches!(r, Response::Asked { failed: 1, .. }), "{r:?}");
+        assert_eq!(f.d.owed[&f.worker].receipt_id, receipt);
+        assert!(f.d.board.session(f.worker).unwrap().tier_owed);
+    }
+
+    #[test]
+    fn notice_release_cancels_an_unwritten_steer_when_the_person_goes_first() {
+        let mut f = Fixture::new(Codex, false);
+        f.merge(false, false);
+        let o = f.d.owed.get_mut(&f.worker).unwrap();
+        o.steer = Some(1);
+        o.sent = o.parked.take();
+        f.d.settle_prompt_attributed(f.worker, None, false, true);
+        assert_eq!(f.rows("prompt_not_sent"), 1);
+        assert!(!f.d.owed_on(f.id));
+        assert_eq!(f.rows("merge_notice_landed"), 0);
+    }
+
+    #[test]
+    fn post_fill_held_ask_and_manual_notice_wait() {
+        let mut f = Fixture::new(Mod, false);
+        let report = manual_notice_fill(&mut f);
+        f.d.on_mod_fill(f.worker, &report);
         assert!(f.d.owed[&f.worker].filled);
         assert!(!f.d.mod_words_owed(f.worker));
         let queue = |d: &mut Daemon, deliver| {
