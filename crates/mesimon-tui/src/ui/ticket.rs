@@ -761,6 +761,14 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let field_rows = field.as_ref().map_or(0, |(rows, ..)| rows.len() as u16);
     let field = field.filter(|_| body_h > field_rows && rail_h > field_rows);
     let field_rows = if field.is_some() { field_rows } else { 0 };
+    // Where the command list (T-1761) hangs: drawn last, over every ground
+    // the page paints, the live pane's seam and sides included.
+    let menu_at: std::cell::Cell<Option<(u16, u16, u16)>> = std::cell::Cell::new(None);
+    let draw_menu = |f: &mut Frame| {
+        if let (Some((x, right, bottom)), Some(menu)) = (menu_at.get(), app.ask_menu()) {
+            super::askmenu::draw(f.buffer_mut(), app, &menu, x, right, bottom, body_y);
+        }
+    };
     let draw_field = |f: &mut Frame, x: u16, y: u16| {
         if let Some((rows, x_off, y_off)) = field.as_ref() {
             f.render_widget(
@@ -777,9 +785,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             // The command list over the field (T-1761), and a command's
             // own hint after the cursor.
             super::askmenu::draw_hint(f.buffer_mut(), app, at, x + field_w);
-            if let Some(menu) = app.ask_menu() {
-                super::askmenu::draw(f.buffer_mut(), app, &menu, x, x + field_w, top_row, body_y);
-            }
+            menu_at.set(Some((x, x + field_w, top_row)));
         }
     };
     if two_zone {
@@ -1081,16 +1087,15 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 }
                 // The command list (T-1761), on the pane's rows over the
                 // box's top rule, which stays: the words keep their frame.
-                if let Some(menu) = app.ask_menu() {
-                    let bottom = if c.bare { field_y } else { field_y.saturating_sub(1) };
-                    super::askmenu::draw(f.buffer_mut(), app, &menu, c.x, c.right, bottom, body_y);
-                }
+                let bottom = if c.bare { field_y } else { field_y.saturating_sub(1) };
+                menu_at.set(Some((c.x, c.right, bottom)));
             }
             _ => draw_field(f, area.x + 1, field_y),
         }
         if let Some(surface) = &surface {
             surface.paint_edge(f.buffer_mut(), grow);
         }
+        draw_menu(f);
         if let Some((stage, x, y)) = shin {
             stage.paint(f.buffer_mut(), x, y, rail);
             let drawn = stage.drawn(x, y);
@@ -1235,6 +1240,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             }
         }
         draw_field(f, area.x + 1, area.y + area.height - 1 - field_rows);
+        draw_menu(f);
     }
 
     // What this frame shows of the selected hand (phase 1) is the rail's

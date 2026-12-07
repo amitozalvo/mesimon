@@ -11823,6 +11823,8 @@ impl App {
             ask_menu: menu.as_ref().is_some_and(|m| !m.rows.is_empty()),
             ask_menu_unknown: menu.as_ref().is_some_and(|m| m.rows.is_empty()),
             ask_menu_sends: menu.as_ref().is_some_and(|m| m.enter == askmenu::Enter::Send),
+            ask_menu_tab: menu.as_ref().is_some_and(|m| m.tab),
+            ask_menu_walk: menu.as_ref().is_some_and(|m| m.walks),
             page_asking: matches!(self.screen, Screen::Ticket { .. })
                 && matches!(
                     &self.mode,
@@ -17300,14 +17302,20 @@ impl App {
         if self.key_ask_menu(code, mods) {
             return Ok(());
         }
-        let before = match &self.mode {
-            Mode::Input { buffer, .. } => Some(buffer.as_str().to_string()),
+        // The ask's own words, before and after; another field over it
+        // (`^o`'s path) is the ask away, not its words changed.
+        let words = |mode: &Mode| match mode {
+            Mode::Input { purpose: InputPurpose::Prompt { .. }, buffer } => {
+                Some(buffer.as_str().to_string())
+            }
             _ => None,
         };
+        let before = words(&self.mode);
         let done = self.key_field(code, mods);
-        match &self.mode {
-            Mode::Input { buffer, .. } if before.as_deref() == Some(buffer.as_str()) => {}
-            _ => self.ask_menu_marks.lapse(),
+        match (before, words(&self.mode)) {
+            (Some(was), Some(now)) if was != now => self.ask_menu_marks.lapse(),
+            (_, Some(_)) => {}
+            (_, None) => self.ask_menu_marks.field_closed(),
         }
         done
     }
@@ -41294,6 +41302,38 @@ mod tests {
         assert!(c.ask_menu && !c.ask_menu_sends);
         let (app, _) = page_field(SessionKind::Claude, "/compact");
         assert!(app.ctx().ask_menu_sends);
+    }
+
+    /// Away and back (the verifier's walk of `981be549`): `^]` keeps the
+    /// draft, and the page's ask brings back the list with the row that
+    /// was picked, while it is still listed. Tab does nothing to a name
+    /// the field holds whole, so it is the field's own there: it expands.
+    #[test]
+    fn the_pick_survives_a_draft_kept_and_tab_acts_or_expands() {
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        let picked = app.ask_menu().unwrap();
+        let name = picked.rows[picked.sel].name.clone();
+        assert_ne!(picked.sel, 0);
+        // `^o`'s path field over the ask, and Esc back: the pick stays.
+        app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL).unwrap();
+        assert!(matches!(app.mode, Mode::Input { purpose: InputPurpose::FilePath(_), .. }));
+        press(&mut app, 'x');
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let back = app.ask_menu().expect("the list after ^o");
+        assert_eq!(back.rows[back.sel].name, name, "the pick after ^o");
+        app.handle_key(KeyCode::Char(']'), KeyModifiers::CONTROL).unwrap();
+        assert!(!matches!(app.mode, Mode::Input { .. }), "^] left the field");
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        assert_eq!(field_text(&app), "/co", "the draft came back");
+        let back = app.ask_menu().expect("the list came back");
+        assert_eq!(back.rows[back.sel].name, name, "and its pick");
+
+        let (mut app, _) = page_field(SessionKind::Claude, "/context");
+        assert!(!app.ctx().ask_menu_tab);
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Editor(_)), "Tab expands: {:?}", app.mode);
     }
 
     /// A command that opens the agent's own screen: Enter sends it and the

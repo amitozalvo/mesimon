@@ -61368,3 +61368,27 @@ with it. The agent is the staged `^r` tier's, else the seat's (`Book::seat_provi
   - `↑↓ select` is in the list's bottom edge.
   - The truncation mark is the board's `~`.
   - The box spans the composer's width.
+
+**The verifier's walk of `981be549` (WALK FAIL), fixed.**
+- **One row of the list was on the page's ground.** That row was the live pane's seam
+  (`ScreenGround::paint_seam`, `pane.y - 1`). The seam is painted after the field, so it
+  re-grounded whichever list row it crossed (`/effort` at `/`, `/color` at `/co`), and with a
+  short list it re-grounded the top edge. The list is now drawn last, after
+  `surface.paint_edge`, in both the live and the plain field. `every_cell_of_the_list_is_on_its_ground`
+  reads every cell of the list at 120×30 in Graphite and Chalk, for `/`, `/co`, `/effort h` and
+  an unknown name. On the old order it fails at (1, 18) on `#131417`.
+- **Each key only where it acts.** Tab is the list's only when taking the picked row changes
+  the field (`Menu::tab`). Otherwise it is the field's own and expands, as before the list
+  (`/context` whole). `↑↓` are the list's only with more than one row (`Menu::walks`); with one
+  they walk the ask history. The footer (`Ctx::ask_menu_tab`, `ask_menu_walk`) and the list's
+  edge say only these.
+- **The pick is kept by its row's name on its words.** It survives the field going away
+  (`^]` and back, `^o`'s path field and Esc) while the row is still listed. Only a change to
+  the ask's own words clears it. The re-walk caught `^o` clearing it.
+- **No Claude row is marked `its screen`, on purpose.** Claude's list (`initialize`'s
+  `commands`) has no kind field: name, description, argumentHint, aliases, builtin,
+  hostLineRunsOwn. Its binary names the kind only in compiled code: `local-jsx` commands
+  answer a headless run with "opens an interactive panel and isn't available in this
+  environment". That refusal, measured per command on a release-watch machine where
+  starting Claude is allowed, is what to read the mark from. Until then nothing is
+  invented. Codex's marks come from its dialogs' strings; agy's were measured in T-1502.

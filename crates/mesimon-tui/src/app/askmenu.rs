@@ -21,8 +21,9 @@ use mesimon_core::tier::ModelChoice;
 pub(crate) struct AskMenuMarks {
     /// Esc closed the list on this text.
     closed: Option<String>,
-    /// `↑`/`↓` picked this row on this text.
-    sel: Option<(String, usize)>,
+    /// `↑`/`↓` picked the row of this name on this text: kept while the
+    /// field is away (`^]` and back) and the row is still listed.
+    sel: Option<(String, String)>,
     /// Claude's model list was read for `/model` once this run.
     models_read: bool,
 }
@@ -33,6 +34,12 @@ impl AskMenuMarks {
     pub(crate) fn lapse(&mut self) {
         self.closed = None;
         self.sel = None;
+    }
+
+    /// The field closed: a list Esc shut opens again with it. The pick
+    /// stays with its words, for a draft `^]` kept.
+    pub(crate) fn field_closed(&mut self) {
+        self.closed = None;
     }
 }
 
@@ -75,6 +82,12 @@ pub(crate) struct Menu {
     pub(crate) rows: Vec<Row>,
     pub(crate) sel: usize,
     pub(crate) enter: Enter,
+    /// Tab changes the field: the picked row is not already in it as Tab
+    /// would write it. Where it would not, Tab is the field's own.
+    pub(crate) tab: bool,
+    /// More than one row: `↑`/`↓` move the pick. With one, they are the
+    /// field's own.
+    pub(crate) walks: bool,
     /// Claude's `/model`: older models are typed, not listed (T-951).
     pub(crate) older: bool,
     /// The bytes of the field a taken row replaces: the first line.
@@ -93,14 +106,22 @@ impl Menu {
     }
 
     /// The list's own keys, on its bottom rule.
+    /// Each only where it acts.
     pub(crate) fn keys(&self) -> String {
-        match (&self.phase, self.enter) {
-            (Phase::Unknown { .. }, _) => "enter send ∙ esc close list".into(),
-            (_, Enter::Send) => "tab complete ∙ enter send ∙ ↑↓ select ∙ esc close list".into(),
-            (_, Enter::Complete) => {
-                "tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list".into()
-            }
-        }
+        let enter = match self.enter {
+            Enter::Send => "enter send",
+            Enter::Complete => "enter complete",
+        };
+        [
+            self.tab.then_some("tab complete"),
+            Some(enter),
+            self.walks.then_some("↑↓ select"),
+            Some("esc close list"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ∙ ")
     }
 }
 
@@ -157,7 +178,9 @@ pub(crate) fn menu_of(
     if cursor > head || marks.closed.as_deref() == Some(text) {
         return None;
     }
-    let picked = marks.sel.as_ref().filter(|(on, _)| on == text).map(|(_, i)| *i);
+    let picked = marks.sel.as_ref().filter(|(on, _)| on == text).map(|(_, name)| name.as_str());
+    let pick =
+        |rows: &[Row]| picked.and_then(|n| rows.iter().position(|r| r.name == n)).unwrap_or(0);
     match rest.find(char::is_whitespace) {
         None => {
             let table = askmenu::builtins(provider);
@@ -169,6 +192,8 @@ pub(crate) fn menu_of(
                     rows: Vec::new(),
                     sel: 0,
                     enter: Enter::Send,
+                    tab: false,
+                    walks: false,
                     older: false,
                     head,
                 });
@@ -194,13 +219,15 @@ pub(crate) fn menu_of(
                     }
                 })
                 .collect();
-            let sel = picked.unwrap_or(0).min(rows.len() - 1);
+            let sel = pick(&rows);
             // Enter sends a name the field holds whole and that takes no
             // value from the list; a command with values opens them.
             let whole = rows[sel].name[1..] == *rest;
             let opens = builtin(provider, rest).is_some_and(|b| b.choices != Choices::None);
             let enter = if whole && !opens { Enter::Send } else { Enter::Complete };
-            Some(Menu { phase: Phase::Commands, rows, sel, enter, older: false, head })
+            let tab = rows[sel].fill != line;
+            let walks = rows.len() > 1;
+            Some(Menu { phase: Phase::Commands, rows, sel, enter, tab, walks, older: false, head })
         }
         Some(space) => {
             let (name, after) = rest.split_at(space);
@@ -230,10 +257,13 @@ pub(crate) fn menu_of(
                     }
                 })
                 .collect();
-            let sel = picked.unwrap_or(0).min(rows.len() - 1);
+            let sel = pick(&rows);
             let enter = if rows[sel].name == value { Enter::Send } else { Enter::Complete };
             let older = b.choices == Choices::Models;
-            Some(Menu { phase: Phase::Options { command: b.name }, rows, sel, enter, older, head })
+            let tab = rows[sel].fill != line;
+            let walks = rows.len() > 1;
+            let phase = Phase::Options { command: b.name };
+            Some(Menu { phase, rows, sel, enter, tab, walks, older, head })
         }
     }
 }
@@ -313,12 +343,11 @@ impl App {
         let Some(menu) = self.ask_menu() else { return false };
         let Some((_, _, buffer)) = self.ask_menu_field() else { return false };
         let text = buffer.as_str().to_string();
-        let listed = !menu.rows.is_empty();
-        if listed && mods.is_empty() && matches!(code, KeyCode::Up | KeyCode::Down) {
+        if menu.walks && mods.is_empty() && matches!(code, KeyCode::Up | KeyCode::Down) {
             let n = menu.rows.len();
             let sel =
                 if code == KeyCode::Down { (menu.sel + 1) % n } else { (menu.sel + n - 1) % n };
-            self.ask_menu_marks.sel = Some((text, sel));
+            self.ask_menu_marks.sel = Some((text, menu.rows[sel].name.clone()));
             return true;
         }
         let key = crate::keys::to_key_text(code, mods);
@@ -327,7 +356,7 @@ impl App {
                 self.ask_menu_marks.closed = Some(text);
                 true
             }
-            Some(Verb::Describe) if listed => {
+            Some(Verb::Describe) if menu.tab => {
                 self.take_ask_row(&menu);
                 true
             }
@@ -413,10 +442,29 @@ mod tests {
         // A command with values opens them rather than going bare.
         assert_eq!(open("/effort", CLAUDE).unwrap().enter, Enter::Complete);
         // Picked away from the name typed, Enter takes the pick.
-        let marks = AskMenuMarks { sel: Some(("/c".into(), 1)), ..Default::default() };
+        let second = open("/c", CLAUDE).unwrap().rows[1].name.clone();
+        let marks = AskMenuMarks { sel: Some(("/c".into(), second)), ..Default::default() };
         let m = menu_of("/c", 2, CLAUDE, None, &marks).unwrap();
         assert_eq!(m.sel, 1);
         assert_eq!(m.enter, Enter::Complete);
+    }
+
+    /// Each key is offered where it acts (the verifier's walk of
+    /// `981be549`): Tab not on a name the field already holds as Tab would
+    /// write it, `↑↓` not on a list of one.
+    #[test]
+    fn the_list_offers_only_the_keys_that_act() {
+        let m = open("/co", CLAUDE).unwrap();
+        assert!(m.tab && m.walks);
+        assert_eq!(m.keys(), "tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list");
+        let m = open("/context", CLAUDE).unwrap();
+        assert!(!m.tab, "the field holds /context as Tab writes it");
+        assert!(!m.keys().contains("tab"), "{}", m.keys());
+        assert_eq!(open("/clear", CLAUDE).unwrap().tab, true, "Tab adds the hint's space");
+        let one = open("/security-review", CLAUDE).unwrap();
+        assert_eq!(one.rows.len(), 1);
+        assert!(!one.walks && !one.keys().contains('↑'), "{}", one.keys());
+        assert!(!open("/effort high", CLAUDE).unwrap().tab);
     }
 
     #[test]

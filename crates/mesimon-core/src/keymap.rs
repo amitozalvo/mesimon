@@ -1797,6 +1797,10 @@ pub struct Ctx {
     pub ask_menu_unknown: bool,
     /// With the list open, Enter sends rather than completes.
     pub ask_menu_sends: bool,
+    /// Tab would change the field: the picked row is not in it as written.
+    pub ask_menu_tab: bool,
+    /// The list has more than one row for `↑`/`↓` to walk.
+    pub ask_menu_walk: bool,
     /// The ticket page keeps a draft its ask field was left with (T-1262):
     /// Shift+Enter opens the field on it.
     pub ticket_draft: bool,
@@ -9252,7 +9256,7 @@ static INPUT: &[Binding] = &[
         verb: Verb::Describe,
         show: "tab",
         hint: |c| {
-            if c.ask_menu {
+            if c.ask_menu && c.ask_menu_tab {
                 "complete"
             } else if c.prompting {
                 "expand"
@@ -9355,8 +9359,8 @@ static INPUT: &[Binding] = &[
         verb: Verb::HistoryPrev,
         show: "↑",
         // With the command list open the arrows walk its rows (T-1761).
-        hint: |c| if c.ask_menu { "select" } else { "earlier asks" },
-        avail: |c| c.prompting && (c.prompt_history || c.ask_menu),
+        hint: |c| if c.ask_menu_walk { "select" } else { "earlier asks" },
+        avail: |c| c.prompting && (c.prompt_history || c.ask_menu_walk),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -9369,7 +9373,7 @@ static INPUT: &[Binding] = &[
         verb: Verb::HistoryNext,
         show: "↓",
         hint: |_| "",
-        avail: |c| c.prompting && (c.prompt_history || c.ask_menu),
+        avail: |c| c.prompting && (c.prompt_history || c.ask_menu_walk),
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,

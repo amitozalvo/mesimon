@@ -83,3 +83,40 @@ fn a_whole_name_shows_its_hint_after_the_cursor() {
     assert!(!lines.iter().any(|l| l.contains("COMMANDS")), "no list: {lines:#?}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// Every cell of the list is on the list's own ground (the verifier's walk
+/// of `981be549`): the live pane's seam row is painted after the field, and
+/// the list hung over it drew one row, or its top edge, on the page's.
+#[test]
+fn every_cell_of_the_list_is_on_its_ground() {
+    for theme in [Flavor::Graphite, Flavor::Chalk] {
+        for typed in ["/", "/co", "/effort h", "/frobnicate"] {
+            let (mut app, path) = app_live("tlive-slash-ground", false);
+            app.theme = Theme::new(theme, Profile::TrueColor);
+            ask_field(&mut app, typed, false);
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+            let buf = terminal.backend().buffer();
+            let corner = |sym: &str| {
+                (0..30u16)
+                    .flat_map(|y| (0..120u16).map(move |x| (x, y)))
+                    .find(|&(x, y)| buf[(x, y)].symbol() == sym)
+                    .unwrap_or_else(|| panic!("{typed:?}: no {sym}"))
+            };
+            let (x0, y0) = corner("╭");
+            let (x1, y1) = corner("╯");
+            let ground = app.theme.tip_ground().unwrap_or(Color::Reset);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    assert_eq!(
+                        buf[(x, y)].bg,
+                        ground,
+                        "{theme:?} {typed:?}: cell ({x}, {y}) {:?} is off the list's ground",
+                        buf[(x, y)].symbol()
+                    );
+                }
+            }
+            let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+        }
+    }
+}
