@@ -517,6 +517,36 @@ fn a_why_revision_never_moves_the_pick_onto_a_why_link() {
     assert_eq!(p.app.picked_link(), None);
 }
 
+/// The new ticket key occupies the held ordinal. The next frame must
+/// leave its ordinary ticket mark available to the pointer.
+pub(super) fn assert_revised_why_ticket_opens(app: &mut App) {
+    use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+
+    let (x, y) = spot_of(&render(app, 120, 30), "Depends on T-1");
+    assert_eq!(app.picked_link(), None);
+    let at = (x + "Depends on ".width() as u16, y);
+    mouse(app, MouseEventKind::Moved, at);
+    let hovered = render(app, 120, 30).join("\n");
+    assert!(hovered.contains("Decay treatments") && hovered.contains("^click open"), "{hovered}");
+    tip::mouse_press(app, MouseButton::Left, KeyModifiers::CONTROL, at);
+    assert_eq!(app.ticket_page(), Some(ulid_n(1)));
+}
+
+#[test]
+fn a_revised_why_ticket_keeps_hover_and_ctrl_click() {
+    let raise = |why: &str, revision| {
+        let ask = json!({"kind":"step","why":why,"url":"https://q.example/form"});
+        let mut h = hand("export", "Check the export", ask, 1);
+        h["revision"] = json!(revision);
+        snapshot(vec![h])
+    };
+    let mut p = Page::new(raise("No address.", 1), (120, 30));
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    assert_eq!(p.app.picked_link().unwrap().text, "https://q.example/form");
+    p.refresh(raise("Depends on T-1", 2));
+    assert_revised_why_ticket_opens(&mut p.app);
+}
+
 /// A pick on a hand's link row is let go once the hand folds to its
 /// reason, never moved, and does not come back with it.
 #[test]

@@ -146,7 +146,7 @@ fn a_pointed_ticket_key_hangs_its_tip() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-fn mouse_press(app: &mut App, button: MouseButton, mods: KeyModifiers, at: (u16, u16)) {
+pub(super) fn mouse_press(app: &mut App, button: MouseButton, mods: KeyModifiers, at: (u16, u16)) {
     for kind in [MouseEventKind::Down(button), MouseEventKind::Up(button)] {
         let ev = MouseEvent { kind, column: at.0, row: at.1, modifiers: mods };
         app.on_mouse(ev).expect("mouse");

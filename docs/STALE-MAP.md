@@ -61925,3 +61925,15 @@ assertions. F4 ran once more with only the stale exemption removed. With all
 guards restored, `cargo ut --no-fail-fast` passed 5,099 tests (99 ignored).
 The agy, hook and state-lab e2e files passed all 90 tests on the hooks road,
 plus the temporary restart probe. Both fixture audits were clean.
+
+## A ticket key in a revised hand’s why keeps its tooltip and Ctrl-click (T-1816, 2026-12-08)
+
+On both hand-page paths, the renderer now checks the held link’s original
+ordinal against the same `is_page_stop` rule used to register links. When a
+revision inserts `Depends on T-1` before a picked form URL, the keyboard pick
+is released and hovering or Ctrl-clicking T-1 works on the next frame.
+
+Checking only at registration left the keyboard assertion green while both
+new pointer tests failed to show T-1’s tooltip. Filtering before numbering
+in the conversation loop alone also failed its new test: after the revision
+the form still owned the held ordinal.

@@ -3471,11 +3471,17 @@ fn conversation_body(
         starts.push((m.key, rows.len()));
         let focused = hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str()));
         let focus_from = rows.len();
+        let is_page_stop = |source: &mesimon_core::links::Found| {
+            fold.zip(parts).is_none_or(|(fold, parts)| {
+                hand_words::is_page_stop(parts, fold, source, crate::peek::reply_source)
+            })
+        };
         // The selected link's message is laid out again with the mark on
         // it, as the dialog does; the mark never enters the cache.
         let source = selected
             .filter(|(key, _)| *key == m.key)
             .and_then(|(_, j)| entry.links.get(j))
+            .filter(|(source, _)| is_page_stop(source))
             .map(|(found, _)| found);
         let (head, head_keys) = crate::rich::with_marking(|| {
             message_head(
@@ -3510,11 +3516,8 @@ fn conversation_body(
         let body_at = rows.len();
         // A typed ask's why-only link is the reader's (T-1786); the rest keep
         // main's ordinals.
-        let words = fold.zip(hand.and_then(|h| h.parts.as_ref()));
         for (j, (source, link)) in entry.links.iter().enumerate() {
-            if words.is_some_and(|(fold, parts)| {
-                !hand_words::is_page_stop(parts, fold, source, crate::peek::reply_source)
-            }) {
+            if !is_page_stop(source) {
                 continue;
             }
             let row = match entry.link_rows.get(j).copied().flatten() {
@@ -4184,9 +4187,15 @@ fn hand_rows(
                 plain(line).into_iter().map(Line::from).collect()
             });
             let typed = fold.zip(h.parts.as_ref());
+            let is_page_stop = |source: &mesimon_core::links::Found| {
+                typed.is_none_or(|(fold, parts)| {
+                    hand_words::is_page_stop(parts, fold, source, crate::peek::sanitize)
+                })
+            };
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
+                .filter(|(source, _)| is_page_stop(source))
                 .map(|(f, _)| f);
             let body_at = rows.len();
             // A typed ask's question, reason and link are a line each
@@ -4224,9 +4233,7 @@ fn hand_rows(
             for (j, (source, link)) in found.iter().enumerate() {
                 // A typed ask's why-only link is the reader's (T-1786); the
                 // rest keep main's ordinals.
-                if typed.is_some_and(|(fold, parts)| {
-                    !hand_words::is_page_stop(parts, fold, source, crate::peek::sanitize)
-                }) {
+                if !is_page_stop(source) {
                     continue;
                 }
                 let r = row_of(&body_lines, &source.spelling());

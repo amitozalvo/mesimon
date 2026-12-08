@@ -385,6 +385,25 @@ fn a_folded_link_in_a_conversation_is_never_walked() {
     }
 }
 
+#[test]
+fn a_revised_why_ticket_in_the_conversation_keeps_hover_and_ctrl_click() {
+    let (mut app, _history) = csv("csv-revised-ticket", 6, 2);
+    typed_two(&mut app, "No address.");
+    let form = "https://q.example/form";
+    let h = &mut app.board_mut().ticket_mut(ulid_n(5)).unwrap().open_hands[1];
+    h.details.ask.as_mut().unwrap().url = Some(form.into());
+    select_open_hand(&mut app, "h2");
+    cells(&app, 120, 30);
+    next_link(&mut app);
+    assert_eq!(app.picked_link().unwrap().text, form);
+
+    let h = &mut app.board_mut().ticket_mut(ulid_n(5)).unwrap().open_hands[1];
+    h.details.revision += 1;
+    h.details.ask.as_mut().unwrap().why = "Depends on T-1".into();
+    app.poll_page_transcript();
+    super::hand_detail::assert_revised_why_ticket_opens(&mut app);
+}
+
 /// Blocker 3 of the cold review (T-1786): the last line of a folded `why`
 /// moved into the hand's link field joins to the same words, and the page
 /// still draws the link row at once: the drawing is stamped by each field.
