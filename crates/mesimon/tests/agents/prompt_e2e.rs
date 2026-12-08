@@ -320,10 +320,20 @@ fn a_blank_ask_at_a_seat_that_never_took_a_prompt_sends_the_brief() {
         other => panic!("a conversed seat refuses a blank ask: {other:?}"),
     }
 
-    // A seat that never conversed (the file gone again stands in for one),
-    // parked and woken by a person: no conversation to resume, so the wake
-    // is fresh and its empty composer gets the title again.
-    std::fs::remove_file(&transcript).unwrap();
+    // A separate plain seat that really has never received a prompt.
+    assert!(matches!(c.request(Command::KillSession { id: sid }), Response::Ok));
+    c.await_state(sid, "closed", |s| !s.has_pane());
+    let sid = c.spawn_claude(ticket);
+    let sid16 = &sid.simple().to_string()[..16];
+    let pane_text = || {
+        let out = tmux(&tmux_sock).args(["capture-pane", "-p", "-t", sid16]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_until(Duration::from_secs(15), "fresh title", || pane_text().contains("fresh seat"));
+    let path = h.dir.join(format!("{sid}.jsonl"));
+    let start = serde_json::json!({"transcript_path":path}).to_string();
+    hook_send_with(&hook_sock, &sid.to_string(), "SessionStart", Some("startup"), &start);
+    c.await_state(sid, "idle", |s| matches!(s, SessionState::Idle { .. }));
     let _ = std::fs::remove_file(&got);
     assert!(matches!(c.request(Command::SleepSession { id: sid }), Response::Ok));
     c.await_state(sid, "sleeping", |s| *s == SessionState::Sleeping);

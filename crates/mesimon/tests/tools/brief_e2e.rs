@@ -259,6 +259,29 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
     });
     let _ = c.request(Command::KillSession { id: sid });
 
+    let clear = |c: &mut TestClient, id: uuid::Uuid| {
+        let next = uuid::Uuid::new_v4();
+        let path = h.dir.join(format!("{next}.jsonl"));
+        let body = serde_json::json!({"source":"clear", "session_id":next, "transcript_path":path});
+        hook_send_with(
+            &hook_sock,
+            &id.to_string(),
+            "SessionStart",
+            Some("clear"),
+            &body.to_string(),
+        );
+        wait_until(Duration::from_secs(7), "cleared seat at its new composer", || {
+            let r = c.record(id);
+            r.claude_session_id == Some(next)
+                && matches!(
+                    r.state,
+                    mesimon_core::board::SessionState::Idle {
+                        stop_reason: mesimon_core::board::StopReason::Unknown
+                    }
+                )
+        });
+        assert!(!c.record(id).unprompted, "standing seat offered its brief after clear");
+    };
     // ---- the tool road: a plain spawn reads nothing until get_ticket -------
     let plain = match c.request(Command::SpawnSession {
         ticket,
@@ -279,6 +302,7 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
     }
     let rec = c.board().sessions.into_iter().find(|s| s.id == plain).unwrap();
     assert!(rec.ticket_read, "get_ticket stamps the record");
+    clear(&mut c, plain);
     let _ = c.request(Command::KillSession { id: plain });
 
     // ---- no description: the title alone, as before -----------------------
@@ -331,6 +355,7 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
     let rec = c.board().sessions.into_iter().find(|s| s.id == bsid).unwrap();
     assert!(!rec.ticket_read, "no description means nothing was read");
     hook_send_with(&hook_sock, &bsid.to_string(), "UserPromptSubmit", None, r#"{}"#);
+    clear(&mut c, bsid);
     let _ = c.request(Command::KillSession { id: bsid });
 
     // ---- the brief is inert beside no tools, and gone when switched off ----
@@ -350,6 +375,8 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
         "no tools, no brief: the text names get_ticket. {:?}",
         rec.argv
     );
+    h.one_turn(&mut c, no_tools);
+    clear(&mut c, no_tools);
     let _ = c.request(Command::KillSession { id: no_tools });
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetSystemPrompt { on: false }), Response::Ok));

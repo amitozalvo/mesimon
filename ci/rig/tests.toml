@@ -3540,3 +3540,28 @@ checks = ["started_by_crown", "crown_calls:ask_agent=2", "crown_line:MN4 waiting
 
   [[test.steps]]
   rig = "restart_plain"
+
+[[test]]
+id = "CL1"
+title = "CL1 · clear a standing Claude worker"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply ready and end your turn."
+expect = "The crown reads taken for its clear command after the worker clears its conversation."
+checks = ["started_by_crown", "crown:ask_agent=1", "fed:command_sent", "woke:answered", "crown_line:CL1 receipt:taken"]
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "Start {key} in a worktree and end your turn. When the worker finishes, acknowledge it and leave its seat running."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Send /clear to {key}'s idle worker using ask_agent, then end your turn. Acknowledge the board when it wakes you."
+  until = { fed = "command_sent", state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Read the current status of your /clear ask on {key} using get_ticket. End your turn with one line beginning CL1 receipt followed by that status."
+  until = { crown_only = true }

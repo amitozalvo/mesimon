@@ -82,6 +82,98 @@ use super::*;
 use crownwake::Said;
 use serde::{Deserialize, Serialize};
 
+/// A delivered Claude command can outlive the empty-composer receipt.
+pub(super) struct ClaudeCommand {
+    ticket: ulid::Ulid,
+    ask: ulid::Ulid,
+    pane: String,
+    words: String,
+    until: u64,
+    manual_compaction: bool,
+}
+
+fn claude_maintenance_command(words: &str) -> bool {
+    words.trim() == "/clear" || words.split_whitespace().next() == Some("/compact")
+}
+
+impl Daemon {
+    pub(super) fn track_claude_command(&mut self, session: uuid::Uuid) {
+        if self.session_kind(session) != SessionKind::Claude {
+            return;
+        }
+        let Some(o) = self.owed.get(&session).filter(|o| o.screen_acked) else { return };
+        let (Some(ask), Some(at)) = (o.ask, o.sent_at) else { return };
+        let Some(words) = self
+            .crown_asks
+            .get(&o.ticket)
+            .and_then(|asks| asks.iter().find(|a| a.id == ask && a.stage == Stage::Sent))
+            .and_then(|a| a.text.as_deref())
+            .map(str::trim)
+        else {
+            return;
+        };
+        if !claude_maintenance_command(words) {
+            return;
+        }
+        let Some(pane) = self.pane_of(session) else { return };
+        self.claude_commands.insert(
+            session,
+            ClaudeCommand {
+                ticket: o.ticket,
+                ask,
+                pane,
+                words: words.into(),
+                until: at + INFLIGHT_MS,
+                manual_compaction: false,
+            },
+        );
+    }
+
+    pub(super) fn claude_command_hook(
+        &mut self,
+        id: uuid::Uuid,
+        pane: Option<&str>,
+        sig: &Signal,
+        now: u64,
+    ) -> bool {
+        let Some(wait) = self.claude_commands.get_mut(&id) else { return false };
+        if now >= wait.until {
+            return false;
+        }
+        if matches!(sig, Signal::UserPromptSubmit) && pane.is_none_or(|p| p == wait.pane) {
+            wait.until = 0;
+            return false;
+        }
+        if pane != Some(&wait.pane)
+            || self.board.session(id).and_then(|r| r.pane_key.as_deref()) != pane
+        {
+            return false;
+        }
+        match sig {
+            Signal::SessionEnd { kind: EndKind::Clear }
+            | Signal::SessionStart { source: attention::StartSource::Clear }
+                if wait.words == "/clear" => {}
+            Signal::PreCompact { manual: true } if wait.words != "/clear" => {
+                if !wait.manual_compaction {
+                    wait.manual_compaction = true;
+                    wait.until = now + attention::COMPACT_STALE_MS;
+                }
+                return false;
+            }
+            Signal::PostCompact { manual: true } if wait.manual_compaction => {}
+            _ => return false,
+        }
+        let Some(wait) = self.claude_commands.remove(&id) else { return false };
+        self.take_screen_command(wait.ticket, id, wait.ask, &wait.pane, &wait.words)
+    }
+
+    pub(super) fn interrupt_claude_compaction(&mut self, id: uuid::Uuid) {
+        if let Some(wait) = self.claude_commands.get_mut(&id).filter(|w| w.manual_compaction) {
+            wait.until = 0;
+        }
+    }
+}
+
 /// What a second ask is while the first is out (`Daemon::steer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Steer {
@@ -516,6 +608,7 @@ impl Daemon {
         if let Some(o) = self.owed.get_mut(&session).filter(|o| o.ticket == target) {
             o.ask = Some(id);
         }
+        self.track_claude_command(session);
         // Words parked on a wake behind a rebuild (T-278) are this ask's
         // (T-973, round 3): the replay tags it by this id alone.
         if let Some(r) = self
@@ -1218,7 +1311,10 @@ impl Daemon {
         // A worker the restart has yet to look at (T-602) is left to that
         // look: its kept ask's owed entry was memory, and the turn's end
         // that settles it is the look's (T-974).
-        let now = now_ms();
+        self.settle_crown_asks_at(now_ms())
+    }
+
+    pub(super) fn settle_crown_asks_at(&mut self, now: u64) -> bool {
         let gone: Vec<(ulid::Ulid, ulid::Ulid, &'static str)> = self
             .all_crown_asks()
             .filter(|(t, a)| {
@@ -1246,7 +1342,9 @@ impl Daemon {
                         "the Codex delivery no longer has a matching receipt",
                     ));
                 }
-                settle_why(a, live, owed, parked, now).map(|why| (t, a.id, why))
+                let command =
+                    a.session.and_then(|s| self.claude_commands.get(&s)).filter(|w| w.ask == a.id);
+                settle_why(a, live, owed, parked, command, now).map(|why| (t, a.id, why))
             })
             .collect();
         // Every wake is entered before one drain (T-1609 review): asks lost
@@ -1258,6 +1356,11 @@ impl Daemon {
             changed |= moved;
             woke |= entered;
         }
+        self.claude_commands.retain(|_, w| {
+            self.crown_asks
+                .get(&w.ticket)
+                .is_some_and(|asks| asks.iter().any(|a| a.id == w.ask && a.stage == Stage::Sent))
+        });
         if woke {
             self.drain_crown_wakes(None);
             self.broadcast();
@@ -1529,6 +1632,7 @@ pub(super) fn settle_why(
     live: Option<&SessionRecord>,
     owed: bool,
     parked: bool,
+    command: Option<&ClaudeCommand>,
     now: u64,
 ) -> Option<&'static str> {
     if !a.blocks() {
@@ -1548,6 +1652,19 @@ pub(super) fn settle_why(
     if a.submit {
         return moved
             .then_some("its session or pane changed before the mod reported the words entered");
+    }
+    if let Some(wait) = command {
+        return (moved
+            || now >= wait.until
+            || live.and_then(|s| s.pane_key.as_ref()) != Some(&wait.pane))
+        .then_some("Claude did not confirm the command in its pane");
+    }
+    if !owed
+        && !parked
+        && live.is_some_and(|s| s.kind == SessionKind::Claude)
+        && a.text.as_deref().is_some_and(claude_maintenance_command)
+    {
+        return Some("the Claude command no longer has a matching delivery");
     }
     if a.agy_queued_command() {
         if moved {
@@ -1605,32 +1722,36 @@ mod tests {
     #[test]
     fn the_tick_settles_an_untracked_delivery_and_nothing_still_in_flight() {
         let idle = seat(SessionState::Idle { stop_reason: StopReason::EndTurn });
-        let why = settle_why(&out(false), Some(&idle), false, false, 2_000);
+        let why = settle_why(&out(false), Some(&idle), false, false, None, 2_000);
         assert_eq!(
             why,
             Some("delivery is no longer tracked; the agent's receipt was not confirmed")
         );
-        assert_eq!(settle_why(&out(false), Some(&idle), true, false, 2_000), None, "still owed");
         assert_eq!(
-            settle_why(&out(false), Some(&idle), false, true, 2_000),
+            settle_why(&out(false), Some(&idle), true, false, None, 2_000),
+            None,
+            "still owed"
+        );
+        assert_eq!(
+            settle_why(&out(false), Some(&idle), false, true, None, 2_000),
             None,
             "a parked resume"
         );
         let working = seat(SessionState::Running);
         assert_eq!(
-            settle_why(&out(false), Some(&working), false, false, 2_000),
+            settle_why(&out(false), Some(&working), false, false, None, 2_000),
             None,
             "a turn runs"
         );
         // A submit is the mod's: only its seat or pane changing settles it.
-        assert_eq!(settle_why(&out(true), Some(&idle), false, false, 2_000), None);
+        assert_eq!(settle_why(&out(true), Some(&idle), false, false, None, 2_000), None);
         let mut moved = idle.clone();
         moved.pane_key = Some("100:%2".into());
-        assert!(settle_why(&out(true), Some(&moved), false, false, 2_000).is_some());
+        assert!(settle_why(&out(true), Some(&moved), false, false, None, 2_000).is_some());
         let mut released = out(false);
         released.released = true;
         assert_eq!(
-            settle_why(&released, Some(&idle), false, false, 2_000),
+            settle_why(&released, Some(&idle), false, false, None, 2_000),
             None,
             "no longer a block"
         );
@@ -1760,14 +1881,16 @@ mod tests {
         let mut a = out(true);
         a.stage = Stage::Handed;
         let idle = seat(SessionState::Idle { stop_reason: StopReason::EndTurn });
-        assert_eq!(settle_why(&a, Some(&idle), false, false, 2_000), None, "its own pane");
+        assert_eq!(settle_why(&a, Some(&idle), false, false, None, 2_000), None, "its own pane");
         let mut moved = idle.clone();
         moved.pane_key = Some("100:%2".into());
-        assert!(settle_why(&a, Some(&moved), false, false, 2_000)
+        assert!(settle_why(&a, Some(&moved), false, false, None, 2_000)
             .is_some_and(|w| w.contains("replaced")));
         // Round 3: an unbound handed ask whose seat is gone resolves too.
         a.pane = None;
-        assert!(settle_why(&a, None, false, false, 2_000).is_some_and(|w| w.contains("replaced")));
+        assert!(
+            settle_why(&a, None, false, false, None, 2_000).is_some_and(|w| w.contains("replaced"))
+        );
     }
 
     #[test]

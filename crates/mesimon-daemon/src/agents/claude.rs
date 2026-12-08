@@ -242,6 +242,14 @@ impl AgentAdapter for Claude {
         let tasks = record.background_tasks.count();
         result.child = hooks::child_hook(frame);
         result.signal = hooks::signal_with_background(frame, &mut record.background_tasks);
+        if record.kind == mesimon_core::board::SessionKind::Claude
+            && !record.claude_has_prompted
+            && !hooks::has_agent_id(frame)
+            && matches!(result.signal, Some(mesimon_core::attention::Signal::UserPromptSubmit))
+        {
+            record.claude_has_prompted = true;
+            result.metadata_changed = true;
+        }
         // A count the card says (`idle ∙ 2 tasks`) moved with no state of
         // its own: a kill of one task of two (T-1313).
         result.metadata_changed |= frame.event == mesimon_core::road::MOD_TASKS_KILLED

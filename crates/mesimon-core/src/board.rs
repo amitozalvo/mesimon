@@ -711,6 +711,9 @@ pub struct SessionRecord {
     /// watched.
     #[serde(default)]
     pub ticket_read: bool,
+    /// Claude received a lead prompt on this seat, including in a conversation cleared since.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub claude_has_prompted: bool,
     /// The tier this seat was last launched on (T-443): a tier id, stamped
     /// by every launch road — spawn, resume, wake. Empty on a record from
     /// before tiers, which reads as "unknown", never as a switch owed.
@@ -1019,6 +1022,7 @@ impl SessionRecord {
             dialog_call: None,
             dialog_print: None,
             ticket_read: false,
+            claude_has_prompted: false,
             tier: String::new(),
             tier_owed: false,
             active_tier: None,

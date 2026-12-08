@@ -62068,3 +62068,34 @@ The e2e now checks that the pending crown wake names the worker and carries the 
 owes the notification once, that the keyed read reports the same ask as unknown, that agy never
 runs the words, and that the wake reaches the crown on mod. The isolated e2e passed five
 consecutive runs on hooks and one on mod.
+## Claude maintenance ask receipts and standing seats after clear (T-1813, 2026-12-08)
+
+On main at `3cb70f2a`, the crown's compact-with-instructions command reached the
+worker's tty. The crown nevertheless received a lost-ask wake. Replaying the
+hooks, Classic Mod and Native Mod event sequences showed why the original
+ten-second timing claim was wrong. The first ledger pass after the empty
+composer consumed the paste could already settle the ask unknown.
+
+The daemon now retains the dispatched ask and its pane after that sample.
+Either top-level clear boundary from that pane answers a clear; the Native
+Mod end alone suffices. A manual compaction needs its manual pre and post
+on the same pane. A screen-inferred end cancels the pending completion, and
+a passed-over Native Mod compact expires unknown. The initial wait lasts
+the paste window; a manual pre extends it to the compaction deadline.
+Handover discards the in-memory evidence. The existing command settlement
+retires the matching expectation and tells the crown once.
+
+After a standing Claude seat cleared to an unwritten transcript, a blank
+send returned OK and removed its held ask. The regression needs the
+attention settle clock to reach the new idle composer. The record now keeps
+a lead prompt across conversation changes; either that fact or a ticket
+read suppresses the first-brief offer. Fresh live and parked seats retain
+the offer. Missing transcript files still inform launch recovery.
+
+The Native Mod end-only clear does not itself rotate the transcript or
+move an idle seat to a fresh composer. The stale-brief reproduction uses
+a clear start naming the new transcript. Main already rejects known old
+panes on the hooks road; a missing pane or an unfamiliar server's pane
+still needs the receipt's exact-pane check. On Claude 2.1.339 the live
+Opus 5.5 crown saw one answered wake on the mod road and read its clear
+ask as taken.

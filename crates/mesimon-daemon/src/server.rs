@@ -1238,6 +1238,8 @@ pub struct Daemon {
     /// and the others are asks still out beside a steer (T-974,
     /// `crownask`). The ones out ride `crown.json`.
     crown_asks: Tracked<HashMap<ulid::Ulid, Vec<crownask::CrownAsk>>>,
+    /// Claude maintenance pastes awaiting confirmation on their original pane.
+    claude_commands: HashMap<uuid::Uuid, crownask::ClaudeCommand>,
     /// The machine's board links (T-733), `links.toml` as last read: which
     /// boards this one reaches. Every board's daemon shares the file.
     links: peer::MachineLinksCache,
@@ -2792,6 +2794,7 @@ impl Daemon {
             moved_by_hand: HashMap::new(),
             moved_by: HashMap::new(),
             receipts_revoked: HashMap::new(),
+            claude_commands: HashMap::new(),
             crown_asks: Tracked::default(),
             links: peer::MachineLinksCache::new(crate::paths::machine_links_file().ok()),
             board_touches: Vec::new(),
@@ -7940,6 +7943,11 @@ impl Daemon {
             self.read_staged_receipt(id);
         }
         let mut dirty = observation.metadata_changed;
+        if !child && self.session_kind(id) == SessionKind::Claude {
+            if let Some(sig) = &observation.signal {
+                dirty |= self.claude_command_hook(id, frame.pane.as_deref(), sig, now);
+            }
+        }
         let quota_moved = self.on_agy_report(id, &frame, now);
         // Bookkeeping sees the original hook signal. Only the attention
         // reducer needs its child owner. Even a frame with no lead signal
@@ -8593,6 +8601,8 @@ impl Daemon {
             SessionState::Idle { stop_reason: StopReason::Unknown } | SessionState::Sleeping
         ) && rec.unsent.is_none()
             && !self.owed.contains_key(&rec.id)
+            && !rec.ticket_read
+            && !rec.claude_has_prompted
             && never_prompted(rec)
     }
 
@@ -10001,6 +10011,7 @@ impl Daemon {
             .map(|r| r.id)
             .collect();
         for id in &stranded {
+            self.interrupt_claude_compaction(*id);
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == *id) {
                 rec.compacting = false;
             }
@@ -10049,6 +10060,7 @@ impl Daemon {
                 continue;
             }
             self.compaction_clear.remove(&id);
+            self.interrupt_claude_compaction(id);
             let _ = self.observe_signal(id, &Signal::CompactionEnded, now, "screen");
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.compacting = false;
@@ -10577,6 +10589,9 @@ impl Daemon {
                                     }
                                 }
                                 awaits_agy = owed.awaits_agy_command();
+                            }
+                            if pasted {
+                                self.track_claude_command(id);
                             }
                             self.feed.board("daemon", sent_word(&text), Some(ticket));
                             if awaits_agy {
@@ -32737,11 +32752,19 @@ mod crown_checkout_tests {
                 Some(seat),
                 false,
                 false,
+                None,
                 idle_at + INFLIGHT_MS - 1
             )
             .is_none());
-            assert!(crownask::settle_why(receipt, Some(seat), false, false, idle_at + INFLIGHT_MS)
-                .is_some());
+            assert!(crownask::settle_why(
+                receipt,
+                Some(seat),
+                false,
+                false,
+                None,
+                idle_at + INFLIGHT_MS
+            )
+            .is_some());
 
             if command == "/compact" {
                 d.on_hook(hook(
@@ -32765,6 +32788,176 @@ mod crown_checkout_tests {
             assert!(!d.crown_expects.contains_key(&ticket));
             assert!(d.overrun_view(ticket).is_none());
         }
+    }
+
+    #[test]
+    fn claude_maintenance_receipts_follow_each_roads_events() {
+        let mut outcomes = Vec::new();
+        for (road, native) in [(Road::Hooks, false), (Road::Mod, false), (Road::Mod, true)] {
+            for command in ["/clear", "/compact keep the matrix"] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+                let seat = &mut d.board.sessions[0];
+                let (id, ticket) = (seat.id, seat.ticket);
+                seat.pane_key = Some("123:%1".into());
+                seat.road = road;
+                seat.native = native;
+                d.board.tickets.push(queued_person_push_tests::worker_ticket(
+                    ticket,
+                    "IN PROGRESS",
+                    "worker",
+                ));
+                d.queued.clear();
+                d.crown_ask_queued(ticket, ulid::Ulid::new());
+                d.paste_entered(id, ticket, command, Ack::PROMPT, None, true);
+                d.crown_ask_sent(ticket, id, false, Some(command.into()));
+                d.settle_prompt(id, None, false); // first empty composer sample
+                d.settle_crown_asks();
+                let frame = |event: &str, reason: &str| HookFrame {
+                    session: id.to_string(),
+                    pane: Some("123:%1".into()),
+                    road,
+                    event: event.into(),
+                    reason: Some(reason.into()),
+                    payload: serde_json::json!({"trigger":reason}),
+                };
+                let deliver = |d: &mut Daemon, hook| match road {
+                    Road::Hooks => d.on_hook(hook),
+                    Road::Mod => d.on_mod_hook(hook),
+                };
+                if command == "/clear" {
+                    let mut stale = frame("SessionEnd", "clear");
+                    stale.pane = Some("999:%7".into());
+                    deliver(&mut d, stale);
+                    let mut unbound = frame("SessionStart", "clear");
+                    unbound.pane = None;
+                    deliver(&mut d, unbound);
+                    assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
+                    let mut child = frame("SessionEnd", "clear");
+                    child.payload["agent_id"] = "child".into();
+                    deliver(&mut d, child);
+                    assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
+                    if road == Road::Hooks {
+                        deliver(&mut d, frame("SessionStart", "clear"));
+                    }
+                    deliver(&mut d, frame("SessionEnd", "clear"));
+                    if !native {
+                        deliver(&mut d, frame("SessionStart", "clear"));
+                    }
+                } else if !native {
+                    deliver(&mut d, frame("PreCompact", "auto"));
+                    deliver(&mut d, frame("PostCompact", "auto"));
+                    deliver(&mut d, frame("PostCompact", "manual"));
+                    assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
+                    deliver(&mut d, frame("PreCompact", "manual"));
+                    deliver(&mut d, frame("SessionStart", "compact"));
+                    deliver(&mut d, frame("PostCompact", "manual"));
+                }
+                d.settle_crown_asks_at(now_ms() + INFLIGHT_MS + 1);
+                outcomes.push(d.crown_asked_view(ticket).unwrap().status);
+            }
+        }
+        assert_eq!(outcomes, ["taken", "taken", "taken", "taken", "taken", "unknown"]);
+    }
+
+    #[test]
+    fn interrupted_claude_compaction_cannot_credit_a_later_manual_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        let (id, ticket) = (seat.id, seat.ticket);
+        seat.pane_key = Some("123:%1".into());
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(
+            ticket,
+            "IN PROGRESS",
+            "worker",
+        ));
+        d.crown_ask_queued(ticket, ulid::Ulid::new());
+        d.paste_entered(id, ticket, "/compact", Ack::PROMPT, None, true);
+        d.crown_ask_sent(ticket, id, false, Some("/compact".into()));
+        let hook = |event: &str| HookFrame {
+            session: id.to_string(),
+            event: event.into(),
+            reason: None,
+            pane: Some("123:%1".into()),
+            road: Road::Hooks,
+            payload: serde_json::json!({"trigger":"manual"}),
+        };
+        d.on_hook(hook("PreCompact"));
+        d.settle_prompt(id, None, false);
+        d.settle_crown_asks_at(now_ms() + INFLIGHT_MS + 1);
+        assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
+        let first = d.machines[&id].compacting_since().unwrap() + COMPACT_SCREEN_GRACE_MS;
+        for at in [first, first + COMPACT_CLEAR_MS] {
+            d.screens.insert(
+                sid.clone(),
+                (
+                    at,
+                    mesimon_backend_tmux::InputScreen {
+                        lines: vec![
+                            "────────────────────".into(),
+                            "❯ /compact".into(),
+                            "────────────────────".into(),
+                        ],
+                        cursor: None,
+                    },
+                ),
+            );
+            d.settle_compactions(at);
+        }
+        assert!(!d.board.sessions[0].compacting);
+        d.on_hook(hook("PreCompact"));
+        d.on_hook(hook("PostCompact"));
+        d.settle_crown_asks();
+        assert_eq!(d.crown_asked_view(ticket).unwrap().status, "unknown");
+    }
+
+    #[test]
+    fn claude_maintenance_blank_after_a_turn_preserves_the_held_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        let (id, ticket) = (seat.id, seat.ticket);
+        seat.pane_key = Some("123:%1".into());
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(
+            ticket,
+            "IN PROGRESS",
+            "title only",
+        ));
+        let frame = |event: &str, payload| HookFrame {
+            session: id.to_string(),
+            pane: Some("123:%1".into()),
+            road: Road::Hooks,
+            event: event.into(),
+            reason: None,
+            payload,
+        };
+        let mut queued = d.queued.pop().unwrap();
+        queued.by = Some(ulid::Ulid::new());
+        d.on_hook(frame("UserPromptSubmit", serde_json::json!({"prompt":"work"})));
+        d.on_hook(frame("Stop", serde_json::json!({})));
+        let cleared = uuid::Uuid::new_v4();
+        d.on_hook(frame("SessionStart", serde_json::json!({"source":"clear", "session_id":cleared, "transcript_path":dir.path().join(format!("{cleared}.jsonl"))})));
+        if let Some(change) =
+            d.machines.get_mut(&id).unwrap().tick(now_ms() + attention::SETTLE_MS + 1)
+        {
+            d.apply_change(id, &change, None, None);
+        }
+        assert_eq!(d.board.sessions[0].claude_session_id, Some(cleared));
+        assert_eq!(
+            d.board.sessions[0].state,
+            SessionState::Idle { stop_reason: StopReason::Unknown }
+        );
+        d.queued.push(queued.clone());
+        let response = d.prompt_session(ticket, String::new(), true, false, false, false, None);
+        assert!(
+            matches!(response, Response::Err { ref message } if message == "nothing to send"),
+            "{response:?}; queued={}",
+            d.queued.len()
+        );
+        assert_eq!(d.queued[0].by, queued.by);
+        assert_eq!(d.queued[0].text, queued.text);
+        assert!(!d.unprompted_hint(&d.board.sessions[0]));
     }
 
     #[test]

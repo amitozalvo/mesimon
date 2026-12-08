@@ -283,6 +283,20 @@ fn the_crown_s_slash_command_is_typed_into_a_claude_worker_s_box() {
     wait_until(Duration::from_secs(5), "the command's line in the feed", || {
         feed_count(&h, "command_sent", w) == 1
     });
+    let pane = c.record(ws).pane_key.expect("worker's pane");
+    for event in ["PreCompact", "PostCompact"] {
+        hook_send_from_pane(
+            &h.paths.hook_sock(),
+            &ws.to_string(),
+            event,
+            None,
+            Some(&pane),
+            r#"{"trigger":"manual"}"#,
+        );
+    }
+    wait_until(Duration::from_secs(5), "the crown reads its compact receipt", || {
+        read(&mut c, sa, &kw).asked.is_some_and(|a| a.status == "taken")
+    });
     // Words after it take the road's own way: the mod's `submit` on the
     // mod road, which the command never was.
     h.one_turn(&mut c, ws);
