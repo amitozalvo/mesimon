@@ -980,22 +980,6 @@ impl Daemon {
                 self.board.session(session).and_then(|r| r.agy_conversation_id.as_deref())
                     == Some(c)
             });
-        // A person's answer batch is delivered only on the original pane and,
-        // for agy, the asking conversation's first invocation.
-        if frame.pane.as_deref().is_none_or(|p| Some(p) == self.pane_of(session).as_deref()) {
-            let words = match frame.event.as_str() {
-                "UserPromptSubmit" => frame.payload["prompt"].as_str(),
-                crate::agents::agy::PRE_INVOCATION
-                    if original && frame.payload["invocationNum"].as_u64() == Some(0) =>
-                {
-                    frame.payload["lastUserInput"].as_str()
-                }
-                _ => None,
-            };
-            if words.is_some() {
-                self.answer_evidence(session, words, None, false);
-            }
-        }
         let staged = self.owed.get(&session).is_some_and(|o| o.staged_queue.is_some());
         if frame.event != crate::agents::agy::PRE_INVOCATION {
             return !staged && self.ack_owed(session, frame.payload["prompt"].as_str());

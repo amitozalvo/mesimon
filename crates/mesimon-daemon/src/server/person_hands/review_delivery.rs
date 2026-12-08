@@ -1050,7 +1050,7 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
             rec.codex_thread_id = Some("original".into());
         } else if road == "agy" {
             rec.kind = SessionKind::Agy;
-            rec.agy_conversation_id = Some("original".into());
+            rec.agy_conversation_id = Some("a111".into());
         } else if road.ends_with("mod") {
             rec.road = Road::Mod;
             if road == "interrupted mod" {
@@ -1077,6 +1077,15 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
         }
         let first = &batches[0];
         let second = &batches[1];
+        d.park_ask(
+            ticket,
+            QueuedSeat::Pane(sid),
+            "check the proof".into(),
+            Asker::Agent(Ulid::new()),
+            false,
+            false,
+        )
+        .unwrap();
         d.drain_hand_answers();
         assert_eq!(d.hand_workers.get(&sid), Some(&HandWorker::Probe(first.operation)), "{road}");
         let Msg::AnswerProbed(batch, pane, probe) =
@@ -1117,7 +1126,20 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
             assert!(matches!(d.mod_next(sid, None, key, vec!["submit".into()]),
                 Response::ModFrames { frames } if frames.len() == 1));
         }
-        d.answer_evidence(sid, Some(&first.words), None, false);
+        if road == "agy" {
+            let mut frame =
+                crate::server::queued_person_push_tests::prompt_frame(sid, Road::Hooks, "");
+            frame.event = crate::agents::agy::PRE_INVOCATION.into();
+            frame.pane = d.pane_of(sid);
+            frame.payload =
+                json!({"conversationId":"a111", "invocationNum":1, "lastUserInput":first.words});
+            assert!(!d.take_hand_prompt(sid, &frame));
+            frame.payload["invocationNum"] = json!(0);
+            d.on_hook(frame);
+            assert_eq!(d.queued.len(), 1, "the original first invocation keeps the held ask");
+        } else {
+            d.answer_evidence(sid, Some(&first.words), None, false);
+        }
         assert_eq!(member_stamps(&d, ticket, first.operation)[0].2, "waiting");
         if physical {
             assert!(d.hand_input_reserved(sid), "receipt before worker return on {road}");
@@ -1130,6 +1152,12 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
             d.cancel_codex_answer(first);
         }
         assert!(!d.hand_input_reserved(sid), "{road}");
+        if road == "agy" {
+            // The first invocation above started a real turn. The second answer
+            // becomes eligible when the worker finishes it.
+            assert!(!d.ready_for_answer(second));
+            d.board.sessions[0].set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+        }
         assert!(d.ready_for_answer(second), "{road}");
     }
 }
@@ -1446,4 +1474,102 @@ fn merge_during_hand(train: bool) {
     assert!(matches!(d.mod_next(sid, Some(frame), pane.clone(), vec!["submit".into()]),
         Response::ModFrames { frames } if frames.len() == 1 && frames[0]["id"] == notice));
     assert!(matches!(d.mod_next(sid, Some(notice), pane, vec!["submit".into()]), Response::Ok));
+}
+
+#[test]
+fn held_crown_head_allows_a_hand_until_confirmed_for_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, b, _rx) = mod_clarify(dir.path(), false);
+    let sid = b.dest.session;
+    let crown = Ulid::new();
+    d.park_ask(b.ticket, QueuedSeat::Pane(sid), "/clear".into(), Asker::Agent(crown), false, false)
+        .unwrap();
+    assert!(d.ready_for_answer(&b), "a supervised crown ask cannot reserve the composer");
+    d.queued[0].sends = true;
+    d.queued[0].held = Some("agent asked");
+    assert!(d.ready_for_answer(&b), "the question holds even an autonomous ask");
+    d.hand_workers.insert(sid, HandWorker::Probe(b.operation));
+    assert!(matches!(
+        d.confirm_queued_ask(b.ticket, "/clear", false, false, Deliver::Idle),
+        Response::Queued { .. }
+    ));
+    d.finish_answer_probe(b.clone(), d.pane_of(sid), Probe::Native);
+    assert_eq!(member_stamps(&d, b.ticket, b.operation)[0].2, "queued");
+    assert!(!d.ready_for_answer(&b), "confirmed idle send has priority");
+    let head = &mut d.queued[0];
+    head.by = None;
+    head.from_board = Some(peer::FromBoard {
+        name: "peer".into(),
+        path: "/peer".into(),
+        words: "hello".into(),
+        reply: false,
+    });
+    assert!(!d.ready_for_answer(&b), "deliverable peer head");
+    let tail = d.queued[0].clone();
+    d.queued[0].sends = false;
+    d.queued.push(tail);
+    assert!(d.ready_for_answer(&b), "the deliverable peer tail must wait for its head");
+    d.queued[0].from_board = None;
+    d.queued[0].held = Some("agent asked");
+    assert!(!d.ready_for_answer(&b), "a person's held words keep priority");
+}
+
+#[test]
+fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
+    for road in [
+        "entered first",
+        "prompt first",
+        "native entered first",
+        "native prompt first",
+        "hooks paste",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, b, _rx) = mod_clarify(dir.path(), false);
+        let sid = b.dest.session;
+        if road.starts_with("native") {
+            d.board.sessions[0].native = true;
+            d.board.sessions[0].argv.push("--settings".into());
+        }
+        let key = d.pane_of(sid);
+        let mut prompt =
+            crate::server::queued_person_push_tests::prompt_frame(sid, Road::Mod, &b.words);
+        prompt.pane = key.clone();
+        let frame = if road == "hooks paste" {
+            d.board.sessions[0].road = Road::Hooks;
+            prompt.road = Road::Hooks;
+            prompt.payload["prompt"] =
+                json!(format!("<pasted_content id=x>\n{}\n</pasted_content>", b.words));
+            d.answer_probed(b.clone(), key, Probe::Pane("%1".into()));
+            None
+        } else {
+            Some(take_hand_submit(&mut d, &b))
+        };
+        d.park_ask(
+            b.ticket,
+            QueuedSeat::Pane(sid),
+            "review the proof".into(),
+            Asker::Agent(Ulid::new()),
+            false,
+            false,
+        )
+        .unwrap();
+        if road.ends_with("entered first") {
+            hand_submit_report(&mut d, sid, frame.as_ref().unwrap(), "entered");
+        }
+        let submit_prompt = |d: &mut Daemon| {
+            if prompt.road == Road::Mod {
+                d.on_mod_hook(prompt.clone());
+            } else {
+                d.on_hook(prompt.clone());
+            }
+        };
+        submit_prompt(&mut d);
+        if road.ends_with("prompt first") {
+            hand_submit_report(&mut d, sid, frame.as_ref().unwrap(), "entered");
+        }
+        assert_eq!(member_stamps(&d, b.ticket, b.operation)[0].2, "waiting", "{road}");
+        assert_eq!(d.queued.len(), 1, "{road}");
+        submit_prompt(&mut d);
+        assert!(d.queued.is_empty(), "identical personal prompt on {road}");
+    }
 }

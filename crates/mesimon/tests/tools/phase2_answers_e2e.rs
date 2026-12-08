@@ -173,7 +173,7 @@ fn retry_across_restart_before_and_after_pane_io_needs_correlated_evidence_or_ex
         "UserPromptSubmit",
         None,
         Some(&pane),
-        &json!({"prompt":sent}).to_string(),
+        &json!({"prompt":format!("<pasted_content id=1>\n{sent}\n</pasted_content>")}).to_string(),
     );
     wait_until(Duration::from_secs(8), "matching native receipt", || {
         status(&mut s, &id)["status"] == "waiting"

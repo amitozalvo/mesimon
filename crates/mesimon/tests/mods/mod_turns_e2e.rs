@@ -671,6 +671,14 @@ fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_o
         );
         h["id"].as_str().unwrap().to_owned()
     });
+    let crown_ticket = c.create_ticket("Coordinate exports");
+    let crown = spawn(&mut c, crown_ticket, false);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_ticket }), Response::Ok));
+    let key = c.board().ticket(ticket).unwrap().short_key.clone();
+    let ask = c.crown_ask(crown, &key, "/clear", mesimon_core::command::Deliver::Idle, None);
+    let Response::AgentAsked { held_for_person: true, asked: Some(original), .. } = ask else {
+        panic!("expected held crown ask: {ask:?}");
+    };
     let op = uuid::Uuid::new_v4();
     let wire = json!({"cmd":"send_hand_answers","ticket":ticket,"operation":op,
         "answers":[{"id":a,"kind":"answer","revision":1,"text":"Integer cents"},
@@ -688,6 +696,35 @@ fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_o
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0]["text"], "Integer cents\nInvoice number");
     assert_eq!(serde_json::to_value(c.request(submit())).unwrap(), receipt);
+    wait_until(Duration::from_secs(8), "entered closes both answered hands", || {
+        c.board().ticket(ticket).unwrap().closed_hands.len() == 2
+    });
+    let pane = c.board().session(sid).unwrap().pane_key.clone().unwrap();
+    let prompt = || {
+        hook_send_from_pane(
+            &h.paths.hook_sock(),
+            &sid.to_string(),
+            "UserPromptSubmit",
+            None,
+            Some(&pane),
+            &json!({"prompt": batch[0]["text"]}).to_string(),
+        )
+    };
+    prompt();
+    c.await_state(sid, "answer starts a turn", |s| *s == SessionState::Running);
+    let pending = pending_of(&mut c, Some(ticket));
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].text.as_deref(), Some("/clear"));
+    let held = c.agent_read(crown, &key).unwrap().asked.unwrap();
+    assert_eq!(held.ask, original.ask);
+    assert_eq!((held.status.as_str(), held.by.as_str()), ("queued", ""));
+    prompt();
+    wait_until(Duration::from_secs(8), "same words typed by hand drop the ask", || {
+        pending_of(&mut c, Some(ticket)).is_empty()
+    });
+    let dropped = c.agent_read(crown, &key).unwrap().asked.unwrap();
+    assert_eq!(dropped.ask, original.ask);
+    assert_eq!((dropped.status.as_str(), dropped.by.as_str()), ("dropped", "person"));
     let view = shim.call_ok("get_ticket", json!({}));
     let active: Vec<_> = view["open_hands"]
         .as_array()

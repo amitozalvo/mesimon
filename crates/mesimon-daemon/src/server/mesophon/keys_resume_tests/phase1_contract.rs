@@ -721,6 +721,15 @@ fn hand_v2_original_conversation_receives_each_reply_once() {
             let h = &d.board.ticket(t).unwrap().open_hands[0];
             assert_eq!(d.paired_hand_actions(t, h), &["done", "answer", "clarify"]);
         }
+        d.park_ask(
+            t,
+            QueuedSeat::Pane(sid),
+            "check the proof".into(),
+            Asker::Agent(ulid::Ulid::new()),
+            false,
+            false,
+        )
+        .unwrap();
         let mut req = answer_hand(t, "h", mode, words);
         if let Some(note) = note {
             req["input"]["note"] = json!(note);

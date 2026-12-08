@@ -16,6 +16,14 @@ pub(in crate::server) struct Batch {
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
 }
+pub(in crate::server) struct HandPrompt {
+    batch: Batch,
+    sent: Instant,
+    frame: Option<String>,
+}
+
+const ANSWER_WINDOW: Duration = Duration::from_secs(30);
+
 /// Only the writer transfers a live seat between these input stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::server) enum HandWorker {
@@ -122,6 +130,9 @@ impl Daemon {
         }
         if saved && from == "sending" && to != "sending" {
             self.awaiting_hand_input.remove(&b.operation);
+            if to != "received" {
+                self.hand_prompts.retain(|p| p.batch.operation != b.operation);
+            }
         }
         saved
     }
@@ -231,10 +242,11 @@ impl Daemon {
         h.details.revision += 1;
         if self.save_person_hands(b.ticket, hands).is_ok() {
             self.awaiting_hand_input.remove(&b.operation);
+            self.hand_prompts.retain(|p| p.batch.operation != b.operation);
         }
     }
     fn answer_in_window(&self, op: Uuid) -> bool {
-        self.answer_attempts.get(&op).is_some_and(|when| when.elapsed() < Duration::from_secs(30))
+        self.answer_attempts.get(&op).is_some_and(|when| when.elapsed() < ANSWER_WINDOW)
     }
 
     pub(in crate::server) fn hand_input_allowed(&self, ticket: Ulid, op: Uuid) -> bool {
@@ -324,11 +336,20 @@ impl Daemon {
                     && !s.agy_starting()
                     && !s.on_agy_sign_in()
             })
-            && !self.queued.iter().any(|q| q.ticket == b.ticket)
+            && self.queued.iter().find(|q| q.ticket == b.ticket).is_none_or(|head| {
+                (head.by.is_some() || head.from_board.is_some()) && head.held_for_person()
+            })
             && self.control_dialog_request(id).is_none()
     }
 
     pub(in crate::server) fn drain_hand_answers(&mut self) {
+        self.hand_prompts.retain(|p| {
+            p.sent.elapsed() < ANSWER_WINDOW
+                && self
+                    .board
+                    .session(p.batch.dest.session)
+                    .is_some_and(|s| s.pane_key == p.batch.pane)
+        });
         let mut occupied = std::collections::HashSet::new();
         for (t, op, _) in self.answer_operations("sending") {
             let Some(b) = self.batch(t, op) else { continue };
@@ -470,7 +491,12 @@ impl Daemon {
         }
     }
 
-    pub(in crate::server) fn answer_probed(&mut self, b: Batch, key: Option<String>, probe: Probe) {
+    pub(in crate::server) fn answer_probed(
+        &mut self,
+        mut b: Batch,
+        key: Option<String>,
+        probe: Probe,
+    ) {
         if !self.batch_at(b.ticket, b.operation, "queued") {
             return;
         }
@@ -513,7 +539,9 @@ impl Daemon {
         if count == 0 || self.save_person_hands(b.ticket, hands).is_err() {
             return;
         }
-        self.answer_attempts.insert(b.operation, Instant::now());
+        let sent = Instant::now();
+        self.answer_attempts.insert(b.operation, sent);
+        b.pane.clone_from(&key);
         if b.origin.is_some() {
             self.awaiting_hand_input.insert(b.operation);
         }
@@ -524,6 +552,8 @@ impl Daemon {
                 self.mod_enqueue_guarded(id, ModCommand::Submit { text: b.words.clone() }, guard);
             if !self.set_batch(&b, "sending", "sending", Some(&frame)) {
                 self.mod_unqueue(id, &frame);
+            } else {
+                self.hand_prompts.push(HandPrompt { batch: b, sent, frame: Some(frame) });
             }
         } else if rec.kind == SessionKind::Codex {
             let Probe::Pane(pane) = probe else { unreachable!() };
@@ -539,6 +569,7 @@ impl Daemon {
             let guarded = b.origin.is_some();
             let sid = rec.sid16();
             let kind = rec.kind;
+            self.hand_prompts.push(HandPrompt { batch: b.clone(), sent, frame: None });
             self.supersede_claude_command(id);
             self.hand_workers.insert(id, HandWorker::Paste(b.operation));
             answer_worker(tx.clone(), Msg::AnswerPasted(b.clone(), false), move || {
@@ -699,6 +730,51 @@ impl Daemon {
         let status = if refused { "queued" } else { "delivery_unknown" };
         if self.set_batch(&b, "sending", status, None) {
             self.answer_attempts.remove(&op);
+        }
+        true
+    }
+
+    /// A ModSubmit report and its independent prompt hook can arrive in either order.
+    /// After entered, only prompt attribution remains. The next identical manual
+    /// prompt must be heard as the person's once this receipt has been consumed.
+    pub(in crate::server) fn take_hand_prompt(&mut self, id: Uuid, frame: &HookFrame) -> bool {
+        if frame.pane != self.pane_of(id) {
+            return false;
+        }
+        let words = match frame.event.as_str() {
+            "UserPromptSubmit" => frame.payload["prompt"].as_str(),
+            crate::agents::agy::PRE_INVOCATION
+                if frame.pane.is_some()
+                    && frame.payload["invocationNum"].as_u64() == Some(0)
+                    && crate::agents::agy::frame_conversation(frame).is_some_and(|c| {
+                        self.board.session(id).and_then(|s| s.agy_conversation_id.as_deref())
+                            == Some(c)
+                    }) =>
+            {
+                frame.payload["lastUserInput"].as_str()
+            }
+            _ => None,
+        };
+        let Some(words) = words else { return false };
+        let pasted =
+            (self.session_kind(id) == SessionKind::Claude).then(|| pasted_content(words)).flatten();
+        let Some(i) = self.hand_prompts.iter().position(|p| {
+            let b = &p.batch;
+            b.dest.session == id
+                && b.pane == frame.pane
+                && p.sent.elapsed() < ANSWER_WINDOW
+                && (words == b.words || pasted == Some(b.words.as_str()))
+                && self.asker_available(b)
+                && !self.awaiting_hand_input.contains(&b.operation)
+                && p.frame.as_ref().is_none_or(|fid| self.mod_frame_handed(id, fid))
+        }) else {
+            return false;
+        };
+        let b = self.hand_prompts.remove(i).batch;
+        if self.batch_at(b.ticket, b.operation, "sending")
+            && self.set_batch(&b, "sending", "received", None)
+        {
+            self.answer_attempts.remove(&b.operation);
         }
         true
     }

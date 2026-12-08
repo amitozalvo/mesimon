@@ -62127,3 +62127,21 @@ An empty last page ending at zero could also open publication. Both paths now re
 a positive cursor to finish catch-up. A rolled-back head still retries retained records,
 but only an equal, positive head or a final page with a positive next cursor can confirm
 the columns scan. The zero-head and empty-page regressions both failed on `f55d0e9a`.
+
+## A hand answer beside a held crown ask (T-1821)
+
+The verifier saw the same stall on c8f36b92 and 3fc5adcf. Dropping the crown's
+waiting `/clear` released the person's step report. Hand readiness had treated
+every queued ask on the ticket as a claim on the composer. It now checks the
+first entry, the one the queue drain can act on. Crown and linked-board words
+held for a person let the hand answer through, including an autonomous ask
+held on a question. Confirming that ask for idle gives it priority again.
+
+Letting the answer dispatch exposed a second failure. On Claude and agy its
+own prompt could drop the crown's words as if the person had typed ahead. A
+one-shot receipt binds the dispatched text to its operation, conversation and
+pane within the hand's existing delivery window. It recognizes Claude's paste
+envelope and survives a mod's entered report arriving before its prompt.
+The next identical manual prompt follows the ordinary typed-prompt rule.
+Codex already attributes the answer through its parked delivery. Neither the
+contents of the held ask nor maintenance-command settlement explains the stall.

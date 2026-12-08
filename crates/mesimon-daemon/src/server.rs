@@ -1270,6 +1270,7 @@ pub struct Daemon {
     wake_sample: Option<uuid::Uuid>,
     /// A sample begun before the crown's hand worker finished can still show an empty box.
     crown_hand_sample: Option<(uuid::Uuid, u64)>,
+    hand_prompts: Vec<person_hands::delivery::HandPrompt>,
     answer_attempts: HashMap<uuid::Uuid, Instant>,
     /// Paired operations which have not crossed a provider input edge this boot.
     awaiting_hand_input: std::collections::HashSet<uuid::Uuid>,
@@ -2808,6 +2809,7 @@ impl Daemon {
             hand_workers: Default::default(),
             wake_sample: None,
             crown_hand_sample: None,
+            hand_prompts: Vec::new(),
             answer_attempts: Default::default(),
             awaiting_hand_input: Default::default(),
             crown_wake_entering: Default::default(),
@@ -8015,7 +8017,9 @@ impl Daemon {
                     // A wake the person sent on with their own lines
                     // (T-1588) is their prompt as well: the reads below
                     // that stand for a person take it.
-                    if agy_wake == Some(crownwake::AgyReceipt::Alone) {
+                    if agy_wake == Some(crownwake::AgyReceipt::Alone)
+                        || self.take_hand_prompt(id, &frame)
+                    {
                         automatic_prompt = true;
                     } else if let Some(delivery) = self.take_board_prompt(id, words) {
                         automatic_prompt = true;
