@@ -1150,6 +1150,7 @@ fn tag_proposal_stamp_sheet_and_grace_wearer() {
     let mut b = bed();
     let seen = b.d.setup_stamp();
     b.d.board.register_tag(2, "FIRST").unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
     let changes = json!([{"tag":{"name":"QA","group":2}}]);
     err(&b.propose_seen(changes.clone(), Some(seen), None), "setup changed");
     let id = b.propose(changes)["id"].as_str().unwrap().to_string();
@@ -1192,6 +1193,7 @@ fn retried_apply_can_undo_only_the_tag_its_earlier_write_created() {
     b.d.board.register_tag(2, "OWN").unwrap();
     b.d.board.tags.last_mut().unwrap().proposal = Some(id.parse().unwrap());
     b.d.board.register_tag(2, "OTHER").unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
     assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
     assert_eq!(b.file(&id).outcome.unwrap().written, Some(vec![0]));
     b.answer_delivered(&id);
@@ -1316,10 +1318,10 @@ fn paired_principal() -> Principal {
 }
 
 #[test]
-fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_columns_toml_edits_are_observed()
+fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight_without_adoption()
 {
     // (a) Held-at-review: column setting moved before review, open CROWN.md still applies,
-    // and TUI vs phone counts and kept keys match.
+    // and TUI vs phone counts and sheet.keep keys match.
     let mut b = bed();
     let id = b
         .propose(json!([
@@ -1341,19 +1343,12 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
     let tui_keep = proposal::keep_flags(&f.proposal, &w, &pending);
     let tui_plan = proposal::plan(&f.proposal, &tui_keep, &w);
     assert_eq!(proposal::counts(&f.proposal, &tui_plan, &pending), (1, 0, 1, 0));
-    let phone_keep: Vec<String> = sheet
-        .groups
-        .iter()
-        .flat_map(|g| &g.rows)
-        .filter(|r| r.tick == "kept")
-        .map(|r| r.key.clone())
-        .collect();
     let tui_keep_keys: Vec<String> = (0..f.proposal.changes.len())
         .filter(|&i| tui_keep[i])
         .map(|i| f.proposal.key(i))
         .collect();
-    assert_eq!(phone_keep, tui_keep_keys);
-    assert_eq!(phone_keep, vec![f.proposal.key(1)]);
+    assert_eq!(sheet.keep, tui_keep_keys);
+    assert_eq!(sheet.keep, vec![f.proposal.key(1)]);
 
     let applied = val(b.d.apply_proposal_as(
         &paired_principal(),
@@ -1363,7 +1358,7 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         rev,
         &sheet.digest,
         Some(&sheet.review_stamp),
-        phone_keep,
+        sheet.keep.clone(),
         Some("Doc only".into()),
         Uuid::new_v4(),
     ));
@@ -1374,7 +1369,7 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         Some("REVIEW")
     );
 
-    // (b) Became held AFTER review via direct `columns.toml` edit on disk: whole Apply refuses
+    // (b) Became held AFTER review via daemon/TUI column change: whole Apply refuses
     // preserving both CROWN.md and columns.toml.
     let mut b2 = bed();
     let id2 = b2
@@ -1386,12 +1381,8 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         .unwrap()
         .to_string();
     let (rev2, sheet2, _) = sheet_of(&mut b2, &id2);
-    let keep2: Vec<String> =
-        sheet2.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
-    // Direct edit to `columns.toml` on disk (bypassing `b2.d.board` and `columns_written`).
-    let mut external = b2.d.board.clone();
-    external.column_mut("TODO").unwrap().settings.on_merged = Some("REVIEW".into());
-    store::save_columns(&b2.d.paths, &external).unwrap();
+    b2.d.board.column_mut("TODO").unwrap().settings.on_merged = Some("REVIEW".into());
+    store::save_columns(&b2.d.paths, &b2.d.board).unwrap();
     let cols_before = columns_file(&b2);
 
     let refused = val(b2.d.apply_proposal_as(
@@ -1402,12 +1393,11 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         rev2,
         &sheet2.digest,
         Some(&sheet2.review_stamp),
-        keep2.clone(),
+        sheet2.keep.clone(),
         None,
         Uuid::new_v4(),
     ));
     err(&refused, "changed since it was shown");
-    // Even without review_stamp (local TUI path), refresh_setup catches the direct columns.toml edit.
     let local_refused = val(b2.d.apply_proposal_as(
         &Principal::Local,
         None,
@@ -1416,7 +1406,7 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         rev2,
         &sheet2.digest,
         None,
-        keep2,
+        sheet2.keep.clone(),
         None,
         Uuid::new_v4(),
     ));
@@ -1424,27 +1414,30 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
     assert!(board_doc(&b2).is_none());
     assert_eq!(columns_file(&b2), cols_before);
 
-    // (c) Direct edit to an UNRELATED field in `columns.toml` on disk survives Apply,
-    // and malformed `columns.toml` refuses whole before writing CROWN.md.
+    // (c) Direct edit to `columns.toml` on disk (`crown_budget = 7`, `description`) — even
+    // when `columns_written` is still empty since boot — is NEVER adopted into `d.board` and
+    // refuses column writes in `preflight` until a restart, before writing CROWN.md!
     let mut b3 = bed();
+    assert!(b3.d.columns_written.is_empty(), "boot baseline starts with empty columns_written");
+    let orig_budget3 = b3.d.board.crown_budget;
     let id3 = b3
         .propose(json!([
             { "column": "TODO", "set": { "on_merged": "DONE" } },
-            { "crown_doc": "board", "text": "# Unrelated survives\n", "base": "absent" },
+            { "crown_doc": "board", "text": "# Never written on drift\n", "base": "absent" },
         ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
     let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
-    let keep3: Vec<String> =
-        sheet3.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
+    assert!(b3.d.columns_written.is_empty(), "reading a sheet must not seed or mutate columns_written");
+
     let mut external3 = b3.d.board.clone();
     external3.crown_budget = 7;
     external3.column_mut("TODO").unwrap().settings.description = Some("Direct disk note".into());
     store::save_columns(&b3.d.paths, &external3).unwrap();
+    let drifted_cols = columns_file(&b3);
 
-    // First corrupt columns.toml: Apply refuses before writing CROWN.md!
-    let valid_cols = columns_file(&b3);
+    // Malformed `columns.toml` refuses whole before writing CROWN.md.
     let cols_path = b3.d.paths.board_dir.join("board/columns.toml");
     std::fs::write(&cols_path, "not valid = [[[ toml").unwrap();
     let bad_cols = val(b3.d.apply_proposal_as(
@@ -1455,16 +1448,17 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         rev3,
         &sheet3.digest,
         Some(&sheet3.review_stamp),
-        keep3.clone(),
+        sheet3.keep.clone(),
         None,
         Uuid::new_v4(),
     ));
-    err(&bad_cols, "columns.toml could not be read");
+    err(&bad_cols, "columns.toml could not be read and is being preserved");
     assert!(board_doc(&b3).is_none(), "CROWN.md must not be written when columns.toml is corrupt");
 
-    // Restore valid edited columns.toml: Apply lands and preserves the unrelated edits!
-    std::fs::write(&cols_path, &valid_cols).unwrap();
-    let ok3 = val(b3.d.apply_proposal_as(
+    // Valid externally edited `columns.toml` (`crown_budget = 7`) ALSO refuses in `preflight`
+    // and leaves `d.board`, `CROWN.md`, and `columns.toml` untouched!
+    std::fs::write(&cols_path, &drifted_cols).unwrap();
+    let drift_refused = val(b3.d.apply_proposal_as(
         &paired_principal(),
         Some(paired_origin()),
         b3.crown,
@@ -1472,22 +1466,91 @@ fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_col
         rev3,
         &sheet3.digest,
         Some(&sheet3.review_stamp),
-        keep3,
+        sheet3.keep.clone(),
         None,
         Uuid::new_v4(),
     ));
-    assert_eq!(ok3["resp"], "hand_receipt", "{ok3}");
-    assert_eq!(board_doc(&b3).as_deref(), Some("# Unrelated survives\n"));
-    let reloaded = store::load(&b3.d.paths).unwrap();
-    assert_eq!(reloaded.board.crown_budget, 7);
-    assert_eq!(
-        reloaded.board.column("TODO").unwrap().settings.description.as_deref(),
-        Some("Direct disk note")
+    err(&drift_refused, "columns.toml changed on disk since this daemon started");
+    let local_drift_refused = val(b3.d.apply_proposal_as(
+        &Principal::Local,
+        None,
+        b3.crown,
+        &id3,
+        rev3,
+        &sheet3.digest,
+        None,
+        sheet3.keep,
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&local_drift_refused, "columns.toml changed on disk since this daemon started");
+    assert_eq!(b3.d.board.crown_budget, orig_budget3, "crown_budget must never be adopted from disk");
+    assert!(b3.d.board.column("TODO").unwrap().settings.description.is_none());
+    assert!(b3.d.board.column("TODO").unwrap().settings.on_merged.is_none());
+    assert!(board_doc(&b3).is_none(), "CROWN.md must not be written when preflight refuses drift");
+    assert_eq!(columns_file(&b3), drifted_cols, "on-disk columns.toml must be preserved untouched");
+
+    // (d) Crown writes `.mesimon/board/columns.toml` (`crown_mode = autonomous`, `crown_budget = 7`),
+    // then calls `propose_change`: neither `propose_change` nor sheet/diff reads ever adopt it!
+    let mut b4 = bed();
+    let orig_mode4 = b4.d.board.crown_mode;
+    let orig_budget4 = b4.d.board.crown_budget;
+    let mut planted = b4.d.board.clone();
+    planted.crown_mode = mesimon_core::board::CrownMode::Autonomous;
+    planted.crown_budget = 7;
+    store::save_columns(&b4.d.paths, &planted).unwrap();
+
+    let stale_propose = b4.propose_seen(
+        json!([{ "column": "TODO", "set": { "on_merged": "DONE" } }]),
+        Some("stale-seen".into()),
+        None,
     );
-    assert_eq!(
-        reloaded.board.column("TODO").unwrap().settings.on_merged.as_deref(),
-        Some("DONE")
-    );
+    err(&stale_propose, "setup changed since it was read");
+    assert_eq!(b4.d.board.crown_mode, orig_mode4, "propose_change must never adopt columns.toml");
+    assert_eq!(b4.d.board.crown_budget, orig_budget4);
+
+    let id4 = b4
+        .propose(json!([
+            { "column": "TODO", "set": { "on_merged": "DONE" } },
+            { "crown_doc": "board", "text": "# Crown rules\n", "base": "absent" },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(b4.d.board.crown_mode, orig_mode4);
+    assert_eq!(b4.d.board.crown_budget, orig_budget4);
+    let (rev4, sheet4, _) = sheet_of(&mut b4, &id4);
+    let _ = b4
+        .d
+        .proposal_diff_page(
+            b4.crown,
+            &id4,
+            rev4,
+            &sheet4.digest,
+            sheet4.groups[1].doc_rev.as_deref().unwrap(),
+            &sheet4.groups[1].rows[0].key,
+            0,
+        )
+        .unwrap();
+    assert_eq!(b4.d.board.crown_mode, orig_mode4, "sheet and diff reads must never adopt columns.toml");
+    assert_eq!(b4.d.board.crown_budget, orig_budget4);
+
+    let apply4 = val(b4.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b4.crown,
+        &id4,
+        rev4,
+        &sheet4.digest,
+        Some(&sheet4.review_stamp),
+        sheet4.keep,
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&apply4, "columns.toml changed on disk since this daemon started");
+    assert_eq!(b4.d.board.crown_mode, orig_mode4);
+    assert_eq!(b4.d.board.crown_budget, orig_budget4);
+    assert!(board_doc(&b4).is_none());
 }
 
 #[test]

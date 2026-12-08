@@ -79,7 +79,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         phone.features
     );
 
-    // Crown proposes a 4-change setup proposal including Board CROWN.md.
+    // Crown proposes a 5-change setup proposal where REVIEW -> QA depends on new column QA.
     let starter_doc = "# Starter\n";
     std::fs::write(d.paths.board_crown_file(), starter_doc).unwrap();
     d.crown_docs.refresh_all(&d.paths);
@@ -93,6 +93,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
             changes: vec![
                 json!({ "tag": { "name": "QA", "group": 2 } }),
                 json!({ "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" } }),
+                json!({ "column": "REVIEW", "set": { "on_merged": "QA" } }),
                 json!({ "crown_doc": "board", "text": "# Board QA\n- verify first\n", "base": starter_rev }),
             ],
             seen: Some(seen),
@@ -109,7 +110,20 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     assert_eq!(pre_hands.len(), 1);
     assert_eq!(pre_hands[0]["setup"], true);
 
-    // Negative control 1: nonlocal socket envelope with Principal::Paired is refused at server.rs!
+    // Read real sheet first so socket and agent negative controls carry a valid digest & keep set!
+    let read_reply = phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    assert_eq!(read_reply["result"], "proposal", "{read_reply}");
+    let digest = read_reply["sheet"]["digest"].as_str().unwrap().to_string();
+    let initial_keep: Vec<String> = read_reply["sheet"]["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(initial_keep.len(), 5, "{read_reply}");
+
+    // Negative control 1: nonlocal socket envelope with Principal::Paired and valid digest/keep
+    // is refused specifically by the socket nonlocal-principal guard!
     let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     let stream = std::sync::Arc::new(std::sync::Mutex::new(stream));
     let socket_refused = d.handle(
@@ -119,17 +133,26 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
                 ticket: t,
                 hand: hand_id.clone(),
                 revision,
-                digest: "x".into(),
-                keep: vec!["tag:2:QA".into()],
+                digest: digest.clone(),
+                keep: initial_keep.clone(),
                 note: None,
                 operation: uuid::Uuid::new_v4(),
             },
         },
         &stream,
     );
-    assert!(matches!(socket_refused, Response::Err { .. }), "{socket_refused:?}");
+    match socket_refused {
+        Response::Err { message } => {
+            assert!(
+                message.contains("remote identities cannot be claimed by a local client"),
+                "{message}"
+            );
+        }
+        other => panic!("expected nonlocal refusal, got {other:?}"),
+    }
+    assert!(d.board.column("QA").is_none());
 
-    // Negative control 2: crown Agent cannot call ApplySetup.
+    // Negative control 2: crown Agent with valid digest/keep is refused by `authorize`!
     let agent_refused = d.handle(
         crate::server::Envelope {
             principal: Principal::Agent { session: s },
@@ -137,21 +160,25 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
                 ticket: t,
                 hand: hand_id.clone(),
                 revision,
-                digest: "x".into(),
-                keep: vec!["tag:2:QA".into()],
+                digest: digest.clone(),
+                keep: initial_keep,
                 note: None,
                 operation: uuid::Uuid::new_v4(),
             },
         },
         &stream,
     );
-    assert!(matches!(agent_refused, Response::Err { .. }), "{agent_refused:?}");
+    match agent_refused {
+        Response::Err { message } => {
+            assert!(message.contains("not available to an agent session"), "{message}");
+        }
+        other => panic!("expected agent denial, got {other:?}"),
+    }
+    assert!(d.board.column("QA").is_none());
 
-    // Positive read + skip toggle on group 0 (tag QA).
-    let read_reply = phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
-    assert_eq!(read_reply["result"], "proposal", "{read_reply}");
-    let digest = read_reply["sheet"]["digest"].as_str().unwrap().to_string();
-
+    // B2 on the real phone road: skip parent group 1 (`New column QA`), turning dependent child
+    // group 2 (`REVIEW · Branch merged → QA`) into `tick == "blocked"` (`needs change 2`), while
+    // `sheet["keep"]` echoes the host's keep flags (including the blocked dependent child).
     let toggled = phone.send(
         &mut d,
         json!({
@@ -161,23 +188,31 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
             "revision": revision,
             "digest": digest,
             "expected_skipped": [],
-            "target": { "kind": "group", "group": 0 },
+            "target": { "kind": "group", "group": 1 },
             "skip": true,
         }),
     );
     assert_eq!(toggled["result"], "proposal", "{toggled}");
-    assert_eq!(toggled["sheet"]["counts"]["applied"], 3);
-    assert_eq!(toggled["sheet"]["counts"]["skipped"], 1);
+    assert_eq!(toggled["sheet"]["counts"]["applied"], 2, "{toggled}");
+    assert_eq!(toggled["sheet"]["counts"]["skipped"], 3, "{toggled}");
+    let review_row = &toggled["sheet"]["groups"][2]["rows"][0];
+    assert_eq!(review_row["tick"], "needs", "{toggled}");
+    assert_eq!(review_row["status"], "needs change 2", "{toggled}");
     let review_stamp = toggled["sheet"]["review_stamp"].as_str().unwrap().to_string();
-    let keep: Vec<String> = toggled["sheet"]["groups"]
+    let skipped_now: Vec<String> = toggled["sheet"]["skipped"]
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|g| g["rows"].as_array().unwrap())
-        .filter(|r| r["tick"] == "kept")
-        .map(|r| r["key"].as_str().unwrap().to_string())
+        .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    assert_eq!(keep.len(), 3);
+    let keep: Vec<String> = toggled["sheet"]["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(keep.len(), 3, "sheet.keep includes tag QA, blocked REVIEW child, and CROWN.md");
+    assert!(keep.contains(&review_row["key"].as_str().unwrap().to_string()));
 
     // Notes endpoint marks `crown:board` proposed and `crown:global` not proposed.
     let notes = phone.send(&mut d, json!({"op": "notes", "ticket": t}));
@@ -189,7 +224,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         .unwrap();
     assert_eq!(board_note["proposed"], true, "{notes}");
 
-    // Negative control 3: viewer role on a shared board refuses Apply, Skips and Clarify.
+    // Negative control 3: viewer role on a shared board refuses Skips, Clarify, and Apply!
     let viewer = crate::team::state::TeamState::new(
         mesimon_team::crypto::BoardId::random(),
         mesimon_team::wire::Role::Viewer,
@@ -197,6 +232,33 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         "Amit".into(),
     );
     *d.team_state_for_test() = Some(viewer);
+    let viewer_sheet = phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    assert!(!viewer_sheet["sheet"]["can_decide"].as_bool().unwrap_or(false), "{viewer_sheet}");
+    assert!(!viewer_sheet["sheet"]["can_clarify"].as_bool().unwrap_or(false), "{viewer_sheet}");
+    let viewer_skips = phone.send(
+        &mut d,
+        json!({
+            "op": "proposal_skips",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "expected_skipped": skipped_now,
+            "target": { "kind": "group", "group": 0 },
+            "skip": true,
+        }),
+    );
+    assert_eq!(viewer_skips["result"], "rejected", "{viewer_skips}");
+    let viewer_clarify = phone.send(
+        &mut d,
+        json!({
+            "op": "answer_hand",
+            "ticket": t,
+            "operation": uuid::Uuid::new_v4(),
+            "input": { "id": hand_id, "revision": revision, "kind": "clarify", "text": "Why QA?" },
+        }),
+    );
+    assert_eq!(viewer_clarify["result"], "rejected", "{viewer_clarify}");
     let viewer_refused = phone.send(
         &mut d,
         json!({
@@ -211,6 +273,161 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         }),
     );
     assert_eq!(viewer_refused["result"], "rejected", "{viewer_refused}");
+    *d.team_state_for_test() = None;
+
+    // Negative control 3b: non-holder host (sibling computer `Desk` holds `t` on the seat plane)
+    // and contributor shared-column board refuse on the phone road!
+    let desk = DeviceKeys::generate();
+    let control_board = d.control.stored.as_ref().unwrap().board;
+    let host_id = d.control.stored.as_ref().unwrap().host;
+    let phone_id = d.control.stored.as_ref().unwrap().grants[0].device;
+    let host_pub = d.control.keys.as_ref().unwrap().public();
+    let team_board = mesimon_team::crypto::BoardId::random();
+    let credential = mesimon_team::wire::Credential::generate();
+    let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
+    let prev_device = d.team.device().cloned();
+    let prev_identity = d.control.identity.clone();
+    d.team.set_device(Some(crate::team::device::DeviceFile {
+        seed: mesimon_team::hex::encode(d.control.keys.as_ref().unwrap().seed()),
+        credential: Some(credential.clone()),
+        ..crate::team::device::DeviceFile::fresh("Studio".into(), relay)
+    }));
+    d.control.identity = Some(mesimon_team::hex::encode(&credential.hash()));
+    let mut seat_state = crate::team::state::TeamState::new(
+        team_board,
+        mesimon_team::wire::Role::Owner,
+        false,
+        "Amit".into(),
+    );
+    seat_state.verified_owner = Some(host_id.to_hex());
+    seat_state.verified_owners.insert(host_id.to_hex(), host_pub);
+    seat_state.verified_owners.insert(desk.id().to_hex(), desk.public());
+    seat_state.seat_presence.insert(
+        desk.id().to_hex(),
+        mesimon_core::team::SharedSeatPresence {
+            host: desk.id().to_hex(),
+            display_name: "Desk".into(),
+            at_ms: crate::team::seat_plane::now_ms(),
+            tickets: vec![mesimon_core::team::SharedSeatRun {
+                ticket: t,
+                state: "working".into(),
+                since_ms: u64::MAX / 2,
+                ..Default::default()
+            }],
+            overflow: false,
+        },
+    );
+    *d.team_state_for_test() = Some(seat_state);
+    assert!(!d.holds_hand_ticket(t), "sibling Desk owns ticket t");
+
+    // While the seat publish is held (`!d.control_live()`), proposal mutations refuse as held/revoked.
+    let held_seat_apply = phone.send(
+        &mut d,
+        json!({
+            "op": "apply_proposal",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "review_stamp": review_stamp,
+            "keep": keep,
+            "operation": uuid::Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(held_seat_apply["result"], "revoked", "{held_seat_apply}");
+
+    // Once the host is live on the seat (`control_live()`), non-holder gate refuses with `ELSEWHERE`.
+    d.control.seat.author_revs.insert(desk.id().to_hex(), 1);
+    d.control.bound = Some((control_board, team_board));
+    d.control.advertised = Some((control_board, team_board));
+    d.control.effective = Some([phone_id].into());
+    assert!(d.control_live());
+    let non_holder_sheet =
+        phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    assert!(
+        !non_holder_sheet["sheet"]["can_decide"].as_bool().unwrap_or(false),
+        "{non_holder_sheet}"
+    );
+    assert!(
+        !non_holder_sheet["sheet"]["can_clarify"].as_bool().unwrap_or(false),
+        "{non_holder_sheet}"
+    );
+    let non_holder_skips = phone.send(
+        &mut d,
+        json!({
+            "op": "proposal_skips",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "expected_skipped": skipped_now,
+            "target": { "kind": "group", "group": 0 },
+            "skip": true,
+        }),
+    );
+    assert_eq!(non_holder_skips["result"], "rejected", "{non_holder_skips}");
+    assert!(
+        non_holder_skips["message"].as_str().unwrap().contains("another computer"),
+        "{non_holder_skips}"
+    );
+    let non_holder_apply = phone.send(
+        &mut d,
+        json!({
+            "op": "apply_proposal",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "review_stamp": review_stamp,
+            "keep": keep,
+            "operation": uuid::Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(non_holder_apply["result"], "rejected", "{non_holder_apply}");
+    assert!(
+        non_holder_apply["message"].as_str().unwrap().contains("another computer"),
+        "{non_holder_apply}"
+    );
+    d.control.seat.author_revs.clear();
+    d.control.bound = None;
+    d.control.advertised = None;
+    d.control.effective = None;
+    d.control.identity = prev_identity;
+    d.team.set_device(prev_device);
+
+    let contrib = crate::team::state::TeamState::new(
+        mesimon_team::crypto::BoardId::random(),
+        mesimon_team::wire::Role::Contributor,
+        false,
+        "Owner".into(),
+    );
+    *d.team_state_for_test() = Some(contrib);
+    let contrib_sheet =
+        phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    assert!(
+        !contrib_sheet["sheet"]["can_decide"].as_bool().unwrap_or(false),
+        "shared tags/columns refused: {contrib_sheet}"
+    );
+    assert_eq!(contrib_sheet["sheet"]["read_only_reason"], "this board's tags are Owner's");
+    assert_eq!(contrib_sheet["sheet"]["can_clarify"], true, "contributor can still clarify");
+    let contrib_apply = phone.send(
+        &mut d,
+        json!({
+            "op": "apply_proposal",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "review_stamp": review_stamp,
+            "keep": keep,
+            "operation": uuid::Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(contrib_apply["result"], "rejected", "{contrib_apply}");
+    assert!(
+        contrib_apply["message"].as_str().unwrap().contains("this board's"),
+        "{contrib_apply}"
+    );
     *d.team_state_for_test() = None;
 
     // Negative control 4: uncrowned ticket refuses Apply with zero setup writes.
@@ -229,10 +446,55 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         }),
     );
     assert_eq!(uncrowned["result"], "rejected", "{uncrowned}");
-    assert!(d.board.column("QA").is_none());
+    assert!(d.board.tag_def(2, "QA").is_none());
     d.board.crown = Some(t);
 
-    // Positive paired Apply over encrypted channel!
+    // Clarify -> `asker_unavailable` -> `Cancel the undelivered answer` reopens the live proposal
+    // rather than closing the whole proposal hand unanswered!
+    let clarify_op = uuid::Uuid::new_v4();
+    let clarified = phone.send(
+        &mut d,
+        json!({
+            "op": "answer_hand",
+            "ticket": t,
+            "operation": clarify_op,
+            "input": { "id": hand_id, "revision": revision, "kind": "clarify", "text": "Keep QA manual?" },
+        }),
+    );
+    assert_eq!(clarified["result"], "hand_decision", "{clarified}");
+    let clarify_rev = clarified["summary"]["revision"].as_u64().unwrap();
+    let mut hands = d.board.ticket(t).unwrap().person_hands();
+    hands.open_hands[0].details.status = "asker_unavailable".into();
+    d.save_person_hands(t, hands).unwrap();
+
+    let cancelled_clarify = phone.send(
+        &mut d,
+        json!({
+            "op": "reply_hand",
+            "ticket": t,
+            "operation": uuid::Uuid::new_v4(),
+            "previous": clarify_op,
+            "input": { "id": hand_id, "revision": clarify_rev, "kind": "cancel", "text": "Cancel" },
+        }),
+    );
+    assert_eq!(cancelled_clarify["result"], "hand_decision", "{cancelled_clarify}");
+    assert_eq!(cancelled_clarify["summary"]["status"], "open", "{cancelled_clarify}");
+    assert_eq!(cancelled_clarify["summary"]["waits"], true, "{cancelled_clarify}");
+    assert!(cancelled_clarify["summary"]["closed_by"].is_null(), "proposal must remain open");
+    let revision = cancelled_clarify["summary"]["revision"].as_u64().unwrap();
+    let reopened_sheet =
+        phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    assert_eq!(reopened_sheet["result"], "proposal", "{reopened_sheet}");
+    assert_eq!(reopened_sheet["revision"], revision);
+    let review_stamp = reopened_sheet["sheet"]["review_stamp"].as_str().unwrap().to_string();
+    let keep: Vec<String> = reopened_sheet["sheet"]["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+
+    // Positive paired Apply over encrypted channel (with B2's blocked `needs` child reported skipped)!
     let apply_op = uuid::Uuid::new_v4();
     let applied = send(
         &mut phone,
@@ -245,14 +507,26 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
             "digest": digest,
             "review_stamp": review_stamp,
             "keep": keep,
-            "note": "Start with QA today",
+            "note": "Start with QA tag today",
             "operation": apply_op,
         }),
     );
     assert_eq!(applied["result"], "hand_decision", "{applied}");
     assert_eq!(applied["summary"]["can_undo_proposal"], true);
-    assert!(d.board.column("QA").is_some());
-    assert!(d.board.tag_def(2, "QA").is_none(), "skipped tag was not created");
+    assert!(d.board.tag_def(2, "QA").is_some(), "kept tag QA applied");
+    assert!(d.board.column("QA").is_none(), "skipped parent column QA not created");
+    assert_eq!(
+        d.board.column("REVIEW").unwrap().settings.on_merged.as_deref(),
+        Some("DONE"),
+        "dependent REVIEW on_merged stayed at template DONE"
+    );
+    let crown_words = applied["summary"]["option"].as_str().unwrap();
+    assert!(crown_words.contains("Applied 2 of 5."), "{crown_words}");
+    assert!(crown_words.contains("skipped:"), "{crown_words}");
+    assert!(
+        crown_words.contains("REVIEW on_merged QA"),
+        "dependent needs child reported skipped: {crown_words}"
+    );
     assert_eq!(
         std::fs::read_to_string(d.paths.board_crown_file()).unwrap(),
         "# Board QA\n- verify first\n"
@@ -263,14 +537,14 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     let pre_q_hand = &pre_queued["tickets"][0]["agent"]["hands"][0];
     assert_eq!(pre_q_hand["setup"], true);
     assert!(pre_q_hand["closed_by"].is_null());
-    assert!(pre_q_hand["reason"].as_str().unwrap().contains("Applied 3 of 4."), "{pre_q_hand}");
+    assert!(pre_q_hand["reason"].as_str().unwrap().contains("Applied 2 of 5."), "{pre_q_hand}");
 
     let v2_queued =
         phone.send(&mut d, json!({"op": "snapshot", "hand_decision_v1": true, "hand_answers_v2": true}));
     let v2_q_hand = &v2_queued["tickets"][0]["person_hands"][0];
     assert_eq!(v2_q_hand["waits"], false, "older v2 client must not draw undecided setup lines");
-    assert!(v2_q_hand["option"].as_str().unwrap().contains("Applied 3 of 4."));
-    assert_eq!(v2_q_hand["note"], "Start with QA today");
+    assert!(v2_q_hand["option"].as_str().unwrap().contains("Applied 2 of 5."));
+    assert_eq!(v2_q_hand["note"], "Start with QA tag today");
     assert!(v2_q_hand.get("can_undo_proposal").is_none(), "omitted without proposal_decisions_v1");
 
     // Transition to `delivered`, check pre-v1 + Dismiss -> pre-v1 sees `dismissed` (never `person`).
@@ -295,7 +569,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     );
     assert_eq!(dismissed["result"], "hand_state", "{dismissed}");
     assert_eq!(dismissed["summary"]["closed_by"], "dismissed");
-    assert!(dismissed["summary"]["option"].as_str().unwrap().contains("Applied 3 of 4."));
+    assert!(dismissed["summary"]["option"].as_str().unwrap().contains("Applied 2 of 5."));
 
     let pre_dismissed = phone.send(&mut d, json!({"op": "snapshot"}));
     let pre_closed = &pre_dismissed["tickets"][0]["agent"]["hands"][0];
@@ -306,9 +580,9 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     let proposed2 = d.handle_agent(
         s,
         mesimon_core::command::Command::AgentProposeChange {
-            reason: "Add REVIEW target".into(),
-            why: "Route merged cards to QA.".into(),
-            changes: vec![json!({ "column": "REVIEW", "set": { "on_merged": "QA" } })],
+            reason: "Route TODO merges".into(),
+            why: "Move merged TODO cards to REVIEW.".into(),
+            changes: vec![json!({ "column": "TODO", "set": { "on_merged": "REVIEW" } })],
             seen: Some(seen2),
             id: None,
         },
@@ -319,7 +593,12 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     let sheet2 = phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand2}));
     let digest2 = sheet2["sheet"]["digest"].as_str().unwrap().to_string();
     let stamp2 = sheet2["sheet"]["review_stamp"].as_str().unwrap().to_string();
-    let key2 = sheet2["sheet"]["groups"][0]["rows"][0]["key"].as_str().unwrap().to_string();
+    let keep2: Vec<String> = sheet2["sheet"]["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
     let applied2 = send(
         &mut phone,
         &mut d,
@@ -330,14 +609,14 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
             "revision": rev2,
             "digest": digest2,
             "review_stamp": stamp2,
-            "keep": [key2],
+            "keep": keep2,
             "operation": uuid::Uuid::new_v4(),
         }),
     );
     assert_eq!(applied2["result"], "hand_decision", "{applied2}");
     assert_eq!(
-        d.board.column("REVIEW").unwrap().settings.on_merged.as_deref(),
-        Some("QA")
+        d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
+        Some("REVIEW")
     );
 
     let undone2 = send(
@@ -351,7 +630,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         }),
     );
     assert_eq!(undone2["result"], "hand_decision", "{undone2}");
-    assert_eq!(d.board.column("REVIEW").unwrap().settings.on_merged.as_deref(), Some("DONE"));
+    assert!(d.board.column("TODO").unwrap().settings.on_merged.is_none());
 
     // Revoking the grant closes the active peer channel and refuses subsequent packets.
     let grant_hex = d.control.stored.as_ref().unwrap().grants[0].id.to_hex();
@@ -361,5 +640,127 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     assert!(
         !phone.replies.try_iter().any(|f| matches!(f, Wire::Packet { .. })),
         "revoked peer never receives an answered packet"
+    );
+}
+
+#[test]
+fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_column_writes() {
+    let (dir, mut d, rx, t, s) = bed(true);
+    let send = |phone: &mut Phone, d: &mut Daemon, req: Value| -> Value {
+        let id = phone.submit(d, req.clone());
+        while !d.session_saves.idle() {
+            if let Ok(Msg::SessionsSaved(result)) = rx.recv_timeout(Duration::from_secs(5)) {
+                d.sessions_saved(result);
+            }
+        }
+        phone.receive(id, &req)
+    };
+    d.machine_tiers = crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    d.board.crown = Some(t);
+    store::save_columns(&d.paths, &d.board).unwrap();
+    assert!(d.columns_written.is_empty(), "boot baseline starts with empty columns_written");
+    let orig_mode = d.board.crown_mode;
+    let orig_budget = d.board.crown_budget;
+
+    let mut phone = Phone::connect(&mut d);
+    let seen = d.setup_stamp();
+    let proposed = d.handle_agent(
+        s,
+        mesimon_core::command::Command::AgentProposeChange {
+            reason: "Add QA column".into(),
+            why: "Verify before DONE.".into(),
+            changes: vec![
+                json!({ "column": "QA", "add": { "after": "REVIEW" } }),
+                json!({ "crown_doc": "board", "text": "# Playbook\n", "base": "absent" }),
+            ],
+            seen: Some(seen),
+            id: None,
+        },
+    );
+    let Response::AgentProposed { id: hand_id, revision, .. } = proposed else {
+        panic!("{proposed:?}")
+    };
+
+    // External writer (or agent) plants `crown_mode = autonomous` and `crown_budget = 9` in
+    // `.mesimon/board/columns.toml` while `columns_written` is still empty.
+    let mut planted = d.board.clone();
+    planted.crown_mode = mesimon_core::board::CrownMode::Autonomous;
+    planted.crown_budget = 9;
+    store::save_columns(&d.paths, &planted).unwrap();
+    let planted_disk =
+        std::fs::read_to_string(d.paths.board_dir.join("board/columns.toml")).unwrap();
+
+    // 1. Crown calling `propose_change` never adopts `columns.toml` into `d.board`!
+    let _ = d.handle_agent(
+        s,
+        mesimon_core::command::Command::AgentProposeChange {
+            reason: "Probe".into(),
+            why: "Probe.".into(),
+            changes: vec![json!({ "tag": { "name": "PROBE", "group": 2 } })],
+            seen: Some("wrong-seen".into()),
+            id: None,
+        },
+    );
+    assert_eq!(d.board.crown_mode, orig_mode, "propose_change must not adopt disk columns.toml");
+    assert_eq!(d.board.crown_budget, orig_budget);
+
+    // 2. Paired phone reading the sheet and diff page never adopts `columns.toml`!
+    let read_reply = phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    assert_eq!(read_reply["result"], "proposal", "{read_reply}");
+    let digest = read_reply["sheet"]["digest"].as_str().unwrap().to_string();
+    let review_stamp = read_reply["sheet"]["review_stamp"].as_str().unwrap().to_string();
+    let doc_rev = read_reply["sheet"]["groups"][1]["doc_rev"].as_str().unwrap().to_string();
+    let doc_key = read_reply["sheet"]["groups"][1]["rows"][0]["key"].as_str().unwrap().to_string();
+    let keep: Vec<String> = read_reply["sheet"]["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let diff_reply = phone.send(
+        &mut d,
+        json!({
+            "op": "proposal_diff",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "doc_rev": doc_rev,
+            "key": doc_key,
+            "offset": 0,
+        }),
+    );
+    assert_eq!(diff_reply["result"], "proposal_diff", "{diff_reply}");
+    assert_eq!(d.board.crown_mode, orig_mode, "paired reads must not adopt disk columns.toml");
+    assert_eq!(d.board.crown_budget, orig_budget);
+
+    // 3. Paired phone `apply_proposal` refuses in `preflight` until restart, writing nothing!
+    let refused = send(
+        &mut phone,
+        &mut d,
+        json!({
+            "op": "apply_proposal",
+            "ticket": t,
+            "hand": hand_id,
+            "revision": revision,
+            "digest": digest,
+            "review_stamp": review_stamp,
+            "keep": keep,
+            "operation": uuid::Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(refused["result"], "rejected", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("columns.toml changed on disk"),
+        "{refused}"
+    );
+    assert_eq!(d.board.crown_mode, orig_mode);
+    assert_eq!(d.board.crown_budget, orig_budget);
+    assert!(d.board.column("QA").is_none(), "no column created");
+    assert!(!d.paths.board_crown_file().exists(), "CROWN.md not written when preflight refuses");
+    assert_eq!(
+        std::fs::read_to_string(d.paths.board_dir.join("board/columns.toml")).unwrap(),
+        planted_disk,
+        "on-disk columns.toml preserved without overwrite"
     );
 }

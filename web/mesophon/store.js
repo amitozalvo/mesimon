@@ -1905,11 +1905,13 @@ export class Store {
       this.emit();
       return;
     }
-    const keep = (sheet.groups || [])
-      .flatMap((g) => g.rows || [])
-      .filter((r) => r.tick === "kept")
-      .map((r) => r.key)
-      .filter(Boolean);
+    const keep = Array.isArray(sheet.keep)
+      ? [...sheet.keep]
+      : (sheet.groups || [])
+          .flatMap((g) => g.rows || [])
+          .filter((r) => r.tick === "kept" || r.tick === "needs")
+          .map((r) => r.key)
+          .filter(Boolean);
     const revision = shown.read.revision || 0;
     const sig = JSON.stringify(["apply", revision, sheet.digest, sheet.review_stamp, keep, note || ""]);
     if (open.signature !== sig) open.operation = undefined;

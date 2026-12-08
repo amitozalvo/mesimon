@@ -62197,25 +62197,33 @@ Nothing jumps into the agent's pane.
   compared too. The ground test also reads `look at T-17`.
 Each new test failed with its fix taken out.
 
-## Remote Control setup proposal decisions and undo (T-1755, 2026-12-08)
+## Remote Control setup proposal decisions and undo (T-1755, 2026-12-09)
 
 `Action::ApplySetup` now admits `(Principal::Paired { .. }, Resource::Ticket { .. })`
 on the crowned ticket's holding computer under `"proposal_decisions_v1"`. Pure grouping,
 parent-child skip toggles, counts, and impact lines moved into `mesimon_core::proposal`
-so the TUI sheet and Remote Control share one decision model. Paired `Apply` checks a
-server-minted `review_stamp` covering revision, digest, skips, verdicts, and the current
-on-disk revisions of kept `CROWN.md` targets, while `refresh_setup` re-reads external
-`columns.toml` edits via bounded `NOFOLLOW` before planning or writing. Kept document
-diffs require contiguous revision-bound `ProposalDiff` pages and seeing the final diff
-row inside `.proposal-body` before `Apply` replaces `Read diff`.
+so the TUI sheet and Remote Control share one decision model. `ProposalSheet.keep`
+carries the host's `keep_flags` keys (including `needs` rows blocked by a skipped
+parent, which the crown hears as skipped) and the page echoes them alongside a
+server-minted `review_stamp` covering revision, digest, skips, verdicts, impacts, and
+the current on-disk revisions of kept `CROWN.md` targets. `refresh_setup` never reads
+or adopts `columns.toml`: instead `preflight` checks `<board_dir>/board/columns.toml`
+via bounded `NOFOLLOW` against what this daemon loaded (when `columns_written` is empty)
+or last wrote (`columns_written`) and refuses column writes until a restart when disk
+drifted, refuting runtime `columns.toml` adoption (Fable B1) which would let an
+unreviewed disk edit reach the running board through `propose_change` or a sheet read.
+Kept document diffs require contiguous revision-bound `ProposalDiff` pages and seeing
+the final diff row inside `.proposal-body` before `Apply` replaces `Read diff`.
 
 Post-commit grant revocation before dispatch marks committed proposal outcomes (`applied`,
 `rejected`, `undone`) `"not_sent"` and dismissible rather than reopening them to `"open"`
-after setup files already changed, while revoked `clarify` reopens cleanly without breaking
-`open_proposal` revision accounting. Idempotency `HandOperation.request` fingerprints bind
-the paired origin, and legacy pre-v1/v1/v2 clients receive truthful outcome words (`waits:
-false`, `"dismissed"` rather than `"person"`). Client-local skip copies and single-proposal
-`NoteRow.proposed` caching were refuted because concurrent browser/TUI skips and a second
-open proposal touching the same `CROWN.md` would diverge. Empty created-column Undo after
-post-Apply setting/incoming-rule edits and multi-file `write_plan` crash recovery remain
-shared TUI/daemon follow-ups rather than paired-only promises.
+after setup files already changed, while revoked or cancelled (`asker_unavailable`)
+`clarify` questions reopen the live proposal cleanly without closing the proposal hand
+unanswered or breaking `open_proposal` revision accounting. Idempotency
+`HandOperation.request` fingerprints bind the paired origin, and legacy pre-v1/v1/v2
+clients receive truthful outcome words (`waits: false`, `"dismissed"` rather than
+`"person"`). Client-local skip copies and single-proposal `NoteRow.proposed` caching
+were refuted because concurrent browser/TUI skips and a second open proposal touching
+the same `CROWN.md` would diverge. Empty created-column Undo after post-Apply
+setting/incoming-rule edits and multi-file `write_plan` crash recovery remain shared
+TUI/daemon follow-ups rather than paired-only promises.

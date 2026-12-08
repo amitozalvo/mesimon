@@ -7317,14 +7317,15 @@ async function proposalFlow(browser, engineName, size, viewport) {
         }
         const has = (k) => st.skipped.includes(k);
         const allItems = ["tag:2:QA", "col:QA", "set:QA:auto_merge", "set:REVIEW:on_merged", "doc:board", "doc:global"];
-        const skippedCount = allItems.filter(has).length;
+        const reviewBlocked = !has("set:REVIEW:on_merged") && has("col:QA");
+        const skippedCount = allItems.filter((k) => has(k) || (k === "set:REVIEW:on_merged" && reviewBlocked)).length;
         const appliedCount = allItems.length - skippedCount;
         const proposedDocs = [];
         if (!has("doc:board")) proposedDocs.push("crown:board");
         if (!has("doc:global")) proposedDocs.push("crown:global");
         const impacts = [];
-        if (!has("set:QA:auto_merge")) impacts.push({ word: "acts by itself", detail: "QA Auto merge off → auto-merge" });
-        if (!has("set:REVIEW:on_merged")) impacts.push({ word: "acts by itself", detail: "REVIEW moves a ticket to QA when its branch merges" });
+        if (!has("set:QA:auto_merge") && !has("col:QA")) impacts.push({ word: "acts by itself", detail: "QA Auto merge off → auto-merge" });
+        if (!has("set:REVIEW:on_merged") && !reviewBlocked) impacts.push({ word: "acts by itself", detail: "REVIEW moves a ticket to QA when its branch merges" });
         if (!has("doc:board")) impacts.push({ word: "crown rules", detail: "this board's crown reads the new CROWN.md next turn" });
         if (!has("doc:global")) impacts.push({ word: "crown rules", detail: "every crown on this machine reads the new CROWN.md next turn" });
         return {
@@ -7334,6 +7335,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
           diff_truncated: true,
           digest: st.digest,
           skipped: [...st.skipped],
+          keep: allItems.filter((k) => !has(k)),
           review_stamp: `stamp-p1-${st.skipped.join(",")}`,
           can_decide: true,
           can_clarify: true,
@@ -7366,11 +7368,11 @@ async function proposalFlow(browser, engineName, size, viewport) {
               index: 2,
               head: "Column REVIEW",
               impact: ["acts by itself"],
-              tick: has("set:REVIEW:on_merged") ? "skipped" : "kept",
-              toggle: has("set:REVIEW:on_merged") ? "keep" : "skip",
+              tick: has("set:REVIEW:on_merged") ? "skipped" : reviewBlocked ? "needs" : "kept",
+              toggle: reviewBlocked ? "" : has("set:REVIEW:on_merged") ? "keep" : "skip",
               states: has("set:REVIEW:on_merged") ? ["skipped"] : [],
               rows: [
-                { key: "set:REVIEW:on_merged", section: "GOING OUT", label: "Branch merged", before: "stays", after: "QA", impact: ["acts by itself"], why: "REVIEW routes into QA.", tick: has("set:REVIEW:on_merged") ? "skipped" : "kept", toggle: has("set:REVIEW:on_merged") ? "keep" : "skip", skipped: has("set:REVIEW:on_merged") },
+                { key: "set:REVIEW:on_merged", section: "GOING OUT", label: "Branch merged", before: "stays", after: "QA", status: reviewBlocked ? "needs change 2" : "ready", impact: ["acts by itself"], why: "REVIEW routes into QA.", tick: has("set:REVIEW:on_merged") ? "skipped" : reviewBlocked ? "needs" : "kept", toggle: reviewBlocked ? "" : has("set:REVIEW:on_merged") ? "keep" : "skip", skipped: has("set:REVIEW:on_merged") },
               ],
             },
             {
@@ -7449,6 +7451,11 @@ async function proposalFlow(browser, engineName, size, viewport) {
         }
         if (req.op === "apply_proposal") {
           fixture.proposalWrites.push(req);
+          const expected = buildSheet(req.hand);
+          if (!expected || req.review_stamp !== expected.review_stamp || JSON.stringify(req.keep) !== JSON.stringify(expected.keep)) {
+            answer({ result: "rejected", message: "this proposal changed since it was shown ∙ look again" });
+            return true;
+          }
           const hand = t.person_hands.find((h) => h.id === req.hand);
           delete stateByHand[req.hand];
           Object.assign(hand, {

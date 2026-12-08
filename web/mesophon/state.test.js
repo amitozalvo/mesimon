@@ -7519,17 +7519,23 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   const makeSheet = (skipped = [], docRev = "rev-a", reviewStamp = "stamp-1") => ({
     reason: "Set up QA lane",
     why: "Verify before DONE.",
-    count: 2,
+    count: 3,
     digest: "dig-1",
     skipped,
+    keep: ["col:QA", "col:REVIEW:on_merged", "doc:board"].filter((k) => !skipped.includes(k)),
     review_stamp: reviewStamp,
     can_decide: true,
     can_clarify: true,
-    counts: { applied: 2 - skipped.length, skipped: skipped.length, held: 0, refused: 0 },
-    arms: !skipped.includes("col:QA"),
-    impacts: skipped.includes("col:QA") ? [] : [
-      { word: "acts by itself", detail: "QA Auto merge off → auto-merge" },
-      { word: "crown rules", detail: "this board's crown reads the new CROWN.md next turn" },
+    counts: {
+      applied: (skipped.includes("col:QA") ? 0 : 2) + (skipped.includes("doc:board") ? 0 : 1),
+      skipped: (skipped.includes("col:QA") ? 2 : 0) + (skipped.includes("doc:board") ? 1 : 0),
+      held: 0,
+      refused: 0,
+    },
+    arms: !skipped.includes("col:QA") || !skipped.includes("doc:board"),
+    impacts: [
+      ...(!skipped.includes("col:QA") ? [{ word: "acts by itself", detail: "QA Auto merge off → auto-merge" }] : []),
+      ...(!skipped.includes("doc:board") ? [{ word: "crown rules", detail: "this board's crown reads the new CROWN.md next turn" }] : []),
     ],
     proposed_docs: skipped.includes("doc:board") ? [] : ["crown:board"],
     groups: [
@@ -7543,6 +7549,14 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
       },
       {
         index: 1,
+        head: "Column REVIEW",
+        impact: ["acts by itself"],
+        tick: skipped.includes("col:QA") ? "needs" : "kept",
+        toggle: skipped.includes("col:QA") ? "" : "skip",
+        rows: [{ key: "col:REVIEW:on_merged", label: "Branch merged", before: "DONE", after: "QA", status: skipped.includes("col:QA") ? "needs change 1" : "ready", tick: skipped.includes("col:QA") ? "needs" : "kept", toggle: skipped.includes("col:QA") ? "" : "skip", skipped: false }],
+      },
+      {
+        index: 2,
         head: "Board CROWN.md ∙ +4 −0",
         doc: "crown:board",
         doc_rev: docRev,
@@ -7575,20 +7589,21 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true, "p1 still proposes crown:board while p2 skipped it");
 
   // Skipping crown:board on p1 as well immediately clears change proposed across the union.
-  store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 1 }, true);
+  store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 2 }, true);
   assert.equal(requests[2].body.op, "proposal_skips");
   requests[2].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["doc:board"], "rev-a", "stamp-2") });
   assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), false, "both live proposals skipped crown:board");
 
-  // Keep crown:board again: unread diff gate returns, blocking pressProposalApply until final row is seen.
-  store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 1 }, false);
-  requests[3].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet([], "rev-a", "stamp-3") });
+  // Keep crown:board again while skipping parent col:QA (so col:REVIEW:on_merged is blocked / needs change 1):
+  // unread diff gate returns, blocking pressProposalApply until final row is seen, and sheet.keep echoes blocked child!
+  store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 2 }, false);
+  requests[3].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["col:QA"], "rev-a", "stamp-3") });
   assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true);
   assert.ok(store.firstUnreadProposalGroup(store.proposalShown), "kept doc diff starts unread");
   store.pressProposalApply();
   assert.equal(store.proposalOpen.armed, false, "cannot arm Apply while kept diff is unread");
 
-  // Read diff unfolds group 1, expands CodeBox whole, and pages contiguously from offset 2 -> 3 -> 4.
+  // Read diff unfolds group 2, expands CodeBox whole, and pages contiguously from offset 2 -> 3 -> 4.
   store.readNextProposalDiff();
   assert.equal(requests[4].body.op, "proposal_diff");
   assert.equal(requests[4].body.offset, 2);
@@ -7599,7 +7614,7 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   assert.equal(requests[5].body.op, "proposal_diff");
   assert.equal(requests[5].body.offset, 3);
   // Before final page lands, viewport check still refuses to mark read.
-  const sig = store.proposalDiffSig(store.proposalShown, store.proposalShown.read.sheet.groups[1]);
+  const sig = store.proposalDiffSig(store.proposalShown, store.proposalShown.read.sheet.groups[2]);
   const fakeBody = (lastTop, lastBottom) => ({
     getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }),
     querySelectorAll: () => [{ dataset: { diffLast: sig }, getBoundingClientRect: () => ({ top: lastTop, bottom: lastBottom, height: lastBottom - lastTop }) }],
@@ -7628,6 +7643,7 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   assert.equal(store.proposalOpen.armed, true, "arms impact confirmation before writing");
   store.submitProposalApply();
   assert.equal(requests[6].body.op, "apply_proposal");
+  assert.deepEqual(requests[6].body.keep, ["col:REVIEW:on_merged", "doc:board"], "echoes sheet.keep including blocked needs child");
   assert.equal(requests[6].body.note, "Start with QA", "Apply carries only Apply's note, never Reject's");
   const firstOp = requests[6].body.operation;
 

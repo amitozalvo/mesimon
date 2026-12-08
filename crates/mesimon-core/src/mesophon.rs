@@ -937,6 +937,8 @@ pub struct ProposalSheet {
     pub digest: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub review_stamp: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

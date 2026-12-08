@@ -205,32 +205,18 @@ impl Daemon {
         }
     }
 
-    /// Both `CROWN.md` files, `tiers.toml`, and `columns.toml` read afresh,
-    /// whatever their stamps say: a proposal and an Apply check against disk now.
-    fn refresh_setup(&mut self) -> std::result::Result<(), String> {
+    /// Both `CROWN.md` files and `tiers.toml` read afresh, whatever their
+    /// stamps say: a proposal and an Apply check against disk now. Never reads
+    /// or adopts `columns.toml` — column drift is detected and refused in
+    /// `preflight` before any column write (T-1755).
+    fn refresh_setup(&mut self) {
         let docs = self.crown_docs.refresh_all(&self.paths);
         if docs.rules_changed {
             self.crown_rules.forget(None);
         }
         let tiers = self.machine_tiers.reload_now();
-        let mut cols_changed = false;
-        let mut cols_err = None;
-        if !self.columns_barred {
-            match store::refresh_columns_from_disk(
-                &self.paths,
-                &mut self.board,
-                &mut self.columns_written,
-            ) {
-                Ok(changed) => cols_changed = changed,
-                Err(e) => cols_err = Some(e),
-            }
-        }
-        if docs.snapshot_changed || tiers || cols_changed {
+        if docs.snapshot_changed || tiers {
             self.broadcast();
-        }
-        match cols_err {
-            Some(e) => Err(e),
-            None => Ok(()),
         }
     }
 
@@ -270,7 +256,7 @@ impl Daemon {
             return error("ticket is unavailable");
         };
         let mut hands = t.person_hands();
-        let _ = self.refresh_setup();
+        self.refresh_setup();
         match seen {
             None => return error("seen is required: list_board's setup"),
             Some(s) if s != self.setup_stamp() => {
@@ -516,12 +502,15 @@ impl Daemon {
             .map(|r| r.revision)
             .collect::<std::collections::HashSet<_>>()
             .len() as u64;
-        let revoked = h
+        let reopened = h
             .operations
             .iter()
-            .filter(|o| o.receipt.status == "not_sent" && o.receipt.revision >= file.revision)
+            .filter(|o| {
+                matches!(o.receipt.status.as_str(), "not_sent" | "cancelled")
+                    && o.receipt.revision >= file.revision
+            })
             .count() as u64;
-        if file.revision.checked_add(clarifies).and_then(|r| r.checked_add(revoked))
+        if file.revision.checked_add(clarifies).and_then(|r| r.checked_add(reopened))
             != Some(h.revision)
             || file.ticket.is_some_and(|t| t != ticket)
         {
@@ -644,7 +633,7 @@ impl Daemon {
         target: &mesimon_core::mesophon::ProposalSkipTarget,
         skip: bool,
     ) -> Response {
-        let _ = self.refresh_setup();
+        self.refresh_setup();
         let (hands, idx, file) =
             match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review) {
                 Ok(x) => x,
@@ -934,7 +923,7 @@ impl Daemon {
             return error("no change is kept: reject the proposal instead");
         }
         let kept: Vec<bool> = keys.iter().map(|k| keep.contains(k)).collect();
-        let cols_err = self.refresh_setup().err();
+        self.refresh_setup();
         let shared = self.team_setup_proposal("columns").unwrap_or(false);
         let world = self.proposal_world();
         if let Some(want_stamp) = expected_review_stamp {
@@ -997,7 +986,7 @@ impl Daemon {
             Err(e) => return error(e.to_string()),
         };
         let applied = plan.applied();
-        if let Err(message) = self.write_plan(by, &p, plan, Road::Apply, cols_err.as_deref()) {
+        if let Err(message) = self.write_plan(by, &p, plan, Road::Apply) {
             return error(message);
         }
         if let Err(e) = files::write_encoded(&self.paths, &file.hand, &encoded) {
@@ -1083,7 +1072,7 @@ impl Daemon {
         let written = applied.written.clone().unwrap_or(applied.applied.clone());
         let pre: Vec<(usize, Value)> =
             file.pre.iter().map(|p| (p.change, p.before.clone())).collect();
-        let cols_err = self.refresh_setup().err();
+        self.refresh_setup();
         let world = self.proposal_world();
         let Ok(hand_id) = hand.parse() else { return error("not a proposal id") };
         let undo = proposal::undo(hand_id, &file.proposal, &written, &pre, &world);
@@ -1120,9 +1109,7 @@ impl Daemon {
             Ok(encoded) => encoded,
             Err(e) => return error(e.to_string()),
         };
-        if let Err(message) =
-            self.write_plan(by, &undo.proposal, plan, Road::Undo, cols_err.as_deref())
-        {
+        if let Err(message) = self.write_plan(by, &undo.proposal, plan, Road::Undo) {
             return error(message);
         }
         if let Err(e) = files::write_encoded(&self.paths, &file.hand, &encoded) {
@@ -1148,25 +1135,16 @@ impl Daemon {
 
     /// Everything that could refuse a plan's writes, asked before the first
     /// write, so a refusal writes nothing at all (S2's review fix 4).
-    fn preflight(
-        &self,
-        p: &Proposal,
-        plan: &Plan,
-        columns_err: Option<&str>,
-    ) -> Result<(bool, bool), String> {
+    fn preflight(&self, p: &Proposal, plan: &Plan) -> Result<(bool, bool), String> {
         let parts = Parts::default();
         let board_moves = mesimon_core::structure::digest(&plan.board, parts)
             != mesimon_core::structure::digest(&self.board, parts);
         let machine_moves = plan.machine != self.machine_tiers.value;
         if board_moves || !plan.tickets.is_empty() {
-            if let Some(err) = columns_err {
-                return Err(format!(
-                    "columns.toml could not be read and is being preserved — {err}"
-                ));
-            }
             if self.columns_barred {
                 return Err(self.barred_message("columns"));
             }
+            store::check_columns_on_disk(&self.paths, &self.board, &self.columns_written)?;
         }
         if machine_moves && self.machine_tiers.barred {
             return Err(format!(
@@ -1216,9 +1194,8 @@ impl Daemon {
         p: &Proposal,
         plan: Plan,
         road: Road,
-        columns_err: Option<&str>,
     ) -> Result<(), String> {
-        let (board_moves, machine_moves) = self.preflight(p, &plan, columns_err)?;
+        let (board_moves, machine_moves) = self.preflight(p, &plan)?;
         let world = self.proposal_world();
         let renames: Vec<(String, String)> = p
             .changes
@@ -1578,7 +1555,7 @@ impl Daemon {
     ) -> Result<mesimon_core::mesophon::Reply, String> {
         use mesimon_core::mesophon::{Reply, SheetDiffRow};
         use mesimon_core::text::scrub_text;
-        let _ = self.refresh_setup();
+        self.refresh_setup();
         let (_, _, file) =
             self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review)?;
         let p = &file.proposal;
@@ -1644,7 +1621,7 @@ impl Daemon {
             ProposalCounts, ProposalImpact, ProposalSheet, SheetDiffRow, SheetGroup, SheetRow,
         };
         use mesimon_core::text::scrub_text;
-        let cols_err = self.refresh_setup().err();
+        self.refresh_setup();
         let (hands, idx, file) = self.open_proposal(ticket, hand, None, ProposalAccess::Review)?;
         let h = &hands.open_hands[idx];
         let revision = h.revision;
@@ -1654,6 +1631,8 @@ impl Daemon {
         let w = self.proposal_world();
         let pending = vec![false; p.changes.len()];
         let keep = proposal::keep_flags(p, &w, &pending);
+        let keep_keys: Vec<String> =
+            (0..p.changes.len()).filter(|&i| keep[i]).map(|i| p.key(i)).collect();
         let plan = proposal::plan(p, &keep, &w);
         let (applied, skipped_n, held_n, refused_n) = proposal::counts(p, &plan, &pending);
         let lands: Vec<bool> =
@@ -1784,15 +1763,6 @@ impl Daemon {
             read_only_reason = Some(message.into());
         } else if !self.board.is_crowned(ticket) {
             read_only_reason = Some("this ticket no longer wears the crown: nothing applied".into());
-        } else if let Some(err) = cols_err.filter(|_| {
-            p.changes.iter().enumerate().any(|(i, c)| {
-                keep[i] && shared_vocabulary(&c.op).is_some()
-                    || keep[i] && matches!(c.op, Op::NewTier { scope: TierScope::Board, .. } | Op::TierField { scope: TierScope::Board, .. } | Op::RemoveTier { scope: TierScope::Board, .. } | Op::DefaultTier { scope: TierScope::Board, .. })
-            })
-        }) {
-            read_only_reason = Some(format!(
-                "columns.toml could not be read and is being preserved — {err}"
-            ));
         } else if let Some(noun) = p
             .changes
             .iter()
@@ -1820,6 +1790,7 @@ impl Daemon {
                 diff_truncated: false,
                 digest,
                 skipped: p.skipped.clone(),
+                keep: keep_keys,
                 review_stamp,
                 can_decide,
                 can_clarify,
