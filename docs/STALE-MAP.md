@@ -61883,3 +61883,45 @@ the fold, the fold in the stamp, the ink split, the room, `tab` or the let-go ea
 red; the link filter that round also tested is replaced by the stop rule. New scenario `ci/demo/scenarios/folded-hands.toml`.
 Goldens changed: ten `answer_*_120x30` frames lose the unselected hands' `why` row (D3);
 fourteen new ones.
+## Daemon guard tests for agy permission waits (T-1811, 2026-12-08)
+
+One daemon tick at 15 minutes plus 1 ms leaves an agy seat on permission and
+moves the equally old Claude seat to `Unknown { NoSignal }`. Forcing the daemon
+to pass the Claude kind made the agy assertion fail. The delayed File access
+sample now matches the running seat while its Stop awaits settlement. Removing
+the pending-leave check admitted the stale sample. For both `run_command`
+and `call_mcp_tool`, the pre-tool hook leaves the seat running, the pending
+title raises permission, and the wait survives the stale tick without a screen
+sample. Suppressing the title signal failed the assertion at announcement.
+Removing only the timer exemption failed the assertion after silence.
+
+**Restart decision, proposed.** On agy 1.5.26, Carbon High, one disposable
+100×30 pane asked to read a file outside its checkout. We denied the read in
+the native menu and sampled physical rows and cursor together (179 samples,
+106 ms median interval). The production focused-empty-composer and idle-footer
+readers accepted 0/14 File access frames and 95/95 frames in the ten seconds
+after denial. The first accepted frame was 107 ms after denial. The title had
+said working at +29 ms and first said idle at +329 ms. A focused composer can
+therefore show that the menu is gone while the turn's outcome is still unknown.
+A separate probe restarted the actual daemon with the scripted agy provider.
+For each of the command and MCP approvals, the first capture after restart
+rejected the still-open menu. When Escape dismissed it during the next daemon
+outage, the board restored the saved permission but the first capture accepted
+the ordinary composer. All four observations came from the same panes across
+handover. The live-provider measurement covered File access only.
+
+Propose one worker sample for a live agy permission restored at startup. A
+focused empty composer with an idle footer could release it to low-confidence
+`Unknown { DaemonRestarted }`. An ambiguous or missing sample keeps the wait.
+Bind the sample to the same pane and restored wait, and discard it on any new
+permission announcement (including one that reaffirms the same state) or a
+pending leave. This needs startup bookkeeping and a worker result, beyond a
+two-line change. Before enabling it, verify command and MCP dismissals and
+race a new pending title against delivery of the old composer sample.
+
+The initial F1-only build caught a stray test-clock reference in shutdown.
+After correcting it, the three guard-removal cases failed at their intended
+assertions. F4 ran once more with only the stale exemption removed. With all
+guards restored, `cargo ut --no-fail-fast` passed 5,099 tests (99 ignored).
+The agy, hook and state-lab e2e files passed all 90 tests on the hooks road,
+plus the temporary restart probe. Both fixture audits were clean.

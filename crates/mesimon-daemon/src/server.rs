@@ -5195,6 +5195,10 @@ impl Daemon {
     /// title typed. T-5 measured the ack at ~94 ms, so 500 ms is a wide
     /// margin; 10 attempts covers ~5 s of Claude startup.
     fn on_tick(&mut self) {
+        self.on_tick_with_clock(now_ms);
+    }
+
+    fn on_tick_with_clock(&mut self, clock: impl FnOnce() -> u64) {
         self.uploads.prune();
         self.tick_mod_road();
         self.ticks += 1;
@@ -5209,7 +5213,7 @@ impl Daemon {
             stage!(self, "process_teardowns", self.process_teardowns());
         }
         self.poll_codex();
-        let now = now_ms();
+        let now = clock();
         let park_stale = park_stale_ms();
         let fired: Vec<(uuid::Uuid, Change)> = self
             .board
@@ -28948,6 +28952,78 @@ mod queued_person_push_tests {
     }
 
     #[test]
+    fn permission_tick_uses_each_seats_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        let permission = SessionState::RequiresAction { reason: Reason::Permission };
+        let claude = &mut d.board.sessions[0];
+        claude.set_state(permission.clone());
+        let claude_id = claude.id;
+        let mut agy = claude.clone();
+        agy.id = uuid::Uuid::new_v4();
+        agy.kind = SessionKind::Agy;
+        let agy_id = agy.id;
+        d.board.sessions.push(agy);
+        let start = 100;
+        for id in [claude_id, agy_id] {
+            d.machines.insert(id, Machine::new(permission.clone(), start));
+        }
+
+        d.on_tick_with_clock(|| start + attention::STALE_DEMOTE_MS + 1);
+        assert_eq!(d.board.session(agy_id).unwrap().state, permission);
+        assert_eq!(
+            d.board.session(claude_id).unwrap().state,
+            SessionState::Unknown { reason: UnknownReason::NoSignal }
+        );
+    }
+
+    #[test]
+    fn command_and_mcp_approvals_hold_after_the_agy_title_announces_them() {
+        use crate::agents::agy::{PRE_TOOL_USE, TITLE};
+        use serde_json::json;
+
+        for (tool, args) in [
+            ("run_command", json!({"CommandLine": "pwd"})),
+            (
+                "call_mcp_tool",
+                json!({"ServerName": "example", "ToolName": "lookup", "Arguments": {}}),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _rx) = daemon(dir.path());
+            let seat = &mut d.board.sessions[0];
+            let id = seat.id;
+            seat.kind = SessionKind::Agy;
+            seat.set_state(SessionState::Running);
+            d.machines.insert(id, Machine::new(SessionState::Running, now_ms()));
+            let hook = |event: &str, payload| HookFrame {
+                session: id.to_string(),
+                event: event.into(),
+                reason: None,
+                pane: None,
+                road: Road::Hooks,
+                payload,
+            };
+            let lead = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+            d.on_hook(hook(
+                PRE_TOOL_USE,
+                json!({
+                    "conversationId": lead, "toolCall": {"id": "call-1", "name": tool, "args": args}
+                }),
+            ));
+            assert_eq!(d.board.session(id).unwrap().state, SessionState::Running, "{tool}");
+
+            d.on_hook(hook(TITLE, json!({
+                "conversation_id": lead, "agent_state": "tool_use", "tool_confirmation_pending": true
+            })));
+            let permission = SessionState::RequiresAction { reason: Reason::Permission };
+            assert_eq!(d.board.session(id).unwrap().state, permission, "{tool} at title");
+            d.on_tick_with_clock(|| now_ms() + attention::STALE_DEMOTE_MS + 1);
+            assert_eq!(d.board.session(id).unwrap().state, permission, "{tool} after silence");
+        }
+    }
+
+    #[test]
     fn unknown_agy_pane_backs_off_after_one_minute() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, _) = daemon(dir.path());
@@ -28966,7 +29042,7 @@ mod queued_person_push_tests {
     }
 
     #[test]
-    fn delayed_agy_file_access_cannot_cancel_the_answers_settle() {
+    fn delayed_agy_file_access_cannot_cancel_a_pending_stop() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, _) = daemon(dir.path());
         let seat = &mut d.board.sessions[0];
@@ -28975,12 +29051,16 @@ mod queued_person_push_tests {
         let id = seat.id;
         let sample = crate::panes::AgyPaneTarget::for_record(seat).unwrap();
         d.machines.insert(id, Machine::new(SessionState::Running, 0));
-        let permission = Signal::Attention { reason: Reason::Permission };
-        let change = d.observe_signal(id, &permission, 100, "AgyTitle").unwrap();
-        d.apply_change(id, &change, None, None);
-        assert!(d.observe_signal(id, &Signal::TurnStarted, 200, "AgyTitle").is_none());
+
+        let stop = Signal::TurnEnded { outcome: attention::TurnOutcome::Completed };
+        assert!(d.observe_signal(id, &stop, 200, "AgyStop").is_none());
+        assert!(sample.matches(d.board.session(id).unwrap()));
+        assert!(d.machines[&id].view().pending.is_some());
         assert!(!d.absorb_agy_permission(sample, 201));
-        assert_eq!(d.machines.get_mut(&id).unwrap().tick(1700).unwrap().to, SessionState::Running);
+        assert_eq!(
+            d.machines.get_mut(&id).unwrap().tick(200 + attention::SETTLE_MS).unwrap().to,
+            SessionState::Idle { stop_reason: StopReason::EndTurn }
+        );
     }
 
     #[test]
