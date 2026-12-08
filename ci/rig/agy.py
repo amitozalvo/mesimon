@@ -1321,6 +1321,11 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
 
             def ended():
                 state = self.session()["state"]
+                if state["state"] in ("failed", "exited"):
+                    # A turn the provider refused (a content filter, an
+                    # outage) measured nothing.
+                    (self.out / f"screen-{label}-{state['state']}.txt").write_text(self.screen())
+                    raise Inconclusive(f"the {label} turn {state['state']}: {state}")
                 if state["state"] != "requires_action":
                     return state["state"] == "idle"
                 if time.monotonic() - last[0] < 1:
