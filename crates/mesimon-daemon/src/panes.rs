@@ -35,16 +35,20 @@ pub struct HookProcess {
 
 /// Identifies the working spell the sample was requested for. A stop or
 /// replacement pane may have arrived by the time the worker answers.
-pub struct AgyThoughtTarget {
+pub struct AgyPaneTarget {
     pub id: uuid::Uuid,
+    state: SessionState,
     sid: String,
     pane: Option<String>,
     since: Option<u64>,
 }
 
-impl AgyThoughtTarget {
+impl AgyPaneTarget {
     pub fn for_record(r: &SessionRecord) -> Option<Self> {
-        (r.kind == SessionKind::Agy && r.state == SessionState::Running).then(|| Self {
+        (r.kind == SessionKind::Agy
+            && matches!(r.state, SessionState::Running | SessionState::Unknown { .. }))
+        .then(|| Self {
+            state: r.state.clone(),
             id: r.id,
             sid: r.sid16(),
             pane: r.pane_key.clone(),
@@ -54,7 +58,7 @@ impl AgyThoughtTarget {
 
     pub fn matches(&self, r: &SessionRecord) -> bool {
         r.kind == SessionKind::Agy
-            && r.state == SessionState::Running
+            && r.state == self.state
             && r.pane_key == self.pane
             && r.state_changed_at == self.since
     }
@@ -77,8 +81,8 @@ pub struct Query {
     /// Panes whose input screen is wanted: the Claude and Codex startup
     /// probes' candidates and the panes with launch words parked.
     pub screens: Vec<String>,
-    /// Working agy panes whose composer spinner should be sampled.
-    pub agy_thoughts: Vec<AgyThoughtTarget>,
+    /// Running and unknown agy panes to inspect for a native file-access dialog.
+    pub agy_panes: Vec<AgyPaneTarget>,
     /// The RSS figure is due: `ps` over the pane process groups of these
     /// session names (ours), read off the facts.
     pub rss: Option<HashSet<String>>,
@@ -102,7 +106,7 @@ impl Query {
             && !self.activity
             && self.startup.is_empty()
             && self.screens.is_empty()
-            && self.agy_thoughts.is_empty()
+            && self.agy_panes.is_empty()
             && self.rss.is_none()
             && !self.rows
             && !self.hook_rows
@@ -131,7 +135,7 @@ impl Query {
             + usize::from(self.activity)
             + self.startup.len() * 2
             + self.screens.len()
-            + self.agy_thoughts.iter().filter(|t| !self.screens.contains(&t.sid)).count()
+            + self.agy_panes.iter().filter(|t| !self.screens.contains(&t.sid)).count()
             + usize::from(self.rss.is_some())
             + usize::from(self.rows)
             + usize::from(self.hook_rows)
@@ -153,7 +157,8 @@ pub struct Sample {
     /// title.
     pub startup: Vec<(uuid::Uuid, bool, Option<String>)>,
     pub screens: HashMap<String, InputScreen>,
-    pub agy_thoughts: Vec<(AgyThoughtTarget, Option<String>)>,
+    pub agy_permissions: Vec<AgyPaneTarget>,
+    pub agy_thoughts: Vec<(AgyPaneTarget, Option<String>)>,
     /// RSS by pane process group, over the query's names.
     pub rss: Option<HashMap<i32, u64>>,
     pub rows: Option<Vec<ProcRow>>,
@@ -204,19 +209,23 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
         .iter()
         .filter_map(|sid| backend.capture_input_screen(sid).ok().map(|s| (sid.clone(), s)))
         .collect();
-    let agy_thoughts = q
-        .agy_thoughts
-        .into_iter()
-        .map(|target| {
-            let extract = crate::agents::agy::spinner::thought;
-            let thought = if q.screens.contains(&target.sid) {
-                screens.get(&target.sid).and_then(extract)
-            } else {
-                backend.capture_input_screen(&target.sid).ok().as_ref().and_then(extract)
-            };
-            (target, thought)
-        })
-        .collect();
+    let mut agy_thoughts = Vec::new();
+    let mut agy_permissions = Vec::new();
+    for target in q.agy_panes {
+        let captured;
+        let screen = if q.screens.contains(&target.sid) {
+            screens.get(&target.sid)
+        } else {
+            captured = backend.capture_input_screen(&target.sid).ok();
+            captured.as_ref()
+        };
+        let Some(screen) = screen else { continue };
+        if crate::agents::agy::file_access(&screen.lines) {
+            agy_permissions.push(target);
+        } else if target.state == SessionState::Running {
+            agy_thoughts.push((target, crate::agents::agy::spinner::thought(screen)));
+        }
+    }
     let alive = q.alive.then(|| backend.server_alive());
     let access = q.access.then(|| backend.folder_access(repo));
     Sample {
@@ -227,6 +236,7 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
         startup,
         screens,
         agy_thoughts,
+        agy_permissions,
         rss,
         rows,
         hook_rows,

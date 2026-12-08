@@ -1307,21 +1307,36 @@ impl Machine {
     /// `MESIMON_PARK_STALE_MS` seam, so an e2e reaches a demoted park in
     /// seconds. Everything else in the tick is the same.
     pub fn tick_parked(&mut self, now: u64, park_stale_ms: u64) -> Option<Change> {
+        self.tick_for_session(now, park_stale_ms, crate::board::SessionKind::Claude)
+    }
+
+    pub fn tick_for_session(
+        &mut self,
+        now: u64,
+        park_stale_ms: u64,
+        kind: crate::board::SessionKind,
+    ) -> Option<Change> {
         self.project_change(now, |m| {
             m.child_waits.retain(|w| now.saturating_sub(w.affirmed_at) < STALE_DEMOTE_MS);
-            m.tick_lead(now, park_stale_ms)
+            m.tick_lead(now, park_stale_ms, kind)
         })
     }
 
-    fn tick_lead(&mut self, now: u64, park_stale_ms: u64) -> Option<Change> {
+    fn tick_lead(
+        &mut self,
+        now: u64,
+        park_stale_ms: u64,
+        kind: crate::board::SessionKind,
+    ) -> Option<Change> {
         if self.pending.as_ref().is_some_and(|p| now >= p.deadline) {
             return self.flush_lead(now);
         }
         // Plans can wait indefinitely without a hook (T-1528). Their
         // departure needs evidence, such as the next invocation or result.
-        // Other attention states retain the stale clock (T-363).
+        // agy also goes silent at a permission menu until its next title or Stop.
         if is_attention(&self.state)
             && self.state != (SessionState::RequiresAction { reason: Reason::Plan })
+            && !(kind == crate::board::SessionKind::Agy && self.state == CHILD_PERMISSION)
             && now.saturating_sub(self.affirmed_at) >= STALE_DEMOTE_MS
         {
             let wait = match self.state {
@@ -3569,6 +3584,20 @@ mod tests {
         stale.apply(&Signal::PreToolUse { tool: AttentionTool::AskUserQuestion }, 1000).unwrap();
         stale.tick(1000 + STALE_DEMOTE_MS).expect("demoted");
         assert!(!at(&SessionState::Running, &stale));
+    }
+
+    #[test]
+    fn agy_permission_survives_silence_and_leaves_on_provider_evidence() {
+        let mut machine = m(SessionState::Running);
+        machine.apply(&Signal::Attention { reason: Reason::Permission }, 1).unwrap();
+        let later = 2 * STALE_DEMOTE_MS;
+        assert!(machine.tick_for_session(later, PARK_STALE_MS, SessionKind::Agy).is_none());
+        assert_eq!(machine.state(), &CHILD_PERMISSION);
+        machine.apply(&Signal::TurnStarted, later);
+        assert_eq!(
+            machine.tick_for_session(later + SETTLE_MS, PARK_STALE_MS, SessionKind::Agy).unwrap().to,
+            SessionState::Running
+        );
     }
 
     #[test]

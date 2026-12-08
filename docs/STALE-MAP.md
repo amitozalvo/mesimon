@@ -61676,3 +61676,32 @@ Round-1 code review: two fixed graders that failed open, and three follow-ups.
 - **A carry-over note the crown deleted and rewrote** is graded as that new note, no longer turned inconclusive by a failed `read_note`.
 
 Each new negative control fails with its fix reverted.
+## agy permission survives a quiet pane and daemon handover (T-1805, 2026-12-08)
+
+The activity journal recorded permission on T-1682 at 00:31:17 IST and on T-1543
+at 03:40:59, both from AgyTitle. Each went unknown/no_signal exactly fifteen
+minutes later. Handover inherited a seat already unknown. T-1682's next pending
+title restored attention at 12:22:19 when the person opened its page. The
+journal identifies the title as the evidence. The specific page-open action
+that prompted the redraw is unknown.
+
+A stated agy permission now survives silence and restart, including command and
+MCP approvals. A later provider event or pane exit ends it. An agy process frozen
+at its permission prompt can therefore keep its mark until fresh evidence arrives.
+Permission still belongs to the person.
+
+The pane worker also recognizes the native File access menu on a running or
+unknown seat. It shares the running spinner's capture. Unknown seats get the
+one-second probe for the first minute and a twelve-second retry after that.
+A held permission needs no capture. Missing or reworded screen text cannot clear
+it, and a late capture cannot cancel an answer that is settling. A quoted menu
+above the composer cannot raise attention. The release-watch capture exercises
+the production reader against an outside file in the installed agy version.
+
+On Carbon High 1.5.26 the first pending-title timestamp was 50 ms after the
+first observed menu in one live run (250 ms screen polling). The polling interval limits the precision
+of that measurement. The original T-1806 capture recorded
+running with the menu visible but ended before a title delay could be measured.
+The scripted regression suppresses the title entirely. On the original daemon
+the real captured menu was still visible at its three-second timeout. The
+fixed board also recovers an older daemon's saved unknown without a page open.

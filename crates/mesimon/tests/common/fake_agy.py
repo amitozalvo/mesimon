@@ -393,6 +393,9 @@ def main():
     out = sys.stdout
 
     def paint():
+        if st.get("captured_screen"):
+            os.write(1, ("\x1b[2J\x1b[H" + st["captured_screen"].rstrip().replace("\n", "\r\n")).encode())
+            return
         width = max(shutil.get_terminal_size((80, 24)).columns, 40)
         rule = "─" * width
         rows = []
@@ -1137,12 +1140,17 @@ def main():
                     hook("Stop", {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True})
                     paint()
                     report("reviewing")
+                elif cue == "captured-screen":
+                    st["captured_screen"] = body
+                    paint()
                 elif cue == "spinner":
                     st["spinner"] = body
                     paint()
                 elif cue == "ask":
                     report("tool_use", pending=True)
                 elif cue == "answer":
+                    if st.pop("captured_screen", None):
+                        paint()
                     report("working")
                 elif cue in ("stop", pane_stop):
                     stop()

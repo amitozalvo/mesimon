@@ -44,7 +44,7 @@ CODEX = {
 }
 
 
-def run_shape(tmux, argv, repo, want, deadline, prompt_after=None):
+def run_shape(tmux, argv, repo, want, deadline, prompt_after=None, pending_title=None):
     """Start `argv` in a private server, answer a fresh folder's trust prompt, type
     `prompt_after` once its box is drawn, and capture the screen once `want` (a
     `|`-separated list of alternatives) is on it. Returns (screen, cursor) or None."""
@@ -67,18 +67,18 @@ def run_shape(tmux, argv, repo, want, deadline, prompt_after=None):
         started, typed, trusted_at, got = time.monotonic(), False, 0.0, None
 
         def up(screen):
-            return any(w in screen for w in want.split("|")) and (prompt_after or box_drawn(screen))
+            return any(w in screen for w in want.split("|")) and (pending_title or prompt_after or box_drawn(screen))
         try:
             while time.monotonic() - started < deadline:
                 screen = tm("capture-pane", "-p", "-t", "p").stdout
                 now = time.monotonic() - started
-                if "rust this folder" in screen and now - trusted_at > 0.7:
+                if not pending_title and "rust this folder" in screen and now - trusted_at > 0.7:
                     # Claude Code lists `❯ No, exit` first; Codex 0.166's
                     # `Trust this folder?` selects `› 1. Trust and continue`.
                     key = "Down" if "❯ No, exit" in screen else "Enter"
                     tm("send-keys", "-t", "p", key)
                     trusted_at = now
-                elif "esc skip" in screen and now - trusted_at > 0.7:
+                elif not pending_title and "esc skip" in screen and now - trusted_at > 0.7:
                     # Codex's "Update available" offer: skipped, never taken.
                     tm("send-keys", "-t", "p", "Escape")
                     trusted_at = now
@@ -88,6 +88,7 @@ def run_shape(tmux, argv, repo, want, deadline, prompt_after=None):
                     tm("send-keys", "-t", "p", "Enter")
                     typed = True
                 elif (not prompt_after or typed) and up(screen):
+                    seen_at = time.monotonic()
                     time.sleep(0.5)  # one more frame: the box's rules settle
                     raw = tm("capture-pane", "-p", "-e", "-t", "p").stdout
                     cursor = tm("display-message", "-p", "-t", "p", "#{cursor_x} #{cursor_y}").stdout.split()
@@ -95,6 +96,16 @@ def run_shape(tmux, argv, repo, want, deadline, prompt_after=None):
                     # draws its box, then an update offer over it.
                     again = tm("capture-pane", "-p", "-t", "p").stdout
                     if up(again):
+                        if pending_title:
+                            # An unchanging menu can stop invoking the title command.
+                            while not pending_title.exists() and time.monotonic() - seen_at < 5:
+                                time.sleep(0.05)
+                            if pending_title.exists():
+                                delta = float(pending_title.read_text()) - seen_at
+                                print(f"  first pending title relative to first observed menu: {delta:+.3f} s (250 ms screen polling)")
+                            else:
+                                print("  no pending title for at least 5 s after the menu appeared")
+                            raw = again  # the daemon reads tmux's plain physical rows
                         got = (raw, (int(cursor[0]), int(cursor[1])))
                         break
                 time.sleep(0.25)
@@ -134,9 +145,37 @@ def shoot(out, name, tmux, argv, repo, want, deadline, prompt):
     print(f"  {name}: captured")
 
 
+def agy_file_access(exe, repo, out, tmux, deadline):
+    # Read only our throwaway file outside the trusted workspace. Leave the menu open.
+    with tempfile.TemporaryDirectory(prefix="msmn-agy-probe-", dir=out) as scratch:
+        probe = Path(scratch) / "outside.txt"
+        probe.write_text("release-watch fixture\n")
+        stamp = Path(scratch) / "pending"
+        title_code = ("import json,sys,time; from pathlib import Path; "
+                      "p=Path(sys.argv[1]); "
+                      "p.write_text(str(time.monotonic())) if "
+                      "json.load(sys.stdin).get('tool_confirmation_pending') and not p.exists() else None")
+        command = shlex.join([sys.executable, "-c", title_code, str(stamp)])
+        settings = {"trustedWorkspaces": [str(repo.resolve())],
+                    "permissions": {"ask": [f"read_file({probe.resolve()})"]},
+                    "title": {"type": "command", "command": command}}
+        prompt = f"Call read_file on {probe.resolve()} now."
+        model = os.environ.get("MESIMON_AGY_MODEL")
+        argv = [exe, "--sandbox", "--settings", json.dumps(settings)]
+        if model:
+            argv += ["--model", model]
+        argv += ["-i", prompt]
+        shot = run_shape(tmux, argv, repo, "2. No, deny access", deadline, pending_title=stamp)
+        if not shot:
+            print(f"  native file access menu missing after {deadline} s")
+            return False
+        (out / "file-access.txt").write_text(shot[0])
+        return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--only", choices=["claude", "codex"], help="one CLI")
+    parser.add_argument("--only", choices=["claude", "codex", "agy"], help="one CLI")
     parser.add_argument("--deadline", type=int, default=60, help="seconds per shape")
     parser.add_argument("--no-check", action="store_true", help="capture only; skip the cargo check")
     args = parser.parse_args()
@@ -145,7 +184,7 @@ def main():
     if not tmux:
         parser.error("tmux is required")
     dirs = []
-    for cli in ("claude", "codex"):
+    for cli in ("claude", "codex", "agy"):
         if args.only and args.only != cli:
             continue
         exe = shutil.which(cli)
@@ -158,7 +197,7 @@ def main():
         out.mkdir(parents=True)
         print(f"{cli} {version} -> {out}")
         with tempfile.TemporaryDirectory(prefix="msmn-pane-repo-") as scratch:
-            repo = Path(scratch)
+            repo = Path(scratch).resolve()
             subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
             if cli == "claude":
                 for name, (prompt, settings, tools, want) in CLAUDE.items():
@@ -170,6 +209,9 @@ def main():
                     if name == "working":
                         argv += ["--allowedTools", "Bash(sleep*)"]
                     shoot(out, name, tmux, argv, repo, want, args.deadline, prompt)
+            elif cli == "agy":
+                if not agy_file_access(exe, repo, out, tmux, args.deadline):
+                    return 1
             else:
                 for name, (prompt, want) in CODEX.items():
                     shoot(out, name, tmux, [exe], repo, want, args.deadline, prompt)
@@ -179,7 +221,11 @@ def main():
     failed = 0
     for out in dirs:
         env = dict(os.environ, MESIMON_PANE_CAPTURES=str(out))
-        result = subprocess.run(["cargo", "test", "-q", "-p", "mesimon-tui", "--lib", "every_capture"],
+        crate, case = "mesimon-tui", "every_capture"
+        if out.name.startswith("agy-"):
+            env["MESIMON_AGY_FILE_CAPTURE"] = str(out / "file-access.txt")
+            crate, case = "mesimon-daemon", "observed_file_access_screen"
+        result = subprocess.run(["cargo", "test", "-q", "-p", crate, "--lib", case],
                                 cwd=ROOT, env=env)
         print(f"{out.name}: {'ok' if result.returncode == 0 else 'THE PAGE MISREADS IT'}")
         failed |= result.returncode

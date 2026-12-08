@@ -161,6 +161,54 @@ fn trusts_checkout(trusted: &[String], checkout: &Path) -> bool {
     trusted.iter().any(|t| same_folder(Path::new(t), checkout))
 }
 
+/// The native file menu occupies the bottom of the live pane (agy 1.5.26).
+/// Require the footer directly under it: a turn can quote the entire menu
+/// above its composer. A path can span several physical terminal rows.
+pub(crate) fn file_access(lines: &[String]) -> bool {
+    let mut rows = lines.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).rev();
+    let Some(status) = rows.next() else { return false };
+    if !status.contains(" | ") || rows.next() != Some("↑/↓ Navigate") {
+        return false;
+    }
+    if !matches!(
+        (rows.next(), rows.next()),
+        (Some("2. No, deny access"), Some("> 1. Yes, allow access"))
+            | (Some("> 2. No, deny access"), Some("1. Yes, allow access"))
+    ) || rows.next() != Some("Allow access to this file?")
+    {
+        return false;
+    }
+    let mut path = false;
+    for row in rows.by_ref() {
+        if let Some(first) = row.strip_prefix("Read:").or_else(|| row.strip_prefix("Write:")) {
+            if !path && first.trim().is_empty() {
+                return false;
+            }
+            return rows.next().is_some_and(|r| r.chars().all(|c| c == '─'))
+                && rows.next() == Some("File access");
+        }
+        if row.chars().any(char::is_control) || row.chars().all(|c| c == '─') {
+            return false;
+        }
+        path = true;
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn observed_file_access_screen() {
+    let fixture = include_str!("../../../mesimon/tests/common/agy-1.5.26-file-access.txt");
+    let capture = std::env::var_os("MESIMON_AGY_FILE_CAPTURE")
+        .map(|path| std::fs::read_to_string(path).unwrap());
+    let rows = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
+    assert!(file_access(&rows(capture.as_deref().unwrap_or(fixture))));
+    assert!(file_access(&rows(&fixture.replace("> 1.", "  1.").replace("  2.", "> 2."))));
+    let quoted =
+        format!("{fixture}─────────────────\n> Type a message\n─────────────────\nrepo | Gemini");
+    assert!(!file_access(&rows(&quoted)));
+}
+
 /// The login-method chooser before agy's first prompt (1.5.14). The welcome
 /// sentence can wrap, and either method can have the menu cursor.
 pub(crate) fn sign_in_screen(screen: &mesimon_backend_tmux::InputScreen) -> bool {

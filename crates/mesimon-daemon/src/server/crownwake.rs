@@ -4959,6 +4959,7 @@ pub(in crate::server) mod tests {
             facts: None,
             activity: None,
             startup: Vec::new(),
+            agy_permissions: Vec::new(),
             agy_thoughts: Vec::new(),
             screens: [(sid, agy_box(words, false))].into_iter().collect(),
             rss: None,

@@ -967,7 +967,7 @@ pub struct Daemon {
     /// `sessions.json` — a persisted foreground would outlive the command.
     foregrounds: HashMap<uuid::Uuid, String>,
     /// Like foregrounds, pane observations reach the snapshot and stay off disk.
-    agy_thoughts: HashMap<uuid::Uuid, (crate::panes::AgyThoughtTarget, mesimon_core::board::Said)>,
+    agy_thoughts: HashMap<uuid::Uuid, (crate::panes::AgyPaneTarget, mesimon_core::board::Said)>,
     /// The `!` terminals alive on the private server, by directory (`None`
     /// the checkout's), with the command each is running. Seeded from the
     /// startup snapshot, kept by the poll bucket, entered by `open_terminal`
@@ -5212,9 +5212,15 @@ impl Daemon {
         let now = now_ms();
         let park_stale = park_stale_ms();
         let fired: Vec<(uuid::Uuid, Change)> = self
-            .machines
-            .iter_mut()
-            .filter_map(|(id, m)| m.tick_parked(now, park_stale).map(|c| (*id, c)))
+            .board
+            .sessions
+            .iter()
+            .filter_map(|s| {
+                self.machines
+                    .get_mut(&s.id)?
+                    .tick_for_session(now, park_stale, s.kind)
+                    .map(|c| (s.id, c))
+            })
             .collect();
         // The startup probes' screens (T-857): asked of the sampler here,
         // read where the sample lands (`on_pane_sampled`).
@@ -5252,7 +5258,7 @@ impl Daemon {
             changed |= stage!(self, "relaunch_silent_mods", self.relaunch_silent_mods(now));
             changed |= stage!(self, "rescue_silent_mods", self.rescue_silent_mods(now));
             self.want_owed_screens(now);
-            self.want_agy_thoughts();
+            self.want_agy_panes(now);
             changed |= self.surface_pending_crown_review(now);
             changed |= stage!(self, "settle_owed", self.settle_owed(now));
             changed |= stage!(self, "prefill_agy_titles", self.prefill_agy_titles(now));
@@ -25837,20 +25843,41 @@ impl Daemon {
         }
     }
 
-    fn want_agy_thoughts(&mut self) {
+    fn want_agy_panes(&mut self, now: u64) {
         self.agy_thoughts
             .retain(|id, (target, _)| self.board.session(*id).is_some_and(|r| target.matches(r)));
-        self.pane_due.agy_thoughts = self
+        // A slow worker may still be out on the twelve-second retry tick.
+        let queued = std::mem::take(&mut self.pane_due.agy_panes);
+        self.pane_due.agy_panes = self
             .board
             .sessions
             .iter()
-            .filter_map(crate::panes::AgyThoughtTarget::for_record)
+            .filter(|r| {
+                !matches!(r.state, SessionState::Unknown { .. })
+                    || now.saturating_sub(r.state_changed_at.unwrap_or(0)) < 60_000
+                    || self.ticks <= 240
+                    || self.ticks.is_multiple_of(48)
+                    || queued.iter().any(|target| target.id == r.id && target.matches(r))
+            })
+            .filter_map(crate::panes::AgyPaneTarget::for_record)
             .collect();
+    }
+
+    fn absorb_agy_permission(&mut self, target: crate::panes::AgyPaneTarget, at: u64) -> bool {
+        let id = target.id;
+        if !self.board.session(id).is_some_and(|r| target.matches(r))
+            || self.machines.get(&id).is_none_or(|m| m.view().pending.is_some())
+        {
+            return false;
+        }
+        let signal = Signal::Attention { reason: Reason::Permission };
+        self.observe_signal(id, &signal, at, "agy_file_access")
+            .is_some_and(|change| self.apply_change(id, &change, None, None))
     }
 
     fn absorb_agy_thoughts(
         &mut self,
-        sampled: Vec<(crate::panes::AgyThoughtTarget, Option<String>)>,
+        sampled: Vec<(crate::panes::AgyPaneTarget, Option<String>)>,
         at: u64,
     ) -> bool {
         let mut repaint = false;
@@ -26007,6 +26034,9 @@ impl Daemon {
         // the next facts-only sample would read the box as unread again.
         if read_a_box {
             changed |= stage!(self, "drain_queue", self.drain_queue());
+        }
+        for target in s.agy_permissions {
+            changed |= self.absorb_agy_permission(target, at);
         }
         repaint |= self.absorb_agy_thoughts(s.agy_thoughts, at);
         repaint |= self.refresh_wake_notice(Instant::now(), wake_read);
@@ -28904,6 +28934,7 @@ mod queued_person_push_tests {
             facts: Some(facts(sid, at)),
             activity: None,
             startup: Vec::new(),
+            agy_permissions: Vec::new(),
             agy_thoughts: Vec::new(),
             screens: box_read.map(|b| (sid.to_string(), b)).into_iter().collect(),
             rss: None,
@@ -28918,6 +28949,42 @@ mod queued_person_push_tests {
     }
 
     #[test]
+    fn unknown_agy_pane_backs_off_after_one_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        seat.kind = SessionKind::Agy;
+        seat.set_state(SessionState::unknown());
+        seat.state_changed_at = Some(0);
+        for (tick, due) in [(4, true), (236, true), (244, false), (288, true), (292, false)] {
+            d.ticks = tick;
+            d.want_agy_panes(tick * TICK_MS);
+            assert_eq!(!std::mem::take(&mut d.pane_due.agy_panes).is_empty(), due);
+        }
+        d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Permission });
+        d.want_agy_panes(0);
+        assert!(d.pane_due.agy_panes.is_empty());
+    }
+
+    #[test]
+    fn delayed_agy_file_access_cannot_cancel_the_answers_settle() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        seat.kind = SessionKind::Agy;
+        seat.set_state(SessionState::Running);
+        let id = seat.id;
+        let sample = crate::panes::AgyPaneTarget::for_record(seat).unwrap();
+        d.machines.insert(id, Machine::new(SessionState::Running, 0));
+        let permission = Signal::Attention { reason: Reason::Permission };
+        let change = d.observe_signal(id, &permission, 100, "AgyTitle").unwrap();
+        d.apply_change(id, &change, None, None);
+        assert!(d.observe_signal(id, &Signal::TurnStarted, 200, "AgyTitle").is_none());
+        assert!(!d.absorb_agy_permission(sample, 201));
+        assert_eq!(d.machines.get_mut(&id).unwrap().tick(1700).unwrap().to, SessionState::Running);
+    }
+
+    #[test]
     fn agy_pane_thoughts_are_snapshot_only_and_bound_to_the_working_spell() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, _) = daemon(dir.path());
@@ -28926,7 +28993,7 @@ mod queued_person_push_tests {
         seat.set_state(SessionState::Running);
         seat.state_changed_at = Some(100);
         let target =
-            |d: &Daemon| crate::panes::AgyThoughtTarget::for_record(&d.board.sessions[0]).unwrap();
+            |d: &Daemon| crate::panes::AgyPaneTarget::for_record(&d.board.sessions[0]).unwrap();
         let visible = |d: &Daemon| {
             let mut rec = d.board.sessions[0].clone();
             d.decorate(&mut rec);

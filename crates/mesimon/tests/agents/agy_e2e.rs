@@ -113,7 +113,9 @@ impl Bed {
     fn cue_with(&self, word: &str, body: &str) {
         let dir = self.h.dir.join("agy-cue");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(word), body).unwrap();
+        let staged = self.h.dir.join(format!("{word}.tmp"));
+        std::fs::write(&staged, body).unwrap();
+        std::fs::rename(staged, dir.join(word)).unwrap();
     }
 
     fn cue_dialog(&self, spec: serde_json::Value) {
@@ -1745,6 +1747,49 @@ fn auto_mode_named_artifact_is_reviewed_from_board_and_phone_while_unwitnessed_s
     c.await_state(id, "running after phone steer on pane-only review", |s| {
         *s == SessionState::Running
     });
+}
+
+/// Replay the observed native dialog without emitting a title or opening the page.
+#[test]
+fn agy_file_access_survives_silence_and_restart() {
+    const CAPTURE: &str = include_str!("../common/agy-1.5.26-file-access.txt");
+    let Some(mut f) = ReviewFixture::start("agy-file-access") else { return };
+    let permission = SessionState::RequiresAction { reason: Reason::Permission };
+    let await_dialog = |f: &mut ReviewFixture| {
+        wait_until(Duration::from_secs(3), "permission on the closed-page board", || {
+            let board = f.client.board();
+            board.session(f.session).is_some_and(|s| s.state == permission)
+                && board.needs_you_tickets(mesimon_core::clock::now_ms()).contains(&f.ticket)
+        });
+    };
+    f.bed.cue_with("captured-screen", CAPTURE);
+    await_dialog(&mut f);
+    // A changed native menu can no longer supply screen evidence. The
+    // already-stated permission must survive the handover on its own.
+    f.bed.h.restart_after(|| f.bed.cue_with("captured-screen", "Reworded provider menu"));
+    f.client = f.bed.h.client("saved-permission");
+    assert_eq!(f.client.record(f.session).state, permission);
+
+    f.bed.cue("answer");
+    f.client.await_state(f.session, "permission answered", |s| *s == SessionState::Running);
+    f.bed.h.restart_after(|| {
+        // The previous daemon already demoted this seat before handover.
+        let file = f.bed.h.paths.sessions_file();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let seat = saved["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["id"] == f.session.to_string())
+            .unwrap();
+        seat["state"] = serde_json::json!({"state":"unknown","reason":"no_signal"});
+        seat["confidence"] = serde_json::json!("stale");
+        std::fs::write(file, saved.to_string()).unwrap();
+        f.bed.cue_with("captured-screen", CAPTURE);
+    });
+    f.client = f.bed.h.client("recover-unknown");
+    await_dialog(&mut f);
 }
 
 const PLAN_FILE: &str = "implementation_plan.md";

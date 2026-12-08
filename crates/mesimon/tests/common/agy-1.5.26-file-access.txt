@@ -1,0 +1,13 @@
+File access
+────────────────────────────────────────────────────────────────────────────────
+
+Read:
+/Users/fixture/.local/state/mesimon/0000000000000000/worktrees/T-1-chec
+k-git-in-the-terminal/.git
+
+Allow access to this file?
+> 1. Yes, allow access
+  2. No, deny access
+
+  ↑/↓ Navigate
+…k-git-in-the-terminal | ⎇ msmn/T-1-check-gi… | Gemini 4 Carbon (Hi… | ░░░░░░░░░
