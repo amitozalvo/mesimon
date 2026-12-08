@@ -1,6 +1,7 @@
 //! The ask field's command list (T-1761), hung over the field on the ticket
 //! page: a tip's box (its ground, frame and keys in the bottom edge), the
-//! picked row marked `›`, the letters the typed name matched raised.
+//! picked row marked `›`, the letters the typed name matched raised. The
+//! `T-` list of tickets (T-1822) is the same box: key, title, column.
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
@@ -15,6 +16,9 @@ const SHOWN: usize = 8;
 const NAME_W: usize = 22;
 const HINT_W: usize = 20;
 const VALUE_W: usize = 16;
+/// A ticket's key (`T-1822`), and the most a column's name takes.
+const KEY_W: usize = 7;
+const COLUMN_W: usize = 12;
 
 /// One cell run: text and its style.
 type Run = (String, Style);
@@ -100,6 +104,23 @@ pub(super) fn draw(
             if menu.older {
                 let words = "an older model: type its name";
                 rows.push((vec![col(&format!("   {words}"), inner, ink(theme.rest.dim3))], false));
+            }
+        }
+        Phase::Tickets => {
+            // The column as wide as the longest listed, one cell of margin
+            // before the edge, and the title the rest.
+            let col_w = menu.rows.iter().map(|r| r.column.width()).max().unwrap_or(0).min(COLUMN_W);
+            let title_w = inner.saturating_sub(3 + KEY_W + 1 + 1 + col_w + 1);
+            for (i, r) in menu.rows.iter().enumerate() {
+                let picked = i == menu.sel;
+                let name = if picked { ink(theme.rest.base) } else { ink(theme.rest.dim1) };
+                let mut runs = vec![(mark(picked), name)];
+                runs.extend(marked(&r.name, &r.at, KEY_W, name));
+                runs.push((" ".into(), name));
+                runs.extend(marked(&r.about, &r.about_at, title_w, ink(theme.rest.dim2)));
+                runs.push((" ".into(), name));
+                runs.push(col(&r.column, col_w, ink(theme.rest.dim3)));
+                rows.push((runs, picked));
             }
         }
         Phase::Unknown { .. } => {

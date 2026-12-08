@@ -9,6 +9,10 @@
 //! here is a key of its own: the field's Tab, Enter, Esc and arrows do the
 //! list's work while it is open (`Ctx::ask_menu`), every other key of the
 //! field does what it does without it.
+//!
+//! A word starting `T-` lists the board's tickets the same way (T-1822):
+//! anywhere in the field, while the cursor ends it. Digits find by key,
+//! letters by a title word, and the pick writes its key and a space.
 
 use super::*;
 use mesimon_core::askmenu::{self, Builtin, Choices};
@@ -51,6 +55,8 @@ pub(crate) enum Phase {
     Options { command: &'static str },
     /// Nothing in the list by the name typed.
     Unknown { typed: String },
+    /// The board's tickets, by the `T-` word the cursor ends (T-1822).
+    Tickets,
 }
 
 /// What Enter does with the list open.
@@ -72,7 +78,12 @@ pub(crate) struct Row {
     pub(crate) about: String,
     /// It opens the agent's own screen.
     pub(crate) screen: bool,
-    /// The first line once the row is taken.
+    /// A ticket's column, or `archived`; empty on a command.
+    pub(crate) column: String,
+    /// Characters of `about` the typed letters matched: a ticket's title
+    /// word.
+    pub(crate) about_at: Vec<usize>,
+    /// What the field's `span` becomes once the row is taken.
     fill: String,
 }
 
@@ -90,8 +101,9 @@ pub(crate) struct Menu {
     pub(crate) walks: bool,
     /// Claude's `/model`: older models are typed, not listed (T-951).
     pub(crate) older: bool,
-    /// The bytes of the field a taken row replaces: the first line.
-    head: usize,
+    /// The bytes of the field a taken row replaces: the first line, or
+    /// the `T-` word (and the one space after it).
+    span: (usize, usize),
 }
 
 impl Menu {
@@ -102,6 +114,7 @@ impl Menu {
                 format!("/{command} ∙ {}/{}", self.sel + 1, self.rows.len())
             }
             Phase::Unknown { typed } => format!("/{typed}"),
+            Phase::Tickets => format!("TICKETS ∙ {}/{}", self.sel + 1, self.rows.len()),
         }
     }
 
@@ -195,7 +208,7 @@ pub(crate) fn menu_of(
                     tab: false,
                     walks: false,
                     older: false,
-                    head,
+                    span: (0, head),
                 });
             }
             // The name or alias typed whole is the first row, wherever the
@@ -219,6 +232,8 @@ pub(crate) fn menu_of(
                         hint: b.hint,
                         about: b.about.to_string(),
                         screen: b.screen,
+                        column: String::new(),
+                        about_at: Vec::new(),
                         fill: format!("/{}{}", b.name, if takes { " " } else { "" }),
                     }
                 })
@@ -232,7 +247,8 @@ pub(crate) fn menu_of(
             let enter = if whole && !opens { Enter::Send } else { Enter::Complete };
             let tab = rows[sel].fill != line;
             let walks = rows.len() > 1;
-            Some(Menu { phase: Phase::Commands, rows, sel, enter, tab, walks, older: false, head })
+            let (phase, span) = (Phase::Commands, (0, head));
+            Some(Menu { phase, rows, sel, enter, tab, walks, older: false, span })
         }
         Some(space) => {
             let (name, after) = rest.split_at(space);
@@ -258,6 +274,8 @@ pub(crate) fn menu_of(
                         hint: "",
                         about: words.clone(),
                         screen: false,
+                        column: String::new(),
+                        about_at: Vec::new(),
                         fill: format!("/{} {v}", b.name),
                     }
                 })
@@ -268,9 +286,150 @@ pub(crate) fn menu_of(
             let tab = rows[sel].fill != line;
             let walks = rows.len() > 1;
             let phase = Phase::Options { command: b.name };
-            Some(Menu { phase, rows, sel, enter, tab, walks, older, head })
+            Some(Menu { phase, rows, sel, enter, tab, walks, older, span: (0, head) })
         }
     }
+}
+
+/// One ticket the `T-` list may offer: the page's own is left out by the
+/// caller.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Listed<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) column: &'a str,
+    pub(crate) archived: bool,
+}
+
+/// What a ticket row says where a live one names its column.
+pub(crate) const ARCHIVED: &str = "archived";
+
+/// What a `T-` word asks the list for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum KeyQuery {
+    /// Keys whose number starts with these digits (none: every ticket).
+    Digits(String),
+    /// Tickets with a title word that starts with these letters, lowercased.
+    Words(Vec<char>),
+}
+
+/// The word the cursor ends, on its line: from after a space, a `(` or the
+/// line's start, up to the cursor, where no letter, digit or `-` follows.
+/// Its start byte and its text.
+fn word_at(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return None;
+    }
+    if text[cursor..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-') {
+        return None;
+    }
+    let before = &text[..cursor];
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace() || *c == '(')
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    Some((start, &before[start..]))
+}
+
+/// A `T-` word's query: `T-` or `t-` with digits or a title word, or the
+/// Hebrew layout's `א-` (the T key) with at least one digit. `א-` and
+/// Hebrew letters is Hebrew writing, and asks for nothing.
+fn key_query(word: &str) -> Option<KeyQuery> {
+    let digits = |q: &str| q.chars().all(|c| c.is_ascii_digit());
+    if let Some(q) = word.strip_prefix("T-").or_else(|| word.strip_prefix("t-")) {
+        if digits(q) {
+            return Some(KeyQuery::Digits(q.to_string()));
+        }
+        if q.chars().next().is_some_and(char::is_alphabetic) {
+            return Some(KeyQuery::Words(q.chars().flat_map(char::to_lowercase).collect()));
+        }
+        return None;
+    }
+    let q = word.strip_prefix("א-")?;
+    (!q.is_empty() && digits(q)).then(|| KeyQuery::Digits(q.to_string()))
+}
+
+/// Where a title word starts with `q`: the characters matched.
+fn title_word(title: &str, q: &[char]) -> Option<Vec<usize>> {
+    let lower: Vec<char> = title.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+    (0..lower.len())
+        .find(|&i| (i == 0 || !lower[i - 1].is_alphanumeric()) && lower[i..].starts_with(q))
+        .map(|i| (i..i + q.len()).collect())
+}
+
+/// The cursor ends a `T-` word: the list wants the archived tickets too,
+/// which the snapshot leaves out (T-842).
+pub(crate) fn asks_tickets(text: &str, cursor: usize) -> bool {
+    word_at(text, cursor).and_then(|(_, word)| key_query(word)).is_some()
+}
+
+/// The ticket list the field's words open, or `None`: pure, as [`menu_of`].
+/// It opens on a `T-` word the cursor ends, anywhere in the field, while
+/// some ticket answers it: a key typed whole first, then live tickets,
+/// then archived ones, newest first in each. Taking a row writes its key
+/// and one space; Enter sends only when the word is the picked key whole.
+pub(crate) fn ticket_menu_of(
+    text: &str,
+    cursor: usize,
+    tickets: &[Listed],
+    marks: &AskMenuMarks,
+) -> Option<Menu> {
+    if marks.closed.as_deref() == Some(text) {
+        return None;
+    }
+    let (start, word) = word_at(text, cursor)?;
+    let query = key_query(word)?;
+    let number = |key: &str| key.strip_prefix("T-").and_then(|d| d.parse::<u64>().ok());
+    let mut found: Vec<(bool, bool, std::cmp::Reverse<u64>, Row)> = tickets
+        .iter()
+        .filter_map(|t| {
+            let n = number(t.key)?;
+            let digits = &t.key[2..];
+            let (at, about_at, exact) = match &query {
+                KeyQuery::Digits(q) => {
+                    if !digits.starts_with(q.as_str()) {
+                        return None;
+                    }
+                    ((2..2 + q.len()).collect(), Vec::new(), !q.is_empty() && digits == q)
+                }
+                KeyQuery::Words(q) => (Vec::new(), title_word(t.title, q)?, false),
+            };
+            let row = Row {
+                name: t.key.to_string(),
+                at,
+                hint: "",
+                about: t.title.to_string(),
+                screen: false,
+                column: if t.archived { ARCHIVED.into() } else { t.column.to_string() },
+                about_at,
+                fill: format!("{} ", t.key),
+            };
+            Some((!exact, t.archived, std::cmp::Reverse(n), row))
+        })
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    let rows: Vec<Row> = found.into_iter().map(|(.., row)| row).collect();
+    let picked = marks.sel.as_ref().filter(|(on, _)| on == text).map(|(_, name)| name.as_str());
+    let sel = picked.and_then(|n| rows.iter().position(|r| r.name == n)).unwrap_or(0);
+    let enter = if rows[sel].name == word { Enter::Send } else { Enter::Complete };
+    // The one space after the word is the fill's own: never two.
+    let end = cursor + usize::from(text[cursor..].starts_with(' '));
+    let tab = text[start..end] != rows[sel].fill;
+    let walks = rows.len() > 1;
+    Some(Menu {
+        phase: Phase::Tickets,
+        rows,
+        sel,
+        enter,
+        tab,
+        walks,
+        older: false,
+        span: (start, end),
+    })
 }
 
 /// The command's own hint, dim after the cursor, once its name and a space
@@ -319,11 +478,34 @@ impl App {
             .unwrap_or_else(|| book.seat_provider(ticket))
     }
 
-    /// The list open on the field now, if any.
+    /// The list open on the field now, if any: the agent's commands, else
+    /// the board's tickets by a `T-` word.
     pub(crate) fn ask_menu(&self) -> Option<Menu> {
-        let (_, provider, buffer) = self.ask_menu_field()?;
+        let (ticket, provider, buffer) = self.ask_menu_field()?;
         let models = self.tier_models.of(provider);
-        menu_of(buffer.as_str(), buffer.cursor(), provider, models, &self.ask_menu_marks)
+        let (text, cursor) = (buffer.as_str(), buffer.cursor());
+        menu_of(text, cursor, provider, models, &self.ask_menu_marks).or_else(|| {
+            let listed: Vec<Listed> = self
+                .board
+                .tickets
+                .iter()
+                .filter(|t| t.id != ticket)
+                .map(|t| Listed {
+                    key: &t.short_key,
+                    title: &t.title,
+                    column: &t.column,
+                    archived: t.is_archived(),
+                })
+                .collect();
+            ticket_menu_of(text, cursor, &listed, &self.ask_menu_marks)
+        })
+    }
+
+    /// The page's ask ends a `T-` word: the archived tickets are asked for
+    /// (`wants_archive`), so the list can offer them.
+    pub(crate) fn ask_wants_archive(&self) -> bool {
+        self.ask_menu_field()
+            .is_some_and(|(_, _, buffer)| asks_tickets(buffer.as_str(), buffer.cursor()))
     }
 
     /// The dim hint after the cursor, where the list is shut.
@@ -373,7 +555,7 @@ impl App {
     fn take_ask_row(&mut self, menu: &Menu) {
         let Some(row) = menu.rows.get(menu.sel) else { return };
         if let Mode::Input { buffer, .. } = &mut self.mode {
-            buffer.replace_head(menu.head, &row.fill);
+            buffer.replace_span(menu.span.0, menu.span.1, &row.fill);
         }
         self.read_ask_models();
     }
@@ -518,6 +700,143 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------ `T-` keys (T-1822)
+
+    /// The approved frames' board: six live, two archived.
+    const BOARD: [(&str, &str, &str, bool); 9] = [
+        ("T-1688", "Fix the auth redirect loop", "DONE", false),
+        ("T-1701", "Fix the card's age after a move", "DONE", true),
+        ("T-1712", "Expire superseded Claude command receipts", "BACKLOG", false),
+        ("T-1703", "Standing seat history survives a restart", "DONE", true),
+        ("T-1730", "Keep linked boards from publishing at cursor zero", "TODO", false),
+        ("T-1744", "Settle Claude maintenance asks", "REVIEW", false),
+        ("T-1761", "The ticket page's ask field lists the agent's commands", "MERGED", false),
+        ("T-1787", "Codex reviewer loses its thread when the worktree goes", "DONE", false),
+        (
+            "T-1795",
+            "Resume a prompted Codex reviewer after its worktree is reclaimed",
+            "MERGED",
+            false,
+        ),
+    ];
+
+    fn board() -> Vec<Listed<'static>> {
+        BOARD
+            .iter()
+            .map(|&(key, title, column, archived)| Listed { key, title, column, archived })
+            .collect()
+    }
+
+    fn keys_at(text: &str, cursor: usize) -> Option<Menu> {
+        ticket_menu_of(text, cursor, &board(), &AskMenuMarks::default())
+    }
+
+    fn keys(text: &str) -> Option<Menu> {
+        keys_at(text, text.len())
+    }
+
+    fn names(m: &Menu) -> Vec<&str> {
+        m.rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    /// Live tickets first, then archived ones, newest first in each; a key
+    /// typed whole above them all, archived or not.
+    #[test]
+    fn keys_list_live_then_archived_newest_first() {
+        let m = keys("look at T-17").expect("the list");
+        assert_eq!(m.phase, Phase::Tickets);
+        assert_eq!(
+            names(&m),
+            ["T-1795", "T-1787", "T-1761", "T-1744", "T-1730", "T-1712", "T-1703", "T-1701"]
+        );
+        assert_eq!(m.title(), "TICKETS ∙ 1/8");
+        assert_eq!(m.rows[6].column, ARCHIVED, "an archived ticket names no column");
+        assert_eq!(m.rows[0].column, "MERGED");
+        assert_eq!(m.rows[0].at, vec![2, 3], "the typed digits raised");
+        assert_eq!(names(&keys("T-").unwrap())[..2], ["T-1795", "T-1787"]);
+        assert_eq!(keys("T-").unwrap().rows.len(), 9);
+        assert_eq!(names(&keys("T-1703").unwrap()), ["T-1703"], "archived, typed whole");
+        // An exact key outranks live ones: T-17 typed whole, archived.
+        let mut board = board();
+        board.push(Listed { key: "T-17", title: "Old", column: "DONE", archived: true });
+        let m = ticket_menu_of("T-17", 4, &board, &AskMenuMarks::default()).unwrap();
+        assert_eq!(m.rows[0].name, "T-17");
+        assert_eq!(m.enter, Enter::Send);
+    }
+
+    /// The word the cursor ends, anywhere: after a space, a `(` or a line's
+    /// start, on any line, with no letter, digit or `-` after the cursor.
+    #[test]
+    fn a_key_word_starts_after_a_space_a_paren_or_a_line() {
+        assert!(keys("T-17").is_some(), "the field's start");
+        assert!(keys("see (T-17").is_some(), "after a paren");
+        assert!(keys("first line\nT-17").is_some(), "a later line's start");
+        assert!(keys("/loop 5m check T-17").is_some(), "after a command's words");
+        assert!(keys("t-17").is_some(), "lowercase too");
+        assert!(keys("aT-17").is_none(), "inside a word");
+        assert!(keys("x-T-17").is_none());
+        assert!(keys("look at T").is_none(), "T alone");
+        // The cursor must end the word.
+        assert!(keys_at("T-17 now", 4).is_some(), "a space after it");
+        assert!(keys_at("T-17, now", 4).is_some(), "a comma after it");
+        assert!(keys_at("T-175", 4).is_none(), "a digit after the cursor");
+        assert!(keys_at("T-17 now", 8).is_none(), "the cursor in another word");
+        // Completion takes the word and the one space after it.
+        let m = keys_at("see T-17 now", 8).unwrap();
+        assert_eq!(m.span, (4, 9));
+        assert_eq!(m.rows[0].fill, "T-1795 ");
+    }
+
+    /// Letters after `T-` find a title word; with no match there is no
+    /// list, so `T-shirt` stays the person's.
+    #[test]
+    fn title_words_find_and_t_shirt_opens_nothing() {
+        assert!(keys("buy a T-shirt").is_none(), "no title word starts with shirt");
+        let m = keys("T-codex").expect("two titles hold Codex");
+        assert_eq!(names(&m), ["T-1795", "T-1787"]);
+        assert_eq!(m.rows[1].about_at, vec![0, 1, 2, 3, 4], "the title word raised");
+        assert!(m.rows[0].at.is_empty());
+        assert_eq!(m.enter, Enter::Complete);
+        assert_eq!(names(&keys("T-AGE").unwrap()), ["T-1761", "T-1701"], "agent's, age");
+        assert!(keys("T-gent").is_none(), "a word's start only");
+        assert!(keys("T-99999").is_none(), "a key the board lacks");
+        assert!(keys("T-17a").is_none());
+    }
+
+    /// Enter never sends a partly typed key: only the picked key, whole.
+    #[test]
+    fn enter_sends_only_the_picked_key_whole() {
+        assert_eq!(keys("T-17").unwrap().enter, Enter::Complete);
+        assert_eq!(keys("T-176").unwrap().enter, Enter::Complete);
+        let whole = keys("T-1761").unwrap();
+        assert_eq!(whole.enter, Enter::Send);
+        assert!(whole.tab, "Tab adds the space");
+        assert_eq!(keys("t-1761").unwrap().enter, Enter::Complete, "as typed: t- is not the key");
+        // Picked away from the key typed, Enter takes the pick.
+        let marks =
+            AskMenuMarks { sel: Some(("T-17".into(), "T-1761".into())), ..Default::default() };
+        let m = ticket_menu_of("T-17", 4, &board(), &marks).unwrap();
+        assert_eq!(m.rows[m.sel].name, "T-1761");
+        assert_eq!(m.enter, Enter::Complete);
+        // Esc shut it on these words.
+        let shut = AskMenuMarks { closed: Some("T-17".into()), ..Default::default() };
+        assert!(ticket_menu_of("T-17", 4, &board(), &shut).is_none());
+        assert!(ticket_menu_of("T-176", 5, &board(), &shut).is_some(), "a new digit opens it");
+    }
+
+    /// The Hebrew layout: `א-` and digits is `T-` and digits, never sent
+    /// as typed; `א-` with Hebrew letters is Hebrew writing.
+    #[test]
+    fn the_hebrew_layout_finds_keys_by_digits_alone() {
+        let m = keys("א-1761").expect("the T key's letter");
+        assert_eq!(names(&m), ["T-1761"]);
+        assert_eq!(m.enter, Enter::Complete, "a mapped key is written first");
+        assert_eq!(m.rows[0].fill, "T-1761 ");
+        assert_eq!(keys("ראה א-17").unwrap().rows.len(), 8);
+        assert!(keys("א-").is_none(), "no digit yet");
+        assert!(keys("א-בית").is_none(), "Hebrew writing");
     }
 
     #[test]

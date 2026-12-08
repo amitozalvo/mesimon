@@ -62145,3 +62145,36 @@ envelope and survives a mod's entered report arriving before its prompt.
 The next identical manual prompt follows the ordinary typed-prompt rule.
 Codex already attributes the answer through its parked delivery. Neither the
 contents of the held ask nor maintenance-command settlement explains the stall.
+
+## `T-` ticket keys complete in the ask field (T-1822, 2026-12-08)
+
+An extra the owner chose on T-1761, built to the Plan note's frames the owner approved as
+drawn. A word starting `T-` (or `t-`, or `א-` with digits) lists the board's tickets in the
+command list's own box, gate and keys (`app/askmenu.rs` `ticket_menu_of`, `Phase::Tickets`).
+Nothing jumps into the agent's pane.
+
+- **Where.** Anywhere in the field, on any line: the word runs from after a space, a `(` or
+  a line's start up to the cursor, and no letter, digit or `-` follows the cursor
+  (`word_at`). The command list wins: `App::ask_menu` tries `menu_of` first, and the ticket
+  list opens only where that one is shut (line 2, or `/loop 5m check T-17`).
+- **What it finds.** Digits find keys by prefix, and letters find a title word by its start
+  (`T-codex`). With no match there is no list, so `T-shirt` and `T-99999` stay the person's,
+  and Enter sends as usual. Every ticket but the page's own is listed. Order: a key typed whole,
+  then live tickets, then archived ones, each newest first. A row is key, title and column, or
+  `archived`; the typed digits or the title word are raised.
+- **Archived tickets are not in the snapshot (T-842).** The first walk showed T-7 missing.
+  `wants_archive` now also holds while the page's ask ends a `T-` word
+  (`App::ask_wants_archive`), so `ArchivedTickets` is asked once, the same road as the
+  archived picker, and `lay_archive` keeps them through later snapshots.
+  `a_key_word_asks_for_the_archived_tickets`.
+- **Keys and Enter.** Tab and Enter write the key and one space (`EditBuffer::replace_span`,
+  which replaces `replace_head`), taking an existing space after the word so there are never
+  two. Enter sends only when the word is the picked key exactly as typed; `T-17`, `t-1761`,
+  a title word and a Hebrew-layout `א-1761` are completed first. `↑↓` (more than one row) and
+  Esc (shut on these words) work as for commands.
+- **Hebrew.** `א` sits on T. `א-` with at least one digit finds keys and writes the Latin key;
+  `א-` with Hebrew letters is Hebrew writing and opens nothing.
+- **Frames.** Goldens `ticket_key_menu_120x30` and `ticket_key_menu_80x24`; no other golden
+  moved. Against the Plan's frames: the count reads `1/8`, since the frame's `1/43` was
+  illustrative. `T-1701` stands in for the frame's last row, `T-1688`, which `T-17` can never
+  find.

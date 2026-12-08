@@ -10950,6 +10950,10 @@ impl App {
             Mode::Search(s) if s.archived => return true,
             _ => {}
         }
+        // The ask field's `T-` list offers archived tickets too (T-1822).
+        if self.ask_wants_archive() {
+            return true;
+        }
         self.ticket_page().is_some_and(|t| {
             board.ticket(t).is_none_or(|t| t.is_archived())
                 || self.archive.as_ref().is_some_and(|a| a.stale && a.inserted.contains(&t))
@@ -41444,6 +41448,166 @@ mod tests {
         assert!(!app.ctx().ask_menu_tab);
         app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
         assert!(matches!(app.mode, Mode::Editor(_)), "Tab expands: {:?}", app.mode);
+    }
+
+    // ------------------------------------------------ `T-` keys (T-1822)
+
+    fn listed(app: &App) -> Vec<String> {
+        app.ask_menu().map(|m| m.rows.into_iter().map(|r| r.name).collect()).unwrap_or_default()
+    }
+
+    /// The gate is the command list's: the ticket page's own ask alone. A
+    /// column's ask, plan feedback, a walk through earlier asks, a path, a
+    /// title, a branch and the board's field never list tickets.
+    #[test]
+    fn the_ticket_list_opens_on_the_page_ask_alone() {
+        let (mut app, _) = page_field(SessionKind::Claude, "see T-");
+        assert_eq!(listed(&app), ["T-3", "T-2"], "the page's own ticket left out");
+        assert_eq!(app.ask_menu().unwrap().phase, askmenu::Phase::Tickets);
+        let Mode::Input { purpose, buffer } = app.mode.clone() else { panic!() };
+        let with = |app: &mut App, purpose: InputPurpose| {
+            app.mode = Mode::Input { purpose, buffer: buffer.clone() };
+            app.ask_menu().is_some()
+        };
+        let mut column = purpose.clone();
+        let mut review = purpose.clone();
+        let mut walk = purpose.clone();
+        if let InputPurpose::Prompt { target, .. } = &mut column {
+            *target = AskTarget::Column("todo".into(), Default::default());
+        }
+        if let InputPurpose::Prompt { review: r, .. } = &mut review {
+            *r = Some(PlanReview {
+                session: uuid::Uuid::from_u128(7),
+                request: "r".into(),
+                mode: PlanReviewMode::Reject,
+            });
+        }
+        if let InputPurpose::Prompt { walk: w, .. } = &mut walk {
+            *w = Some(HistoryWalk { idx: 0, draft: String::new() });
+        }
+        assert!(!with(&mut app, column), "a column's ask");
+        assert!(!with(&mut app, review), "plan feedback");
+        assert!(!with(&mut app, walk), "a walk through earlier asks");
+        assert!(!with(&mut app, InputPurpose::FilePath(Box::new(Mode::Normal))), "a path");
+        assert!(!with(&mut app, InputPurpose::Rename { id: ulid::Ulid(1) }), "a title");
+        assert!(!with(&mut app, InputPurpose::SetMergeBranch), "a branch");
+        assert!(with(&mut app, purpose.clone()), "and back on the ask");
+        app.screen = Screen::Board;
+        assert!(!with(&mut app, purpose), "the board's field");
+    }
+
+    /// Enter on a partly typed key writes the key and a space and sends
+    /// nothing; the next Enter sends the ask. A key typed whole goes at
+    /// once. Tab takes the row, `↓` picks, Esc shuts the list on its words.
+    #[test]
+    fn enter_completes_a_partial_key_and_sends_a_whole_one() {
+        let (mut app, sent) = page_field(SessionKind::Claude, "see T-");
+        sent.borrow_mut().clear();
+        enter(&mut app);
+        assert_eq!(field_text(&app), "see T-3 ");
+        assert!(!sent_contains(&sent, "PromptSession"), "nothing sent: {:?}", sent.borrow());
+        assert!(app.ask_menu().is_none(), "the space closes the list");
+        enter(&mut app);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(sent_contains(&sent, "see T-3"), "sent: {:?}", sent.borrow());
+
+        let (mut app, sent) = page_field(SessionKind::Claude, "see T-2");
+        sent.borrow_mut().clear();
+        assert!(app.ctx().ask_menu_sends);
+        enter(&mut app);
+        assert!(sent_contains(&sent, "see T-2"), "a whole key goes: {:?}", sent.borrow());
+
+        let (mut app, sent) = page_field(SessionKind::Claude, "see T-");
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert_eq!(field_text(&app), "see T-2 ", "tab takes the picked row");
+        assert!(!sent_contains(&sent, "PromptSession"));
+
+        let (mut app, _) = page_field(SessionKind::Claude, "see T-");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(app.ask_menu().is_none(), "the list shut");
+        assert_eq!(field_text(&app), "see T-", "the words kept");
+        press(&mut app, '2');
+        assert_eq!(listed(&app), ["T-2"], "a digit opens it again");
+
+        // Mid-line: the key replaces the word and its one space.
+        let (mut app, _) = page_field(SessionKind::Claude, "see T- now");
+        for _ in 0..4 {
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+        }
+        assert_eq!(listed(&app), ["T-3", "T-2"]);
+        enter(&mut app);
+        assert_eq!(field_text(&app), "see T-3 now");
+    }
+
+    /// `T-shirt`, a key the board lacks and a word inside another open
+    /// nothing: Enter sends the ask as it always did.
+    #[test]
+    fn a_word_no_ticket_answers_is_the_persons() {
+        for text in ["buy a T-shirt", "see T-99", "aT-2"] {
+            let (mut app, sent) = page_field(SessionKind::Claude, text);
+            assert!(app.ask_menu().is_none(), "{text}");
+            enter(&mut app);
+            assert!(sent_contains(&sent, text), "{text}: {:?}", sent.borrow());
+        }
+    }
+
+    /// The Hebrew layout's `א-2` finds `T-2` and writes the Latin key; it
+    /// is never sent as typed.
+    #[test]
+    fn a_hebrew_layout_key_completes_to_the_latin_one() {
+        let (mut app, sent) = page_field(SessionKind::Claude, "ראה א-2");
+        sent.borrow_mut().clear();
+        assert_eq!(listed(&app), ["T-2"]);
+        enter(&mut app);
+        assert_eq!(field_text(&app), "ראה T-2 ");
+        assert!(!sent_contains(&sent, "PromptSession"), "a mapped key is never sent");
+        let (app, _) = page_field(SessionKind::Claude, "ראה א-בית");
+        assert!(app.ask_menu().is_none(), "Hebrew writing");
+    }
+
+    /// The snapshot leaves archived tickets out (T-842): a `T-` word asks
+    /// for them, and the list offers them after the live ones.
+    #[test]
+    fn a_key_word_asks_for_the_archived_tickets() {
+        let (mut app, _) = page_field(SessionKind::Claude, "see T-");
+        app.client.request(Command::ArchiveTicket { id: ulid::Ulid(2) }).unwrap();
+        let hold = hold_background(&mut app);
+        app.refresh().unwrap();
+        assert!(app.board.ticket(ulid::Ulid(2)).is_none(), "the snapshot carries no archive");
+        assert_eq!(listed(&app), ["T-3"]);
+        assert!(app.ask_wants_archive());
+        assert!(!app.poll_archive());
+        assert_eq!(hold.borrow().asks, 1, "asked once");
+        release(&hold);
+        assert!(app.poll_archive());
+        let menu = app.ask_menu().unwrap();
+        assert_eq!(listed(&app), ["T-3", "T-2"], "archived after live");
+        assert_eq!(menu.rows[1].column, askmenu::ARCHIVED);
+        // Past the word, nothing is asked.
+        press(&mut app, ' ');
+        assert!(!app.ask_wants_archive());
+    }
+
+    /// The command list wins on the first line; a `T-` word anywhere else,
+    /// or once the command list has closed, lists tickets.
+    #[test]
+    fn the_command_list_wins_on_the_first_line() {
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        assert_eq!(app.ask_menu().unwrap().phase, askmenu::Phase::Commands);
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        for c in "and T-".chars() {
+            press(&mut app, c);
+        }
+        assert_eq!(field_text(&app), "/co\nand T-");
+        assert_eq!(app.ask_menu().unwrap().phase, askmenu::Phase::Tickets, "line 2");
+        // `↑` is the open list's: `←` walks back to the end of `/co`.
+        for _ in 0.."\nand T-".len() {
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+        }
+        assert_eq!(app.ask_menu().unwrap().phase, askmenu::Phase::Commands, "line 1");
+        let (app, _) = page_field(SessionKind::Claude, "/loop 5m check T-");
+        assert_eq!(app.ask_menu().unwrap().phase, askmenu::Phase::Tickets, "commands closed");
     }
 
     /// A command that opens the agent's own screen: Enter sends it and the

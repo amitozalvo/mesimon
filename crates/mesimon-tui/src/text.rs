@@ -331,17 +331,19 @@ impl EditBuffer {
         self.cursor
     }
 
-    /// The text's first `end` bytes become `with`, the cursor after it: the
-    /// ask menu's completion (T-1761). Refused past the limit.
-    pub(crate) fn replace_head(&mut self, end: usize, with: &str) -> bool {
+    /// The text's bytes `start..end` become `with`, the cursor after it: the
+    /// ask menu's completion (T-1761, T-1822). Refused past the limit.
+    pub(crate) fn replace_span(&mut self, start: usize, end: usize, with: &str) -> bool {
         let end = end.min(self.text.len());
-        if !self.text.is_char_boundary(end)
-            || self.text.len() - end + with.len() > self.limit.max(self.text.len())
+        let start = start.min(end);
+        if !self.text.is_char_boundary(start)
+            || !self.text.is_char_boundary(end)
+            || self.text.len() - (end - start) + with.len() > self.limit.max(self.text.len())
         {
             return false;
         }
-        self.text.replace_range(..end, with);
-        self.cursor = with.len();
+        self.text.replace_range(start..end, with);
+        self.cursor = start + with.len();
         true
     }
 

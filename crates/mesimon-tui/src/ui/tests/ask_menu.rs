@@ -120,3 +120,75 @@ fn every_cell_of_the_list_is_on_its_ground() {
         }
     }
 }
+
+// ------------------------------------------------------ `T-` keys (T-1822)
+
+/// The approved frames' tickets, on the live page's board: six live, two
+/// archived. The Plan's frame drew `T-1688` last, which `T-17` never finds:
+/// `T-1701` stands in its row.
+fn key_board(app: &mut App) {
+    let rows = [
+        (1795, "Resume a prompted Codex reviewer after its worktree is reclaimed", "MERGED", false),
+        (1787, "Codex reviewer loses its thread when the worktree goes", "DONE", false),
+        (1761, "The ticket page's ask field lists the agent's commands", "MERGED", false),
+        (1744, "Settle Claude maintenance asks", "REVIEW", false),
+        (1730, "Keep linked boards from publishing at cursor zero", "TODO", false),
+        (1712, "Expire superseded Claude command receipts", "BACKLOG", false),
+        (1703, "Standing seat history survives a restart", "DONE", true),
+        (1701, "Fix the card's age after a move", "DONE", true),
+    ];
+    for (n, title, column, archived) in rows {
+        let mut t = ticket(n, &format!("T-{n}"), title, column, "z");
+        if archived {
+            t.archived = Some(mesimon_core::board::Archived {
+                at: "@1000".into(),
+                by: "local".into(),
+                until: None,
+                needs_you: false,
+            });
+        }
+        app.board_mut().tickets.push(t);
+    }
+}
+
+/// `look at T-17` on the live page, 120x30: the approved frame. Only the
+/// rows the list covers and the footer differ from the field without it.
+#[test]
+fn golden_ticket_key_menu_120() {
+    let (mut app, path) = app_live("tlive-keys", false);
+    key_board(&mut app);
+    ask_field(&mut app, "look at T-1", false);
+    let without = render(&app, 120, 30);
+    ask_field(&mut app, "look at T-17", false);
+    let lines = render(&app, 120, 30);
+    let field = lines.iter().position(|l| l.starts_with(" ❯  look at T-17")).expect("the field");
+    let title = lines.iter().position(|l| l.contains("TICKETS ∙ 1/8")).expect("the list");
+    assert!(title < field - 1, "above the box's top rule: {lines:#?}");
+    assert!(lines[field - 1].contains(&"─".repeat(78)), "the rule stays whole: {lines:#?}");
+    assert!(lines[title + 1].contains(" › T-1795  Resume a prompted"), "{lines:#?}");
+    assert!(lines[title + 7].contains("T-1703") && lines[title + 7].contains("archived"));
+    assert!(lines[field - 2].contains("tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list"));
+    let foot = lines.last().unwrap();
+    assert!(foot.contains("enter complete") && foot.contains("esc close list"), "{foot}");
+    for (y, (a, b)) in without.iter().zip(&lines).enumerate() {
+        if (title..field + 1).contains(&y) || y == lines.len() - 1 {
+            continue;
+        }
+        assert_eq!(a, b, "row {y} moved");
+    }
+    golden("ticket_key_menu_120x30", &lines);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The same at 80x24: the list narrows with the field, the title gives way.
+#[test]
+fn golden_ticket_key_menu_80() {
+    let (mut app, path) = app_live("tlive-keys-80", false);
+    key_board(&mut app);
+    ask_field(&mut app, "look at T-17", false);
+    let lines = render(&app, 80, 24);
+    assert!(lines.iter().any(|l| l.contains("TICKETS ∙ 1/8")), "{lines:#?}");
+    assert!(lines.iter().any(|l| l.contains(" › T-1795")), "{lines:#?}");
+    golden("ticket_key_menu_80x24", &lines);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
