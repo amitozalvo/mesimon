@@ -61980,3 +61980,17 @@ command dialog, denies every `File access` dialog, and passes when the native re
 outside path, through the rig's own link, and through any link the seat made. Passed live once
 (`target/rig/agy/20261208T113345Z`). An earlier pass with the key and mode left as the author
 has them recorded both reads returning the file (`20261208T110450Z`).
+
+## Three transcript turns for the cold-open hand walk (T-1818)
+
+`walk-rounds` gives row 1 seven cover hands, seven page hands and two final hands.
+The driver lowers each batch of seven before prompting the scripted Claude for the next.
+The fixture records Claude's UTC timestamps with a trailing Z, each tool call and result,
+and the later person prompts. Previously the transcript reader could not date the demo's
++00:00 rows, and no native call anchored the board's raises between those rows.
+
+Row 1 failed on main ec89f2db. All 16 hands survived a fresh client and daemon with
+their IDs and statuses intact. Both the original and the cold-open frame still showed
+three lowered page hands above the final prompt. T-1819 tracks the preview failure.
+The walk note on T-1818 holds both frames. Row 8's instructions now include installing
+the locked Playwright package and its Chromium build in a clean checkout.

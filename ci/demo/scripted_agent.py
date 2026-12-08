@@ -34,6 +34,7 @@ import threading
 import time
 import tty
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 
 # Claude Code's own answers to the probes a daemon may run on its binary.
@@ -176,6 +177,7 @@ class Agent:
         key = os.environ.get("MESIMON_TICKET", "")
         self.part = board.get("agents", {}).get(key) or {"name": key or "agent", "steps": []}
         self.name = self.part.get("name") or key
+        self.steps = deque(self.part.get("steps", []))
         self.transcript = None
         if any("reply" in step or "user_message" in step for step in self.part.get("steps", [])):
             self.transcript = os.path.join(self.dir, f"{uuid.uuid4()}.jsonl")
@@ -229,6 +231,14 @@ class Agent:
         self.turn_open = False
         self.mark("turn-ended")
 
+    def record(self, role, block):
+        if self.transcript:
+            row = {"uuid": str(uuid.uuid4()), "type": role,
+                   "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                   "message": {"role": role, "content": [block]}}
+            with open(self.transcript, "a") as f:
+                f.write(json.dumps(row) + "\n")
+
     # ---- the board's tools, over stdio as Claude Code speaks to them
 
     def rpc(self, method, params=None, notify=False):
@@ -266,6 +276,7 @@ class Agent:
         plain = name == "raise_hand" and not show
         if not plain:
             self.pane.say(f"● mesimon - {name} ({json.dumps(args, ensure_ascii=False)})")
+        self.record("assistant", {"type": "tool_use", "id": use, "name": tool, "input": args})
         self.hook("PreToolUse", {"tool_name": tool, "tool_use_id": use, "tool_input": args}, tool)
         try:
             reply = self.rpc("tools/call", {"name": name, "arguments": args,
@@ -284,6 +295,7 @@ class Agent:
                 answer = None
             if isinstance(answer, dict):
                 self.read.update({k: v for k, v in answer.items() if isinstance(v, str)})
+        self.record("user", {"type": "tool_result", "tool_use_id": use, "content": text, "is_error": failed})
         self.hook("PostToolUse", {"tool_name": tool, "tool_use_id": use, "tool_input": args,
                                   "tool_response": text}, tool)
         if plain and not failed:
@@ -303,21 +315,28 @@ class Agent:
 
     def run_steps(self):
         try:
-            self.play()
+            ending = self.play()
         except Exception as e:  # noqa: BLE001 -- said in the pane, never a traceback over it
             self.pane.say(f"  the part stopped: {type(e).__name__}: {e}")
             self.mark("broken")
+            ending = None
         with self.state:
             self.steps_done = True
             # Words typed while the part played end its turn now (Claude
             # Code fires their `UserPromptSubmit` at the typing and runs
             # them after the turn in hand).
-            if self.turn_open and self.typed_in_turn:
+            if ending:
+                self.turn_end(background=ending["turn"] == "background")
+                if "mark" in ending:
+                    self.mark(ending["mark"])
+            elif self.turn_open and self.typed_in_turn:
                 self.turn_end()
-        self.mark("steps-done")
+            if not self.steps:
+                self.mark("steps-done")
 
     def play(self):
-        for step in self.part.get("steps", []):
+        while self.steps:
+            step = self.steps.popleft()
             if "call" in step:
                 self.call(step["call"], step.get("args") or {}, bool(step.get("show")))
             elif "wait" in step:
@@ -326,20 +345,12 @@ class Agent:
                 person = "user_message" in step
                 role = "user" if person else "assistant"
                 words = step["user_message"] if person else step["reply"]
-                with open(self.transcript, "a") as f:
-                    row = {
-                        "uuid": str(uuid.uuid4()), "type": role,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "message": {"role": role, "content": [{"type": "text", "text": words}]},
-                    }
-                    f.write(json.dumps(row) + "\n")
+                self.record(role, {"type": "text", "text": words})
                 self.pane.say(f"> {words}" if person else words)
             elif "say" in step:
                 self.pane.say(step["say"])
             elif "turn" in step:
-                with self.state:
-                    if self.turn_open:
-                        self.turn_end(background=step["turn"] == "background")
+                return step  # The next prompt plays the next turn.
             if "mark" in step:
                 self.mark(step["mark"])
 
@@ -349,7 +360,10 @@ class Agent:
         self.pane.say(f"> {words}")
         with self.state:
             self.prompts += 1
-            if not self.begun:
+            if self.begun:
+                self.record("user", {"type": "text", "text": words})
+            if not self.begun or (not self.turn_open and self.steps):
+                self.steps_done = False
                 self.begun = True
                 self.turn_start(words)
                 threading.Thread(target=self.run_steps, daemon=True).start()

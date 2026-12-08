@@ -1,0 +1,35 @@
+title = "Three rounds of catalogue proofs"
+start_here = [
+    "Open Catalogue proofs with Space. Lower the seven cover hands.",
+    "Send ‘Review the inside pages’ to start the second turn. Lower its seven page hands.",
+    "Send ‘Review the final proof’ to start the third turn. Leave its two final hands open and restart the test daemon. Open the ticket cold.",
+]
+
+[[ticket]]
+name = "Catalogue"
+title = "Catalogue proofs"
+steps = [
+    { user_message = "Review the cover" },
+    { reply = "Checking the cover." },
+    { call = "raise_hand", args = { reason = "Cover proof 1" } },
+    { call = "raise_hand", args = { reason = "Cover proof 2" } },
+    { call = "raise_hand", args = { reason = "Cover proof 3" } },
+    { call = "raise_hand", args = { reason = "Cover proof 4" } },
+    { call = "raise_hand", args = { reason = "Cover proof 5" } },
+    { call = "raise_hand", args = { reason = "Cover proof 6" } },
+    { call = "raise_hand", args = { reason = "Cover proof 7" } },
+    { turn = "end" },
+    { reply = "Checking the inside pages." },
+    { call = "raise_hand", args = { reason = "Pages proof 1" } },
+    { call = "raise_hand", args = { reason = "Pages proof 2" } },
+    { call = "raise_hand", args = { reason = "Pages proof 3" } },
+    { call = "raise_hand", args = { reason = "Pages proof 4" } },
+    { call = "raise_hand", args = { reason = "Pages proof 5" } },
+    { call = "raise_hand", args = { reason = "Pages proof 6" } },
+    { call = "raise_hand", args = { reason = "Pages proof 7" } },
+    { turn = "end" },
+    { reply = "Checking the final proof." },
+    { call = "raise_hand", args = { reason = "Final proof 1" } },
+    { call = "raise_hand", args = { reason = "Final proof 2" } },
+    { turn = "end" },
+]

@@ -72,6 +72,8 @@ class DemoWords(unittest.TestCase):
 
     def test_a_plain_raise_and_its_replay_print_the_promised_lines(self):
         agent = object.__new__(scripted_agent.Agent)
+        agent.read = {}
+        agent.transcript = None
         agent.calls, agent.hook, agent.pane = 0, Mock(), Mock()
         receipt = json.dumps({"status": "already_open", "id": "hand-a", "open_count": 3})
         agent.rpc = Mock(return_value={"result": {"content": [{"text": receipt}]}})

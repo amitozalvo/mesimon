@@ -27,7 +27,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 
 | # | Walk | Pass looks like |
 |---|------|-----------------|
-| 1 | Open a ticket with 14+ closed hands right after a daemon restart (`U` / cold open). | Only the standing round shows. |
+| 1 | On `walk-rounds`, open Catalogue proofs cold after a daemon restart with 14 closed hands from its first two turns and two open hands from its third. | Only the standing round shows. |
 | 2 | Answer a `question`, a `decision` and a `step` hand; wait for delivery; leave and reopen the ticket page. | None stays in `open_hands` or says `"waiting"`. |
 | 3 | Select an answered / applied hand. | Its `↳ Your answer` / `↳ You applied it` rows stay unmuted and readable while unrelated transcript rows recede. |
 | 4 | With the ask field open (`Mode::Input`), hover a ticket key (`T-123`) and an uncached PR link in the transcript; Ctrl+click each. | Both tooltips draw, the PR tooltip loads details, Ctrl+click opens safely, typed draft words survive. |
@@ -54,7 +54,7 @@ Row 8, at both widths:
 
 **TUI.** Lay a board and drive its client in a separate tmux server, reading frames with
 `capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80×24 unless a row specifies a size.
-Rows 4, 6, 11 and 12 use 120×30 so the ticket page has room for the session rail and preview
+Rows 1, 4, 6, 11 and 12 use 120×30 so the ticket page has room for the session rail and preview
 (at 80×24 the page draws the rail and no preview).
 
 ```sh
@@ -70,7 +70,7 @@ tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SO
 The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
 starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
 
-**Offline rows 4, 5, 6, 8, 9, 11 and 12.** From the checkout root, use a fresh output directory for each
+**Offline rows 1, 4, 5, 6, 8, 9, 11 and 12.** From the checkout root, use a fresh output directory for each
 handover. The driver saves colour-bearing tmux frames (`.ansi`), readable copies (`.txt`), and
 browser screenshots outside the disposable board.
 
@@ -81,6 +81,7 @@ walk() {
     python3 -B ci/test-run.py -- ci/demo/testboard "$1" --bin target/debug/mesimon --exec \
         python3 -B "$driver" "$2" "$out"
 }
+walk walk-rounds 1
 walk walk-forge 4
 walk walk-background 5
 walk walk-agy 6
@@ -89,6 +90,10 @@ walk answerable-asks 11
 walk walk-scroll 12
 ```
 
+- **1.** The driver lowers the seven cover hands, sends the next person prompt, lowers the seven
+  page hands, then sends the final prompt. It checks the three turns in the Claude transcript
+  and captures the ticket before shutdown and on a fresh client and daemon. Compare
+  `1-before.txt` and `1-cold.txt`. Only the two final proof hands should show.
 - **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first
   `gh pr view` and Ctrl+click it to record the exact URL. Hover and Ctrl+click T-2, choose the
   fixture’s **Check now** decision on PR #41 and see it delivered (a hand's link is only a link,
@@ -103,7 +108,13 @@ walk walk-scroll 12
   the top line shows and the tail returns. Read the frames in order for a dropped, doubled or
   jumping edge row; the check cannot see a flicker between two captures.
 
-Row 8 uses the installed Playwright package from `web/mesophon` and a cached Chromium.
+Row 8 needs the Playwright version locked in this checkout and its Chromium build. From the
+checkout root, run the following once if the package or browser is missing, including on main:
+
+```sh
+(cd web/mesophon && npm ci && npx playwright install chromium)
+```
+
 Pass the browser cache explicitly because testboard gives the driver a temporary home.
 
 ```sh
@@ -138,18 +149,8 @@ walk. Relay-unreachable and first-paint-when-paired are states to set up, not as
 
 ## Crossing a daemon restart (rows 1, 2)
 
-Checked in `ci/demo/testboard.py`: **no scenario step or flag restarts the daemon mid-scenario.**
-The launcher starts one daemon, exports its pid as `TESTBOARD_DAEMON_PID`, and on teardown stops
-whichever daemon answers `orch.sock`, so a restart done by the driver is cleaned up correctly.
-What a walk can do today, untested here:
-
-1. In the driver, `kill -TERM "$TESTBOARD_DAEMON_PID"` (that pid only, never a name match).
-2. With a TUI client attached, the board respawns the daemon itself; read the frame after it
-   reconnects. This is the `U` path as far as the client sees it.
-3. If the daemon does not come back, start one by hand in the same environment:
-   `"$MESIMON_BIN" daemon --repo "$REPO"`.
-
-**Gap for a tiny follow-up** (Rust/Python, not this ticket): `testboard` has no
-`restart-daemon` step, so a `--check` scenario cannot cross a restart, and `TESTBOARD_DAEMON_PID`
-goes stale after one. A `{ restart = "daemon" }` step that re-reads the pid would close it.
-Until then rows 1 and 2 are walked through `--exec`, not `--check`.
+Row 1 closes its driver client and sends `shutdown` over the disposable board’s socket.
+After that socket closes, a fresh client starts a daemon in the same test repo. The walk
+checks that the daemon PID changed and that all 16 hand IDs and reasons survived with
+the same open or closed status. Row 2 can use the same cold-open sequence under `--exec`.
+Testboard cleans up the daemon that answers the socket at teardown.

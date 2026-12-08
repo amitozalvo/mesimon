@@ -35,7 +35,8 @@ A scenario is one TOML file:
     [[ticket]]  name, title, crown?, description?, column?, agent = false?, provider = "agy"?
       move_to = "<column>"               move after filing, including into work-only columns
       steps = [ … ]                      its scripted agent's part, played in the turn
-                                         its launch words start, one kind per step:
+                                         its launch words start. After a turn ends, the next
+                                         prompt plays the remaining steps. One kind per step:
         { call = "<tool>", args = {…}, show? }   a board tool; show prints the receipt
         { wait = <seconds> }  { say = "…" }      { turn = "end" | "background" }
         { user_message = "…" }                   a person’s words in the transcript and pane

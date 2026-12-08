@@ -104,6 +104,77 @@ class Page:
         self.keys("-l", f"\x1b[<16;{point}M\x1b[<16;{point}m")
 
 
+def rounds(output):
+    sock = os.environ["TESTBOARD_ORCH_SOCK"]
+    prompts = ["Review the cover", "Review the inside pages", "Review the final proof"]
+    groups = [[f"{label} proof {n}" for n in range(1, count + 1)]
+              for label, count in [("Cover", 7), ("Pages", 7), ("Final", 2)]]
+    ticket_id = next(t["id"] for t in board()["tickets"] if t["short_key"] == "T-1")
+
+    def ticket(snapshot):
+        return next(t for t in snapshot["tickets"] if t["id"] == ticket_id)
+
+    def idle_hands():
+        snap = board()
+        session = next(s for s in snap["sessions"] if s["ticket"] == ticket_id)
+        if session["state"]["state"] == "idle":
+            return ticket(snap).get("open_hands", [])
+
+    with Wire(sock) as wire:
+        for i, reasons in enumerate(groups):
+            if i:
+                wire.prompt(ticket_id, prompts[i])
+            hands = wait(idle_hands, lambda hs: hs and [h["reason"] for h in hs] == reasons,
+                         f"the finished turn with {reasons}")
+            if i < 2:
+                for h in hands:
+                    wire.request({"cmd": "lower_hand_by_id", "ticket": ticket_id, "hand": h["id"]})
+
+        # Confirm the native conversation actually places each raise inside its
+        # own turn. Board counts alone also pass with every raise in one round.
+        session = next(s for s in wire.board()["sessions"] if s["ticket"] == ticket_id)
+        turns = []
+        for line in Path(session["transcript_path"]).read_text().splitlines():
+            row = json.loads(line)
+            for block in row["message"]["content"]:
+                if row["type"] == "user" and block["type"] == "text":
+                    turns.append((block["text"], []))
+                if block.get("name") == "mcp__mesimon__raise_hand":
+                    turns[-1][1].append(block["input"]["reason"])
+        assert turns == list(zip(prompts, groups)), f"unexpected transcript turns: {turns}"
+
+    def hand_ids():
+        t = ticket(board())
+        return {k: [(h["id"], h["reason"]) for h in t[k]] for k in ("closed_hands", "open_hands")}
+
+    history = hand_ids()
+    assert len(history["closed_hands"]) == 14
+
+    def capture(stage):
+        page = Page(output, 120, 30)
+        page.select("T-1")
+        frame = page.keep(f"1-{stage}", "❯ Review the final proof", "Checking the final proof.", *groups[-1])
+        return page, SGR.sub("", frame)
+
+    page, _ = capture("before")
+    page.tmux("kill-server")  # Only the disposable driver's client.
+    with Wire(sock) as wire:
+        old_pid = wire.hello["daemon_pid"]
+        try:
+            wire.shutdown()
+        except ConnectionError:
+            pass  # Shutdown may close the socket before its acknowledgement.
+    wait(lambda: Path(sock).exists(), lambda exists: not exists, "the old socket to close")
+    _, after = capture("cold")
+    with Wire(sock) as wire:
+        new_pid = wire.hello["daemon_pid"]
+    assert new_pid != old_pid, f"still on daemon {old_pid}"
+    assert hand_ids() == history, "the hands changed across the restart"
+    print(f"Restarted daemon {old_pid} → {new_pid}. Same 14 closed and two open hands.")
+    visible = [hand for group in groups[:2] for hand in group if hand in after]
+    assert not visible, f"older hands visible on cold open in 1-cold.txt: {visible}"
+
+
 def delivered(key):
     ticket = next(t for t in board()["tickets"] if t["short_key"] == key)
     return [h for h in ticket.get("closed_hands", []) if h["status"] == "delivered"]
@@ -376,7 +447,7 @@ def scroll(output):
     page.keep("12-tail", "Tail: the last message.", "Scroll draft")
 
 if __name__ == "__main__":
-    rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake,
+    rows = {"1": rounds, "4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake,
             "11": answer_selection, "12": scroll}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
