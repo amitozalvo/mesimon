@@ -62110,3 +62110,14 @@ input. A confirmed new crown paste can bind its own wait. A conversation
 handoff or the end of a compaction window without the matching manual pair
 settles the outstanding compact unknown on that hook. The next person's
 compaction cannot supply the missing completion.
+
+## Linking to a quiet shared board (T-1820, 2026-12-08)
+
+A last sync page can arrive before the linked computer verifies the repository. On a quiet
+board the relay then keeps returning the same head. Once the retained board record matches
+the checkout and the seat is confirmed, that equal head completes the first read.
+
+The head handler compares the cursor again after retrying retained records. A retained
+membership directory can confirm the seat and reset its cursor to zero during that retry.
+The daemon then requests the board again from zero, including the records withheld before
+confirmation. The daemon tests exercise both outcomes with the same head sequence.

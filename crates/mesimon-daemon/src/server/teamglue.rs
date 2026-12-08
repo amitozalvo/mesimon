@@ -1494,18 +1494,25 @@ impl Daemon {
                     self.team.want_keys = true;
                 }
                 self.team.columns_head = None;
-                if head.seq > state.cursor {
-                    if let Some(board) = board {
+                if let Some(board) = board.filter(|_| !self.team.inflight.contains(&Tag::Sync)) {
+                    if head.seq <= state.cursor {
+                        self.team.columns_head = Some((board, state.cursor));
+                        self.team_retry_pending();
+                    }
+                    // A retained directory can promote this computer and reset its
+                    // cursor. Decide whether the read is complete after that retry.
+                    let Some(state) = self.team.state.as_ref() else { return };
+                    if head.seq > state.cursor {
+                        self.team.columns_head = None;
                         self.team.sync_word = "syncing";
                         let after = state.cursor;
                         self.team.call(
                             Tag::Sync,
                             Request::Sync { board, after, limit: MAX_SYNC_RECORDS },
                         );
+                    } else if head.seq == state.cursor {
+                        self.team_finish_catch_up();
                     }
-                } else if !self.team.inflight.contains(&Tag::Sync) {
-                    self.team.columns_head = board.map(|id| (id, state.cursor));
-                    self.team_retry_pending();
                 }
             }
             (Tag::Head, Err(ErrorCode::NotFound)) => self.team_gone(),

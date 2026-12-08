@@ -1857,6 +1857,72 @@ impl Bed {
         state.link_sas = Some("ABC-DEF".into());
         b
     }
+
+    fn confirming_directory(&self) -> StoredRecord {
+        let me = self.local();
+        let cert = SeatCert::sign(&self.author, self.board(), me.public(), 0, 1);
+        self.record_by(
+            &self.author,
+            ObjectId(MEMBERS_OBJECT),
+            1,
+            0,
+            seat_directory(
+                &[owner_pin(&self.author, "Amit", true), owner_pin(&me, "Dana", true)],
+                &[cert],
+                &[],
+            ),
+        )
+    }
+
+    fn answer_head(&mut self, seq: u64) {
+        self.answer(
+            Tag::Head,
+            Ok(Wire::Head { head: mesimon_team::wire::Head { seq, ..Default::default() } }),
+        );
+    }
+}
+
+#[test]
+fn quiet_link_finishes_at_an_equal_head_after_the_repository_matches() {
+    let mut b = Bed::claimer().sharing();
+    b.apply(b.confirming_directory());
+    b.d.team.state.as_mut().unwrap().awaiting_repo.as_mut().unwrap().matched = false;
+    let key = BoardKey::generate();
+    let board_record = b.sealed(
+        &b.author,
+        &key,
+        1,
+        ObjectId(BOARD_OBJECT),
+        1,
+        &RecordBody::new(SharedObject::Board(SharedBoard {
+            repo_fingerprint: Some(RepoFingerprint { roots: vec!["aa".into()] }),
+            ..Default::default()
+        })),
+    );
+    b.answer(Tag::Sync, Ok(Wire::Records { records: vec![board_record], next: 7, more: false }));
+    assert!(!b.state().awaiting_repo.as_ref().unwrap().matched);
+    b.d.team.state.as_mut().unwrap().add_key(1, &key);
+    b.answer_head(7);
+    assert!(b.state().awaiting_repo.is_none());
+    b.reload();
+    assert!(b.state().awaiting_repo.is_none());
+    assert_eq!(b.state().cursor, 7);
+}
+
+#[test]
+fn quiet_link_replays_from_zero_when_the_equal_head_retry_promotes_the_claimer() {
+    let mut b = Bed::claimer().sharing();
+    let directory = b.confirming_directory();
+    let state = b.d.team.state.as_mut().unwrap();
+    state.pending_records.push(PendingRecord::deferred(directory));
+    state.cursor = 7;
+    b.answer_head(7);
+    assert!(b.state().link_sas.is_none());
+    assert_eq!(b.state().cursor, 0);
+    assert!(b.state().awaiting_repo.is_some());
+    assert!(b.requests().iter().any(|(_, r)| matches!(r, Request::Sync { after: 0, .. })));
+    b.answer(Tag::Sync, Ok(Wire::Records { records: Vec::new(), next: 7, more: false }));
+    assert!(b.state().awaiting_repo.is_none());
 }
 
 /// Item 1: a claimer promoted to an owner reads the board again from its
@@ -1866,22 +1932,9 @@ impl Bed {
 #[test]
 fn a_promoted_claimer_reads_again_from_the_first_record() {
     let mut b = Bed::claimer();
-    let me = b.local();
-    let granter = DeviceKeys::from_seed(*b.author.seed());
     b.d.team.state.as_mut().unwrap().cursor = 7;
     b.d.team.inflight.insert(Tag::Sync);
-    let cert = SeatCert::sign(&granter, b.board(), me.public(), 0, 1);
-    b.apply(b.record_by(
-        &granter,
-        ObjectId(MEMBERS_OBJECT),
-        1,
-        0,
-        seat_directory(
-            &[owner_pin(&granter, "Amit", true), owner_pin(&me, "Dana", true)],
-            &[cert],
-            &[],
-        ),
-    ));
+    b.apply(b.confirming_directory());
     assert!(b.state().link_sas.is_none(), "promoted");
     assert_eq!(b.state().cursor, 0);
     assert!(b.d.team.resync);
