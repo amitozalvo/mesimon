@@ -1496,7 +1496,9 @@ impl Daemon {
                 self.team.columns_head = None;
                 if let Some(board) = board.filter(|_| !self.team.inflight.contains(&Tag::Sync)) {
                     if head.seq <= state.cursor {
-                        self.team.columns_head = Some((board, state.cursor));
+                        if head.seq == state.cursor && head.seq > 0 {
+                            self.team.columns_head = Some((board, head.seq));
+                        }
                         self.team_retry_pending();
                     }
                     // A retained directory can promote this computer and reset its
@@ -1529,7 +1531,7 @@ impl Daemon {
                 }
                 // Only the retry at the end of the last page may conclude
                 // that a missing destination has gone from the shared board.
-                if !more && !self.team.resync && !self.team.retention_full {
+                if next > 0 && !more && !self.team.resync && !self.team.retention_full {
                     self.team.columns_head = self.team.board().map(|board| (board, next));
                 }
                 self.team_retry_pending();

@@ -1516,7 +1516,7 @@ fn a_full_seat_keeps_the_claim_for_a_later_confirmation() {
 /// checkout's history, and a mismatch leaves before a ticket is written.
 #[test]
 fn a_claimed_link_opens_nothing_until_the_board_names_this_repository() {
-    let mut b = Bed::new();
+    let mut b = Bed::new().sharing();
     let me = b.local();
     let granter = DeviceKeys::from_seed(*b.author.seed());
     {
@@ -1560,7 +1560,7 @@ fn a_claimed_link_opens_nothing_until_the_board_names_this_repository() {
     assert!(b.d.board.tickets.is_empty());
     assert!(b.d.team.error.as_deref().unwrap().contains("not the board's repository"));
     let right = board_record(&b, &["cc", "aa"], 2);
-    b.apply(right);
+    b.apply(right.clone());
     assert!(b.state().awaiting_repo.as_ref().unwrap().matched);
     assert!(b.d.board.ticket(t).is_none(), "nothing until a directory names this computer");
     let cert = SeatCert::sign(&granter, b.board(), me.public(), 0, 1);
@@ -1577,7 +1577,7 @@ fn a_claimed_link_opens_nothing_until_the_board_names_this_repository() {
     ));
     assert!(b.state().link_sas.is_none());
     assert!(b.state().is_attested_same_seat(&granter.id()));
-    b.d.team_finish_catch_up();
+    b.answer(Tag::Sync, Ok(Wire::Records { records: vec![right], next: 4, more: false }));
     assert!(b.state().awaiting_repo.is_none());
     let opened = b.d.board.ticket(t).unwrap();
     assert_eq!(opened.title, "from the other computer");
@@ -1923,6 +1923,35 @@ fn quiet_link_replays_from_zero_when_the_equal_head_retry_promotes_the_claimer()
     assert!(b.requests().iter().any(|(_, r)| matches!(r, Request::Sync { after: 0, .. })));
     b.answer(Tag::Sync, Ok(Wire::Records { records: Vec::new(), next: 7, more: false }));
     assert!(b.state().awaiting_repo.is_none());
+}
+
+#[test]
+fn quiet_link_zero_head_keeps_a_promoted_claimer_waiting_for_replay() {
+    let mut b = Bed::claimer().sharing();
+    let directory = b.confirming_directory();
+    let state = b.d.team.state.as_mut().unwrap();
+    state.pending_records.push(PendingRecord::deferred(directory));
+    state.cursor = 7;
+    b.answer_head(0);
+    assert!(b.state().link_sas.is_none());
+    assert_eq!(b.state().cursor, 0);
+    assert!(b.state().awaiting_repo.is_some());
+    assert!(b.d.team.columns_head.is_none());
+    assert!(b.state().outbox.is_empty());
+}
+
+#[test]
+fn quiet_link_zero_length_replay_keeps_publication_closed() {
+    let mut b = Bed::claimer().sharing();
+    b.apply(b.confirming_directory());
+    b.answer_head(7);
+    assert!(b.requests().iter().any(|(_, r)| matches!(r, Request::Sync { after: 0, .. })));
+    b.answer(Tag::Sync, Ok(Wire::Records { records: Vec::new(), next: 0, more: false }));
+    assert!(b.d.team.columns_head.is_none());
+    b.reload();
+    assert_eq!(b.state().cursor, 0);
+    assert!(b.state().awaiting_repo.is_some());
+    assert!(b.state().outbox.is_empty());
 }
 
 /// Item 1: a claimer promoted to an owner reads the board again from its

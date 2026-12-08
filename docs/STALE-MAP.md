@@ -62121,3 +62121,9 @@ The head handler compares the cursor again after retrying retained records. A re
 membership directory can confirm the seat and reset its cursor to zero during that retry.
 The daemon then requests the board again from zero, including the records withheld before
 confirmation. The daemon tests exercise both outcomes with the same head sequence.
+
+Carbon's review found that a zero head could equal the cursor immediately after promotion.
+An empty last page ending at zero could also open publication. Both paths now require
+a positive cursor to finish catch-up. A rolled-back head still retries retained records,
+but only an equal, positive head or a final page with a positive next cursor can confirm
+the columns scan. The zero-head and empty-page regressions both failed on `f55d0e9a`.

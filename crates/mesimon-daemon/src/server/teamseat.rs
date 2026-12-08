@@ -1011,7 +1011,11 @@ impl Daemon {
     /// repository applies, and the board is this computer's to publish.
     pub(super) fn team_finish_catch_up(&mut self) {
         let Some(state) = self.team.state.as_ref() else { return };
-        if !state.awaiting_repo.as_ref().is_some_and(|a| a.matched) || state.link_sas.is_some() {
+        // Promotion rewinds the cursor to zero to reread the withheld seat records.
+        if state.cursor == 0
+            || !state.awaiting_repo.as_ref().is_some_and(|a| a.matched)
+            || state.link_sas.is_some()
+        {
             return;
         }
         loop {
