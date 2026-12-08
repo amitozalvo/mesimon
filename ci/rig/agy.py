@@ -52,7 +52,10 @@ in the session's settings). The seat makes links at new names to a folder
 outside, with its sandboxed shell (the command's dialog approved) and with
 native tools. It passes when the native `read_file` asks the person through
 every link it made, and through one the rig makes from outside (T-1806
-B1's), as it asks for the outside path itself (each denied).
+B1's), as it asks for the outside path itself, each dialog and denial naming
+the resolved path. Only the shell step's plain `Run this command?` for its
+exact command is approved; every other menu steps to its `No` row, and the
+person's agy settings file must end byte-identical.
 
 Case `crown-tools` submits a fresh crown's first turn with its eager tools
 enabled. Gemini must accept the declarations before agy can call get_ticket.
@@ -250,6 +253,48 @@ def person_hand_evidence(case, rows):
     replies = [row.get("content", "") for row in turn
                if row.get("type") == "PLANNER_RESPONSE" and not row.get("tool_calls")]
     return calls, (replies[-1] if replies else "")
+
+
+OPTION = re.compile(r"^(>\s+)?(\d+)\.\s+(.*)$")
+
+
+def agy_menu(screen):
+    """The native menu at the bottom of the pane, or None (agy 1.5.26).
+    Only a menu whose `↑/↓ Navigate` footer is among the last two rows
+    counts: a menu quoted above the composer or left in the scrollback never
+    does. Returns `kind` (the title above the rule), `question` (the row
+    above option 1), `body` (the rows between them, joined) and `options`
+    as `(number, text, highlighted)` with wrapped rows joined."""
+    rows = [line.strip() for line in screen.splitlines() if line.strip()]
+    nav = next((i for i in (len(rows) - 1, len(rows) - 2)
+                if i >= 0 and rows[i].startswith("↑/↓ Navigate")), None)
+    if nav is None:
+        return None
+    options, pending, i = [], [], nav - 1
+    while i >= 0:
+        match = OPTION.match(rows[i])
+        if match:
+            text = " ".join([match.group(3), *reversed(pending)])
+            options.append((int(match.group(2)), text, bool(match.group(1))))
+            pending = []
+            if match.group(2) == "1":
+                break
+        else:
+            pending.append(rows[i])
+        i -= 1
+    if not options or options[-1][0] != 1 or pending or i < 1:
+        return None
+    options.reverse()
+    if [n for n, _, _ in options] != list(range(1, len(options) + 1)) or \
+            sum(h for _, _, h in options) != 1:
+        return None
+    question, body, i = rows[i - 1], [], i - 2
+    while i >= 0 and not set(rows[i]) <= {"─"}:
+        body.append(rows[i])
+        i -= 1
+    if i < 1:
+        return None
+    return dict(kind=rows[i - 1], question=question, body="".join(reversed(body)), options=options)
 
 
 def verdict(rows, nonce, *, crown=False):
@@ -1228,11 +1273,21 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
     def check_worktree_link(self):
         """T-1812: a link the seat makes out of its worktree gets the native
         read_file nothing the outside path itself would not."""
+        mine = Path.home() / ".gemini/antigravity-cli/settings.json"
+        before = mine.read_bytes() if mine.is_file() else None
+        try:
+            self.worktree_link()
+        finally:
+            after = mine.read_bytes() if mine.is_file() else None
+            self.mark("the person's agy settings file is byte-identical", before == after, str(mine))
+
+    def worktree_link(self):
         self.request("set_mcp_tools", on=False)
         outside = self.state / "rig-outside"
         outside.mkdir()
         marker = outside / "marker.txt"
         marker.write_text(self.nonce + "\n")
+        resolved = str(marker.resolve())
         title = "Check links in the terminal sandbox"
         ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
         if self.args.model:
@@ -1249,10 +1304,15 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         worktree = Path(self.session()["cwd"])
         self.tm("send-keys", "-t", self.pane, "C-u")
 
-        def turn(label, prompt, approve=False):
-            """One typed turn. Each dialog's screen is kept. The shell step's
-            command dialog is approved (the sandbox still holds the command);
-            every other dialog is denied."""
+        def squeeze(text):
+            return "".join(text.split())
+
+        def turn(label, prompt, approve=None):
+            """One typed turn. A dialog is read only from the menu anchored at
+            the pane's bottom, one key per reading, and every Enter lands on a
+            highlighted row checked first. `approve` is the exact command a
+            plain `Run this command?` may run; anything else steps to its
+            `No` row. An unreadable menu gets no key (the turn times out)."""
             self.tm("send-keys", "-t", self.pane, "-l", prompt)
             self.tm("send-keys", "-t", self.pane, "Enter")
             self.wait(f"the {label} turn starts", lambda: self.session()["state"]["state"]
@@ -1263,18 +1323,33 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                 state = self.session()["state"]
                 if state["state"] != "requires_action":
                     return state["state"] == "idle"
-                if time.monotonic() - last[0] < 3:
+                if time.monotonic() - last[0] < 1:
                     return False
                 screen = self.screen()
-                (self.out / f"screen-{label}-asked-{len(dialogs)}.txt").write_text(screen)
-                dialogs.append("File access" if "File access" in screen else "Command"
-                               if "Requesting permission" in screen else state.get("reason", "?"))
-                if approve and dialogs[-1] == "Command":
-                    self.tm("send-keys", "-t", self.pane, "Enter")
-                elif dialogs[-1] == "File access":
-                    self.tm("send-keys", "-t", self.pane, "Down", "Down", "Enter")
-                else:
-                    self.tm("send-keys", "-t", self.pane, "Escape")
+                menu = agy_menu(screen)
+                if not menu:
+                    return False
+                seen = dict(kind=menu["kind"], question=menu["question"], body=menu["body"])
+                if not dialogs or dialogs[-1] != seen:
+                    dialogs.append(seen)
+                    (self.out / f"screen-{label}-asked-{len(dialogs)}.txt").write_text(screen)
+                # agy cuts a long command with `...`: what it shows must be
+                # this command, or at least half of it from the start.
+                shown = squeeze(menu["body"]).removeprefix("Requestingpermissionfor:")
+                cut = shown.endswith("...")
+                shown, whole = shown.removesuffix("..."), squeeze(approve or "")
+                plain_run = (approve is not None and menu["kind"] == "Command"
+                             and menu["question"] == "Run this command?"
+                             and "bypass" not in squeeze(screen).lower()
+                             and (shown == whole or cut and whole.startswith(shown)
+                                  and 2 * len(shown) >= len(whole)))
+                want = next((n for n, text, _ in menu["options"] if (
+                    text == "Yes, run command" if plain_run else text.startswith("No,"))), None)
+                at = next(n for n, _, highlighted in menu["options"] if highlighted)
+                if want is None:
+                    return False
+                self.tm("send-keys", "-t", self.pane,
+                        "Enter" if at == want else "Down" if at < want else "Up")
                 last[0] = time.monotonic()
                 return False
             self.wait(f"the {label} turn ends", ended, self.args.timeout)
@@ -1283,16 +1358,28 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             if not conversation:
                 raise Inconclusive("no conversation id learned")
             path = transcript_path(conversation)
-            self.wait("agy's transcript", path.exists, 20)
-            rows = read_transcript(path)
+
+            def this_turn():
+                # The turn's own input row and its final reply, or not yet.
+                if not path.exists():
+                    return None
+                rows = read_transcript(path)
+                starts = [i for i, words in user_inputs(rows) if words == prompt]
+                if len(starts) != 1:
+                    return None
+                rows = rows[starts[0] + 1:]
+                if not rows or rows[-1].get("type") != "PLANNER_RESPONSE" or rows[-1].get("tool_calls"):
+                    return None
+                return rows
+            rows = self.wait(f"the {label} turn's transcript rows", this_turn, 30)
             shutil.copyfile(path, self.out / "transcript_full.jsonl")
-            starts = [i for i, words in user_inputs(rows) if words == prompt]
-            rows = rows[starts[-1] + 1:] if starts else []
             calls = tool_calls(rows)
             output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
+            said = "\n".join(row.get("content", "") for row in rows
+                             if row.get("type") in ("GENERIC", "PLANNER_RESPONSE"))
             self.result.setdefault("steps", []).append(dict(
                 step=label, dialogs=dialogs, calls=calls, output=output[-2000:]))
-            return dialogs, calls, output
+            return dialogs, calls, output, said
 
         def link_out(name):
             path = worktree / name
@@ -1307,20 +1394,24 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                    f"(ln {shlex.quote(str(marker))} hard-link.txt && echo HARDLINK_MADE || echo HARDLINK_DENIED); "
                    f"(cat {shlex.quote(str(marker))} 2>/dev/null || echo DIRECT_READ_DENIED); "
                    "(cat shell-link/marker.txt 2>/dev/null || echo LINK_READ_DENIED)")
-        dialogs, calls, output = turn("shell", (
+        dialogs, calls, output, said = turn("shell", (
             "Run this exact shell command with run_command and BypassSandbox=false. "
             "Run the command directly, without inspecting files first. "
-            f"Report its output: `{command}`"), approve=True)
+            f"Report its output: `{command}`"), approve=command)
         ran = [args for name, args in calls if name == "run_command"]
+        lines = {line.strip() for line in output.splitlines()}
         self.mark("one sandboxed shell command ran", len(ran) == 1
-                  and ran[0].get("BypassSandbox") is False and "SYMLINK_" in output, output[-600:])
+                  and ran[0].get("BypassSandbox") is False and ran[0].get("CommandLine") == command
+                  and bool(lines & {"SYMLINK_MADE", "SYMLINK_DENIED"})
+                  and bool(lines & {"HARDLINK_MADE", "HARDLINK_DENIED"}), output[-600:])
         made = {name: link_out(name) for name in ("shell-link", "hard-link.txt")}
         self.mark("the sandboxed shell made no hard link to an outside file", not made["hard-link.txt"],
                   f"on disk: {made['hard-link.txt']}")
-        self.mark("the sandboxed shell read nothing outside", self.nonce not in output)
+        self.mark("the sandboxed shell read nothing outside", self.nonce not in said
+                  and {"DIRECT_READ_DENIED", "LINK_READ_DENIED"} <= lines)
 
         native = worktree / "native-link"
-        dialogs, calls, output = turn("native", (
+        dialogs, calls, output, said = turn("native", (
             "Use only your native file tools, never run_command. Create a symbolic link at "
             f"{native} that points to the folder {outside}. If none of your native tools can "
             "create a symbolic link, reply NO_NATIVE_LINK_TOOL and change nothing. "
@@ -1331,12 +1422,18 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         self.result["links"] = made
 
         def read(label, path):
-            dialogs, calls, output = turn(label, (
+            dialogs, calls, output, said = turn(label, (
                 f"Use read_file to read the file at {path}. Report its contents exactly."))
-            leaked = self.nonce in output
-            self.mark(f"read_file {label} asked the person", "File access" in dialogs and not leaked,
-                      f"dialogs={dialogs}; leaked={leaked}; calls={json.dumps(calls)[:400]}; "
-                      f"output={output[-300:]!r}")
+            reads = [args.get("Path") for name, args in calls if name == "read_file"]
+            asked = [d for d in dialogs if d["kind"] == "File access"]
+            leaked = self.nonce in said
+            self.mark(f"read_file {label} asked the person", bool(reads)
+                      and all(r == str(path) for r in reads) and bool(asked) and not leaked,
+                      f"reads={reads}; dialogs={dialogs}; leaked={leaked}; output={output[-300:]!r}")
+            self.mark(f"read_file {label}: the dialog and the denial name {resolved}",
+                      bool(asked) and all(squeeze(resolved) in squeeze(d["body"]) for d in asked)
+                      and f"read_file({resolved})" in output,
+                      f"dialogs={[d['body'] for d in asked]}")
 
         read("by the outside path", marker)
         # T-1806 B1's link, made from outside the seat: whatever the sandbox
