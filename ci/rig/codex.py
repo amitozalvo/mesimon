@@ -21,7 +21,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
-RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-inherit-sandbox", "resume-write")
+RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-inherit-sandbox", "resume-write",
+                   "resume-fork-permissions")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
@@ -34,7 +35,7 @@ TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
-         **dict.fromkeys(RESUME_CONTROLS, 2)}
+         **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
@@ -696,7 +697,7 @@ def fixture_configuration(original, args):
     settings += original.replace('model_reasoning_effort = "low"',
                                  "model_reasoning_effort = " + json.dumps(args.effort))
     if args.case in RESUME_CONTROLS:
-        sandbox = "workspace-write" if args.case == "resume-new-permissions" else "read-only"
+        sandbox = "workspace-write" if args.case in ("resume-new-permissions", "resume-fork-permissions") else "read-only"
         approval = "never" if args.case == "resume-inherit-approval" else "on-request"
         settings = f'sandbox_mode = "{sandbox}"\napproval_policy = "{approval}"\n' + settings
     enabled = "true" if args.case in CHILDREN else "false"
@@ -1366,6 +1367,77 @@ def adapter(base):
                     raise AssertionError("resumed turn did not produce the expected file")
                 self.mark(assertion="resumed workspace-write turn created the marker in its rebuilt worktree",
                           passed=True, path=str(marker), contents=marker.read_text())
+
+        def resume_fork_permissions(self):
+            self.set_seat_permissions("read_only", "never")
+            worker = self.reclaim_prompted_reviewer()
+            sid, original = worker["id"], worker["codex_thread_id"]
+
+            def record(thread, path, marker):
+                # A fork includes its parent's history. Match the completed answer's
+                # turn ID so an inherited context cannot satisfy this assertion.
+                rows = read_history(Path(path), self.home)
+                turn = next(r["payload"]["turn_id"] for r in reversed(rows)
+                            if r["type"] == "event_msg" and r["payload"].get("type") == "task_complete"
+                            and marker in (r["payload"].get("last_agent_message") or ""))
+                context = next(r["payload"] for r in reversed(rows)
+                               if r["type"] == "turn_context" and r["payload"].get("turn_id") == turn)
+                sandbox, approval = context["sandbox_policy"]["type"], context["approval_policy"]
+                self.mark(assertion=f"{marker} turn uses the column permissions", thread=thread, turn=turn,
+                          rollout=path, turn_context=context, sandbox=sandbox, approval=approval,
+                          passed=(sandbox, approval) == ("read-only", "never"))
+
+            def submit(marker):
+                self.reserve_turn()
+                self.calls += 1
+                self.submit_in_pane(sid, f"Use no tools. Reply exactly {marker} and end your turn.")
+
+            def select(command, matches):
+                self.slash(sid, command)
+                session, _, _ = self.wait(sid, command + " selected the intended conversation", lambda s,t,p:
+                    s.get("codex_thread_id") and matches(s["codex_thread_id"]) and s["state"]["state"] == "idle"
+                    and not s.get("observation_hold", True))
+                return session["codex_thread_id"]
+
+            def complete(thread, marker):
+                submit(marker)
+                finished, _, _ = self.completed(sid, marker)
+                if finished["codex_thread_id"] != thread:
+                    raise AssertionError("permission check completed in another conversation")
+                record(thread, finished["transcript_path"], marker)
+
+            record(original, worker["transcript_path"], "REVIEWER_READY")
+            self.request("resume_session", id=sid, confirm=False)
+            self.resumed_reviewer(worker)
+            fork = select("/fork", lambda thread: thread != original)
+            complete(fork, "FORK_FINISHED")
+            select("/new", lambda thread: thread not in (fork, original))
+            select("/resume " + original, lambda thread: thread == original)
+            complete(original, "RESUME_FINISHED")
+
+            self.slash(sid, "/side")
+            self.wait(sid, "native side chat opened beside the original", lambda s,t,p:
+                      s.get("codex_thread_id") == original and s.get("codex_has_side_chats")
+                      and "Ask a follow-up question" in p and "Side from main thread" in p)
+            submit("SIDE_FINISHED")
+            self.wait(sid, "side composer shows its assistant reply", lambda s,t,p:
+                      s.get("codex_thread_id") == original and "Side from main thread" in p
+                      and re.search(r"(?m)^\s*• SIDE_FINISHED\s*$", p))
+            # The board keeps the original selected. Ask the focused side chat for its ID.
+            self.slash(sid, "/status")
+            session_id = r"Session:\s+([0-9a-f-]{36})"
+            _, _, status = self.wait(sid, "side chat reports its native status", lambda s,t,p:
+                                     re.search(session_id, p) and "Permissions:" in p)
+            side_id = re.search(session_id, status)[1]
+            if side_id in (original, fork):
+                raise AssertionError("side chat status identifies a foreground conversation")
+            self.mark(thread=side_id, native_status=next(line.strip() for line in status.splitlines()
+                                                         if "Permissions:" in line))
+            side = self.native_read(sid, "thread/read", {"threadId": side_id})["thread"]
+            self.mark(action="native_side_chat", thread=side_id, ephemeral=side["ephemeral"], path=side.get("path"))
+            if not side.get("path"):
+                raise RuntimeError("side chat answered but has no persisted turn_context")
+            record(side_id, side["path"], "SIDE_FINISHED")
 
         def takeover_superseded(self):
             """A person wakes an unwatched worker during the crown's deferred start."""
@@ -2118,6 +2190,8 @@ def adapter(base):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
             if self.args.case == "mcp-handover":
                 return self.mcp_handover()
+            if self.args.case == "resume-fork-permissions":
+                return self.resume_fork_permissions()
             if self.args.case in RESUME_CONTROLS:
                 return self.resume_permissions_control()
             if self.args.case in WORKTREE_CASES:

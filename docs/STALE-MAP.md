@@ -61558,3 +61558,43 @@ edits. Of 66 provider, startup-recovery and archive-reclaim e2es, 65 passed
 in the batch. `bound_notice_releases_when_the_person_submits_their_draft`
 saw an unexpected merge receipt from its synthetic runtime and passed on
 its isolated rerun.
+
+## Column permissions follow Codex forks and later resumes (T-1803, 2026-12-08)
+
+A resumed terminal receives no column permission flags on its CLI. The relay
+now carries each explicit column axis on every non-ephemeral `thread/start`,
+`thread/resume` and `thread/fork` from that terminal. The old selection check
+stopped applying the defaults once a thread was selected. The change was
+authorized on code inspection before live verification. There was no live
+pre-fix measurement. Inherited axes, ephemeral requests, per-turn settings
+and the person's `thread/settings/update` keep their native values.
+
+Codex CLI 0.173.0, `gpt-6.2-astra` high, capture
+`20261208T100134Z-7ff8075e` under `target/rig/codex`. The disposable home
+used workspace-write/on-request and the column used read-only/never. The
+worker finished a turn, parked, lost its worktree to archive and resumed its
+original thread in the rebuilt worktree. Each measured policy came from the
+`turn_context` with the completed answer's turn ID, including on the fork
+where the rollout also contains the parent's history.
+
+| Completed turn | Thread | Turn | Sandbox / approval |
+| --- | --- | --- | --- |
+| Before park | `01a2551a-0972-7ec2-b129-98d530371ff5` | `01a2551a-120a-7c52-bfc3-f3667d18c4d2` | read-only / never |
+| Native fork | `01a2551a-4cc8-7bb3-8bb4-5760a3d4641e` | `01a2551a-54cf-7890-93a4-a007b44fb773` | read-only / never |
+| Return to the original after a new conversation | `01a2551a-0972-7ec2-b129-98d530371ff5` | `01a2551a-79e5-72f3-9778-08c0625c861b` | read-only / never |
+
+The native side composer opened and showed “Side from main thread”. The rig
+looked for a newly loaded thread with attachment metadata and found no match.
+It stopped before submitting the side prompt. That capture supplies no side
+turn or policy. The rig now submits at the focused side composer and obtains
+the side thread ID from its own status after the reply.
+
+In the socket-test mutation run, omitting the forwarding rewrite failed all
+four upstream frame assertions (initial resume, later resume, start and
+fork). Restoring the rewrite passed all four on the focused rerun.
+
+The rig's 43 Python tests passed initially and on the rerun after the side
+check changed. The recorded terminal frame and board snapshot satisfy the
+revised side-composer check. The workspace unit run passed 5,092 tests with
+99 ignored. All 66 provider, startup-recovery and archive-reclaim e2es passed
+under the test supervisor on their first run.

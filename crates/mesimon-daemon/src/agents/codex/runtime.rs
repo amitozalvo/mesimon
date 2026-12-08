@@ -640,8 +640,8 @@ fn verify_upstream_listener(path: &Path) -> Result<()> {
 
 /// A remote Codex terminal rejects permission overrides on its resume CLI.
 /// The server still needs every launch flag. The terminal takes the remaining
-/// flags. Carry explicit column permissions on the initial resume and on
-/// new threads the terminal starts without those CLI defaults.
+/// flags. Carry the explicit column defaults whenever that terminal starts,
+/// resumes or forks a non-ephemeral conversation.
 struct NativeLaunch<'a> {
     flags: Vec<&'a String>,
     resume_permissions: serde_json::Map<String, Value>,
@@ -672,16 +672,15 @@ impl<'a> NativeLaunch<'a> {
         Ok(launch)
     }
 
-    fn apply_permissions(&self, frame: &mut Value, initial_resume: Option<&str>) -> bool {
-        if self.resume_permissions.is_empty() {
+    fn apply_permissions(&self, frame: &mut Value) -> bool {
+        if self.resume_permissions.is_empty()
+            || frame["params"]["ephemeral"] == true
+            || !matches!(
+                frame["method"].as_str(),
+                Some("thread/start" | "thread/resume" | "thread/fork")
+            )
+        {
             return false;
-        }
-        match frame["method"].as_str() {
-            Some("thread/start") if frame["params"]["ephemeral"] != true => {}
-            Some("thread/resume")
-                if initial_resume.is_some()
-                    && frame["params"]["threadId"].as_str() == initial_resume => {}
-            _ => return false,
         }
         let Some(params) = frame["params"].as_object_mut() else { return false };
         if self.resume_permissions.contains_key("sandbox") {
@@ -841,9 +840,7 @@ fn relay_connected(
                 if !board_input.native(&mut frame, observation)? {
                     continue;
                 }
-                let initial_resume =
-                    config.resume.as_deref().filter(|_| observation.snapshot.thread_id.is_none());
-                let permissions_set = launch.apply_permissions(&mut frame, initial_resume);
+                let permissions_set = launch.apply_permissions(&mut frame);
                 observation.before_native_forward(config, &frame)?;
                 if permissions_set || original_id != frame["id"] {
                     message = Message::Text(frame.to_string().into());
@@ -2117,7 +2114,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_resume_carries_only_explicit_permissions_to_the_requested_thread() {
+    fn resumed_terminal_carries_only_explicit_column_permissions() {
         let mut config = config();
         config.config_flags = ["-c", r#"model="test""#, "-c", r#"approval_policy="never""#]
             .map(str::to_owned)
@@ -2131,10 +2128,8 @@ mod tests {
             "threadId":"old","permissions":"profile","excludeTurns":true}});
         let launch = NativeLaunch::from_config(&config).unwrap();
         assert!(launch.flags.iter().copied().eq(&config.config_flags[..2]));
-        let mut frame = request.clone();
-        assert!(!launch.apply_permissions(&mut frame, Some("other")));
-        assert_eq!(frame, request);
-        assert!(launch.apply_permissions(&mut frame, Some("old")));
+        let mut frame = request;
+        assert!(launch.apply_permissions(&mut frame));
         assert_eq!(
             frame["params"],
             json!({"threadId":"old","permissions":"profile",
@@ -2143,17 +2138,25 @@ mod tests {
 
         config.config_flags.extend(["-c".into(), r#"sandbox_mode="read-only""#.into()]);
         let launch = NativeLaunch::from_config(&config).unwrap();
-        assert!(launch.apply_permissions(&mut frame, Some("old")));
+        assert!(launch.apply_permissions(&mut frame));
         assert_eq!(
             frame["params"],
             json!({"threadId":"old","excludeTurns":true,
             "approvalPolicy":"never","sandbox":"read-only"})
         );
-        let mut other_method =
-            json!({"method":"thread/settings/update","params":{"threadId":"old"}});
-        assert!(!launch.apply_permissions(&mut other_method, Some("old")));
-        let mut system_start = json!({"method":"thread/start","params":{"ephemeral":true}});
-        assert!(!launch.apply_permissions(&mut system_start, None));
+        for (method, ephemeral) in [
+            ("thread/settings/update", false),
+            ("turn/start", false),
+            ("thread/start", true),
+            ("thread/resume", true),
+            ("thread/fork", true),
+        ] {
+            let request =
+                json!({"method":method,"params":{"ephemeral":ephemeral,"permissions":"profile"}});
+            let mut frame = request.clone();
+            assert!(!launch.apply_permissions(&mut frame));
+            assert_eq!(frame, request);
+        }
     }
 
     pub(super) fn selected() -> Observation {
@@ -2940,6 +2943,28 @@ mod tests {
             forwarded_on_resumed_seat(request, true),
             json!({"id":8,"method":"thread/start","params":{
                 "cwd":"/work","sandbox":"read-only","approvalPolicy":"never"}})
+        );
+    }
+
+    #[test]
+    fn relay_forwards_column_permissions_on_later_resume() {
+        let request = json!({"id":9,"method":"thread/resume","params":{
+            "threadId":"another","sandbox":"workspace-write","approvalPolicy":"on-request"}});
+        assert_eq!(
+            forwarded_on_resumed_seat(request, true),
+            json!({"id":9,"method":"thread/resume","params":{
+                "threadId":"another","sandbox":"read-only","approvalPolicy":"never"}})
+        );
+    }
+
+    #[test]
+    fn relay_forwards_column_permissions_on_fork() {
+        let request = json!({"id":10,"method":"thread/fork","params":{
+            "threadId":"main","permissions":":workspace","approvalPolicy":"on-request"}});
+        assert_eq!(
+            forwarded_on_resumed_seat(request, true),
+            json!({"id":10,"method":"thread/fork","params":{
+                "threadId":"main","sandbox":"read-only","approvalPolicy":"never"}})
         );
     }
 
