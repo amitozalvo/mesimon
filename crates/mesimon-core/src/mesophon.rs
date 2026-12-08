@@ -118,19 +118,78 @@ pub enum Request {
         hand_decision_v1: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hand_answers_v2: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proposal_decisions_v1: bool,
     },
     /// Read the details of an open ticket whose board card was compacted.
     TicketDetail {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hand_answers_v2: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proposal_decisions_v1: bool,
         ticket: String,
     },
-    /// Read a crown's proposed setup change on a ticket (T-1573 S4): words
-    /// to show, nothing to apply.
+    /// Read a crown's proposed setup change on a ticket (T-1573 S4, T-1755).
     Proposal {
         ticket: String,
         #[serde(default)]
         hand: String,
+    },
+    /// Read one 48 KiB-bounded page of a `CROWN.md` diff on an open setup
+    /// proposal, bound to `(revision, digest, doc_rev)` (T-1755).
+    ProposalDiff {
+        ticket: String,
+        hand: String,
+        revision: u64,
+        digest: String,
+        doc_rev: String,
+        key: String,
+        offset: usize,
+    },
+    /// Toggle one group or row's skip state on the holding host (T-1755).
+    ProposalSkips {
+        ticket: String,
+        hand: String,
+        revision: u64,
+        digest: String,
+        #[serde(default)]
+        expected_skipped: Vec<String>,
+        target: ProposalSkipTarget,
+        skip: bool,
+    },
+    /// Apply the kept changes of an open setup proposal on the holding host (T-1755).
+    ApplyProposal {
+        ticket: String,
+        hand: String,
+        revision: u64,
+        digest: String,
+        review_stamp: String,
+        keep: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        operation: uuid::Uuid,
+    },
+    /// Reject an open setup proposal on the holding host (T-1755).
+    RejectProposal {
+        ticket: String,
+        hand: String,
+        revision: u64,
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        operation: uuid::Uuid,
+    },
+    /// Undo a previously applied setup proposal once while its hand stays open (T-1755).
+    UndoProposal {
+        ticket: String,
+        hand: String,
+        operation: uuid::Uuid,
+    },
+    /// Dismiss a completed setup proposal receipt (T-1710, T-1755).
+    DismissProposal {
+        ticket: String,
+        hand: String,
+        revision: u64,
     },
     ReviewHand {
         ticket: String,
@@ -151,6 +210,8 @@ pub enum Request {
     HandDetail {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hand_answers_v2: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proposal_decisions_v1: bool,
         ticket: String,
         hand: String,
     },
@@ -563,6 +624,10 @@ pub struct NoteRow {
     /// machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens: Option<String>,
+    /// Whether a live, unskipped, not-already-so setup proposal on this host
+    /// targets this `CROWN.md` row (T-1755).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proposed: bool,
 }
 
 impl NoteRow {
@@ -574,6 +639,7 @@ impl NoteRow {
             at: crate::board::stamp_secs(&meta.edited_at).unwrap_or(0) * 1000,
             rev: meta.rev,
             opens: meta.artifact.as_ref().and_then(|a| a.opens.page()).map(str::to_owned),
+            proposed: false,
         }
     }
 }
@@ -641,8 +707,19 @@ pub struct TagOption {
 impl Request {
     /// Existing native clients request the original compatible board representation.
     #[allow(non_upper_case_globals)]
-    pub const Snapshot: Self =
-        Self::BoardSnapshot { hand_decision_v1: false, hand_answers_v2: false };
+    pub const Snapshot: Self = Self::BoardSnapshot {
+        hand_decision_v1: false,
+        hand_answers_v2: false,
+        proposal_decisions_v1: false,
+    };
+}
+
+/// Which row or group a Remote Control skip toggle acts on (T-1755).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProposalSkipTarget {
+    Group { group: usize },
+    Row { key: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -780,6 +857,12 @@ pub struct HandSummary {
     pub option: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_undo_proposal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo_busy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_dismiss_proposal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -815,9 +898,27 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
-/// A crown's proposed setup change as a phone reads it (T-1573 S4): words
-/// the host composed, never the proposal's types, so a newer host's word
-/// cannot fail an older page. Nothing here applies anything.
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalCounts {
+    pub applied: usize,
+    pub skipped: usize,
+    pub held: usize,
+    pub refused: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalImpact {
+    pub word: String,
+    pub detail: String,
+}
+
+/// A crown's proposed setup change as a phone reads it (T-1573 S4, T-1755):
+/// words the host composed, never the proposal's internal types, so a newer
+/// host's word cannot fail an older page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalSheet {
     #[serde(default)]
@@ -829,9 +930,29 @@ pub struct ProposalSheet {
     #[serde(default)]
     pub groups: Vec<SheetGroup>,
     /// Some diff rows were left off to fit the answer: the whole diff is
-    /// on the board.
+    /// fetched via `ProposalDiff` or shown on the board.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub diff_truncated: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub review_stamp: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_decide: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_clarify: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<ProposalCounts>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arms: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impacts: Vec<ProposalImpact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposed_docs: Vec<String>,
 }
 
 /// Consecutive changes to one target: a column, a tier, a `CROWN.md`.
@@ -845,6 +966,22 @@ pub struct SheetGroup {
     pub rows: Vec<SheetRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diff: Vec<SheetDiffRow>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_rev: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub diff_total: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tick: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub toggle: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_diff: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -869,6 +1006,14 @@ pub struct SheetRow {
     /// `held: …` or `unfinished`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tick: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub toggle: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub does: String,
 }
 
 /// One row of a `CROWN.md` diff: the mark (`@@`, ` `, `+`, `-`), the
@@ -1537,6 +1682,18 @@ pub enum Reply {
         #[serde(default)]
         revision: u64,
         sheet: Box<ProposalSheet>,
+    },
+    /// `Request::ProposalDiff`'s answer: one contiguous slice of `CROWN.md` diff rows.
+    ProposalDiff {
+        ticket: String,
+        hand: String,
+        revision: u64,
+        digest: String,
+        doc_rev: String,
+        key: String,
+        offset: usize,
+        total: usize,
+        rows: Vec<SheetDiffRow>,
     },
     Preview {
         lines: Vec<String>,

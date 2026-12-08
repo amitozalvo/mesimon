@@ -61,8 +61,8 @@ Samples agents* lets it (on by default), each edit checked against the ticket
 as the agent last read it and lit on the card as it happens. Where *Settings › Crown ›
 Proposes setup* lets it (on by default), the crown may also propose changes to the crown
 instructions, the agent tiers, the columns and their settings, and new tags: a proposal writes nothing,
-and only your Apply on the board at the computer that holds it writes the changes you keep,
-each checked then against what is on disk. Starts are capped by a per-board budget
+and only your Apply on the board or in Remote Control — executed on the computer that holds the crowned
+ticket — writes the changes you keep, each checked then against what is on disk. Starts are capped by a per-board budget
 (Settings › Crown, three by default). A watch lets the crown park your agent once it is
 eligible to sleep.
 

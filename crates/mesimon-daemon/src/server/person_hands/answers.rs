@@ -489,7 +489,13 @@ impl Daemon {
                     match source {
                         AnswerSource::Decision(_) => self.paired_decision_eligible(ticket, h),
                         AnswerSource::Ordinary(_) => {
-                            self.paired_hand_actions(ticket, h).contains(&answers[0].kind.as_str())
+                            if is_change(h) {
+                                answers[0].kind == "clarify"
+                                    && self.paired_proposal_clarifiable(ticket, h)
+                            } else {
+                                self.paired_hand_actions(ticket, h)
+                                    .contains(&answers[0].kind.as_str())
+                            }
                         }
                         // The holder checked this exact input and previous operation on the writer.
                         AnswerSource::Reviewed(..) => true,

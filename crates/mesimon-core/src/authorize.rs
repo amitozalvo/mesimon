@@ -117,10 +117,11 @@ pub enum Action {
     ProposeSetup {
         crown: bool,
     },
-    /// Skip, apply or reject a crown's proposed setup change (T-1573): the
-    /// person at this machine's keyboard alone. No agent (the crown is one),
-    /// paired phone, teammate, peer or rule of the daemon applies one, so a
-    /// proposal never changes the board but by a person's own Apply.
+    /// Skip, apply, reject or undo a crown's proposed setup change (T-1573,
+    /// T-1755): the person at this machine's keyboard, or on their paired
+    /// device against the ticket that holds the proposal. No agent (the crown
+    /// is one), teammate, peer or rule of the daemon applies one, so a
+    /// proposal never changes the board but by a person's own decision.
     ApplySetup,
 }
 
@@ -197,9 +198,14 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         };
     }
     if *action == Action::ApplySetup {
-        return match principal {
-            Principal::Local => Decision::Allow,
-            _ => deny("applying a proposed setup change is the person's, at this machine"),
+        return match (principal, resource) {
+            (Principal::Local, _) | (Principal::Paired { .. }, Resource::Ticket { .. }) => {
+                Decision::Allow
+            }
+            _ => deny(
+                "applying a proposed setup change is the person's, at this machine or on their \
+                 paired device",
+            ),
         };
     }
     if let Action::ProposeSetup { crown } = action {
@@ -343,9 +349,10 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         Principal::Paired { .. } => match action {
             Action::Read => Decision::Allow,
             _ => deny(
-                "paired devices only read, prompt, answer existing permissions, file tickets, \
-                 start, resume and park agents, press keys in an agent's pane, move, rename, \
-                 tag, crown and archive tickets, choose their workspace and write notes",
+                "paired devices only read, prompt, answer existing permissions, answer or lower \
+                 hands and decide setup proposals on one ticket, file tickets, start, resume and \
+                 park agents, press keys in an agent's pane, move, rename, tag, crown and archive \
+                 tickets, choose their workspace and write notes",
             ),
         },
         Principal::Agent { .. } => match (action, resource) {
@@ -479,14 +486,16 @@ mod tests {
         }
     }
 
-    /// T-1573 (R4, E1, E28): a proposal is the crown's alone, and applying
-    /// one is the local person's alone: no worker, paired phone, teammate,
-    /// rule or peer reaches either.
+    /// T-1573 (R4, E1, E28) & T-1755: a proposal is the crown's alone, and
+    /// deciding or undoing one is the person's — at the keyboard on any
+    /// resource, or on a paired device scoped to one ticket — while no worker,
+    /// crown, teammate, rule or peer reaches `ApplySetup`, and `Paired` gains
+    /// neither `Resource::Board` nor `Mutate`/`LayStructure`/`Seat`.
     #[test]
-    fn a_setup_proposal_is_the_crowns_and_its_apply_the_local_persons() {
-        let others = [
+    fn a_setup_proposal_is_the_crowns_and_its_apply_the_owners() {
+        let paired = Principal::Paired { device: "device".into(), grant: "grant".into() };
+        let non_owners = [
             Principal::Automation { rule: "x".into() },
-            Principal::Paired { device: "device".into(), grant: "grant".into() },
             Principal::Remote { member: "m".into() },
             Principal::Peer { board: "b".into() },
         ];
@@ -496,17 +505,48 @@ mod tests {
             authorize(&agent(), &Action::ProposeSetup { crown: false }, &Resource::Board).denied()
         );
         let t = ulid::Ulid::new();
-        assert!(authorize(&agent(), &crowned, &Resource::Ticket { id: t }).denied());
-        for p in others.iter().chain([&Principal::Local]) {
+        let ticket = Resource::Ticket { id: t };
+        assert!(authorize(&agent(), &crowned, &ticket).denied());
+        for p in non_owners.iter().chain([&paired, &Principal::Local]) {
             assert!(authorize(p, &crowned, &Resource::Board).denied(), "{p:?}");
         }
-        for resource in [Resource::Board, Resource::Ticket { id: t }] {
+        assert_eq!(authorize(&paired, &Action::ApplySetup, &ticket), Decision::Allow);
+        for non_ticket in [
+            Resource::Board,
+            Resource::Column { name: "TODO".into() },
+            Resource::Session { id: uuid::Uuid::nil() },
+            Resource::Shell { ticket: t, id: uuid::Uuid::nil() },
+        ] {
             assert_eq!(
-                authorize(&Principal::Local, &Action::ApplySetup, &resource),
+                authorize(&Principal::Local, &Action::ApplySetup, &non_ticket),
                 Decision::Allow
             );
-            for p in others.iter().chain([&agent()]) {
-                assert!(authorize(p, &Action::ApplySetup, &resource).denied(), "{p:?}");
+            assert!(
+                authorize(&paired, &Action::ApplySetup, &non_ticket).denied(),
+                "paired ApplySetup must stay ticket-scoped: {non_ticket:?}"
+            );
+        }
+        assert_eq!(authorize(&Principal::Local, &Action::ApplySetup, &ticket), Decision::Allow);
+        for action in [
+            Action::Mutate,
+            Action::LayStructure,
+            Action::Seat,
+            Action::ImportContent,
+            Action::HoldFromTrain { crown: false },
+            Action::HoldFromTrain { crown: true },
+        ] {
+            assert!(authorize(&paired, &action, &ticket).denied(), "{action:?}");
+            assert!(authorize(&paired, &action, &Resource::Board).denied(), "{action:?}");
+        }
+        for resource in [
+            Resource::Board,
+            ticket,
+            Resource::Column { name: "TODO".into() },
+            Resource::Session { id: uuid::Uuid::nil() },
+            Resource::Shell { ticket: t, id: uuid::Uuid::nil() },
+        ] {
+            for p in non_owners.iter().chain([&agent()]) {
+                assert!(authorize(p, &Action::ApplySetup, &resource).denied(), "{p:?} {resource:?}");
             }
         }
     }

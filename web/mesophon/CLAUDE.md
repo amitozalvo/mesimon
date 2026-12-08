@@ -11,7 +11,9 @@ A paired phone's writes are `Action::FileTicket` into a column, `Action::StartAg
 `ChooseWorkspace`/`ArchiveTicket` (T-530, T-642, T-737; each is `Mutate` for every other principal, so `place_ticket`
 asks `MoveTicket` of every mover), `Annotate` on a ticket's notes (T-532), `ParkAgent` on the
 session its card shows (T-1090, the desk's `x` behind the daemon's sleep gate), `CrownTicket` on a
-ticket (T-1182, the desk's `^o`; the owner's alone, denied to every other principal), `PressKeys` on the
+ticket (T-1182, the desk's `^o`; the owner's alone, denied to every other principal), `ApplySetup` on a
+crowned ticket for deciding or undoing a setup proposal on the computer that holds it (T-1755; checked
+against fresh disk state, shared-column ownership and the write allowlist), `PressKeys` on the
 agent session a card names (T-1208, the Terminal tab's keys and Stop; the daemon's `control_target` refuses a
 shell, a terminal or a dead pane; T-1218, the person's decision: at a dialog the phone answers on a card the
 keys are refused, and at every other stop, `Unknown` and an expired card included, they go in and answer the

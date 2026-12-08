@@ -65,7 +65,13 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
             _ => false,
         },
         // All mutating and control actions.
-        Request::ReplyHand { .. }
+        Request::ProposalDiff { .. }
+        | Request::ProposalSkips { .. }
+        | Request::ApplyProposal { .. }
+        | Request::RejectProposal { .. }
+        | Request::UndoProposal { .. }
+        | Request::DismissProposal { .. }
+        | Request::ReplyHand { .. }
         | Request::AnswerHand { .. }
         | Request::AnswerDecision { .. }
         | Request::LowerHandById { .. }

@@ -708,12 +708,15 @@ function Decision({ store, ticket, hand }) {
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
   const held = open && current ? draft.previousDraft : handDraftContent(draft) || draft?.previousDraft;
   const reviewLabel = { edit: "Edit answer", resend: "Resend…", cancel: "Cancel the undelivered answer", inspect: "See the target" };
+  const proposalControls = !!(hand.setup && !hand.closed_by && store.proposalDecisionConnection(ticket) &&
+    store.boardAllows("proposal_decisions_v1") && (hand.can_undo_proposal || hand.undo_busy || hand.can_dismiss_proposal));
   return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
       ${hand.option && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
         html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p>${hand.note}</p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
-    ${review && !can && html`<p class="hand-status">Check on the board</p>`}
-    ${!can && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">Answer on the board</p>`}
+    ${review && !can && !proposalControls && html`<p class="hand-status">Check on the board</p>`}
+    ${!can && !hand.setup && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">Answer on the board</p>`}
+    ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}
     ${draft?.open && held && html`<div class="hand-receipt">
       <span>Your draft</span><p class="hand-words">${held.text}</p>${held.note && html`<p>${held.note}</p>`}${!open && close}</div>`}
     ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>
@@ -767,13 +770,46 @@ function Decision({ store, ticket, hand }) {
     </section>`}`;
 }
 
+function ProposalOutcomeActions({ store, ticket, hand }) {
+  const undoAvailable = !!(hand.can_undo_proposal || hand.undo_busy);
+  const confirming = undoAvailable && store.isConfirmingProposalUndo(ticket, hand);
+  const busy = !!hand.undo_busy || store.isProposalActionBusy(ticket, hand);
+  const err = store.proposalActionError(ticket, hand);
+  if (confirming) {
+    return html`<div class="hand-undo-confirm">
+      <p class="hand-status">Restore what this proposal wrote? Modified settings, playbooks, tiers and occupied columns stay as now.</p>
+      <div class="hand-actions">
+        <button type="button" class="btn btn-pri" disabled=${busy}
+          onClick=${() => store.undoProposal(ticket, hand)}>Confirm undo</button>
+        <button type="button" class="btn btn-quiet" disabled=${busy}
+          onClick=${() => store.cancelProposalUndo(ticket, hand)}>Cancel</button>
+      </div>
+      ${err && html`<p class="compose-error" role="alert">${err}</p>`}
+    </div>`;
+  }
+  return html`<div class="hand-actions">
+    ${undoAvailable && html`<button type="button" class="btn" disabled=${busy || !hand.can_undo_proposal}
+      onClick=${() => store.askProposalUndo(ticket, hand)}>Undo setup</button>`}
+    ${hand.can_dismiss_proposal && html`<button type="button" class="btn btn-quiet" disabled=${busy}
+      onClick=${() => store.dismissProposal(ticket, hand)}>${undoAvailable ? "Dismiss (ends undo)" : "Dismiss"}</button>`}
+  </div>
+  ${err && html`<p class="compose-error" role="alert">${err}</p>`}`;
+}
+
 function SetupLines({ store, ticket, row }) {
-  const count = store.proposalOf(row.id)?.sheet?.count;
+  const sheet = store.proposalOf(row.id)?.sheet;
+  const count = sheet?.count;
   const can = store.canReadProposal(ticket);
-  return html`<p class="chat-hand-setup">${count ? `${count} ${count === 1 ? "change" : "changes"} to this board's setup` : "Changes to this board's setup"}</p>
-    <p class="chat-hand-setup">Nothing changes until you apply it on the board.</p>
+  const decidable = !!store.proposalDecisionConnection(ticket) &&
+    store.boardAllows("proposal_decisions_v1") && sheet?.can_decide !== false;
+  const skipped = sheet?.counts?.skipped ?? (sheet?.skipped?.length || 0);
+  const head = count
+    ? `${count} ${count === 1 ? "change" : "changes"} to this board's setup${decidable && skipped > 0 ? ` · ${skipped} skipped` : ""}`
+    : "Changes to this board's setup";
+  return html`<p class="chat-hand-setup">${head}</p>
+    <p class="chat-hand-setup">${decidable ? "Nothing changes until you apply." : "Nothing changes until you apply it on the board."}</p>
     <button type="button" class="chat-hand-lower chat-hand-see" disabled=${!can}
-      onClick=${() => store.openProposal(ticket, row.id)}>${can ? "See the changes" : "See it on the board"}</button>`;
+      onClick=${() => store.openProposal(ticket, row.id)}>${decidable ? "Review proposal" : can ? "See the changes" : "See it on the board"}</button>`;
 }
 
 // A step's line; the running one (Doing) has its dot and no `>` (T-1657).
@@ -1002,10 +1038,11 @@ export function Chat({ store, entry, agent, tail }) {
   const proposals = (hands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
   // A computer that comes online later (a seat's other host) reads it too.
   const canRead = !!ticket && store.canReadProposal(ticket);
+  const canDecideV1 = !!ticket && !!store.proposalDecisionConnection(ticket);
   useLayoutEffect(() => {
     if (!canRead) return;
     for (const h of hands || []) if (h.setup && !h.closed_by) store.loadProposal(ticket, h.id);
-  }, [proposals, ticket?.id, canRead]);
+  }, [proposals, ticket?.id, canRead, canDecideV1]);
   const ref = useRef();
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.

@@ -1300,3 +1300,648 @@ fn legacy_doc_undo_uses_the_saved_revision_to_recover_a_missing_final_newline() 
         }
     }
 }
+
+// -------------------------------------------- Remote Control decisions (T-1755)
+
+fn paired_origin() -> PairedHandOrigin {
+    PairedHandOrigin {
+        host: "11".repeat(16),
+        device: "22".repeat(16),
+        grant: "33".repeat(16),
+    }
+}
+
+fn paired_principal() -> Principal {
+    Principal::Paired { device: "22".repeat(16), grant: "33".repeat(16) }
+}
+
+#[test]
+fn held_at_review_applies_open_doc_while_held_after_review_refuses_whole_and_columns_toml_edits_are_observed()
+{
+    // (a) Held-at-review: column setting moved before review, open CROWN.md still applies,
+    // and TUI vs phone counts and kept keys match.
+    let mut b = bed();
+    let id = b
+        .propose(json!([
+            { "column": "TODO", "set": { "on_merged": "DONE" } },
+            { "crown_doc": "board", "text": "# Playbook\n- verify\n", "base": "absent" },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    b.d.board.column_mut("TODO").unwrap().settings.on_merged = Some("REVIEW".into());
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+
+    let (rev, sheet, _) = sheet_of(&mut b, &id);
+    let counts = sheet.counts.clone().unwrap();
+    assert_eq!((counts.applied, counts.skipped, counts.held, counts.refused), (1, 0, 1, 0));
+    let w = b.d.proposal_world();
+    let f = b.file(&id);
+    let pending = vec![false; f.proposal.changes.len()];
+    let tui_keep = proposal::keep_flags(&f.proposal, &w, &pending);
+    let tui_plan = proposal::plan(&f.proposal, &tui_keep, &w);
+    assert_eq!(proposal::counts(&f.proposal, &tui_plan, &pending), (1, 0, 1, 0));
+    let phone_keep: Vec<String> = sheet
+        .groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .filter(|r| r.tick == "kept")
+        .map(|r| r.key.clone())
+        .collect();
+    let tui_keep_keys: Vec<String> = (0..f.proposal.changes.len())
+        .filter(|&i| tui_keep[i])
+        .map(|i| f.proposal.key(i))
+        .collect();
+    assert_eq!(phone_keep, tui_keep_keys);
+    assert_eq!(phone_keep, vec![f.proposal.key(1)]);
+
+    let applied = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        phone_keep,
+        Some("Doc only".into()),
+        Uuid::new_v4(),
+    ));
+    assert_eq!(applied["resp"], "hand_receipt", "{applied}");
+    assert_eq!(board_doc(&b).as_deref(), Some("# Playbook\n- verify\n"));
+    assert_eq!(
+        b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
+        Some("REVIEW")
+    );
+
+    // (b) Became held AFTER review via direct `columns.toml` edit on disk: whole Apply refuses
+    // preserving both CROWN.md and columns.toml.
+    let mut b2 = bed();
+    let id2 = b2
+        .propose(json!([
+            { "column": "TODO", "set": { "on_merged": "DONE" } },
+            { "crown_doc": "board", "text": "# Playbook\n", "base": "absent" },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (rev2, sheet2, _) = sheet_of(&mut b2, &id2);
+    let keep2: Vec<String> =
+        sheet2.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
+    // Direct edit to `columns.toml` on disk (bypassing `b2.d.board` and `columns_written`).
+    let mut external = b2.d.board.clone();
+    external.column_mut("TODO").unwrap().settings.on_merged = Some("REVIEW".into());
+    store::save_columns(&b2.d.paths, &external).unwrap();
+    let cols_before = columns_file(&b2);
+
+    let refused = val(b2.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b2.crown,
+        &id2,
+        rev2,
+        &sheet2.digest,
+        Some(&sheet2.review_stamp),
+        keep2.clone(),
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&refused, "changed since it was shown");
+    // Even without review_stamp (local TUI path), refresh_setup catches the direct columns.toml edit.
+    let local_refused = val(b2.d.apply_proposal_as(
+        &Principal::Local,
+        None,
+        b2.crown,
+        &id2,
+        rev2,
+        &sheet2.digest,
+        None,
+        keep2,
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&local_refused, "nothing applied");
+    assert!(board_doc(&b2).is_none());
+    assert_eq!(columns_file(&b2), cols_before);
+
+    // (c) Direct edit to an UNRELATED field in `columns.toml` on disk survives Apply,
+    // and malformed `columns.toml` refuses whole before writing CROWN.md.
+    let mut b3 = bed();
+    let id3 = b3
+        .propose(json!([
+            { "column": "TODO", "set": { "on_merged": "DONE" } },
+            { "crown_doc": "board", "text": "# Unrelated survives\n", "base": "absent" },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
+    let keep3: Vec<String> =
+        sheet3.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
+    let mut external3 = b3.d.board.clone();
+    external3.crown_budget = 7;
+    external3.column_mut("TODO").unwrap().settings.description = Some("Direct disk note".into());
+    store::save_columns(&b3.d.paths, &external3).unwrap();
+
+    // First corrupt columns.toml: Apply refuses before writing CROWN.md!
+    let valid_cols = columns_file(&b3);
+    let cols_path = b3.d.paths.board_dir.join("board/columns.toml");
+    std::fs::write(&cols_path, "not valid = [[[ toml").unwrap();
+    let bad_cols = val(b3.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b3.crown,
+        &id3,
+        rev3,
+        &sheet3.digest,
+        Some(&sheet3.review_stamp),
+        keep3.clone(),
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&bad_cols, "columns.toml could not be read");
+    assert!(board_doc(&b3).is_none(), "CROWN.md must not be written when columns.toml is corrupt");
+
+    // Restore valid edited columns.toml: Apply lands and preserves the unrelated edits!
+    std::fs::write(&cols_path, &valid_cols).unwrap();
+    let ok3 = val(b3.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b3.crown,
+        &id3,
+        rev3,
+        &sheet3.digest,
+        Some(&sheet3.review_stamp),
+        keep3,
+        None,
+        Uuid::new_v4(),
+    ));
+    assert_eq!(ok3["resp"], "hand_receipt", "{ok3}");
+    assert_eq!(board_doc(&b3).as_deref(), Some("# Unrelated survives\n"));
+    let reloaded = store::load(&b3.d.paths).unwrap();
+    assert_eq!(reloaded.board.crown_budget, 7);
+    assert_eq!(
+        reloaded.board.column("TODO").unwrap().settings.description.as_deref(),
+        Some("Direct disk note")
+    );
+    assert_eq!(
+        reloaded.board.column("TODO").unwrap().settings.on_merged.as_deref(),
+        Some("DONE")
+    );
+}
+
+#[test]
+fn review_stamp_catches_already_so_restored_to_base_and_skip_races_both_ways() {
+    let mut b = bed();
+    let doc_path = b.d.paths.board_crown_file();
+    let base_text = "# Old rules\n";
+    let want_text = "# New rules\n";
+    std::fs::write(&doc_path, base_text).unwrap();
+    let base_rev = proposal::rev_stamp(mesimon_core::crowndoc::disk_rev(
+        base_text.as_bytes(),
+        base_text.len() as u64,
+    ));
+    let id = b
+        .propose(json!([
+            { "crown_doc": "board", "text": want_text, "base": base_rev },
+            { "column": "TODO", "set": { "on_merged": "DONE" } },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Put want_text on disk before review: doc is AlreadySo, so unread_diff is false!
+    std::fs::write(&doc_path, want_text).unwrap();
+    let (rev, sheet, _) = sheet_of(&mut b, &id);
+    assert!(!sheet.groups[0].unread_diff);
+    assert_eq!(sheet.groups[0].rows[0].status, "already so");
+    let keep: Vec<String> =
+        sheet.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
+
+    // Now restore doc on disk back to `base_text` before Confirm apply:
+    // revision, digest, and skipped are identical, yet the user never saw a diff!
+    std::fs::write(&doc_path, base_text).unwrap();
+    let refused = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        keep.clone(),
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&refused, "changed since it was shown");
+    assert_eq!(std::fs::read_to_string(&doc_path).unwrap(), base_text);
+
+    // Fresh review sees unread_diff == true and a new review_stamp; skip races both ways refuse.
+    let (_, fresh, _) = sheet_of(&mut b, &id);
+    assert!(fresh.groups[0].unread_diff);
+    assert_ne!(fresh.review_stamp, sheet.review_stamp);
+
+    // Zero kept rows refuses cleanly.
+    let zero = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &fresh.digest,
+        Some(&fresh.review_stamp),
+        vec![],
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&zero, "no change is kept: reject the proposal instead");
+
+    // Skip race direction 1: kept -> skipped concurrently before toggle or Apply.
+    let key0 = fresh.groups[0].rows[0].key.clone();
+    assert_eq!(
+        b.local(Command::SetProposalSkips {
+            ticket: b.crown,
+            hand: id.clone(),
+            revision: rev,
+            skipped: vec![key0.clone()],
+        })["resp"],
+        "ok"
+    );
+    let stale_toggle = val(b.d.toggle_proposal_skip_as(
+        &paired_principal(),
+        b.crown,
+        &id,
+        rev,
+        &fresh.digest,
+        &[],
+        &mesimon_core::mesophon::ProposalSkipTarget::Group { group: 1 },
+        true,
+    ));
+    err(&stale_toggle, "changed since it was shown");
+
+    // Skip race direction 2: skipped -> kept concurrently before Browser A presses Apply
+    // expecting `[key0]` skipped.
+    let (_, skipped_sheet, _) = sheet_of(&mut b, &id);
+    assert_eq!(
+        b.local(Command::SetProposalSkips {
+            ticket: b.crown,
+            hand: id.clone(),
+            revision: rev,
+            skipped: vec![],
+        })["resp"],
+        "ok"
+    );
+    let stale_apply = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &skipped_sheet.digest,
+        Some(&skipped_sheet.review_stamp),
+        vec![fresh.groups[1].rows[0].key.clone()],
+        None,
+        Uuid::new_v4(),
+    ));
+    err(&stale_apply, "changed since it was shown");
+}
+
+#[test]
+fn proposal_diff_pages_contiguously_within_cap_and_refuses_stale_doc_rev() {
+    use mesimon_core::mesophon::Reply;
+    let mut b = bed();
+    let doc_path = b.d.paths.board_crown_file();
+    let old_text = "a\n".repeat(2000);
+    let new_text = "b\n".repeat(2000);
+    std::fs::write(&doc_path, &old_text).unwrap();
+    let base_rev = proposal::rev_stamp(mesimon_core::crowndoc::disk_rev(
+        old_text.as_bytes(),
+        old_text.len() as u64,
+    ));
+    let id = b
+        .propose(json!([{ "crown_doc": "board", "text": new_text, "base": base_rev }]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (rev, truncated_sheet, bytes) = sheet_of(&mut b, &id);
+    assert!(bytes.unwrap() <= 48 * 1024);
+    assert!(truncated_sheet.diff_truncated);
+    let g = &truncated_sheet.groups[0];
+    let key = g.rows[0].key.clone();
+    let doc_rev = g.doc_rev.clone().unwrap();
+    assert!(g.diff.len() < g.diff_total);
+
+    let mut collected = Vec::new();
+    let mut offset = 0usize;
+    let mut pages = 0usize;
+    while offset < g.diff_total {
+        let reply = b
+            .d
+            .proposal_diff_page(b.crown, &id, rev, &truncated_sheet.digest, &doc_rev, &key, offset)
+            .unwrap();
+        let size = serde_json::to_vec(&reply).unwrap().len();
+        assert!(size <= 48 * 1024, "page size {size}");
+        let Reply::ProposalDiff { total, rows, offset: got_off, .. } = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(got_off, offset);
+        assert_eq!(total, g.diff_total);
+        assert!(!rows.is_empty());
+        offset += rows.len();
+        collected.extend(rows);
+        pages += 1;
+    }
+    assert!(pages >= 2, "expected multiple pages, got {pages}");
+    assert_eq!(collected.len(), g.diff_total);
+
+    // Modifying CROWN.md on disk invalidates `doc_rev` on the next page request.
+    std::fs::write(&doc_path, "# Changed mid-read\n").unwrap();
+    let err_msg = b
+        .d
+        .proposal_diff_page(b.crown, &id, rev, &truncated_sheet.digest, &doc_rev, &key, 0)
+        .unwrap_err();
+    assert!(err_msg.contains("changed since it was shown"), "{err_msg}");
+}
+
+#[test]
+fn paired_partial_undo_across_restart_replay_binding_revocation_and_two_proposal_notes_union() {
+    let mut b = bed();
+    // Seed a board tier picked by a worker ticket so removing it produces a "not restored" line,
+    // and an original CROWN.md so Undo restores exact bytes.
+    b.d.board.tiers.push(mesimon_core::tier::Tier {
+        id: "01FAST".into(),
+        name: "fast".into(),
+        provider: mesimon_core::board::AgentProvider::ClaudeCode,
+        model: "sonnet".into(),
+        effort: mesimon_core::tier::Effort::Medium,
+        description: String::new(),
+    });
+    let worker_id = Ulid::new();
+    let mut worker = worker_ticket(worker_id, "TODO", "b");
+    worker.short_key = "T-2".into();
+    worker.tier = Some("01FAST".into());
+    store::save_ticket(&b.d.paths, &worker).unwrap();
+    b.d.board.tickets.push(worker);
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+
+    let doc_path = b.d.paths.board_crown_file();
+    let original_doc = "# Original playbook\n- rule one\n";
+    std::fs::write(&doc_path, original_doc).unwrap();
+    let base_rev = proposal::rev_stamp(mesimon_core::crowndoc::disk_rev(
+        original_doc.as_bytes(),
+        original_doc.len() as u64,
+    ));
+
+    let id = b
+        .propose(json!([
+            { "tag": { "name": "ALREADY", "group": 2 } },
+            { "tag": { "name": "SKIPME", "group": 3 } },
+            { "column": "TODO", "set": { "on_merged": "DONE" } },
+            { "tier": "01FAST", "scope": "board", "remove": true },
+            { "crown_doc": "board", "text": "# Updated playbook\n- rule two\n", "base": base_rev },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Two-proposal Notes `proposed` union (E7): open a second live proposal targeting board CROWN.md.
+    let id2 = b
+        .propose(json!([
+            { "crown_doc": "board", "text": "# Second proposal\n", "base": base_rev },
+        ]))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(b.d.crown_doc_proposed(b.crown, CrownScope::Board));
+    assert!(!b.d.crown_doc_proposed(b.crown, CrownScope::Global));
+    // Skipping board CROWN.md on id2 leaves id's marker active!
+    let f2 = b.file(&id2);
+    b.local(Command::SetProposalSkips {
+        ticket: b.crown,
+        hand: id2.clone(),
+        revision: 1,
+        skipped: vec![f2.proposal.key(0)],
+    });
+    assert!(b.d.crown_doc_proposed(b.crown, CrownScope::Board));
+    // Rejecting id2 still leaves id's marker active.
+    b.d.reject_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id2,
+        1,
+        Some(&f2.proposal.digest()),
+        None,
+        Uuid::new_v4(),
+    );
+    assert!(b.d.crown_doc_proposed(b.crown, CrownScope::Board));
+
+    // Make tag ALREADY independently AlreadySo on the board before Apply, and skip SKIPME.
+    b.d.board.register_tag(2, "ALREADY").unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let f = b.file(&id);
+    b.local(Command::SetProposalSkips {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 1,
+        skipped: vec![f.proposal.key(1)],
+    });
+    let (rev, sheet, _) = sheet_of(&mut b, &id);
+    let keep: Vec<String> = sheet
+        .groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .filter(|r| r.tick == "kept")
+        .map(|r| r.key.clone())
+        .collect();
+
+    let op = Uuid::new_v4();
+    let applied = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        keep.clone(),
+        Some("Ship QA".into()),
+        op,
+    ));
+    assert_eq!(applied["resp"], "hand_receipt", "{applied}");
+    assert!(!b.d.crown_doc_proposed(b.crown, CrownScope::Board));
+
+    // Exact replay returns the same receipt (1 decision); mutated note/selection/origin refuses!
+    let exact_replay = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        keep.clone(),
+        Some("Ship QA".into()),
+        op,
+    ));
+    assert_eq!(exact_replay, applied);
+    assert_eq!(b.hand(&id).responses.len(), 1);
+    let mutated_note = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        keep.clone(),
+        Some("Different note".into()),
+        op,
+    ));
+    err(&mutated_note, "operation id already used for different input");
+    let other_origin = PairedHandOrigin { device: "99".repeat(16), ..paired_origin() };
+    let mutated_origin = val(b.d.apply_proposal_as(
+        &Principal::Paired { device: "99".repeat(16), grant: "33".repeat(16) },
+        Some(other_origin),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        keep,
+        Some("Ship QA".into()),
+        op,
+    ));
+    err(&mutated_origin, "operation id already used for different input");
+
+    // Feed attribution names `"paired"`, never `"local"`, and response `by` names `device:<hex>`.
+    b.d.feed.flush().unwrap();
+    let feed = std::fs::read_to_string(b.d.paths.activity_log()).unwrap();
+    assert!(feed.contains("\"actor\":\"paired\""), "{feed}");
+    assert!(!feed.contains("\"actor\":\"local\""), "{feed}");
+    assert!(feed.contains("apply_proposal"), "{feed}");
+    assert_eq!(b.hand(&id).responses.last().unwrap().paired.as_ref().unwrap().device, "22".repeat(16));
+
+    // ReplyHand recovery never offers cancel/edit/resend on committed outcomes.
+    assert!(b.d.hand_review(b.crown, &b.hand(&id)).is_none());
+
+    // Edit TODO's on_merged setting on desktop, reconstruct board from disk, then Undo!
+    b.d.board.column_mut("TODO").unwrap().settings.on_merged = Some("REVIEW".into());
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let loaded = store::load(&b.d.paths).unwrap();
+    b.d.board = loaded.board;
+    b.d.columns_written.clear();
+
+    let undo_op = Uuid::new_v4();
+    let undone = val(b.d.undo_proposal_as(
+        &paired_principal(),
+        Some(paired_origin()),
+        b.crown,
+        &id,
+        undo_op,
+    ));
+    assert_eq!(undone["resp"], "hand_receipt", "{undone}");
+    // Original CROWN.md restored byte-for-byte; edited TODO setting and ALREADY tag survive;
+    // SKIPME stays absent; "not restored" names T-2's removed tier pick!
+    assert_eq!(std::fs::read_to_string(&doc_path).unwrap(), original_doc);
+    assert_eq!(
+        b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
+        Some("REVIEW")
+    );
+    assert!(b.d.board.tag_def(2, "ALREADY").is_some(), "AlreadySo tag not owned by Undo");
+    assert!(b.d.board.tag_def(3, "SKIPME").is_none(), "Skipped tag untouched by Undo");
+    assert!(b.d.board.tiers.iter().any(|t| t.name == "fast"), "removed tier restored");
+    let undo_words = b.hand(&id).responses.last().unwrap().text.clone();
+    assert!(undo_words.contains("left as it is: TODO"), "{undo_words}");
+    assert!(undo_words.contains("not restored: tickets that had picked fast"), "{undo_words}");
+}
+
+#[test]
+fn post_commit_grant_revocation_preserves_outcome_and_revoked_clarify_stays_readable() {
+    let enable_without_grant = |d: &mut Daemon| -> PairedHandOrigin {
+        let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
+        let dev = crate::team::device::DeviceFile::fresh("host".into(), relay);
+        let host = dev.keys().unwrap().id().to_hex();
+        d.team.set_device(Some(dev));
+        PairedHandOrigin { host, ..paired_origin() }
+    };
+
+    // 1. Queued paired Apply whose grant is absent/revoked before dispatch -> "not_sent" (dismissible), NEVER "open".
+    let mut b = bed();
+    let origin1 = enable_without_grant(&mut b.d);
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let (rev, sheet, _) = sheet_of(&mut b, &id);
+    let keep: Vec<String> =
+        sheet.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
+    let applied = val(b.d.apply_proposal_as(
+        &paired_principal(),
+        Some(origin1),
+        b.crown,
+        &id,
+        rev,
+        &sheet.digest,
+        Some(&sheet.review_stamp),
+        keep,
+        None,
+        Uuid::new_v4(),
+    ));
+    assert_eq!(applied["resp"], "hand_receipt");
+    assert_eq!(b.hand(&id).status, "queued");
+    b.d.drain_hand_answers();
+    let h = b.hand(&id);
+    assert_eq!(h.status, "not_sent", "revoked queued Apply must become not_sent, never open");
+    assert!(h.dismissible_proposal());
+    assert!(b.d.board.column("QA").is_some(), "committed column write stands");
+    let dismissed = val(b.d.dismiss_proposal_as(&Principal::Local, b.crown, &id, h.revision));
+    assert_eq!(dismissed["resp"], "ok", "{dismissed}");
+
+    // 2. Post-permit "sending" paired Reject whose grant is revoked -> "delivery_unknown", NEVER "open".
+    let mut b2 = bed();
+    let origin2 = enable_without_grant(&mut b2.d);
+    let id2 = b2.propose(qa())["id"].as_str().unwrap().to_string();
+    let (rev2, sheet2, _) = sheet_of(&mut b2, &id2);
+    let op2 = Uuid::new_v4();
+    b2.d.reject_proposal_as(
+        &paired_principal(),
+        Some(origin2),
+        b2.crown,
+        &id2,
+        rev2,
+        Some(&sheet2.digest),
+        None,
+        op2,
+    );
+    let mut hands2 = b2.d.board.ticket(b2.crown).unwrap().person_hands();
+    hands2.open_hands[0].details.status = "sending".into();
+    b2.d.save_person_hands(b2.crown, hands2).unwrap();
+    b2.d.answer_attempts.insert(op2, std::time::Instant::now());
+    b2.d.drain_hand_answers();
+    assert_eq!(b2.hand(&id2).status, "delivery_unknown");
+
+    // 3. Revoked paired `clarify` reopens to "open" while keeping `open_proposal` revision math valid!
+    let mut b3 = bed();
+    let origin3 = enable_without_grant(&mut b3.d);
+    let id3 = b3.propose(qa())["id"].as_str().unwrap().to_string();
+    let clarify_op = Uuid::new_v4();
+    let queued_clarify = b3.d.accept_hand_answers(
+        b3.crown,
+        clarify_op,
+        vec![person_hand::AnswerInput {
+            id: id3.clone(),
+            revision: 1,
+            kind: "clarify".into(),
+            text: "Why after REVIEW?".into(),
+            note: None,
+        }],
+        person_hands::answers::AnswerSource::Reviewed(origin3, "[\"clarify\"]"),
+        |d, hands| d.save_person_hands(b3.crown, hands),
+    );
+    assert!(matches!(queued_clarify, Response::HandReceipt { .. }));
+    b3.d.drain_hand_answers();
+    assert_eq!(b3.hand(&id3).status, "open");
+    assert_eq!(b3.hand(&id3).revision, 3);
+    // `proposal_sheet_for` (which calls `open_proposal`) must succeed, not lock with CHANGED!
+    let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
+    assert_eq!(rev3, 3);
+    assert_eq!(sheet3.count, 2);
+}

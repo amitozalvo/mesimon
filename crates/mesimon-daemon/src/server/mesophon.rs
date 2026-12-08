@@ -1,6 +1,7 @@
 //! Owner control is authenticated and applied here, on the board's single writer.
 pub(super) mod decisions;
 pub(super) mod hand_replies;
+pub(super) mod proposals;
 
 use super::*;
 use crate::agents::claude::hooks::interaction_print;
@@ -1947,9 +1948,10 @@ impl Daemon {
                     "hand_answers_v2",
                     "hand_recovery_v1",
                     "lower_hand_by_id",
-                    // A crown's setup proposal read, never applied
-                    // (T-1573 S4).
+                    // A crown's setup proposal read and decided on its holder
+                    // (T-1573 S4, T-1755).
                     "proposal",
+                    "proposal_decisions_v1",
                     // An idle agent parked, the desk's `x` (T-1090).
                     "park",
                     // The crown put on a ticket or taken off, the desk's
@@ -2152,6 +2154,7 @@ impl Daemon {
                 | api::Request::HandDetail { .. }
                 | api::Request::ReviewHand { .. }
                 | api::Request::Proposal { .. }
+                | api::Request::ProposalDiff { .. }
                 | api::Request::Preview { .. }
                 | api::Request::Transcript { .. }
                 | api::Request::Notes { .. }
@@ -2168,6 +2171,11 @@ impl Daemon {
                     | api::Request::AnswerDecision { .. }
                     | api::Request::AnswerHand { .. }
                     | api::Request::ReplyHand { .. }
+                    | api::Request::ProposalSkips { .. }
+                    | api::Request::ApplyProposal { .. }
+                    | api::Request::RejectProposal { .. }
+                    | api::Request::UndoProposal { .. }
+                    | api::Request::DismissProposal { .. }
             );
 
         let mut measured: Option<Option<usize>> = None;
@@ -2196,7 +2204,12 @@ impl Daemon {
                 .control_permission_answer(
                     &by, peer, command.id, &ticket, &session, &request, decision,
                 ),
-            api::Request::BoardSnapshot { hand_decision_v1, hand_answers_v2 } => {
+            api::Request::BoardSnapshot {
+                hand_decision_v1,
+                hand_answers_v2,
+                proposal_decisions_v1,
+            } => {
+                let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let hand_decision_v1 = hand_decision_v1 || hand_answers_v2;
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     Reply::Revoked
@@ -2204,8 +2217,12 @@ impl Daemon {
                     if let Some(p) = self.control.peers.get_mut(peer) {
                         p.hand_decision_v1 = Some(hand_decision_v1);
                     }
-                    let (reply, bytes) =
-                        self.control_browser_board(&by, hand_decision_v1, hand_answers_v2);
+                    let (reply, bytes) = self.control_browser_board_with(
+                        &by,
+                        hand_decision_v1,
+                        hand_answers_v2,
+                        proposal_decisions_v1,
+                    );
                     if !hand_decision_v1 {
                         self.remember_legacy_hands(grant, &reply);
                     }
@@ -2213,11 +2230,17 @@ impl Daemon {
                     reply
                 }
             }
-            api::Request::TicketDetail { ticket, hand_answers_v2 } => {
+            api::Request::TicketDetail { ticket, hand_answers_v2, proposal_decisions_v1 } => {
+                let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let legacy_page = snapshot_hands == Some(false) && !hand_answers_v2;
                 let legacy = legacy_page.then(|| self.control_grant(grant)).flatten();
-                let (reply, bytes) =
-                    self.control_ticket_detail(&by, &ticket, hand_answers_v2, legacy);
+                let (reply, bytes) = self.control_ticket_detail_with(
+                    &by,
+                    &ticket,
+                    hand_answers_v2,
+                    proposal_decisions_v1,
+                    legacy,
+                );
                 if legacy_page {
                     self.remember_legacy_hands(grant, &reply);
                 }
@@ -2228,6 +2251,72 @@ impl Daemon {
                 let (reply, bytes) = self.control_proposal(&by, &ticket, &hand);
                 measured = bytes.map(Some);
                 reply
+            }
+            api::Request::ProposalDiff {
+                ticket,
+                hand,
+                revision,
+                digest,
+                doc_rev,
+                key,
+                offset,
+            } => {
+                let (reply, bytes) = self.control_proposal_diff(
+                    &by, &ticket, &hand, revision, &digest, &doc_rev, &key, offset,
+                );
+                measured = bytes.map(Some);
+                reply
+            }
+            api::Request::ProposalSkips {
+                ticket,
+                hand,
+                revision,
+                digest,
+                expected_skipped,
+                target,
+                skip,
+            } => {
+                let (reply, bytes) = self.control_proposal_skips(
+                    &by,
+                    &ticket,
+                    &hand,
+                    revision,
+                    &digest,
+                    &expected_skipped,
+                    &target,
+                    skip,
+                );
+                measured = bytes.map(Some);
+                reply
+            }
+            api::Request::ApplyProposal {
+                ticket,
+                hand,
+                revision,
+                digest,
+                review_stamp,
+                keep,
+                note,
+                operation,
+            } => self.control_apply_proposal(
+                &by,
+                &ticket,
+                &hand,
+                revision,
+                &digest,
+                &review_stamp,
+                keep,
+                note,
+                operation,
+            ),
+            api::Request::RejectProposal { ticket, hand, revision, digest, note, operation } => {
+                self.control_reject_proposal(&by, &ticket, &hand, revision, &digest, note, operation)
+            }
+            api::Request::UndoProposal { ticket, hand, operation } => {
+                self.control_undo_proposal(&by, &ticket, &hand, operation)
+            }
+            api::Request::DismissProposal { ticket, hand, revision } => {
+                self.control_dismiss_proposal(&by, &ticket, &hand, revision)
             }
             api::Request::Preview { ticket, session } => {
                 self.control_preview(&by, &ticket, &session)
@@ -2303,11 +2392,21 @@ impl Daemon {
                 self.control_pictured(grant, &ticket, text, &uploads, start)
             }
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
-            api::Request::HandDetail { ticket, hand, hand_answers_v2 } => {
-                self.read_hand_detail(&by, &ticket, &hand, hand_answers_v2, false)
-            }
+            api::Request::HandDetail {
+                ticket,
+                hand,
+                hand_answers_v2,
+                proposal_decisions_v1,
+            } => self.read_hand_detail(
+                &by,
+                &ticket,
+                &hand,
+                hand_answers_v2 || proposal_decisions_v1,
+                proposal_decisions_v1,
+                false,
+            ),
             api::Request::ReviewHand { ticket, hand } => {
-                self.read_hand_detail(&by, &ticket, &hand, true, true)
+                self.read_hand_detail(&by, &ticket, &hand, true, true, true)
             }
             api::Request::ReplyHand { ticket, operation, previous, input } => {
                 self.start_hand_reply(&by, &ticket, operation, previous, input)
@@ -6572,6 +6671,7 @@ impl Daemon {
                     at: meta.modified_ms.unwrap_or(0),
                     rev: meta.rev,
                     opens: None,
+                    proposed: self.crown_doc_proposed(id, meta.scope),
                 });
             }
         }
@@ -6615,6 +6715,7 @@ impl Daemon {
                         at: meta.modified_ms.unwrap_or(0),
                         rev: meta.rev,
                         opens: None,
+                        proposed: self.crown_doc_proposed(id, scope),
                     },
                     text: text.to_owned(),
                 },
@@ -6848,7 +6949,7 @@ impl Daemon {
     }
 
     pub(super) fn control_board(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(true, true, SeatView::None, true, false, None)
+        self.board_snapshot_for(true, true, SeatView::None, true, false, false, None)
     }
 
     #[cfg(test)]
@@ -6856,11 +6957,22 @@ impl Daemon {
         self.control_browser_board(by, true, false)
     }
 
+    #[cfg(test)]
     fn control_browser_board(
         &self,
         by: &Principal,
         hand_decision_v1: bool,
         hand_answers_v2: bool,
+    ) -> (Reply, Option<usize>) {
+        self.control_browser_board_with(by, hand_decision_v1, hand_answers_v2, false)
+    }
+
+    fn control_browser_board_with(
+        &self,
+        by: &Principal,
+        hand_decision_v1: bool,
+        hand_answers_v2: bool,
+        proposal_decisions_v1: bool,
     ) -> (Reply, Option<usize>) {
         let paired_or_local = matches!(by, Principal::Paired { .. } | Principal::Local);
         let seat = match by {
@@ -6879,6 +6991,7 @@ impl Daemon {
             seat,
             hand_decision_v1,
             hand_answers_v2,
+            proposal_decisions_v1,
             legacy,
         )
     }
@@ -6886,9 +6999,10 @@ impl Daemon {
     /// The board the shelf holds for paired browsers: the seat's facts on
     /// it, each grant's own pins filled in as it is sealed (T-1620).
     pub(super) fn shelf_board_snapshot(&self) -> (Reply, Option<usize>) {
-        self.board_snapshot_for(false, true, SeatView::Shelf, false, false, None)
+        self.board_snapshot_for(false, true, SeatView::Shelf, false, false, false, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn board_snapshot_for(
         &self,
         live: bool,
@@ -6896,6 +7010,7 @@ impl Daemon {
         seat: SeatView,
         hand_decision_v1: bool,
         hand_answers_v2: bool,
+        proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
     ) -> (Reply, Option<usize>) {
         let columns = self.board.sorted_columns();
@@ -6941,7 +7056,13 @@ impl Daemon {
                 .iter()
                 .flat_map(|c| self.board.column_tickets(&c.name))
                 .map(|t| {
-                    let mut row = self.control_ticket_row(t, &book, &order, hand_answers_v2);
+                    let mut row = self.control_ticket_row_with(
+                        t,
+                        &book,
+                        &order,
+                        hand_answers_v2,
+                        proposal_decisions_v1,
+                    );
                     if !hand_decision_v1
                         && row
                             .person_hands
@@ -6980,6 +7101,9 @@ impl Daemon {
                             hand.action.clear();
                             hand.actions.clear();
                             hand.review = None;
+                            hand.can_undo_proposal = false;
+                            hand.undo_busy = false;
+                            hand.can_dismiss_proposal = false;
                         }
                         for agent in card_agents(&mut row) {
                             agent.dialog = None;
@@ -7135,7 +7259,7 @@ impl Daemon {
         if authorize(by, &Action::Read, &Resource::Ticket { id }).denied() {
             return (Reply::Revoked, None);
         }
-        let (revision, sheet) = match self.proposal_sheet(id, hand) {
+        let (revision, sheet) = match self.proposal_sheet_for(by, id, hand) {
             Ok(found) => found,
             Err(message) => return rejected(&message),
         };
@@ -7159,11 +7283,23 @@ impl Daemon {
         (reply, bytes)
     }
 
+    #[cfg(test)]
     fn control_ticket_detail(
         &self,
         by: &Principal,
         ticket: &str,
         hand_answers_v2: bool,
+        legacy: Option<&Grant>,
+    ) -> (Reply, Option<usize>) {
+        self.control_ticket_detail_with(by, ticket, hand_answers_v2, false, legacy)
+    }
+
+    fn control_ticket_detail_with(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        hand_answers_v2: bool,
+        proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
     ) -> (Reply, Option<usize>) {
         let rejected = |message: &str| (Reply::Rejected { message: message.into() }, None);
@@ -7172,9 +7308,14 @@ impl Daemon {
         };
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return (Reply::Revoked, None);
-        }
-        let mut row =
-            self.control_ticket_row(t, &self.tier_book(), &self.queue_order(), hand_answers_v2);
+        };
+        let mut row = self.control_ticket_row_with(
+            t,
+            &self.tier_book(),
+            &self.queue_order(),
+            hand_answers_v2,
+            proposal_decisions_v1,
+        );
         if matches!(by, Principal::Paired { .. }) {
             self.control_project_holder(&mut row);
         }
@@ -7216,6 +7357,7 @@ impl Daemon {
         (reply, bytes)
     }
 
+    #[cfg(test)]
     fn control_ticket_row(
         &self,
         t: &Ticket,
@@ -7223,8 +7365,20 @@ impl Daemon {
         order: &[usize],
         hand_answers_v2: bool,
     ) -> api::Ticket {
+        self.control_ticket_row_with(t, book, order, hand_answers_v2, false)
+    }
+
+    fn control_ticket_row_with(
+        &self,
+        t: &Ticket,
+        book: &mesimon_core::tier::Book<'_>,
+        order: &[usize],
+        hand_answers_v2: bool,
+        proposal_decisions_v1: bool,
+    ) -> api::Ticket {
         let mut row = self.control_card(t, book);
-        row.person_hands = self.control_hand_summaries(t, hand_answers_v2);
+        row.person_hands =
+            self.control_hand_summaries_with(t, hand_answers_v2, proposal_decisions_v1);
         if !row.person_hands.is_empty() {
             row.hand_board = self.control.stored.as_ref().map(|s| s.board.to_hex());
         }
@@ -10007,7 +10161,18 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
                     || mesimon_core::person_hand::is_change(&c.hand))
         })
         .map(|c| api::HandRow {
-            closed_by: Some(if c.closed_by == by { "agent" } else { "person" }.into()),
+            closed_by: Some(
+                if c.closed_by == by {
+                    "agent"
+                } else if c.closed_by == mesimon_core::person_hand::ANSWERED {
+                    "answered"
+                } else if c.closed_by == mesimon_core::person_hand::DISMISSED {
+                    "dismissed"
+                } else {
+                    "person"
+                }
+                .into(),
+            ),
             closed_ms: Some(c.closed_ms),
             ..row(&c.hand)
         });

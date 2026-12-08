@@ -227,14 +227,22 @@ impl Daemon {
         // the previous response at that same revision (resend_hand_operation).
         let resend = matches!(h.responses.as_slice(), [.., previous, attempt]
             if previous.revision == attempt.revision);
+        let rev_now = h.revision;
         if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == b.operation) {
             op.receipt.status = "not_sent".into();
+            op.receipt.revision = rev_now;
         }
+        let committed_proposal = mesimon_core::person_hand::is_change(h)
+            && !crate::server::proposals::live(h);
         h.details.status = if resend {
             // Keep the revoked operation's terminal receipt. The previous
             // response is again the one whose delivery needs confirmation.
             h.details.responses.pop();
             "delivery_unknown"
+        } else if committed_proposal {
+            // A proposal whose setup writes or rejection already committed on
+            // the writer never reopens when a browser grant is later revoked.
+            "not_sent"
         } else {
             "open"
         }

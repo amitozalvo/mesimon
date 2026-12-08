@@ -7177,6 +7177,160 @@ a.set-row {
 .proposal-diff-row[data-mark="+"] .proposal-diff-text {
   font-weight: 600;
 }
+.proposal-group-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-group-fold {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+.proposal-fold-mark {
+  flex: none;
+  width: 1em;
+  color: var(--ink3);
+}
+.proposal-group-name {
+  flex: 1;
+  min-width: 8ch;
+  overflow-wrap: anywhere;
+}
+.proposal-group-meta {
+  flex: none;
+  max-width: 100%;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.proposal-group-state {
+  color: var(--ink3);
+}
+.proposal-group-skipped .proposal-group-name {
+  color: var(--ink4);
+}
+.proposal-toggle {
+  flex: none;
+  min-height: 44px;
+  min-width: 44px;
+  padding-inline: 10px;
+}
+.proposal-row-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-row-main {
+  flex: 1;
+  min-width: 0;
+}
+.proposal-actions {
+  flex: none;
+  max-height: 52%;
+  overflow-y: auto;
+  gap: 8px;
+}
+.proposal-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.proposal-action-row > .btn {
+  min-height: 44px;
+}
+.proposal-gate-note,
+.proposal-arm-head {
+  margin: 0;
+  color: var(--ink2);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.proposal-armed,
+.proposal-clarify {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-impacts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.proposal-impact-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  color: var(--ink);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.proposal-arm-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  color: var(--ink2);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.proposal-arm-note .btn {
+  min-height: 44px;
+}
+.proposal-note-field {
+  gap: 4px;
+}
+.proposal-note-field input,
+.proposal-clarify textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 1rem;
+  color: var(--ink);
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--s1);
+}
+.proposal-clarify textarea {
+  min-height: 64px;
+  resize: none;
+}
+.hand-undo-confirm {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+@media (max-width: 700px) {
+  :root[data-keyboard="up"] dialog.proposal-sheet {
+    top: var(--viewport-top, 0px);
+    bottom: auto;
+    max-height: calc(var(--viewport-height, 100dvh) - 8px);
+    margin: 8px 0 0;
+  }
+  :root[data-keyboard="up"] .proposal-actions {
+    max-height: 46%;
+  }
+}
 
 /* An option is selected locally until Send confirms it. */
 /* One column no wider than the card (T-1785): a word no line can break

@@ -7432,3 +7432,239 @@ test("semilattice laws: mergePeers, joinRosters and mergePeerRecords are associa
   assert.deepEqual(mergedTakeover.boards, { [studioKey]: hostSnap(300, "s-new"), [miniKey]: hostSnap(250, "m-new") });
   assert.deepEqual(mergedTakeover.seats, { "m-new": miniKey, "mac-new": "ctl-a", "s-new": studioKey });
 });
+
+test("proposal_decisions_v1 gates wire requests, routes only to the projecting holder, pages diffs contiguously, isolates notes and computes the live CROWN.md union", async () => {
+  const { Connection } = await import("./connection.js");
+  // 1. Connection capability negotiation: old hosts never receive unknown proposal ops or flags.
+  const packets = [];
+  const makeConn = (features) => {
+    const conn = new Connection({
+      Browser: class {},
+      identity: {},
+      onLost() {},
+      onState() {},
+      onReady() {},
+      onReply() {},
+    });
+    Object.assign(conn, {
+      online: true,
+      features,
+      incarnation: "inc-1",
+      next: 1,
+      crypto: { packet: (s) => s },
+      socket: { readyState: 1, send: (raw) => packets.push(JSON.parse(raw).request), close() {} },
+    });
+    return conn;
+  };
+  globalThis.WebSocket ||= { OPEN: 1 };
+  const legacyConn = makeConn(["proposal", "hand_decision_v1", "hand_answers_v2"]);
+  legacyConn.request({ op: "snapshot" });
+  legacyConn.request({ op: "ticket_detail", ticket: "t1" });
+  legacyConn.request({ op: "hand_detail", ticket: "t1", hand: "p1" });
+  for (const op of ["proposal_diff", "proposal_skips", "apply_proposal", "reject_proposal", "undo_proposal", "dismiss_proposal"]) {
+    assert.equal(legacyConn.request({ op, ticket: "t1", hand: "p1" }), undefined, `${op} dropped on old host`);
+  }
+  assert.equal(packets.length, 3);
+  assert.ok(packets.every((r) => !("proposal_decisions_v1" in r)));
+
+  packets.length = 0;
+  const v1Conn = makeConn(["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"]);
+  v1Conn.request({ op: "snapshot" });
+  v1Conn.request({ op: "ticket_detail", ticket: "t1" });
+  v1Conn.request({ op: "hand_detail", ticket: "t1", hand: "p1" });
+  v1Conn.request({ op: "dismiss_proposal", ticket: "t1", hand: "p1", revision: 2 });
+  assert.equal(packets.length, 4);
+  assert.equal(packets[0].proposal_decisions_v1, true);
+  assert.equal(packets[1].proposal_decisions_v1, true);
+  assert.equal(packets[2].proposal_decisions_v1, true);
+  assert.equal(packets[3].op, "dismiss_proposal");
+
+  // 2. Projecting-holder routing, contiguous diff paging, final-row gate, action-bound notes, Undo/Dismiss & disconnect.
+  const { store } = handStore();
+  const requests = [];
+  const holder = {
+    key: "holder",
+    online: true,
+    features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
+    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+  };
+  let route = holder;
+  const p1Hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
+  const p2Hand = { id: "p2", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
+  const ticket = {
+    id: "t-crown",
+    key: "T-1",
+    crown: true,
+    agent: { session: "crown-s", provider: "claude", state: "idle" },
+    hand_board: "holder",
+    person_hands: [p1Hand, p2Hand],
+  };
+  const board = new BoardState("t-crown");
+  board.update({ columns: ["TODO", "REVIEW", "DONE"], tickets: [ticket] });
+  Object.assign(store, {
+    live: true,
+    active: { pin: { board: "seat", grant: "g1" } },
+    board,
+    handDrafts: new Map(),
+    proposals: new Map(),
+    proposalLoading: new Map(),
+    proposalActions: new Map(),
+    via: () => route,
+    keyOf: (c) => c.key,
+    refresh() {},
+    loadNotes() {},
+    visitHands() {},
+  });
+
+  const makeSheet = (skipped = [], docRev = "rev-a", reviewStamp = "stamp-1") => ({
+    reason: "Set up QA lane",
+    why: "Verify before DONE.",
+    count: 2,
+    digest: "dig-1",
+    skipped,
+    review_stamp: reviewStamp,
+    can_decide: true,
+    can_clarify: true,
+    counts: { applied: 2 - skipped.length, skipped: skipped.length, held: 0, refused: 0 },
+    arms: !skipped.includes("col:QA"),
+    impacts: skipped.includes("col:QA") ? [] : [
+      { word: "acts by itself", detail: "QA Auto merge off → auto-merge" },
+      { word: "crown rules", detail: "this board's crown reads the new CROWN.md next turn" },
+    ],
+    proposed_docs: skipped.includes("doc:board") ? [] : ["crown:board"],
+    groups: [
+      {
+        index: 0,
+        head: "New column QA",
+        impact: ["acts by itself"],
+        tick: skipped.includes("col:QA") ? "skipped" : "kept",
+        toggle: skipped.includes("col:QA") ? "keep" : "skip",
+        rows: [{ key: "col:QA", label: "QA", after: "new, after REVIEW", tick: skipped.includes("col:QA") ? "skipped" : "kept", toggle: skipped.includes("col:QA") ? "keep" : "skip", skipped: skipped.includes("col:QA") }],
+      },
+      {
+        index: 1,
+        head: "Board CROWN.md ∙ +4 −0",
+        doc: "crown:board",
+        doc_rev: docRev,
+        diff_total: 4,
+        unread_diff: !skipped.includes("doc:board"),
+        states: skipped.includes("doc:board") ? ["skipped"] : ["unread"],
+        impact: ["crown rules"],
+        tick: skipped.includes("doc:board") ? "skipped" : "kept",
+        toggle: skipped.includes("doc:board") ? "keep" : "skip",
+        rows: [{ key: "doc:board", label: "Board CROWN.md", before: "10 B", after: "80 B", tick: skipped.includes("doc:board") ? "skipped" : "kept", toggle: skipped.includes("doc:board") ? "keep" : "skip", skipped: skipped.includes("doc:board") }],
+        diff: [
+          { mark: "+", line: 1, text: "line 1" },
+          { mark: "+", line: 2, text: "line 2" },
+        ],
+      },
+    ],
+  });
+
+  // Two-proposal CROWN.md union (E7): fallback to NoteRow.proposed before sheets load, then live union.
+  const crownBoardRow = { id: "crown:board", by: "on disk", proposed: true };
+  const crownGlobalRow = { id: "crown:global", by: "on disk", proposed: false };
+  assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true);
+  assert.equal(store.isCrownDocProposed(ticket, crownGlobalRow), false);
+
+  store.openProposal(ticket, "p1");
+  store.loadProposal(ticket, "p2");
+  assert.equal(requests.length, 2);
+  requests[0].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet() });
+  requests[1].reply({ result: "proposal", ticket: ticket.id, hand: "p2", revision: 1, sheet: makeSheet(["doc:board"]) });
+  assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true, "p1 still proposes crown:board while p2 skipped it");
+
+  // Skipping crown:board on p1 as well immediately clears change proposed across the union.
+  store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 1 }, true);
+  assert.equal(requests[2].body.op, "proposal_skips");
+  requests[2].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["doc:board"], "rev-a", "stamp-2") });
+  assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), false, "both live proposals skipped crown:board");
+
+  // Keep crown:board again: unread diff gate returns, blocking pressProposalApply until final row is seen.
+  store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 1 }, false);
+  requests[3].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet([], "rev-a", "stamp-3") });
+  assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true);
+  assert.ok(store.firstUnreadProposalGroup(store.proposalShown), "kept doc diff starts unread");
+  store.pressProposalApply();
+  assert.equal(store.proposalOpen.armed, false, "cannot arm Apply while kept diff is unread");
+
+  // Read diff unfolds group 1, expands CodeBox whole, and pages contiguously from offset 2 -> 3 -> 4.
+  store.readNextProposalDiff();
+  assert.equal(requests[4].body.op, "proposal_diff");
+  assert.equal(requests[4].body.offset, 2);
+  requests[4].reply({
+    result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-a",
+    key: "doc:board", offset: 2, total: 4, rows: [{ mark: "+", line: 3, text: "line 3" }],
+  });
+  assert.equal(requests[5].body.op, "proposal_diff");
+  assert.equal(requests[5].body.offset, 3);
+  // Before final page lands, viewport check still refuses to mark read.
+  const sig = store.proposalDiffSig(store.proposalShown, store.proposalShown.read.sheet.groups[1]);
+  const fakeBody = (lastTop, lastBottom) => ({
+    getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }),
+    querySelectorAll: () => [{ dataset: { diffLast: sig }, getBoundingClientRect: () => ({ top: lastTop, bottom: lastBottom, height: lastBottom - lastTop }) }],
+  });
+  store.checkProposalDiffsVisible(fakeBody(120, 160));
+  assert.ok(store.firstUnreadProposalGroup(store.proposalShown), "incomplete pages cannot mark diff read");
+  requests[5].reply({
+    result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-a",
+    key: "doc:board", offset: 3, total: 4, rows: [{ mark: "+", line: 4, text: "line 4" }],
+  });
+  // Final row below viewport bottom (240 > 200) still does not mark read; scrolling it into view (150..185) marks read!
+  store.checkProposalDiffsVisible(fakeBody(210, 240));
+  assert.ok(store.firstUnreadProposalGroup(store.proposalShown), "final row below viewport fold keeps diff unread");
+  store.checkProposalDiffsVisible(fakeBody(150, 185));
+  assert.equal(store.firstUnreadProposalGroup(store.proposalShown), null, "seeing final row in .proposal-body marks diff read");
+
+  // Action-bound notes stay isolated; wrong holder refuses send; armed Apply keeps stable operation UUID across retry.
+  store.setProposalNote("apply", "Start with QA");
+  store.setProposalNote("reject", "Not today");
+  route = { ...holder, key: "other-host" };
+  store.submitProposalReject();
+  assert.equal(requests.length, 6, "non-projecting computer cannot send proposal decisions");
+  route = holder;
+
+  store.pressProposalApply();
+  assert.equal(store.proposalOpen.armed, true, "arms impact confirmation before writing");
+  store.submitProposalApply();
+  assert.equal(requests[6].body.op, "apply_proposal");
+  assert.equal(requests[6].body.note, "Start with QA", "Apply carries only Apply's note, never Reject's");
+  const firstOp = requests[6].body.operation;
+
+  // Disconnect clears pending without queuing or replaying; retry with identical input reuses operation UUID.
+  store.lostHandDrafts("holder");
+  assert.equal(store.proposalOpen.pending, null);
+  assert.equal(requests.length, 7);
+  store.pressProposalApply();
+  store.submitProposalApply();
+  assert.equal(requests[7].body.operation, firstOp, "identical input reuses idempotency operation id");
+
+  const appliedSummary = {
+    ...p1Hand, revision: 2, status: "delivered", waits: false,
+    option: "Applied 2 of 2.", note: "Start with QA",
+    can_undo_proposal: true, undo_busy: false, can_dismiss_proposal: true,
+  };
+  requests[7].reply({ result: "hand_decision", hand: "p1", operation: firstOp, summary: appliedSummary });
+  assert.equal(store.proposalOpen, undefined);
+  assert.equal(store.currentHands(ticket)[0].can_undo_proposal, true);
+
+  // One-level confirmed Undo and equal-revision Dismiss update currentHands immediately.
+  store.askProposalUndo(ticket, appliedSummary);
+  assert.equal(store.isConfirmingProposalUndo(ticket, appliedSummary), true);
+  store.undoProposal(ticket, appliedSummary);
+  assert.equal(requests[8].body.op, "undo_proposal");
+  const undoneSummary = {
+    ...appliedSummary, revision: 4, status: "asker_unavailable",
+    option: "Undone 2 of 2.", can_undo_proposal: false, can_dismiss_proposal: true,
+  };
+  requests[8].reply({ result: "hand_decision", hand: "p1", operation: requests[8].body.operation, summary: undoneSummary });
+  assert.equal(store.currentHands(ticket)[0].option, "Undone 2 of 2.");
+
+  store.dismissProposal(ticket, undoneSummary);
+  assert.equal(requests[9].body.op, "dismiss_proposal");
+  requests[9].reply({
+    result: "hand_state",
+    summary: { ...undoneSummary, status: "asker_unavailable", closed_by: "dismissed", closed_ms: 9999, can_dismiss_proposal: false },
+  });
+  assert.equal(store.currentHands(ticket)[0].closed_by, "dismissed");
+});

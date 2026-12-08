@@ -1245,6 +1245,80 @@ pub fn save_columns_if_changed(paths: &Paths, board: &Board, written: &mut Strin
     write_if_changed(&columns_file(paths), columns_text(board)?, SHARED, written)
 }
 
+/// Re-read `<board_dir>/board/columns.toml` via bounded `NOFOLLOW` when its
+/// on-disk bytes differ from `written` (seeded from `columns_text(board)` when
+/// `written` is empty). Adopts valid structure/setting edits into `board` and
+/// updates `written` so direct disk edits to kept settings turn `Held` and
+/// unrelated `columns.toml` edits survive; returns `Err` without mutating
+/// `board` if the file on disk is unreadable, malformed, from a newer schema,
+/// or orphans a live ticket's column (T-1755).
+pub(crate) fn refresh_columns_from_disk(
+    paths: &Paths,
+    board: &mut Board,
+    written: &mut String,
+) -> std::result::Result<bool, String> {
+    let bounded = Bounded {
+        max: STRUCTURE_READ_MAX_BYTES,
+        not_regular: "columns.toml is not a regular file",
+        too_big: "columns.toml is past its size limit",
+    };
+    let bytes = match bounded.read(&paths.board_dir, &["board"], "columns.toml") {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("columns.toml could not be read: {e}")),
+    };
+    let disk_text =
+        String::from_utf8(bytes).map_err(|_| "columns.toml is not valid UTF-8".to_string())?;
+    if let Some(line) = conflict_marker_line(&disk_text) {
+        return Err(format!("columns.toml has an unresolved merge conflict at line {line}"));
+    }
+    let v = toml::from_str::<toml::Value>(&disk_text)
+        .map_err(|e| format!("columns.toml could not be read: {}", e.message()))?;
+    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
+    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
+        return Err("columns.toml was written by a newer mesimon".into());
+    }
+    let cf = v
+        .try_into::<ColumnsFile>()
+        .map_err(|e| format!("columns.toml could not be read: {}", e.message()))?;
+    if written.is_empty()
+        || *written == disk_text
+        || columns_text(board).ok().as_deref() == Some(disk_text.as_str())
+    {
+        *written = disk_text;
+        return Ok(false);
+    }
+    let mut disk_board = board_of(cf);
+    if found < 4 {
+        disk_board.seed_template_settings();
+        for column in &mut disk_board.columns {
+            column.settings.free_worktree = false;
+        }
+    }
+    if disk_board.columns.is_empty() {
+        return Err("columns.toml has no columns".into());
+    }
+    if disk_board
+        .default_column
+        .as_deref()
+        .is_some_and(|name| disk_board.column(name).is_none())
+    {
+        disk_board.default_column = None;
+    }
+    for t in board.tickets.iter().filter(|t| !t.is_archived()) {
+        if disk_board.column(&t.column).is_none() {
+            return Err(format!(
+                "columns.toml is missing column {} used by {}",
+                t.column, t.short_key
+            ));
+        }
+    }
+    board.next_key = board.next_key.max(disk_board.next_key);
+    mesimon_core::structure::adopt(board, disk_board);
+    *written = disk_text;
+    Ok(true)
+}
+
 /// `columns.toml` as `save_columns` would write it.
 fn columns_text(board: &Board) -> Result<String> {
     // A column's agy mode counts (T-1234): a build that drops it would start

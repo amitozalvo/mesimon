@@ -1,6 +1,8 @@
 //! Readable hand state and the paired writer’s replies to the original local asker.
 use super::*;
-use mesimon_core::person_hand::{is_change, AnswerInput, OpenHand, PairedHandOrigin, ANSWERED};
+use mesimon_core::person_hand::{
+    is_change, AnswerInput, OpenHand, PairedHandOrigin, ANSWERED, DISMISSED,
+};
 use mesimon_core::text::scrub_text;
 use ulid::Ulid;
 use uuid::Uuid;
@@ -23,9 +25,6 @@ impl Daemon {
 
     /// The released page remembers a stop across reconnects and calls a missing id closed.
     pub(super) fn legacy_hand_marked(&self, g: &Grant, ticket: Ulid, h: &OpenHand) -> bool {
-        if is_change(h) {
-            return false;
-        }
         let boot = self.control.hand_boot_ms;
         let old_visit = g.paired_ms <= boot && h.at_ms <= boot;
         let seen = self
@@ -34,6 +33,12 @@ impl Daemon {
             .get(&g.id)
             .and_then(|tickets| tickets.get(&ticket))
             .is_some_and(|ids| ids.contains(&h.id));
+        if is_change(h) {
+            return !matches!(h.status.as_str(), "" | "open")
+                && (old_visit
+                    || seen
+                    || h.responses.last().is_some_and(|r| g.paired_ms <= r.queued_ms));
+        }
         if h.ask.is_none()
             && h.responses.last().is_some_and(|r| r.kind == "clarify")
             && matches!(
@@ -64,7 +69,7 @@ impl Daemon {
         for card in cards {
             let Ok(id) = card.id.parse() else { continue };
             for hand in card.agent.iter().chain(&card.stopped).flat_map(|a| &a.hands) {
-                if hand.closed_by.is_none() && !hand.setup {
+                if hand.closed_by.is_none() {
                     visits.entry(id).or_default().insert(hand.id.clone());
                 }
             }
@@ -91,8 +96,19 @@ impl Daemon {
             summary.action.clear();
             summary.option = None;
             summary.note = None;
-            summary.row.reason =
-                format!("{} ({})", LEGACY_HAND_NOTICE, scrub_text(&summary.status));
+            let outcome_head = is_change(hand)
+                .then(|| hand.responses.last())
+                .flatten()
+                .filter(|r| matches!(r.kind.as_str(), "applied" | "rejected" | "undone"))
+                .and_then(|r| r.text.lines().next())
+                .map(scrub_text)
+                .filter(|s| !s.is_empty());
+            summary.row.reason = match outcome_head {
+                Some(head) => {
+                    format!("{head} · {} ({})", LEGACY_HAND_NOTICE, scrub_text(&summary.status))
+                }
+                None => format!("{} ({})", LEGACY_HAND_NOTICE, scrub_text(&summary.status)),
+            };
             reasons.push(format!("{} · {}", scrub_text(&hand.id), summary.row.reason));
             extra += u32::from(!hand.needs_person());
             replaces_first |= first_waiting.is_some_and(|first| first.id == hand.id);
@@ -120,7 +136,7 @@ impl Daemon {
         }
     }
 
-    pub(super) fn holds_hand_ticket(&self, ticket: Ulid) -> bool {
+    pub(in crate::server) fn holds_hand_ticket(&self, ticket: Ulid) -> bool {
         self.seat_overflowing().is_none()
             && self.seat_remote_owner(ticket).is_none()
             && (self.control_seat_board().is_none()
@@ -182,7 +198,11 @@ impl Daemon {
             && self.paired_hand_actions(ticket, h).contains(&"answer")
     }
 
-    pub(super) fn paired_hand_asker(&self, ticket: Ulid, h: &OpenHand) -> Option<&SessionRecord> {
+    pub(in crate::server) fn paired_hand_asker(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+    ) -> Option<&SessionRecord> {
         self.board.live_agent(ticket).filter(|s| {
             s.state.is_live()
                 && !s.observe_only()
@@ -225,6 +245,7 @@ impl Daemon {
         h: &OpenHand,
         closed: Option<(&str, u64)>,
         v2: bool,
+        proposal_v1: bool,
     ) -> api::HandSummary {
         let session = h.by.strip_prefix("agent:").unwrap_or("");
         let rec = session.parse().ok().and_then(|id| self.board.session(id));
@@ -233,6 +254,7 @@ impl Daemon {
                 self.hand_recipient(s.id).is_none_or(|dest| dest.conversation != h.conversation)
             });
         let setup = is_change(h);
+        let setup_decided = setup && !crate::server::proposals::live(h);
         let response = h.responses.last();
         let declined = response.is_some_and(|r| {
             h.revision == r.revision.saturating_add(2)
@@ -247,6 +269,8 @@ impl Daemon {
                 h.status.as_str(),
                 "delivered" | "cancelled" | "withdrawn" | "acknowledged"
             )
+            && !(setup_decided
+                && matches!(h.status.as_str(), "asker_unavailable" | "stale" | "not_sent"))
         {
             "closed"
         } else if h.status.is_empty() {
@@ -275,6 +299,8 @@ impl Daemon {
         let closed_by = closed.map(|(by, _)| {
             if by == ANSWERED {
                 "answered"
+            } else if by == DISMISSED {
+                "dismissed"
             } else if by == h.by {
                 "agent"
             } else {
@@ -283,12 +309,30 @@ impl Daemon {
             .into()
         });
         let response = response.filter(|r| {
-            (v2 && !setup && matches!(r.kind.as_str(), "answer" | "clarify" | "done")
-                || r.kind == "answer" && h.ask.as_ref().is_some_and(|ask| ask.kind == "decision"))
-                && !matches!(status, "open" | "withdrawn" | "closed")
+            if setup {
+                setup_decided
+                    || ((v2 || proposal_v1)
+                        && r.kind == "clarify"
+                        && !matches!(status, "open" | "withdrawn" | "closed"))
+            } else {
+                (v2 && matches!(r.kind.as_str(), "answer" | "clarify" | "done")
+                    || r.kind == "answer"
+                        && h.ask.as_ref().is_some_and(|ask| ask.kind == "decision"))
+                    && !matches!(status, "open" | "withdrawn" | "closed")
+            }
         });
+        let (can_undo_proposal, undo_busy, can_dismiss_proposal) =
+            if proposal_v1 && closed.is_none() && setup {
+                self.paired_proposal_flags(ticket, h)
+            } else {
+                (false, false, false)
+            };
         api::HandSummary {
-            review: if v2 && closed.is_none() { self.hand_review(ticket, h) } else { None },
+            review: if v2 && closed.is_none() && (!setup || proposal_v1) {
+                self.hand_review(ticket, h)
+            } else {
+                None
+            },
             receipt_omitted: false,
             actions: if closed.is_none() && v2 {
                 self.paired_hand_actions(ticket, h).iter().map(|&a| a.to_owned()).collect()
@@ -322,20 +366,34 @@ impl Daemon {
                 .map_or(if setup { "proposal" } else { "plain" }, |a| &a.kind)
                 .into(),
             status: status.into(),
-            waits: closed.is_none() && h.needs_person(),
+            waits: closed.is_none() && (!setup || !setup_decided) && h.needs_person(),
             action: action.into(),
             option: response.map(|r| mesimon_core::text::scrub_lines(&r.text)),
             note: response.and_then(|r| r.note.as_deref().map(scrub_text)),
+            can_undo_proposal,
+            undo_busy,
+            can_dismiss_proposal,
         }
     }
 
-    pub(super) fn control_hand_summaries(&self, t: &Ticket, v2: bool) -> Vec<api::HandSummary> {
+    pub(super) fn control_hand_summaries_with(
+        &self,
+        t: &Ticket,
+        v2: bool,
+        proposal_v1: bool,
+    ) -> Vec<api::HandSummary> {
         let mut rows: Vec<_> =
             t.open_hands
                 .iter()
-                .map(|h| self.hand_summary(t.id, h, None, v2))
+                .map(|h| self.hand_summary(t.id, h, None, v2, proposal_v1))
                 .chain(t.closed_hands.iter().map(|c| {
-                    self.hand_summary(t.id, &c.hand, Some((&c.closed_by, c.closed_ms)), v2)
+                    self.hand_summary(
+                        t.id,
+                        &c.hand,
+                        Some((&c.closed_by, c.closed_ms)),
+                        v2,
+                        proposal_v1,
+                    )
                 }))
                 .collect();
         rows.sort_by(|a, b| {
@@ -350,6 +408,7 @@ impl Daemon {
         ticket: &str,
         hand: &str,
         v2: bool,
+        proposal_v1: bool,
         extended: bool,
     ) -> Reply {
         let Some(t) = self.control_ticket(ticket).and_then(|id| self.board.ticket(id)) else {
@@ -357,7 +416,7 @@ impl Daemon {
         };
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return Reply::Revoked;
-        }
+        };
         let Some(h) = t.open_hands.iter().find(|h| h.id == hand) else {
             if let Some(closed) = t.closed_hands.iter().find(|c| c.hand.id == hand) {
                 let summary = self.hand_summary(
@@ -365,6 +424,7 @@ impl Daemon {
                     &closed.hand,
                     Some((&closed.closed_by, closed.closed_ms)),
                     v2,
+                    proposal_v1,
                 );
                 return Reply::HandState { summary: Box::new(summary) };
             }
@@ -375,7 +435,9 @@ impl Daemon {
             if v2 { !actions.is_empty() } else { self.paired_decision_eligible(t.id, h) };
         let review = extended.then(|| self.hand_review(t.id, h)).flatten();
         if !eligible && review.is_none() {
-            return Reply::HandState { summary: Box::new(self.hand_summary(t.id, h, None, v2)) };
+            return Reply::HandState {
+                summary: Box::new(self.hand_summary(t.id, h, None, v2, proposal_v1)),
+            };
         }
         let ask = h.ask.as_ref();
         let prior = review.as_ref().and_then(|r| r.previous).and_then(|_| h.responses.last());
@@ -429,10 +491,17 @@ impl Daemon {
             return refusal;
         }
         let hand = input.id.clone();
+        let is_setup = self
+            .board
+            .ticket(id)
+            .and_then(|t| t.open_hands.iter().find(|h| h.id == hand))
+            .is_some_and(is_change);
         match self.queue_hand_answers(id, operation, vec![input], Some(origin), v2) {
             Response::HandReceipt { receipt } => {
                 let Some(summary) = self.board.ticket(id).and_then(|t| {
-                    self.control_hand_summaries(t, v2).into_iter().find(|s| s.row.id == hand)
+                    self.control_hand_summaries_with(t, v2, is_setup)
+                        .into_iter()
+                        .find(|s| s.row.id == hand)
                 }) else {
                     return refused("Hand unavailable");
                 };

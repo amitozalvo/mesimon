@@ -182,7 +182,8 @@ function fixture() {
     told: [],
     mailedPrompts: [],
     noteRow(n) {
-      return { id: n.id, name: n.name, by: n.by, at: n.at, rev: n.rev, ...(n.opens ? { opens: n.opens } : {}) };
+      return { id: n.id, name: n.name, by: n.by, at: n.at, rev: n.rev,
+        ...(n.opens ? { opens: n.opens } : {}), ...(n.proposed ? { proposed: true } : {}) };
     },
     stampNotes() {
       for (const t of this.tickets) {
@@ -657,17 +658,25 @@ function fixture() {
           }
           if (request.op === "proposal") {
             (state.proposalReads ||= []).push(request);
+            if (state.handleProposalOp?.(request, answer)) return;
             const sheet = state.proposals?.[request.hand];
             answer(sheet ? { result: "proposal", ticket: request.ticket, hand: request.hand, revision: 1, sheet }
               : { result: "rejected", message: "no open proposal has that id" });
           }
+          if (["proposal_diff", "proposal_skips", "apply_proposal", "reject_proposal", "undo_proposal", "dismiss_proposal"].includes(request.op)) {
+            if (state.handleProposalOp?.(request, answer)) return;
+            answer({ result: "rejected", message: "unsupported proposal op" });
+          }
           if (request.op === "notes") {
             const list = state.notes[request.ticket] || [];
+            const crownDocs = (state.crownDocs?.[request.ticket] || []).map((n) => state.noteRow(n));
             answer({ result: "notes", ticket: request.ticket, notes: list.map((n) => state.noteRow(n)),
+              ...(crownDocs.length ? { crown_docs: crownDocs } : {}),
               ...(list[0] ? { description: list[0].text } : {}) });
           }
           if (request.op === "note") {
-            const n = (state.notes[request.ticket] || []).find((x) => x.id === request.note);
+            const n = [...(state.crownDocs?.[request.ticket] || []), ...(state.notes[request.ticket] || [])]
+              .find((x) => x.id === request.note);
             answer(n ? { result: "note", ticket: request.ticket, note: state.noteRow(n), text: n.text }
               : { result: "rejected", message: "the note is gone" });
           }
@@ -7157,6 +7166,10 @@ const threeHands = () => {
 // Lower, says where it is answered and opens a sheet of the changes whose
 // one button is ✕; the host is asked to read, never to apply.
 function proposalFixture() {
+  if (innerWidth === 390) {
+    const visual = Object.assign(new EventTarget(), { width: 390, height: 844, pageTop: 0, offsetTop: 0 });
+    Object.defineProperty(window, "visualViewport", { value: visual, configurable: true });
+  }
   window.fixture.features.push("proposal");
   window.fixture.proposals = {
     p1: {
@@ -7234,6 +7247,470 @@ async function proposalFlow(browser, engineName, size, viewport) {
     const asked = await page.evaluate(() => (fixture.proposalReads || []).map((r) => r.op));
     assert(asked.length >= 2 && asked.every((op) => op === "proposal"), asked.join(","));
     assert.equal(await page.evaluate(() => fixture.edits.length), 0, "nothing was sent to change the board");
+
+    // ---- Slice 3 (T-1755): decidable proposal_decisions_v1 flow (phone + desktop) ----
+    await page.evaluate(() => {
+      fixture.features.push("notes", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1");
+      fixture.hasCrownDocs = true;
+      fixture.proposalWrites = [];
+      const boardDiff = Array.from({ length: 16 }, (_, i) => ({
+        mark: i === 0 ? "@@" : "+",
+        ...(i > 0 ? { line: i } : {}),
+        text: i === 0 ? "QA verification lane" : `- board rule ${i}: verify merged work in QA before DONE`,
+      }));
+      const globalDiff = Array.from({ length: 14 }, (_, i) => ({
+        mark: i === 0 ? "@@" : "+",
+        ...(i > 0 ? { line: i } : {}),
+        text: i === 0 ? "Global defaults" : `- global rule ${i}: keep setup changes small and reversible`,
+      }));
+      const stateByHand = {
+        p1: {
+          revision: 1,
+          digest: "dig-p1",
+          skipped: [],
+          reason: "Set up a QA lane before DONE",
+          why: "Finished work reaches DONE unverified.",
+        },
+        p2: {
+          revision: 1,
+          digest: "dig-p2",
+          skipped: [],
+          reason: "Tighten Board CROWN.md wording",
+          why: "Follow-up playbook wording.",
+        },
+      };
+      const buildSheet = (handId) => {
+        const st = stateByHand[handId];
+        if (!st) return null;
+        if (handId === "p2") {
+          const docSkipped = st.skipped.includes("doc:board:2");
+          return {
+            reason: st.reason,
+            why: st.why,
+            count: 1,
+            digest: st.digest,
+            skipped: [...st.skipped],
+            review_stamp: `stamp-p2-${st.skipped.join(",")}`,
+            can_decide: true,
+            can_clarify: true,
+            counts: { applied: docSkipped ? 0 : 1, skipped: docSkipped ? 1 : 0, held: 0, refused: 0 },
+            arms: !docSkipped,
+            impacts: docSkipped ? [] : [{ word: "crown rules", detail: "this board's crown reads the new CROWN.md next turn" }],
+            proposed_docs: docSkipped ? [] : ["crown:board"],
+            groups: [
+              {
+                index: 0,
+                head: "Board CROWN.md ∙ +1 −0",
+                doc: "crown:board",
+                doc_rev: "rev-b1",
+                diff_total: 2,
+                unread_diff: !docSkipped,
+                states: docSkipped ? ["skipped"] : ["unread"],
+                impact: ["crown rules"],
+                tick: docSkipped ? "skipped" : "kept",
+                toggle: docSkipped ? "keep" : "skip",
+                rows: [{ key: "doc:board:2", label: "Board CROWN.md", before: "42 B", after: "68 B", impact: ["crown rules"], tick: docSkipped ? "skipped" : "kept", toggle: docSkipped ? "keep" : "skip", skipped: docSkipped }],
+                diff: [{ mark: "@@", text: "Header" }, { mark: "+", line: 1, text: "- extra note" }],
+              },
+            ],
+          };
+        }
+        const has = (k) => st.skipped.includes(k);
+        const allItems = ["tag:2:QA", "col:QA", "set:QA:auto_merge", "set:REVIEW:on_merged", "doc:board", "doc:global"];
+        const skippedCount = allItems.filter(has).length;
+        const appliedCount = allItems.length - skippedCount;
+        const proposedDocs = [];
+        if (!has("doc:board")) proposedDocs.push("crown:board");
+        if (!has("doc:global")) proposedDocs.push("crown:global");
+        const impacts = [];
+        if (!has("set:QA:auto_merge")) impacts.push({ word: "acts by itself", detail: "QA Auto merge off → auto-merge" });
+        if (!has("set:REVIEW:on_merged")) impacts.push({ word: "acts by itself", detail: "REVIEW moves a ticket to QA when its branch merges" });
+        if (!has("doc:board")) impacts.push({ word: "crown rules", detail: "this board's crown reads the new CROWN.md next turn" });
+        if (!has("doc:global")) impacts.push({ word: "crown rules", detail: "every crown on this machine reads the new CROWN.md next turn" });
+        return {
+          reason: st.reason,
+          why: st.why,
+          count: 6,
+          diff_truncated: true,
+          digest: st.digest,
+          skipped: [...st.skipped],
+          review_stamp: `stamp-p1-${st.skipped.join(",")}`,
+          can_decide: true,
+          can_clarify: true,
+          counts: { applied: appliedCount, skipped: skippedCount, held: 0, refused: 0 },
+          arms: impacts.length > 0,
+          impacts,
+          proposed_docs: proposedDocs,
+          groups: [
+            {
+              index: 0,
+              head: "New tag QA ∙ group 2",
+              tick: has("tag:2:QA") ? "skipped" : "kept",
+              toggle: has("tag:2:QA") ? "keep" : "skip",
+              states: has("tag:2:QA") ? ["skipped"] : [],
+              rows: [{ key: "tag:2:QA", label: "Group 2", before: "absent", after: "QA", why: "Mark tickets that need a check.", tick: has("tag:2:QA") ? "skipped" : "kept", toggle: has("tag:2:QA") ? "keep" : "skip", skipped: has("tag:2:QA") }],
+            },
+            {
+              index: 1,
+              head: "New column QA",
+              impact: ["acts by itself"],
+              tick: has("col:QA") ? "skipped" : "kept",
+              toggle: has("col:QA") ? "keep" : "skip",
+              states: has("col:QA") ? ["skipped"] : [],
+              rows: [
+                { key: "col:QA", label: "QA", after: "new, after REVIEW", tick: has("col:QA") ? "skipped" : "kept", toggle: has("col:QA") ? "keep" : "skip", skipped: has("col:QA") },
+                { key: "set:QA:auto_merge", section: "FINISHED TICKETS", label: "Auto merge", before: "off", after: "on", impact: ["acts by itself"], why: "QA merges once checks pass.", tick: has("set:QA:auto_merge") ? "skipped" : "kept", toggle: has("col:QA") ? "" : (has("set:QA:auto_merge") ? "keep" : "skip"), skipped: has("set:QA:auto_merge") },
+              ],
+            },
+            {
+              index: 2,
+              head: "Column REVIEW",
+              impact: ["acts by itself"],
+              tick: has("set:REVIEW:on_merged") ? "skipped" : "kept",
+              toggle: has("set:REVIEW:on_merged") ? "keep" : "skip",
+              states: has("set:REVIEW:on_merged") ? ["skipped"] : [],
+              rows: [
+                { key: "set:REVIEW:on_merged", section: "GOING OUT", label: "Branch merged", before: "stays", after: "QA", impact: ["acts by itself"], why: "REVIEW routes into QA.", tick: has("set:REVIEW:on_merged") ? "skipped" : "kept", toggle: has("set:REVIEW:on_merged") ? "keep" : "skip", skipped: has("set:REVIEW:on_merged") },
+              ],
+            },
+            {
+              index: 3,
+              head: "Board CROWN.md ∙ +15 −0",
+              doc: "crown:board",
+              doc_rev: "rev-b1",
+              diff_total: boardDiff.length,
+              unread_diff: !has("doc:board"),
+              states: has("doc:board") ? ["skipped"] : ["unread"],
+              impact: ["crown rules"],
+              tick: has("doc:board") ? "skipped" : "kept",
+              toggle: has("doc:board") ? "keep" : "skip",
+              rows: [{ key: "doc:board", label: "Board CROWN.md", before: "42 B", after: "420 B", impact: ["crown rules"], tick: has("doc:board") ? "skipped" : "kept", toggle: has("doc:board") ? "keep" : "skip", skipped: has("doc:board") }],
+              diff: boardDiff.slice(0, 6),
+            },
+            {
+              index: 4,
+              head: "Global CROWN.md ∙ +13 −0",
+              doc: "crown:global",
+              doc_rev: "rev-g1",
+              diff_total: globalDiff.length,
+              unread_diff: !has("doc:global"),
+              states: has("doc:global") ? ["skipped"] : ["unread"],
+              impact: ["crown rules"],
+              tick: has("doc:global") ? "skipped" : "kept",
+              toggle: has("doc:global") ? "keep" : "skip",
+              rows: [{ key: "doc:global", label: "Global CROWN.md", before: "38 B", after: "380 B", impact: ["crown rules"], tick: has("doc:global") ? "skipped" : "kept", toggle: has("doc:global") ? "keep" : "skip", skipped: has("doc:global") }],
+              diff: globalDiff,
+            },
+          ],
+        };
+      };
+
+      const t = fixture.tickets[0];
+      t.crown = true;
+      t.hand_board = "board-a";
+      t.person_hands = [
+        { id: "p1", ms: fixture.handsAt + 37 * 60000, reason: "Set up a QA lane before DONE", session: t.agent.session, asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [] },
+        { id: "p2", ms: fixture.handsAt + 38 * 60000, reason: "Tighten Board CROWN.md wording", session: t.agent.session, asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [] },
+      ];
+      t.agent.hands = [];
+      t.hand = { reason: "Set up a QA lane before DONE", more: 1 };
+      fixture.crownDocs = {
+        [t.id]: [
+          { id: "crown:board", name: "♛ Board CROWN.md", by: "on disk", at: Date.now() - 120000, rev: 1, proposed: true, text: "# QA workflow\nTickets move through REVIEW before QA." },
+          { id: "crown:global", name: "♛ Global CROWN.md", by: "on disk", at: Date.now() - 86400000, rev: 1, proposed: true, text: "# Defaults\nKeep changes small and tested." },
+        ],
+      };
+      t.notes = (fixture.notes[t.id] || []).length + fixture.crownDocs[t.id].length;
+      t.noted = `crown-${Date.now()}`;
+
+      fixture.handleProposalOp = (req, answer) => {
+        if (req.op === "proposal") {
+          const sheet = buildSheet(req.hand);
+          answer(sheet ? { result: "proposal", ticket: req.ticket, hand: req.hand, revision: stateByHand[req.hand].revision, sheet }
+            : { result: "rejected", message: "no open proposal has that id" });
+          return true;
+        }
+        if (req.op === "proposal_diff") {
+          fixture.proposalWrites.push(req);
+          const full = req.key === "doc:board" ? boardDiff : globalDiff;
+          const slice = full.slice(req.offset, req.offset + 5);
+          answer({ result: "proposal_diff", ticket: req.ticket, hand: req.hand, revision: req.revision, digest: req.digest, doc_rev: req.doc_rev, key: req.key, offset: req.offset, total: full.length, rows: slice });
+          return true;
+        }
+        if (req.op === "proposal_skips") {
+          fixture.proposalWrites.push(req);
+          const st = stateByHand[req.hand];
+          const keys = req.target.kind === "group"
+            ? (req.target.group === 0 ? ["tag:2:QA"] : req.target.group === 1 ? ["col:QA", "set:QA:auto_merge"] : req.target.group === 2 ? ["set:REVIEW:on_merged"] : req.target.group === 3 ? ["doc:board"] : ["doc:global"])
+            : [req.target.key];
+          st.skipped = req.skip ? [...new Set([...st.skipped, ...keys])] : st.skipped.filter((k) => !keys.includes(k));
+          answer({ result: "proposal", ticket: req.ticket, hand: req.hand, revision: st.revision, sheet: buildSheet(req.hand) });
+          return true;
+        }
+        if (req.op === "apply_proposal") {
+          fixture.proposalWrites.push(req);
+          const hand = t.person_hands.find((h) => h.id === req.hand);
+          delete stateByHand[req.hand];
+          Object.assign(hand, {
+            revision: 3,
+            status: "delivered",
+            waits: false,
+            option: "Applied 5 of 6. Skipped 1.\n- QA: added after REVIEW\n- QA: Auto merge on\n- REVIEW: on branch merged → QA\n- Board CROWN.md: wrote 420 B\n- Global CROWN.md: wrote 380 B",
+            note: req.note,
+            can_undo_proposal: true,
+            undo_busy: false,
+            can_dismiss_proposal: true,
+          });
+          fixture.crownDocs[t.id][1].proposed = false;
+          t.noted = `applied-${Date.now()}`;
+          answer({ result: "hand_decision", hand: hand.id, operation: req.operation, summary: { ...hand } });
+          fixture.update();
+          return true;
+        }
+        if (req.op === "reject_proposal") {
+          fixture.proposalWrites.push(req);
+          const hand = t.person_hands.find((h) => h.id === req.hand);
+          delete stateByHand[req.hand];
+          Object.assign(hand, {
+            revision: 3,
+            status: "delivered",
+            waits: false,
+            closed_by: "answered",
+            closed_ms: Date.now(),
+            option: "Proposal rejected.",
+            note: req.note,
+            can_undo_proposal: false,
+            undo_busy: false,
+            can_dismiss_proposal: false,
+          });
+          fixture.crownDocs[t.id][0].proposed = false;
+          t.hand = null;
+          t.noted = `rejected-${Date.now()}`;
+          answer({ result: "hand_decision", hand: hand.id, operation: req.operation, summary: { ...hand } });
+          fixture.update();
+          return true;
+        }
+        if (req.op === "undo_proposal") {
+          fixture.proposalWrites.push(req);
+          const hand = t.person_hands.find((h) => h.id === req.hand);
+          Object.assign(hand, {
+            revision: 5,
+            status: "asker_unavailable",
+            waits: false,
+            option: "Undone 4 of 5.\n- left as it is: REVIEW Branch merged",
+            note: undefined,
+            can_undo_proposal: false,
+            undo_busy: false,
+            can_dismiss_proposal: true,
+          });
+          answer({ result: "hand_decision", hand: hand.id, operation: req.operation, summary: { ...hand } });
+          fixture.update();
+          return true;
+        }
+        if (req.op === "dismiss_proposal") {
+          fixture.proposalWrites.push(req);
+          const hand = t.person_hands.find((h) => h.id === req.hand);
+          Object.assign(hand, {
+            closed_by: "dismissed",
+            closed_ms: Date.now(),
+            can_undo_proposal: false,
+            undo_busy: false,
+            can_dismiss_proposal: false,
+          });
+          answer({ result: "hand_state", summary: { ...hand } });
+          fixture.update();
+          return true;
+        }
+        return false;
+      };
+      // Reconnect so Connection learns `proposal_decisions_v1` from `welcome`.
+      for (const s of fixture.sockets) if (s.readyState === 1) s.close();
+    });
+
+    await until(page, () => {
+      const text = document.querySelector('#chat [data-hand="p1"]')?.textContent || "";
+      return text.includes("Review proposal") && text.includes("6 changes");
+    });
+    assert.match(await row.innerText(), /6 changes to this board's setup/);
+    assert.match(await row.innerText(), /Nothing changes until you apply\./);
+    assert.doesNotMatch(await row.innerText(), /Answer on the board/);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-card-v1.png`) });
+
+    // Check Notes tab `change proposed` on BOTH CROWN.md entries in neutral meta colour (never `--attn`).
+    const openNotesTab = async () => {
+      await page.locator("#tab-notes:visible").click();
+      await page.locator('#notes-list [data-note="crown:board"]').waitFor();
+    };
+    const openChatTab = async () => {
+      await page.locator("#tab-chat:visible").click();
+      await row.waitFor();
+    };
+    await openNotesTab();
+    const boardNoteRow = page.locator('#notes-list [data-note="crown:board"]');
+    const globalNoteRow = page.locator('#notes-list [data-note="crown:global"]');
+    assert.match(await boardNoteRow.innerText(), /change proposed/);
+    assert.match(await globalNoteRow.innerText(), /change proposed/);
+    const neutralMeta = await page.evaluate(() => {
+      const attn = getComputedStyle(document.documentElement).getPropertyValue("--attn").trim();
+      const probe = document.createElement("span");
+      probe.style.color = attn;
+      document.body.append(probe);
+      const attnRgb = getComputedStyle(probe).color;
+      probe.remove();
+      const byColor = getComputedStyle(document.querySelector('#notes-list [data-note="crown:board"] .note-row-by')).color;
+      return byColor !== attnRgb;
+    });
+    assert(neutralMeta, "Notes change proposed uses neutral meta ink, never --attn");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-notes.png`) });
+
+    await openChatTab();
+    await row.getByRole("button", { name: "Review proposal", exact: true }).click();
+    await sheet.waitFor();
+
+    // Separate >= 44px hit boxes for group fold vs Skip/Keep toggle.
+    const g0 = sheet.locator(".proposal-group").first();
+    const [foldBox, skipBox] = await Promise.all([
+      g0.locator(".proposal-group-fold").boundingBox(),
+      g0.locator(".proposal-toggle").boundingBox(),
+    ]);
+    assert(foldBox.height >= 44 && skipBox.height >= 44, `44px targets: ${foldBox.height}, ${skipBox.height}`);
+    assert(foldBox.x + foldBox.width <= skipBox.x + 1, "fold and Skip hit boxes do not overlap");
+
+    // Skip `New tag QA`: subtitle updates to `5 kept · 1 skipped`.
+    await g0.locator(".proposal-toggle", { hasText: "Skip" }).click();
+    await until(page, () => document.querySelector("#proposal-sheet .proposal-sub")?.textContent.includes("5 kept · 1 skipped"));
+
+    // Verify single --attn colour law inside #proposal-sheet (only .proposal-impact wears --attn).
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-unread.png`) });
+    assert.equal(await sheet.getByRole("button", { name: /Apply \d+ changes/ }).count(), 0, "Apply gated behind unread kept diffs");
+    assert.match(await sheet.locator(".proposal-actions").innerText(), /Read the kept CROWN\.md diff to its end before applying\./);
+
+    // Read diff #1: unfolds Board CROWN.md, fetches all 16 rows across pages, requires final row in .proposal-body.
+    await sheet.getByRole("button", { name: "Read diff", exact: true }).click();
+    await until(page, () => document.querySelectorAll("#proposal-sheet .proposal-diff-row").length >= 16);
+    await page.evaluate(() => {
+      const body = document.querySelector("#proposal-sheet .proposal-body");
+      const last = body.querySelector("[data-diff-last]");
+      last.scrollIntoView({ block: "end" });
+      body.dispatchEvent(new Event("scroll"));
+    });
+    await until(page, () => {
+      const g3 = document.querySelectorAll("#proposal-sheet .proposal-group")[3];
+      return g3 && !g3.querySelector(".proposal-group-fold").textContent.includes("unread");
+    });
+    // Global CROWN.md is STILL unread, so Read diff remains until the second kept diff's final row is also seen!
+    assert.equal(await sheet.getByRole("button", { name: "Read diff", exact: true }).count(), 1, "second kept CROWN.md diff still gates Apply");
+    await sheet.getByRole("button", { name: "Read diff", exact: true }).click();
+    await page.evaluate(() => {
+      const body = document.querySelector("#proposal-sheet .proposal-body");
+      body.scrollTop = body.scrollHeight;
+      body.dispatchEvent(new Event("scroll"));
+    });
+    await until(page, () => [...document.querySelectorAll("#proposal-sheet button")].some((b) => b.textContent.trim() === "Apply 5 changes"));
+
+    const onlyImpactsUseAttn = await page.evaluate(() => {
+      const attn = getComputedStyle(document.documentElement).getPropertyValue("--attn").trim();
+      const probe = document.createElement("span");
+      probe.style.color = attn;
+      document.body.append(probe);
+      const attnRgb = getComputedStyle(probe).color;
+      probe.remove();
+      for (const el of document.querySelectorAll("#proposal-sheet *")) {
+        if (getComputedStyle(el).color === attnRgb && !el.closest(".proposal-impact")) {
+          return `${el.tagName}.${el.className}`;
+        }
+      }
+      return "";
+    });
+    assert.equal(onlyImpactsUseAttn, "", `unexpected --attn element: ${onlyImpactsUseAttn}`);
+
+    // Open action-bound Apply note and verify 390px open-keyboard reachability of note, Apply, and final diff row.
+    await sheet.locator(".proposal-action-row", { hasText: "Apply 5 changes" }).getByRole("button", { name: "+ Note", exact: true }).click();
+    const applyNote = sheet.getByLabel("Note for Apply");
+    await applyNote.fill("Start with QA today");
+    if (size === "phone") {
+      await applyNote.focus();
+      await page.evaluate((h) => {
+        visualViewport.height = h;
+        visualViewport.dispatchEvent(new Event("resize"));
+      }, 500);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      const reach = await page.evaluate(() => {
+        const body = document.querySelector("#proposal-sheet .proposal-body");
+        body.scrollTop = body.scrollHeight;
+        const bodyRect = body.getBoundingClientRect();
+        const lasts = [...body.querySelectorAll("[data-diff-last]")];
+        const lastRect = lasts.at(-1).getBoundingClientRect();
+        const noteRect = document.querySelector("#proposal-sheet input").getBoundingClientRect();
+        const applyBtn = [...document.querySelectorAll("#proposal-sheet button")].find((b) => b.textContent.trim() === "Apply 5 changes").getBoundingClientRect();
+        return {
+          bodyTall: bodyRect.height >= 80,
+          lastVisible: lastRect.bottom <= bodyRect.bottom + 4 && lastRect.top >= bodyRect.top - 4,
+          noteAboveKeyboard: noteRect.top >= 0 && noteRect.bottom <= 500,
+          applyAboveKeyboard: applyBtn.top >= 0 && applyBtn.bottom <= 500,
+        };
+      });
+      assert.deepEqual(reach, { bodyTall: true, lastVisible: true, noteAboveKeyboard: true, applyAboveKeyboard: true });
+      await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-keyboard.png`), clip: { x: 0, y: 0, width: 390, height: 500 } });
+      await page.evaluate((h) => {
+        visualViewport.height = h;
+        visualViewport.dispatchEvent(new Event("resize"));
+      }, 844);
+      await until(page, () => !document.documentElement.dataset.keyboard);
+    }
+
+    // Arm impact confirmation, inspect screenshot, and Confirm apply!
+    await sheet.getByRole("button", { name: "Apply 5 changes", exact: true }).click();
+    await until(page, () => document.querySelector("#proposal-sheet")?.textContent.includes("Confirm impact of 5 kept changes:"));
+    assert.match(await sheet.innerText(), /Note for Apply: Start with QA today/);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-armed.png`) });
+    await sheet.getByRole("button", { name: "Confirm apply (5 changes)", exact: true }).click();
+    await until(page, () => !document.querySelector("#proposal-sheet[open]"));
+
+    const applyReq = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "apply_proposal"));
+    assert.equal(applyReq.note, "Start with QA today");
+    assert(!applyReq.keep.includes("tag:2:QA") && applyReq.keep.length === 5);
+
+    // Decided receipt shows Undo setup and visible "Dismiss (ends undo)".
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Undo setup"));
+    assert.match(await row.innerText(), /Dismiss \(ends undo\)/);
+    assert.match(await row.innerText(), /Start with QA today/);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-applied.png`) });
+
+    // Two-proposal Notes union: p1 applied, p2 still live on Board CROWN.md -> Board stays proposed, Global clears!
+    await openNotesTab();
+    assert.match(await boardNoteRow.innerText(), /change proposed/, "p2 still proposes Board CROWN.md");
+    assert.doesNotMatch(await globalNoteRow.innerText(), /change proposed/, "Global CROWN.md cleared once p1 applied");
+
+    // Reject p2 with action-bound Reject note -> Board CROWN.md clears change proposed too.
+    await openChatTab();
+    const row2 = page.locator('#chat [data-hand="p2"]');
+    await row2.getByRole("button", { name: "Review proposal", exact: true }).click();
+    await sheet.waitFor();
+    await sheet.locator(".proposal-action-row", { hasText: "Reject proposal" }).getByRole("button", { name: "+ Note", exact: true }).click();
+    await sheet.getByLabel("Note for Reject").fill("Covered by first lane");
+    await sheet.getByRole("button", { name: "Reject proposal", exact: true }).click();
+    await until(page, () => !document.querySelector("#proposal-sheet[open]"));
+    const rejectReq = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "reject_proposal"));
+    assert.equal(rejectReq.note, "Covered by first lane");
+
+    await openNotesTab();
+    assert.doesNotMatch(await boardNoteRow.innerText(), /change proposed/, "Board CROWN.md cleared once p2 rejected");
+
+    // One-level confirmed Undo setup -> terminal Dismiss -> closed ("closed", never "lowered by you").
+    await openChatTab();
+    await row.getByRole("button", { name: "Undo setup", exact: true }).click();
+    assert.match(await row.innerText(), /Restore what this proposal wrote\? Modified settings, playbooks, tiers and occupied columns stay as now\./);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-undo-confirm.png`) });
+    await row.getByRole("button", { name: "Confirm undo", exact: true }).click();
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Undone 4 of 5."));
+    assert.equal(await row.getByRole("button", { name: "Undo setup" }).count(), 0);
+    await row.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await until(page, () => document.querySelectorAll('#chat [data-hand="p1"] button').length === 0);
+    assert.match(await row.innerText(), /Asker unavailable/);
+    assert.match(await row.innerText(), /Undone 4 of 5\./);
+    assert.doesNotMatch(await row.innerText(), /lowered by you/);
+
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

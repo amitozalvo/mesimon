@@ -1971,6 +1971,379 @@ pub enum Target {
     Tag(u8, String),
 }
 
+/// One group: consecutive changes on one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub changes: Vec<usize>,
+    pub target: Option<Target>,
+}
+
+impl Group {
+    /// A `CROWN.md` group: its one change is a diff to be read.
+    pub fn doc(&self) -> bool {
+        matches!(self.target, Some(Target::Doc(_)))
+    }
+}
+
+/// The groups of `p`, in its order.
+pub fn groups(p: &Proposal) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    for i in 0..p.changes.len() {
+        let t = target(p, i);
+        match out.last_mut() {
+            Some(g) if g.target == t && t.is_some() => g.changes.push(i),
+            _ => out.push(Group { changes: vec![i], target: t }),
+        }
+    }
+    out
+}
+
+/// What a change's or group's tick says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tick {
+    Kept,
+    Skipped,
+    /// Some of the group kept.
+    Partly,
+    /// Its target moved since: never applied.
+    Held,
+    /// It leans on a change that is not applied.
+    Needs,
+}
+
+impl Tick {
+    pub fn mark(self) -> &'static str {
+        match self {
+            Tick::Kept => "[x]",
+            Tick::Skipped => "[ ]",
+            Tick::Partly => "[~]",
+            Tick::Held => "[–]",
+            Tick::Needs => "[·]",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tick::Kept => "kept",
+            Tick::Skipped => "skipped",
+            Tick::Partly => "partly",
+            Tick::Held => "held",
+            Tick::Needs => "needs",
+        }
+    }
+}
+
+/// Which changes Apply would keep: not skipped, and either awaiting their file
+/// or not held by the board as it stands now.
+pub fn keep_flags(p: &Proposal, w: &World<'_>, pending: &[bool]) -> Vec<bool> {
+    (0..p.changes.len())
+        .map(|i| {
+            !p.is_skipped(i)
+                && (pending.get(i).copied().unwrap_or(false)
+                    || !matches!(status(p, i, w), Status::Held(_)))
+        })
+        .collect()
+}
+
+pub fn verdict_lands(plan: &Plan, i: usize) -> bool {
+    matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo))
+}
+
+pub fn change_tick(p: &Proposal, plan: &Plan, i: usize, st: &Status, waits: bool) -> Tick {
+    if matches!(st, Status::Held(_)) {
+        return Tick::Held;
+    }
+    if waits {
+        return if p.is_skipped(i) { Tick::Skipped } else { Tick::Kept };
+    }
+    match plan.verdicts.get(i) {
+        Some(Verdict::Needs(_)) => Tick::Needs,
+        Some(Verdict::Held(_)) => Tick::Held,
+        _ if p.is_skipped(i) => Tick::Skipped,
+        _ => Tick::Kept,
+    }
+}
+
+pub fn group_tick(ticks: &[Tick]) -> Tick {
+    if ticks.iter().all(|t| *t == Tick::Kept) {
+        Tick::Kept
+    } else if ticks.iter().all(|t| *t == Tick::Skipped) {
+        Tick::Skipped
+    } else if ticks.len() == 1 {
+        ticks[0]
+    } else if ticks.contains(&Tick::Kept) {
+        Tick::Partly
+    } else if ticks.contains(&Tick::Held) {
+        Tick::Held
+    } else if ticks.contains(&Tick::Needs) {
+        Tick::Needs
+    } else {
+        Tick::Partly
+    }
+}
+
+/// Whether a toggle reaches change `i`: never one the board holds, nor one
+/// leaning on a change that is not applied.
+pub fn change_tickable(p: &Proposal, plan: &Plan, i: usize, st: &Status, waits: bool) -> bool {
+    if waits {
+        return true;
+    }
+    !matches!(st, Status::Held(_))
+        && !matches!(plan.verdicts.get(i), Some(Verdict::Needs(_) | Verdict::Held(_)))
+        && parents(p, i).iter().all(|k| verdict_lands(plan, *k))
+}
+
+/// Counts for the Apply summary: `(applied, skipped, held, refused)`.
+pub fn counts(p: &Proposal, plan: &Plan, pending: &[bool]) -> (usize, usize, usize, usize) {
+    let mut c = (0, 0, 0, 0);
+    for (i, v) in plan.verdicts.iter().enumerate() {
+        let waits = pending.get(i).copied().unwrap_or(false);
+        match v {
+            Verdict::Held(_) if waits => c.0 += 1,
+            Verdict::Apply | Verdict::AlreadySo => c.0 += 1,
+            Verdict::Skipped if !p.is_skipped(i) => c.2 += 1,
+            Verdict::Skipped | Verdict::Needs(_) => c.1 += 1,
+            Verdict::Held(_) => c.2 += 1,
+            Verdict::Refused(_) => c.3 += 1,
+        }
+    }
+    c
+}
+
+/// What a toggle does on `reach`: `"skip"`, `"keep"`, or `""`.
+pub fn toggle_word(
+    p: &Proposal,
+    plan: &Plan,
+    w: &World<'_>,
+    pending: &[bool],
+    reach: &[usize],
+) -> &'static str {
+    let tickable: Vec<usize> = reach
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let waits = pending.get(i).copied().unwrap_or(false);
+            let st = if waits { Status::Open } else { status(p, i, w) };
+            change_tickable(p, plan, i, &st, waits)
+        })
+        .collect();
+    if tickable.is_empty() {
+        ""
+    } else if tickable.iter().any(|&i| !p.is_skipped(i)) {
+        "skip"
+    } else {
+        "keep"
+    }
+}
+
+/// Run the parent-aware toggle over `reach` (one change or one group),
+/// returning the updated `skipped` keys when `reach` is toggleable (and
+/// matches `want_skip` when specified).
+pub fn toggle_skips(
+    p: &Proposal,
+    plan: &Plan,
+    w: &World<'_>,
+    pending: &[bool],
+    reach: &[usize],
+    want_skip: Option<bool>,
+) -> Option<Vec<String>> {
+    let word = toggle_word(p, plan, w, pending, reach);
+    if word.is_empty() {
+        return None;
+    }
+    if let Some(skip) = want_skip {
+        if (word == "skip") != skip {
+            return None;
+        }
+    }
+    let mut next = p.clone();
+    if word == "skip" {
+        for &i in reach {
+            let waits = pending.get(i).copied().unwrap_or(false);
+            let st = if waits { Status::Open } else { status(p, i, w) };
+            if change_tickable(p, plan, i, &st, waits) {
+                next.set_skipped(i, true);
+            }
+        }
+    } else {
+        let mut kept_now = std::collections::BTreeSet::new();
+        for &i in reach {
+            let waits = pending.get(i).copied().unwrap_or(false);
+            let st = if waits { Status::Open } else { status(p, i, w) };
+            let free = waits || !matches!(st, Status::Held(_));
+            let parents_ok = parents(p, i)
+                .into_iter()
+                .all(|k| verdict_lands(plan, k) || kept_now.contains(&k));
+            if free && parents_ok {
+                next.set_skipped(i, false);
+                kept_now.insert(i);
+            }
+        }
+    }
+    Some(next.skipped)
+}
+
+/// What an impact word means for change `i`, one line.
+pub fn impact_words(p: &Proposal, i: usize, word: Impact, w: &World<'_>) -> String {
+    let Some(c) = p.changes.get(i) else { return String::new() };
+    let r = row(p, i, w);
+    let col = |cr: &ColRef| shown(p, cr);
+    match (&c.op, word) {
+        (Op::CrownDoc { scope, .. }, Impact::CrownRules) => match scope {
+            CrownScope::Board => "this board's crown reads the new CROWN.md next turn".into(),
+            CrownScope::Global => "every crown on this machine reads it from its next turn".into(),
+        },
+        (Op::CrownDoc { scope, text }, Impact::Removes) => {
+            let file = match scope {
+                CrownScope::Board => "this board's CROWN.md",
+                CrownScope::Global => "the global CROWN.md",
+            };
+            if text.trim().is_empty() {
+                format!("{file} is removed")
+            } else {
+                format!("{file} loses most of its lines")
+            }
+        }
+        (Op::Target { col: c, key, to }, Impact::ActsByItself) => {
+            let when = match key.as_str() {
+                "on_working" => "its agent starts working",
+                "on_done" => "a turn ends or a plan opens",
+                _ => "its branch merges",
+            };
+            let to = to.as_ref().map_or("stays".to_string(), col);
+            format!("{} moves a ticket to {to} when {when}", col(c))
+        }
+        (Op::Setting { col: c, .. }, Impact::GateOff) => {
+            format!("{} {} turns off", col(c), r.label)
+        }
+        (Op::Setting { col: c, .. }, _) => {
+            format!("{} {} {} → {}", col(c), r.label, r.before, r.after)
+        }
+        (Op::RemoveColumn { col: c }, _) => format!("column {} is removed", col(c)),
+        (Op::RemoveTier { name, .. }, Impact::Removes) => format!("tier {name} is removed"),
+        (Op::DefaultTier { .. }, Impact::NewDefault) => {
+            format!("new tickets start on {}", r.after)
+        }
+        (Op::NewTier { tier, .. }, Impact::EveryBoard) => {
+            format!("tier {} is offered on every board", tier.name)
+        }
+        (Op::TierField { name, .. }, Impact::EveryBoard)
+        | (Op::RemoveTier { name, .. }, Impact::EveryBoard) => {
+            format!("tier {name} is this machine's, on every board")
+        }
+        (_, Impact::EveryBoard) => "the machine's default, on every board".into(),
+        (_, Impact::Shared) => "the people this board is shared with see it".into(),
+        _ => format!("{} {} → {}", r.label, r.before, r.after),
+    }
+}
+
+/// Deduplicated `(word, explanation)` pairs among changes where `lands[i]` holds.
+pub fn plan_impacts(
+    p: &Proposal,
+    lands: &[bool],
+    w: &World<'_>,
+    shared: bool,
+) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    for i in 0..p.changes.len() {
+        if !lands.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        for word in impact(p, i, w, shared) {
+            // The global file's `every board` is said by `crown rules`.
+            if word == Impact::EveryBoard && matches!(p.changes[i].op, Op::CrownDoc { .. }) {
+                continue;
+            }
+            let line = (word.word(), impact_words(p, i, word, w));
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// What change `i` does, in the board's words (`does` row).
+pub fn change_does(
+    p: &Proposal,
+    plan: &Plan,
+    i: usize,
+    board: &Board,
+    base_ctx: &crate::keymap::Ctx,
+) -> String {
+    let Some(c) = p.changes.get(i) else { return String::new() };
+    match &c.op {
+        Op::Setting { col, key, value } => {
+            let name = shown(p, col);
+            let b = if verdict_lands(plan, i) { &plan.board } else { board };
+            let sorted = b.sorted_columns();
+            let at = sorted.iter().position(|k| k.name == name);
+            let left = at
+                .and_then(|a| a.checked_sub(1))
+                .map(|a| sorted[a].name.clone())
+                .unwrap_or_default();
+            let now = at.map(|a| sorted[a].settings.clone()).unwrap_or_default();
+            let cs = with_setting(&now, key, value).unwrap_or(now);
+            let ctx = crate::keymap::column_ctx(base_ctx, &name, &left, &cs);
+            crate::keymap::column_setting_detail(key, &ctx)
+        }
+        Op::Target { col, key, to } => {
+            let name = shown(p, col);
+            let b = if verdict_lands(plan, i) { &plan.board } else { board };
+            let sorted = b.sorted_columns();
+            let at = sorted.iter().position(|k| k.name == name);
+            let left = at
+                .and_then(|a| a.checked_sub(1))
+                .map(|a| sorted[a].name.clone())
+                .unwrap_or_default();
+            let now = at.map(|a| sorted[a].settings.clone()).unwrap_or_default();
+            let val = to.as_ref().map_or(Value::Null, |r| Value::String(shown(p, r)));
+            let cs = with_setting(&now, key, &val).unwrap_or(now);
+            let ctx = crate::keymap::column_ctx(base_ctx, &name, &left, &cs);
+            crate::keymap::column_setting_detail(key, &ctx)
+        }
+        Op::NewTag { .. } => "offered where a ticket picks its tags".into(),
+        Op::UndoTag { .. } => "the unused tag leaves the board".into(),
+        Op::NewColumn { .. } => "a new column, empty until a ticket moves in".into(),
+        Op::RenameColumn { col, .. } => {
+            let from = match col {
+                ColRef::Name(n) => n.clone(),
+                ColRef::Made(_) => shown(p, col),
+            };
+            format!("its tickets, and every rule that names {from}, follow the new name")
+        }
+        Op::PlaceColumn { .. } => "where it stands on the board".into(),
+        Op::RemoveColumn { .. } => "an empty column leaves the board".into(),
+        Op::NewTier { scope, .. } => match scope {
+            TierScope::Board => "this board alone ∙ offered where a ticket picks its tier".into(),
+            TierScope::Machine => {
+                "every board on this machine ∙ offered where a ticket picks its tier".into()
+            }
+        },
+        Op::TierField { name, .. } => {
+            format!("the next launch on {name} uses it ∙ a running agent keeps its own")
+        }
+        Op::RemoveTier { id, name, .. } => {
+            let users = tier_users(board, id);
+            match users.len() {
+                0 => format!("no ticket picked {name}"),
+                1 => format!("{} picked {name} and goes back to the default", users[0]),
+                _ => {
+                    let (last, rest) = users.split_last().expect("two or more");
+                    format!("{} and {last} picked {name} and go back to the default", rest.join(", "))
+                }
+            }
+        }
+        Op::DefaultTier { .. } => "what a ticket starts on unless it picks its own".into(),
+        Op::CrownDoc { scope, .. } => match scope {
+            CrownScope::Board => "this board's crown reads it, from its next turn".into(),
+            CrownScope::Global => {
+                "every crown on this machine reads it, on every board, from its next turn".into()
+            }
+        },
+    }
+}
+
 pub fn target(p: &Proposal, i: usize) -> Option<Target> {
     Some(match &p.changes.get(i)?.op {
         Op::CrownDoc { scope, .. } => Target::Doc(*scope),

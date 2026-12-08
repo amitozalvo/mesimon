@@ -340,109 +340,12 @@ fn group_tick(app: &App, c: &ChangeSheet, g: usize) -> Tick {
     let w = app.proposal_world();
     let ticks: Vec<Tick> =
         c.groups[g].changes.iter().map(|i| c.tick(*i, &c.status(*i, &w))).collect();
-    if ticks.iter().all(|t| *t == Tick::Kept) {
-        Tick::Kept
-    } else if ticks.iter().all(|t| *t == Tick::Skipped) {
-        Tick::Skipped
-    } else if ticks.len() == 1 {
-        ticks[0]
-    } else if ticks.contains(&Tick::Kept) {
-        Tick::Partly
-    } else if ticks.contains(&Tick::Held) {
-        Tick::Held
-    } else if ticks.contains(&Tick::Needs) {
-        Tick::Needs
-    } else {
-        Tick::Partly
-    }
-}
-
-/// The settings a column change leaves on its column, and the column's
-/// left neighbour, for the dialog's own words (`keymap::column_ctx`).
-fn column_after(
-    app: &App,
-    c: &ChangeSheet,
-    i: usize,
-) -> Option<(String, String, mesimon_core::board::ColumnSettings)> {
-    let p = &c.proposal;
-    let (col, key, value) = match &p.changes[i].op {
-        Op::Setting { col, key, value } => (col, key.clone(), value.clone()),
-        Op::Target { col, key, to } => (
-            col,
-            key.clone(),
-            to.as_ref().map_or(serde_json::Value::Null, |r| {
-                serde_json::Value::String(proposal::shown(p, r))
-            }),
-        ),
-        _ => return None,
-    };
-    let name = proposal::shown(p, col);
-    let board = if c.lands(i) { &c.plan.board } else { &*app.board };
-    let sorted = board.sorted_columns();
-    let at = sorted.iter().position(|k| k.name == name);
-    let left =
-        at.and_then(|a| a.checked_sub(1)).map(|a| sorted[a].name.clone()).unwrap_or_default();
-    let now = at.map(|a| sorted[a].settings.clone()).unwrap_or_default();
-    let cs = proposal::with_setting(&now, &key, &value).unwrap_or(now);
-    Some((name, left, cs))
+    proposal::group_tick(&ticks)
 }
 
 /// What change `i` does, in the board's words: the `does` row.
 fn does(app: &App, c: &ChangeSheet, i: usize) -> String {
-    let p = &c.proposal;
-    match &p.changes[i].op {
-        Op::Setting { key, .. } | Op::Target { key, .. } => {
-            let Some((name, left, cs)) = column_after(app, c, i) else { return String::new() };
-            let ctx = mesimon_core::keymap::column_ctx(&app.frame_ctx(), &name, &left, &cs);
-            mesimon_core::keymap::column_setting_detail(key, &ctx)
-        }
-        Op::NewTag { .. } => "offered where a ticket picks its tags".into(),
-        Op::UndoTag { .. } => "the unused tag leaves the board".into(),
-        Op::NewColumn { .. } => "a new column, empty until a ticket moves in".into(),
-        Op::RenameColumn { col, .. } => {
-            let from = match col {
-                proposal::ColRef::Name(n) => n.clone(),
-                proposal::ColRef::Made(_) => proposal::shown(p, col),
-            };
-            format!("its tickets, and every rule that names {from}, follow the new name")
-        }
-        Op::PlaceColumn { .. } => "where it stands on the board".into(),
-        Op::RemoveColumn { .. } => "an empty column leaves the board".into(),
-        Op::NewTier { scope, .. } => match scope {
-            mesimon_core::tier::TierScope::Board => {
-                "this board alone ∙ offered where a ticket picks its tier".into()
-            }
-            mesimon_core::tier::TierScope::Machine => {
-                "every board on this machine ∙ offered where a ticket picks its tier".into()
-            }
-        },
-        Op::TierField { name, .. } => {
-            format!("the next launch on {name} uses it ∙ a running agent keeps its own")
-        }
-        Op::RemoveTier { id, name, .. } => {
-            let users = proposal::tier_users(&app.board, id);
-            match users.len() {
-                0 => format!("no ticket picked {name}"),
-                1 => format!("{} picked {name} and goes back to the default", users[0]),
-                _ => {
-                    let (last, rest) = users.split_last().expect("two or more");
-                    format!(
-                        "{} and {last} picked {name} and go back to the default",
-                        rest.join(", ")
-                    )
-                }
-            }
-        }
-        Op::DefaultTier { .. } => "what a ticket starts on unless it picks its own".into(),
-        Op::CrownDoc { scope, .. } => match scope {
-            mesimon_core::command::CrownScope::Board => {
-                "this board's crown reads it, from its next turn".into()
-            }
-            mesimon_core::command::CrownScope::Global => {
-                "every crown on this machine reads it, on every board, from its next turn".into()
-            }
-        },
-    }
+    proposal::change_does(&c.proposal, &c.plan, i, &app.board, &app.frame_ctx())
 }
 
 /// A labelled line under a group: `does`, `claude`, a path: the label in

@@ -76,6 +76,11 @@ export function NotePane({ store, ticket, pane, shown }) {
     return html`<div class="note-pane"><p class="notes-empty">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? "needs your terminal" : "loading…"}</p></div>`;
   const row = pane.row;
   const crown = !!pane.crown || isCrownRow(row);
+  const canReadProposals = !!ticket?.crown && store.canReadProposal(ticket);
+  useLayoutEffect(() => {
+    if (canReadProposals) store.prefetchProposals(ticket);
+  }, [canReadProposals, ticket?.id, ticket?.detail_stamp]);
+  const proposed = crown && store.isCrownDocProposed(ticket, row);
   const pending = crown ? undefined : store.noteMail.pending(board, ticket.id, row.id);
   const body = pending ? pending.text : store.noteBook().body(ticket.id, row.id);
   const editable = !crown && store.canWriteNotes && (body !== undefined || !!pending) && pending?.status !== "sending";
@@ -86,7 +91,7 @@ export function NotePane({ store, ticket, pane, shown }) {
   return html`<div class="note-pane" data-note=${row.id} data-crown=${crown ? "true" : undefined}>
     ${page && html`<a id=${shown ? "open-page" : undefined} class="btn note-open-page" href=${page}
       target="_blank" rel="noopener noreferrer">Open page</a>`}
-    <p class="note-pane-meta"><span>${row.by} · ${ago(row.at)}${asOf}</span></p>
+    <p class="note-pane-meta"><span>${row.by} · ${ago(row.at)}${asOf}${proposed ? " · change proposed" : ""}</span></p>
     <${PendingStrip} store=${store} item=${pending} />
     ${body !== undefined
       ? html`<div class="note-pane-body"><${Markdown} text=${body} breaks=${byPerson(row)} /></div>`
@@ -129,6 +134,10 @@ export function NotesList({ store, ticket, panes }) {
   const book = store.noteBook();
   const away = !store.live;
   const writes = store.canWriteNotes;
+  const canReadProposals = !!ticket?.crown && store.canReadProposal(ticket);
+  useLayoutEffect(() => {
+    if (canReadProposals) store.prefetchProposals(ticket);
+  }, [canReadProposals, ticket?.id, ticket?.detail_stamp]);
   // Each row with its body, read once: a note's is this browser's edit on
   // its way, else the host's; a fresh note's is its own text.
   const rows = panes
@@ -158,13 +167,15 @@ export function NotesList({ store, ticket, panes }) {
       if (pane.kind === "unread")
         return html`<p class="notes-empty" key="unread">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? "needs your terminal" : "loading…"}</p>`;
       const fresh = pane.kind === "fresh";
+      const crown = !fresh && (!!pane.crown || isCrownRow(pane.row));
+      const proposed = crown && store.isCrownDocProposed(ticket, pane.row);
       const said = body === undefined ? undefined : previewOf(body);
       const name = fresh ? pane.item.name || "New note" : pane.title;
       return html`<button type="button" class="note-row" key=${pane.key} data-note=${fresh ? undefined : pane.row.id}
         onClick=${() => store.showPane(ticket.id, at)}>
         <span class="note-row-head"><b dir="auto">${name}</b><span class="note-row-by">${fresh
           ? html`<${PendingMark} item=${pane.item} /><span>on its way</span>`
-          : html`${pending && html`<${PendingMark} item=${pending} />`}<span>${pane.row.by} · ${ago(pane.row.at)}</span>`}</span></span>
+          : html`${pending && html`<${PendingMark} item=${pending} />`}<span>${pane.row.by} · ${ago(pane.row.at)}${proposed ? " · change proposed" : ""}</span>`}</span></span>
         ${said === undefined
           ? html`<span class="note-row-words">${away ? "Needs your terminal." : "Loading…"}</span>`
           : html`${said.words && html`<span class="note-row-words" dir="auto">${said.words}</span>`}

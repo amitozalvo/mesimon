@@ -56,8 +56,13 @@ export class Connection {
         !(v2 && this.features.includes("hand_recovery_v1"))) return;
     if ((body.op === "answer_hand" && !v2) ||
         (["answer_decision", "hand_detail"].includes(body.op) && !this.features?.includes("hand_decision_v1"))) return;
+    const p1 = this.features?.includes("proposal_decisions_v1");
+    if (["proposal_diff", "proposal_skips", "apply_proposal", "reject_proposal", "undo_proposal", "dismiss_proposal"].includes(body.op) && !p1)
+      return;
     if (v2 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
       body = { ...body, hand_answers_v2: true };
+    if (p1 && ["snapshot", "ticket_detail", "hand_detail"].includes(body.op))
+      body = { ...body, proposal_decisions_v1: true };
     const id = this.next++;
     try {
       this.socket.send(

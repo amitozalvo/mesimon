@@ -14,35 +14,9 @@
 use super::hand_answers::Sheet;
 use super::*;
 use mesimon_core::person_hand::OpenHand;
-use mesimon_core::proposal::{self, Op, Plan, Proposal, Status, Target, Verdict};
+use mesimon_core::proposal::{self, Plan, Proposal, Status, Verdict};
+pub(crate) use mesimon_core::proposal::{groups, Group, Tick};
 use std::collections::BTreeSet;
-
-/// One group: consecutive changes on one target.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Group {
-    pub changes: Vec<usize>,
-    pub target: Option<Target>,
-}
-
-impl Group {
-    /// A `CROWN.md` group: its one change is a diff to be read.
-    pub fn doc(&self) -> bool {
-        matches!(self.target, Some(Target::Doc(_)))
-    }
-}
-
-/// The groups of `p`, in its order.
-pub(crate) fn groups(p: &Proposal) -> Vec<Group> {
-    let mut out: Vec<Group> = Vec::new();
-    for i in 0..p.changes.len() {
-        let t = proposal::target(p, i);
-        match out.last_mut() {
-            Some(g) if g.target == t && t.is_some() => g.changes.push(i),
-            _ => out.push(Group { changes: vec![i], target: t }),
-        }
-    }
-    out
-}
 
 /// A row the cursor stops on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,31 +27,6 @@ pub(crate) enum Item {
     Apply,
     Reject,
     Clarify,
-}
-
-/// What a change's tick says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tick {
-    Kept,
-    Skipped,
-    /// Some of the group kept.
-    Partly,
-    /// Its target moved since: never applied.
-    Held,
-    /// It leans on a change that is not applied.
-    Needs,
-}
-
-impl Tick {
-    pub fn mark(self) -> &'static str {
-        match self {
-            Tick::Kept => "[x]",
-            Tick::Skipped => "[ ]",
-            Tick::Partly => "[~]",
-            Tick::Held => "[–]",
-            Tick::Needs => "[·]",
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -163,29 +112,7 @@ impl ChangeSheet {
     }
 
     pub fn tick(&self, i: usize, status: &Status) -> Tick {
-        if matches!(status, Status::Held(_)) {
-            return Tick::Held;
-        }
-        if self.waits(i) {
-            return if self.proposal.is_skipped(i) { Tick::Skipped } else { Tick::Kept };
-        }
-        match self.verdict(i) {
-            Some(Verdict::Needs(_)) => Tick::Needs,
-            Some(Verdict::Held(_)) => Tick::Held,
-            _ if self.proposal.is_skipped(i) => Tick::Skipped,
-            _ => Tick::Kept,
-        }
-    }
-
-    /// Whether Space reaches change `i`: never one the board holds, nor
-    /// one leaning on a change that is not applied (W6).
-    pub fn tickable(&self, i: usize, status: &Status) -> bool {
-        if self.waits(i) {
-            return true;
-        }
-        !matches!(status, Status::Held(_))
-            && !matches!(self.verdict(i), Some(Verdict::Needs(_) | Verdict::Held(_)))
-            && proposal::parents(&self.proposal, i).iter().all(|k| self.lands(*k))
+        proposal::change_tick(&self.proposal, &self.plan, i, status, self.waits(i))
     }
 
     /// The keys Apply sends: every change kept, those that lean on a
@@ -200,20 +127,7 @@ impl ChangeSheet {
     /// Counts for the Apply row: applied, skipped (by the person or with
     /// what they lean on), held, and refused.
     pub fn counts(&self) -> (usize, usize, usize, usize) {
-        let mut c = (0, 0, 0, 0);
-        for (i, v) in self.plan.verdicts.iter().enumerate() {
-            match v {
-                // A file not read yet holds nothing: it is checked once read.
-                Verdict::Held(_) if self.waits(i) => c.0 += 1,
-                Verdict::Apply | Verdict::AlreadySo => c.0 += 1,
-                // Left out by the board, not the person: held.
-                Verdict::Skipped if !self.proposal.is_skipped(i) => c.2 += 1,
-                Verdict::Skipped | Verdict::Needs(_) => c.1 += 1,
-                Verdict::Held(_) => c.2 += 1,
-                Verdict::Refused(_) => c.3 += 1,
-            }
-        }
-        c
+        proposal::counts(&self.proposal, &self.plan, &self.pending)
     }
 }
 
@@ -252,12 +166,7 @@ impl App {
         let w = self.proposal_world();
         let pending: Vec<bool> =
             (0..p.changes.len()).map(|i| !self.proposal_docs_loaded(p, i)).collect();
-        let keep: Vec<bool> = (0..p.changes.len())
-            .map(|i| {
-                !p.is_skipped(i)
-                    && (pending[i] || !matches!(proposal::status(p, i, &w), Status::Held(_)))
-            })
-            .collect();
+        let keep = proposal::keep_flags(p, &w, &pending);
         let plan = proposal::plan(p, &keep, &w);
         (keep, pending, plan)
     }
@@ -373,51 +282,23 @@ impl App {
         let Some(c) = s.change.as_ref() else { return "" };
         let Some(reach) = c.reach(Self::change_item(s)) else { return "" };
         let w = self.proposal_world();
-        let tickable: Vec<usize> =
-            reach.into_iter().filter(|i| c.tickable(*i, &c.status(*i, &w))).collect();
-        if tickable.is_empty() {
-            ""
-        } else if tickable.iter().any(|i| !c.proposal.is_skipped(*i)) {
-            "skip"
-        } else {
-            "keep"
-        }
+        proposal::toggle_word(&c.proposal, &c.plan, &w, &c.pending, &reach)
     }
 
     /// Space: the cursor's change, or its whole group, kept or skipped,
     /// written at once; a refusal puts it back.
     fn change_toggle(&mut self, ticket: ulid::Ulid, h: &OpenHand) {
         let Some(s) = self.answers.sheet.as_ref() else { return };
-        let word = self.change_space_word(s);
-        if word.is_empty() {
-            return;
-        }
         let Some(c) = s.change.as_ref() else { return };
         let Some(reach) = c.reach(Self::change_item(s)) else { return };
         let w = self.proposal_world();
+        let Some(skipped) =
+            proposal::toggle_skips(&c.proposal, &c.plan, &w, &c.pending, &reach, None)
+        else {
+            return;
+        };
         let mut next = c.proposal.clone();
-        if word == "skip" {
-            for i in reach {
-                if c.tickable(i, &c.status(i, &w)) {
-                    next.set_skipped(i, true);
-                }
-            }
-        } else {
-            // Kept back in order: a change whose parent this same press keeps
-            // comes back with it (a new column and its settings).
-            let mut kept_now = std::collections::BTreeSet::new();
-            for i in reach {
-                let free = c.waits(i) || !matches!(c.status(i, &w), Status::Held(_));
-                let parents = proposal::parents(&c.proposal, i)
-                    .into_iter()
-                    .all(|k| c.lands(k) || kept_now.contains(&k));
-                if free && parents {
-                    next.set_skipped(i, false);
-                    kept_now.insert(i);
-                }
-            }
-        }
-        let skipped = next.skipped.clone();
+        next.skipped = skipped.clone();
         let written = self.answer_write(Command::SetProposalSkips {
             ticket,
             hand: h.id.clone(),
@@ -749,90 +630,14 @@ impl App {
         let Some(c) = s.change.as_ref() else { return Vec::new() };
         let w = self.proposal_world();
         let shared = self.proposal_shared();
-        let p = &c.proposal;
+        let lands: Vec<bool> = (0..c.proposal.changes.len()).map(|i| c.lands(i)).collect();
         let mut out: Vec<(&'static str, String)> = Vec::new();
-        for i in 0..p.changes.len() {
-            if !c.lands(i) {
-                continue;
-            }
-            for word in proposal::impact(p, i, &w, shared) {
-                // The global file's `every board` is said by `crown rules`.
-                if word == proposal::Impact::EveryBoard
-                    && matches!(p.changes[i].op, Op::CrownDoc { .. })
-                {
-                    continue;
-                }
-                let words = mesimon_core::text::scrub_cells(&impact_words(p, i, word, &w), false);
-                let line = (word.word(), words);
-                if !out.contains(&line) {
-                    out.push(line);
-                }
+        for (word, detail) in proposal::plan_impacts(&c.proposal, &lands, &w, shared) {
+            let line = (word, mesimon_core::text::scrub_cells(&detail, false));
+            if !out.contains(&line) {
+                out.push(line);
             }
         }
         out
-    }
-}
-
-/// What an impact word means for change `i`, one line.
-pub(crate) fn impact_words(
-    p: &Proposal,
-    i: usize,
-    word: proposal::Impact,
-    w: &proposal::World<'_>,
-) -> String {
-    use proposal::Impact;
-    let Some(c) = p.changes.get(i) else { return String::new() };
-    let row = proposal::row(p, i, w);
-    let col = |r: &proposal::ColRef| proposal::shown(p, r);
-    match (&c.op, word) {
-        (Op::CrownDoc { scope, .. }, Impact::CrownRules) => match scope {
-            mesimon_core::command::CrownScope::Board => {
-                "this board's crown reads the new CROWN.md next turn".into()
-            }
-            mesimon_core::command::CrownScope::Global => {
-                "every crown on this machine reads it from its next turn".into()
-            }
-        },
-        (Op::CrownDoc { scope, text }, Impact::Removes) => {
-            let file = match scope {
-                mesimon_core::command::CrownScope::Board => "this board's CROWN.md",
-                mesimon_core::command::CrownScope::Global => "the global CROWN.md",
-            };
-            if text.trim().is_empty() {
-                format!("{file} is removed")
-            } else {
-                format!("{file} loses most of its lines")
-            }
-        }
-        (Op::Target { col: c, key, to }, Impact::ActsByItself) => {
-            let when = match key.as_str() {
-                "on_working" => "its agent starts working",
-                "on_done" => "a turn ends or a plan opens",
-                _ => "its branch merges",
-            };
-            let to = to.as_ref().map_or("stays".to_string(), col);
-            format!("{} moves a ticket to {to} when {when}", col(c))
-        }
-        (Op::Setting { col: c, .. }, Impact::GateOff) => {
-            format!("{} {} turns off", col(c), row.label)
-        }
-        (Op::Setting { col: c, .. }, _) => {
-            format!("{} {} {} → {}", col(c), row.label, row.before, row.after)
-        }
-        (Op::RemoveColumn { col: c }, _) => format!("column {} is removed", col(c)),
-        (Op::RemoveTier { name, .. }, Impact::Removes) => format!("tier {name} is removed"),
-        (Op::DefaultTier { .. }, Impact::NewDefault) => {
-            format!("new tickets start on {}", row.after)
-        }
-        (Op::NewTier { tier, .. }, Impact::EveryBoard) => {
-            format!("tier {} is offered on every board", tier.name)
-        }
-        (Op::TierField { name, .. }, Impact::EveryBoard)
-        | (Op::RemoveTier { name, .. }, Impact::EveryBoard) => {
-            format!("tier {name} is this machine's, on every board")
-        }
-        (_, Impact::EveryBoard) => "the machine's default, on every board".into(),
-        (_, Impact::Shared) => "the people this board is shared with see it".into(),
-        _ => format!("{} {} → {}", row.label, row.before, row.after),
     }
 }

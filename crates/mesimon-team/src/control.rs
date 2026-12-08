@@ -791,4 +791,94 @@ mod tests {
         };
         assert!(serde_json::to_vec(&frame).unwrap().len() < MAX_BYTES - 16 * 1024);
     }
+
+    /// T-1755: proposal decision requests and 48 KiB diff/sheet replies ride
+    /// sealed `Wire::Packet` frames in both directions, staying well below
+    /// `MAX_BYTES` with zero plaintext canary leakage on the relay wire.
+    #[test]
+    fn proposal_decisions_and_diff_pages_ride_opaque_bounded_packets() {
+        let host_keys = DeviceKeys::generate();
+        let browser_keys = DeviceKeys::generate();
+        let (board, grant) = (BoardId::random(), BoardId::random());
+        let (incarnation, conn) = (ObjectId::random(), ObjectId::random());
+        let ready = serde_json::json!({
+            "id": 0,
+            "reply": {
+                "result": "ready",
+                "incarnation": incarnation.to_hex(),
+                "next": 1,
+                "features": ["proposal", "proposal_decisions_v1"]
+            }
+        });
+        let (mut host_ch, welcome) = Channel::host(
+            board,
+            grant,
+            incarnation,
+            browser_keys.public(),
+            &host_keys,
+            ready,
+            conn,
+        )
+        .unwrap();
+        let (mut browser_ch, opened_ready) = Channel::client(&welcome, &browser_keys).unwrap();
+        assert_eq!(opened_ready["reply"]["features"][1], "proposal_decisions_v1");
+
+        let req_canary = "CANARY-APPLY-NOTE-9f21c8";
+        let req_body = serde_json::json!({
+            "incarnation": incarnation.to_hex(),
+            "id": 1,
+            "request": {
+                "op": "apply_proposal",
+                "ticket": "01TICKET",
+                "hand": "01HAND",
+                "revision": 2,
+                "digest": "abcd1234abcd1234",
+                "review_stamp": "ef012345ef012345",
+                "keep": ["doc:board", "col:REVIEW:on_merged"],
+                "note": req_canary,
+                "operation": "00000000-0000-0000-0000-000000000007"
+            }
+        });
+        let req_record = browser_ch.seal(&browser_keys, req_body.clone()).unwrap();
+        let req_wire = serde_json::to_string(&Wire::Packet {
+            peer: "p1".into(),
+            record: req_record.clone(),
+        })
+        .unwrap();
+        assert!(req_wire.len() < MAX_BYTES, "req packet size {}", req_wire.len());
+        assert!(!req_wire.contains(req_canary), "request note leaked in Wire::Packet");
+        assert!(!req_wire.contains("apply_proposal"), "request op leaked in Wire::Packet");
+        assert_eq!(host_ch.open(&req_record).unwrap(), req_body);
+
+        let diff_canary = "CANARY-CROWN-DIFF-LINE-44b8";
+        let big_rows: Vec<Value> = (0..300)
+            .map(|i| serde_json::json!({"mark": "+", "line": i + 1, "text": format!("{diff_canary}-{i}-{}", "x".repeat(72))}))
+            .collect();
+        let reply_body = serde_json::json!({
+            "id": 1,
+            "reply": {
+                "result": "proposal_diff",
+                "ticket": "01TICKET",
+                "hand": "01HAND",
+                "revision": 2,
+                "digest": "abcd1234abcd1234",
+                "doc_rev": "0000000000000001",
+                "key": "doc:board",
+                "offset": 0,
+                "total": 800,
+                "rows": big_rows,
+            }
+        });
+        assert!(serde_json::to_vec(&reply_body).unwrap().len() <= 48 * 1024);
+        let reply_record = host_ch.seal(&host_keys, reply_body.clone()).unwrap();
+        let reply_wire = serde_json::to_string(&Wire::Packet {
+            peer: "p1".into(),
+            record: reply_record.clone(),
+        })
+        .unwrap();
+        assert!(reply_wire.len() < MAX_BYTES, "reply packet size {}", reply_wire.len());
+        assert!(!reply_wire.contains(diff_canary), "diff row leaked in Wire::Packet");
+        assert!(!reply_wire.contains("proposal_diff"), "reply result leaked in Wire::Packet");
+        assert_eq!(browser_ch.open(&reply_record).unwrap(), reply_body);
+    }
 }

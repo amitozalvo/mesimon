@@ -65,9 +65,15 @@ const tooLongToWait = (cut) =>
 // action for that session goes nowhere rather than to another computer.
 const NOWHERE = Object.freeze({ online: false, nowhere: true, features: Object.freeze([]), incarnation: undefined,
   pending: new Map(), has: () => false, request: () => undefined });
-// A ticket's hand that is a crown's setup proposal (T-1573 S4), by id.
-const setupHand = (ticket, hand) => [ticket?.agent].concat(ticket?.stopped || [])
-  .flatMap((a) => a?.hands || []).find((h) => h.id === hand && h.setup);
+// A ticket's setup proposal hands (T-1573 S4, T-1755), from projected
+// `person_hands` when available or the legacy agent hand rows.
+const setupHandsOf = (store, ticket) => {
+  const projected = store.currentHands(ticket);
+  if (projected) return projected.filter((h) => h.setup);
+  return [ticket?.agent].concat(ticket?.stopped || [])
+    .flatMap((a) => a?.hands || []).filter((h) => h.setup);
+};
+const setupHand = (store, ticket, hand) => setupHandsOf(store, ticket).find((h) => h.id === hand);
 // A ticket's computer as its line says it: asleep, or out of this page's reach.
 export const hostState = (route) => `${route.name} · ${route.unreachable ? "Out of reach" : "Asleep"}`;
 const withoutPeerHosts = (board) => {
@@ -235,6 +241,7 @@ export class Store {
     this.proposals = new Map();
     this.proposalLoading = new Map();
     this.proposalOpen = undefined;
+    this.proposalActions = new Map();
     this.noteMail = new NoteMail();
     this.notesLoaded = new Set(); // boards whose stored notes are read
     this.reading = undefined;
@@ -479,6 +486,8 @@ export class Store {
     this.noteBooks.delete(board);
     for (const map of [this.proposals, this.proposalLoading])
       for (const key of [...map.keys()]) if (key.startsWith(`${board}:`)) map.delete(key);
+    for (const [key, st] of this.proposalActions || [])
+      if (st.board === board || st.host === board) this.proposalActions.delete(key);
     if (this.proposalOpen?.board === board) this.proposalOpen = undefined;
     this.noteMail.purge(board);
     this.notesLoaded.delete(board);
@@ -704,6 +713,9 @@ export class Store {
       const at = b.pin.board;
       for (const [key, draft] of this.handDrafts || []) {
         if (draft.board === at || draft.host === at) this.handDrafts.delete(key);
+      }
+      for (const [key, st] of this.proposalActions || []) {
+        if (st.board === at || st.host === at) this.proposalActions.delete(key);
       }
       this.sessions.purge(at);
       this.starts.purge(at);
@@ -1296,6 +1308,17 @@ export class Store {
       if (draft.pending) draft.error = "Connection dropped. Check the hand before sending again.";
       draft.loading = draft.pending = false;
     }
+    for (const st of this.proposalActions?.values() || []) {
+      if (host && st.host !== host) continue;
+      if (st.pending) st.error = "Connection dropped. Check the hand before trying again.";
+      st.pending = false;
+    }
+    const open = this.proposalOpen;
+    if (open && (!host || open.host === host)) {
+      if (open.pending) open.error = "Connection dropped. Check the proposal before trying again.";
+      open.pending = null;
+      for (const page of open.diffPages?.values() || []) page.loading = false;
+    }
   }
   openDecision(ticket, hand, mode) {
     const conn = this.decisionConnection(ticket);
@@ -1418,6 +1441,7 @@ export class Store {
     return hands?.map(hand => {
       const receipt = this.handDraft(ticket, hand)?.receipt;
       if (receipt && (receipt.revision > (hand.revision ?? 0) ||
+          (!hand.closed_by && receipt.closed_by && receipt.revision >= (hand.revision ?? 0)) ||
           hand.review?.previous && this.handDraft(ticket, hand)?.recovered === hand.review.previous &&
           receipt.revision === hand.revision)) return receipt;
       if (hand.receipt_omitted && receipt?.revision === hand.revision && receipt.status === hand.status) {
@@ -1433,9 +1457,9 @@ export class Store {
     )) return;
     return this.edit(ticket, "lower_hand_by_id", { hand }, {}, { hand });
   }
-  // A crown's setup proposal (T-1573 S4) is read here and applied only on
-  // the board (D4): the ticket's own computer holds its body, so the read
-  // goes there, one per hand at a time, and again when its revision moves.
+  // A crown's setup proposal (T-1573 S4, T-1755): read on the ticket's own
+  // computer, and decided or undone there when `proposal_decisions_v1` is
+  // negotiated on the computer projecting `hand_board`.
   proposalOf(hand, board = this.active?.pin.board) {
     return board && hand ? this.proposals.get(`${board}:${hand}`) : undefined;
   }
@@ -1443,32 +1467,100 @@ export class Store {
     const c = ticket && this.live ? this.via(ticket.id) : undefined;
     return !!c?.online && !c.nowhere && !!c.features?.includes("proposal");
   }
+  proposalDecisionConnection(ticket) {
+    const conn = this.decisionConnection(ticket);
+    return conn?.features?.includes("proposal_decisions_v1") ? conn : undefined;
+  }
+  canDecideProposal(ticket, sheet) {
+    return !!this.proposalDecisionConnection(ticket) && this.boardAllows("proposal_decisions_v1") && !!sheet?.can_decide;
+  }
+  canClarifyProposal(ticket, sheet) {
+    return !!this.proposalDecisionConnection(ticket) && this.boardAllows("answer_decision") && !!sheet?.can_clarify;
+  }
+  prefetchProposals(ticket) {
+    if (!ticket || !this.canReadProposal(ticket)) return;
+    for (const h of setupHandsOf(this, ticket)) {
+      if (!h.closed_by && h.waits !== false) this.loadProposal(ticket, h.id);
+    }
+  }
+  isCrownDocProposed(ticket, row) {
+    if (!this.live || !ticket?.crown || !isCrownRow(row)) return false;
+    const known = !!(ticket.person_hands || ticket.agent?.hands);
+    const liveHands = setupHandsOf(this, ticket).filter((h) => !h.closed_by && h.waits !== false);
+    if (!liveHands.length) return known ? false : !!row.proposed;
+    let allLoaded = true;
+    for (const h of liveHands) {
+      const read = this.proposalOf(h.id);
+      if (read?.sheet && read.revision === (h.revision || 0) && Array.isArray(read.sheet.proposed_docs)) {
+        if (read.sheet.proposed_docs.includes(row.id)) return true;
+      } else {
+        allLoaded = false;
+      }
+    }
+    return allLoaded ? false : !!row.proposed;
+  }
   loadProposal(ticket, hand, { force = false } = {}) {
     const board = this.active?.pin.board;
     if (!board || !hand || !this.canReadProposal(ticket)) return;
     const key = `${board}:${hand}`;
-    const revision = setupHand(ticket, hand)?.revision || 0;
+    const revision = setupHand(this, ticket, hand)?.revision || 0;
     const have = this.proposals.get(key);
-    if (this.proposalLoading.has(key) || (!force && have && have.revision === revision)) return;
+    const needV1 = !!this.proposalDecisionConnection(ticket) && !!have?.sheet && !have.sheet.digest;
+    if (this.proposalLoading.has(key) || (!force && !needV1 && have && have.revision === revision)) return;
     const c = this.via(ticket.id);
     const sent = c.request({ op: "proposal", ticket: ticket.id, hand }, (reply) => {
       // An answer to a read since dropped (its computer lost, the board
       // left or forgotten) is not this page's any more.
       if (!this.proposalLoading.delete(key) || this.active?.pin.board !== board) return;
-      if (reply.result === "proposal") this.proposals.set(key, { revision: reply.revision || 0, sheet: reply.sheet || {} });
-      else if (reply.result === "rejected") this.proposals.set(key, { revision, refused: reply.message || "Not readable here" });
+      if (reply.result === "proposal") {
+        const nextSheet = reply.sheet || {};
+        this.proposals.set(key, { revision: reply.revision || 0, sheet: nextSheet });
+        if (this.proposalOpen?.hand === hand && this.proposalOpen.armed &&
+            this.proposalOpen.armedStamp !== nextSheet.review_stamp) {
+          this.proposalOpen.armed = false;
+          this.proposalOpen.armedStamp = undefined;
+        }
+      } else if (reply.result === "rejected") {
+        this.proposals.set(key, { revision, refused: reply.message || "Not readable here" });
+      }
       this.emit();
     });
     if (sent !== undefined) this.proposalLoading.set(key, this.keyOf(c));
   }
   openProposal(ticket, hand) {
     if (!ticket || !hand) return;
-    this.proposalOpen = { board: this.active?.pin.board, ticket: ticket.id, hand };
+    const board = this.active?.pin.board;
+    const host = ticket.hand_board;
+    const grant = (host && this.cluster?.host(host)?.pin?.grant) ?? this.active?.pin.grant;
+    this.proposalOpen = {
+      board,
+      host,
+      grant,
+      ticket: ticket.id,
+      hand,
+      openGroups: new Map(),
+      wholeDiffs: new Set(),
+      cutDiffs: new Map(),
+      diffPages: new Map(),
+      readDiffs: new Set(),
+      scrollGroup: undefined,
+      armed: false,
+      armedStamp: undefined,
+      mode: "review",
+      clarifyText: "",
+      noteOpen: null,
+      notes: { apply: "", reject: "" },
+      pending: null,
+      error: "",
+      operation: undefined,
+      signature: undefined,
+    };
     this.loadProposal(ticket, hand, { force: true });
     this.emit();
   }
   closeProposal() {
     if (!this.proposalOpen) return;
+    if (this.proposalOpen.pending) return;
     this.proposalOpen = undefined;
     this.emit();
   }
@@ -1476,10 +1568,598 @@ export class Store {
   get proposalShown() {
     const open = this.proposalOpen;
     if (!open || open.board !== this.active?.pin.board) return undefined;
-    const ticket = this.board?.tickets?.find((t) => t.id === open.ticket);
-    const row = setupHand(ticket, open.hand);
-    if (!row || row.closed_by) return undefined;
-    return { ...open, row, ticket, read: this.proposalOf(open.hand) };
+    const ticket = this.currentTicket?.id === open.ticket
+      ? this.currentTicket
+      : this.board?.tickets?.find((t) => t.id === open.ticket);
+    const row = setupHand(this, ticket, open.hand);
+    if (!row || row.closed_by || row.waits === false) return undefined;
+    return { ...open, open, row, ticket, read: this.proposalOf(open.hand) };
+  }
+  proposalGroupKey(group, index) {
+    return `${group?.index ?? index}:${group?.rows?.[0]?.key || group?.head || ""}`;
+  }
+  proposalGroupDefaultFolded(group) {
+    return !!(group?.diff?.length > 0 || group?.doc || /^(New tier|Tier|Default tier|Board CROWN\.md|Global CROWN\.md)\b/.test(group?.head || ""));
+  }
+  isProposalGroupOpen(group, index) {
+    const open = this.proposalOpen;
+    const key = this.proposalGroupKey(group, index);
+    return open?.openGroups?.has(key) ? open.openGroups.get(key) : !this.proposalGroupDefaultFolded(group);
+  }
+  isProposalGroupWhole(group, index) {
+    return !!this.proposalOpen?.wholeDiffs?.has(this.proposalGroupKey(group, index));
+  }
+  setProposalGroupCut(group, index, cut) {
+    const open = this.proposalOpen;
+    if (!open) return;
+    const key = this.proposalGroupKey(group, index);
+    const next = !!cut;
+    if (!!open.cutDiffs.get(key) === next) return;
+    open.cutDiffs.set(key, next);
+  }
+  toggleProposalGroup(group, index) {
+    const shown = this.proposalShown;
+    if (!shown) return;
+    const key = this.proposalGroupKey(group, index);
+    const next = !this.isProposalGroupOpen(group, index);
+    shown.open.openGroups.set(key, next);
+    shown.open.scrollGroup = undefined;
+    if (next && group?.doc) {
+      const ds = this.proposalDiffState(shown, group);
+      if (!ds.allLoaded && !ds.loading) this.loadProposalDiffPages(shown, group);
+    }
+    this.emit();
+  }
+  proposalDiffSig(shown, group) {
+    const rowKey = group?.rows?.[0]?.key || group?.head || "";
+    return `${shown?.read?.revision || 0}:${shown?.read?.sheet?.digest || ""}:${rowKey}:${group?.doc_rev || ""}`;
+  }
+  proposalDiffState(shown, group) {
+    const initial = group?.diff || [];
+    const total = group?.diff_total ?? initial.length;
+    if (!shown?.open || !group?.doc) {
+      return { rows: initial, total, allLoaded: initial.length >= total, loading: false };
+    }
+    const sig = this.proposalDiffSig(shown, group);
+    const page = shown.open.diffPages.get(sig);
+    const rows = page?.rows || initial;
+    const effectiveTotal = page?.total ?? total;
+    return {
+      rows,
+      total: effectiveTotal,
+      allLoaded: effectiveTotal === 0 || rows.length >= effectiveTotal,
+      loading: !!page?.loading,
+    };
+  }
+  isProposalGroupDiffRead(shown, group) {
+    if (!group?.unread_diff) return true;
+    return !!shown?.open?.readDiffs?.has(this.proposalDiffSig(shown, group));
+  }
+  firstUnreadProposalGroup(shown) {
+    const groups = shown?.read?.sheet?.groups || [];
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      if (group.unread_diff && !this.isProposalGroupDiffRead(shown, group)) {
+        return { group, index: i, key: this.proposalGroupKey(group, i) };
+      }
+    }
+    return null;
+  }
+  checkProposalDiffsVisible(bodyEl) {
+    const shown = this.proposalShown;
+    const groups = shown?.read?.sheet?.groups;
+    if (!bodyEl || !shown?.open || !groups?.length) return;
+    const bodyRect = bodyEl.getBoundingClientRect();
+    if (!(bodyRect.height > 0)) return;
+    let changed = false;
+    const lasts = [...bodyEl.querySelectorAll("[data-diff-last]")];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (!g.unread_diff) continue;
+      const sig = this.proposalDiffSig(shown, g);
+      if (shown.open.readDiffs.has(sig)) continue;
+      if (!this.isProposalGroupOpen(g, i)) continue;
+      const groupKey = this.proposalGroupKey(g, i);
+      if (!this.isProposalGroupWhole(g, i) && shown.open.cutDiffs.get(groupKey)) continue;
+      const ds = this.proposalDiffState(shown, g);
+      if (!ds.allLoaded) continue;
+      if (ds.total === 0) {
+        shown.open.readDiffs.add(sig);
+        changed = true;
+        continue;
+      }
+      const lastEl = lasts.find((el) => el.dataset.diffLast === sig);
+      if (!lastEl) continue;
+      const lastRect = lastEl.getBoundingClientRect();
+      if (lastRect.height > 0 &&
+          lastRect.top < bodyRect.bottom - 1 &&
+          lastRect.bottom <= bodyRect.bottom + 4 &&
+          lastRect.bottom > bodyRect.top + 1) {
+        shown.open.readDiffs.add(sig);
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
+  }
+  loadProposalDiffPages(shown, group) {
+    const { open, ticket, row, read } = shown || {};
+    const sheet = read?.sheet;
+    const conn = ticket && this.proposalDecisionConnection(ticket);
+    if (!open || !sheet || !conn || !group?.doc || !group.doc_rev) return;
+    const board = this.active?.pin.board;
+    const hand = row.id;
+    const revision = read.revision || 0;
+    const digest = sheet.digest;
+    const docRev = group.doc_rev;
+    const rowKey = group.rows?.[0]?.key || "";
+    if (!digest || !rowKey) return;
+    const sig = this.proposalDiffSig(shown, group);
+    const initial = group.diff || [];
+    const total = group.diff_total ?? initial.length;
+    let page = open.diffPages.get(sig);
+    if (page?.loading || (page ? page.rows.length >= page.total : initial.length >= total)) return;
+    if (!page) {
+      page = { rows: [...initial], total, loading: false };
+      open.diffPages.set(sig, page);
+    }
+    const fetchNext = () => {
+      if (this.active?.pin.board !== board || this.proposalOpen !== open ||
+          conn !== this.proposalDecisionConnection(ticket)) {
+        page.loading = false;
+        return;
+      }
+      const current = this.proposalOf(hand, board);
+      if (!current || current.revision !== revision || current.sheet?.digest !== digest) {
+        page.loading = false;
+        return;
+      }
+      if (page.rows.length >= page.total) {
+        page.loading = false;
+        this.emit();
+        return;
+      }
+      const offset = page.rows.length;
+      page.loading = true;
+      const sent = conn.request({
+        op: "proposal_diff",
+        ticket: ticket.id,
+        hand,
+        revision,
+        digest,
+        doc_rev: docRev,
+        key: rowKey,
+        offset,
+      }, (reply) => {
+        if (this.active?.pin.board !== board || this.proposalOpen !== open ||
+            conn !== this.proposalDecisionConnection(ticket)) {
+          page.loading = false;
+          return;
+        }
+        const liveRead = this.proposalOf(hand, board);
+        if (!liveRead || liveRead.revision !== revision || liveRead.sheet?.digest !== digest) {
+          page.loading = false;
+          return;
+        }
+        if (reply.result === "proposal_diff" &&
+            reply.hand === hand &&
+            reply.revision === revision &&
+            reply.digest === digest &&
+            reply.doc_rev === docRev &&
+            reply.key === rowKey &&
+            reply.offset === page.rows.length &&
+            reply.total === page.total &&
+            Array.isArray(reply.rows) &&
+            reply.rows.length > 0) {
+          page.rows = [...page.rows, ...reply.rows];
+          if (page.rows.length < page.total) {
+            fetchNext();
+            this.emit();
+            return;
+          }
+          page.loading = false;
+          this.emit();
+          return;
+        }
+        page.loading = false;
+        open.error = reply.message || "The proposal changed since it was shown.";
+        this.loadProposal(ticket, hand, { force: true });
+        this.emit();
+      });
+      if (sent === undefined) {
+        page.loading = false;
+        open.error = "Not connected.";
+        this.emit();
+      }
+    };
+    fetchNext();
+  }
+  readNextProposalDiff() {
+    const shown = this.proposalShown;
+    const target = this.firstUnreadProposalGroup(shown);
+    if (!shown || !target) return;
+    shown.open.openGroups.set(target.key, true);
+    shown.open.wholeDiffs.add(target.key);
+    shown.open.cutDiffs.set(target.key, false);
+    shown.open.scrollGroup = { key: target.key, token: Symbol() };
+    shown.open.error = "";
+    this.loadProposalDiffPages(shown, target.group);
+    this.emit();
+  }
+  toggleProposalSkip(ticket, hand, target, skip) {
+    const shown = this.proposalShown;
+    const sheet = shown?.read?.sheet;
+    const conn = ticket && this.proposalDecisionConnection(ticket);
+    const board = this.active?.pin.board;
+    if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(ticket, sheet)) return;
+    const open = shown.open;
+    const revision = shown.read.revision || 0;
+    const digest = sheet.digest;
+    open.pending = "skip";
+    open.error = "";
+    const sent = conn.request({
+      op: "proposal_skips",
+      ticket: ticket.id,
+      hand,
+      revision,
+      digest,
+      expected_skipped: sheet.skipped || [],
+      target,
+      skip: !!skip,
+    }, (reply) => {
+      if (this.proposalOpen === open) open.pending = null;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
+      if (reply.result === "proposal") {
+        this.proposals.set(`${board}:${hand}`, { revision: reply.revision || 0, sheet: reply.sheet || {} });
+        if (this.proposalOpen === open) {
+          open.armed = false;
+          open.armedStamp = undefined;
+          open.operation = undefined;
+          open.error = "";
+        }
+      } else {
+        if (this.proposalOpen === open) open.error = reply.message || "The proposal changed since it was shown.";
+        this.loadProposal(ticket, hand, { force: true });
+      }
+      this.emit();
+    });
+    if (sent === undefined) {
+      open.pending = null;
+      open.error = "Not connected.";
+    }
+    this.emit();
+  }
+  toggleProposalNote(which) {
+    const open = this.proposalOpen;
+    if (!open || open.pending) return;
+    open.noteOpen = open.noteOpen === which ? null : which;
+    open.error = "";
+    this.emit();
+  }
+  setProposalNote(which, value) {
+    const open = this.proposalOpen;
+    if (!open || (which !== "apply" && which !== "reject")) return;
+    if (open.notes[which] === value) return;
+    open.notes[which] = value;
+    open.operation = undefined;
+    open.error = "";
+    this.emit();
+  }
+  setProposalMode(mode) {
+    const open = this.proposalOpen;
+    if (!open || open.pending) return;
+    open.mode = mode === "clarify" ? "clarify" : "review";
+    open.error = "";
+    this.emit();
+  }
+  setProposalClarify(value) {
+    const open = this.proposalOpen;
+    if (!open) return;
+    open.clarifyText = value;
+    open.operation = undefined;
+    open.error = "";
+    this.emit();
+  }
+  disarmProposal() {
+    const open = this.proposalOpen;
+    if (!open || open.pending) return;
+    open.armed = false;
+    open.armedStamp = undefined;
+    open.error = "";
+    this.emit();
+  }
+  pressProposalApply() {
+    const shown = this.proposalShown;
+    const sheet = shown?.read?.sheet;
+    if (!shown || !sheet || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
+    if (this.firstUnreadProposalGroup(shown)) return;
+    if ((sheet.counts?.applied ?? 0) === 0 || (sheet.counts?.refused ?? 0) > 0) return;
+    if (sheet.arms && sheet.impacts?.length > 0) {
+      shown.open.armed = true;
+      shown.open.armedStamp = sheet.review_stamp;
+      shown.open.noteOpen = null;
+      shown.open.error = "";
+      this.emit();
+      return;
+    }
+    this.submitProposalApply();
+  }
+  submitProposalApply() {
+    const shown = this.proposalShown;
+    const sheet = shown?.read?.sheet;
+    const conn = shown && this.proposalDecisionConnection(shown.ticket);
+    const board = this.active?.pin.board;
+    if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
+    if (this.firstUnreadProposalGroup(shown)) return;
+    if ((sheet.counts?.applied ?? 0) === 0 || (sheet.counts?.refused ?? 0) > 0) return;
+    const open = shown.open;
+    if (sheet.arms && sheet.impacts?.length > 0 && (!open.armed || open.armedStamp !== sheet.review_stamp)) {
+      open.armed = false;
+      open.armedStamp = undefined;
+      this.emit();
+      return;
+    }
+    const rawNote = open.notes.apply.trim();
+    const note = rawNote ? open.notes.apply.trim() : undefined;
+    if (note && new TextEncoder().encode(note).length > 512) {
+      open.error = "Shorten the note to 512 bytes.";
+      this.emit();
+      return;
+    }
+    const keep = (sheet.groups || [])
+      .flatMap((g) => g.rows || [])
+      .filter((r) => r.tick === "kept")
+      .map((r) => r.key)
+      .filter(Boolean);
+    const revision = shown.read.revision || 0;
+    const sig = JSON.stringify(["apply", revision, sheet.digest, sheet.review_stamp, keep, note || ""]);
+    if (open.signature !== sig) open.operation = undefined;
+    open.signature = sig;
+    open.operation ||= crypto.randomUUID();
+    const body = {
+      op: "apply_proposal",
+      ticket: shown.ticket.id,
+      hand: shown.row.id,
+      revision,
+      digest: sheet.digest,
+      review_stamp: sheet.review_stamp,
+      keep,
+      ...(note && { note }),
+      operation: open.operation,
+    };
+    open.pending = "apply";
+    open.error = "";
+    const sent = conn.request(body, (reply) => {
+      if (this.proposalOpen === open) open.pending = null;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
+      if (reply.result === "hand_decision" && reply.hand === shown.row.id && reply.operation === body.operation) {
+        const draft = this.handDraft(shown.ticket, shown.row, true);
+        if (draft) draft.receipt = reply.summary;
+        this.proposals.delete(`${board}:${shown.row.id}`);
+        if (this.proposalOpen === open) this.proposalOpen = undefined;
+        if (this.currentTicket?.id === shown.ticket.id && this.entry) {
+          this.entry.handAt = shown.row.id;
+          this.visitHands();
+        }
+        this.refresh();
+        this.loadNotes();
+      } else {
+        if (this.proposalOpen === open) {
+          open.armed = false;
+          open.armedStamp = undefined;
+          open.error = reply.message || "Could not apply the proposal.";
+        }
+        this.loadProposal(shown.ticket, shown.row.id, { force: true });
+      }
+      this.emit();
+    });
+    if (sent === undefined) {
+      open.pending = null;
+      open.error = "Not connected.";
+    }
+    this.emit();
+  }
+  submitProposalReject() {
+    const shown = this.proposalShown;
+    const sheet = shown?.read?.sheet;
+    const conn = shown && this.proposalDecisionConnection(shown.ticket);
+    const board = this.active?.pin.board;
+    if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
+    const open = shown.open;
+    const rawNote = open.notes.reject.trim();
+    const note = rawNote ? open.notes.reject.trim() : undefined;
+    if (note && new TextEncoder().encode(note).length > 512) {
+      open.error = "Shorten the note to 512 bytes.";
+      this.emit();
+      return;
+    }
+    const revision = shown.read.revision || 0;
+    const sig = JSON.stringify(["reject", revision, sheet.digest, note || ""]);
+    if (open.signature !== sig) open.operation = undefined;
+    open.signature = sig;
+    open.operation ||= crypto.randomUUID();
+    const body = {
+      op: "reject_proposal",
+      ticket: shown.ticket.id,
+      hand: shown.row.id,
+      revision,
+      digest: sheet.digest,
+      ...(note && { note }),
+      operation: open.operation,
+    };
+    open.pending = "reject";
+    open.error = "";
+    const sent = conn.request(body, (reply) => {
+      if (this.proposalOpen === open) open.pending = null;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
+      if (reply.result === "hand_decision" && reply.hand === shown.row.id && reply.operation === body.operation) {
+        const draft = this.handDraft(shown.ticket, shown.row, true);
+        if (draft) draft.receipt = reply.summary;
+        this.proposals.delete(`${board}:${shown.row.id}`);
+        if (this.proposalOpen === open) this.proposalOpen = undefined;
+        if (this.currentTicket?.id === shown.ticket.id && this.entry) {
+          this.entry.handAt = shown.row.id;
+          this.visitHands();
+        }
+        this.refresh();
+        this.loadNotes();
+      } else {
+        if (this.proposalOpen === open) open.error = reply.message || "Could not reject the proposal.";
+        this.loadProposal(shown.ticket, shown.row.id, { force: true });
+      }
+      this.emit();
+    });
+    if (sent === undefined) {
+      open.pending = null;
+      open.error = "Not connected.";
+    }
+    this.emit();
+  }
+  sendProposalClarify() {
+    const shown = this.proposalShown;
+    const sheet = shown?.read?.sheet;
+    const conn = shown && this.proposalDecisionConnection(shown.ticket);
+    const board = this.active?.pin.board;
+    if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canClarifyProposal(shown.ticket, sheet)) return;
+    if (!conn.features?.includes("hand_answers_v2")) return;
+    const open = shown.open;
+    const text = open.clarifyText || "";
+    if (!text.trim()) return;
+    if (new TextEncoder().encode(text).length > 8192) {
+      open.error = "Shorten the question to 8,192 bytes.";
+      this.emit();
+      return;
+    }
+    const revision = shown.read.revision ?? shown.row.revision ?? 0;
+    const input = { id: shown.row.id, revision, kind: "clarify", text };
+    const sig = JSON.stringify(["clarify", input]);
+    if (open.signature !== sig) open.operation = undefined;
+    open.signature = sig;
+    open.operation ||= crypto.randomUUID();
+    const body = { op: "answer_hand", ticket: shown.ticket.id, operation: open.operation, input };
+    open.pending = "clarify";
+    open.error = "";
+    const sent = conn.request(body, (reply) => {
+      if (this.proposalOpen === open) open.pending = null;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
+      if (reply.result === "hand_decision" && reply.hand === shown.row.id && reply.operation === body.operation) {
+        const draft = this.handDraft(shown.ticket, shown.row, true);
+        if (draft) draft.receipt = reply.summary;
+        if (this.proposalOpen === open) this.proposalOpen = undefined;
+        if (this.currentTicket?.id === shown.ticket.id && this.entry) {
+          this.entry.handAt = shown.row.id;
+          this.visitHands();
+        }
+        this.refresh();
+      } else {
+        if (this.proposalOpen === open) open.error = reply.message || "Could not send the question.";
+        this.loadProposal(shown.ticket, shown.row.id, { force: true });
+      }
+      this.emit();
+    });
+    if (sent === undefined) {
+      open.pending = null;
+      open.error = "Not connected.";
+    }
+    this.emit();
+  }
+  proposalActionState(ticket, hand, create = false) {
+    if (!this.active || !ticket?.hand_board || !hand?.id) return undefined;
+    const board = this.active.pin.board;
+    const host = ticket.hand_board;
+    const grant = this.cluster?.host(host)?.pin?.grant ?? this.active.pin.grant;
+    const key = [board, host, grant, ticket.id, hand.id].join("/");
+    if (create && !this.proposalActions.has(key)) {
+      this.proposalActions.set(key, { board, host, confirmingUndo: false, pending: false, error: "", undoOp: undefined });
+    }
+    return this.proposalActions.get(key);
+  }
+  isConfirmingProposalUndo(ticket, hand) {
+    return !!this.proposalActionState(ticket, hand)?.confirmingUndo;
+  }
+  isProposalActionBusy(ticket, hand) {
+    return !!this.proposalActionState(ticket, hand)?.pending;
+  }
+  proposalActionError(ticket, hand) {
+    return this.proposalActionState(ticket, hand)?.error || "";
+  }
+  askProposalUndo(ticket, hand) {
+    const conn = this.proposalDecisionConnection(ticket);
+    if (!conn || !this.boardAllows("proposal_decisions_v1") || !hand?.can_undo_proposal || hand.undo_busy) return;
+    const st = this.proposalActionState(ticket, hand, true);
+    if (!st || st.pending) return;
+    st.confirmingUndo = true;
+    st.error = "";
+    this.emit();
+  }
+  cancelProposalUndo(ticket, hand) {
+    const st = this.proposalActionState(ticket, hand);
+    if (!st || st.pending) return;
+    st.confirmingUndo = false;
+    st.error = "";
+    this.emit();
+  }
+  undoProposal(ticket, hand) {
+    const conn = this.proposalDecisionConnection(ticket);
+    const board = this.active?.pin.board;
+    if (!conn || !board || !this.boardAllows("proposal_decisions_v1") || !hand?.can_undo_proposal || hand.undo_busy) return;
+    const st = this.proposalActionState(ticket, hand, true);
+    if (!st || st.pending) return;
+    st.undoOp ||= crypto.randomUUID();
+    const body = { op: "undo_proposal", ticket: ticket.id, hand: hand.id, operation: st.undoOp };
+    st.pending = true;
+    st.error = "";
+    const sent = conn.request(body, (reply) => {
+      st.pending = false;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
+      if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
+        st.confirmingUndo = false;
+        st.undoOp = undefined;
+        st.error = "";
+        const draft = this.handDraft(ticket, hand, true);
+        if (draft) draft.receipt = reply.summary;
+        this.refresh();
+        this.loadNotes();
+      } else {
+        st.error = reply.message || "Could not undo setup.";
+        this.refresh();
+      }
+      this.emit();
+    });
+    if (sent === undefined) {
+      st.pending = false;
+      st.error = "Not connected.";
+    }
+    this.emit();
+  }
+  dismissProposal(ticket, hand) {
+    const conn = this.proposalDecisionConnection(ticket);
+    const board = this.active?.pin.board;
+    if (!conn || !board || !this.boardAllows("proposal_decisions_v1") || !hand?.can_dismiss_proposal) return;
+    const st = this.proposalActionState(ticket, hand, true);
+    if (!st || st.pending) return;
+    const body = { op: "dismiss_proposal", ticket: ticket.id, hand: hand.id, revision: hand.revision ?? 0 };
+    st.pending = true;
+    st.error = "";
+    const sent = conn.request(body, (reply) => {
+      st.pending = false;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
+      if (reply.result === "hand_state" && reply.summary?.id === hand.id) {
+        st.confirmingUndo = false;
+        st.error = "";
+        const draft = this.handDraft(ticket, hand, true);
+        if (draft) draft.receipt = reply.summary;
+        this.refresh();
+      } else {
+        st.error = reply.message || "Could not dismiss.";
+        this.refresh();
+      }
+      this.emit();
+    });
+    if (sent === undefined) {
+      st.pending = false;
+      st.error = "Not connected.";
+    }
+    this.emit();
   }
   // Send one edit and wear it on the board until the host answers.
   edit(ticket, op, body, patch, extra = {}) {
@@ -3132,6 +3812,7 @@ export class Store {
     this.renaming = this.cardSheet = this.pane = undefined;
     this.proposalOpen = undefined;
     this.proposalLoading.clear();
+    this.proposalActions?.clear();
     clearAlerts();
     this.identity.lastBoard = chosen.pin.board;
     this.persist();
@@ -3198,6 +3879,7 @@ export class Store {
     this.noteBooks.clear();
     this.proposals.clear();
     this.proposalLoading.clear();
+    this.proposalActions?.clear();
     this.proposalOpen = undefined;
     this.noteMail = new NoteMail();
     this.notesLoaded.clear();
@@ -4252,6 +4934,7 @@ export class Store {
     const ticket = this.currentTicket;
     if (ticket?.person_hands) {
       const actionable = stops.findLastIndex(h => this.handActions(ticket,h).length ||
+        (h.setup && h.waits && this.proposalDecisionConnection(ticket) && this.boardAllows("proposal_decisions_v1")) ||
         (h.action === "lower" && this.decisionConnection(ticket) && this.canEdit("lower_hand_by_id")));
       if (actionable >= 0) return actionable;
     }

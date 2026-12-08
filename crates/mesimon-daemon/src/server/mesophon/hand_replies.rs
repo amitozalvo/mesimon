@@ -54,9 +54,19 @@ fn single_operation(h: &OpenHand, mut op: Uuid) -> bool {
 }
 
 impl Daemon {
-    pub(super) fn hand_review(&self, ticket: Ulid, h: &OpenHand) -> Option<api::HandReview> {
-        if is_change(h) || self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
+    pub(in crate::server) fn hand_review(&self, ticket: Ulid, h: &OpenHand) -> Option<api::HandReview> {
+        if self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
             return None;
+        }
+        if is_change(h) {
+            // Only an open proposal's prior Clarify uses ReplyHand recovery;
+            // committed Apply/Reject/Undo outcomes are never cancelled or edited here.
+            let clarify_live = crate::server::proposals::live(h)
+                && h.responses.last().is_some_and(|r| r.kind == "clarify")
+                && crate::store::proposals::read(&self.paths, &h.id).is_ok();
+            if !clarify_live {
+                return None;
+            }
         }
         let original = self.paired_hand_asker(ticket, h);
         let (action, previous) = match h.status.as_str() {
@@ -100,8 +110,18 @@ impl Daemon {
     fn hand_write_result(&self, w: &Write, response: Response) -> Reply {
         match response {
             Response::HandReceipt { receipt } => {
+                let is_setup = self
+                    .board
+                    .ticket(w.ticket)
+                    .and_then(|t| {
+                        t.open_hands
+                            .iter()
+                            .chain(t.closed_hands.iter().map(|c| &c.hand))
+                            .find(|h| h.id == w.input.id)
+                    })
+                    .is_some_and(is_change);
                 let summary = self.board.ticket(w.ticket).and_then(|t| {
-                    self.control_hand_summaries(t, true)
+                    self.control_hand_summaries_with(t, true, is_setup)
                         .into_iter()
                         .find(|h| h.row.id == w.input.id)
                 });
@@ -151,6 +171,9 @@ impl Daemon {
             }
             _ => return Err(Box::new(refused("Answer on the board"))),
         };
+        if is_change(h) && !matches!(kind, "clarify" | "cancel" | "resend") {
+            return Err(Box::new(refused("Answer on the board")));
+        }
         if h.ask.as_ref().is_some_and(|ask| {
             kind == "answer" && ask.kind == "decision" && !ask.options.iter().any(|s| s == text)
                 || kind == "done" && text != "I’ve done it"

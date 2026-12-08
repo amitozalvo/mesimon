@@ -320,14 +320,19 @@ function QuestionsForm({ store, dialog, entry, off, send }) {
 // for its text fades at its foot and says so, and one press shows the whole
 // of it, on the card that asks. Measured after each layout and on resize, so
 // a larger text size or a turned phone says so too.
-export function CodeBox({ text, cls, what = "text", children, measureKey }) {
+export function CodeBox({ text, cls, what = "text", children, measureKey, forceWhole = false, onCutChange }) {
   const box = useRef();
   const [cut, setCut] = useState(false);
-  const [whole, setWhole] = useState(false);
+  const [userWhole, setWhole] = useState(false);
+  const whole = forceWhole || userWhole;
   useLayoutEffect(() => {
     const node = box.current;
     if (!node) return;
-    const measure = () => setCut(!whole && node.scrollHeight > node.clientHeight + 1);
+    const measure = () => {
+      const nextCut = !whole && node.scrollHeight > node.clientHeight + 1;
+      setCut(nextCut);
+      onCutChange?.(nextCut);
+    };
     measure();
     if (typeof ResizeObserver !== "function") return;
     const watch = new ResizeObserver(measure);
@@ -341,19 +346,18 @@ export function CodeBox({ text, cls, what = "text", children, measureKey }) {
     : html`<div ref=${box} class=${state} tabindex=${cut ? "0" : undefined}>${children}</div>`;
   return html`<div class="code-box">
     ${shown}
-    ${(cut || whole) && html`<button type="button" class="code-more" aria-expanded=${String(whole)} onClick=${() => setWhole(!whole)}>
+    ${(cut || (userWhole && !forceWhole)) && html`<button type="button" class="code-more" aria-expanded=${String(whole)} onClick=${() => setWhole(!userWhole)}>
       <${Icon} name="chevronDown" size=${14} width=${2.4} cls=${whole ? "flip" : ""} /><span>${whole ? "Show less" : `Only part shown · show the whole ${what}`}</span></button>`}
   </div>`;
 }
 
-// A crown's proposed setup change (T-1573 S4, D4): read on the phone and
-// applied or rejected only on the board, so the sheet's one button is ✕.
-// Groups fold as the board groups them; a setting is its label and before
-// → after; a `CROWN.md` diff keeps its mark, line number and text in cells
-// of their own, so a wrapped line never sits under `+` or `-` (E37). The
-// impact words are the board's, in the needs-you colour.
+// A crown's proposed setup change (T-1573 S4, T-1755): on the projecting
+// holder with `proposal_decisions_v1`, decided here with TUI parity (Skip/Keep,
+// final-row diff gate, action-bound note, armed impact confirmation, Reject
+// and Clarify); on older hosts, viewers or other computers, read-only.
 export function ProposalSheet({ store }) {
   const ref = useRef();
+  const bodyRef = useRef();
   const shown = store.proposalShown;
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -361,12 +365,45 @@ export function ProposalSheet({ store }) {
     if (shown && !dialog.open) dialog.showModal();
     if (!shown && dialog.open) dialog.close();
   });
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!shown || !body) return undefined;
+    const sg = shown.open?.scrollGroup;
+    if (sg) {
+      const target = [...body.querySelectorAll("[data-group-key]")].find((el) => el.dataset.groupKey === sg.key);
+      if (target) {
+        const bodyRect = body.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        body.scrollTop = Math.max(0, body.scrollTop + (targetRect.top - bodyRect.top));
+        shown.open.scrollGroup = undefined;
+      }
+    }
+    store.checkProposalDiffsVisible(body);
+    if (typeof ResizeObserver !== "function") return undefined;
+    const watch = new ResizeObserver(() => store.checkProposalDiffsVisible(body));
+    watch.observe(body);
+    return () => watch.disconnect();
+  });
   if (!shown) return html`<dialog id="proposal-sheet" class="compose" ref=${ref}></dialog>`;
-  const { read, row, ticket } = shown;
+  const { open, read, row, ticket } = shown;
   const sheet = read?.sheet;
   // As the hand's own head names it: "claude raised a hand".
-  const provider = ticket?.agent?.provider || "claude";
+  const provider = row.asker || ticket?.agent?.provider || "claude";
   const count = sheet?.count;
+  const canDecide = store.canDecideProposal(ticket, sheet);
+  const canClarify = store.canClarifyProposal(ticket, sheet);
+  const counts = sheet?.counts;
+  const sub = canDecide && counts
+    ? [
+        provider,
+        count ? `${count} ${count === 1 ? "change" : "changes"}` : "",
+        `${counts.applied} kept`,
+        counts.skipped > 0 ? `${counts.skipped} skipped` : "",
+        counts.held > 0 ? `${counts.held} held` : "",
+        counts.refused > 0 ? `${counts.refused} refused` : "",
+      ].filter(Boolean).join(" · ")
+    : `${provider}${count ? ` · ${count} ${count === 1 ? "change" : "changes"}` : ""} · nothing applied`;
+  const busy = !!open?.pending;
   const close = () => store.closeProposal();
   return html`<dialog id="proposal-sheet" class="compose proposal-sheet" ref=${ref} aria-labelledby="proposal-heading"
       onCancel=${(e) => {
@@ -381,19 +418,25 @@ export function ProposalSheet({ store }) {
       <header class="proposal-head">
         <div class="proposal-title">
           <h2 id="proposal-heading" dir="auto">${sheet?.reason || row.reason}</h2>
-          <p class="proposal-sub">${provider}${count ? ` · ${count} ${count === 1 ? "change" : "changes"}` : ""} · nothing applied</p>
+          <p class="proposal-sub">${sub}</p>
         </div>
-        <button type="button" class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" size=${20} /></button>
+        <button type="button" class="icon-btn" aria-label="Close" disabled=${busy} onClick=${close}><${Icon} name="x" size=${20} /></button>
       </header>
-      <div class="compose-body proposal-body">
+      <div class="compose-body proposal-body" ref=${bodyRef}
+          onScroll=${(e) => store.checkProposalDiffsVisible(e.currentTarget)}>
         ${sheet?.why && html`<p class="proposal-why" dir="auto">${sheet.why}</p>`}
         ${!read && html`<p class="proposal-note" role="status">Reading the changes…</p>`}
         ${read?.refused && html`<p class="proposal-note" role="status">${read.refused}</p>`}
-        ${(sheet?.groups || []).map((g, i) => html`<${ProposalGroup} key=${`${i}:${g.head}`} group=${g} truncated=${!!sheet.diff_truncated} />`)}
-        ${sheet?.diff_truncated && !(sheet.groups || []).some((g) => g.diff?.length) &&
+        ${(sheet?.groups || []).map((g, i) => canDecide
+          ? html`<${DecidableProposalGroup} key=${store.proposalGroupKey(g, i)} store=${store} shown=${shown} group=${g} index=${i} busy=${busy} />`
+          : html`<${ProposalGroup} key=${`${i}:${g.head}`} group=${g} truncated=${!!sheet.diff_truncated} />`)}
+        ${!canDecide && sheet?.diff_truncated && !(sheet.groups || []).some((g) => g.diff?.length) &&
           html`<p class="proposal-note">The full diff is on the board.</p>`}
-        <p class="proposal-foot">Apply or reject it on the board.</p>
+        ${!canDecide && sheet && html`<p class="proposal-foot">${sheet.read_only_reason || "Apply or reject it on the board."}</p>`}
       </div>
+      ${(canDecide || canClarify) && sheet && html`<${ProposalFooter}
+        store=${store} shown=${shown} sheet=${sheet} provider=${provider}
+        canDecide=${canDecide} canClarify=${canClarify} busy=${busy} />`}
     </div>
   </dialog>`;
 }
@@ -417,4 +460,149 @@ function ProposalGroup({ group, truncated }) {
       </div>`)}</${CodeBox}>`}
     ${group.diff?.length > 0 && truncated && html`<p class="proposal-note">The full diff is on the board.</p>`}
   </details>`;
+}
+
+function DecidableProposalGroup({ store, shown, group, index, busy }) {
+  const { open, ticket, row } = shown;
+  const groupKey = store.proposalGroupKey(group, index);
+  const isOpen = store.isProposalGroupOpen(group, index);
+  const diffRead = store.isProposalGroupDiffRead(shown, group);
+  const states = [...(group.states || []).filter((s) => s !== "unread")];
+  if (group.unread_diff && !diffRead) states.push("unread");
+  const showGroupImpact = group.tick !== "skipped" && group.impact?.length > 0;
+  const canToggle = !open.armed && open.mode === "review";
+  const groupIdx = group.index ?? index;
+  const headId = `proposal-g-${groupIdx}`;
+  const multi = (group.rows || []).length > 1;
+  const isNewCol = /^New column\b/.test(group.head || "");
+  const diffState = group.doc ? store.proposalDiffState(shown, group) : null;
+  const diffRows = diffState ? diffState.rows : (group.diff || []);
+  const diffSig = group.doc ? store.proposalDiffSig(shown, group) : "";
+  return html`<section class=${`proposal-group${group.tick === "skipped" ? " proposal-group-skipped" : ""}`}
+      data-group-key=${groupKey} data-open=${String(isOpen)}>
+    <div class="proposal-group-bar">
+      <button type="button" class="proposal-group-fold" id=${headId} aria-expanded=${String(isOpen)}
+          onClick=${() => store.toggleProposalGroup(group, index)}>
+        <span class="proposal-fold-mark" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+        <span class="proposal-group-name" dir="auto">${group.head}</span>
+        ${(showGroupImpact || states.length > 0) && html`<span class="proposal-group-meta">
+          ${showGroupImpact && html`<${Impact} words=${group.impact} />`}
+          ${showGroupImpact && states.length > 0 && html`<span class="proposal-group-state"> · </span>`}
+          ${states.length > 0 && html`<span class="proposal-group-state">${states.join(" · ")}</span>`}
+        </span>`}
+      </button>
+      ${canToggle && group.toggle && html`<button type="button" class="btn btn-quiet proposal-toggle"
+        aria-describedby=${headId} disabled=${busy}
+        onClick=${() => store.toggleProposalSkip(ticket, row.id, { kind: "group", group: groupIdx }, group.toggle === "skip")}>
+        ${group.toggle === "skip" ? "Skip" : "Keep"}</button>`}
+    </div>
+    ${isOpen && html`<dl class="proposal-rows">${(group.rows || []).map((r, i) => {
+      const rowToggle = canToggle && multi && r.toggle && !(i === 0 && isNewCol && !r.section);
+      const rowId = `proposal-r-${groupIdx}-${i}`;
+      return html`<div key=${r.key || i} class=${`proposal-row${r.skipped ? " proposal-skipped" : ""}`}>
+        <div class="proposal-row-bar">
+          <div class="proposal-row-main">
+            <dt class="proposal-label" id=${rowId}>${r.section && html`<span class="proposal-section">${r.section} · </span>`}<span dir="auto">${r.label}</span></dt>
+            <dd class="proposal-change"><span dir="auto">${r.before ? `${r.before} → ${r.after}` : r.after}</span>${multi && !r.skipped && html`<${Impact} words=${r.impact} />`}</dd>
+          </div>
+          ${rowToggle && html`<button type="button" class="btn btn-quiet proposal-toggle"
+            aria-describedby=${rowId} disabled=${busy}
+            onClick=${() => store.toggleProposalSkip(ticket, row.id, { kind: "row", key: r.key }, r.toggle === "skip")}>
+            ${r.toggle === "skip" ? "Skip" : "Keep"}</button>`}
+        </div>
+        ${r.why && html`<dd class="proposal-reason" dir="auto">“${r.why}”</dd>`}
+        ${(r.skipped || r.status) && html`<dd class="proposal-state">${[r.skipped && "skipped", r.status].filter(Boolean).join(" · ")}</dd>`}
+      </div>`;
+    })}</dl>`}
+    ${isOpen && diffRows.length > 0 && html`<${CodeBox}
+        cls="attention-code proposal-diff" what="diff"
+        measureKey=${`${diffSig}:${diffRows.length}`}
+        forceWhole=${store.isProposalGroupWhole(group, index)}
+        onCutChange=${(cut) => store.setProposalGroupCut(group, index, cut)}>
+      ${diffRows.map((d, i) => html`<div key=${i} class="proposal-diff-row" data-mark=${d.mark}
+          data-diff-last=${diffSig && diffState?.allLoaded && i === diffRows.length - 1 ? diffSig : undefined}>
+        <span class="proposal-diff-mark">${d.mark}</span><span class="proposal-diff-line">${d.line ?? ""}</span><span class="proposal-diff-text" dir="auto">${d.text}</span>
+      </div>`)}</${CodeBox}>`}
+    ${isOpen && diffState?.loading && html`<p class="proposal-note" role="status">Reading full diff…</p>`}
+  </section>`;
+}
+
+function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, busy }) {
+  const { open } = shown;
+  const counts = sheet.counts || { applied: 0, skipped: 0, held: 0, refused: 0 };
+  const applied = counts.applied ?? 0;
+  const refused = counts.refused ?? 0;
+  const unread = canDecide ? store.firstUnreadProposalGroup(shown) : null;
+  const applyWords = `${applied} ${applied === 1 ? "change" : "changes"}`;
+  return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
+      const field = document.activeElement;
+      if (e.target.closest("button") && field?.matches("input,textarea") &&
+          e.currentTarget.contains(field)) e.preventDefault();
+    }}>
+    ${open.error && html`<p class="compose-error proposal-error" role="alert">${open.error}</p>`}
+    ${open.mode === "clarify" ? html`<div class="proposal-clarify">
+      <label class="field"><span>Ask ${provider}</span>
+        <textarea rows="2" dir="auto" value=${open.clarifyText} disabled=${busy}
+          onInput=${(e) => store.setProposalClarify(e.currentTarget.value)}></textarea>
+      </label>
+      <div class="proposal-action-row">
+        <button type="button" class="btn btn-pri" disabled=${busy || !open.clarifyText.trim()}
+          onClick=${() => store.sendProposalClarify()}>Send question</button>
+        <button type="button" class="btn btn-quiet" disabled=${busy}
+          onClick=${() => store.setProposalMode("review")}>Back</button>
+      </div>
+    </div>` : !canDecide ? html`<div class="proposal-action-row">
+      <button type="button" class="btn btn-quiet" disabled=${busy}
+        onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>
+    </div>` : open.armed ? html`<div class="proposal-armed">
+      <p class="proposal-arm-head">Confirm impact of ${applied} kept ${applied === 1 ? "change" : "changes"}:</p>
+      <ul class="proposal-impacts">${(sheet.impacts || []).map((imp, i) => html`<li key=${i} class="proposal-impact-line">
+        <span class="proposal-impact">${imp.word}</span><span dir="auto">${imp.detail}</span>
+      </li>`)}</ul>
+      ${open.noteOpen === "apply"
+        ? html`<label class="field proposal-note-field"><span>Note for Apply</span>
+            <input type="text" maxlength="512" autocomplete="off" dir="auto" value=${open.notes.apply} disabled=${busy}
+              onInput=${(e) => store.setProposalNote("apply", e.currentTarget.value)} /></label>`
+        : open.notes.apply.trim() && html`<div class="proposal-arm-note">
+            <span>Note for Apply: <strong dir="auto">${open.notes.apply.trim()}</strong></span>
+            <button type="button" class="btn btn-quiet" disabled=${busy}
+              onClick=${() => store.toggleProposalNote("apply")}>Edit</button>
+          </div>`}
+      <div class="proposal-action-row">
+        <button type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0}
+          onClick=${() => store.submitProposalApply()}>Confirm apply (${applyWords})</button>
+        <button type="button" class="btn btn-quiet" disabled=${busy}
+          onClick=${() => store.disarmProposal()}>Back</button>
+      </div>
+    </div>` : html`
+      ${unread
+        ? html`<p class="proposal-gate-note" role="status">Read the kept CROWN.md diff to its end before applying.</p>
+          <div class="proposal-action-row">
+            <button type="button" class="btn btn-pri" disabled=${busy}
+              onClick=${() => store.readNextProposalDiff()}>Read diff</button>
+          </div>`
+        : html`<div class="proposal-action-row">
+            <button type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0}
+              onClick=${() => store.pressProposalApply()}>Apply ${applyWords}</button>
+            <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "apply")} disabled=${busy}
+              onClick=${() => store.toggleProposalNote("apply")}>+ Note</button>
+          </div>
+          ${open.noteOpen === "apply" && html`<label class="field proposal-note-field"><span>Note for Apply</span>
+            <input type="text" maxlength="512" autocomplete="off" dir="auto" value=${open.notes.apply} disabled=${busy}
+              onInput=${(e) => store.setProposalNote("apply", e.currentTarget.value)} /></label>`}`}
+      <div class="proposal-action-row">
+        <button type="button" class="btn" disabled=${busy}
+          onClick=${() => store.submitProposalReject()}>Reject proposal</button>
+        <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "reject")} disabled=${busy}
+          onClick=${() => store.toggleProposalNote("reject")}>+ Note</button>
+      </div>
+      ${open.noteOpen === "reject" && html`<label class="field proposal-note-field"><span>Note for Reject</span>
+        <input type="text" maxlength="512" autocomplete="off" dir="auto" value=${open.notes.reject} disabled=${busy}
+          onInput=${(e) => store.setProposalNote("reject", e.currentTarget.value)} /></label>`}
+      ${canClarify && html`<div class="proposal-action-row">
+        <button type="button" class="btn btn-quiet" disabled=${busy}
+          onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>
+      </div>`}
+    `}
+  </footer>`;
 }

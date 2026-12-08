@@ -53,7 +53,7 @@ const nowGroup = (ticket, columns, now) => {
 
 // What a joined board refuses (T-1613): every op that needs a session or a
 // checkout on the host, which a board joined from another machine lacks.
-const CONTENT_ONLY_REFUSES = ["start", "resume", "keys", "workspace", "crown", "park"];
+const CONTENT_ONLY_REFUSES = ["start", "resume", "keys", "workspace", "crown", "park", "proposal_decisions_v1"];
 
 // The page shows a stopped agent in the same seat as a running one.
 const asAgent = (t) => t.stopped && !t.agent ? { ...t, agent: t.stopped } : t;

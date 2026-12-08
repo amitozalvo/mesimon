@@ -2441,9 +2441,11 @@ fn an_agy_phone_approves_denies_and_answers_every_captured_dialog_shape() {
     let p = phone.await_permission(t, "run_command allow card");
     assert_eq!(p.tool, "run_command");
     assert_eq!(p.input["CommandLine"], "cargo test -p mesimon-core");
-    let (_, Reply::TicketDetail { ticket: detail }) =
-        phone.call(api::Request::TicketDetail { ticket: t.to_string(), hand_answers_v2: false })
-    else {
+    let (_, Reply::TicketDetail { ticket: detail }) = phone.call(api::Request::TicketDetail {
+        ticket: t.to_string(),
+        hand_answers_v2: false,
+        proposal_decisions_v1: false,
+    }) else {
         panic!("the paired browser can read the open ticket's detail");
     };
     assert_eq!(detail.id, t.to_string());

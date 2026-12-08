@@ -62,7 +62,7 @@ impl OpenHand {
         let outcome = self.responses.last().map(|r| r.kind.as_str());
         match self.status.as_str() {
             "delivered" => outcome == Some("applied"),
-            "asker_unavailable" | "stale" => {
+            "asker_unavailable" | "stale" | "not_sent" => {
                 matches!(outcome, Some("applied" | "undone" | "rejected"))
             }
             _ => false,
@@ -971,5 +971,38 @@ mod compose_tests {
         }))
         .unwrap();
         assert_eq!(hands.open_hands[0].responses[0].note, None);
+    }
+
+    #[test]
+    fn dismissible_proposal_includes_not_sent_committed_outcomes() {
+        let mut h = OpenHand {
+            id: "01H".into(),
+            by: "agent:x".into(),
+            at_ms: 1,
+            reason: "Set up QA".into(),
+            details: AskState {
+                ask: Some(AskSpec {
+                    kind: crate::proposal::KIND.into(),
+                    why: "w".into(),
+                    options: vec![],
+                    url: None,
+                    context_url: None,
+                    recommend: None,
+                    forge_target: None,
+                }),
+                revision: 2,
+                ..Default::default()
+            },
+        };
+        for kind in ["applied", "rejected", "undone"] {
+            h.details.responses = vec![response(kind, "done", None, 1, 0)];
+            h.details.status = "not_sent".into();
+            assert!(h.dismissible_proposal(), "{kind} at not_sent");
+            h.details.status = "delivery_unknown".into();
+            assert!(!h.dismissible_proposal(), "{kind} at delivery_unknown");
+        }
+        h.details.responses = vec![response("clarify", "why?", None, 1, 0)];
+        h.details.status = "not_sent".into();
+        assert!(!h.dismissible_proposal());
     }
 }

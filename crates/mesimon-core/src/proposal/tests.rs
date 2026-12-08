@@ -2325,3 +2325,52 @@ fn shared_tag_impact_follows_the_owner_record_boundary_and_skips() {
     p.set_skipped(0, true);
     assert_eq!(impact(&p, 1, &fx.world(), true), [Impact::Shared]);
 }
+
+#[test]
+fn shared_toggle_skips_and_impacts_preserve_parent_child_rules() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([
+        tag_item("QA", 2),
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" } },
+        { "column": "REVIEW", "set": { "on_merged": "QA" } },
+        { "crown_doc": "board", "text": "# QA\n- verify before DONE\n", "base": "absent" },
+    ]));
+    let gs = groups(&p);
+    assert_eq!(gs.len(), 4);
+    assert_eq!(gs[0].changes, [0]);
+    assert_eq!(gs[1].changes, [1, 2]);
+    assert_eq!(gs[2].changes, [3]);
+    assert_eq!(gs[3].changes, [4]);
+
+    let w = fx.world();
+    let pending = vec![false; p.changes.len()];
+    let keep = keep_flags(&p, &w, &pending);
+    let plan = super::plan(&p, &keep, &w);
+    assert_eq!(counts(&p, &plan, &pending), (5, 0, 0, 0));
+
+    // Skipping group 1 (`New column QA`) skips both its rows and turns group 2 (`REVIEW`) into Needs.
+    let skipped = toggle_skips(&p, &plan, &w, &pending, &gs[1].changes, Some(true)).unwrap();
+    let mut p2 = p.clone();
+    p2.skipped = skipped;
+    let keep2 = keep_flags(&p2, &w, &pending);
+    let plan2 = super::plan(&p2, &keep2, &w);
+    assert_eq!(counts(&p2, &plan2, &pending), (2, 3, 0, 0));
+    assert_eq!(change_tick(&p2, &plan2, 3, &status(&p2, 3, &w), false), Tick::Needs);
+    // Child row alone cannot be kept while its parent column is skipped.
+    assert!(toggle_skips(&p2, &plan2, &w, &pending, &gs[2].changes, Some(false)).is_none());
+    assert!(toggle_skips(&p2, &plan2, &w, &pending, &[2], Some(false)).is_none());
+    // Keeping group 1 restores parent + child setting together.
+    let restored = toggle_skips(&p2, &plan2, &w, &pending, &gs[1].changes, Some(false)).unwrap();
+    assert!(restored.is_empty());
+
+    let lands: Vec<bool> = (0..p.changes.len()).map(|i| verdict_lands(&plan, i)).collect();
+    let impacts = plan_impacts(&p, &lands, &w, false);
+    assert_eq!(
+        impacts,
+        vec![
+            ("acts by itself", "QA Auto merge off → auto-merge".into()),
+            ("acts by itself", "REVIEW moves a ticket to QA when its branch merges".into()),
+            ("crown rules", "this board's crown reads the new CROWN.md next turn".into()),
+        ]
+    );
+}
