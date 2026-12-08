@@ -26,7 +26,7 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing") + RESUME_CONTROLS
+            "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
@@ -35,13 +35,13 @@ TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
-         **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4}
+         **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
          "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
-WORKTREE_CASES = CROWN | {"reclaimed-resume", *RESUME_CONTROLS}
+WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
                 "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
                 "october": 3, "november": 1}
@@ -1411,10 +1411,13 @@ def adapter(base):
             self.resumed_reviewer(worker)
             fork = select("/fork", lambda thread: thread != original)
             complete(fork, "FORK_FINISHED")
-            select("/new", lambda thread: thread not in (fork, original))
+            fresh = select("/new", lambda thread: thread not in (fork, original))
             select("/resume " + original, lambda thread: thread == original)
             complete(original, "RESUME_FINISHED")
 
+            # Keep the status card (including its session ID) on screen at the
+            # single-column width where the focused side chat fills the pane.
+            self.tm("resize-window", "-t", sid.replace("-", "")[:16], "-x", "80", "-y", "50")
             self.slash(sid, "/side")
             self.wait(sid, "native side chat opened beside the original", lambda s,t,p:
                       s.get("codex_thread_id") == original and s.get("codex_has_side_chats")
@@ -1429,15 +1432,84 @@ def adapter(base):
             _, _, status = self.wait(sid, "side chat reports its native status", lambda s,t,p:
                                      re.search(session_id, p) and "Permissions:" in p)
             side_id = re.search(session_id, status)[1]
-            if side_id in (original, fork):
+            if side_id in (original, fork, fresh) or "Side from main thread" not in status:
                 raise AssertionError("side chat status identifies a foreground conversation")
-            self.mark(thread=side_id, native_status=next(line.strip() for line in status.splitlines()
-                                                         if "Permissions:" in line))
-            side = self.native_read(sid, "thread/read", {"threadId": side_id})["thread"]
-            self.mark(action="native_side_chat", thread=side_id, ephemeral=side["ephemeral"], path=side.get("path"))
-            if not side.get("path"):
-                raise RuntimeError("side chat answered but has no persisted turn_context")
-            record(side_id, side["path"], "SIDE_FINISHED")
+            # Temporary side chats have no rollout. Read both axes from the
+            # same native status card that identified the answering side chat.
+            permissions = next(line.strip() for line in status.splitlines() if "Permissions:" in line)
+            expected = bool(re.search(r"Permissions:\s+Read Only \(never\)\s*[│┃]?\s*$", permissions))
+            self.mark(assertion="side chat status reports read-only/never", passed=expected,
+                      thread=side_id, native_status=permissions)
+            if not expected:
+                raise AssertionError(f"side chat {side_id} reports {permissions}")
+
+        def resume_person_permissions(self):
+            self.set_seat_permissions("read_only", "never")
+            worker = self.reclaim_prompted_reviewer()
+            sid, thread = worker["id"], worker["codex_thread_id"]
+            target = sid.replace("-", "")[:16]
+
+            # Observe the terminal's requests before Mesimon forwards them. Only
+            # the disposable resumed terminal connects through this recorder.
+            probe = module("rig_permissions_probe", "codex-runtime-probe.py")
+            socket = self.guard.root / "terminal.sock"
+            destination = self.guard.root / "mesimon.sock"
+            frames = self.guard.root / "terminal.jsonl"
+            recorder = self.guard.request(op="spawn", argv=[sys.executable, "-B", probe.__file__, "relay",
+                                          str(socket), str(destination), str(frames), str(self.args.timeout)],
+                                          env=self.env)
+            self.wait(sid, "native request recorder is listening", lambda *_: socket.exists(), timeout=5)
+            wrapper = self.guard.root / "codex-isolated"
+            # Each generation gets a new Mesimon socket. Take this terminal's
+            # actual destination from argv when it starts in the rebuilt seat.
+            redirect = ('if [ "$1" = "--remote" ]; then ln -s "${2#unix://}" '
+                        + shlex.quote(str(destination)) + ' || exit 1; shift 2; set -- --remote '
+                        + shlex.quote("unix://" + str(socket)) + ' "$@"; fi\n')
+            wrapper.write_text(wrapper.read_text().replace("#!/bin/sh\n", "#!/bin/sh\n" + redirect, 1))
+
+            def requests():
+                return [row["frame"] for row in probe.read_frames(frames)
+                        if row["direction"] == "native_to_server"
+                        and (row["frame"].get("params") or {}).get("threadId") == thread]
+
+            self.request("resume_session", id=sid, confirm=False)
+            self.resumed_reviewer(worker)
+            if not any(f.get("method") == "thread/resume" for f in requests()):
+                raise Inconclusive("recorder missed the original terminal resume")
+            self.tm("resize-window", "-t", target, "-x", "80", "-y", "50")
+            self.slash(sid, "/permissions")
+            workspace = r"(?m)^\s*[›>]?\s*(\d+)\.\s+(?:Ask for approval|Workspace|Default)\b"
+            _, _, picker = self.wait(sid, "native picker offers workspace access",
+                                     lambda s,t,p: re.search(workspace, p))
+            option = re.search(workspace, picker)[1]
+            self.tm("send-keys", "-t", target, option, "Enter")
+            self.wait(sid, "terminal sends the person's permission choice for A", lambda *_:
+                      any(f.get("method") == "thread/settings/update" for f in requests()))
+            self.reserve_turn()
+            self.calls += 1
+            self.submit_in_pane(sid, "Use no tools. Reply exactly PERSON_FINISHED and end your turn.")
+            finished, _, _ = self.completed(sid, "PERSON_FINISHED")
+            if finished["codex_thread_id"] != thread:
+                raise AssertionError("the person's turn completed in a different conversation")
+            context = next(row["payload"] for row in reversed(self.history(finished)) if row["type"] == "turn_context")
+            policy = context["sandbox_policy"]["type"], context["approval_policy"]
+            self.slash(sid, "/side")
+            self.wait(sid, "side composer is focused", lambda s,t,p: "Side from main thread" in p)
+            self.tm("send-keys", "-t", target, "C-c")
+            self.wait(sid, "terminal returned to A", lambda s,t,p:
+                      s.get("codex_thread_id") == thread and "Side from main thread" not in p and "PERSON_FINISHED" in p)
+            self.slash(sid, "/status")
+            _, _, status = self.wait(sid, "A reports its permissions after side chat closes",
+                                     lambda s,t,p: thread in p and "Permissions:" in p)
+            permissions = next(line.strip() for line in status.splitlines() if "Permissions:" in line)
+            methods = [f["method"] for f in requests()]
+            after_choice = methods[methods.index("thread/settings/update"):]
+            if "turn/start" not in after_choice or self.guard.request(op="poll", pid=recorder) is not None:
+                raise Inconclusive("missing terminal capture through the end of the control")
+            self.mark(assertion="A keeps the person's workspace choice through a turn and side chat",
+                      passed="thread/resume" not in after_choice and policy == ("workspace-write", "on-request")
+                      and "Workspace (Ask for approval)" in permissions, thread=thread,
+                      methods_after_choice=after_choice, sandbox=policy[0], approval=policy[1], native_status=permissions)
 
         def takeover_superseded(self):
             """A person wakes an unwatched worker during the crown's deferred start."""

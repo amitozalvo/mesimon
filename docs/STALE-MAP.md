@@ -61598,3 +61598,42 @@ check changed. The recorded terminal frame and board snapshot satisfy the
 revised side-composer check. The workspace unit run passed 5,092 tests with
 99 ignored. All 66 provider, startup-recovery and archive-reclaim e2es passed
 under the test supervisor on their first run.
+
+## A resumed Codex seat's side chat keeps the column permissions (T-1804, 2026-12-08)
+
+An ephemeral `thread/fork` can take a person's turn. The resumed terminal's
+relay now carries each explicit column axis on that fork. Ephemeral starts
+for titles and predictions keep their native settings. The existing rules
+for inherited axes, `turn/start` and `thread/settings/update` still apply.
+
+The new socket test first ran against the previous relay. Its upstream
+WebSocket received `permissions: :workspace` and `approvalPolicy: on-request`
+for the ephemeral fork. Its rerun in `cargo ut` received `sandbox: read-only`
+and `approvalPolicy: never` with the same request ID and ephemeral flag.
+
+Both live controls used Codex CLI 0.173.0 and gpt-6.2-astra high, each on
+its own disposable board. Capture IDs refer to `target/rig/codex/`.
+
+- Side chat, `20261208T101536Z-6d2a7ddd`, one run. The column was
+  read-only/never and the home was workspace-write/on-request. After the
+  side chat answered `SIDE_FINISHED`, its focused status card identified
+  session `01a25527-7645-7902-b212-aa7643b3f0fe` and showed
+  `Permissions: Read Only (never)`. The rig checks that card directly,
+  including that its ID differs from all three foreground conversations.
+  This measurement works without a persisted side rollout.
+- Native permission choice, `20261208T101628Z-1bb05fea`. In conversation A
+  (`01a25527-a52f-74c3-a21f-6121d4e35188`), the person selected
+  “Ask for approval” with `/permissions`. The terminal sent
+  `thread/settings/update` with `:workspace` and `on-request`. The next
+  completed turn recorded workspace-write/on-request. A side chat then opened
+  and closed. A's status still read `Workspace (Ask for approval)`. The
+  terminal recorder observed the initial resume and zero further resumes of A
+  between the settings update and the final status check. The initial control
+  (`20261208T101514Z-a5c16d09`) stopped before the picker because the
+  recorder connected to the parked generation's socket. The rerun above took
+  the resumed terminal's socket from its actual argv.
+
+Workspace units passed (5,093 passed, 99 ignored). All 66 provider,
+startup-recovery and archive-reclaim e2es passed on the first run. The 43
+offline Codex rig tests passed initially and on the rerun after correcting
+the recorder. Both live boards and the failed control passed fixture cleanup.

@@ -641,7 +641,7 @@ fn verify_upstream_listener(path: &Path) -> Result<()> {
 /// A remote Codex terminal rejects permission overrides on its resume CLI.
 /// The server still needs every launch flag. The terminal takes the remaining
 /// flags. Carry the explicit column defaults whenever that terminal starts,
-/// resumes or forks a non-ephemeral conversation.
+/// resumes or forks a person's conversation, including a temporary side chat.
 struct NativeLaunch<'a> {
     flags: Vec<&'a String>,
     resume_permissions: serde_json::Map<String, Value>,
@@ -673,13 +673,12 @@ impl<'a> NativeLaunch<'a> {
     }
 
     fn apply_permissions(&self, frame: &mut Value) -> bool {
-        if self.resume_permissions.is_empty()
-            || frame["params"]["ephemeral"] == true
-            || !matches!(
-                frame["method"].as_str(),
-                Some("thread/start" | "thread/resume" | "thread/fork")
-            )
-        {
+        let conversation = match frame["method"].as_str() {
+            Some("thread/fork") => true,
+            Some("thread/start" | "thread/resume") => frame["params"]["ephemeral"] != true,
+            _ => false,
+        };
+        if self.resume_permissions.is_empty() || !conversation {
             return false;
         }
         let Some(params) = frame["params"].as_object_mut() else { return false };
@@ -2149,7 +2148,6 @@ mod tests {
             ("turn/start", false),
             ("thread/start", true),
             ("thread/resume", true),
-            ("thread/fork", true),
         ] {
             let request =
                 json!({"method":method,"params":{"ephemeral":ephemeral,"permissions":"profile"}});
@@ -2965,6 +2963,17 @@ mod tests {
             forwarded_on_resumed_seat(request, true),
             json!({"id":10,"method":"thread/fork","params":{
                 "threadId":"main","sandbox":"read-only","approvalPolicy":"never"}})
+        );
+    }
+
+    #[test]
+    fn relay_forwards_column_permissions_on_ephemeral_fork() {
+        let request = json!({"id":11,"method":"thread/fork","params":{
+            "threadId":"main","ephemeral":true,"permissions":":workspace","approvalPolicy":"on-request"}});
+        assert_eq!(
+            forwarded_on_resumed_seat(request, true),
+            json!({"id":11,"method":"thread/fork","params":{
+                "threadId":"main","ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}})
         );
     }
 
