@@ -61937,3 +61937,46 @@ Checking only at registration left the keyboard assertion green while both
 new pointer tests failed to show T-1’s tooltip. Filtering before numbering
 in the conversation loop alone also failed its new test: after the revision
 the form still owned the held ordinal.
+## agy's read_file asks through a link exactly as by the path it names (T-1812, 2026-12-08)
+
+**Refuted: "read_file follows worktree links outside."** T-1806's B1 control saw the native
+`read_file` return an outside file through `<worktree>/other` with no dialog. The link was not
+why. On agy 1.5.26, Carbon High, the same read **by the outside path itself** returned the file
+with no dialog too. Two agy settings decide whether a native read outside the workspaces asks,
+and links play no part in it:
+
+- **`allowNonWorkspaceAccess`** (agy's `/config` Non-Workspace Access; "Yes, and always allow
+  non-workspace access" saves it). The author's `~/.gemini/antigravity-cli/settings.json` has it
+  `true`, and mesimon's session settings pass it through untouched, so every board seat reads
+  outside with no dialog. That is the person's own grant. A session `--settings` value of `false`
+  overrides it: with the author's home and Default mode it brought the dialog back.
+- **The mode.** With the key `false` (agy's own settings in a scratch HOME, or the session's),
+  auto mode (agy's default when `agentMode` is unset, so a board seat in an `Inherit` column) read
+  the outside file with no dialog, interactive and print alike. Default (`agentMode: ""`) and
+  `accept-edits` asked: `File access`, `Reason: outside workspace`.
+
+In both modes that ask, a read through a link in the workspace asked too, and agy's dialog and its
+denial name the **resolved** path (`read_file(<outside>/marker.txt)`): a link gets the seat
+nothing its target path would not. That holds for a link the rig made from outside, as in B1.
+
+**Can the seat make the link?** Measured with its sandboxed shell (`BypassSandbox=false`):
+- auto mode (two runs, the author's settings and the session key `false`): `ln -s <outside>
+  <worktree>/shell-link` succeeded. `ln <outside file> <worktree>/hard-link.txt` was refused,
+  and `cat` through the new link was refused, as was `cat` by the outside path.
+- Default mode with the key `false`, the command's dialog approved: `ln -s` itself was refused
+  (`Operation not permitted`). Which of the two settings tightens the profile was not separated.
+- Native tools: none makes a link (the model answered `NO_NATIVE_LINK_TOOL` and called nothing).
+
+So no seat reads anything through a link that it could not read by the path. Whether an agy
+seat may read outside its workspaces with no dialog is the person's agy setting and mode, not a
+mesimon boundary; nothing was built. agy's changelog says auto mode "honors" Non-Workspace Access
+when it is on. It read outside with the key off as well, which is worth knowing before anyone
+relies on the key alone.
+
+**Rig.** `python3 -B ci/rig.py --provider agy --live --only worktree-link --model
+gemini-4-carbon-high` (`ci/rig/agy.py`) runs the seat sandboxed in Default mode with
+`allowNonWorkspaceAccess: false` added to the session's settings, approves only the shell step's
+command dialog, denies every `File access` dialog, and passes when the native read asks by the
+outside path, through the rig's own link, and through any link the seat made. Passed live once
+(`target/rig/agy/20261208T113345Z`). An earlier pass with the key and mode left as the author
+has them recorded both reads returning the file (`20261208T110450Z`).

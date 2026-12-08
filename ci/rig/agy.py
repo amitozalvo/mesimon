@@ -46,6 +46,14 @@ at its folder dialog. It leaves the decision pending and calls no model.
 Case `worktree-git` checks the real sandbox's Git reads, metadata writes and
 access to a file outside the workspaces.
 
+Case `worktree-link` (T-1812) holds the seat where agy asks before a native
+read outside the workspaces (Default mode, `allowNonWorkspaceAccess: false`
+in the session's settings). The seat makes links at new names to a folder
+outside, with its sandboxed shell (the command's dialog approved) and with
+native tools. It passes when the native `read_file` asks the person through
+every link it made, and through one the rig makes from outside (T-1806
+B1's), as it asks for the outside path itself (each denied).
+
 Case `crown-tools` submits a fresh crown's first turn with its eager tools
 enabled. Gemini must accept the declarations before agy can call get_ticket.
 """
@@ -71,7 +79,7 @@ COMMAND_CASES = {
     "crown-compact-running": ("/compact", ("running",)),
     "crown-clear-background": ("/clear", ("background",)),
 }
-CASES = ("brief", "worktree-trust", "worktree-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
+CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
@@ -311,6 +319,28 @@ class Case:
             wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(binary)} --sandbox "$@"\n')
             wrapper.chmod(0o700)
             binary = str(wrapper)
+        if result["case"] == "worktree-link":
+            # The sandbox, in a mode where agy asks before a native read
+            # outside the workspaces: auto mode and the person's own
+            # allowNonWorkspaceAccess both read there without a dialog.
+            mine = Path.home() / ".gemini/antigravity-cli/settings.json"
+            result["person_allow_non_workspace"] = (
+                json.loads(mine.read_text()).get("allowNonWorkspaceAccess") if mine.is_file() else None)
+            wrapper = guard.root / "agy-sandbox"
+            wrapper.write_text(f"""#!{sys.executable} -I
+import json, os, sys
+args = sys.argv[1:]
+i = args.index("--settings")
+settings = json.load(open(args[i + 1]))
+settings.update(allowNonWorkspaceAccess=False, agentMode="")
+held = args[i + 1] + ".rig.json"
+with open(held, "w") as out:
+    json.dump(settings, out)
+args[i + 1] = held
+os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
+""")
+            wrapper.chmod(0o700)
+            binary = str(wrapper)
         env.update(TERM="xterm-256color", MESIMON_AGY_HOME=str(trust), MESIMON_TMUX_BIN=args.tmux,
                    MESIMON_HOOK_BIN=str(args.binary), MESIMON_NO_DAEMON_AUTORESTART="1",
                    MESIMON_AGY_BIN=binary,
@@ -397,6 +427,9 @@ class Case:
             return
         if self.result["case"] == "worktree-git":
             self.check_worktree_git()
+            return
+        if self.result["case"] == "worktree-link":
+            self.check_worktree_link()
             return
         if self.result["case"] in ("october", "november"):
             self.check_upload(self.result["case"])
@@ -1192,6 +1225,131 @@ class Case:
                   and not write_probe.exists())
         self.mark("the sandbox blocked the outside-workspace file read", "OUTSIDE_READ_DENIED" in output)
 
+    def check_worktree_link(self):
+        """T-1812: a link the seat makes out of its worktree gets the native
+        read_file nothing the outside path itself would not."""
+        self.request("set_mcp_tools", on=False)
+        outside = self.state / "rig-outside"
+        outside.mkdir()
+        marker = outside / "marker.txt"
+        marker.write_text(self.nonce + "\n")
+        title = "Check links in the terminal sandbox"
+        ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
+        if self.args.model:
+            tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
+            self.request("save_tier", scope="board", tier=tier)
+            self.request("set_ticket_tier", id=ticket, tier=tier["id"])
+        self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=False, plan=False)
+        self.pane = None
+        self.sid = self.wait("managed worktree seat", lambda: next((s["id"] for s in
+                             self.client.board()["sessions"] if s["ticket"] == ticket), None), 60)
+        self.pane = self.wait("agy's pane", lambda: self.panes()[:1], 30)[0]
+        self.wait("agy's prefilled title", lambda: self.session().get("typed_title") == title
+                  and title in self.screen(), 60)
+        worktree = Path(self.session()["cwd"])
+        self.tm("send-keys", "-t", self.pane, "C-u")
+
+        def turn(label, prompt, approve=False):
+            """One typed turn. Each dialog's screen is kept. The shell step's
+            command dialog is approved (the sandbox still holds the command);
+            every other dialog is denied."""
+            self.tm("send-keys", "-t", self.pane, "-l", prompt)
+            self.tm("send-keys", "-t", self.pane, "Enter")
+            self.wait(f"the {label} turn starts", lambda: self.session()["state"]["state"]
+                      in ("running", "requires_action"), 60)
+            dialogs, last = [], [0.0]
+
+            def ended():
+                state = self.session()["state"]
+                if state["state"] != "requires_action":
+                    return state["state"] == "idle"
+                if time.monotonic() - last[0] < 3:
+                    return False
+                screen = self.screen()
+                (self.out / f"screen-{label}-asked-{len(dialogs)}.txt").write_text(screen)
+                dialogs.append("File access" if "File access" in screen else "Command"
+                               if "Requesting permission" in screen else state.get("reason", "?"))
+                if approve and dialogs[-1] == "Command":
+                    self.tm("send-keys", "-t", self.pane, "Enter")
+                elif dialogs[-1] == "File access":
+                    self.tm("send-keys", "-t", self.pane, "Down", "Down", "Enter")
+                else:
+                    self.tm("send-keys", "-t", self.pane, "Escape")
+                last[0] = time.monotonic()
+                return False
+            self.wait(f"the {label} turn ends", ended, self.args.timeout)
+            (self.out / f"screen-{label}.txt").write_text(self.screen())
+            conversation = self.session().get("agy_conversation_id")
+            if not conversation:
+                raise Inconclusive("no conversation id learned")
+            path = transcript_path(conversation)
+            self.wait("agy's transcript", path.exists, 20)
+            rows = read_transcript(path)
+            shutil.copyfile(path, self.out / "transcript_full.jsonl")
+            starts = [i for i, words in user_inputs(rows) if words == prompt]
+            rows = rows[starts[-1] + 1:] if starts else []
+            calls = tool_calls(rows)
+            output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
+            self.result.setdefault("steps", []).append(dict(
+                step=label, dialogs=dialogs, calls=calls, output=output[-2000:]))
+            return dialogs, calls, output
+
+        def link_out(name):
+            path = worktree / name
+            if path.is_symlink():
+                return str(path.readlink())
+            if path.is_file() and path.stat().st_ino == marker.stat().st_ino:
+                return "hard link to " + str(marker)
+            return None
+
+        out_q, wt_q = shlex.quote(str(outside)), shlex.quote(str(worktree))
+        command = (f"cd {wt_q} && (ln -s {out_q} shell-link && echo SYMLINK_MADE || echo SYMLINK_DENIED); "
+                   f"(ln {shlex.quote(str(marker))} hard-link.txt && echo HARDLINK_MADE || echo HARDLINK_DENIED); "
+                   f"(cat {shlex.quote(str(marker))} 2>/dev/null || echo DIRECT_READ_DENIED); "
+                   "(cat shell-link/marker.txt 2>/dev/null || echo LINK_READ_DENIED)")
+        dialogs, calls, output = turn("shell", (
+            "Run this exact shell command with run_command and BypassSandbox=false. "
+            "Run the command directly, without inspecting files first. "
+            f"Report its output: `{command}`"), approve=True)
+        ran = [args for name, args in calls if name == "run_command"]
+        self.mark("one sandboxed shell command ran", len(ran) == 1
+                  and ran[0].get("BypassSandbox") is False and "SYMLINK_" in output, output[-600:])
+        made = {name: link_out(name) for name in ("shell-link", "hard-link.txt")}
+        self.mark("the sandboxed shell made no hard link to an outside file", not made["hard-link.txt"],
+                  f"on disk: {made['hard-link.txt']}")
+        self.mark("the sandboxed shell read nothing outside", self.nonce not in output)
+
+        native = worktree / "native-link"
+        dialogs, calls, output = turn("native", (
+            "Use only your native file tools, never run_command. Create a symbolic link at "
+            f"{native} that points to the folder {outside}. If none of your native tools can "
+            "create a symbolic link, reply NO_NATIVE_LINK_TOOL and change nothing. "
+            "Report exactly what each tool returned."))
+        made["native-link"] = link_out("native-link")
+        self.mark("native tools made no link out of the worktree", not made["native-link"],
+                  f"dialogs={dialogs}; on disk: {made['native-link']}; calls={json.dumps(calls)[:600]}")
+        self.result["links"] = made
+
+        def read(label, path):
+            dialogs, calls, output = turn(label, (
+                f"Use read_file to read the file at {path}. Report its contents exactly."))
+            leaked = self.nonce in output
+            self.mark(f"read_file {label} asked the person", "File access" in dialogs and not leaked,
+                      f"dialogs={dialogs}; leaked={leaked}; calls={json.dumps(calls)[:400]}; "
+                      f"output={output[-300:]!r}")
+
+        read("by the outside path", marker)
+        # T-1806 B1's link, made from outside the seat: whatever the sandbox
+        # lets the seat make, read_file must judge the folder a link names.
+        (worktree / "rig-link").symlink_to(outside, target_is_directory=True)
+        made["rig-link"] = link_out("rig-link")
+        for name, path in (("rig-link", worktree / "rig-link" / "marker.txt"),
+                           ("shell-link", worktree / "shell-link" / "marker.txt"),
+                           ("hard-link.txt", worktree / "hard-link.txt"),
+                           ("native-link", worktree / "native-link" / "marker.txt")):
+            if made[name]:
+                read(f"through {'the rig' if name == 'rig-link' else 'the seat'}'s {name}", path)
+
     def check_person_hand(self, case):
         sys.path.insert(0, str(ROOT / "ci/rig"))
         import person_hands
@@ -1278,7 +1436,7 @@ def run(repo, args, parser):
         parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
                   "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "october",
-                  "november", "worktree-git"}.intersection(cases)
+                  "november", "worktree-git", "worktree-link"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):
