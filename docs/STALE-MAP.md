@@ -61790,12 +61790,13 @@ one space (`one_line`) over the whole copy, options and link included, so `1. A\
 reaches the crown as `1. A2. B` and an option `Keep  both` reads `Keep both`.
 
 **The page.** `PersonHand.parts` carries a typed ask's reason, why and link apart, and both
-`conversation()` and `hand_rows()` lay them through `ui/ticket/hand_words.rs`. The reason is
-bold in the needs-you ink and drawn by the `why`'s renderer, so its links and backticked
-commands are marked and its text crosses the cell scrub; only a reason the renderer leaves no
-words of (`---`, a thematic break) is drawn as its `scrub_cells` text, and the reader gets it
-backslash-escaped so it reads the same there. The `why` renders as Markdown (`Newline::Space`)
-in the page's own ink. A hand the person is not on is its reason alone (D3). The selected or
+`conversation()` and `hand_rows()` lay them through `ui/ticket/hand_words.rs`. The reason and
+the link line are drawn exactly as main draws a hand's words in that path (round 4, the owner's
+"Go as Fable says"): `hand_words::lay` takes the path's own drawing as a closure (`Main`), so
+`hand_rows` wraps and marks them with `style_plain_links` in the needs-you ink, and the
+conversation renders them with `render_all` and `ink_message`. A reason of `---` reads `---` on
+the page, and the reader gets it backslash-escaped so it reads the same there. The `why` is the
+only new drawing: Markdown (`Newline::Space`) in the page's own ink. A hand the person is not on is its reason alone (D3). The selected or
 read hand shows at most four `why` rows (D1), fewer where the room is short, none where the room
 holds only the head, the reason, the hint and the link row: `fit` measures `app.answers.room`
 against those and the open sheet's rows, so the link row is never cut off under the hint. The
@@ -61807,25 +61808,31 @@ of a wrapped choice is reachable. The board's own `∙` replaces the proposal's 
 message's stamp carries each hand's fold and its reason, `why` and link apart (a line moved from
 the `why` to the link joins to the same text).
 
-**Page stops.** On the page, `^n` stops on a typed ask's reason links and its own link row
-(`hand_words::stops`), never on a link inside its `why`, drawn or folded: those are the reader's
-(Tab, then `^n`). Nothing on the page has to decide whether a `why` link is on screen, so no
-hidden address is ever Enter's. A stop's row is the reason's row that holds it, else the link
-row. `page_selected` lets go of a pick whose link is no longer a stop (its hand folded to its
-reason), never moving it to another.
+**Links.** Where a link is and whether it is drawn are main's code, untouched: the list
+(`message_scoped_links`, `page_links` over the sanitized reason), its order, `row_of` placement,
+and what a held pick does when a hand is revised or folded. The ticket adds one rule,
+`hand_words::is_page_stop`, decided from the source text and never from the screen: on a typed
+hand a link is a page stop only where it is one of its reason's links, or of its link line while
+the hand is open; a link found only in the `why` (shown or folded), or in the link line of a hand
+folded to its reason, is walked in the reader (Tab, then `^n`). Both paths apply it as one
+`retain` on main's list. Main's own weaknesses stay main's (T-1798's research, not merged):
+`row_of` places a stop on the first drawn row holding its spelling, so a link line whose address
+also appears in a drawn `why` row is placed on that row.
 
-**Differences from the approved proposal** (round 3, the owner's decision):
+**Differences from the approved proposal:**
 1. A URL, path or command inside the visible `why` rows is not a `^n` stop on the page; Tab, then
    `^n`, walks it in the reader. The proposal walked visible links on the page.
 2. Inside the open answer sheet the hint is not always kept: in a small room (80×24, several hands
    or many choices) the words and the hint scroll away under the head, as the words do on main.
+3. The reason is main's drawing, not bold and not Markdown.
 
-**Refuted in review.** Deciding which `why` links are drawn, first by matching a link's first
-characters on drawn rows, then by finding the pick style the renderer gives a laid occurrence:
-each had inputs where it was wrong (a clipped fenced line's `~` wears the pick style; link
-ordinals shifted when a revision added a folded link). Pinning the hand's words above a
-scrolling sheet: it took the rows a wrapped choice needs. A plain-text reason: it skipped the cell
-scrub and link marking. All three are gone.
+**Refuted in review.** Three rounds of the ticket's own link code: deciding which `why` links are
+drawn by matching a link's first characters on drawn rows, then by the pick style the renderer
+gives a laid occurrence, then a hand-specific stop list with its own row finder and a
+`page_selected` release of a pick its fold hid. Each had inputs where it was wrong, and the owner
+dropped all of it for main's code plus the one source-text rule. A Markdown reason (marked
+commands, rule `---` vanishing) went with it. Pinning the hand's words above a scrolling sheet: it
+took the rows a wrapped choice needs.
 
 **Tab.** `tab` on a NEEDS YOU row (open, answered or lowered) and in every step of the open
 sheet (choose, note, reply, clarify, change) opens the read-only reader on the hand's whole

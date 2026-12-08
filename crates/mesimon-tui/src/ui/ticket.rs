@@ -3297,8 +3297,12 @@ fn conversation_body(
     let picked = picked.or_else(|| lit.as_ref().map(|h| h.id.clone()));
     // How much of each typed ask is laid (T-1786): the reason alone, or the
     // rows the room leaves the one the person is on.
-    let fold_of =
-        |h: &crate::transcript::PersonHand| hand_fold(app, rec.ticket, h, picked.as_deref(), width);
+    let conv_rows = |s: &str| {
+        crate::rich::render_all(&crate::peek::reply_source(s), width, theme, Newline::Break)
+    };
+    let fold_of = |h: &crate::transcript::PersonHand| {
+        hand_fold(app, rec.ticket, h, picked.as_deref(), width, &conv_rows)
+    };
     let folds: Vec<_> = t.person_hands().iter().map(fold_of).collect();
     let stamp = crate::text::hash64((
         (key, &folds),
@@ -3346,8 +3350,22 @@ fn conversation_body(
             // A typed ask lays its own words and inks (T-1786).
             let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
             let body = if let Some((fold, parts)) = words {
-                let ink = hand_ink(theme, m.hand.unwrap_or(crate::transcript::Raise::Board));
-                hand_words::lay(parts, body_width, theme, ink, fold, selected_found)
+                // Its reason and link line as any message's words are drawn.
+                let main = |s: &str| -> Vec<Line<'static>> {
+                    let clean = crate::peek::reply_source(s);
+                    let mut rows = if clean.is_empty() {
+                        Vec::new()
+                    } else if let Some(sel) = selected_found {
+                        crate::rich::render_all_with_link(&clean, body_width, theme, newline, sel)
+                    } else {
+                        crate::rich::render_all(&clean, body_width, theme, newline)
+                    };
+                    for line in &mut rows {
+                        ink_message(theme, m, line);
+                    }
+                    rows
+                };
+                hand_words::lay(parts, body_width, theme, fold, selected_found, &main)
             } else if t.is_rename(m) {
                 rename_rows(&crate::peek::sanitize(text), width)
             } else if let Some(events) = m.crown.as_ref().and_then(|c| c.wake.as_deref()) {
@@ -3413,16 +3431,10 @@ fn conversation_body(
         let stamp = (size, body_width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let (finished, keys) = finish(m, text, body_width, newline, fold, None);
-            // A typed ask's page stops are its reason's links and its link
-            // row (T-1786): a link inside its `why` is the reader's.
-            let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
-            let scoped = match words {
-                Some((fold, parts)) => hand_words::stops(parts, fold)
-                    .into_iter()
-                    .map(|link| crate::transcript::ScopedLink { link, scope_key: None })
-                    .collect(),
-                None => crate::transcript::message_scoped_links(t, m),
-            };
+            let mut scoped = crate::transcript::message_scoped_links(t, m);
+            if let Some((fold, parts)) = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref())) {
+                scoped.retain(|s| hand_words::is_page_stop(parts, fold, &s.link.target));
+            }
             let (found, link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
             let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
@@ -3436,11 +3448,6 @@ fn conversation_body(
                         })
                     {
                         None
-                    } else if let Some((fold, parts)) = words {
-                        let spelling = source.spelling();
-                        Some(hand_words::stop_row(
-                            &finished, parts, body_width, theme, fold, &spelling,
-                        ))
                     } else {
                         Some(row_of(&finished, &source.spelling()))
                     }
@@ -4086,6 +4093,7 @@ fn hand_fold(
     h: &crate::transcript::PersonHand,
     picked: Option<&str>,
     width: usize,
+    main: hand_words::Main,
 ) -> Option<hand_words::Fold> {
     let parts = h.parts.as_ref()?;
     let on = !h.id.is_empty()
@@ -4094,7 +4102,7 @@ fn hand_fold(
     if !on {
         return Some(hand_words::Fold::Reason);
     }
-    let fixed = hand_words::fixed_rows(parts, width, &app.theme);
+    let fixed = hand_words::fixed_rows(parts, main);
     let below = answers::sheet_lines(app, &h.id, width);
     Some(hand_words::Fold::Open(hand_words::fit(app.answers.room.get(), fixed, below)))
 }
@@ -4162,47 +4170,47 @@ fn hand_rows(
             } else {
                 rows.push(guttered(head));
             }
-            let body_at = rows.len();
-            // A typed ask's reason in the needs-you ink, its `why` folded
-            // in the body's (T-1786); its page stops are its reason's links
-            // and its link row, the `why`'s the reader's.
-            let fold = hand_fold(app, ticket, h, picked, width);
+            let clean = crate::peek::sanitize(&h.reason);
+            let mut found = app.page_links(ticket, &clean);
+            // A typed ask's reason and link line as any hand's, its `why`
+            // folded between them in the body's ink (T-1786).
+            let plain = |line: &str| crate::peek::wrap(line, width.max(8), usize::MAX);
+            let fold = hand_fold(app, ticket, h, picked, width, &|line: &str| {
+                plain(line).into_iter().map(Line::from).collect()
+            });
             let words = fold.zip(h.parts.as_ref());
-            let found = match words {
-                Some((fold, parts)) => app.resolve_links(
-                    ticket,
-                    &hand_words::stops(parts, fold),
-                    std::path::Path::is_file,
-                ),
-                None => app.page_links(ticket, &crate::peek::sanitize(&h.reason)),
-            };
-            let lay = |sel: Option<&mesimon_core::links::Found>| -> Vec<Line<'static>> {
-                let words = fold.zip(h.parts.as_ref()).map(|(fold, parts)| {
-                    hand_words::lay(parts, width.max(8), theme, ink, fold, sel)
-                });
-                match words {
-                    Some(rows) => rows
-                        .into_iter()
-                        .map(|mut l| {
-                            l.spans.insert(0, Span::raw(GUTTER));
-                            l
-                        })
-                        .collect(),
-                    None => crate::peek::wrap(&h.reason, width.max(8), usize::MAX)
-                        .into_iter()
-                        .map(|row| {
-                            let mut spans = vec![Span::raw(GUTTER)];
-                            spans.extend(crate::rich::style_plain_links(&row, ink, sel));
-                            Line::from(spans)
-                        })
-                        .collect(),
-                }
-            };
+            if let Some((fold, parts)) = words {
+                found.retain(|(source, _)| hand_words::is_page_stop(parts, fold, source));
+            }
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
                 .map(|(f, _)| f);
-            let mut body_lines = lay(sel_source);
+            let body_at = rows.len();
+            // A typed ask's question, reason and link are a line each
+            // (T-1607); with its sheet open it folds to the question.
+            let line = |line: &str| -> Vec<Line<'static>> {
+                plain(line)
+                    .into_iter()
+                    .map(|row| Line::from(crate::rich::style_plain_links(&row, ink, sel_source)))
+                    .collect()
+            };
+            let words = match words {
+                Some((fold, parts)) => {
+                    hand_words::lay(parts, width.max(8), theme, fold, sel_source, &line)
+                }
+                None => {
+                    let words = h.reason.clone();
+                    words.split(if h.typed { '\n' } else { '\u{0}' }).flat_map(line).collect()
+                }
+            };
+            let mut body_lines: Vec<Line<'static>> = words
+                .into_iter()
+                .map(|mut l| {
+                    l.spans.insert(0, Span::raw(GUTTER));
+                    l
+                })
+                .collect();
             // A folded setup proposal's closing line (T-1573 S3).
             if let Some(words) = answers::change_trailer(app, &h.id) {
                 body_lines
@@ -4212,18 +4220,7 @@ fn hand_rows(
                 answers::lit_body(app, l, &mut body_lines);
             }
             for (j, (source, link)) in found.iter().enumerate() {
-                let spelling = source.spelling();
-                let r = match words {
-                    Some((fold, parts)) => hand_words::stop_row(
-                        &body_lines,
-                        parts,
-                        width.max(8),
-                        theme,
-                        fold,
-                        &spelling,
-                    ),
-                    None => row_of(&body_lines, &spelling),
-                };
+                let r = row_of(&body_lines, &source.spelling());
                 doc_links.push(crate::app::PageLink {
                     row: body_at + r,
                     at: ((0, idx), j),

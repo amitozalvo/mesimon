@@ -138,7 +138,6 @@ fn only_the_reason_wears_the_needs_you_ink() {
         // The rail cuts its copy of the reason before these words.
         let reason = ink_of(&buf, "add your tester");
         assert_eq!(reason.fg, attn, "{size:?}");
-        assert!(reason.add_modifier.contains(Modifier::BOLD), "{reason:?}");
         let why = ink_of(&buf, "store accepted");
         assert_ne!(why.fg, attn, "{size:?}: the why is no alarm");
         assert!(ink_of(&buf, "not retry it").add_modifier.contains(Modifier::BOLD), "**…** kept");
@@ -602,11 +601,10 @@ fn a_short_room_keeps_the_link_row_and_every_choice() {
     assert!(p.text().contains("❯ Clarify"), "Clarify after them: {}", p.text());
 }
 
-/// Review round 2, 7: the reason is drawn by the `why`'s renderer, so a
-/// wrapped address and a backticked command are stops, and a box-drawing
-/// character crosses the cell scrub.
+/// Review round 2, 7: the reason is drawn as main draws a hand's reason, so
+/// a wrapped address and a backticked command are its stops, by main's code.
 #[test]
-fn a_reasons_links_are_stops_and_its_text_is_scrubbed() {
+fn a_reasons_links_are_stops() {
     let url = format!("https://site.example/{}", "z".repeat(95));
     for (reason, stop) in [
         (format!("Read {url}"), url.as_str()),
@@ -616,11 +614,6 @@ fn a_reasons_links_are_stops_and_its_text_is_scrubbed() {
         let mut p = Page::new(snapshot(vec![h]), (80, 24));
         assert_eq!(walked(&mut p), [stop], "{reason}");
     }
-    let h = hand("r", "Approve \u{2500} build", json!({"kind":"step","why":"Why."}), 1);
-    let p = Page::new(snapshot(vec![h]), (80, 24));
-    let lines = p.lines();
-    let reason = &lines[row(&lines, "▎ Approve")];
-    assert!(!reason.contains('\u{2500}'), "{reason}");
 }
 
 /// The verifier's row 6: a reason the renderer leaves no words of is its

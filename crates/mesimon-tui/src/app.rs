@@ -8533,7 +8533,7 @@ impl App {
 
     /// Link candidates resolved against the live board: the ones that lead
     /// somewhere, each with the candidate it came from.
-    pub(crate) fn resolve_links(
+    fn resolve_links(
         &self,
         ticket: ulid::Ulid,
         links: &[mesimon_core::links::Link],
@@ -8614,19 +8614,6 @@ impl App {
             *held = None;
         }
         let (_, at) = held.as_ref()?;
-        // A pick whose link the layout no longer draws anywhere (a hand's
-        // words folded to fewer rows, T-1786) is let go, never moved.
-        let gone = {
-            let v = self.preview.view.get();
-            let doc = self.page_doc.borrow();
-            doc.as_ref()
-                .filter(|d| Some(d.key) == v.key)
-                .is_some_and(|d| !d.links.iter().any(|l| l.at == *at))
-        };
-        if gone {
-            *held = None;
-            return None;
-        }
         self.page_visible(false, |mut on| {
             Iterator::find(&mut on, |(_, l)| l.at == *at).map(|(i, l)| (i, l.clone()))
         })

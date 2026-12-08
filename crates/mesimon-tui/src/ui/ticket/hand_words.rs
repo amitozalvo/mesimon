@@ -1,9 +1,10 @@
-//! A typed ask's words on the ticket page (T-1786): its reason in the
-//! needs-you ink, its `why` as Markdown in the body's, folded to the rows
-//! the room has, and its link. The whole of it is the reader's (`Tab`).
+//! A typed ask's words on the ticket page (T-1786): its reason and its
+//! link drawn by the page's own code, as for any hand, and its `why` as
+//! Markdown in the body's ink, folded to the rows the room has. The whole of
+//! it is the reader's (`Tab`). Where a link is, and whether it is drawn, is
+//! the page's code, untouched: this module adds one rule, `is_page_stop`.
 use crate::rich::Newline;
 use crate::transcript::AskParts;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// The most `why` rows the selected hand shows before `tab more` (D1).
@@ -17,6 +18,9 @@ pub(crate) enum Fold {
     /// Its reason, at most this many `why` rows, and its link.
     Open(usize),
 }
+
+/// A line of a hand (its reason, its link) drawn as the page draws it.
+pub(crate) type Main<'a> = &'a dyn Fn(&str) -> Vec<Line<'static>>;
 
 fn render(
     src: &str,
@@ -34,83 +38,28 @@ fn render(
     }
 }
 
-/// The reason's rows in `ink`, bold: the one line of the hand that is the
-/// person's to act on (D2). Drawn as the `why` is, so its links and commands
-/// are marked and its text crosses the cell scrub; a reason the renderer
-/// leaves no words of (`---`, a thematic break) is drawn as its scrubbed
-/// text instead (T-1786).
-fn reason_rows(
+/// How many rows the open hand's reason and link take, as `main` draws
+/// them: the room left for its `why` is measured against them.
+pub(crate) fn fixed_rows(parts: &AskParts, main: Main) -> usize {
+    main(&parts.reason).len() + parts.url.as_deref().map_or(0, |u| main(u).len())
+}
+
+/// T-1786's one link rule, decided from the source text, never from the
+/// screen: a typed hand's link is a page stop only where it is one of its
+/// reason's links, or of its link line while the hand is open. A link found
+/// only in what the fold leaves out (the `why`, shown or folded, and the
+/// link line of a hand folded to its reason) is walked in the reader.
+pub(crate) fn is_page_stop(
     parts: &AskParts,
-    width: usize,
-    theme: &crate::theme::Theme,
-    ink: Style,
-    selected: Option<&mesimon_core::links::Found>,
-) -> Vec<Line<'static>> {
-    let ink = ink.add_modifier(Modifier::BOLD);
-    let mut rows = render(&parts.reason, width, theme, selected);
-    if rows.iter().all(blank) {
-        let plain = mesimon_core::text::scrub_cells(&parts.reason, true);
-        rows = crate::peek::wrap(&plain, width, usize::MAX).into_iter().map(Line::from).collect();
-    }
-    for row in &mut rows {
-        for s in &mut row.spans {
-            s.style = s.style.patch(ink);
-        }
-    }
-    rows
-}
-
-/// How many rows the open hand's reason and link take at `width`: the room
-/// left for its `why` is measured against them.
-pub(crate) fn fixed_rows(parts: &AskParts, width: usize, theme: &crate::theme::Theme) -> usize {
-    reason_rows(parts, width, theme, Style::default(), None).len()
-        + parts.url.as_deref().map_or(0, |u| render(u, width, theme, None).len())
-}
-
-/// A typed ask's page stops (`^n`), once each (T-1786): its reason's links
-/// and its link where the fold draws it. A link inside the `why`, shown or
-/// folded, is the reader's to walk, never the page's.
-pub(crate) fn stops(parts: &AskParts, fold: Fold) -> Vec<mesimon_core::links::Link> {
-    let mut text = crate::peek::reply_source(&parts.reason);
-    if let (Fold::Open(_), Some(url)) = (fold, parts.url.as_deref()) {
-        text.push('\n');
-        text.push_str(url);
-    }
-    let mut seen = std::collections::HashSet::new();
-    mesimon_core::links::extract(&text)
-        .into_iter()
-        .filter(|l| seen.insert(l.target.clone()))
-        .collect()
-}
-
-/// The row of `rows` (as `lay` laid them, guttered or not) a stop of
-/// `stops` is drawn on: the reason's row that holds its spelling (or its
-/// first dozen characters, where the wrap split it), else the link row.
-pub(crate) fn stop_row(
-    rows: &[Line<'static>],
-    parts: &AskParts,
-    width: usize,
-    theme: &crate::theme::Theme,
     fold: Fold,
-    spelling: &str,
-) -> usize {
-    let reason = reason_rows(parts, width, theme, Style::default(), None).len().min(rows.len());
-    let text = mesimon_core::text::scrub_cells(spelling, true);
-    let head: String = text.chars().take(12).collect();
-    let find = |needle: &str| {
-        rows[..reason].iter().position(|line| {
-            let row: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            row.contains(needle)
-        })
+    target: &mesimon_core::links::Found,
+) -> bool {
+    let holds = |s: &str| {
+        mesimon_core::links::extract(&crate::peek::reply_source(s))
+            .iter()
+            .any(|l| l.target == *target)
     };
-    let url = match (fold, parts.url.as_deref()) {
-        (Fold::Open(_), Some(u)) => {
-            let laid = lay(parts, width, theme, Style::default(), fold, None).len();
-            Some(laid.saturating_sub(render(u, width, theme, None).len()))
-        }
-        _ => None,
-    };
-    find(&text).or_else(|| find(&head)).or(url).unwrap_or(0)
+    holds(&parts.reason) || matches!(fold, Fold::Open(_)) && parts.url.as_deref().is_some_and(holds)
 }
 
 /// The `why` rows `room` leaves an open hand under its head, its reason, its
@@ -124,20 +73,21 @@ pub(crate) fn fit(room: usize, fixed: usize, below: usize) -> usize {
     room.saturating_sub(1 + fixed + 1 + below).min(WHY_ROWS)
 }
 
-/// `parts` laid at `width` for `fold`, unguttered. The `why` keeps the
-/// page's own ink and its Markdown; a cut ends in `~` with a dim
-/// `+ N more rows ∙ tab more` under it. `Open(n)` is `n` rows and the
-/// hint's: a `why` that fits in both whole is drawn whole, no hint (up to
-/// `WHY_ROWS`), as the hint is only ever there for rows it cut.
+/// `parts` laid at `width` for `fold`, unguttered: the reason and the link
+/// line as `main` draws them, the `why` between them in the page's own ink
+/// and its Markdown; a cut ends in `~` with a dim `+ N more rows ∙ tab
+/// more` under it. `Open(n)` is `n` rows and the hint's: a `why` that fits
+/// in both whole is drawn whole, no hint (up to `WHY_ROWS`), as the hint is
+/// only ever there for rows it cut.
 pub(crate) fn lay(
     parts: &AskParts,
     width: usize,
     theme: &crate::theme::Theme,
-    ink: Style,
     fold: Fold,
     selected: Option<&mesimon_core::links::Found>,
+    main: Main,
 ) -> Vec<Line<'static>> {
-    let mut rows = reason_rows(parts, width, theme, ink, selected);
+    let mut rows = main(&parts.reason);
     let Fold::Open(most) = fold else { return rows };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
@@ -155,7 +105,7 @@ pub(crate) fn lay(
         rows.push(Line::from(Span::styled(more_words(hidden), theme.dim2())));
     }
     if let Some(url) = parts.url.as_deref() {
-        rows.extend(render(url, width, theme, selected));
+        rows.extend(main(url));
     }
     rows
 }
@@ -174,6 +124,7 @@ pub(crate) fn more_words(hidden: usize) -> String {
 mod tests {
     use super::*;
     use crate::theme::{Flavor, Profile, Theme};
+    use ratatui::style::Style;
 
     fn theme() -> Theme {
         Theme::new(Flavor::Graphite, Profile::TrueColor)
@@ -187,10 +138,15 @@ mod tests {
         AskParts { reason: "Pick a lock mode".into(), why: why.into(), url: None }
     }
 
+    /// The page's plain drawing of a line, inked.
+    fn plain(ink: Style) -> impl Fn(&str) -> Vec<Line<'static>> {
+        move |s: &str| vec![Line::from(Span::styled(s.to_string(), ink))]
+    }
+
     #[test]
     fn a_folded_why_is_cut_by_rows_with_the_cut_mark_and_the_hint() {
         let why = "Choose lock mode:\n\n- strict: every write waits\n- loose: reads skip it\n- off\n- auto";
-        let laid = lay(&parts(why), 40, &theme(), Style::default(), Fold::Open(3), None);
+        let laid = lay(&parts(why), 40, &theme(), Fold::Open(3), None, &plain(Style::default()));
         let rows = text(&laid);
         assert_eq!(rows[0], "Pick a lock mode");
         // Cut by rows, not by paragraph: the options under a one-line lead-in show.
@@ -205,29 +161,28 @@ mod tests {
             &parts("One.\n\nTwo.\n\nThree."),
             40,
             &theme(),
-            Style::default(),
             Fold::Open(2),
             None,
+            &plain(Style::default()),
         );
         assert_eq!(text(&laid), ["Pick a lock mode", "One.~", "+ 4 more rows ∙ tab more"]);
     }
 
     #[test]
     fn a_why_that_fits_has_no_cut_and_no_hint_and_an_unopened_hand_is_its_reason() {
-        let laid = lay(&parts("Short."), 40, &theme(), Style::default(), Fold::Open(4), None);
+        let laid =
+            lay(&parts("Short."), 40, &theme(), Fold::Open(4), None, &plain(Style::default()));
         assert_eq!(text(&laid), ["Pick a lock mode", "Short."]);
-        let folded = lay(&parts("Short."), 40, &theme(), Style::default(), Fold::Reason, None);
+        let folded =
+            lay(&parts("Short."), 40, &theme(), Fold::Reason, None, &plain(Style::default()));
         assert_eq!(text(&folded), ["Pick a lock mode"]);
     }
 
     #[test]
-    fn the_reason_alone_wears_the_ink_bold() {
+    fn the_why_never_wears_the_reasons_ink() {
         let ink = Style::default().fg(ratatui::style::Color::Rgb(242, 165, 49));
-        let laid = lay(&parts("Body **words**."), 40, &theme(), ink, Fold::Open(4), None);
-        assert!(laid[0]
-            .spans
-            .iter()
-            .all(|s| s.style.fg == ink.fg && s.style.add_modifier.contains(Modifier::BOLD)));
+        let laid = lay(&parts("Body **words**."), 40, &theme(), Fold::Open(4), None, &plain(ink));
+        assert!(laid[0].spans.iter().all(|s| s.style.fg == ink.fg));
         assert!(laid[1].spans.iter().all(|s| s.style.fg != ink.fg), "{:?}", laid[1]);
     }
 
@@ -240,5 +195,25 @@ mod tests {
         assert_eq!(fit(6, 2, 0), 2);
         assert_eq!(fit(4, 2, 0), 0, "the hint and the link row before any why row");
         assert_eq!(fit(3, 2, 5), 0);
+    }
+
+    #[test]
+    fn a_link_only_in_the_why_or_a_folded_link_line_is_no_page_stop() {
+        use mesimon_core::links::Found;
+        let p = AskParts {
+            reason: "Read https://a.example/r and run `cargo check`".into(),
+            why: "See https://b.example/w and https://a.example/r.".into(),
+            url: Some("https://c.example/u".into()),
+        };
+        let url = |u: &str| Found::Url(u.into());
+        let open = Fold::Open(4);
+        assert!(
+            is_page_stop(&p, open, &url("https://a.example/r")),
+            "the reason's, also in the why"
+        );
+        assert!(is_page_stop(&p, open, &Found::Command("cargo check".into())));
+        assert!(!is_page_stop(&p, open, &url("https://b.example/w")), "the why's alone");
+        assert!(is_page_stop(&p, open, &url("https://c.example/u")), "the link line, open");
+        assert!(!is_page_stop(&p, Fold::Reason, &url("https://c.example/u")), "folded away");
     }
 }
