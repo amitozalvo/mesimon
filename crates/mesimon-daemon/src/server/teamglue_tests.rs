@@ -5802,6 +5802,7 @@ fn control_copy(hosts: Vec<mesimon_core::team::SharedControlHost>) -> SharedObje
 // ---- newer schemas and the floor build (T-1772 S0) -------------------------
 
 const PRESENCE_4: &[u8] = br#"{"schema":4,"object":{"kind":"run_presence","entries":[]}}"#;
+const LATER_5: &[u8] = br#"{"schema":5,"object":{"kind":"later","n":5}}"#;
 
 impl Bed {
     /// A restart: a fresh team context over what the last one saved.
@@ -5817,6 +5818,42 @@ impl Bed {
 
     fn saved(&self) -> TeamState {
         TeamState::load(&self.d.paths.team_file()).unwrap().unwrap()
+    }
+
+    fn signed_in(mut self) -> Self {
+        self.d.team.device.as_mut().unwrap().credential =
+            Some(mesimon_team::wire::Credential::generate());
+        self
+    }
+
+    /// The relay answering the last `Sync` asked: the records of `log` past
+    /// its cursor up to `upto`, the board's head being `head`.
+    fn serve(&mut self, log: &[StoredRecord], upto: u64, head: u64) {
+        let after = self
+            .requests()
+            .into_iter()
+            .rev()
+            .find_map(|(t, r)| match r {
+                Request::Sync { after, .. } if t == Tag::Sync => Some(after),
+                _ => None,
+            })
+            .expect("a Sync was asked");
+        let records = log.iter().filter(|r| r.seq > after && r.seq <= upto).cloned().collect();
+        self.answer(Tag::Sync, Ok(Wire::Records { records, next: upto, more: upto < head }));
+    }
+
+    fn asked_sync(&mut self) -> Vec<u64> {
+        self.requests()
+            .into_iter()
+            .filter_map(|(_, r)| match r {
+                Request::Sync { after, .. } => Some(after),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn notified(&self) -> bool {
+        self.d.notices.iter().any(|n| n.kind == "team_schema")
     }
 }
 
@@ -5845,16 +5882,19 @@ fn newer_records_never_pause_sync() {
     }
     assert_eq!(objects.len(), 2001, "distinct objects");
     let t = ulid::Ulid::new();
+    let mut five = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, LATER_5);
+    five.seq = seq + 1;
     let mut after = b.record(t, 1, 0, ticket("after the newer ones"));
-    after.seq = seq + 1;
-    b.answer(Tag::Sync, page(vec![after], seq + 1, false));
+    after.seq = seq + 2;
+    seq += 1;
+    b.answer(Tag::Sync, page(vec![five, after], seq + 1, false));
     assert!(b.state().pending_records.is_empty(), "{}", b.state().pending_records.len());
     assert!(!b.d.team.retention_full);
     assert!(b.d.team.error.is_none(), "{:?}", b.d.team.error);
     assert_eq!(b.d.board.ticket(t).unwrap().title, "after the newer ones");
     let saved = b.saved();
     assert_eq!(saved.cursor, seq + 1);
-    assert_eq!(saved.newer_skipped, BTreeSet::from([4]));
+    assert_eq!(saved.newer_skipped, BTreeSet::from([4, 5]), "each schema as it came");
     assert!(saved.pending_records.is_empty());
 }
 
@@ -5897,84 +5937,6 @@ fn a_record_found_newer_on_retry_leaves_pending_in_the_same_save() {
     b.restart();
     assert!(b.state().pending_records.is_empty());
     assert_eq!(b.state().newer_skipped, BTreeSet::from([4]));
-}
-
-/// A build that reads a skipped schema reads the board again from the
-/// start, once: the rewind and what is left are one save, a restart
-/// mid-read resumes where it was, and a schema still too new stays for
-/// the build that reads it. `{3, 4}` on reader 3 stands for an upgrade.
-#[test]
-fn an_upgrade_reads_again_once_per_skipped_schema() {
-    let mut b = Bed::new().sharing();
-    {
-        let state = b.d.team.state.as_mut().unwrap();
-        state.cursor = 50;
-        state.newer_skipped = BTreeSet::from([3, 4]);
-    }
-    assert!(b.d.team_save());
-    b.restart();
-    b.d.team_reread_skipped();
-    let saved = b.saved();
-    assert_eq!((saved.cursor, saved.newer_skipped.clone()), (0, BTreeSet::from([4])));
-    b.requests();
-    b.answer_head(130);
-    assert!(
-        b.requests()
-            .iter()
-            .any(|(t, r)| *t == Tag::Sync && matches!(r, Request::Sync { after: 0, .. })),
-        "the read starts again from the first record"
-    );
-    // The page: a current head this build reads, and a newer one again.
-    let t = ulid::Ulid::new();
-    let mut head = b.record(t, 2, 0, ticket("the current head"));
-    head.seq = 60;
-    let mut newer = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, PRESENCE_4);
-    newer.seq = 120;
-    b.answer(Tag::Sync, Ok(Wire::Records { records: vec![head, newer], next: 120, more: true }));
-    assert_eq!(b.d.board.ticket(t).unwrap().title, "the current head");
-    let saved = b.saved();
-    assert_eq!((saved.cursor, saved.newer_skipped.clone()), (120, BTreeSet::from([4])));
-
-    // A restart mid-read resumes from its page, no second rewind.
-    b.restart();
-    b.d.team_reread_skipped();
-    b.requests();
-    b.answer_head(130);
-    let syncs: Vec<u64> = b
-        .requests()
-        .into_iter()
-        .filter_map(|(_, r)| match r {
-            Request::Sync { after, .. } => Some(after),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(syncs, vec![120]);
-    b.answer(Tag::Sync, Ok(Wire::Records { records: Vec::new(), next: 130, more: false }));
-
-    // Caught up, a restart rewinds nothing; 4 waits for a reader of 4.
-    b.restart();
-    b.d.team_reread_skipped();
-    let saved = b.saved();
-    assert_eq!((saved.cursor, saved.newer_skipped), (130, BTreeSet::from([4])));
-}
-
-/// The rewind is one save or none: a failed write leaves the cursor and
-/// the skipped schemas as they were, in memory and on disk.
-#[test]
-fn a_failed_rewind_save_changes_nothing() {
-    let mut b = Bed::new().sharing();
-    {
-        let state = b.d.team.state.as_mut().unwrap();
-        state.cursor = 50;
-        state.newer_skipped = BTreeSet::from([3, 4]);
-    }
-    assert!(b.d.team_save());
-    block(&b.d.paths.team_file());
-    b.d.team_reread_skipped();
-    assert_eq!((b.state().cursor, b.state().newer_skipped.clone()), (50, BTreeSet::from([3, 4])));
-    unblock(&b.d.paths.team_file());
-    let saved = b.saved();
-    assert_eq!((saved.cursor, saved.newer_skipped), (50, BTreeSet::from([3, 4])));
 }
 
 /// A joined board has no sessions here for a crown to run: the desk
@@ -6033,4 +5995,116 @@ fn an_unknown_kind_published_here_is_never_tombstoned() {
     assert!(outbox.contains(&gone.as_str()), "the gone ticket's tombstone: {outbox:?}");
     assert!(!outbox.contains(&run.as_str()), "{outbox:?}");
     assert!(b.state().published.contains_key(&run));
+}
+
+/// The real startup reads again from the start, once per skipped schema
+/// this build reads, and the relay serves what the old cursor could not
+/// reach (a current head at 20, below cursor 50). A restart mid-read
+/// resumes from its page; caught up, a restart rewinds nothing. `{3, 4}`
+/// on reader 3 stands for an upgrade; 4 and 5 arrive through ingress.
+#[test]
+fn an_upgrade_reads_again_once_per_skipped_schema() {
+    let mut b = Bed::new().sharing();
+    let t = ulid::Ulid::new();
+    let mut head = b.record(t, 2, 0, ticket("the current head"));
+    head.seq = 20;
+    let mut four = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, PRESENCE_4);
+    four.seq = 40;
+    let mut five = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, LATER_5);
+    five.seq = 45;
+    let log = [head, four, five];
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.cursor = 50;
+        state.newer_skipped = BTreeSet::from([3, 4]);
+    }
+    assert!(b.d.team_save());
+    b.restart();
+    b.d.team_resume();
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped), (0, BTreeSet::from([4])));
+    b.requests();
+    b.answer_head(50);
+    // The first page, to the head at 20 alone.
+    b.serve(&log, 20, 50);
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "the current head");
+    assert_eq!(b.saved().cursor, 20);
+
+    // A restart mid-read resumes from its page, no second rewind.
+    b.restart();
+    b.d.team_resume();
+    assert_eq!(b.saved().cursor, 20);
+    b.requests();
+    b.answer_head(50);
+    b.serve(&log, 50, 50);
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped), (50, BTreeSet::from([4, 5])));
+
+    // Caught up, a restart rewinds nothing; 4 and 5 wait for their readers.
+    b.restart();
+    b.d.team_resume();
+    assert_eq!(b.saved().cursor, 50);
+    b.requests();
+    b.answer_head(50);
+    assert!(b.asked_sync().is_empty(), "nothing read again");
+}
+
+/// A rewind whose save failed at startup changes nothing then, and is
+/// decided again on the next ordinary pull once the file is writable: the
+/// head at 20 is read without another restart.
+#[test]
+fn a_failed_rewind_save_is_decided_again_on_a_pull() {
+    let mut b = Bed::new().sharing().signed_in();
+    let t = ulid::Ulid::new();
+    let mut head = b.record(t, 2, 0, ticket("the current head"));
+    head.seq = 20;
+    let log = [head];
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.cursor = 50;
+        state.newer_skipped = BTreeSet::from([3]);
+    }
+    assert!(b.d.team_save());
+    b.restart();
+    block(&b.d.paths.team_file());
+    b.d.team_resume();
+    assert_eq!((b.state().cursor, b.state().newer_skipped.clone()), (50, BTreeSet::from([3])));
+    unblock(&b.d.paths.team_file());
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped), (50, BTreeSet::from([3])));
+    // Storage is back; an ordinary save writes the old pair.
+    assert!(b.d.team_save());
+    b.requests();
+    b.d.ticks = 10_000;
+    b.d.team.last_pull = 0;
+    b.d.team_tick();
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped), (0, BTreeSet::new()));
+    assert!(b.requests().iter().any(|(t, _)| *t == Tag::Head), "the pull goes on");
+    b.answer_head(50);
+    b.serve(&log, 50, 50);
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "the current head");
+}
+
+/// What this build cannot read still asks for the update after a restart:
+/// the records are not kept, so nothing else raises the notice again. A
+/// schema it reads asks for nothing.
+#[test]
+fn the_update_notice_returns_on_restart() {
+    let mut b = Bed::new().sharing();
+    let mut four = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, PRESENCE_4);
+    four.seq = 3;
+    b.answer(Tag::Sync, Ok(Wire::Records { records: vec![four], next: 3, more: false }));
+    assert!(b.notified());
+    b.restart();
+    b.d.notices.clear();
+    b.d.team_resume();
+    assert!(b.notified(), "asked again at startup");
+
+    let mut b = Bed::new().sharing();
+    b.d.team.state.as_mut().unwrap().newer_skipped = BTreeSet::from([3]);
+    assert!(b.d.team_save());
+    b.restart();
+    b.d.team_resume();
+    assert!(!b.notified(), "a schema this build reads is read, not asked about");
 }

@@ -62273,9 +62273,11 @@ Refuted, with reasons. **Coalescing held-back revisions** (Carbon, adopted in th
 replacing in place reorders authors around a permanent taint decision, erases the epoch
 evidence a key recovery searches for, can drop the last copy that verifies, and complicates
 publication recovery and quota arithmetic; the separate newer area alone removes the pause.
-**A store of newer records** (Final Take, Astra): the relay keeps one current record per object
-and a read from 0 serves each head, so a store recovers nothing the re-read does not and only
-adds caps, eviction and a handoff back into pending. **Carbon's cohort gate**: an old build
+**A store of newer records** (Final Take, Astra) was left out as adding caps, eviction and a
+handoff back into pending; the claim that it recovers nothing the re-read does not is **wrong**
+(Astra's code review, finding 1): a reader that saw revision 1 of a newer-schema object, which
+by its upgrade has a revision 2 it still cannot read, would recover revision 1 from a store and
+nothing from the re-read. Whether S0 keeps that gap is the person's decision, open. **Carbon's cohort gate**: an old build
 redeems a new invite; owner decision 1 takes no gate. **The 64 KiB record cap**: it is
 `MAX_RECORD_BYTES = 256 KiB` (`mesimon-team/src/crypto.rs`), what the relay enforces.
 
@@ -62301,3 +62303,31 @@ Verified: `cargo ut` (5,177 passed, no golden moved); `team_full_sync_e2e::` and
 `team_adversarial_e2e::` under `ci/test-run.py`, each green on its only run. Each new test
 failed with its fix taken out. The full workspace suite is owed after merge (`team.json` gains a
 field; `server.rs` changes outside its tests).
+
+### Astra's code review of `df463460..1c893ed8` (HOLD): findings 2–4 fixed, 1 to the person
+
+- **A failed rewind save is decided again on a pull.** A startup whose rewind save failed left
+  the old cursor and markers, the next ordinary save wrote them back, and every equal-head poll
+  read as caught up until another start. `team_tick` now runs `team_reread_skipped` before each
+  pull's `Head` (a no-op once nothing is due). `a_failed_rewind_save_is_decided_again_on_a_pull`
+  drives a blocked save, a recovered file and a real tick, then reads a head at sequence 20.
+- **The update notice comes back on restart.** With no record kept, nothing raised
+  `team_schema` again after a restart. Startup now raises it while a saved marker is past this
+  build's reader, and not for one it reads. `the_update_notice_returns_on_restart`.
+- **The schema ceiling fails the build.** `min_schema` goes through `WriteSchema::at::<N>()`,
+  whose inline `const` assertion checks `N <= RECORD_SCHEMA` at compile time in every profile;
+  the field is private to its module, so no arm builds one otherwise. A doctest pair (one
+  compiles, one `compile_fail`) pins it; `cargo ut` does not run doctests, so it is run as
+  `cargo test -p mesimon-core --doc team::write_schema`. A scratch arm written at 4 fails a
+  release build.
+- **Startup is a function the tests drive.** `team_start` reads the device and state files,
+  then calls `team_resume`, the rest of startup. `an_upgrade_reads_again_once_per_skipped_schema`
+  now drives `team_resume` and serves pages as asked (a head at 20 below cursor 50), and
+  receives schemas 4 and 5 through ingress, so a hard-coded marker fails it.
+- **For S2's rollback:** an in-flight incoming publication of a newer kind, as well as the unsent
+  typed outbox. `team_skip_newer` drops an exact pending entry even with `publication: Some`,
+  and its saved floor would then refuse the refetched head at equal revision: preserve that
+  intent, or show S2 never makes one for a newer kind.
+
+Verified: `cargo ut` (5,178 passed); the doctests; both team e2e files under `ci/test-run.py`,
+each green on its only run; each new or changed test failed with its fix taken out.

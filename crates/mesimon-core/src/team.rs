@@ -44,6 +44,39 @@ pub const SEAT_CONTROL_READER: u32 = 4;
 pub const CROWN_DOC_MAX_BYTES: usize = 32_768;
 const _: () = assert!(CROWN_DOC_MAX_BYTES == crate::board::NOTE_MAX_BYTES);
 
+pub use write_schema::WriteSchema;
+
+mod write_schema {
+    use super::RECORD_SCHEMA;
+
+    /// A kind's write schema, made only by [`WriteSchema::at`], whose check
+    /// runs when the build compiles (T-1772): a kind written at a schema its
+    /// own build cannot read back fails the build, release included.
+    ///
+    /// ```
+    /// use mesimon_core::team::{WriteSchema, RECORD_SCHEMA};
+    /// assert_eq!(WriteSchema::at::<{ RECORD_SCHEMA }>().get(), RECORD_SCHEMA);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use mesimon_core::team::{WriteSchema, RECORD_SCHEMA};
+    /// let _ = WriteSchema::at::<{ RECORD_SCHEMA + 1 }>();
+    /// ```
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct WriteSchema(u32);
+
+    impl WriteSchema {
+        pub const fn at<const N: u32>() -> Self {
+            const { assert!(N <= RECORD_SCHEMA, "a kind written past what its build reads") };
+            WriteSchema(N)
+        }
+
+        pub const fn get(self) -> u32 {
+            self.0
+        }
+    }
+}
+
 /// A sealed record's plaintext read schema first (T-1612): the envelope
 /// parses whatever the object is, so a record from a newer build is known
 /// by its schema before its object, whose kinds this build may not have,
@@ -203,8 +236,13 @@ impl SharedObject {
     /// reader that can read it. Every kind here is 3; a kind a later build
     /// adds takes its own number, so a reader below it skips only that kind
     /// and every other record keeps its bytes. No wildcard: a new kind does
-    /// not compile without one.
+    /// not compile without one, nor with a number past [`RECORD_SCHEMA`]
+    /// ([`WriteSchema::at`]), in every profile.
     pub const fn min_schema(&self) -> u32 {
+        self.write_schema().get()
+    }
+
+    const fn write_schema(&self) -> WriteSchema {
         match self {
             SharedObject::Ticket(_)
             | SharedObject::Note(_)
@@ -217,7 +255,7 @@ impl SharedObject {
             | SharedObject::SeatCrownDoc(_)
             | SharedObject::SeatHands(_)
             | SharedObject::SeatPresence(_)
-            | SharedObject::SeatControl(_) => 3,
+            | SharedObject::SeatControl(_) => WriteSchema::at::<3>(),
         }
     }
     /// Sealed under the seat key: the seat plane less its vault.
@@ -789,9 +827,7 @@ pub struct RecordBody {
 impl RecordBody {
     /// Stamped with its kind's schema, not the reader's (T-1772).
     pub fn new(object: SharedObject) -> Self {
-        let schema = object.min_schema();
-        debug_assert!(schema <= RECORD_SCHEMA, "a kind this build cannot read back");
-        Self { schema, object }
+        Self { schema: object.min_schema(), object }
     }
 }
 

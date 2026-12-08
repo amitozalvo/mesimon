@@ -501,6 +501,12 @@ impl Daemon {
                 );
             }
         }
+        self.team_resume();
+    }
+
+    /// Startup past reading the identity and the sharing state from disk:
+    /// what a fresh daemon does with them before its first pull.
+    fn team_resume(&mut self) {
         if let Some(state) = &mut self.team.state {
             if state.is_owner() && state.verified_owner.is_none() {
                 state.verified_members.clear();
@@ -522,6 +528,16 @@ impl Daemon {
         }
         self.team_backfill_note_tickets();
         self.team_reread_skipped();
+        // What this build still cannot read asks again for the update: the
+        // records themselves are not kept, so no retry raises it (T-1772).
+        if self
+            .team
+            .state
+            .as_ref()
+            .is_some_and(|s| s.newer_skipped.iter().any(|schema| *schema > RECORD_SCHEMA))
+        {
+            self.team_schema_notice();
+        }
         // The saved taint first (T-1636, A-M4): a ticket landed below, and
         // every start it replays, runs under the policy the state keeps.
         self.team_reconcile_taint();
@@ -1162,6 +1178,9 @@ impl Daemon {
             && !self.team.inflight.contains(&Tag::Head)
             && !self.team.inflight.contains(&Tag::Sync)
         {
+            // A rewind whose save failed at startup is decided again on each
+            // pull until it lands (T-1772): a no-op once nothing is due.
+            self.team_reread_skipped();
             self.team.last_pull = ticks;
             self.team.call(Tag::Head, Request::Head { board });
         }
@@ -2586,11 +2605,22 @@ impl Daemon {
         self.team.state_dirty = true;
     }
 
+    /// The board holds what a newer build wrote: the person is asked to
+    /// update.
+    fn team_schema_notice(&mut self) {
+        self.notices.retain(|n| n.kind != "team_schema");
+        self.notices.push(Notice::new(
+            "team_schema",
+            "a teammate runs a newer mesimon; update to see their changes",
+        ));
+    }
+
     /// At startup, once per skipped schema this build now reads (T-1772):
     /// the board is read again from the start, which serves each object's
     /// current head. The cursor and what is left to read again are saved
     /// together, so a restart mid-read resumes without a second rewind; a
-    /// schema still too new stays for the build that reads it.
+    /// schema still too new stays for the build that reads it. A save that
+    /// fails changes neither, and the next pull decides again.
     fn team_reread_skipped(&mut self) {
         let Some(state) = self.team.state.as_mut() else { return };
         let due: Vec<u32> =
@@ -2957,11 +2987,7 @@ impl Daemon {
         let body = match parse_record(&plaintext) {
             Ok(ParsedRecord::Current(body)) => body,
             Ok(ParsedRecord::Newer { schema }) => {
-                self.notices.retain(|n| n.kind != "team_schema");
-                self.notices.push(Notice::new(
-                    "team_schema",
-                    "a teammate runs a newer mesimon; update to see their changes",
-                ));
+                self.team_schema_notice();
                 return ApplyOutcome::Newer(schema);
             }
             Err(_) => {
