@@ -26,13 +26,13 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
+            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
-         "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
+         "rollout-cost": 2, "crown-hand-stop": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
          **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
@@ -40,18 +40,18 @@ LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
+         "crown-clear", "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
 WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
-            "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300}
+            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000}
+               "crown-hand-stop": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -1579,6 +1579,36 @@ def adapter(base):
             if any(r.get("kind") == "crown_wake" and r.get("worker") == ticket for r in self.feed()[mark:]):
                 raise AssertionError("the board woke the crown again for the idle worker")
             self.mark(assertion="the restart look leaves the finish the crown heard silent", passed=True)
+
+        def crown_clear(self):
+            ticket = self.request("create_ticket", column="TODO", workspace="worktree",
+                                  title="Reply exactly RIG_CLEAR_READY.")["id"]
+            key = self.board_ticket(ticket)["short_key"]
+            self.crown_seat()
+            self.ask(self.crown_sid, f"Start {key} in its worktree. Leave it idle after it replies.")
+            sid = self.until("worker started", lambda b: self.worker_started(b, key, ticket))["id"]
+            self.completed(sid, "RIG_CLEAR_READY")
+            old = self.seat(self.client.board(), sid)["codex_thread_id"]
+            def crown_idle():
+                self.until("crown has finished processing the worker wake", lambda b:
+                           self.turn_ended(self.seat(b, self.crown_sid))
+                           and not self.seat(b, self.crown_sid).get("pending_submit"), steady=16)
+            crown_idle()
+            self.ask(self.crown_sid, f"Use ask_agent on {key} with exact text /clear at idle. "
+                     "After it is taken ask it to reply exactly RIG_CROWN_CLEAR. Leave it idle.")
+            self.completed(sid, "RIG_CROWN_CLEAR")
+            current = self.seat(self.client.board(), sid)["codex_thread_id"]
+            assert old != current
+            asks = [r["ask"] for r in self.feed() if r.get("cmd") == "ask_agent_sent" and r.get("ticket") == ticket]
+            assert len(asks) == 2 and any(r.get("ask") == f"{asks[0]} taken" for r in self.feed())
+            self.slash(sid, "/clear")
+            self.until("person cleared the standing seat", lambda b:
+                       self.seat(b, sid).get("codex_thread_id") not in (None, current))
+            crown_idle()
+            self.ask(self.crown_sid, f"Use ask_agent on {key} asking it to reply exactly RIG_PERSON_CLEAR.")
+            self.completed(sid, "RIG_PERSON_CLEAR")
+            assert not any(r.get("ticket") == ticket and r.get("cmd") == "sleep_agent" for r in self.feed())
+            self.mark(assertion="both cleared conversations accepted the next ask", passed=True)
 
         def crown_compact(self):
             title = "Reply exactly RIG_COMPACT_READY. Do not write files."

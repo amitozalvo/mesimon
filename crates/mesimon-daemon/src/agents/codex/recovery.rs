@@ -103,9 +103,14 @@ pub(super) fn rollout_missing(path: &str) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// The ticket brief belongs to a seat that has never worked on the ticket.
+pub fn parked_before_first_turn(paths: &Paths, record: &SessionRecord) -> bool {
+    !record.ticket_read && !record.codex_has_run_turn && parked_on_empty_thread(paths, record)
+}
+
 /// A thread can announce its rollout path and stop before creating it.
 /// An unsuccessful exact wake leaves that identity and path on the record.
-pub fn parked_before_first_turn(paths: &Paths, record: &SessionRecord) -> bool {
+pub fn parked_on_empty_thread(paths: &Paths, record: &SessionRecord) -> bool {
     let sleeping = record.state == SessionState::Sleeping;
     let failed = record.state == (SessionState::Exited { reason: ExitReason::Crashed })
         && record.detail.as_deref() == Some(CODEX_RESUME_FAILED);
@@ -558,35 +563,35 @@ mod tests {
         )
         .unwrap();
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(parked_before_first_turn(&paths, &record));
+        assert!(parked_on_empty_thread(&paths, &record));
         record.state = SessionState::Exited { reason: ExitReason::Crashed };
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         record.detail = Some(CODEX_RESUME_FAILED.into());
-        assert!(parked_before_first_turn(&paths, &record));
+        assert!(parked_on_empty_thread(&paths, &record));
         record.codex_turn_id = Some("already worked".into());
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         record.codex_turn_id = None;
         record.codex_failed_turn = Some("old failure".into());
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         record.codex_failed_turn = None;
         record.codex_turn_number = 1;
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         record.codex_thread_before_first_turn = Some(true);
-        assert!(parked_before_first_turn(&paths, &record));
+        assert!(parked_on_empty_thread(&paths, &record));
         record.codex_turn_number = 0;
         record.codex_thread_before_first_turn = Some(false);
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         record.codex_thread_before_first_turn = None;
         record.provenance = Provenance::Adopted;
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         record.provenance = Provenance::Spawned;
         snapshot.history_path = record.transcript_path.clone();
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
         snapshot.history_path = None;
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
         std::fs::write(rollout, "{}").unwrap();
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
     }
 
     #[test]
@@ -603,28 +608,28 @@ mod tests {
         let config_path = paths.hooks_dir().join(format!("{}.codex.json", record.id));
         super::super::write_json(&config_path, &config).unwrap();
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(parked_before_first_turn(&paths, &record));
+        assert!(parked_on_empty_thread(&paths, &record));
 
         snapshot.turn_number = Some(1);
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
 
         snapshot.thread_before_first_turn = Some(true);
         record.codex_turn_number = 1;
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(parked_before_first_turn(&paths, &record));
+        assert!(parked_on_empty_thread(&paths, &record));
 
         snapshot.thread_before_first_turn = Some(false);
         snapshot.turn_number = Some(0);
         record.codex_turn_number = 0;
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
 
         snapshot.thread_before_first_turn = None;
         config.resume = record.codex_thread_id.clone();
         super::super::write_json(&config_path, &config).unwrap();
         super::super::write_json(&config.snapshot_path, &snapshot).unwrap();
-        assert!(!parked_before_first_turn(&paths, &record));
+        assert!(!parked_on_empty_thread(&paths, &record));
     }
 
     fn fixture_records(root: &Path) -> (Paths, SessionRecord, RuntimeConfig, Snapshot) {

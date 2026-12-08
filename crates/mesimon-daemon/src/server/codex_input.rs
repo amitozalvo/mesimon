@@ -19,7 +19,7 @@ pub(super) struct Seat {
     pub paired_hand_permit: bool,
 }
 
-fn has_dispatch(rec: &SessionRecord) -> bool {
+pub(super) fn has_dispatch(rec: &SessionRecord) -> bool {
     rec.codex_dispatch.is_some()
         || rec.codex_dispatch_start
         || rec.codex_dispatch_since != 0

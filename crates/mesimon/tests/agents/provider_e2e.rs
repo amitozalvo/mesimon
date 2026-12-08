@@ -474,11 +474,15 @@ fn parked_codex_after_switching_from_a_resumed_thread_wakes_fresh() {
     assert_eq!(c.record(id).codex_thread_id, original.codex_thread_id);
     assert_eq!(c.record(id).codex_thread_before_first_turn, Some(false));
 
+    h.control(id, json!({"state":{"state":"running"},"turn_id":"before-clear"}));
+    c.await_state(id, "standing seat ran a turn", |s| *s == SessionState::Running);
     let unused = "unpersisted-thread";
-    h.control(id, json!({"select_thread":unused}));
+    h.control(id, json!({"select_thread":unused,"state":{"state":"idle","stop_reason":"unknown"}}));
     wait_until(Duration::from_secs(10), "the new thread without a rollout", || {
         let rec = c.record(id);
         rec.codex_thread_id.as_deref() == Some(unused)
+            && matches!(rec.state, SessionState::Idle { .. })
+            && !rec.observation_hold
             && rec.codex_thread_before_first_turn == Some(true)
             && rec.transcript_path.is_some_and(|p| !PathBuf::from(p).exists())
     });
@@ -486,10 +490,10 @@ fn parked_codex_after_switching_from_a_resumed_thread_wakes_fresh() {
     wait_until(Duration::from_secs(10), "switched park cleanup", || !c.record(id).codex_stopping);
     let wake = c.request(Command::WakeSession { id });
     assert!(matches!(wake, Response::Spawned { fresh: true, .. }), "{wake:?}");
-    c.await_state(id, "first turn after switched wake", |s| *s == SessionState::Running);
+    h.codex_ready(&mut c, id);
     assert_ne!(c.record(id).codex_thread_id.as_deref(), Some(unused));
     assert!(original_history.is_file());
-    assert_eq!(submits(&h, id), 1);
+    assert!(!c.record(id).pending_submit, "standing seat must not replay its ticket brief");
 }
 
 #[test]
@@ -562,10 +566,12 @@ fn failed_empty_codex_selection_can_retry_on_the_same_seat() {
             let key = c.key_of(ticket);
             let started = c.crown_start(reader, &key, "worktree");
             let Response::AgentStarted {
-                prompt: Some(StartPrompt::Brief), seen: Some(seen), ..
+                prompt: Some(StartPrompt::None), seen: Some(seen), ..
             } = started
             else {
-                panic!("crown retry must report the brief and carry its receipt: {started:?}");
+                panic!(
+                    "standing seat must report no pending brief and carry its receipt: {started:?}"
+                );
             };
             Some((key, seen))
         } else {
@@ -573,16 +579,21 @@ fn failed_empty_codex_selection_can_retry_on_the_same_seat() {
             assert!(matches!(resumed, Response::Spawned { fresh: true, .. }), "{resumed:?}");
             None
         };
-        c.await_state(id, "first turn on recovered seat", |s| *s == SessionState::Running);
+        if crown_retry {
+            h.codex_ready(&mut c, id);
+            assert!(!c.record(id).pending_submit);
+        } else {
+            c.await_state(id, "first brief on an unused seat", |s| *s == SessionState::Running);
+            assert_eq!(submits(&h, id), 1);
+        }
         assert_ne!(c.record(id).codex_thread_id.as_deref(), Some(unused.as_str()));
         assert!(c.record(id).detail.is_none());
-        assert_eq!(submits(&h, id), 1);
         if let Some((key, seen)) = receipt {
             let ask = c.send(
                 Principal::Agent { session: reader },
                 Command::AgentAskTicket {
                     key,
-                    text: "Follow up after the brief.".into(),
+                    text: "Follow up on the standing seat.".into(),
                     seen: Some(seen),
                     plan: false,
                     deliver: mesimon_core::command::Deliver::Idle,
@@ -2081,7 +2092,53 @@ fn a_failed_codex_worker_takes_the_crown_s_ask_and_sleep_agent_parks_it() {
 /// the crown's next words as a bound start on the new thread.
 #[test]
 fn a_crown_s_new_into_a_bound_codex_worker_runs_and_is_taken() {
-    let Some(h) = Fixture::boot("provider-bound-new") else { return };
+    codex_thread_command("/new", ClearRoad::Idle);
+}
+
+#[test]
+fn codex_clear_settles_and_accepts_the_next_crown_ask() {
+    codex_thread_command("/clear", ClearRoad::Idle);
+}
+
+#[test]
+fn codex_noop_slash_releases_its_enter() {
+    codex_thread_command("/status", ClearRoad::Idle);
+}
+
+#[test]
+fn codex_restart_after_clear_enter_releases_the_unconfirmed_ask() {
+    codex_thread_command("/clear", ClearRoad::Restart);
+}
+
+#[test]
+fn codex_running_clear_asked_now_waits_until_idle() {
+    codex_thread_command("/clear", ClearRoad::Working);
+}
+
+#[test]
+fn codex_person_clear_releases_the_waiting_crown_ask_after_the_switch() {
+    codex_thread_command("/clear", ClearRoad::Person);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ClearRoad {
+    Idle,
+    Restart,
+    Working,
+    Person,
+}
+
+fn codex_thread_command(command: &str, road: ClearRoad) {
+    let restart = road == ClearRoad::Restart;
+    let running = road == ClearRoad::Working;
+    let person = road == ClearRoad::Person;
+    let Some(h) = Fixture::boot_configured(
+        "provider-bound-command",
+        false,
+        &[("MESIMON_COMPOSER_WAIT_MS", if restart { "20000" } else { "3000" })],
+    ) else {
+        return;
+    };
     let mut c = h.client();
     select(&mut c, AgentProvider::Codex);
     let crown_ticket = ticket(&mut c, "crown coordinator", None);
@@ -2103,44 +2160,123 @@ fn a_crown_s_new_into_a_bound_codex_worker_runs_and_is_taken() {
     c.await_state(id, "initial brief started", |s| *s == SessionState::Running);
     let bound = json!({
         "state":{"state":"idle","stop_reason":"end_turn"},
-        "bound_input":true,"consume_rpc":true,"codex_new":true
-    });
-    h.control(id, bound);
-    c.await_state(id, "bound worker becomes idle", |s| {
-        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+        "bound_input":true,"consume_rpc":true,"codex_new":true,"local_slash":command != "/new","hold_clear":restart || person
     });
     let before = input(&h, id).len();
     let old_thread = session(&mut c, id).codex_thread_id.unwrap();
 
-    let asked = c.crown_ask(crown_id, "T-2", "/new", mesimon_core::command::Deliver::Idle, None);
-    assert!(matches!(asked, Response::AgentAsked { .. }), "{asked:?}");
-    let entered = h.owner.dir.join(format!("{id}.new-entered"));
-    wait_until(Duration::from_secs(10), "the `/new` pasted, then an Enter of its own", || {
-        entered.exists()
+    if running {
+        let receipt = c.crown_ask(crown_id, "T-2", command, Deliver::Now, None);
+        assert!(matches!(receipt, Response::AgentAsked { .. }), "{receipt:?}");
+        assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "queued");
+    }
+    h.control(id, bound.clone());
+    c.await_state(id, "bound worker becomes idle", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
     });
-    let typed = input(&h, id)[before..].to_string();
-    let (_, after) = typed.split_once("\x1b[200~/new\x1b[201~").expect("pasted");
-    assert!(after.starts_with('\r') || after.starts_with('\n'), "{typed:?}");
-    let chosen = h.owner.dir.join(format!("{id}.new-chosen"));
-    wait_until(Duration::from_secs(10), "the worktree question answered once", || chosen.exists());
-    wait_until(Duration::from_secs(10), "the switch takes the ask", || {
-        c.agent_read(crown_id, "T-2").unwrap().asked.is_some_and(|a| a.status == "taken")
-    });
-    let rec = session(&mut c, id);
-    assert!(!rec.pending_submit);
-    assert_ne!(rec.codex_thread_id.as_deref(), Some(old_thread.as_str()));
-    assert!(!h.owner.dir.join(format!("{id}.rpc")).exists(), "the command never went by the relay");
-    assert_eq!(submits(&h, id), 1, "no turn began");
-    assert_eq!(fed(&h, "codex_new_in_this_checkout", worker), 1);
-
-    // The next words go to the new thread as a bound start.
     let words = "read the ticket again";
-    let next = c.crown_ask(crown_id, "T-2", words, mesimon_core::command::Deliver::Idle, None);
-    assert!(matches!(next, Response::AgentAsked { .. }), "{next:?}");
+    if person {
+        let reply = c.request(Command::PromptSession {
+            ticket: worker,
+            text: command.into(),
+            queued: false,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            recipient: None,
+            resend: false,
+            uploads: vec![],
+        });
+        assert!(matches!(reply, Response::Ok), "{reply:?}");
+        wait_until(Duration::from_secs(6), "clear entered", || {
+            session(&mut c, id).codex_submit_sent
+        });
+        let receipt = c.crown_ask(crown_id, "T-2", words, Deliver::Idle, None);
+        assert!(
+            matches!(receipt, Response::AgentAsked { held_for_person: false, .. }),
+            "{receipt:?}"
+        );
+        assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "queued");
+        // T-1493's receipt said held_for_person=false. The queue still
+        // needs a quiet checkout when the new thread's idle audit arrives.
+        let mut switched = bound;
+        switched["foreground"] = json!("person-cleared");
+        switched["turn_id"] = Value::Null;
+        switched["hold"] = json!(true);
+        h.control(id, switched.clone());
+        wait_until(Duration::from_secs(5), "new thread is under observation", || {
+            let rec = session(&mut c, id);
+            rec.codex_thread_id.as_deref() == Some("person-cleared") && rec.observation_hold
+        });
+        assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "queued");
+        switched["hold"] = json!(false);
+        h.control(id, switched);
+    } else if !running {
+        let asked =
+            c.crown_ask(crown_id, "T-2", command, mesimon_core::command::Deliver::Idle, None);
+        assert!(matches!(asked, Response::AgentAsked { .. }), "{asked:?}");
+    }
+    if command == "/new" {
+        let entered = h.owner.dir.join(format!("{id}.new-entered"));
+        wait_until(Duration::from_secs(10), "the `/new` pasted, then an Enter of its own", || {
+            entered.exists()
+        });
+        let typed = input(&h, id)[before..].to_string();
+        let (_, after) = typed.split_once("\x1b[200~/new\x1b[201~").expect("pasted");
+        assert!(after.starts_with('\r') || after.starts_with('\n'), "{typed:?}");
+        let chosen = h.owner.dir.join(format!("{id}.new-chosen"));
+        wait_until(Duration::from_secs(10), "the worktree question answered once", || {
+            chosen.exists()
+        });
+    }
+    if restart || command == "/status" {
+        let entered = h.owner.dir.join(format!("{id}.slash-entered"));
+        wait_until(Duration::from_secs(10), "slash command entered without a model turn", || {
+            entered.exists()
+        });
+        if restart {
+            wait_until(Duration::from_secs(5), "Enter recorded", || {
+                session(&mut c, id).codex_submit_sent
+            });
+            c = h.restart(&mut c);
+        }
+    }
+    if !person {
+        let taken = !restart && command != "/status";
+        wait_until(Duration::from_secs(12), "slash command settled", || {
+            c.agent_read(crown_id, "T-2")
+                .unwrap()
+                .asked
+                .is_some_and(|a| a.status == if taken { "taken" } else { "unknown" })
+        });
+        let rec = session(&mut c, id);
+        assert!(!rec.pending_submit && !rec.observation_hold);
+        if taken {
+            assert_ne!(rec.codex_thread_id.as_deref(), Some(old_thread.as_str()));
+        }
+        assert!(
+            !h.owner.dir.join(format!("{id}.rpc")).exists(),
+            "the command never went by the relay"
+        );
+        assert_eq!(submits(&h, id), 1, "no turn began");
+        assert_eq!(fed(&h, "codex_new_in_this_checkout", worker), usize::from(command == "/new"));
+
+        // The next words go to the new thread as a bound start.
+        let next = c.crown_ask(crown_id, "T-2", words, mesimon_core::command::Deliver::Idle, None);
+        assert!(matches!(next, Response::AgentAsked { .. }), "{next:?}");
+    }
     let rpc = h.owner.dir.join(format!("{id}.rpc"));
-    wait_until(Duration::from_secs(10), "the next ask by the relay", || rpc.exists());
-    let request: Value =
-        serde_json::from_str(std::fs::read_to_string(&rpc).unwrap().trim()).unwrap();
+    let mut request = Value::Null;
+    wait_until(Duration::from_secs(10), "complete relay request for the follow-up", || {
+        let Some(parsed) =
+            std::fs::read(&rpc).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        else {
+            return false;
+        };
+        request = parsed;
+        true
+    });
     assert_eq!(request["action"]["Start"]["text"], words);
     assert_eq!(request["thread"], session(&mut c, id).codex_thread_id.unwrap());
 }

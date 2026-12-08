@@ -71,6 +71,7 @@ while not stopping:
             thread=instruction['select_thread']
             history=str(root/(thread+'.jsonl'))
             turn=None; rollout_written=False
+        if 'foreground' in instruction: thread=instruction['foreground']
         if 'state' in instruction: state=instruction['state']
         if 'turn_id' in instruction: turn=instruction['turn_id']
         if 'screen' in instruction and instruction.get('hide_ms'):
@@ -150,10 +151,26 @@ while not stopping:
                 pasted=False;pending=pending[6:]
                 if instruction.get('codex_new') and pasted_text==b'/new':
                     new_step='box'; render(NEW_BOX,[6,3])
+                # Codex 0.173 /clear in a worktree goes straight from the
+                # composer to an empty conversation on a new foreground thread.
+                elif instruction.get('local_slash') and pasted_text.startswith(b'/'):
+                    new_step='local'
+                    render('Synthetic provider fixture\r\n› '+pasted_text.decode()+'\r\n\r\n  synthetic-model · /repo',[len(pasted_text)+2,1])
                 continue
             if pending.startswith(b'\x1b') and len(pending)<6: break
             byte,pending=pending[:1],pending[1:]
             if pasted: pasted_text+=byte
+            if byte in (b'\n',b'\r') and not pasted and new_step=='local':
+                new_step=None
+                if pasted_text==b'/clear' and not instruction.get('hold_clear'):
+                    new_threads+=1
+                    thread='synthetic-clear-'+str(new_threads)
+                    turn=None
+                    state={'state':'idle','stop_reason':'unknown'}
+                    sequence+=1
+                (root/(config['session']+'.slash-entered')).write_text(pasted_text.decode())
+                render('Synthetic provider fixture\r\n› \r\nanything the user wants',[2,1])
+                continue
             if byte in (b'\n',b'\r') and not pasted and new_step=='box':
                 new_step='asks'; render(NEW_ASKS,None)
                 (root/(config['session']+'.new-entered')).write_text('1')

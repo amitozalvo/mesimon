@@ -61994,3 +61994,26 @@ their IDs and statuses intact. Both the original and the cold-open frame still s
 three lowered page hands above the final prompt. T-1819 tracks the preview failure.
 The walk note on T-1818 holds both frames. Row 8's instructions now include installing
 the locked Playwright package and its Chromium build in a clean checkout.
+### T-1760 · A Codex slash command can finish without a turn
+
+- In a linked Git worktree, Codex 0.173.0 accepted `/clear` with one Enter.
+  The app-server saw `thread/start`, a new foreground `thread/started`, and
+  the previous thread's unsubscribe. The new conversation had an idle
+  composer at 100% context remaining. Only `/new` asked where to run it.
+- A foreground switch confirms the board's entered `/clear` or `/new` on
+  that pane. Every pasted slash command retains its post-Enter deadline.
+  A real compaction can supply turn evidence. With no receipt, the ask
+  becomes `unknown` and the next ask can proceed once observation is ready.
+  A running worker queues the crown's slash command until idle. Handover
+  releases an orphaned Enter without replaying it.
+- T-1493's crown receipt recorded `held_for_person=false`. A queued ask
+  waited for the checkout to be quiet. Selecting a foreground thread holds
+  observation through the idle audit, and an outstanding local submission
+  can keep that hold after the audit. The historical receipt distinguishes
+  this from the crown's provenance check. It does not record each snapshot.
+- Shift+Enter followed by unchanged Enter or Ctrl+S releases the original
+  queued crown ask on every provider. Editing the words still makes them
+  the person's. A cleared Codex conversation can need a fresh thread on
+  wake even though the seat already read its ticket or ran a turn. That
+  wake starts without the ticket brief. Claude's provider-specific
+  command receipts and wake handling are tracked in T-1813.

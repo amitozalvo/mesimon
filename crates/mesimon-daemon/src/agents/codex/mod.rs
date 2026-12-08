@@ -5,9 +5,9 @@ pub mod dispatch;
 pub mod observation;
 mod recovery;
 pub use recovery::{
-    failed_resume_selection, parked_before_first_turn, recovery_endpoint_absent,
-    recovery_launch_target, recovery_owner_absent, restore_unverified_cleanup,
-    retain_unverified_cleanup, RecoveryLaunchTarget,
+    failed_resume_selection, parked_before_first_turn, parked_on_empty_thread,
+    recovery_endpoint_absent, recovery_launch_target, recovery_owner_absent,
+    restore_unverified_cleanup, retain_unverified_cleanup, RecoveryLaunchTarget,
 };
 pub mod rpc;
 pub mod runtime;

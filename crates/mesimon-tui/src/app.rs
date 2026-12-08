@@ -21356,6 +21356,24 @@ impl App {
                 return self.commit_column_prompt(name, text, queued, accept_plan, requests);
             }
         };
+        if uploads.is_empty()
+            && images.is_empty()
+            && tier.is_none()
+            && self.pending_of(ticket).is_some_and(|p| {
+                p.by.is_some()
+                    && !p.in_flight
+                    && p.text.as_deref() == Some(text.as_str())
+                    && !text.is_empty()
+                    && Self::field_level(p.deliver) == (queued, immediately)
+                    && (p.accept_plan, p.plan) == (accept_plan, plan)
+            })
+        {
+            match self.req(Command::SendQueuedAsk { ticket }) {
+                Response::Err { message } => self.refuse(ticket, message),
+                _ => self.status = "queued prompt sent now".into(),
+            }
+            return self.refresh_soon();
+        }
         // An accept (T-420) is always a queued entry on the daemon — the
         // press is its clock's — so the receipt is `Queued`, and the status
         // says what the card will: accepting now, or when the plan comes.
@@ -33985,6 +34003,53 @@ mod tests {
         assert!(!sent_contains(&sent, "TakeQueuedAsk"), "{:?}", sent.borrow());
         assert!(!matches!(app.mode, Mode::Editor(_) | Mode::Input { .. }), "{:?}", app.mode);
         assert_eq!(app.status, "queued ask dropped");
+    }
+
+    #[test]
+    fn confirming_crown_words_preserves_the_ask_and_editing_replaces_it() {
+        for (edit, key) in
+            [(false, KeyCode::Enter), (false, KeyCode::Char('s')), (true, KeyCode::Enter)]
+        {
+            let (mut app, sent, _) = app_with_claude(SessionState::Running, false);
+            app.rich_keys = true;
+            app.client
+                .request(Command::SetFollowUpMode {
+                    mode: mesimon_core::board::FollowUpMode::Steer,
+                })
+                .unwrap();
+            app.refresh().unwrap();
+            app.pending = vec![mesimon_core::command::Pending {
+                ticket: ulid::Ulid(1),
+                action: mesimon_core::command::PendingAction::Ask,
+                waits_on: vec!["T-3".into()],
+                asking: Vec::new(),
+                text: Some("commit it".into()),
+                in_flight: false,
+                by: Some("T-2".into()),
+                sends: false,
+                accept_plan: false,
+                plan: false,
+                held: None,
+                deliver: mesimon_core::command::Deliver::Idle,
+                person: None,
+                from_board: None,
+                news_from: Vec::new(),
+            }];
+            app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            if key == KeyCode::Char('s') {
+                app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            }
+            if edit {
+                press(&mut app, '!');
+            }
+            app.handle_key(
+                key,
+                if key == KeyCode::Enter { KeyModifiers::NONE } else { KeyModifiers::CONTROL },
+            )
+            .unwrap();
+            assert_eq!(sent_contains(&sent, "SendQueuedAsk"), !edit, "{:?}", sent.borrow());
+            assert_eq!(sent_contains(&sent, "PromptSession"), edit, "{:?}", sent.borrow());
+        }
     }
 
     #[test]

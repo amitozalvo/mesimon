@@ -1279,6 +1279,34 @@ impl Daemon {
         for (worker, list) in kept {
             let list: Vec<CrownAsk> =
                 list.into_iter().filter(|k| Some(k.crown) == worn).map(KeptAsk::record).collect();
+            // Older sessions.json files lacked the slash-Enter mark. Only a
+            // single outstanding own-turn command in its original pane can
+            // identify the orphaned paste. The next snapshot owns readiness.
+            if let [ask] = list.as_slice() {
+                if ask.stage == Stage::Sent
+                    && ask.own_turn
+                    && !ask.released
+                    && ask.codex.is_none()
+                    && ask.compact_turn.is_none()
+                    && ask.text.as_deref().is_some_and(|s| s.trim_start().starts_with('/'))
+                {
+                    if let Some(r) = self.board.sessions.iter_mut().find(|r| {
+                        Some(r.id) == ask.session
+                            && r.ticket == worker
+                            && r.kind == SessionKind::Codex
+                            && r.pane_key.is_some()
+                            && r.pane_key == ask.pane
+                            && r.pending_submit
+                            && r.codex_submit_sent
+                            && !super::codex_input::has_dispatch(r)
+                    }) {
+                        r.pending_submit = false;
+                        r.pending_prefill = false;
+                        r.codex_submit_sent = false;
+                        r.codex_board_submit = false;
+                    }
+                }
+            }
             if !list.is_empty() {
                 self.crown_asks.insert(worker, list);
             }
@@ -2392,6 +2420,29 @@ pub(in crate::server) mod ledger_tests {
         b.d.crown_ask_turn_ended(b.worker, mark);
         assert_eq!((b.word_of(a1), b.word_of(a2)), ("taken", "taken"));
         assert_eq!(b.d.crown_ask_blocks(b.worker, "T-2", false), None);
+    }
+
+    #[test]
+    fn restoring_a_legacy_slash_enter_releases_only_the_matching_pane() {
+        for (words, pane, clear) in [
+            ("/clear", "100:%1", true),
+            ("/clear", "100:%2", false),
+            ("ordinary prompt", "100:%1", false),
+        ] {
+            let mut b = bed("legacy-slash");
+            let ask = b.ask(Stage::Sent, true);
+            b.d.crown_ask_mut(b.worker, ask).unwrap().text = Some(words.into());
+            let kept = b.d.kept_crown_asks();
+            let rec = b.d.board.sessions.iter_mut().find(|r| r.id == b.seat).unwrap();
+            rec.kind = SessionKind::Codex;
+            rec.pane_key = Some(pane.into());
+            rec.pending_submit = true;
+            rec.codex_submit_sent = true;
+            b.d.restore_crown_asks(kept);
+            let rec = b.d.board.session(b.seat).unwrap();
+            assert_eq!(rec.pending_submit, !clear);
+            assert_eq!(rec.codex_submit_sent, !clear);
+        }
     }
 
     /// The asks still out ride `crown.json` at their word and come back so

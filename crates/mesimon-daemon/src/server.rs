@@ -1735,6 +1735,15 @@ pub fn run(paths: Paths) -> Result<()> {
                 // after losing those words.
                 // Words the last daemon handed over unpasted (T-849) are
                 // whole, and are parked again below.
+                if r.codex_slash_entered {
+                    // The in-memory paste receipt is gone. Resume observation,
+                    // leaving the command unconfirmed and never pressing Enter again.
+                    r.pending_submit = false;
+                    r.pending_prefill = false;
+                    r.codex_slash_entered = false;
+                    r.codex_submit_sent = false;
+                    r.codex_board_submit = false;
+                }
                 if r.pending_submit && !r.codex_submit_sent {
                     r.pending_submit = false;
                     if r.unsent.is_some() {
@@ -2052,6 +2061,14 @@ pub fn run(paths: Paths) -> Result<()> {
     }
     for rec in &mut d.board.sessions {
         parked |= std::mem::take(&mut rec.unsent_handed_over);
+        // A seat parked by an older daemon may wake before its next snapshot.
+        if rec.kind == SessionKind::Codex
+            && !rec.codex_has_run_turn
+            && (rec.codex_turn_id.is_some() || rec.codex_turn_number > 0)
+        {
+            rec.codex_has_run_turn = true;
+            parked = true;
+        }
     }
     if parked {
         // The reconcile above already saved the corpse; write the park over
@@ -3397,12 +3414,7 @@ struct Owed {
     held: bool,
     /// The resend's one Ctrl+C is spent (`clear_first`).
     cleared: bool,
-    /// A `/new` the board entered in a Codex box (T-1623): it starts no
-    /// turn, so its receipt is the runtime's switch to another thread, and
-    /// Codex 0.172's question of where the new conversation runs is
-    /// answered once, with its selected `Use current Git worktree`.
-    codex_new: bool,
-    /// That question's one Enter went in.
+    /// The board answered Codex's worktree choice for its own /new.
     codex_new_chosen: bool,
     /// A person's own resend (T-570: their Shift+Enter, their blank ask):
     /// its one Ctrl+C clears whatever the box holds. A recovery's clears
@@ -3624,7 +3636,6 @@ impl Owed {
             held: false,
             cleared: false,
             clears_draft: false,
-            codex_new: false,
             codex_new_chosen: false,
         }
     }
@@ -6332,10 +6343,10 @@ impl Daemon {
                 && snapshot.thread_id.is_some()
                 && snapshot.thread_id != rec.codex_thread_id;
             let stopping = snapshot.stopped || rec.codex_stopping;
-            // The board's `/new` took (T-1623), before the switch abandons
+            // The board's `/clear` or `/new` took, before the switch abandons
             // any dispatch and its entry with it.
             if switched && !stopping {
-                dirty |= self.codex_new_switched(at, id);
+                dirty |= self.codex_command_switched(at, id);
             }
             if stopping || switched {
                 dirty |= self.abandon_codex_dispatch(at, id, snapshot.receipt.as_ref());
@@ -6416,6 +6427,12 @@ impl Daemon {
             }
             // Keep identity, path and turn evidence together, including a
             // last selection the daemon first sees in the stopped snapshot.
+            if !rec.codex_has_run_turn
+                && (snapshot.turn_id.is_some() || snapshot.turn_number.unwrap_or_default() > 0)
+            {
+                rec.codex_has_run_turn = true;
+                dirty = true;
+            }
             if snapshot.thread_id.is_some() && snapshot.thread_id != rec.codex_thread_id {
                 rec.codex_thread_id.clone_from(&snapshot.thread_id);
                 rec.codex_thread_before_first_turn = None;
@@ -6575,6 +6592,9 @@ impl Daemon {
                 continue;
             }
             let ticket = rec.ticket;
+            // T-1493's ask receipt was queued with held_for_person=false.
+            // A thread switch can display idle after audit while an entered
+            // local command still holds the checkout here until its receipt.
             let held = snapshot.observation_hold || (rec.pending_submit && !new_turn);
             dirty |= rec.observation_hold != held;
             rec.observation_hold = held;
@@ -7295,15 +7315,16 @@ impl Daemon {
                     }
                 }
                 if submit && self.backend.send_enter(input).is_ok() {
-                    // Entered: the receipt is the new turn from here, or for
-                    // a `/new` (T-1623) the thread it switches to, which has
-                    // the composer's wait to come.
+                    // A local command may produce no model turn at all.
+                    let slash = self
+                        .owed
+                        .get(&id)
+                        .and_then(|o| o.sent.as_ref())
+                        .is_some_and(|w| w.text.trim_start().starts_with('/'));
                     if let Some(owed) = self.owed.get_mut(&id) {
-                        owed.codex_new =
-                            owed.sent.as_ref().is_some_and(|w| w.text.trim() == "/new");
-                        owed.expires = owed.codex_new.then(|| now_ms() + composer_wait_ms());
-                        if owed.codex_new {
-                            owed.screen_after = now_ms();
+                        owed.expires = slash.then(|| now + composer_wait_ms());
+                        if slash {
+                            owed.screen_after = now;
                         }
                     }
                     if wake {
@@ -7314,6 +7335,7 @@ impl Daemon {
                     }
                     if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                         rec.codex_submit_sent = true;
+                        rec.codex_slash_entered = slash;
                         rec.codex_board_submit =
                             self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
                         rec.observation_hold = true;
@@ -7498,17 +7520,26 @@ impl Daemon {
         dirty
     }
 
-    /// A `/new` the board entered took (T-1623): the runtime switched to
+    /// An entered `/clear` or `/new` took: the runtime switched to
     /// another thread. That is its receipt, as an empty box is a Claude
     /// command's, since it starts no turn: a crown's ask on it is taken, its
     /// words settle as the box's own (queued words behind it keep their
     /// place), and the seat is free for the next words.
-    fn codex_new_switched(&mut self, at: usize, id: uuid::Uuid) -> bool {
-        if !self.board.sessions[at].codex_submit_sent
-            || !self.owed.get(&id).is_some_and(|o| o.codex_new)
-        {
-            return false;
-        }
+    fn codex_command_switched(&mut self, at: usize, id: uuid::Uuid) -> bool {
+        let command = self
+            .owed
+            .get(&id)
+            .filter(|_| {
+                self.board.sessions[at].codex_slash_entered
+                    && self.board.sessions[at].codex_submit_sent
+            })
+            .and_then(|o| o.sent.as_ref())
+            .map(|w| w.text.trim());
+        let command = match command {
+            Some("/clear") => "/clear",
+            Some("/new") => "/new",
+            _ => return false,
+        };
         let rec = &mut self.board.sessions[at];
         let ticket = rec.ticket;
         rec.codex_submit_sent = false;
@@ -7524,7 +7555,7 @@ impl Daemon {
         let pane = self.pane_of(id);
         let taken = ask
             .zip(pane)
-            .is_some_and(|(ask, pane)| self.take_screen_command(ticket, id, ask, &pane, "/new"));
+            .is_some_and(|(ask, pane)| self.take_screen_command(ticket, id, ask, &pane, command));
         if !taken && self.owed.contains_key(&id) {
             self.settle_prompt(id, None, board);
             if !board && ask.is_none() {
@@ -7546,10 +7577,12 @@ impl Daemon {
         let due: Vec<(uuid::Uuid, ulid::Ulid, String, u64)> = self
             .owed
             .iter()
-            .filter(|(_, o)| o.codex_new && !o.codex_new_chosen)
+            .filter(|(_, o)| {
+                !o.codex_new_chosen && o.sent.as_ref().is_some_and(|w| w.text.trim() == "/new")
+            })
             .filter_map(|(id, o)| {
                 let rec = self.board.session(*id)?;
-                (rec.kind == SessionKind::Codex && rec.state.has_pane())
+                (rec.codex_slash_entered && rec.state.has_pane())
                     .then(|| (*id, rec.ticket, rec.sid16(), o.screen_after))
             })
             .collect();
@@ -7592,7 +7625,7 @@ impl Daemon {
             self.control_cancel(id);
         }
         let ask = self.owed.get(&id).and_then(|o| o.ask);
-        let entered = self.owed.get(&id).is_some_and(|o| o.codex_new);
+        let entered = self.board.session(id).is_some_and(|r| r.codex_slash_entered);
         if self.crown_wake_owed(id) {
             self.wake_not_entered(id);
         }
@@ -7600,13 +7633,14 @@ impl Daemon {
         self.fail_parked_answer(id);
         self.drop_owed(id);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-            rec.observation_hold = false;
+            rec.observation_hold =
+                entered && rec.observation_hold && !self.codex_ready.contains(&id);
             rec.codex_submit_sent = false;
             rec.codex_board_submit = false;
         }
         if let Some(ask) = ask {
             let why = if entered {
-                "its `/new` was entered and no new conversation was seen; look at the pane"
+                "its slash command was entered but Codex did not confirm it; look at the pane"
             } else {
                 "its words were pasted and never entered; they may still stand in the box"
             };
@@ -8260,6 +8294,7 @@ impl Daemon {
         self.owed.insert(id, owed);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.pending_submit = true;
+            rec.codex_slash_entered = false;
             rec.codex_submit_sent = false;
             rec.codex_board_submit = rec.kind == SessionKind::Codex && ack.board_authored;
         }
@@ -9408,6 +9443,7 @@ impl Daemon {
         let owed = self.owed.remove(&id);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.pending_submit = false;
+            rec.codex_slash_entered = false;
             if owed.is_some() && rec.unsent.is_none() && !rec.agy_starting() {
                 rec.agy_startup = None;
             }
@@ -10081,9 +10117,9 @@ impl Daemon {
             }
             // A Codex paste still owed its Enter (whatever kept it: a box
             // that never showed it, no main view, a person in the pane), or
-            // a `/new` whose thread never switched (T-1623).
+            // a local command whose receipt never arrived.
             if self.codex_input_due.contains_key(&id)
-                || self.owed.get(&id).is_some_and(|o| o.codex_new)
+                || self.board.session(id).is_some_and(|r| r.codex_slash_entered)
             {
                 let ticket = self.owed[&id].ticket;
                 self.release_codex_paste(id, ticket);
@@ -11878,6 +11914,16 @@ impl Daemon {
                 if road::is_shell(&text) {
                     return Response::Err { message: road::SHELL_LINE_REFUSED.into() };
                 }
+                // Slash commands have a composer receipt at idle. A steer count
+                // cannot acknowledge them in a running Codex turn.
+                let deliver = if text.trim_start().starts_with('/')
+                    && matches!(seat, QueuedSeat::Pane(id) if self.board.session(id)
+                        .is_some_and(|r| r.kind == SessionKind::Codex && r.state == SessionState::Running))
+                {
+                    Deliver::Idle
+                } else {
+                    deliver
+                };
                 // `now` and `immediately` (T-600, T-601) are the person's
                 // sends, refused where theirs are: at a dialog, whose keys a
                 // paste would answer; with plan mode mid-turn, which starts
@@ -22336,6 +22382,19 @@ impl Daemon {
             return Response::Err { message: "nothing queued on this ticket".into() };
         };
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
+            // A manual release keeps the queued ask through a foreground
+            // switch's idle audit. Its Enter must not become a mid-turn steer.
+            if self.board.session(id).is_some_and(|r| {
+                self.queued[i].by.is_some()
+                    && r.kind == SessionKind::Codex
+                    && ((matches!(r.state, SessionState::Idle { .. }) && r.observation_hold)
+                        || (r.state == SessionState::Running
+                            && self.queued[i].text.trim_start().starts_with('/')))
+            }) {
+                return Response::Err {
+                    message: "waiting for the Codex composer ∙ the words stay queued".into(),
+                };
+            }
             if self.hand_input_reserved(id) || self.merge_input_out(id) {
                 return Response::Err {
                     message: format!("{PROMPT_WAITING} ∙ the words stay queued"),
@@ -26908,13 +26967,13 @@ impl Daemon {
         // `claude_session_id` is the field that already exists for exactly
         // this — "the conversation this record hosts is not its own uuid" —
         // and the in-app `/resume` relearn writes it the same way.
-        let first_codex_turn = crate::agents::codex::parked_before_first_turn(&self.paths, &rec);
+        let empty_codex_thread = crate::agents::codex::parked_on_empty_thread(&self.paths, &rec);
         // Selection can fail before the next runtime reads an existing
         // rollout. Remember the saved history across that failed attempt.
         let had_codex_rollout = rec.kind == SessionKind::Codex
-            && !first_codex_turn
+            && !empty_codex_thread
             && rec.transcript_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file());
-        let fresh = (first_codex_turn
+        let fresh = (empty_codex_thread
             || adapter.capabilities().resume
                 == crate::agents::ResumePolicy::FreshWhenHistoryMissing
                 && adapter.history_missing(&rec))
@@ -27018,7 +27077,9 @@ impl Daemon {
         let resumed_thread = rec.codex_thread_id.clone();
         // A queued ask or a guarded crown wake already owns this pane's
         // first words. It takes its normal delivery road after selection.
-        let first_brief = first_codex_turn
+        let first_brief = empty_codex_thread
+            && !rec.ticket_read
+            && !rec.codex_has_run_turn
             && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(w) if w == id))
             && !(self.board.is_crowned(ticket) && !self.crown_wakes.is_empty());
         let takeover = match cause {
@@ -27047,8 +27108,8 @@ impl Daemon {
             rec.codex_stopping = false;
             rec.compacting = false;
             if rec.kind == SessionKind::Codex {
-                rec.codex_thread_id = if first_codex_turn { None } else { resumed_thread };
-                if first_codex_turn {
+                rec.codex_thread_id = if empty_codex_thread { None } else { resumed_thread };
+                if empty_codex_thread {
                     rec.codex_thread_before_first_turn = None;
                     rec.codex_turn_number = 0;
                 } else if had_codex_rollout {
@@ -29437,59 +29498,67 @@ mod queued_person_push_tests {
         assert_eq!(d.codex_input_seat(id).unwrap().thread, "next");
     }
 
-    /// A crown's `/new` the board entered in a Codex box (T-1623), as the
+    /// A slash command the board entered in a Codex box, as the
     /// paste road leaves it: words kept, the Enter in, the ask `sent`.
-    fn codex_new_entered(d: &mut Daemon, id: uuid::Uuid, ticket: ulid::Ulid) -> ulid::Ulid {
+    fn codex_slash_entered(
+        d: &mut Daemon,
+        id: uuid::Uuid,
+        ticket: ulid::Ulid,
+        command: &str,
+    ) -> ulid::Ulid {
         let rec = &mut d.board.sessions[0];
         rec.codex_thread_id = Some("main".into());
         rec.pending_submit = true;
         rec.codex_submit_sent = true;
         rec.observation_hold = true;
         let mut owed = Owed::pasted(ticket, Ack::QUEUED, now_ms());
-        owed.sent = Some(Parked { text: "/new".into(), brief: false, title: false });
-        owed.codex_new = true;
+        owed.sent = Some(Parked { text: command.into(), brief: false, title: false });
+        rec.codex_slash_entered = true;
+        d.codex_ready.insert(id);
         owed.expires = Some(now_ms() + 30_000);
         d.owed.insert(id, owed);
         d.crown_ask_queued(ticket, ulid::Ulid::new());
-        d.crown_ask_sent(ticket, id, false, Some("/new".into()));
+        d.crown_ask_sent(ticket, id, false, Some(command.into()));
         let ask = d.crown_ask_sent_id(ticket).unwrap();
         assert_eq!(d.owed[&id].ask, Some(ask));
         ask
     }
 
     #[test]
-    fn a_codex_new_is_taken_when_its_thread_switches() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut d, id, ticket, _rx) = codex_review_seat(dir.path());
-        codex_new_entered(&mut d, id, ticket);
-        let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
-        // The old thread's own snapshots say nothing of the `/new`.
-        d.on_codex_snapshots(codex_snap(id, 2, &idle, serde_json::json!({"thread_id":"main"})));
-        assert!(d.owed.contains_key(&id));
-        assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
-        d.on_codex_snapshots(codex_snap(
-            id,
-            3,
-            &idle,
-            serde_json::json!({"thread_id":"next","turn_id":null,"turn_number":0}),
-        ));
-        assert!(!d.owed.contains_key(&id), "the switch is the `/new`'s receipt");
-        assert_eq!(d.crown_asked_view(ticket).unwrap().status, "taken", "never handed");
-        let rec = d.board.session(id).unwrap();
-        assert!(!rec.pending_submit && !rec.codex_submit_sent && !rec.observation_hold);
-        assert_eq!(rec.codex_thread_id.as_deref(), Some("next"));
+    fn a_codex_clear_or_new_is_taken_only_when_its_thread_switches() {
+        for command in ["/clear", "/new"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, id, ticket, _rx) = codex_review_seat(dir.path());
+            codex_slash_entered(&mut d, id, ticket, command);
+            let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
+            // An idle redraw on the old thread cannot confirm either command.
+            d.on_codex_snapshots(codex_snap(id, 2, &idle, serde_json::json!({"thread_id":"main"})));
+            assert!(d.owed.contains_key(&id));
+            assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
+            d.on_codex_snapshots(codex_snap(
+                id,
+                3,
+                &idle,
+                serde_json::json!({"thread_id":"next","turn_id":null,"turn_number":0}),
+            ));
+            assert!(!d.owed.contains_key(&id), "the switch confirms {command}");
+            assert_eq!(d.crown_asked_view(ticket).unwrap().status, "taken", "never handed");
+            let rec = d.board.session(id).unwrap();
+            assert!(!rec.pending_submit && !rec.codex_submit_sent && !rec.observation_hold);
+            assert_eq!(rec.codex_thread_id.as_deref(), Some("next"));
+        }
     }
 
     #[test]
-    fn a_codex_paste_never_entered_or_a_new_never_taken_is_given_back() {
+    fn a_codex_paste_never_entered_or_a_status_without_a_receipt_is_given_back() {
         for entered in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let (mut d, id, ticket, _rx) = codex_review_seat(dir.path());
-            codex_new_entered(&mut d, id, ticket);
+            codex_slash_entered(&mut d, id, ticket, "/status");
             if !entered {
                 // Pasted, its Enter still owed: the box never showed it.
                 d.board.sessions[0].codex_submit_sent = false;
-                d.owed.get_mut(&id).unwrap().codex_new = false;
+                d.board.sessions[0].codex_slash_entered = false;
                 d.codex_input_due.insert(id, now_ms());
             }
             let now = now_ms() + 31_000;

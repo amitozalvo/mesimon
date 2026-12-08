@@ -615,6 +615,12 @@ pub struct SessionRecord {
     /// daemon handover must not press Enter again and steer or queue a turn.
     #[serde(default)]
     pub codex_submit_sent: bool,
+    /// A local slash command received Enter and may finish without a turn.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub codex_slash_entered: bool,
+    /// A foreground turn has been observed on this seat, across conversation switches.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub codex_has_run_turn: bool,
     /// That Enter submitted board-authored words. The new turn can arrive after handover.
     #[serde(default, skip_serializing_if = "is_false")]
     pub codex_board_submit: bool,
@@ -995,6 +1001,8 @@ impl SessionRecord {
             agy_startup: None,
             pending_prefill: false,
             codex_submit_sent: false,
+            codex_slash_entered: false,
+            codex_has_run_turn: false,
             codex_board_submit: false,
             codex_turn_number: 0,
             board_prompts: Vec::new(),
