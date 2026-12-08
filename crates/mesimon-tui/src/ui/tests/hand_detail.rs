@@ -492,10 +492,11 @@ fn a_why_link_is_the_readers_never_a_page_stop() {
     }
 }
 
-/// Review round 2, 2: a revision that adds a link to the `why` leaves a
-/// pick on the hand's link row where it is.
+/// A revision that adds a link to the `why` before the hand's link row: the
+/// held pick keeps main's ordinal, which now names the `why`'s link, and a
+/// `why` link is never a page stop, so the pick is let go, never moved.
 #[test]
-fn a_why_revision_keeps_the_link_row_picked() {
+fn a_why_revision_never_moves_the_pick_onto_a_why_link() {
     let raise = |last: &str| {
         let why = format!("One.\n\nTwo.\n\nThree.\n\nFour.\n\n{last}");
         let h = hand(
@@ -509,9 +510,11 @@ fn a_why_revision_keeps_the_link_row_picked() {
     let mut p = Page::new(raise("No address."), (120, 30));
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://q.example/form".into()));
+    // Main's ordinals: the new `why` link takes the form's, and it is the
+    // reader's, so the pick names no page stop and Enter opens nothing.
     p.refresh(raise("Extra https://h.example/new"));
     p.frame();
-    assert_eq!(p.app.picked_link().map(|l| l.text), Some("https://q.example/form".into()));
+    assert_eq!(p.app.picked_link(), None);
 }
 
 /// A pick on a hand's link row is let go once the hand folds to its
@@ -629,4 +632,39 @@ fn a_reason_of_a_rule_is_its_text_on_the_page_and_in_the_reader() {
     let first = lines.iter().position(|l| l.contains("RAISED HAND")).unwrap();
     let body = lines[first + 1..].iter().find(|l| !l.trim().is_empty()).unwrap();
     assert_eq!(body.trim(), "---", "{}", lines.join("\n"));
+}
+
+/// Round 5, Astra's blocker 1: a held pick keeps the identity main gives it.
+/// The form is picked while the report is the `why`'s alone; the revision
+/// moves the report into the reason, and Enter still names the form.
+#[test]
+fn a_revision_moving_a_why_link_into_the_reason_keeps_the_pick_on_the_form() {
+    let raise = |reason: &str, why: &str, revision: u64| {
+        let ask = json!({"kind":"step","why":why,"url":"https://q.example/form"});
+        let mut h = hand("export", reason, ask, 1);
+        h["revision"] = json!(revision);
+        snapshot(vec![h])
+    };
+    for size in [(80, 24), (120, 30)] {
+        let mut p = Page::new(raise("Review the export", "https://r.example/report", 1), size);
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        let form = Some("https://q.example/form".to_string());
+        assert_eq!(p.app.picked_link().map(|l| l.text), form, "{size:?}");
+        p.refresh(raise("Review the export https://r.example/report", "Ready.", 2));
+        p.frame();
+        assert_eq!(p.app.picked_link().map(|l| l.text), form, "{size:?}: Enter's target");
+    }
+}
+
+/// Round 5, Astra's blocker 2: the rule reads a target as main's list spells
+/// it, so a reason link the list cleaned of a trailing box-drawing cell is
+/// still the reason's stop.
+#[test]
+fn a_reason_link_main_cleans_is_still_a_stop() {
+    for size in [(80, 24), (120, 30)] {
+        let reason = "Check https://example.org/report\u{2502}";
+        let h = hand("check", reason, json!({"kind":"step","why":"Ready."}), 1);
+        let mut p = Page::new(snapshot(vec![h]), size);
+        assert_eq!(walked(&mut p), ["https://example.org/report"], "{size:?}");
+    }
 }

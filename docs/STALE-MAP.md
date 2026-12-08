@@ -61809,15 +61809,24 @@ message's stamp carries each hand's fold and its reason, `why` and link apart (a
 the `why` to the link joins to the same text).
 
 **Links.** Where a link is and whether it is drawn are main's code, untouched: the list
-(`message_scoped_links`, `page_links` over the sanitized reason), its order, `row_of` placement,
-and what a held pick does when a hand is revised or folded. The ticket adds one rule,
-`hand_words::is_page_stop`, decided from the source text and never from the screen: on a typed
-hand a link is a page stop only where it is one of its reason's links, or of its link line while
-the hand is open; a link found only in the `why` (shown or folded), or in the link line of a hand
-folded to its reason, is walked in the reader (Tab, then `^n`). Both paths apply it as one
-`retain` on main's list. Main's own weaknesses stay main's (T-1798's research, not merged):
-`row_of` places a stop on the first drawn row holding its spelling, so a link line whose address
-also appears in a drawn `why` row is placed on that row.
+(`message_scoped_links`, `page_links` over the sanitized reason), its order, each link's ordinal
+identity, `row_of` placement, and what a held pick does when a hand is revised or folded. The
+ticket adds one rule, `hand_words::is_page_stop`, decided from the source text and never from the
+screen: on a typed hand a link found only in what the fold leaves out (its `why`, shown or
+folded, and the link line of a hand folded to its reason), and in none of its shown fields, is no
+page stop and is walked in the reader (Tab, then `^n`). It is applied where each path registers
+its page links, skipping the link, never filtering main's list (round 5, Astra: a `retain`
+renumbered the rest, so a revision moved a held pick). Its fields are read under the normalization
+the list was extracted under: `sanitize` on the rail, `reply_source` in the conversation (a reason
+ending in `│` lost its stop when the two differed). A held pick whose ordinal names a `why` link
+after a revision is let go, never moved. Main's own weaknesses stay main's (T-1798's research,
+not merged): `row_of` places a stop on the first drawn row holding its spelling, so a link line
+whose address also appears in a drawn `why` row is placed on that row.
+
+**Intended: the conversation draws the reason and the `why` apart.** A Markdown table whose header
+is the reason and whose delimiter row is the `why` (reason `| OS | Build |`, why `| --- | --- |`)
+draws on main as one table and here as literal pipes over a separate row. Fable named this as the
+cost of drawing the fields apart, and the owner accepted that road (round 5).
 
 **Differences from the approved proposal:**
 1. A URL, path or command inside the visible `why` rows is not a `^n` stop on the page; Tab, then

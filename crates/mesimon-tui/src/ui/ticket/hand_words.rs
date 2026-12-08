@@ -45,21 +45,24 @@ pub(crate) fn fixed_rows(parts: &AskParts, main: Main) -> usize {
 }
 
 /// T-1786's one link rule, decided from the source text, never from the
-/// screen: a typed hand's link is a page stop only where it is one of its
-/// reason's links, or of its link line while the hand is open. A link found
-/// only in what the fold leaves out (the `why`, shown or folded, and the
-/// link line of a hand folded to its reason) is walked in the reader.
+/// screen: a typed hand's link found only in what the fold leaves out (its
+/// `why`, shown or folded, and the link line of a hand folded to its
+/// reason) is no page stop, and is walked in the reader. Every other link of
+/// main's list is a stop as on main. `norm` is the normalization the list
+/// itself was extracted under, so a target compares as the list spells it.
 pub(crate) fn is_page_stop(
     parts: &AskParts,
     fold: Fold,
     target: &mesimon_core::links::Found,
+    norm: fn(&str) -> String,
 ) -> bool {
-    let holds = |s: &str| {
-        mesimon_core::links::extract(&crate::peek::reply_source(s))
-            .iter()
-            .any(|l| l.target == *target)
-    };
-    holds(&parts.reason) || matches!(fold, Fold::Open(_)) && parts.url.as_deref().is_some_and(holds)
+    let holds =
+        |s: &str| mesimon_core::links::extract(&norm(s)).iter().any(|l| l.target == *target);
+    let open = matches!(fold, Fold::Open(_));
+    let url = parts.url.as_deref().is_some_and(holds);
+    let shown = holds(&parts.reason) || open && url;
+    let hidden = holds(&parts.why) || !open && url;
+    shown || !hidden
 }
 
 /// The `why` rows `room` leaves an open hand under its head, its reason, its
@@ -207,13 +210,12 @@ mod tests {
         };
         let url = |u: &str| Found::Url(u.into());
         let open = Fold::Open(4);
-        assert!(
-            is_page_stop(&p, open, &url("https://a.example/r")),
-            "the reason's, also in the why"
-        );
-        assert!(is_page_stop(&p, open, &Found::Command("cargo check".into())));
-        assert!(!is_page_stop(&p, open, &url("https://b.example/w")), "the why's alone");
-        assert!(is_page_stop(&p, open, &url("https://c.example/u")), "the link line, open");
-        assert!(!is_page_stop(&p, Fold::Reason, &url("https://c.example/u")), "folded away");
+        let stop = |fold, target: &Found| is_page_stop(&p, fold, target, crate::peek::sanitize);
+        assert!(stop(open, &url("https://a.example/r")), "the reason's, also in the why");
+        assert!(stop(open, &Found::Command("cargo check".into())));
+        assert!(!stop(open, &url("https://b.example/w")), "the why's alone");
+        assert!(stop(open, &url("https://c.example/u")), "the link line, open");
+        assert!(!stop(Fold::Reason, &url("https://c.example/u")), "folded away");
+        assert!(stop(open, &Found::Ticket("T-9".into())), "a link from elsewhere is main's");
     }
 }

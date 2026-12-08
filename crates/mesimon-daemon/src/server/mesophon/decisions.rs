@@ -395,7 +395,8 @@ impl Daemon {
                 .map(scrub_text),
             hand: hand.into(),
             revision: h.revision,
-            why: ask.map_or_else(String::new, |a| scrub_text(&a.why)),
+            // The phone's why is one line (T-1786): a line break reads as a space.
+            why: ask.map_or_else(String::new, |a| scrub_text(&a.why.replace('\n', " "))),
             options: ask.into_iter().flat_map(|a| &a.options).map(|w| scrub_text(w)).collect(),
             recommend: ask.and_then(|a| a.recommend.as_deref()).map(scrub_text),
             context_url: ask

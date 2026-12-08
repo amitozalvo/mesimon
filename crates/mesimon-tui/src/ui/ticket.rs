@@ -3431,10 +3431,7 @@ fn conversation_body(
         let stamp = (size, body_width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let (finished, keys) = finish(m, text, body_width, newline, fold, None);
-            let mut scoped = crate::transcript::message_scoped_links(t, m);
-            if let Some((fold, parts)) = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref())) {
-                scoped.retain(|s| hand_words::is_page_stop(parts, fold, &s.link.target));
-            }
+            let scoped = crate::transcript::message_scoped_links(t, m);
             let (found, link_scopes) =
                 app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
             let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
@@ -3511,7 +3508,15 @@ fn conversation_body(
             row_table.push(head_table);
         }
         let body_at = rows.len();
-        for (j, (_, link)) in entry.links.iter().enumerate() {
+        // A typed ask's why-only link is the reader's (T-1786); the rest keep
+        // main's ordinals.
+        let words = fold.zip(hand.and_then(|h| h.parts.as_ref()));
+        for (j, (source, link)) in entry.links.iter().enumerate() {
+            if words.is_some_and(|(fold, parts)| {
+                !hand_words::is_page_stop(parts, fold, source, crate::peek::reply_source)
+            }) {
+                continue;
+            }
             let row = match entry.link_rows.get(j).copied().flatten() {
                 Some(r) => body_at + r,
                 None => head_at,
@@ -4171,17 +4176,14 @@ fn hand_rows(
                 rows.push(guttered(head));
             }
             let clean = crate::peek::sanitize(&h.reason);
-            let mut found = app.page_links(ticket, &clean);
+            let found = app.page_links(ticket, &clean);
             // A typed ask's reason and link line as any hand's, its `why`
             // folded between them in the body's ink (T-1786).
             let plain = |line: &str| crate::peek::wrap(line, width.max(8), usize::MAX);
             let fold = hand_fold(app, ticket, h, picked, width, &|line: &str| {
                 plain(line).into_iter().map(Line::from).collect()
             });
-            let words = fold.zip(h.parts.as_ref());
-            if let Some((fold, parts)) = words {
-                found.retain(|(source, _)| hand_words::is_page_stop(parts, fold, source));
-            }
+            let typed = fold.zip(h.parts.as_ref());
             let sel_source = selected_link
                 .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
@@ -4195,7 +4197,7 @@ fn hand_rows(
                     .map(|row| Line::from(crate::rich::style_plain_links(&row, ink, sel_source)))
                     .collect()
             };
-            let words = match words {
+            let words = match typed {
                 Some((fold, parts)) => {
                     hand_words::lay(parts, width.max(8), theme, fold, sel_source, &line)
                 }
@@ -4220,6 +4222,13 @@ fn hand_rows(
                 answers::lit_body(app, l, &mut body_lines);
             }
             for (j, (source, link)) in found.iter().enumerate() {
+                // A typed ask's why-only link is the reader's (T-1786); the
+                // rest keep main's ordinals.
+                if typed.is_some_and(|(fold, parts)| {
+                    !hand_words::is_page_stop(parts, fold, source, crate::peek::sanitize)
+                }) {
+                    continue;
+                }
                 let r = row_of(&body_lines, &source.spelling());
                 doc_links.push(crate::app::PageLink {
                     row: body_at + r,

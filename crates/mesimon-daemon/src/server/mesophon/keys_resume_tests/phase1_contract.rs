@@ -1005,3 +1005,17 @@ fn paired_revoked_resend_keeps_the_original_unknown_and_dispatches_nothing() {
     again["input"]["text"] = json!("Send again");
     assert_eq!(other.send(&mut d, again)["summary"]["status"], "queued");
 }
+
+/// T-1786: the phone's `why` is one line, and a line break in the agent's
+/// `why` reads there as a space, never as words run together.
+#[test]
+fn a_multiline_why_reads_spaced_on_the_phone() {
+    let (_dir, mut d, _rx, t, s) = bed(true);
+    let conversation = d.hand_recipient(s).unwrap().conversation;
+    let typed = json!({"id":"typed","by":format!("agent:{s}"),"at_ms":now_ms(),"reason":"Which paper?",
+        "revision":1,"conversation":conversation,"status":"open","ask":{"kind":"decision","why":"one\ntwo","options":["QA","Review"]}});
+    seed(&mut d, t, json!([typed]));
+    let mut phone = Phone::connect(&mut d);
+    let read = phone.send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"typed"}));
+    assert_eq!(read["why"], "one two", "{read}");
+}
