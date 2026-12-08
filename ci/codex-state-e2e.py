@@ -519,6 +519,22 @@ class Verification:
             return sentinel in screen or sentinel in preview_text
         return self.wait(sid, "native reply and high-confidence completion in REVIEW", final)
 
+    def submit_in_pane(self, sid, text):
+        session, _, screen = self.observe(sid)
+        if session["state"]["state"] != "idle" or session.get("pending_submit"):
+            raise Inconclusive("native input requires an idle composer")
+        if "Implement this plan?" in screen:
+            raise Inconclusive("native plan dialog is still open")
+        target = sid.replace("-", "")[:16]
+        self.tm("send-keys", "-t", target, "C-u")
+        self.tm("send-keys", "-t", target, "-l", text)
+        time.sleep(.4)
+        self.tm("send-keys", "-t", target, "Enter")
+
+    def slash(self, sid, command):
+        self.submit_in_pane(sid, command)
+        self.mark(action="native_slash_command", session=sid, command=command)
+
     def ask(self, sid, prompt):
         self.calls += 1
         if self.calls > 6:

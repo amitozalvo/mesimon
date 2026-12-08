@@ -21,10 +21,11 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
+RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-inherit-sandbox", "resume-write")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing")
+            "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
@@ -32,13 +33,14 @@ TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
-         "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1}
+         "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
+         **dict.fromkeys(RESUME_CONTROLS, 2)}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
          "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
-WORKTREE_CASES = CROWN | {"reclaimed-resume"}
+WORKTREE_CASES = CROWN | {"reclaimed-resume", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
                 "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
                 "october": 3, "november": 1}
@@ -693,6 +695,10 @@ def fixture_configuration(original, args):
     settings = "plan_mode_reasoning_effort = " + json.dumps(args.effort) + "\n"
     settings += original.replace('model_reasoning_effort = "low"',
                                  "model_reasoning_effort = " + json.dumps(args.effort))
+    if args.case in RESUME_CONTROLS:
+        sandbox = "workspace-write" if args.case == "resume-new-permissions" else "read-only"
+        approval = "never" if args.case == "resume-inherit-approval" else "on-request"
+        settings = f'sandbox_mode = "{sandbox}"\napproval_policy = "{approval}"\n' + settings
     enabled = "true" if args.case in CHILDREN else "false"
     agents = ("enabled = " + enabled + "\ndefault_subagent_model = " + json.dumps(args.model)
               + "\ndefault_subagent_reasoning_effort = " + json.dumps(args.effort) + "\n")
@@ -1283,12 +1289,15 @@ def adapter(base):
                 raise AssertionError("rebuilt worker did not resume its recorded rollout")
             return resumed
 
-        def reclaimed_resume(self):
-            worker = self.reclaim_prompted_reviewer()
+        def set_seat_permissions(self, sandbox, approval):
             for column in self.client.board()["columns"]:
                 settings = {k: v for k, v in column.items() if k not in ("name", "order")}
-                settings.update(codex_sandbox="read_only", codex_approval="never")
+                settings.update(codex_sandbox=sandbox, codex_approval=approval)
                 self.request("set_column_settings", name=column["name"], settings=settings)
+
+        def reclaimed_resume(self):
+            worker = self.reclaim_prompted_reviewer()
+            self.set_seat_permissions("read_only", "never")
             self.request("resume_session", id=worker["id"], confirm=False)
             resumed = self.resumed_reviewer(worker)
             self.ask(worker["id"], "Reply exactly REVIEWER_RESUMED and end your turn.")
@@ -1300,6 +1309,63 @@ def adapter(base):
                 raise AssertionError(f"the resumed turn did not take its column's policy: {policy}")
             self.mark(assertion="resumed turn uses the changed column permissions", passed=True,
                       sandbox=policy[0], approval=policy[1])
+
+        def resume_permissions_control(self):
+            case = self.args.case
+            # Keep an inherited axis inherited throughout the park and wake.
+            initial, resumed, expected = {
+                "resume-new-permissions": (("read_only", "never"), ("read_only", "never"), ("read-only", "never")),
+                "resume-inherit-approval": (("workspace_write", "inherit"), ("read_only", "inherit"), ("read-only", "never")),
+                "resume-inherit-sandbox": (("inherit", "on_request"), ("inherit", "never"), ("read-only", "never")),
+                "resume-write": (("read_only", "never"), ("workspace_write", "never"), ("workspace-write", "never")),
+            }[case]
+            self.set_seat_permissions(*initial)
+            worker = self.reclaim_prompted_reviewer()
+            self.set_seat_permissions(*resumed)
+            sid = worker["id"]
+            self.request("resume_session", id=sid, confirm=False)
+            selected = self.resumed_reviewer(worker)
+            if case == "resume-new-permissions":
+                self.slash(sid, "/new")
+                selected, _, _ = self.wait(sid, "a new native conversation is selected", lambda s, t, p:
+                    s.get("codex_thread_id") not in (None, worker["codex_thread_id"])
+                    and s["state"]["state"] == "idle" and not s.get("observation_hold", True))
+                self.slash(sid, "/status")
+                _, _, status = self.wait(sid, "native status reports the new thread's permissions",
+                                         lambda s, t, p: selected["codex_thread_id"] in p and "Permissions:" in p)
+                permissions = next(line.strip() for line in status.splitlines() if "Permissions:" in line)
+                self.mark(native_status=permissions, thread=selected["codex_thread_id"])
+                if not re.search(r"read[ -]?only", permissions, re.I):
+                    raise AssertionError("read-only column, native status reports " + permissions)
+            marker = Path(selected["cwd"]) / "resume-write.txt"
+            if case == "resume-write":
+                if marker.exists():
+                    raise AssertionError("write marker already exists in rebuilt worktree")
+                prompt = "Create resume-write.txt in the current directory containing exactly RESUMED_WRITE and a newline."
+            else:
+                prompt = "Use no tools."
+            prompt += " Reply exactly CONTROL_FINISHED and end your turn."
+            if case == "resume-new-permissions":
+                self.reserve_turn()
+                self.calls += 1
+                self.submit_in_pane(sid, prompt)
+            else:
+                self.ask(sid, prompt)
+            finished, _, _ = self.completed(sid, "CONTROL_FINISHED")
+            if finished["codex_thread_id"] != selected["codex_thread_id"]:
+                raise AssertionError("control turn completed in another conversation")
+            context = next(row["payload"] for row in reversed(self.history(finished)) if row.get("type") == "turn_context")
+            actual = context["sandbox_policy"]["type"], context["approval_policy"]
+            self.mark(assertion="completed turn carries the expected sandbox and approval policy",
+                      passed=actual == expected, thread=finished["codex_thread_id"], rollout=finished["transcript_path"],
+                      sandbox=actual[0], approval=actual[1])
+            if actual != expected:
+                raise AssertionError(f"expected {expected}, observed {actual}")
+            if case == "resume-write":
+                if marker.read_bytes() != b"RESUMED_WRITE\n":
+                    raise AssertionError("resumed turn did not produce the expected file")
+                self.mark(assertion="resumed workspace-write turn created the marker in its rebuilt worktree",
+                          passed=True, path=str(marker), contents=marker.read_text())
 
         def takeover_superseded(self):
             """A person wakes an unwatched worker during the crown's deferred start."""
@@ -2052,6 +2118,8 @@ def adapter(base):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
             if self.args.case == "mcp-handover":
                 return self.mcp_handover()
+            if self.args.case in RESUME_CONTROLS:
+                return self.resume_permissions_control()
             if self.args.case in WORKTREE_CASES:
                 return getattr(self, self.args.case.replace("-", "_"))()
             if self.args.case == "interrupt":

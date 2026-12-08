@@ -640,8 +640,8 @@ fn verify_upstream_listener(path: &Path) -> Result<()> {
 
 /// A remote Codex terminal rejects permission overrides on its resume CLI.
 /// The server still needs every launch flag. The terminal takes the remaining
-/// flags and its first exact thread/resume carries the column's explicit
-/// permissions (otherwise Codex can restore the previous turn's approval).
+/// flags. Carry explicit column permissions on the initial resume and on
+/// new threads the terminal starts without those CLI defaults.
 struct NativeLaunch<'a> {
     flags: Vec<&'a String>,
     resume_permissions: serde_json::Map<String, Value>,
@@ -672,13 +672,16 @@ impl<'a> NativeLaunch<'a> {
         Ok(launch)
     }
 
-    fn apply_permissions(&self, frame: &mut Value, thread: Option<&str>) -> bool {
-        if self.resume_permissions.is_empty()
-            || frame["method"] != "thread/resume"
-            || thread.is_none()
-            || frame["params"]["threadId"].as_str() != thread
-        {
+    fn apply_permissions(&self, frame: &mut Value, initial_resume: Option<&str>) -> bool {
+        if self.resume_permissions.is_empty() {
             return false;
+        }
+        match frame["method"].as_str() {
+            Some("thread/start") if frame["params"]["ephemeral"] != true => {}
+            Some("thread/resume")
+                if initial_resume.is_some()
+                    && frame["params"]["threadId"].as_str() == initial_resume => {}
+            _ => return false,
         }
         let Some(params) = frame["params"].as_object_mut() else { return false };
         if self.resume_permissions.contains_key("sandbox") {
@@ -838,8 +841,9 @@ fn relay_connected(
                 if !board_input.native(&mut frame, observation)? {
                     continue;
                 }
-                let permissions_set = observation.snapshot.thread_id.is_none()
-                    && launch.apply_permissions(&mut frame, config.resume.as_deref());
+                let initial_resume =
+                    config.resume.as_deref().filter(|_| observation.snapshot.thread_id.is_none());
+                let permissions_set = launch.apply_permissions(&mut frame, initial_resume);
                 observation.before_native_forward(config, &frame)?;
                 if permissions_set || original_id != frame["id"] {
                     message = Message::Text(frame.to_string().into());
@@ -2148,6 +2152,8 @@ mod tests {
         let mut other_method =
             json!({"method":"thread/settings/update","params":{"threadId":"old"}});
         assert!(!launch.apply_permissions(&mut other_method, Some("old")));
+        let mut system_start = json!({"method":"thread/start","params":{"ephemeral":true}});
+        assert!(!launch.apply_permissions(&mut system_start, None));
     }
 
     pub(super) fn selected() -> Observation {
@@ -2873,6 +2879,70 @@ mod tests {
         }
     }
 
+    fn relay_socket(
+        stream: UnixStream,
+        role: tungstenite::protocol::Role,
+    ) -> WebSocket<RelayStream> {
+        let mut stream = RelayStream::new(stream).unwrap();
+        stream.upgraded = true;
+        WebSocket::from_raw_socket(stream, role, Some(socket_config()))
+    }
+
+    fn forwarded_on_resumed_seat(request: Value, after_selection: bool) -> Value {
+        use tungstenite::protocol::Role;
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let mut config = config();
+        config.resume = Some("parked".into());
+        config.config_flags =
+            ["-c", r#"sandbox_mode="read-only""#, "-c", r#"approval_policy="never""#]
+                .map(str::to_owned)
+                .to_vec();
+        config.snapshot_path = dir.path().join("snapshot");
+        config.preview_path = dir.path().join("preview");
+        config.upstream_socket = dir.path().join("upstream");
+        let _listener = UnixListener::bind(&config.upstream_socket).unwrap();
+        let (native, relay_in) = UnixStream::pair().unwrap();
+        let (relay_out, server) = UnixStream::pair().unwrap();
+        let mut native = WebSocket::from_raw_socket(native, Role::Client, None);
+        native.send(Message::Text(request.to_string().into())).unwrap();
+        native.close(None).unwrap();
+
+        let mut observer = if after_selection { selected() } else { Observation::new(&config) };
+        relay_connected(
+            &config,
+            &mut observer,
+            &mut Owned::default(),
+            &mut Signals::install().unwrap(),
+            relay_socket(relay_in, Role::Server),
+            relay_socket(relay_out, Role::Client),
+            &NativeLaunch::from_config(&config).unwrap(),
+        )
+        .unwrap();
+        let mut server = WebSocket::from_raw_socket(server, Role::Server, None);
+        serde_json::from_str(server.read().unwrap().to_text().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn relay_forwards_column_permissions_on_resume() {
+        let request = json!({"id":7,"method":"thread/resume","params":{"threadId":"parked"}});
+        assert_eq!(
+            forwarded_on_resumed_seat(request, false),
+            json!({"id":7,"method":"thread/resume","params":{
+            "threadId":"parked","sandbox":"read-only","approvalPolicy":"never"}})
+        );
+    }
+
+    #[test]
+    fn relay_forwards_column_permissions_on_new_thread_after_resume() {
+        let request = json!({"id":8,"method":"thread/start","params":{"permissions":":workspace","cwd":"/work"}});
+        assert_eq!(
+            forwarded_on_resumed_seat(request, true),
+            json!({"id":8,"method":"thread/start","params":{
+                "cwd":"/work","sandbox":"read-only","approvalPolicy":"never"}})
+        );
+    }
+
     fn working_relay_loses_a_descendant(errno: i32) {
         use std::io::{BufRead, BufReader};
         use tungstenite::protocol::Role;
@@ -2917,11 +2987,6 @@ mod tests {
             .unwrap();
         let (native, relay_in) = UnixStream::pair().unwrap();
         let (relay_out, _server_peer) = UnixStream::pair().unwrap();
-        let socket = |stream, role| {
-            let mut stream = RelayStream::new(stream).unwrap();
-            stream.upgraded = true;
-            WebSocket::from_raw_socket(stream, role, Some(socket_config()))
-        };
         let path = config.snapshot_path.clone();
         let read_snapshot = move || {
             let file = File::open(&path).unwrap();
@@ -2957,8 +3022,8 @@ mod tests {
             &mut observer,
             &mut owned,
             &mut signals,
-            socket(relay_in, Role::Server),
-            socket(relay_out, Role::Client),
+            relay_socket(relay_in, Role::Server),
+            relay_socket(relay_out, Role::Client),
             &NativeLaunch::from_config(&config).unwrap(),
         );
         let continued = quit.join().unwrap();

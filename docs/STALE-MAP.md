@@ -61513,3 +61513,48 @@ archive e2es, 62 passed in the batch. The merge-notice case
 rerun. That case uses the synthetic runtime throughout.
 The workspace unit run passed 5,064 tests with 99 ignored. All 43 Codex
 rig harness tests passed.
+
+## Column permissions on a resumed Codex seat (T-1802, 2026-12-08)
+
+The relay socket tests read the actual request at the upstream WebSocket.
+With the permission call removed, the initial `thread/resume` arrived with
+only its thread ID in `params`. Restoring the call made the same test pass
+with `sandbox: read-only` and `approvalPolicy: never`. The numeric request ID
+stays the same, so the test also covers the relay's decision to reserialize
+the modified frame.
+
+T-1795 restored the saved conversation's permissions. The resumed terminal
+also needs the column's defaults when starting a new conversation. On
+`36b9147d`, the native status of the new thread in a read-only/never column
+showed the disposable home's `Workspace (Ask for approval)`. The control
+stopped before submitting a turn (capture `20261208T094235Z-c7c095dc`).
+The relay now applies the explicit column axes to non-ephemeral
+`thread/start` requests from a resumed terminal. A second socket test
+checks this after the original conversation has already been selected.
+
+All live controls used Codex CLI 0.173.0 and gpt-6.2-astra high. Each used a
+disposable board, completed a turn, reclaimed its worktree and resumed the
+recorded thread in the rebuilt worktree. The three F3 controls each ran once
+in `20261208T094442Z-31d82cda`. Their completed turns recorded these values.
+
+| Column on resume | Observed sandbox / approval | Evidence |
+| --- | --- | --- |
+| Read-only / Inherit | read-only / never | Thread `01a2550a-9601-7853-96c5-6cdc302d4009` took the tightened sandbox and retained the fixture's approval setting. |
+| Inherit / Never | read-only / never | Thread `01a2550a-f80f-7041-83e3-c2fa75ba8f6a` retained the fixture's sandbox and took the tightened approval. |
+| Workspace-write / Never | workspace-write / never | Thread `01a2550b-5f8f-7e10-8fd6-499092baca39` created `resume-write.txt` in its rebuilt worktree. The rig verified its bytes were `RESUMED_WRITE` plus one newline. |
+
+The first F2 rerun in that capture showed `Read Only (never)` on the new
+thread. The prompt remained in the composer when the rig sent Enter during
+paste collection, so this rerun supplied no completed turn. The fixture now
+submits text with the same paste timing it uses for native slash commands.
+On the second F2 rerun, `20261208T095052Z-c42b9dcb`, the person’s pane
+submitted a turn in new thread `01a25510-8d9c-7843-bc06-e73ae84d12b4`.
+Native status showed `Read Only (never)` and the completed turn’s
+`turn_context` recorded `read-only` and `never`.
+
+The workspace unit run passed 5,090 tests with 99 ignored. All 43 Codex
+rig harness tests passed on the initial run and both reruns after fixture
+edits. Of 66 provider, startup-recovery and archive-reclaim e2es, 65 passed
+in the batch. `bound_notice_releases_when_the_person_submits_their_draft`
+saw an unexpected merge receipt from its synthetic runtime and passed on
+its isolated rerun.

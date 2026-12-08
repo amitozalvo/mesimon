@@ -218,19 +218,6 @@ class Verification(state.Verification):
         if self.calls >= BUDGETS[self.args.case]:
             raise Inconclusive("strict lifecycle user-turn budget reached")
 
-    def slash(self, sid, command):
-        session, _, screen = self.observe(sid)
-        if session["state"]["state"] != "idle" or session.get("pending_submit"):
-            raise Inconclusive("native slash command requires verified idle input")
-        if "Implement this plan?" in screen:
-            raise Inconclusive("native plan dialog is still open")
-        target = sid.replace("-", "")[:16]
-        self.tm("send-keys", "-t", target, "C-u")
-        self.tm("send-keys", "-t", target, "-l", command)
-        time.sleep(.4)
-        self.tm("send-keys", "-t", target, "Enter")
-        self.mark(action="native_slash_command", session=sid, command=command)
-
     def page(self, sid):
         session, _, _ = self.observe(sid)
         return self.native_read(sid, "thread/turns/list", {"threadId": session["codex_thread_id"], "limit": 5, "itemsView": "full"})
