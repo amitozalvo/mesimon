@@ -457,6 +457,7 @@ impl Daemon {
         // already elapsed while we sampled. Do not charge it a second time.
         let (change, decision) = machine.apply_explained(&pending.signal, pending.stopped);
         self.feed.state_decision(id, "async_hook_release", &decision);
+        self.settle_claude_compaction_edge(id, &decision);
         if let Some(change) = change {
             self.apply_change(id, &change, pending.detail, Some("async_hook_release"));
         }

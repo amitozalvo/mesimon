@@ -62099,3 +62099,14 @@ panes on the hooks road; a missing pane or an unfamiliar server's pane
 still needs the receipt's exact-pane check. On Claude 2.1.339 the live
 Opus 5.5 crown saw one answered wake on the mod road and read its clear
 ask as taken.
+
+### Superseding input and interrupted compaction (round 2)
+
+On `dfa60219`, after the crown paste left the composer, a personal
+PromptSession running the same clear marked the old ask taken. A manual
+compact interrupted by a clear end still read sent after the compact window
+closed. The daemon now expires the old command before dispatching new prompt
+input. A confirmed new crown paste can bind its own wait. A conversation
+handoff or the end of a compaction window without the matching manual pair
+settles the outstanding compact unknown on that hook. The next person's
+compaction cannot supply the missing completion.

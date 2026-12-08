@@ -685,6 +685,9 @@ impl Daemon {
         command: ModCommand,
         hand: Option<(ulid::Ulid, uuid::Uuid)>,
     ) -> String {
+        if matches!(command, ModCommand::Submit { .. } | ModCommand::Fill { .. }) {
+            self.supersede_claude_command(session);
+        }
         let id = ulid::Ulid::new().to_string();
         let pane = self.board.session(session).and_then(|s| s.pane_key.clone());
         let frame = ModFrame { id: id.clone(), command };

@@ -539,6 +539,7 @@ impl Daemon {
             let guarded = b.origin.is_some();
             let sid = rec.sid16();
             let kind = rec.kind;
+            self.supersede_claude_command(id);
             self.hand_workers.insert(id, HandWorker::Paste(b.operation));
             answer_worker(tx.clone(), Msg::AnswerPasted(b.clone(), false), move || {
                 let result = if guarded {

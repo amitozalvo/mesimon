@@ -96,7 +96,16 @@ fn claude_maintenance_command(words: &str) -> bool {
     words.trim() == "/clear" || words.split_whitespace().next() == Some("/compact")
 }
 
+const CLAUDE_COMMAND_UNCONFIRMED: &str = "Claude did not confirm the command in its pane";
+
 impl Daemon {
+    /// Once another input goes to the composer, its command hooks cannot identify the old paste.
+    pub(super) fn supersede_claude_command(&mut self, id: uuid::Uuid) {
+        if let Some(wait) = self.claude_commands.get_mut(&id) {
+            wait.until = 0;
+        }
+    }
+
     pub(super) fn track_claude_command(&mut self, session: uuid::Uuid) {
         if self.session_kind(session) != SessionKind::Claude {
             return;
@@ -161,16 +170,32 @@ impl Daemon {
                 return false;
             }
             Signal::PostCompact { manual: true } if wait.manual_compaction => {}
+            Signal::SessionEnd { .. } => return self.interrupt_claude_compaction(id),
+            Signal::SessionStart { source } if *source != attention::StartSource::Compact => {
+                return self.interrupt_claude_compaction(id);
+            }
             _ => return false,
         }
         let Some(wait) = self.claude_commands.remove(&id) else { return false };
         self.take_screen_command(wait.ticket, id, wait.ask, &wait.pane, &wait.words)
     }
 
-    pub(super) fn interrupt_claude_compaction(&mut self, id: uuid::Uuid) {
-        if let Some(wait) = self.claude_commands.get_mut(&id).filter(|w| w.manual_compaction) {
-            wait.until = 0;
+    pub(super) fn settle_claude_compaction_edge(
+        &mut self,
+        id: uuid::Uuid,
+        decision: &attention::Decision,
+    ) -> bool {
+        decision.before.compacting
+            && !decision.after.compacting
+            && self.interrupt_claude_compaction(id)
+    }
+
+    pub(super) fn interrupt_claude_compaction(&mut self, id: uuid::Uuid) -> bool {
+        if !self.claude_commands.get(&id).is_some_and(|w| w.words != "/clear") {
+            return false;
         }
+        let Some(wait) = self.claude_commands.remove(&id) else { return false };
+        self.crown_ask_lost(wait.ticket, Some(wait.ask), CLAUDE_COMMAND_UNCONFIRMED)
     }
 }
 
@@ -1657,7 +1682,7 @@ pub(super) fn settle_why(
         return (moved
             || now >= wait.until
             || live.and_then(|s| s.pane_key.as_ref()) != Some(&wait.pane))
-        .then_some("Claude did not confirm the command in its pane");
+        .then_some(CLAUDE_COMMAND_UNCONFIRMED);
     }
     if !owed
         && !parked

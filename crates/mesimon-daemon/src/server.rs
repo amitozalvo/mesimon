@@ -8130,6 +8130,7 @@ impl Daemon {
                     }
                 }
             }
+            dirty |= self.settle_claude_compaction_edge(id, &decision);
             dirty |= self.begin_lifted_turn(id, lifted, &frame.event, automatic_prompt);
             if let Some(change) = change {
                 dirty |= self.apply_change(id, &change, observation.detail, Some(&frame.event));
@@ -9378,6 +9379,7 @@ impl Daemon {
             });
             if let (Some(sid), Some(words), true) = (pane, owed.sent.clone(), free) {
                 let text = self.launch_words(ticket, &words);
+                self.supersede_claude_command(id);
                 let pasted = self.backend.paste_text(&sid, &text);
                 if owned {
                     match pasted {
@@ -10060,7 +10062,6 @@ impl Daemon {
                 continue;
             }
             self.compaction_clear.remove(&id);
-            self.interrupt_claude_compaction(id);
             let _ = self.observe_signal(id, &Signal::CompactionEnded, now, "screen");
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.compacting = false;
@@ -10525,6 +10526,7 @@ impl Daemon {
                     if self.control_owns(id) {
                         self.control_pasted(id);
                     }
+                    self.supersede_claude_command(id);
                     let pasted = if text.is_empty() {
                         self.backend.send_enter(&sid16).is_ok()
                     } else {
@@ -10778,6 +10780,7 @@ impl Daemon {
         let machine = self.machines.get_mut(&id)?;
         let (change, decision) = machine.apply_explained(signal, now);
         self.feed.state_decision(id, source, &decision);
+        self.settle_claude_compaction_edge(id, &decision);
         change
     }
 
@@ -19226,6 +19229,7 @@ impl Daemon {
                 }
             }
         }
+        self.supersede_claude_command(id);
         // agy's send-now is its own key (`road::AGY_SEND_NOW_KEY`, T-1233).
         let agy = kind == SessionKind::Agy;
         if immediately {
@@ -32845,7 +32849,6 @@ mod crown_checkout_tests {
                         deliver(&mut d, frame("SessionStart", "clear"));
                     }
                 } else if !native {
-                    deliver(&mut d, frame("PreCompact", "auto"));
                     deliver(&mut d, frame("PostCompact", "auto"));
                     deliver(&mut d, frame("PostCompact", "manual"));
                     assert_eq!(d.crown_asked_view(ticket).unwrap().status, "sent");
@@ -32858,6 +32861,86 @@ mod crown_checkout_tests {
             }
         }
         assert_eq!(outcomes, ["taken", "taken", "taken", "taken", "taken", "unknown"]);
+    }
+
+    fn dispatch_maintenance(d: &mut Daemon, command: &str) -> (uuid::Uuid, ulid::Ulid) {
+        let seat = &mut d.board.sessions[0];
+        let (id, ticket) = (seat.id, seat.ticket);
+        seat.pane_key = Some("123:%1".into());
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(
+            ticket,
+            "IN PROGRESS",
+            "worker",
+        ));
+        d.queued.clear();
+        d.crown_ask_queued(ticket, ulid::Ulid::new());
+        d.paste_entered(id, ticket, command, Ack::PROMPT, None, true);
+        d.crown_ask_sent(ticket, id, false, Some(command.into()));
+        d.settle_prompt(id, None, false);
+        (id, ticket)
+    }
+
+    fn maintenance_frame(id: uuid::Uuid, event: &str, reason: &str) -> HookFrame {
+        HookFrame {
+            session: id.to_string(),
+            event: event.into(),
+            reason: Some(reason.into()),
+            pane: Some("123:%1".into()),
+            road: Road::Hooks,
+            payload: serde_json::json!({"trigger":reason}),
+        }
+    }
+
+    #[test]
+    fn superseded_claude_command_cannot_take_a_persons_command() {
+        for (delivery, command) in
+            [("paste", "/clear"), ("paste", "/compact"), ("submit", "/clear"), ("fill", "/clear")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, sid, _rx) = queued_person_push_tests::daemon(dir.path());
+            let (id, ticket) = dispatch_maintenance(&mut d, command);
+            let words = Parked { text: "follow up".into(), brief: false, title: false };
+            match delivery {
+                "paste" => {
+                    d.backend.spawn(&sid, dir.path(), &["/bin/cat".into()]).unwrap();
+                    let response =
+                        d.prompt_session(ticket, command.into(), false, false, false, false, None);
+                    assert!(matches!(response, Response::Ok), "{response:?}");
+                }
+                "submit" => assert!(d.mod_submit(id, ticket, words, Ack::PROMPT)),
+                _ => assert!(d.mod_fill(id, ticket, words, Ack::PROMPT, FillKey::Enter)),
+            }
+            if command == "/clear" {
+                d.on_hook(maintenance_frame(id, "SessionEnd", "clear"));
+            } else {
+                d.on_hook(maintenance_frame(id, "PreCompact", "manual"));
+                d.on_hook(maintenance_frame(id, "PostCompact", "manual"));
+            }
+            d.settle_crown_asks();
+            assert_eq!(d.crown_asked_view(ticket).unwrap().status, "unknown", "{delivery}");
+        }
+    }
+
+    #[test]
+    fn superseded_claude_command_loses_its_compaction_on_the_closing_hook() {
+        for (pre, event, reason) in [
+            ("manual", "SessionEnd", "clear"),
+            ("manual", "SessionStart", "resume"),
+            ("manual", "PostCompact", "auto"),
+            ("auto", "PostCompact", "auto"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+            let (id, ticket) = dispatch_maintenance(&mut d, "/compact");
+            d.on_hook(maintenance_frame(id, "PreCompact", pre));
+            assert!(d.board.sessions[0].compacting);
+            d.on_hook(maintenance_frame(id, event, reason));
+            assert!(!d.board.sessions[0].compacting);
+            assert_eq!(d.crown_asked_view(ticket).unwrap().status, "unknown", "{event}");
+            d.on_hook(maintenance_frame(id, "PreCompact", "manual"));
+            d.on_hook(maintenance_frame(id, "PostCompact", "manual"));
+            assert_eq!(d.crown_asked_view(ticket).unwrap().status, "unknown");
+        }
     }
 
     #[test]

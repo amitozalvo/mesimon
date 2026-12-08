@@ -383,8 +383,11 @@ impl Daemon {
             self.control_pasted(id);
         }
         let allowed = self.steer_allowed(id, receipt);
-        if look == Look::Paste && allowed.is_ok() && self.control_owns(id) {
-            self.control_pasted(id);
+        if look == Look::Paste && allowed.is_ok() {
+            self.supersede_claude_command(id);
+            if self.control_owns(id) {
+                self.control_pasted(id);
+            }
         }
         allowed
     }
