@@ -62017,3 +62017,23 @@ the locked Playwright package and its Chromium build in a clean checkout.
   wake even though the seat already read its ticket or ran a turn. That
   wake starts without the ticket brief. Claude's provider-specific
   command receipts and wake handling are tracked in T-1813.
+
+### T-1760 · The ticket-page badge selects how to release crown words
+
+- At `queued`, confirming the displayed crown words gives their existing
+  queue entry permission to send. The normal drain keeps the ask ID, author
+  and queue position. Both a running worker and another worker using the
+  same checkout keep it waiting. A quiet checkout delivers immediately.
+- At `now` or `immediately`, confirmation uses the same dispatch as Ctrl+Y
+  with the selected delivery level. A change to the delivery badge alone
+  preserves crown authorship. Edits to words, attachments, tier or plan
+  options use the person's prompt path. The daemon checks the displayed
+  words and plan options again before changing a crown entry.
+- The first Walk covered an idle seat, where both queue release and a forced
+  send delivered. The fake client's command name therefore missed the
+  running-seat and shared-checkout regression. The daemon tests now check
+  the pending row, checkout holders, ask ID and actual pane input. The Walk
+  covers the badge on the ticket page and in the expanded editor.
+- On a running Codex seat a person's `now` slash command waits in the idle
+  queue. Ctrl+Y on a queued slash command leaves it there. A crown request
+  for `immediately` gets Codex's send-now refusal at idle and mid-turn.

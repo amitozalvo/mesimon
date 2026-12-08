@@ -2315,6 +2315,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // N input boxes at once (T-378): the same thing, a column wide.
         | Command::PromptColumn { .. }
         | Command::TakeQueuedAsk { .. }
+        | Command::ConfirmQueuedAsk { .. }
         | Command::SendQueuedAsk { .. }
         | Command::DropQueuedAsk { .. }
         | Command::SetAutomation { .. }
@@ -5110,6 +5111,13 @@ mod tests {
             },
             Command::DropQueuedAsk { ticket: t },
             Command::TakeQueuedAsk { ticket: t },
+            Command::ConfirmQueuedAsk {
+                ticket: t,
+                text: "ask".into(),
+                accept_plan: false,
+                plan: false,
+                deliver: Deliver::Idle,
+            },
             Command::SendQueuedAsk { ticket: t },
             Command::SetFollowUpMode { mode: crate::board::FollowUpMode::Steer },
             Command::SetAutomation { merge_train: true, merge_notice: true },

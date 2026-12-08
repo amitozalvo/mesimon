@@ -21364,13 +21364,21 @@ impl App {
                     && !p.in_flight
                     && p.text.as_deref() == Some(text.as_str())
                     && !text.is_empty()
-                    && Self::field_level(p.deliver) == (queued, immediately)
                     && (p.accept_plan, p.plan) == (accept_plan, plan)
             })
         {
-            match self.req(Command::SendQueuedAsk { ticket }) {
+            use mesimon_core::command::Deliver;
+            let deliver = if queued {
+                Deliver::Idle
+            } else if immediately {
+                Deliver::Immediately
+            } else {
+                Deliver::Now
+            };
+            match self.req(Command::ConfirmQueuedAsk { ticket, text, accept_plan, plan, deliver }) {
                 Response::Err { message } => self.refuse(ticket, message),
-                _ => self.status = "queued prompt sent now".into(),
+                Response::Queued { .. } => self.status = "crown ask queued".into(),
+                _ => self.status = "crown ask sent".into(),
             }
             return self.refresh_soon();
         }
@@ -34007,9 +34015,13 @@ mod tests {
 
     #[test]
     fn confirming_crown_words_preserves_the_ask_and_editing_replaces_it() {
-        for (edit, key) in
-            [(false, KeyCode::Enter), (false, KeyCode::Char('s')), (true, KeyCode::Enter)]
-        {
+        for (edit, key, cycles, level) in [
+            (false, KeyCode::Enter, 0, "Idle"),
+            (false, KeyCode::Char('s'), 0, "Idle"),
+            (false, KeyCode::Enter, 1, "Immediately"),
+            (false, KeyCode::Enter, 2, "Now"),
+            (true, KeyCode::Enter, 0, ""),
+        ] {
             let (mut app, sent, _) = app_with_claude(SessionState::Running, false);
             app.rich_keys = true;
             app.client
@@ -34036,6 +34048,9 @@ mod tests {
                 news_from: Vec::new(),
             }];
             app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            for _ in 0..cycles {
+                app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+            }
             if key == KeyCode::Char('s') {
                 app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
             }
@@ -34047,7 +34062,10 @@ mod tests {
                 if key == KeyCode::Enter { KeyModifiers::NONE } else { KeyModifiers::CONTROL },
             )
             .unwrap();
-            assert_eq!(sent_contains(&sent, "SendQueuedAsk"), !edit, "{:?}", sent.borrow());
+            assert_eq!(sent_contains(&sent, "ConfirmQueuedAsk"), !edit, "{:?}", sent.borrow());
+            if !edit {
+                assert!(sent_contains(&sent, &format!("deliver: {level}")), "{:?}", sent.borrow());
+            }
             assert_eq!(sent_contains(&sent, "PromptSession"), edit, "{:?}", sent.borrow());
         }
     }

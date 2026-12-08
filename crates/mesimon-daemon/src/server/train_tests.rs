@@ -656,7 +656,7 @@ mod merge_delivery {
         };
         assert!(matches!(queue(&mut f.d, Deliver::Idle), Response::AgentAsked { .. }));
         let original = f.d.crown_asks[&f.id][0].id;
-        let r = f.d.dispatch_queued_ask(f.id);
+        let r = f.d.dispatch_queued_ask(f.id, None);
         assert!(
             matches!(&r, Response::Err { message } if message.ends_with(" ∙ the words stay queued")),
             "{r:?}"

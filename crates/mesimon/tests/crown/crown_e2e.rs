@@ -38,6 +38,100 @@ use crate::common;
 use common::*;
 
 #[test]
+fn confirmed_crown_ask_waits_for_the_worker_and_its_shared_checkout() {
+    let Some(h) = Harness::boot("confirmed-crown-ask", Some(RECORDING_STUB)) else { return };
+    let mut c = h.client("confirmed-crown-ask");
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("worker");
+    let holder = c.create_ticket("shared checkout holder");
+    let sa = h.crown_idle(&mut c, crown);
+    let sw = c.spawn_claude(worker);
+    let sh = c.spawn_claude(holder);
+    let key = c.key_of(worker);
+    let crown_key = c.key_of(crown);
+    let holder_key = c.key_of(holder);
+    h.prompt_turn(&mut c, sw);
+    h.prompt_turn(&mut c, sh);
+    let words = "mesimon-probe-1760 confirm at idle";
+    let Response::AgentAsked { held_for_person: true, asked: Some(ask), .. } =
+        c.crown_ask(sa, &key, words, Deliver::Idle, None)
+    else {
+        panic!("expected a held crown ask")
+    };
+    let confirm = |c: &mut TestClient, deliver, text: &str| {
+        c.request(Command::ConfirmQueuedAsk {
+            ticket: worker,
+            text: text.into(),
+            accept_plan: false,
+            plan: false,
+            deliver,
+        })
+    };
+    assert!(matches!(confirm(&mut c, Deliver::Idle, "previous words"), Response::Err { .. }));
+    let check_queue = |c: &mut TestClient, target_running| {
+        let response = confirm(c, Deliver::Idle, words);
+        let Response::Queued { behind, .. } = response else { panic!("{response:?}") };
+        assert!(behind.contains(&holder_key), "{behind:?}");
+        assert_eq!(behind.contains(&key), target_running, "{behind:?}");
+        let row = pending_of(c, Some(worker)).remove(0);
+        assert!(row.sends && !row.in_flight);
+        assert_eq!(row.by.as_deref(), Some(crown_key.as_str()));
+        let receipt = c.agent_read(sa, &key).unwrap().asked.unwrap();
+        assert_eq!((receipt.ask, receipt.status.as_str()), (ask.ask.clone(), "queued"));
+        assert!(!h.got().contains(words));
+    };
+    check_queue(&mut c, true);
+    h.end_turn(&mut c, sw);
+    check_queue(&mut c, false);
+    h.end_turn(&mut c, sh);
+    wait_until(
+        std::time::Duration::from_secs(10),
+        "quiet checkout delivers the original ask",
+        || h.got().contains(words),
+    );
+    let receipt = c.agent_read(sa, &key).unwrap().asked.unwrap();
+    assert_eq!(receipt.ask, ask.ask);
+    assert_ne!(receipt.status, "queued");
+}
+
+#[test]
+fn confirming_a_held_crown_ask_on_a_ready_seat_or_with_now_delivers_it() {
+    for deliver in [Deliver::Idle, Deliver::Now] {
+        let Some(h) = Harness::boot("confirm-crown-delivery", Some(RECORDING_STUB)) else { return };
+        let mut c = h.client("confirm-crown-delivery");
+        let crown = c.create_ticket("coordinate");
+        let worker = c.create_ticket("worker");
+        let sa = h.crown_idle(&mut c, crown);
+        let sw = c.spawn_claude(worker);
+        h.prompt_turn(&mut c, sw);
+        if deliver == Deliver::Idle {
+            h.end_turn(&mut c, sw);
+        }
+        let key = c.key_of(worker);
+        let words = "mesimon-probe-1760 confirm delivery";
+        let Response::AgentAsked { held_for_person: true, asked: Some(ask), .. } =
+            c.crown_ask(sa, &key, words, Deliver::Idle, None)
+        else {
+            panic!("expected held ask")
+        };
+        let res = c.request(Command::ConfirmQueuedAsk {
+            ticket: worker,
+            text: words.into(),
+            accept_plan: false,
+            plan: false,
+            deliver,
+        });
+        assert!(matches!(res, Response::Ok), "{res:?}");
+        wait_until(std::time::Duration::from_secs(10), "confirmed words reach the pane", || {
+            h.got().contains(words)
+        });
+        let receipt = c.agent_read(sa, &key).unwrap().asked.unwrap();
+        assert_eq!(receipt.ask, ask.ask);
+        assert_ne!(receipt.status, "queued");
+    }
+}
+
+#[test]
 fn coronation_defaults_an_unstarted_ticket_to_the_checkout() {
     let Some(h) = Harness::boot("crown_workspace", Some("#!/bin/sh\ncat >/dev/null\n")) else {
         return;

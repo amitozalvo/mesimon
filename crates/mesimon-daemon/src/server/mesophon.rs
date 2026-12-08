@@ -25786,7 +25786,7 @@ exit 1
     }
 
     #[test]
-    fn a_phone_command_steered_into_codex_preserves_the_draft() {
+    fn a_phone_slash_command_refused_mid_turn_preserves_the_draft_and_queue() {
         use crate::agents::codex;
 
         let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Codex);
@@ -25803,6 +25803,7 @@ exit 1
         wait_for_composer(None);
         b.d.backend.send_text(&sid, "my draft").unwrap();
         wait_for_composer(Some("my draft"));
+        park_manual_ask(&mut b, id, ticket, "keep the crown’s ask");
         let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
         let reply = b.d.control_prompt(
             &by,
@@ -25813,14 +25814,13 @@ exit 1
             None,
         );
         assert!(
-            matches!(&reply, Reply::Delivery { status, .. } if status == "awaiting_delivery"),
+            matches!(&reply, Reply::Rejected { message } if message == "Codex takes slash commands at idle"),
             "{reply:?}"
         );
-        assert_eq!(
-            finish_steer_worker(&mut b),
-            Err("the prompt box holds text ∙ a `/` command runs only from an empty box".into())
-        );
-        assert_eq!(heard(&b, b.grant, 31).as_deref(), Some("rejected"));
+        assert_eq!(b.d.queued.len(), 1);
+        assert_eq!(b.d.queued[0].text, "keep the crown’s ask");
+        assert!(b.d.queued[0].held_for_person());
+        assert!(!b.d.control.pending.contains_key(&id));
         assert!(!b.d.owed.contains_key(&id));
         let screen = b.d.backend.capture_input_screen(&sid).unwrap();
         assert_eq!(crate::agents::codex::composer_text(&screen).as_deref(), Some("my draft"));

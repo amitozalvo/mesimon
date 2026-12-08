@@ -2166,6 +2166,38 @@ fn codex_thread_command(command: &str, road: ClearRoad) {
     let old_thread = session(&mut c, id).codex_thread_id.unwrap();
 
     if running {
+        let refuse_immediate = |c: &mut TestClient| {
+            let reply = c.crown_ask(crown_id, "T-2", command, Deliver::Immediately, None);
+            assert!(
+                matches!(reply, Response::Err { ref message } if message.contains("no send-now")),
+                "{reply:?}"
+            );
+        };
+        refuse_immediate(&mut c);
+        // A person's now queues the slash command; a forced ^y cannot
+        // remove those words or turn them into a mid-turn steer.
+        let reply = c.request(Command::PromptSession {
+            ticket: worker,
+            text: command.into(),
+            queued: false,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            recipient: None,
+            resend: false,
+            uploads: vec![],
+        });
+        assert!(matches!(reply, Response::Queued { .. }), "{reply:?}");
+        assert!(matches!(
+            c.request(Command::SendQueuedAsk { ticket: worker }),
+            Response::Err { .. }
+        ));
+        assert!(pending_of(&mut c, Some(worker))
+            .iter()
+            .any(|q| q.by.is_none() && q.text.as_deref() == Some(command)));
+        assert_eq!(input(&h, id).len(), before);
+        assert!(matches!(c.request(Command::DropQueuedAsk { ticket: worker }), Response::Ok));
         let receipt = c.crown_ask(crown_id, "T-2", command, Deliver::Now, None);
         assert!(matches!(receipt, Response::AgentAsked { .. }), "{receipt:?}");
         assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "queued");
@@ -2213,6 +2245,11 @@ fn codex_thread_command(command: &str, road: ClearRoad) {
         switched["hold"] = json!(false);
         h.control(id, switched);
     } else if !running {
+        let reply = c.crown_ask(crown_id, "T-2", command, Deliver::Immediately, None);
+        assert!(
+            matches!(reply, Response::Err { ref message } if message.contains("no send-now")),
+            "{reply:?}"
+        );
         let asked =
             c.crown_ask(crown_id, "T-2", command, mesimon_core::command::Deliver::Idle, None);
         assert!(matches!(asked, Response::AgentAsked { .. }), "{asked:?}");
@@ -2375,25 +2412,27 @@ fn a_command_steered_into_codex_requires_an_empty_composer() {
     };
     wait_for_composer("› my draft", 10);
     let before = input(&h, id);
-    for (words, kind) in [("!pwd", "a `!` line"), ("/compact", "a `/` command")] {
-        let reply = c.prompt(ticket, words);
-        assert!(
-            matches!(&reply, Response::Err { message }
-                if message == &format!("the prompt box holds text ∙ {kind} runs only from an empty box")),
-            "{words}: {reply:?}"
-        );
-        assert_eq!(input(&h, id), before, "no paste or Enter into the draft");
-    }
+    let reply = c.prompt(ticket, "!pwd");
+    assert!(
+        matches!(&reply, Response::Err { message }
+            if message == "the prompt box holds text ∙ a `!` line runs only from an empty box"),
+        "{reply:?}"
+    );
 
+    let reply = c.prompt(ticket, "/compact");
+    assert!(matches!(reply, Response::Queued { .. }), "{reply:?}");
+    assert_eq!(input(&h, id), before, "the running turn keeps the draft");
     h.control(id, json!({"screen":"› Ask Codex to do anything","cursor":[2,0]}));
     wait_for_composer("› Ask Codex to do anything", 2);
-    assert!(matches!(c.prompt(ticket, "/compact"), Response::Ok));
-    wait_until(Duration::from_secs(10), "one steer acknowledged", || {
-        fed(&h, "codex_steered", ticket) == 1
+    assert_eq!(input(&h, id), before, "an empty box mid-turn still cannot take a slash command");
+
+    h.control(id, json!({"state":{"state":"idle","stop_reason":"end_turn"},"local_slash":true}));
+    let entered = h.owner.dir.join(format!("{id}.slash-entered"));
+    wait_until(Duration::from_secs(10), "the queued command entered at idle", || {
+        std::fs::read_to_string(&entered).is_ok_and(|words| words == "/compact")
     });
-    let after = input(&h, id);
-    assert_eq!(after[before.len()..].matches("/compact").count(), 1);
-    assert_eq!(submits(&h, id), 1);
+    assert_eq!(input(&h, id)[before.len()..].matches("/compact").count(), 1);
+    assert_eq!(fed(&h, "codex_steered", ticket), 0);
 }
 
 /// A running Codex turn redraws its status line with the box's cursor hidden

@@ -481,6 +481,14 @@ pub enum Command {
     TakeQueuedAsk {
         ticket: ulid::Ulid,
     },
+    /// Confirm the crown's displayed words at the delivery level selected on the ticket page.
+    ConfirmQueuedAsk {
+        ticket: ulid::Ulid,
+        text: String,
+        accept_plan: bool,
+        plan: bool,
+        deliver: Deliver,
+    },
     /// Deliver the waiting words now, bypassing idle and checkout waits.
     SendQueuedAsk {
         ticket: ulid::Ulid,
@@ -2080,6 +2088,7 @@ impl Command {
             // asked, not what they asked.
             PromptSession { ticket, .. }
             | TakeQueuedAsk { ticket }
+            | ConfirmQueuedAsk { ticket, .. }
             | SendQueuedAsk { ticket }
             | DropQueuedAsk { ticket }
             | SpawnSession { ticket, .. }

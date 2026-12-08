@@ -2388,6 +2388,7 @@ pub fn run(paths: Paths) -> Result<()> {
                         | Command::PromptColumn { .. }
                         | Command::MergeToAgent { .. }
                         | Command::MergeTicket { .. }
+                        | Command::ConfirmQueuedAsk { .. }
                         | Command::SendQueuedAsk { .. }
                         | Command::NoteToAgent { .. }
                         | Command::AgentMergeTicket { .. }
@@ -4729,6 +4730,9 @@ impl Daemon {
                 self.prompt_column(&column, text, queued, accept_plan, requests)
             }
             Command::DropQueuedAsk { ticket } => self.drop_queued_ask(ticket),
+            Command::ConfirmQueuedAsk { ticket, text, accept_plan, plan, deliver } => {
+                self.confirm_queued_ask(ticket, &text, accept_plan, plan, deliver)
+            }
             Command::SendQueuedAsk { ticket } => self.send_queued_ask(ticket),
             Command::TakeQueuedAsk { ticket } => self.take_queued_ask(ticket),
             Command::SetAutomation { merge_train, merge_notice } => {
@@ -11916,10 +11920,7 @@ impl Daemon {
                 }
                 // Slash commands have a composer receipt at idle. A steer count
                 // cannot acknowledge them in a running Codex turn.
-                let deliver = if text.trim_start().starts_with('/')
-                    && matches!(seat, QueuedSeat::Pane(id) if self.board.session(id)
-                        .is_some_and(|r| r.kind == SessionKind::Codex && r.state == SessionState::Running))
-                {
+                let deliver = if deliver == Deliver::Now && self.running_codex_slash(&seat, &text) {
                     Deliver::Idle
                 } else {
                     deliver
@@ -12053,7 +12054,7 @@ impl Daemon {
                     // send-now over the words (`send_queued_ask` reads the
                     // entry's level).
                     AskRoad::SentNow | AskRoad::SentImmediately => {
-                        if let Response::Err { message } = self.dispatch_queued_ask(target) {
+                        if let Response::Err { message } = self.dispatch_queued_ask(target, None) {
                             return refuse(message);
                         }
                         if deliver == Deliver::Now {
@@ -19431,6 +19432,11 @@ impl Daemon {
             self.refuse_before_keys(id, ticket, why);
             return Err("a prompt is already waiting for this session".into());
         }
+        if rec.state == SessionState::Running && text.trim_start().starts_with('/') {
+            let why = "Codex takes slash commands at idle";
+            self.refuse_before_keys(id, ticket, why);
+            return Err(why.into());
+        }
         if rec.state == SessionState::Running && !plan {
             if let Some(from) = self.codex_steers.get(&id).copied() {
                 return self.codex_steer(id, ticket, text, ack, from);
@@ -20384,7 +20390,7 @@ impl Daemon {
             }
             (None, _) => return Response::Err { message: "nothing to send".into() },
         };
-        if queued || accept_plan {
+        if queued || accept_plan || (!immediately && self.running_codex_slash(&seat, &text)) {
             return self.enqueue_ask(ticket, seat, text, accept_plan, plan);
         }
         // Immediately (T-601) is Claude Code's send-now: refused at an agent
@@ -20868,6 +20874,10 @@ impl Daemon {
         if let Err(message) = self.park_ask(ticket, seat, text, Asker::Person, accept_plan, plan) {
             return Response::Err { message };
         }
+        self.drain_ask_and_reply(ticket, word, plan || relaunch)
+    }
+
+    fn drain_ask_and_reply(&mut self, ticket: ulid::Ulid, word: &str, relaunch: bool) -> Response {
         self.drain_queue();
         self.broadcast();
         if let Some(q) = self.queued.iter().find(|q| q.ticket == ticket) {
@@ -20880,7 +20890,7 @@ impl Daemon {
             }
         } else if self.ask_in_flight(ticket) {
             Response::Ok
-        } else if word != "ask" || plan || relaunch {
+        } else if word != "ask" || relaunch {
             // A start or a wake delivered on the spot — or a pane relaunched
             // into plan mode (T-434) or onto a new tier (T-1163), which is a
             // wake — holds the checkout
@@ -22364,8 +22374,60 @@ impl Daemon {
         }
     }
 
+    fn running_codex_slash(&self, seat: &QueuedSeat, text: &str) -> bool {
+        text.trim_start().starts_with('/')
+            && matches!(seat, QueuedSeat::Pane(id) if self.board.session(*id)
+                .is_some_and(|r| r.kind == SessionKind::Codex && r.state == SessionState::Running))
+    }
+
+    fn confirm_queued_ask(
+        &mut self,
+        ticket: ulid::Ulid,
+        text: &str,
+        accept_plan: bool,
+        plan: bool,
+        deliver: Deliver,
+    ) -> Response {
+        // The queue may have changed since the editor was opened. Confirm
+        // only the crown's displayed entry, including its plan options.
+        let Some(i) = self.queued.iter().position(|q| q.ticket == ticket) else {
+            return Response::Err { message: "nothing queued on this ticket".into() };
+        };
+        let q = &self.queued[i];
+        if q.by.is_none()
+            || q.text != text
+            || (q.accept_plan || q.send_on_accept, q.plan) != (accept_plan, plan)
+        {
+            return Response::Err {
+                message: "the queued ask changed ∙ reopen it to confirm".into(),
+            };
+        }
+        if deliver.at_once() {
+            if deliver == Deliver::Immediately {
+                if let Some(why) = self.immediate_refusal(ticket) {
+                    return Response::Err { message: why.into() };
+                }
+            }
+            return self.send_queued_ask_at(ticket, Some(deliver));
+        }
+        if matches!(q.seat, QueuedSeat::Pane(id) if self.pane_waits_on_you(id)) {
+            return Response::Err { message: mesimon_core::command::ANSWER_IN_PANE_FIRST.into() };
+        }
+        let word = q.seat.word();
+        let relaunch = matches!(q.seat, QueuedSeat::Pane(id) if self.relaunches(id, plan));
+        let q = &mut self.queued[i];
+        q.sends = true;
+        q.held = None;
+        q.deliver = Deliver::Idle;
+        self.drain_ask_and_reply(ticket, word, plan || relaunch)
+    }
+
     fn send_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
-        let reply = self.dispatch_queued_ask(ticket);
+        self.send_queued_ask_at(ticket, None)
+    }
+
+    fn send_queued_ask_at(&mut self, ticket: ulid::Ulid, deliver: Option<Deliver>) -> Response {
+        let reply = self.dispatch_queued_ask(ticket, deliver);
         if matches!(reply, Response::Provisioning) {
             if let Some(id) = self.parked_agent(ticket) {
                 self.cancel_pending_takeover(id);
@@ -22374,7 +22436,7 @@ impl Daemon {
         reply
     }
 
-    fn dispatch_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
+    fn dispatch_queued_ask(&mut self, ticket: ulid::Ulid, deliver: Option<Deliver>) -> Response {
         if self.recutting(ticket) {
             return Response::Err { message: "worktree is busy".into() };
         }
@@ -22384,13 +22446,15 @@ impl Daemon {
         if let QueuedSeat::Pane(id) = self.queued[i].seat {
             // A manual release keeps the queued ask through a foreground
             // switch's idle audit. Its Enter must not become a mid-turn steer.
-            if self.board.session(id).is_some_and(|r| {
-                self.queued[i].by.is_some()
-                    && r.kind == SessionKind::Codex
-                    && ((matches!(r.state, SessionState::Idle { .. }) && r.observation_hold)
-                        || (r.state == SessionState::Running
-                            && self.queued[i].text.trim_start().starts_with('/')))
-            }) {
+            let q = &self.queued[i];
+            if self.running_codex_slash(&q.seat, &q.text)
+                || self.board.session(id).is_some_and(|r| {
+                    q.by.is_some()
+                        && r.kind == SessionKind::Codex
+                        && matches!(r.state, SessionState::Idle { .. })
+                        && r.observation_hold
+                })
+            {
                 return Response::Err {
                     message: "waiting for the Codex composer ∙ the words stay queued".into(),
                 };
@@ -22445,7 +22509,7 @@ impl Daemon {
             self.broadcast();
             return Response::Err { message: "queued session changed".into() };
         }
-        let immediately = q.deliver == Deliver::Immediately;
+        let immediately = deliver.unwrap_or(q.deliver) == Deliver::Immediately;
         let words = q.by.map(|_| q.text.clone());
         let heard = q.from_board.as_ref().map(|_| mesimon_core::crownact::words_key(&q.text));
         let (seat_id, working) = self.ask_seat(&q.seat);
