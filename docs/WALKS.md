@@ -10,7 +10,13 @@ or retire the weakest row first.
 
 - **Before every `U`** (handover): the whole list below.
 - **Before merge**, when the diff changes a golden or `person_hands` code: the rows that touch
-  that area, plus any row the diff could reach.
+  that area, plus any row the diff could reach. When it changes scroll or overlay geometry:
+  row 12.
+- **Before merge, by the owner**, when the diff draws a character outside ASCII and outside L1's
+  allowlist (`test_no_drawn_structure`, which sweeps only U+2500–U+259F, so any other codepoint
+  counts too): a screenshot of the owner's own terminal app and font shows each new glyph as
+  designed, no box or blank in its place. A tmux capture shows the codepoint, not whether the font
+  has it (T-1747's supplementary blocks). This is no row: a headless walk cannot see a font.
 
 Verdict, one line each: `WALK PASS` (every row seen as written), `WALK FAIL` (a row differs), or
 `INCONCLUSIVE` (the row could not be driven or read). `WALK PASS` is a hard gate: no `U` and no
@@ -32,6 +38,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 | 9 | Focus the crown on the `crown-wake-held` board while its worker finishes. | One frame shows the header’s `!1`, a visible `!` beside the crown title, and “Wake held · turn in progress” directly below the crown glyph. In colour, the reason uses the badge’s background colour against a contrasting background. In monochrome the badge is reversed and the reason is bold. |
 | 10 | Apply part of a setup proposal with a neighboring ask open. After delivery, press `X dismiss (ends undo)`, then leave and reopen. On a fresh partial Apply, press `u` twice instead. | Dismissal keeps the applied and skipped receipt in history and the neighbor answerable. Undo restores the written changes and its delivered receipt closes. |
 | 11 | On `answerable-asks`, answer the catalogue’s paper ask while the print-run ask is still open. Wait for delivery, then press Down. | The paper ask stays selected through delivery and shows its answer. Down selects the print-run ask. |
+| 12 | On `walk-scroll`, open Scroll proof's ask with a draft. Wheel the preview from the tail (long list → blank rows → short reply → tail) up one notch a frame to the top, then down to the tail. | In every consecutive frame the draft, its rule and Jump to bottom hold their rows; no frame drops, doubles or flickers them, and the tail frame returns (T-1745). |
 
 Row 8, at both widths:
 
@@ -47,7 +54,8 @@ Row 8, at both widths:
 
 **TUI.** Lay a board and drive its client in a separate tmux server, reading frames with
 `capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80×24 unless a row specifies a size.
-Rows 4, 6 and 11 use 120×30 so the ticket page has room for the session rail and preview.
+Rows 4, 6, 11 and 12 use 120×30 so the ticket page has room for the session rail and preview
+(at 80×24 the page draws the rail and no preview).
 
 ```sh
 ci/demo/testboard <scenario> --bin <mesimon> --exec <driver command>
@@ -62,7 +70,7 @@ tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SO
 The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
 starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
 
-**Offline rows 4, 5, 6, 8, 9 and 11.** From the checkout root, use a fresh output directory for each
+**Offline rows 4, 5, 6, 8, 9, 11 and 12.** From the checkout root, use a fresh output directory for each
 handover. The driver saves colour-bearing tmux frames (`.ansi`), readable copies (`.txt`), and
 browser screenshots outside the disposable board.
 
@@ -78,6 +86,7 @@ walk walk-background 5
 walk walk-agy 6
 walk crown-wake-held 9
 walk answerable-asks 11
+walk walk-scroll 12
 ```
 
 - **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first
@@ -90,6 +99,9 @@ walk answerable-asks 11
 - **6.** Compare `6-pane.ansi` with `6-final.ansi`. The raw pane has a clipped thought above
   Read and Bash. The page shows the persisted thought once above both tools. The driver
   samples its ink through a full shimmer cycle.
+- **12.** The driver keeps every frame as `12-<n>.txt` and checks that the draft never leaves,
+  the top line shows and the tail returns. Read the frames in order for a dropped, doubled or
+  jumping edge row; the check cannot see a flicker between two captures.
 
 Row 8 uses the installed Playwright package from `web/mesophon` and a cached Chromium.
 Pass the browser cache explicitly because testboard gives the driver a temporary home.

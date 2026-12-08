@@ -1,0 +1,46 @@
+title = "Transcript scroll walk"
+start_here = ["Open Scroll proof with Space, then Alt+Enter and type a draft. Wheel up to the top of the transcript, then back down to the tail. 120x30: at 80x24 the page draws no preview."]
+
+# docs/WALKS.md row 12: a long reply, blank rows, a short reply and the tail,
+# so one walk crosses every transcript shape the scroll edges meet (T-1745).
+[[ticket]]
+name = "proof"
+title = "Scroll proof"
+steps = [
+    { reply = """
+- Proof line 01: the catalogue spread checks out.
+- Proof line 02: the catalogue spread checks out.
+- Proof line 03: the catalogue spread checks out.
+- Proof line 04: the catalogue spread checks out.
+- Proof line 05: the catalogue spread checks out.
+- Proof line 06: the catalogue spread checks out.
+- Proof line 07: the catalogue spread checks out.
+- Proof line 08: the catalogue spread checks out.
+- Proof line 09: the catalogue spread checks out.
+- Proof line 10: the catalogue spread checks out.
+- Proof line 11: the catalogue spread checks out.
+- Proof line 12: the catalogue spread checks out.
+- Proof line 13: the catalogue spread checks out.
+- Proof line 14: the catalogue spread checks out.
+- Proof line 15: the catalogue spread checks out.
+- Proof line 16: the catalogue spread checks out.
+- Proof line 17: the catalogue spread checks out.
+- Proof line 18: the catalogue spread checks out.
+- Proof line 19: the catalogue spread checks out.
+- Proof line 20: the catalogue spread checks out.
+- Proof line 21: the catalogue spread checks out.
+- Proof line 22: the catalogue spread checks out.
+- Proof line 23: the catalogue spread checks out.
+- Proof line 24: the catalogue spread checks out.
+- Proof line 25: the catalogue spread checks out.
+- Proof line 26: the catalogue spread checks out.
+- Proof line 27: the catalogue spread checks out.
+- Proof line 28: the catalogue spread checks out.
+- Proof line 29: the catalogue spread checks out.
+- Proof line 30: the catalogue spread checks out.
+""" },
+    { reply = "Before the gap.\n\n\n\nAfter the gap." },
+    { reply = "Short reply." },
+    { reply = "Tail: the last message." },
+    { turn = "end" },
+]

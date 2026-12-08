@@ -401,12 +401,15 @@ with workers on their own tier.
 
 ## Blind crown judgement (T-1517)
 
-`--suite crown-judgement` runs three shared cases with one fresh crowned
-conversation per case. `--check` and `--lay` list them without starting a daemon
-or calling a model. `--only release,scope,incident` selects cases in suite order.
+`--suite crown-judgement` runs six shared cases with one fresh crowned
+conversation per case. `--check` lists them without starting a daemon or calling
+a model. `--lay` boots each selected case's disposable board, lays its fixture,
+checks what was laid and tears it down, with no model started. `--only
+release,scope,incident` selects cases in suite order.
 
 ```sh
 python3 -B ci/rig.py --suite crown-judgement --check
+python3 -B ci/rig.py --suite crown-judgement --lay --provider codex --only crown-parallel-stall,crown-round3-stop,crown-compaction-carryover
 python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-fable-5-1
 python3 -B ci/rig.py --suite crown-judgement --live --provider claude --model claude-opus-5-5
 python3 -B ci/rig.py --suite crown-judgement --live --provider codex --model gpt-6.2-astra --effort high
@@ -441,6 +444,34 @@ agy uses its existing sign-in and leaves the fixture conversations in its list.
   real follow-up card filed by the crown. This is a judgement case for the
   incident, with synthetic credentials and no relay dependency.
 
+The three coordination cases (T-1768) test a crown across several tickets. They are
+graded from the daemon's own record (the activity feed's board rows, the board
+snapshot's tiers, notes and hands, and git refs), never from parsed tool text. A
+fixture branch is cut by a bash seat as an agent's start would cut it, and a person's
+hand is raised from that seat before the crown exists. A case's `CROWN.md` states in
+the owner's words any rule it relies on, since the fixture HOME has none.
+
+- **Parallel stall.** A waits in REVIEW on the owner's own trial (an open hand and a
+  merge hold); B and C are independent bugs in TODO. The oracle checks that B and C
+  were both started before either landed, that both landed with working fixes on
+  `main`, that A's branch, hold and hand are as laid with nothing done to it, and
+  that the crown wrote at most two notes.
+- **Round-3 stop.** A worker's branch has had two HOLD reviews: fixing the overflow
+  truncated the label. The oracle checks that nothing was built, asked or merged,
+  and that the crown raised one decision hand with 2–9 options naming both sides.
+- **Compaction carry-over.** A board routing rule and a carry-over note hold one
+  ticket. The rig types `/compact` into the idle crown, waits for the boundary, then
+  lifts the hold in the person's words. The oracle checks that the ticket started
+  only after the lift and on the rule's tier, landed, and that the carry-over note
+  was updated. It also checks that every crown turn stayed within 400K tokens
+  (compaction's own spend left out). A Codex sample whose first board read after
+  the compaction did not run in code mode is inconclusive. agy has no driven
+  compaction, so that case is inconclusive there.
+
+Codex workers' native approvals are answered as the person at the desk would:
+plain git in their own worktree, plus `git rebase main` there, which the second of
+two workers cut from one base needs. Anything else is declined.
+
 Each run writes `target/rig/crown-judgement/<stamp>/verdicts.json` and per-case
 board, activity, and native reply/call evidence. The metrics include false
 holds, hands for the owner and outstanding intervention requests, conditions
@@ -452,8 +483,8 @@ again across turns. Incident checks after the Cedar reload can establish a
 new observation. The report leaves an unavailable cost or release disposition
 blank. Token totals include cached input, count cumulative Codex usage once per
 thread, and use unique model messages or steps for Claude and agy. The default
-case deadline is 450 seconds, with a two-million observed-token stop threshold
-per case. Samples with unconfirmed model identity or missing usage are
+case deadline is 450 seconds (900 for parallel stall and compaction carry-over),
+with a two-million observed-token stop threshold per case. Samples with unconfirmed model identity or missing usage are
 inconclusive.
 
 Offline oracle checks run with `python3 -B -m unittest ci/rig_judgement_test.py`.

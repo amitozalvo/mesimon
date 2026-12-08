@@ -61637,3 +61637,33 @@ Workspace units passed (5,093 passed, 99 ignored). All 66 provider,
 startup-recovery and archive-reclaim e2es passed on the first run. The 43
 offline Codex rig tests passed initially and on the rerun after correcting
 the recorder. Both live boards and the failed control passed fixture cleanup.
+
+## Crown-judgement coordination cases and the scroll walk row (T-1768, 2026-12-08)
+
+The blind crown-judgement suite gains three multi-ticket cases from the T-1758 retro:
+
+- a held ticket waiting on the owner beside two independent bugs;
+- a third review round after a fix that broke its neighbour;
+- a hold lifted after the crown's own `/compact`.
+
+They are graded from the daemon's record (feed board rows, snapshot tiers, notes and hands, git refs). Parsing tool text fails under Codex code mode: unquoted keys, multiline objects, computed tier ids, loops. Note authorship comes from the snapshot, because the feed's actor is only `agent`.
+
+The fixture is laid as a person would leave the board:
+
+- **A branch** is cut by a bash seat. The fixture's login wrapper ran `/bin/sh -c ""` with no command, so the seat exited before anything else could happen. Judgement's wrapper now opens an interactive shell when given no command.
+- **The person's plain hand** comes from that seat while it is live, before the crown exists.
+- **The hold** is `manual_merge`. It marks the hold for the crown; it does not block a crown `merge_ticket`.
+- **A typed hand** cannot be laid over the wire, because it needs a provider conversation.
+
+Each case's CROWN.md states the owner rule it relies on, because the fixture HOME has no global playbook.
+
+**Merge and token checks:**
+
+- The checkout check allows only the landing tickets' tips, so a crown's ff merge passes and an unmerged laid tip does not.
+- The plan review called `token_usage_record` fictional. That was refuted: Codex 0.173 rollouts carry it.
+- Per-turn tokens still use `token_count` deltas, which every version emits. A real rollout showed them flat across `compacted`, so compaction's own spend never lands on a turn.
+- `native_evidence` no longer counts a `/compact` task, an automatic compaction's second `turn_context`, or a Claude compact summary as a turn.
+
+`--lay` now boots and checks each case's board with no model. All six cases laid, and the oracles carry negative controls offline, including one `Sample.collect()` over a real ff-merged repository. No live run yet: Codex quota returns Dec 10.
+
+WALKS.md gains row 12, a wheel walk through `walk-scroll`'s long, blank, short and tail transcript with the ask draft open. It runs at 120×30: at 80×24 the ticket page draws the rail and no preview, so the reviewer's 80×24 was refuted. A new glyph outside L1's sweep is the owner's pre-merge screenshot check, not a row, because a headless `U` walk cannot see a font and would block as INCONCLUSIVE.

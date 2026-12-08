@@ -324,9 +324,60 @@ def answer_selection(output):
     page.keep("11-next", f"▎ {print_run}")
 
 
+def scroll(output):
+    """Row 12: with the ask draft open at 120x30 (80x24 draws no preview
+    beside the rail), wheel from the tail to the top and back, one notch a
+    frame, keeping every frame (T-1745)."""
+    page = Page(output, 120, 30)
+    page.select("T-1")
+    # The scripted turn has ended: the preview reads the finished transcript.
+    page.see("REVIEW", "page preview", "Tail: the last message.")
+    page.keys("M-Enter")
+    page.keys("-l", "Scroll draft")
+    full = SGR.sub("", page.see("ASK ", "Scroll draft", "Tail: the last message."))
+    at = next(y for y, line in enumerate(full.splitlines(), 1) if "Tail: the last message." in line)
+    frames = [full]
+
+    def preview(frame):
+        # The transcript's rows, PREVIEW header to the draft's rule, in the
+        # preview's own columns (the rail and the animated mascot sit right
+        # of them). A status subtitle that comes and goes moves the header.
+        lines = [line[:88] for line in frame.splitlines()]
+        top = next(i for i, line in enumerate(lines) if "PREVIEW" in line)
+        rule = next(i for i, line in enumerate(lines) if i > top and line.lstrip().startswith("───"))
+        return lines[top + 1:rule]
+
+    def same_tail(a, b):
+        rows = min(len(a), len(b))
+        return rows > 0 and a[-rows:] == b[-rows:]
+
+    tail = preview(full)
+
+    def wheel(button, limit=80):
+        for _ in range(limit):
+            before = preview(frames[-1])
+            page.keys("-l", f"\x1b[<{button};10;{at}M")
+            time.sleep(0.15)
+            frame = SGR.sub("", page.frame())
+            assert "Scroll draft" in frame, f"the draft left the page at frame {len(frames)}"
+            frames.append(frame)
+            if same_tail(preview(frame), before):
+                return
+        raise AssertionError("the transcript never reached its end")
+
+    try:
+        wheel(64)
+        assert "Proof line 01" in frames[-1], "the top of the transcript never showed"
+        wheel(65)
+        assert same_tail(preview(frames[-1]), tail), "the tail frame differs after the round trip"
+    finally:
+        for index, frame in enumerate(frames):
+            (output / f"12-{index:03d}.txt").write_text(frame)
+    page.keep("12-tail", "Tail: the last message.", "Scroll draft")
+
 if __name__ == "__main__":
     rows = {"4": forge, "5": background, "6": agy, "8": mesophon, "9": held_wake,
-            "11": answer_selection}
+            "11": answer_selection, "12": scroll}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("row", choices=rows)
     parser.add_argument("output", type=Path, help="directory outside the disposable board")
