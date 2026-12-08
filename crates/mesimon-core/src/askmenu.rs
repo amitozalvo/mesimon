@@ -33,8 +33,8 @@ pub struct Builtin {
     pub hint: &'static str,
     pub about: &'static str,
     /// It opens a screen of the agent's own, which the ticket page can
-    /// neither draw whole nor answer: sending it hands the keyboard to the
-    /// agent's pane.
+    /// neither draw whole nor answer: it is used in the agent's pane, which
+    /// the person opens themselves.
     pub screen: bool,
     pub choices: Choices,
 }

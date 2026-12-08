@@ -457,7 +457,6 @@ impl App {
             let current = self.screen == ask.screen
                 && self.subject() == ask.subject
                 && self.scope() == ask.scope
-                && !self.help
                 && !self.quit
                 && !self.pending_suspend;
             let response = match result {

@@ -21288,10 +21288,6 @@ impl App {
     ) -> Result<()> {
         let agy = matches!(&purpose, InputPurpose::Prompt { target: AskTarget::Ticket(id), .. }
             if self.board.pane_target(*id).is_some_and(|s| s.kind == SessionKind::Agy));
-        // A command that opens the agent's own screen (T-1761): its pane
-        // takes the keyboard once the daemon has sent it, never before. A
-        // refusal, a park or a relaunch keeps the page.
-        let screen = self.ask_screen_session(&purpose, &text);
         let recovery = match &purpose {
             InputPurpose::Prompt { target: AskTarget::Ticket(_), .. } if retry.is_none() => {
                 Some(Mode::Input {
@@ -21384,7 +21380,6 @@ impl App {
         };
         let finish = move |app: &mut App, answer: Response| -> Result<()> {
             let refused = matches!(answer, Response::Err { .. });
-            let sent = matches!(answer, Response::Ok);
             app.status = match answer {
                 // Deliberately not "sent to the agent": what is provably
                 // true is that it went into the box and Enter was
@@ -21453,9 +21448,6 @@ impl App {
             }
             if let Some(on) = on_tier.filter(|_| !refused && !app.status.is_empty()) {
                 app.status.push_str(&on);
-            }
-            if let (Some(sid), true) = (screen, sent) {
-                app.focus_agent_screen(ticket, sid)?;
             }
             app.refresh_soon()
         };
@@ -41371,31 +41363,10 @@ mod tests {
     }
 
     /// The page's field holding `text`, its sends held: Enter (or the
-    /// editor's `^s`) sends, and `answer` is the daemon's reply. Whether the
-    /// pane took the keyboard before the reply, and after it.
-    fn screen_send(
-        kind: SessionKind,
-        text: &str,
-        tier: Option<&str>,
-        editor: bool,
-        answer: Response,
-    ) -> (App, bool, bool) {
-        screen_send_then(kind, text, tier, editor, |_| {}, answer)
-    }
-
-    /// …with `meanwhile` done on the page while the reply is out.
-    fn screen_send_then(
-        kind: SessionKind,
-        text: &str,
-        tier: Option<&str>,
-        editor: bool,
-        meanwhile: impl FnOnce(&mut App),
-        answer: Response,
-    ) -> (App, bool, bool) {
+    /// editor's `^s`) sends, and `answer` is the daemon's reply. The app
+    /// after it, and whether a focus or an attach was asked for at all.
+    fn screen_send(kind: SessionKind, text: &str, editor: bool, answer: Response) -> (App, bool) {
         let (mut app, sent) = page_field(kind, text);
-        if let Mode::Input { purpose: InputPurpose::Prompt { tier: t, .. }, .. } = &mut app.mode {
-            *t = tier.map(Into::into);
-        }
         let held = HeldSends::default();
         let inner = std::mem::replace(&mut app.client, Box::new(Dead));
         app.client = Box::new(HeldSend { inner, held: held.clone() });
@@ -41408,155 +41379,62 @@ mod tests {
             enter(&mut app);
         }
         assert!(sent_contains(&sent, text), "sent: {:?}", sent.borrow());
-        meanwhile(&mut app);
-        let before = sent_contains(&sent, "FocusStart");
         held.borrow_mut().remove(0).send(Ok(answer)).unwrap();
         assert!(app.poll_submission().unwrap(), "the reply landed");
-        (app, before, sent_contains(&sent, "FocusStart"))
+        let focused = sent_contains(&sent, "FocusStart")
+            || sent_contains(&sent, "GateStatus")
+            || app.pending_attach.is_some();
+        (app, focused)
     }
 
-    /// B1 of the review: a command that opens the agent's own screen hands
-    /// it the keyboard once the daemon says it was sent, and never on a
-    /// refusal, a park or a relaunch onto another agent.
+    /// The owner's call (2026-12-08): a command that opens the agent's own
+    /// screen is sent like any other ask, and the person stays on the page;
+    /// they open the pane themselves. On both agents that mark such
+    /// commands, from Enter and from the editor's `^s`.
     #[test]
-    fn a_screen_command_hands_the_keyboard_over_once_sent() {
-        let codex = SessionKind::Codex;
-        let (_, before, after) = screen_send(codex, "/review", None, false, Response::Ok);
-        assert!(!before, "the pane waits for the reply");
-        assert!(after, "sent: the pane takes the keyboard");
+    fn a_sent_screen_command_leaves_the_page_where_it_was() {
+        for (kind, text) in [(SessionKind::Codex, "/review"), (SessionKind::Agy, "/mcp")] {
+            assert!(
+                page_field(kind, text).0.ask_menu().unwrap().rows[0].screen,
+                "{text} is marked its screen"
+            );
+            for editor in [false, true] {
+                let (app, focused) = screen_send(kind, text, editor, Response::Ok);
+                assert!(!focused, "{text}: no focus asked for");
+                assert_eq!(app.mode, Mode::Normal, "{text}");
+                assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
+                assert_eq!(app.status, "asked", "{text}");
+            }
+        }
+    }
 
-        // The box held a draft: the daemon refuses, the page keeps the
-        // keyboard and says why.
+    /// A screen command refused or parked says so on the page, and agy's
+    /// refusal gives the words back to the field.
+    #[test]
+    fn a_refused_or_parked_screen_command_says_so_on_the_page() {
         let refusal = "the prompt box holds text ∙ a `/` command runs only from an empty box";
-        let (app, before, after) =
-            screen_send(codex, "/review", None, false, Response::Err { message: refusal.into() });
-        assert!(!before && !after, "refused: no focus");
+        let (app, focused) = screen_send(
+            SessionKind::Codex,
+            "/review",
+            false,
+            Response::Err { message: refusal.into() },
+        );
+        assert!(!focused);
         assert_eq!(app.status, refusal);
-
-        // agy's refusal gives the words back to the field.
-        let (app, _, after) = screen_send(
+        let (app, _) = screen_send(
             SessionKind::Agy,
             "/mcp",
-            None,
             false,
             Response::Err { message: "close agy's menu first".into() },
         );
-        assert!(!after);
         assert!(
             matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "/mcp"),
-            "the draft is back: {:?}",
+            "the words are back: {:?}",
             app.mode
         );
-
-        // Parked on a question: not sent, so no screen to use.
         let held = Response::Queued { behind: vec![], asking: vec![], held: Some("asking".into()) };
-        let (_, before, after) = screen_send(codex, "/review", None, false, held);
-        assert!(!before && !after, "parked: no focus");
-
-        // A `^r` tier on another agent: the words go to the agent the
-        // relaunch starts, never the one leaving.
-        let spawned = Response::Spawned { id: uuid::Uuid::from_u128(99), fresh: false };
-        let (_, before, after) =
-            screen_send(SessionKind::Claude, "/review", Some("codex"), false, spawned);
-        assert!(!before && !after, "relaunched: no focus on the outgoing seat");
-        let (_, _, after) =
-            screen_send(SessionKind::Claude, "/review", Some("codex"), false, Response::Ok);
-        assert!(!after, "even a plain Ok focuses no seat the tier is leaving");
-
-        // The editor's `^s` takes the same road.
-        let (_, before, after) = screen_send(codex, "/review", None, true, Response::Ok);
-        assert!(!before && after, "^s: focus once sent");
-        let (_, _, after) =
-            screen_send(codex, "/review", None, true, Response::Err { message: refusal.into() });
-        assert!(!after, "^s refused: no focus");
-
-        // Not a screen: no focus whatever the reply.
-        let (_, _, after) = screen_send(codex, "/compact", None, false, Response::Ok);
-        assert!(!after);
-    }
-
-    /// The delta review's blocker: the reply comes late, and whatever the
-    /// person opened on the page meanwhile keeps the keyboard. The tag
-    /// picker's name field typed into while `/review` is out: the Ok lands
-    /// and the field still has the keys.
-    #[test]
-    fn a_late_send_never_takes_the_keyboard_from_a_field_opened_meanwhile() {
-        let naming = |app: &mut App| {
-            app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL).unwrap();
-            assert_eq!(app.scope(), Scope::TagChord, "^t opened the picker");
-            app.tag_armed.as_mut().unwrap().naming =
-                Some((Naming::New, EditBuffer::new(mesimon_core::board::TAG_MAX_BYTES)));
-            for c in "wip".chars() {
-                press(app, c);
-            }
-        };
-        let (app, before, after) =
-            screen_send_then(SessionKind::Codex, "/review", None, false, naming, Response::Ok);
-        assert!(!before && !after, "the pane never took the keyboard");
-        assert!(app.pending_attach.is_none());
-        let typed = app.tag_armed.as_ref().and_then(|a| a.naming.as_ref());
-        assert_eq!(typed.map(|(_, b)| b.as_str()), Some("wip"), "the field keeps the keys");
-        assert_eq!(app.scope(), Scope::Input);
-    }
-
-    /// Every dialog, chord, confirm and field the page opens without leaving
-    /// `Mode::Normal` holds a late reply's focus off (`page_at_rest`), and
-    /// the page at rest takes it.
-    #[test]
-    fn each_dialog_on_the_page_holds_a_late_focus_off() {
-        let ticket = ulid::Ulid(1);
-        let sid = uuid::Uuid::from_u128(7);
-        let at_rest = || {
-            let (mut app, sent) = page_field(SessionKind::Codex, "");
-            app.mode = Mode::Normal;
-            sent.borrow_mut().clear();
-            (app, sent)
-        };
-        let (mut app, sent) = at_rest();
-        assert!(app.page_at_rest());
-        app.focus_agent_screen(ticket, sid).unwrap();
-        assert!(sent_contains(&sent, "FocusStart") && app.pending_attach.is_some(), "at rest");
-        type Open = fn(&mut App);
-        let cases: [(&str, Open); 12] = [
-            ("help", |a| a.help = true),
-            ("tag picker", |a| {
-                a.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL).unwrap();
-            }),
-            ("tag name", |a| {
-                let mut arm = TagArm::new(Some(ulid::Ulid(1)));
-                arm.naming =
-                    Some((Naming::New, EditBuffer::new(mesimon_core::board::TAG_MAX_BYTES)));
-                a.tag_armed = Some(arm);
-            }),
-            ("merge dialog", |a| {
-                a.merge_dialog = Some(MergeDialog {
-                    ticket: ulid::Ulid(1),
-                    stage: MergeStage::Merge,
-                    branch: "msmn/x".into(),
-                    ahead: 1,
-                    outstanding: false,
-                    running: None,
-                    outcome: String::new(),
-                });
-            }),
-            ("delete", |a| a.delete_armed = Some(Doomed::Ticket(ulid::Ulid(1)))),
-            ("archive", |a| a.archive_armed = Some(ulid::Ulid(1))),
-            ("snooze", |a| a.snooze_armed = Some((ulid::Ulid(1), Preset::OneHour))),
-            ("duplicate", |a| a.duplicate_armed = Some(ulid::Ulid(1))),
-            ("undo", |a| a.undo_armed = Some((ulid::Ulid(1), "archived".into()))),
-            ("shell close", |a| {
-                a.shell_close_armed = Some((uuid::Uuid::from_u128(8), uuid::Uuid::from_u128(9)));
-            }),
-            ("Remote Control", |a| a.mesophon_dialog = true),
-            ("its key", |a| a.key_dialog = true),
-        ];
-        for (what, open) in cases {
-            let (mut app, sent) = at_rest();
-            open(&mut app);
-            assert!(!app.page_at_rest(), "{what}");
-            app.focus_agent_screen(ticket, sid).unwrap();
-            assert!(app.pending_attach.is_none(), "{what}: no attach");
-            assert!(!sent_contains(&sent, "FocusStart"), "{what}: {:?}", sent.borrow());
-        }
+        let (app, focused) = screen_send(SessionKind::Codex, "/review", false, held);
+        assert!(!focused);
+        assert!(app.status.contains("held"), "{}", app.status);
     }
 }

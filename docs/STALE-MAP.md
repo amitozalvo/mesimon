@@ -61440,3 +61440,17 @@ with it. The agent is the staged `^r` tier's, else the seat's (`Book::seat_provi
   hover are drawn after the list and can paint over or through it (all earlier passes than
   T-1761, after `draw_menu`). `/model <slug>` does not raise an exact slug above a longer one a
   catalog lists first (`Phase::Options` ranks only by the finder).
+
+**Auto-focus dropped by the owner (2026-12-08), after three review rounds.** The owner's
+words: "don't jump into the agents pane." The focus hand-off on a screen command's
+`Response::Ok`, `focus_agent_screen`, `page_at_rest`, `opens_screen`, the help check added to
+`poll_focus`, and the tests that asserted a focus are gone, so the two paragraphs above
+describe a road that no longer exists. A screen command (`/review`, `/mcp`, `/model` with no
+choice) is sent like any other ask: the person stays on the ticket page, reads `asked`, sees
+the agent's screen in the page's live view, and opens the pane themselves (Enter on the
+page, as for any seat). The list still marks those rows `its screen`. Kept as reviewed:
+ranking, aliases and the exact match, the list's drawing, a refused send's words coming back
+(agy), and `Tab`/`^s` through the editor. `a_sent_screen_command_leaves_the_page_where_it_was`
+sends `/review` (Codex) and `/mcp` (agy), each from Enter and from `^s`, and asserts no focus
+or attach is asked for; `a_refused_or_parked_screen_command_says_so_on_the_page` keeps the
+refusal and park cases.

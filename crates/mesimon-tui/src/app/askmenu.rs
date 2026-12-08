@@ -283,14 +283,6 @@ pub(crate) fn hint_of(text: &str, cursor: usize, provider: AgentProvider) -> Opt
     builtin(provider, name).map(|b| b.hint).filter(|h| !h.is_empty())
 }
 
-/// Does sending `text` open the agent's own screen?
-pub(crate) fn opens_screen(text: &str, provider: AgentProvider) -> bool {
-    let line = text.split('\n').next().unwrap_or_default();
-    let Some(rest) = line.trim_end().strip_prefix('/') else { return false };
-    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
-    builtin(provider, name).is_some_and(|b| b.screen)
-}
-
 impl App {
     /// The field the list may open on: the ticket page's own ask to one
     /// ticket, not plan feedback, not a walk through earlier asks. The
@@ -403,76 +395,6 @@ impl App {
             self.ask_menu_marks.models_read = true;
             self.reload_tier_models();
         }
-    }
-
-    /// An ask about to go that opens the agent's own screen: the session
-    /// whose pane takes the keyboard once the daemon says the words were
-    /// sent (`Response::Ok`). Only the ticket page's own ask, sent now, to
-    /// the agent seated in the pane: a `^r` tier on another provider sends
-    /// it to an agent not yet started, and a queued one waits for the
-    /// turn, its screen with it.
-    pub(super) fn ask_screen_session(
-        &self,
-        purpose: &InputPurpose,
-        text: &str,
-    ) -> Option<uuid::Uuid> {
-        let InputPurpose::Prompt {
-            target: AskTarget::Ticket(ticket),
-            review: None,
-            walk: None,
-            queued: false,
-            tier,
-            ..
-        } = purpose
-        else {
-            return None;
-        };
-        if !matches!(self.screen, Screen::Ticket { ticket: page, .. } if page == *ticket) {
-            return None;
-        }
-        let provider = self.ask_provider(*ticket, tier.as_deref());
-        if provider != self.tiers().seat_provider(*ticket) || !opens_screen(text, provider) {
-            return None;
-        }
-        self.board.pane_target(*ticket)?;
-        self.board.live_agent(*ticket).map(|s| s.id)
-    }
-
-    /// The pane that took the command takes the keyboard, the page's own
-    /// focus: the screen it opened is used there, and `^5` comes back. Only
-    /// onto the page it was sent from, at rest (`page_at_rest`), with the
-    /// same agent in the seat: the reply comes late, and whatever the person
-    /// opened or started typing meanwhile keeps the keyboard.
-    pub(crate) fn focus_agent_screen(&mut self, ticket: ulid::Ulid, sid: uuid::Uuid) -> Result<()> {
-        let here = matches!(self.screen, Screen::Ticket { ticket: page, .. } if page == ticket);
-        if !here
-            || !self.page_at_rest()
-            || self.board.pane_target(ticket).is_none()
-            || self.board.live_agent(ticket).map(|s| s.id) != Some(sid)
-        {
-            return Ok(());
-        }
-        self.focus_session(sid)
-    }
-
-    /// The ticket page with nothing over it and nothing armed: its own keys'
-    /// scope, so no dialog, sheet, chord, tag picker or field (`scope`), and
-    /// none of what the scope does not say: help, a text field, an undo or
-    /// shell close waiting for its second press, Remote Control's dialogs,
-    /// a focus already on its way.
-    pub(crate) fn page_at_rest(&self) -> bool {
-        matches!(self.screen, Screen::Ticket { .. })
-            && self.mode == Mode::Normal
-            && self.scope() == Scope::Ticket
-            && !self.help
-            && !self.text_field()
-            && self.undo_armed.is_none()
-            && self.shell_close_armed.is_none()
-            && self.adopt_armed.is_none()
-            && !self.mesophon_dialog
-            && !self.key_dialog
-            && self.focus_ask.is_none()
-            && self.pending_attach.is_none()
     }
 }
 
@@ -607,13 +529,5 @@ mod tests {
         assert_eq!(hint_of("/compact", 8, CLAUDE), None);
         assert_eq!(hint_of("/compact x", 10, CLAUDE), None);
         assert_eq!(hint_of("/context ", 9, CLAUDE), None, "no hint, nothing drawn");
-    }
-
-    #[test]
-    fn screens_are_read_off_the_first_word() {
-        assert!(opens_screen("/review", AgentProvider::Codex));
-        assert!(opens_screen("/mcp\n", AgentProvider::Agy));
-        assert!(!opens_screen("/compact", AgentProvider::Codex));
-        assert!(!opens_screen("please /review", AgentProvider::Codex));
     }
 }
