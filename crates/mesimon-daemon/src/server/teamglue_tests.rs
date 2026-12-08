@@ -1228,6 +1228,8 @@ impl Bed {
 /// has never heard of, under a schema past its own, is kept for the upgrade
 /// with the `team_schema` notice, never refused as unreadable: refused, it
 /// would raise a rejected head and the next honest edit would skip it.
+/// T-1772: what is kept is its schema, not the record, which a build that
+/// reads it reads again from the relay.
 #[test]
 fn a_newer_schemas_unknown_kind_is_kept_for_the_upgrade_not_rejected() {
     let mut b = Bed::new();
@@ -1239,9 +1241,10 @@ fn a_newer_schemas_unknown_kind_is_kept_for_the_upgrade_not_rejected() {
         br#"{"schema":4,"object":{"kind":"hologram","beams":3}}"#,
     );
     assert!(b.d.notices.iter().all(|n| n.kind != "team_schema"));
-    assert_eq!(b.d.team_apply_record(&newer), ApplyOutcome::Deferred);
+    assert_eq!(b.d.team_apply_record(&newer), ApplyOutcome::Newer(4));
     b.apply(newer.clone());
-    assert!(b.state().pending_records.iter().any(|p| p.matches(&newer)), "retained");
+    assert!(b.state().pending_records.is_empty(), "not held: its schema is kept instead");
+    assert_eq!(b.state().newer_skipped, BTreeSet::from([4]));
     assert!(
         b.state().rejected_heads.is_empty(),
         "no rejected head: {:?}",
@@ -5794,4 +5797,240 @@ fn control_of(keys: &DeviceKeys, reader: u32) -> SharedObject {
 /// The seat's control copy listing `hosts`.
 fn control_copy(hosts: Vec<mesimon_core::team::SharedControlHost>) -> SharedObject {
     SharedObject::SeatControl(mesimon_core::team::SharedSeatControl { hosts, ..Default::default() })
+}
+
+// ---- newer schemas and the floor build (T-1772 S0) -------------------------
+
+const PRESENCE_4: &[u8] = br#"{"schema":4,"object":{"kind":"run_presence","entries":[]}}"#;
+
+impl Bed {
+    /// A restart: a fresh team context over what the last one saved.
+    fn restart(&mut self) {
+        let (jobs, rx) = channel();
+        let mut fresh = TeamCtx::with_jobs(jobs);
+        fresh.set_device(self.d.team.device.clone());
+        fresh.sharing_on = true;
+        self.d.team = fresh;
+        self.jobs = rx;
+        self.reload();
+    }
+
+    fn saved(&self) -> TeamState {
+        TeamState::load(&self.d.paths.team_file()).unwrap().unwrap()
+    }
+}
+
+/// An S2-era owner writing presence every few seconds: an older reader
+/// skips each record and keeps only its schema, so nothing piles up, the
+/// board keeps syncing, and the cursor passes them in the page's one save.
+#[test]
+fn newer_records_never_pause_sync() {
+    let mut b = Bed::new().sharing();
+    b.state().save(&b.d.paths.team_file()).unwrap();
+    let page = |records, next, more| Ok(Wire::Records { records, next, more });
+    let mut seq = 0;
+    let mut objects = BTreeSet::new();
+    for _ in 0..3 {
+        let records: Vec<StoredRecord> = (0..667)
+            .map(|i| {
+                seq += 1;
+                let object = ObjectId::from(ulid::Ulid::new());
+                objects.insert(object);
+                let mut r = b.raw_record(object, 1 + i % 3, PRESENCE_4);
+                r.seq = seq;
+                r
+            })
+            .collect();
+        b.answer(Tag::Sync, page(records, seq, true));
+    }
+    assert_eq!(objects.len(), 2001, "distinct objects");
+    let t = ulid::Ulid::new();
+    let mut after = b.record(t, 1, 0, ticket("after the newer ones"));
+    after.seq = seq + 1;
+    b.answer(Tag::Sync, page(vec![after], seq + 1, false));
+    assert!(b.state().pending_records.is_empty(), "{}", b.state().pending_records.len());
+    assert!(!b.d.team.retention_full);
+    assert!(b.d.team.error.is_none(), "{:?}", b.d.team.error);
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "after the newer ones");
+    let saved = b.saved();
+    assert_eq!(saved.cursor, seq + 1);
+    assert_eq!(saved.newer_skipped, BTreeSet::from([4]));
+    assert!(saved.pending_records.is_empty());
+}
+
+/// A schema-4 record that came before its key waits as any record does;
+/// once the key lands and it reads as newer, it leaves `pending_records`
+/// in the save that records its schema. One an older build held goes the
+/// same way.
+#[test]
+fn a_record_found_newer_on_retry_leaves_pending_in_the_same_save() {
+    // Its key arrives after it.
+    let mut b = Bed::new().sharing();
+    let key = BoardKey::generate();
+    let object = ObjectId::from(ulid::Ulid::new());
+    let scope = RecordScope { board: b.state().board_id().unwrap(), object, revision: 1 };
+    let early = StoredRecord {
+        object,
+        revision: 1,
+        seq: 1,
+        record: crypto::seal(&key, 1, scope, &b.author, PRESENCE_4).unwrap(),
+    };
+    b.apply(early.clone());
+    assert!(b.state().pending_records.iter().any(|p| p.matches(&early)), "waits for its key");
+    assert!(b.state().newer_skipped.is_empty());
+    b.d.team.state.as_mut().unwrap().add_key(1, &key);
+    b.d.team_retry_pending_records();
+    assert!(b.d.team.state_dirty);
+    assert!(b.d.team_save());
+    b.restart();
+    assert!(b.state().pending_records.is_empty());
+    assert_eq!(b.state().newer_skipped, BTreeSet::from([4]));
+
+    // Held by an older build, which retained newer records.
+    let mut b = Bed::new().sharing();
+    let held = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, PRESENCE_4);
+    b.d.team.state.as_mut().unwrap().pending_records.push(PendingRecord::deferred(held));
+    assert!(b.d.team_save());
+    b.restart();
+    b.d.team_retry_pending_records();
+    assert!(b.d.team_save());
+    b.restart();
+    assert!(b.state().pending_records.is_empty());
+    assert_eq!(b.state().newer_skipped, BTreeSet::from([4]));
+}
+
+/// A build that reads a skipped schema reads the board again from the
+/// start, once: the rewind and what is left are one save, a restart
+/// mid-read resumes where it was, and a schema still too new stays for
+/// the build that reads it. `{3, 4}` on reader 3 stands for an upgrade.
+#[test]
+fn an_upgrade_reads_again_once_per_skipped_schema() {
+    let mut b = Bed::new().sharing();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.cursor = 50;
+        state.newer_skipped = BTreeSet::from([3, 4]);
+    }
+    assert!(b.d.team_save());
+    b.restart();
+    b.d.team_reread_skipped();
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped.clone()), (0, BTreeSet::from([4])));
+    b.requests();
+    b.answer_head(130);
+    assert!(
+        b.requests()
+            .iter()
+            .any(|(t, r)| *t == Tag::Sync && matches!(r, Request::Sync { after: 0, .. })),
+        "the read starts again from the first record"
+    );
+    // The page: a current head this build reads, and a newer one again.
+    let t = ulid::Ulid::new();
+    let mut head = b.record(t, 2, 0, ticket("the current head"));
+    head.seq = 60;
+    let mut newer = b.raw_record(ObjectId::from(ulid::Ulid::new()), 1, PRESENCE_4);
+    newer.seq = 120;
+    b.answer(Tag::Sync, Ok(Wire::Records { records: vec![head, newer], next: 120, more: true }));
+    assert_eq!(b.d.board.ticket(t).unwrap().title, "the current head");
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped.clone()), (120, BTreeSet::from([4])));
+
+    // A restart mid-read resumes from its page, no second rewind.
+    b.restart();
+    b.d.team_reread_skipped();
+    b.requests();
+    b.answer_head(130);
+    let syncs: Vec<u64> = b
+        .requests()
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Request::Sync { after, .. } => Some(after),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(syncs, vec![120]);
+    b.answer(Tag::Sync, Ok(Wire::Records { records: Vec::new(), next: 130, more: false }));
+
+    // Caught up, a restart rewinds nothing; 4 waits for a reader of 4.
+    b.restart();
+    b.d.team_reread_skipped();
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped), (130, BTreeSet::from([4])));
+}
+
+/// The rewind is one save or none: a failed write leaves the cursor and
+/// the skipped schemas as they were, in memory and on disk.
+#[test]
+fn a_failed_rewind_save_changes_nothing() {
+    let mut b = Bed::new().sharing();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        state.cursor = 50;
+        state.newer_skipped = BTreeSet::from([3, 4]);
+    }
+    assert!(b.d.team_save());
+    block(&b.d.paths.team_file());
+    b.d.team_reread_skipped();
+    assert_eq!((b.state().cursor, b.state().newer_skipped.clone()), (50, BTreeSet::from([3, 4])));
+    unblock(&b.d.paths.team_file());
+    let saved = b.saved();
+    assert_eq!((saved.cursor, saved.newer_skipped), (50, BTreeSet::from([3, 4])));
+}
+
+/// A joined board has no sessions here for a crown to run: the desk
+/// refuses it in the phone's words (T-1613), a crown from before can still
+/// come off, and a board with a checkout crowns as it did.
+#[test]
+fn a_joined_board_refuses_a_desk_crown_as_the_phone_does() {
+    let mut b = Bed::new();
+    let t = ulid::Ulid::new();
+    b.apply(b.record(t, 1, 0, ticket("a joined ticket")));
+    assert!(b.d.team_content_only());
+    let answer = b.d.crown_ticket(t);
+    assert!(
+        matches!(&answer, Response::Err { message } if message == "this board has no repository on this machine"),
+        "{answer:?}"
+    );
+    assert_eq!(b.d.board.crown, None);
+    b.reload();
+    assert_eq!(b.d.board.crown, None, "nothing persisted");
+
+    // A crown set before this build still comes off.
+    b.d.board.crown = Some(t);
+    assert!(matches!(b.d.uncrown(), Response::Ok));
+    assert_eq!(b.d.board.crown, None);
+
+    // A board with its checkout here crowns as before.
+    b.d.team.state = None;
+    assert!(matches!(b.d.crown_ticket(t), Response::Ok));
+    assert_eq!(b.d.board.crown, Some(t));
+}
+
+/// Checklist item 5 (T-1772): the gone pass tombstones only what it knows
+/// for a ticket. An object of a kind this build cannot project (a newer
+/// build's, published here before a rollback) is left alone.
+#[test]
+fn an_unknown_kind_published_here_is_never_tombstoned() {
+    let mut b = Bed::new().sharing();
+    let mut run: [u8; 16] = ulid::Ulid::new().to_bytes();
+    run[0] |= 0x80;
+    let run = ObjectId(run).to_hex();
+    let gone = ObjectId::from(ulid::Ulid::new()).to_hex();
+    {
+        let state = b.d.team.state.as_mut().unwrap();
+        let published = |kind: &str| Published {
+            revision: 3,
+            digest: "d".into(),
+            ticket_scalars: None,
+            kind: kind.into(),
+            by: None,
+        };
+        state.published.insert(run.clone(), published("run_presence"));
+        state.published.insert(gone.clone(), published("ticket"));
+    }
+    b.d.team_after_broadcast();
+    let outbox: Vec<&str> = b.state().outbox.iter().map(|o| o.object.as_str()).collect();
+    assert!(outbox.contains(&gone.as_str()), "the gone ticket's tombstone: {outbox:?}");
+    assert!(!outbox.contains(&run.as_str()), "{outbox:?}");
+    assert!(b.state().published.contains_key(&run));
 }

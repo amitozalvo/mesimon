@@ -11,10 +11,15 @@ use crate::channel::Channel;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 
-/// The plaintext schema version inside a sealed record. A record from a
-/// newer build is kept as bytes and applied when the daemon is upgraded.
-/// Schema 3 (T-1612) is the multi-computer seat: the tag vocabulary,
-/// attachments, column settings and the seat plane's objects.
+/// The highest plaintext schema this build reads. A record from a newer
+/// build is skipped, its schema remembered, and the board read again once
+/// the daemon is upgraded to read it (T-1772). Schema 3 (T-1612) is the
+/// multi-computer seat: the tag vocabulary, attachments, column settings and
+/// the seat plane's objects.
+///
+/// What a record is written at is its kind's own
+/// [`SharedObject::min_schema`], never this: raising the reader leaves every
+/// existing kind's bytes, and so every digest, as they were.
 pub const RECORD_SCHEMA: u32 = 3;
 
 /// The seat-control rules a computer enforces (T-1665, Astra round 5):
@@ -193,6 +198,27 @@ impl SharedObject {
                 | SharedObject::SeatPresence(_)
                 | SharedObject::SeatControl(_)
         )
+    }
+    /// The schema a record of this kind is written at (T-1772): the oldest
+    /// reader that can read it. Every kind here is 3; a kind a later build
+    /// adds takes its own number, so a reader below it skips only that kind
+    /// and every other record keeps its bytes. No wildcard: a new kind does
+    /// not compile without one.
+    pub const fn min_schema(&self) -> u32 {
+        match self {
+            SharedObject::Ticket(_)
+            | SharedObject::Note(_)
+            | SharedObject::Columns(_)
+            | SharedObject::Board(_)
+            | SharedObject::Members(_)
+            | SharedObject::Tags(_)
+            | SharedObject::AttachmentChunk(_)
+            | SharedObject::SeatVault(_)
+            | SharedObject::SeatCrownDoc(_)
+            | SharedObject::SeatHands(_)
+            | SharedObject::SeatPresence(_)
+            | SharedObject::SeatControl(_) => 3,
+        }
     }
     /// Sealed under the seat key: the seat plane less its vault.
     pub fn is_seat_sealed(&self) -> bool {
@@ -761,8 +787,11 @@ pub struct RecordBody {
 }
 
 impl RecordBody {
+    /// Stamped with its kind's schema, not the reader's (T-1772).
     pub fn new(object: SharedObject) -> Self {
-        Self { schema: RECORD_SCHEMA, object }
+        let schema = object.min_schema();
+        debug_assert!(schema <= RECORD_SCHEMA, "a kind this build cannot read back");
+        Self { schema, object }
     }
 }
 
@@ -1026,6 +1055,54 @@ mod tests {
         .unwrap();
         assert_eq!(columns, r#"{"kind":"columns","names":["TODO"]}"#);
     }
+
+    /// One of each kind, at its defaults.
+    fn every_kind() -> [SharedObject; 12] {
+        [
+            SharedObject::Ticket(Default::default()),
+            SharedObject::Note(Default::default()),
+            SharedObject::Columns(Default::default()),
+            SharedObject::Board(Default::default()),
+            SharedObject::Members(Default::default()),
+            SharedObject::Tags(Default::default()),
+            SharedObject::AttachmentChunk(Default::default()),
+            SharedObject::SeatVault(Default::default()),
+            SharedObject::SeatCrownDoc(Default::default()),
+            SharedObject::SeatHands(Default::default()),
+            SharedObject::SeatPresence(Default::default()),
+            SharedObject::SeatControl(Default::default()),
+        ]
+    }
+
+    /// T-1772: a record is written at its kind's schema, never the reader's,
+    /// so raising `RECORD_SCHEMA` (S2's 4) moves no existing kind's bytes,
+    /// and with them no digest: nothing is republished. The literals are the
+    /// bytes a schema-3 build wrote.
+    #[test]
+    fn every_existing_kind_writes_schema_3_whatever_the_reader() {
+        let written: [&str; 12] = WRITTEN_AT_3;
+        for (object, literal) in every_kind().into_iter().zip(written) {
+            assert_eq!(object.min_schema(), 3, "{literal}");
+            assert!(object.min_schema() <= RECORD_SCHEMA, "{literal}");
+            let bytes = serde_json::to_string(&RecordBody::new(object)).unwrap();
+            assert_eq!(bytes, literal);
+        }
+    }
+
+    const WRITTEN_AT_3: [&str; 12] = [
+        r#"{"schema":3,"object":{"kind":"ticket","title":"","column":"","order":"","created_at":"","created_by":"","archived":false,"notes":[],"deleted":false}}"#,
+        r#"{"schema":3,"object":{"kind":"note","ticket":"00000000000000000000000000","body":"","deleted":false}}"#,
+        r#"{"schema":3,"object":{"kind":"columns","names":[]}}"#,
+        r#"{"schema":3,"object":{"kind":"board","title":""}}"#,
+        r#"{"schema":3,"object":{"kind":"members","members":[]}}"#,
+        r#"{"schema":3,"object":{"kind":"tags","tags":[]}}"#,
+        r#"{"schema":3,"object":{"kind":"attachment_chunk","manifest":"","index":0,"data":""}}"#,
+        r#"{"schema":3,"object":{"kind":"seat_vault","epoch":0,"wraps":[]}}"#,
+        r#"{"schema":3,"object":{"kind":"seat_crown_doc","body":""}}"#,
+        r#"{"schema":3,"object":{"kind":"seat_hands","ticket":"00000000000000000000000000","hands":{}}}"#,
+        r#"{"schema":3,"object":{"kind":"seat_presence","host":"","display_name":"","at_ms":0,"tickets":[]}}"#,
+        r#"{"schema":3,"object":{"kind":"seat_control","hosts":[],"peers":[]}}"#,
+    ];
 
     /// Every object a schema-2 build wrote reads in this one as it was, and
     /// what schema 3 adds stays off the wire while it is default, so the

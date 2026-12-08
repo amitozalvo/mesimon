@@ -185,6 +185,12 @@ pub struct TeamState {
     pub rejected_heads: BTreeMap<String, u64>,
     #[serde(default)]
     pub pending_records: Vec<PendingRecord>,
+    /// The record schemas a newer build wrote that this one skipped
+    /// (T-1772): nothing of them is kept, and the cursor passes them. A
+    /// build that reads one reads the board again from the start, once,
+    /// and takes each object's current head.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub newer_skipped: BTreeSet<u32>,
     #[serde(default)]
     pub outbox: Vec<Outbound>,
     #[serde(default)]
@@ -818,6 +824,7 @@ impl TeamState {
             revision_floors: BTreeMap::new(),
             rejected_heads: BTreeMap::new(),
             pending_records: Vec::new(),
+            newer_skipped: BTreeSet::new(),
             outbox: Vec::new(),
             invites: Vec::new(),
             members: Vec::new(),

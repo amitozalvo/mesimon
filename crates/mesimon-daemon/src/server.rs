@@ -13561,6 +13561,13 @@ impl Daemon {
         if self.board.crown == Some(id) {
             return Response::Ok;
         }
+        // A joined board has no sessions here for a crown to run: the desk
+        // refuses as the phone does (T-1613, T-1772). Uncrowning stays open.
+        if self.team_content_only() {
+            return Response::Err {
+                message: "this board has no repository on this machine".into(),
+            };
+        }
         // Keep the crown's first launch in the checkout unless its workspace
         // was picked explicitly or an earlier launch already chose a cwd.
         if let Some(t) = self.board.ticket(id).filter(|t| t.workspace_defaulted) {

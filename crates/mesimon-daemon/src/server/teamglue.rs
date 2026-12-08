@@ -24,7 +24,7 @@ use mesimon_core::team::{
     parse_record, ParsedRecord, RecordBody, SharedAttachmentChunk, SharedAttachmentManifest,
     SharedBoard, SharedColumn, SharedColumns, SharedMembers, SharedObject, SharedTags, SyncState,
     TeamBoard, TeamBoardSummary, TeamDevice, TeamInfo, TeamMember, BOARD_OBJECT, COLUMNS_OBJECT,
-    MEMBERS_OBJECT, SEAT_VAULT_OBJECT, TAGS_OBJECT,
+    MEMBERS_OBJECT, RECORD_SCHEMA, SEAT_VAULT_OBJECT, TAGS_OBJECT,
 };
 use mesimon_team::crypto::{self, BoardId, BoardKey, DeviceId, ObjectId, OperationId, RecordScope};
 use mesimon_team::invite::InviteCode;
@@ -89,6 +89,9 @@ enum ApplyOutcome {
     Applied,
     Deferred,
     Rejected,
+    /// Verified, and written at a schema this build cannot read (T-1772):
+    /// skipped, its schema remembered, nothing of it kept.
+    Newer(u32),
 }
 
 /// Refusal when the build channel or environment disables sharing and linking.
@@ -518,6 +521,7 @@ impl Daemon {
             }
         }
         self.team_backfill_note_tickets();
+        self.team_reread_skipped();
         // The saved taint first (T-1636, A-M4): a ticket landed below, and
         // every start it replays, runs under the policy the state keeps.
         self.team_reconcile_taint();
@@ -2491,6 +2495,10 @@ impl Daemon {
     /// Only this layer retains deferred input and finishes its publication.
     fn team_receive_record(&mut self, record: StoredRecord) -> ApplyOutcome {
         let mut outcome = self.team_apply_record(&record);
+        if let ApplyOutcome::Newer(schema) = outcome {
+            self.team_skip_newer(&record, schema);
+            return outcome;
+        }
         #[cfg(test)]
         if outcome == ApplyOutcome::Applied {
             if let Some(fail) = self.team.before_record_finish.take() {
@@ -2547,6 +2555,8 @@ impl Daemon {
                 let raised = state.remember_rejected_head(&record.object.to_hex(), record.revision);
                 self.team.state_dirty |= raised || before != state.pending_records.len();
             }
+            // Handled before the match, by `team_skip_newer`.
+            ApplyOutcome::Newer(_) => {}
         }
         if outcome == ApplyOutcome::Deferred {
             // Failed content work restored its visible snapshot in
@@ -2562,6 +2572,51 @@ impl Daemon {
             self.team.blocked_digests.remove(&record.object.to_hex());
         }
         outcome
+    }
+
+    /// A record a newer build wrote (T-1772): never held here, where enough
+    /// of them would pause the whole board, nor retried; its schema is
+    /// remembered so the build that reads it reads the board again. One
+    /// held from before (an older build kept it, or its key came only now)
+    /// leaves `pending_records` in the same save.
+    fn team_skip_newer(&mut self, record: &StoredRecord, schema: u32) {
+        let Some(state) = self.team.state.as_mut() else { return };
+        state.newer_skipped.insert(schema);
+        state.pending_records.retain(|p| !p.matches(record));
+        self.team.state_dirty = true;
+    }
+
+    /// At startup, once per skipped schema this build now reads (T-1772):
+    /// the board is read again from the start, which serves each object's
+    /// current head. The cursor and what is left to read again are saved
+    /// together, so a restart mid-read resumes without a second rewind; a
+    /// schema still too new stays for the build that reads it.
+    fn team_reread_skipped(&mut self) {
+        let Some(state) = self.team.state.as_mut() else { return };
+        let due: Vec<u32> =
+            state.newer_skipped.iter().copied().filter(|s| *s <= RECORD_SCHEMA).collect();
+        if due.is_empty() {
+            return;
+        }
+        let before = (state.cursor, state.newer_skipped.clone());
+        state.cursor = 0;
+        for schema in &due {
+            state.newer_skipped.remove(schema);
+        }
+        self.team.state_dirty = true;
+        if !self.team_save() {
+            if let Some(state) = self.team.state.as_mut() {
+                (state.cursor, state.newer_skipped) = before;
+            }
+            return;
+        }
+        self.team.last_pull = 0;
+        self.feed.board_detail(
+            "mesimon",
+            "team_newer_reread",
+            "reading",
+            &format!("this build reads schema {due:?}: reading the board again"),
+        );
     }
 
     fn team_capture_blocked_digests(&mut self) {
@@ -2901,13 +2956,13 @@ impl Daemon {
         // refused as unreadable.
         let body = match parse_record(&plaintext) {
             Ok(ParsedRecord::Current(body)) => body,
-            Ok(ParsedRecord::Newer { .. }) => {
+            Ok(ParsedRecord::Newer { schema }) => {
                 self.notices.retain(|n| n.kind != "team_schema");
                 self.notices.push(Notice::new(
                     "team_schema",
                     "a teammate runs a newer mesimon; update to see their changes",
                 ));
-                return ApplyOutcome::Deferred;
+                return ApplyOutcome::Newer(schema);
             }
             Err(_) => {
                 self.team.error =

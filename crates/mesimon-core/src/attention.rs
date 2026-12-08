@@ -3595,7 +3595,10 @@ mod tests {
         assert_eq!(machine.state(), &CHILD_PERMISSION);
         machine.apply(&Signal::TurnStarted, later);
         assert_eq!(
-            machine.tick_for_session(later + SETTLE_MS, PARK_STALE_MS, SessionKind::Agy).unwrap().to,
+            machine
+                .tick_for_session(later + SETTLE_MS, PARK_STALE_MS, SessionKind::Agy)
+                .unwrap()
+                .to,
             SessionState::Running
         );
     }

@@ -62227,3 +62227,77 @@ were refuted because concurrent browser/TUI skips and a second open proposal tou
 the same `CROWN.md` would diverge. Empty created-column Undo after post-Apply
 setting/incoming-rule edits and multi-file `write_plan` crash recovery remain shared
 TUI/daemon follow-ups rather than paired-only promises.
+## Contributor checkouts, S0: the floor build before any schema-4 record (T-1772, 2026-12-08)
+
+The first of four slices (S0–S3) of the accepted *Final Take* for Contributors running tickets in
+a local checkout. S0 must merge before anything writes a schema-4 record: it is the oldest build
+S2 can be rolled back to. Plan revised once after Astra's review (`REVISE · T-1772 S0 plan ·
+df463460`). No frame, wording on the wire, relay or promise moves.
+
+- **Per-kind write schema.** `SharedObject::min_schema()` is an exhaustive match, 3 for all
+  twelve kinds; `RecordBody::new` stamps it, never `RECORD_SCHEMA`, which now means only the
+  highest schema this build reads. Raising the reader (S2's 4) moves no existing kind's bytes,
+  so no digest and no republish. `every_existing_kind_writes_schema_3_whatever_the_reader`
+  holds the twelve literal schema-3 records; with a scratch `RECORD_SCHEMA = 4` it stays green,
+  and with the old constructor put back it fails.
+- **A newer schema is skipped, never held.** A verified record whose schema is past the reader
+  is `ApplyOutcome::Newer(schema)`: `team_skip_newer` records the schema in
+  `TeamState.newer_skipped` (defaulted, omitted when empty), drops any exact
+  `pending_records` copy in the same save, and keeps nothing, so the cursor passes it. The
+  T-1627 hazard is gone for newer builds: an owner author's revisions used to pile up to
+  1024 records / 16 MiB and pause the whole board (`retention_full`), and were retried on every
+  pull. The `team_schema` notice stays, and still no rejected head (it would let the seat
+  leader heal a newer owner's singleton with older content). A record waiting for its epoch key
+  cannot be read yet, so it waits under today's rules; the no-pause guarantee starts once
+  the schema can be read. `newer_records_never_pause_sync`,
+  `a_record_found_newer_on_retry_leaves_pending_in_the_same_save`; the T-1612 test
+  `a_newer_schemas_unknown_kind_is_kept_for_the_upgrade_not_rejected` now asserts the schema
+  is kept and the record is not, by this design decision.
+- **The upgrade reads again, once per schema.** At `team_start`, `team_reread_skipped` takes the
+  skipped schemas this build reads, sets `cursor = 0` and removes them in one save (restored
+  if it fails), the same rewind `team_attachment_refetch` uses. A restart mid-read resumes
+  from its page; a schema still too new is skipped again and waits for its reader. What it
+  recovers is each object's current visible head, not a revision overwritten before the
+  upgrade: what a fresh reader gets. `an_upgrade_reads_again_once_per_skipped_schema`,
+  `a_failed_rewind_save_changes_nothing`.
+- **The desk's crown on a joined board.** `crown_ticket` set `board.crown` on a board with no
+  checkout, from `^o` on an ordinary joined Contributor board, where the phone already refused
+  (T-1613). It now refuses in the phone's words, `this board has no repository on this
+  machine`; uncrown stays open, and the keymap is unchanged (a press says why).
+  `a_joined_board_refuses_a_desk_crown_as_the_phone_does`.
+- **Checklist item 5, pinned.** The gone pass tombstones only `kind == "ticket"`; a published
+  object of a kind this build cannot project is left alone.
+  `an_unknown_kind_published_here_is_never_tombstoned`, with a gone ticket as the control.
+
+Refuted, with reasons. **Coalescing held-back revisions** (Carbon, adopted in the Final Take):
+replacing in place reorders authors around a permanent taint decision, erases the epoch
+evidence a key recovery searches for, can drop the last copy that verifies, and complicates
+publication recovery and quota arithmetic; the separate newer area alone removes the pause.
+**A store of newer records** (Final Take, Astra): the relay keeps one current record per object
+and a read from 0 serves each head, so a store recovers nothing the re-read does not and only
+adds caps, eviction and a handoff back into pending. **Carbon's cohort gate**: an old build
+redeems a new invite; owner decision 1 takes no gate. **The 64 KiB record cap**: it is
+`MAX_RECORD_BYTES = 256 KiB` (`mesimon-team/src/crypto.rs`), what the relay enforces.
+
+Checklist settled for S0: real relay put rules (read at the private relay: ordinary ids
+writable by Owner and Contributor, reserved planes owners-only except creating a chunk; S0
+relies only on a read from 0 serving every current head), the record cap (above), `key_spawns`
+(memory only, moot while `KEY_GATE` stays), item 5 (pinned). Open for S2: whether Mesophon
+routes commands by seat holder.
+
+Handed on. **S1:** the repository fingerprint at share and invite (a board-named
+`RepoCheck::Publish` checked for the same board and an eligible device at completion; seat
+computers converging on the authoritative roots with empty `Board` outboxes; a legacy
+`Some(empty)` and a shallow share never permanent; a guest past the `Board` record gets it back);
+each `team_content_only()` site split into "no checkout" or "not the owner" in the commit that
+first lets a non-owner hold a checkout; daemon refusals of merge, the train, `t` and crowning
+for a guest with a checkout, including a linked computer dropped from the seat, which can keep a
+worktree and an armed train today; a phone start/resume gate inside the shared launch path,
+after lookup, authorization and today's refusals. **S2:** new kinds never enter a typed field an
+S0 build loads (`Outbound.body`: an unknown kind there fails `TeamState::load`), with an unsent
+schema-4 object in its rollback fixture; the old-Viewer check of decision 1.
+
+Verified: `cargo ut` (5,177 passed, no golden moved); `team_full_sync_e2e::` and
+`team_adversarial_e2e::` under `ci/test-run.py`, each green on its only run. Each new test
+failed with its fix taken out. The full workspace suite is owed after merge (`team.json` gains a
+field; `server.rs` changes outside its tests).
