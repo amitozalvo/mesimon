@@ -62178,3 +62178,21 @@ Nothing jumps into the agent's pane.
   moved. Against the Plan's frames: the count reads `1/8`, since the frame's `1/43` was
   illustrative. `T-1701` stands in for the frame's last row, `T-1688`, which `T-17` can never
   find.
+
+**Carbon's code review of `b64b1f3c..0a24aa2c` (HOLD), all four fixed; frames unchanged.**
+- **A ticket's words are scrubbed.** `Listed::of` passes title and column through
+  `one_line(scrub_cells(…))` and uppercases a live column, as `App::ticket_tip` does. A live
+  column named `archived` reads `ARCHIVED`; only an archived ticket says `archived`.
+  `ticket_rows_are_scrubbed_and_name_columns_as_the_board_does`.
+- **The `~` marker is never raised, and title words count graphemes.** `marked` skips a cut
+  text's last grapheme. `title_word` matches by grapheme, as `marked` raises, so `Café crash`
+  raises `crash`, not `rash`. `the_truncation_marker_is_never_raised`,
+  `a_title_word_is_raised_in_graphemes`.
+- **Esc and the arrows belong to their word.** `AskMenuMarks` keys `closed` and `sel` by the
+  text and the start of the word the cursor is in (`word_start`), the same anchor for both
+  lists. One draft can hold `/co` and several `T-` words. Esc on line 2's `T-` no longer shuts
+  line 1's `/co`, and a pick on one `T-17` is not another's. `marks_belong_to_their_word`,
+  `esc_and_a_pick_stay_with_their_word`.
+- **The 120 golden's baseline opens no list** (`look at T-99`), and the field's top rule is
+  compared too. The ground test also reads `look at T-17`.
+Each new test failed with its fix taken out.

@@ -41589,6 +41589,58 @@ mod tests {
         assert!(!app.ask_wants_archive());
     }
 
+    /// A ticket's words are a person's or an agent's: the list draws them
+    /// scrubbed to one line, the live column uppercase as the board and the
+    /// key's tip do, `archived` only for an archived ticket (finding 1).
+    #[test]
+    fn ticket_rows_are_scrubbed_and_name_columns_as_the_board_does() {
+        let (mut app, _) = page_field(SessionKind::Claude, "see T-");
+        let t = app.board_mut().tickets.iter_mut().find(|t| t.id == ulid::Ulid(3)).unwrap();
+        t.title = "Fix\u{7} the\nbell\u{1b}[31m".into();
+        t.column = "re\u{7}view".into();
+        let t = app.board_mut().tickets.iter_mut().find(|t| t.id == ulid::Ulid(2)).unwrap();
+        t.column = "archived".into();
+        let menu = app.ask_menu().unwrap();
+        let row = |key: &str| menu.rows.iter().find(|r| r.name == key).unwrap().clone();
+        let three = row("T-3");
+        for words in [&three.about, &three.column] {
+            assert!(!words.chars().any(char::is_control), "{words:?} carries a control");
+        }
+        assert!(!three.about.contains('\n'), "{:?}", three.about);
+        assert_eq!(three.column, three.column.to_uppercase(), "a live column, uppercase");
+        assert!(three.column.starts_with("RE"), "{:?}", three.column);
+        assert_eq!(row("T-2").column, "ARCHIVED", "a live column named archived");
+        assert_ne!(row("T-2").column, askmenu::ARCHIVED);
+    }
+
+    /// Esc on a `T-` word on line 2 shuts that list alone: back on line 1's
+    /// `/co` the command list is open; a pick on one `T-` word is not
+    /// another's (finding 3).
+    #[test]
+    fn esc_and_a_pick_stay_with_their_word() {
+        let (mut app, _) = page_field(SessionKind::Claude, "/co");
+        app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+        for c in "and T-".chars() {
+            press(&mut app, c);
+        }
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(app.ask_menu().is_none(), "shut on T-");
+        for _ in 0.."\nand T-".len() {
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+        }
+        assert_eq!(app.ask_menu().unwrap().phase, askmenu::Phase::Commands, "/co's own list");
+
+        let (mut app, _) = page_field(SessionKind::Claude, "see T- and T-");
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        let there = app.ask_menu().unwrap();
+        assert_eq!(there.rows[there.sel].name, "T-2", "picked on the second word");
+        for _ in 0.." and T-".len() {
+            app.handle_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+        }
+        let here = app.ask_menu().unwrap();
+        assert_eq!(here.rows[here.sel].name, "T-3", "the first word's own first row");
+    }
+
     /// The command list wins on the first line; a `T-` word anywhere else,
     /// or once the command list has closed, lists tickets.
     #[test]

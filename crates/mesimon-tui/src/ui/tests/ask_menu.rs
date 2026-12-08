@@ -90,8 +90,9 @@ fn a_whole_name_shows_its_hint_after_the_cursor() {
 #[test]
 fn every_cell_of_the_list_is_on_its_ground() {
     for theme in [Flavor::Graphite, Flavor::Chalk] {
-        for typed in ["/", "/co", "/effort h", "/frobnicate"] {
+        for typed in ["/", "/co", "/effort h", "/frobnicate", "look at T-17"] {
             let (mut app, path) = app_live("tlive-slash-ground", false);
+            key_board(&mut app);
             app.theme = Theme::new(theme, Profile::TrueColor);
             ask_field(&mut app, typed, false);
             let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
@@ -157,7 +158,9 @@ fn key_board(app: &mut App) {
 fn golden_ticket_key_menu_120() {
     let (mut app, path) = app_live("tlive-keys", false);
     key_board(&mut app);
-    ask_field(&mut app, "look at T-1", false);
+    // A key the board lacks: the field as the list opens on, no list.
+    ask_field(&mut app, "look at T-99", false);
+    assert!(app.ask_menu().is_none(), "the baseline opens no list");
     let without = render(&app, 120, 30);
     ask_field(&mut app, "look at T-17", false);
     let lines = render(&app, 120, 30);
@@ -171,7 +174,9 @@ fn golden_ticket_key_menu_120() {
     let foot = lines.last().unwrap();
     assert!(foot.contains("enter complete") && foot.contains("esc close list"), "{foot}");
     for (y, (a, b)) in without.iter().zip(&lines).enumerate() {
-        if (title..field + 1).contains(&y) || y == lines.len() - 1 {
+        // The field's top rule is checked too: only the list's rows, the
+        // field's words and the footer differ.
+        if (title..field - 1).contains(&y) || y == field || y == lines.len() - 1 {
             continue;
         }
         assert_eq!(a, b, "row {y} moved");
@@ -190,5 +195,33 @@ fn golden_ticket_key_menu_80() {
     assert!(lines.iter().any(|l| l.contains("TICKETS ∙ 1/8")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains(" › T-1795")), "{lines:#?}");
     golden("ticket_key_menu_80x24", &lines);
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// A title cut where its matched word starts: the `~` marker stays the
+/// title's own ink, never raised (Carbon's HOLD, finding 2).
+#[test]
+fn the_truncation_marker_is_never_raised() {
+    let (mut app, path) = app_live("tlive-keys-cut", false);
+    // At 120 columns a `DONE` row leaves the title 61 cells: the marker is
+    // grapheme 60, where `fix` starts.
+    let title = format!("{}fix the bug", "a ".repeat(30));
+    app.board_mut().tickets.push(ticket(1799, "T-1799", &title, "DONE", "z"));
+    ask_field(&mut app, "T-fix", false);
+    let menu = app.ask_menu().expect("the list");
+    assert_eq!(menu.rows[0].about_at, vec![60, 61, 62]);
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let row = (0..30u16)
+        .find(|&y| (0..120u16).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("T-1799"))
+        .expect("the row");
+    let line: Vec<_> = (0..120u16).map(|x| &buf[(x, row)]).collect();
+    let marker = line.iter().position(|c| c.symbol() == "~").expect("the title is cut");
+    assert!(
+        !line[marker].modifier.contains(Modifier::BOLD),
+        "the ~ marker is drawn raised: {:?}",
+        line[marker]
+    );
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }

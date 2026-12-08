@@ -20,14 +20,17 @@ use mesimon_core::board::AgentProvider;
 use mesimon_core::tier::ModelChoice;
 
 /// What the person did to the list that the field's words do not say. Each
-/// is kept with the text it was done on, and lapses once the text changes.
+/// is kept with the text it was done on and the word it was done at (its
+/// start byte, [`word_start`]): one draft may hold a `/` command and several
+/// `T-` words (T-1822), and Esc or a pick on one is not on another. It
+/// lapses once the text changes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct AskMenuMarks {
-    /// Esc closed the list on this text.
-    closed: Option<String>,
-    /// `↑`/`↓` picked the row of this name on this text: kept while the
-    /// field is away (`^]` and back) and the row is still listed.
-    sel: Option<(String, String)>,
+    /// Esc closed the list on this text, at this word.
+    closed: Option<(String, usize)>,
+    /// `↑`/`↓` picked the row of this name on this text, at this word: kept
+    /// while the field is away (`^]` and back) and the row is still listed.
+    sel: Option<(String, usize, String)>,
     /// Claude's model list was read for `/model` once this run.
     models_read: bool,
 }
@@ -45,6 +48,28 @@ impl AskMenuMarks {
     pub(crate) fn field_closed(&mut self) {
         self.closed = None;
     }
+
+    /// Esc shut the list on these words, at this word.
+    fn shut(&self, text: &str, at: usize) -> bool {
+        self.closed.as_ref().is_some_and(|(on, w)| on == text && *w == at)
+    }
+
+    /// The row the arrows picked on these words, at this word.
+    fn picked(&self, text: &str, at: usize) -> Option<&str> {
+        self.sel.as_ref().filter(|(on, w, _)| on == text && *w == at).map(|(.., n)| n.as_str())
+    }
+}
+
+/// Where the word the cursor is in or ends starts: after a space, a `(` or
+/// its line's start. The marks' anchor, the same for every list.
+pub(crate) fn word_start(text: &str, cursor: usize) -> usize {
+    let cursor = cursor.min(text.len());
+    let before = text.get(..cursor).unwrap_or_default();
+    before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace() || *c == '(')
+        .map_or(0, |(i, c)| i + c.len_utf8())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,10 +213,11 @@ pub(crate) fn menu_of(
     let head = text.find('\n').unwrap_or(text.len());
     let line = &text[..head];
     let rest = line.strip_prefix('/')?;
-    if cursor > head || marks.closed.as_deref() == Some(text) {
+    let at = word_start(text, cursor);
+    if cursor > head || marks.shut(text, at) {
         return None;
     }
-    let picked = marks.sel.as_ref().filter(|(on, _)| on == text).map(|(_, name)| name.as_str());
+    let picked = marks.picked(text, at);
     let pick =
         |rows: &[Row]| picked.and_then(|n| rows.iter().position(|r| r.name == n)).unwrap_or(0);
     match rest.find(char::is_whitespace) {
@@ -292,13 +318,28 @@ pub(crate) fn menu_of(
 }
 
 /// One ticket the `T-` list may offer: the page's own is left out by the
-/// caller.
-#[derive(Debug, Clone, Copy)]
+/// caller. Its words are a person's or an agent's, so they are drawn as
+/// [`Listed::of`] scrubs them.
+#[derive(Debug, Clone)]
 pub(crate) struct Listed<'a> {
     pub(crate) key: &'a str,
-    pub(crate) title: &'a str,
-    pub(crate) column: &'a str,
+    pub(crate) title: String,
+    /// The live column's name, as the board draws it (uppercase), or
+    /// [`ARCHIVED`].
+    pub(crate) column: String,
     pub(crate) archived: bool,
+}
+
+impl<'a> Listed<'a> {
+    /// A board ticket as the list shows it: the title and the column
+    /// scrubbed to one line (`scrub_cells`), the live column uppercase, as
+    /// `App::ticket_tip` draws them; an archived one says `archived`.
+    pub(crate) fn of(t: &'a mesimon_core::board::Ticket) -> Self {
+        let clean = |s: &str| crate::text::one_line(&mesimon_core::text::scrub_cells(s, false));
+        let archived = t.is_archived();
+        let column = if archived { ARCHIVED.to_string() } else { clean(&t.column).to_uppercase() };
+        Listed { key: &t.short_key, title: clean(&t.title), column, archived }
+    }
 }
 
 /// What a ticket row says where a live one names its column.
@@ -323,13 +364,8 @@ fn word_at(text: &str, cursor: usize) -> Option<(usize, &str)> {
     if text[cursor..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '-') {
         return None;
     }
-    let before = &text[..cursor];
-    let start = before
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace() || *c == '(')
-        .map_or(0, |(i, c)| i + c.len_utf8());
-    Some((start, &before[start..]))
+    let start = word_start(text, cursor);
+    Some((start, &text[start..cursor]))
 }
 
 /// A `T-` word's query: `T-` or `t-` with digits or a title word, or the
@@ -350,12 +386,24 @@ fn key_query(word: &str) -> Option<KeyQuery> {
     (!q.is_empty() && digits(q)).then(|| KeyQuery::Digits(q.to_string()))
 }
 
-/// Where a title word starts with `q`: the characters matched.
+/// Where a title word starts with `q`: the graphemes matched, counted as
+/// the list draws them (`ui::askmenu`'s `marked`), so an accent or a flag
+/// before the word moves nothing.
 fn title_word(title: &str, q: &[char]) -> Option<Vec<usize>> {
-    let lower: Vec<char> = title.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
-    (0..lower.len())
-        .find(|&i| (i == 0 || !lower[i - 1].is_alphanumeric()) && lower[i..].starts_with(q))
-        .map(|i| (i..i + q.len()).collect())
+    use unicode_segmentation::UnicodeSegmentation;
+    let lower: Vec<String> = title.graphemes(true).map(str::to_lowercase).collect();
+    (0..lower.len()).find_map(|i| {
+        if i > 0 && lower[i - 1].chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        let mut got: Vec<char> = Vec::with_capacity(q.len());
+        let mut end = i;
+        while got.len() < q.len() && end < lower.len() {
+            got.extend(lower[end].chars());
+            end += 1;
+        }
+        got.starts_with(q).then(|| (i..end).collect())
+    })
 }
 
 /// The cursor ends a `T-` word: the list wants the archived tickets too,
@@ -375,10 +423,10 @@ pub(crate) fn ticket_menu_of(
     tickets: &[Listed],
     marks: &AskMenuMarks,
 ) -> Option<Menu> {
-    if marks.closed.as_deref() == Some(text) {
+    let (start, word) = word_at(text, cursor)?;
+    if marks.shut(text, start) {
         return None;
     }
-    let (start, word) = word_at(text, cursor)?;
     let query = key_query(word)?;
     let number = |key: &str| key.strip_prefix("T-").and_then(|d| d.parse::<u64>().ok());
     let mut found: Vec<(bool, bool, std::cmp::Reverse<u64>, Row)> = tickets
@@ -393,15 +441,15 @@ pub(crate) fn ticket_menu_of(
                     }
                     ((2..2 + q.len()).collect(), Vec::new(), !q.is_empty() && digits == q)
                 }
-                KeyQuery::Words(q) => (Vec::new(), title_word(t.title, q)?, false),
+                KeyQuery::Words(q) => (Vec::new(), title_word(&t.title, q)?, false),
             };
             let row = Row {
                 name: t.key.to_string(),
                 at,
                 hint: "",
-                about: t.title.to_string(),
+                about: t.title.clone(),
                 screen: false,
-                column: if t.archived { ARCHIVED.into() } else { t.column.to_string() },
+                column: t.column.clone(),
                 about_at,
                 fill: format!("{} ", t.key),
             };
@@ -413,7 +461,7 @@ pub(crate) fn ticket_menu_of(
     }
     found.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
     let rows: Vec<Row> = found.into_iter().map(|(.., row)| row).collect();
-    let picked = marks.sel.as_ref().filter(|(on, _)| on == text).map(|(_, name)| name.as_str());
+    let picked = marks.picked(text, start);
     let sel = picked.and_then(|n| rows.iter().position(|r| r.name == n)).unwrap_or(0);
     let enter = if rows[sel].name == word { Enter::Send } else { Enter::Complete };
     // The one space after the word is the fill's own: never two.
@@ -485,18 +533,8 @@ impl App {
         let models = self.tier_models.of(provider);
         let (text, cursor) = (buffer.as_str(), buffer.cursor());
         menu_of(text, cursor, provider, models, &self.ask_menu_marks).or_else(|| {
-            let listed: Vec<Listed> = self
-                .board
-                .tickets
-                .iter()
-                .filter(|t| t.id != ticket)
-                .map(|t| Listed {
-                    key: &t.short_key,
-                    title: &t.title,
-                    column: &t.column,
-                    archived: t.is_archived(),
-                })
-                .collect();
+            let listed: Vec<Listed> =
+                self.board.tickets.iter().filter(|t| t.id != ticket).map(Listed::of).collect();
             ticket_menu_of(text, cursor, &listed, &self.ask_menu_marks)
         })
     }
@@ -525,17 +563,18 @@ impl App {
         let Some(menu) = self.ask_menu() else { return false };
         let Some((_, _, buffer)) = self.ask_menu_field() else { return false };
         let text = buffer.as_str().to_string();
+        let at = word_start(&text, buffer.cursor());
         if menu.walks && mods.is_empty() && matches!(code, KeyCode::Up | KeyCode::Down) {
             let n = menu.rows.len();
             let sel =
                 if code == KeyCode::Down { (menu.sel + 1) % n } else { (menu.sel + n - 1) % n };
-            self.ask_menu_marks.sel = Some((text, menu.rows[sel].name.clone()));
+            self.ask_menu_marks.sel = Some((text, at, menu.rows[sel].name.clone()));
             return true;
         }
         let key = crate::keys::to_key_text(code, mods);
         match self.text_verb(Scope::Input, key) {
             Some(Verb::Cancel) => {
-                self.ask_menu_marks.closed = Some(text);
+                self.ask_menu_marks.closed = Some((text, at));
                 true
             }
             Some(Verb::Describe) if menu.tab => {
@@ -602,7 +641,7 @@ mod tests {
         assert_eq!(open("/effort", CLAUDE).unwrap().enter, Enter::Complete);
         // Picked away from the name typed, Enter takes the pick.
         let second = open("/c", CLAUDE).unwrap().rows[1].name.clone();
-        let marks = AskMenuMarks { sel: Some(("/c".into(), second)), ..Default::default() };
+        let marks = AskMenuMarks { sel: Some(("/c".into(), 0, second)), ..Default::default() };
         let m = menu_of("/c", 2, CLAUDE, None, &marks).unwrap();
         assert_eq!(m.sel, 1);
         assert_eq!(m.enter, Enter::Complete);
@@ -621,7 +660,7 @@ mod tests {
         // Picked away from it, Enter takes the pick.
         let m = open("/stats", CLAUDE).unwrap();
         let other = m.rows.iter().find(|r| r.name != "/usage").expect("more rows").name.clone();
-        let marks = AskMenuMarks { sel: Some(("/stats".into(), other)), ..Default::default() };
+        let marks = AskMenuMarks { sel: Some(("/stats".into(), 0, other)), ..Default::default() };
         assert_eq!(menu_of("/stats", 6, CLAUDE, None, &marks).unwrap().enter, Enter::Complete);
         // A partly typed alias still completes.
         let m = open("/stat", CLAUDE).unwrap();
@@ -654,7 +693,7 @@ mod tests {
         assert!(open("/compact now", CLAUDE).is_none(), "words after a name without values");
         assert!(menu_of("/co\nmore", 7, CLAUDE, None, &Default::default()).is_none());
         assert!(menu_of("/co\nmore", 2, CLAUDE, None, &Default::default()).is_some());
-        let shut = AskMenuMarks { closed: Some("/co".into()), ..Default::default() };
+        let shut = AskMenuMarks { closed: Some(("/co".into(), 0)), ..Default::default() };
         assert!(menu_of("/co", 3, CLAUDE, None, &shut).is_none(), "esc shut it on these words");
         assert!(menu_of("/com", 4, CLAUDE, None, &shut).is_some(), "a new letter opens it");
     }
@@ -725,7 +764,12 @@ mod tests {
     fn board() -> Vec<Listed<'static>> {
         BOARD
             .iter()
-            .map(|&(key, title, column, archived)| Listed { key, title, column, archived })
+            .map(|&(key, title, column, archived)| Listed {
+                key,
+                title: title.into(),
+                column: if archived { ARCHIVED.into() } else { column.into() },
+                archived,
+            })
             .collect()
     }
 
@@ -760,7 +804,12 @@ mod tests {
         assert_eq!(names(&keys("T-1703").unwrap()), ["T-1703"], "archived, typed whole");
         // An exact key outranks live ones: T-17 typed whole, archived.
         let mut board = board();
-        board.push(Listed { key: "T-17", title: "Old", column: "DONE", archived: true });
+        board.push(Listed {
+            key: "T-17",
+            title: "Old".into(),
+            column: ARCHIVED.into(),
+            archived: true,
+        });
         let m = ticket_menu_of("T-17", 4, &board, &AskMenuMarks::default()).unwrap();
         assert_eq!(m.rows[0].name, "T-17");
         assert_eq!(m.enter, Enter::Send);
@@ -805,6 +854,40 @@ mod tests {
         assert!(keys("T-17a").is_none());
     }
 
+    /// A title word is found in graphemes, as `marked` raises them: an
+    /// accent before the word moves nothing (Carbon's HOLD, finding 2).
+    #[test]
+    fn a_title_word_is_raised_in_graphemes() {
+        let board = [Listed {
+            key: "T-2",
+            title: "Cafe\u{301} crash".into(),
+            column: "TODO".into(),
+            archived: false,
+        }];
+        let m = ticket_menu_of("T-crash", 7, &board, &AskMenuMarks::default()).unwrap();
+        assert_eq!(m.rows[0].about_at, vec![5, 6, 7, 8, 9], "crash is graphemes 5..10");
+    }
+
+    /// Esc and the arrows belong to the word they were pressed on: another
+    /// word in the same draft keeps its own list (finding 3).
+    #[test]
+    fn marks_belong_to_their_word() {
+        let text = "see T-17 and T-170";
+        let shut = AskMenuMarks { closed: Some((text.into(), 13)), ..Default::default() };
+        assert!(ticket_menu_of(text, 18, &board(), &shut).is_none(), "shut where Esc was");
+        assert!(ticket_menu_of(text, 8, &board(), &shut).is_some(), "the other word's list");
+        let text = "see T-17 and T-17";
+        let picked =
+            AskMenuMarks { sel: Some((text.into(), 13, "T-1761".into())), ..Default::default() };
+        let there = ticket_menu_of(text, 17, &board(), &picked).unwrap();
+        assert_eq!(there.rows[there.sel].name, "T-1761");
+        let here = ticket_menu_of(text, 8, &board(), &picked).unwrap();
+        assert_eq!(here.sel, 0, "the pick stays on its word");
+        assert_eq!(word_start("/co\nand T-", 3), 0);
+        assert_eq!(word_start("/co\nand T-", 10), 8);
+        assert_eq!(word_start("/co", 2), 0, "inside a word: its start");
+    }
+
     /// Enter never sends a partly typed key: only the picked key, whole.
     #[test]
     fn enter_sends_only_the_picked_key_whole() {
@@ -816,12 +899,12 @@ mod tests {
         assert_eq!(keys("t-1761").unwrap().enter, Enter::Complete, "as typed: t- is not the key");
         // Picked away from the key typed, Enter takes the pick.
         let marks =
-            AskMenuMarks { sel: Some(("T-17".into(), "T-1761".into())), ..Default::default() };
+            AskMenuMarks { sel: Some(("T-17".into(), 0, "T-1761".into())), ..Default::default() };
         let m = ticket_menu_of("T-17", 4, &board(), &marks).unwrap();
         assert_eq!(m.rows[m.sel].name, "T-1761");
         assert_eq!(m.enter, Enter::Complete);
         // Esc shut it on these words.
-        let shut = AskMenuMarks { closed: Some("T-17".into()), ..Default::default() };
+        let shut = AskMenuMarks { closed: Some(("T-17".into(), 0)), ..Default::default() };
         assert!(ticket_menu_of("T-17", 4, &board(), &shut).is_none());
         assert!(ticket_menu_of("T-176", 5, &board(), &shut).is_some(), "a new digit opens it");
     }

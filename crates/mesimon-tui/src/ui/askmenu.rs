@@ -48,10 +48,15 @@ pub(super) fn draw(
     let raised = ink(theme.rest.base).add_modifier(Modifier::BOLD);
     let marked = |text: &str, at: &[usize], width: usize, rest: Style| -> Vec<Run> {
         let cut = crate::text::truncate(text, width);
+        // A cut text ends in the `~` marker, which is never a matched letter.
+        let marker = (text.width() > width).then(|| cut.graphemes(true).count().saturating_sub(1));
         let mut runs: Vec<Run> = cut
             .graphemes(true)
             .enumerate()
-            .map(|(i, g)| (g.to_string(), if at.contains(&i) { raised } else { rest }))
+            .map(|(i, g)| {
+                let hit = at.contains(&i) && Some(i) != marker;
+                (g.to_string(), if hit { raised } else { rest })
+            })
             .collect();
         runs.push((" ".repeat(width.saturating_sub(cut.width())), rest));
         runs
