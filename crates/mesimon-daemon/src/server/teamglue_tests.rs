@@ -5826,9 +5826,10 @@ impl Bed {
         self
     }
 
-    /// The relay answering the last `Sync` asked: the records of `log` past
-    /// its cursor up to `upto`, the board's head being `head`.
-    fn serve(&mut self, log: &[StoredRecord], upto: u64, head: u64) {
+    /// The relay answering the last `Sync` asked, whose cursor must be
+    /// `expect`: the records of `log` past it up to `upto`, the board's head
+    /// being `head`.
+    fn serve(&mut self, expect: u64, log: &[StoredRecord], upto: u64, head: u64) {
         let after = self
             .requests()
             .into_iter()
@@ -5838,6 +5839,7 @@ impl Bed {
                 _ => None,
             })
             .expect("a Sync was asked");
+        assert_eq!(after, expect, "the Sync asked from this cursor");
         let records = log.iter().filter(|r| r.seq > after && r.seq <= upto).cloned().collect();
         self.answer(Tag::Sync, Ok(Wire::Records { records, next: upto, more: upto < head }));
     }
@@ -6025,8 +6027,8 @@ fn an_upgrade_reads_again_once_per_skipped_schema() {
     assert_eq!((saved.cursor, saved.newer_skipped), (0, BTreeSet::from([4])));
     b.requests();
     b.answer_head(50);
-    // The first page, to the head at 20 alone.
-    b.serve(&log, 20, 50);
+    // The first page, from the first record, to the head at 20 alone.
+    b.serve(0, &log, 20, 50);
     assert_eq!(b.d.board.ticket(t).unwrap().title, "the current head");
     assert_eq!(b.saved().cursor, 20);
 
@@ -6036,7 +6038,7 @@ fn an_upgrade_reads_again_once_per_skipped_schema() {
     assert_eq!(b.saved().cursor, 20);
     b.requests();
     b.answer_head(50);
-    b.serve(&log, 50, 50);
+    b.serve(20, &log, 50, 50);
     let saved = b.saved();
     assert_eq!((saved.cursor, saved.newer_skipped), (50, BTreeSet::from([4, 5])));
 
@@ -6082,7 +6084,7 @@ fn a_failed_rewind_save_is_decided_again_on_a_pull() {
     assert_eq!((saved.cursor, saved.newer_skipped), (0, BTreeSet::new()));
     assert!(b.requests().iter().any(|(t, _)| *t == Tag::Head), "the pull goes on");
     b.answer_head(50);
-    b.serve(&log, 50, 50);
+    b.serve(0, &log, 50, 50);
     assert_eq!(b.d.board.ticket(t).unwrap().title, "the current head");
 }
 
