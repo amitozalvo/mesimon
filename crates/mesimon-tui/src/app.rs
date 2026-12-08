@@ -41380,6 +41380,18 @@ mod tests {
         editor: bool,
         answer: Response,
     ) -> (App, bool, bool) {
+        screen_send_then(kind, text, tier, editor, |_| {}, answer)
+    }
+
+    /// …with `meanwhile` done on the page while the reply is out.
+    fn screen_send_then(
+        kind: SessionKind,
+        text: &str,
+        tier: Option<&str>,
+        editor: bool,
+        meanwhile: impl FnOnce(&mut App),
+        answer: Response,
+    ) -> (App, bool, bool) {
         let (mut app, sent) = page_field(kind, text);
         if let Mode::Input { purpose: InputPurpose::Prompt { tier: t, .. }, .. } = &mut app.mode {
             *t = tier.map(Into::into);
@@ -41396,6 +41408,7 @@ mod tests {
             enter(&mut app);
         }
         assert!(sent_contains(&sent, text), "sent: {:?}", sent.borrow());
+        meanwhile(&mut app);
         let before = sent_contains(&sent, "FocusStart");
         held.borrow_mut().remove(0).send(Ok(answer)).unwrap();
         assert!(app.poll_submission().unwrap(), "the reply landed");
@@ -41460,5 +41473,90 @@ mod tests {
         // Not a screen: no focus whatever the reply.
         let (_, _, after) = screen_send(codex, "/compact", None, false, Response::Ok);
         assert!(!after);
+    }
+
+    /// The delta review's blocker: the reply comes late, and whatever the
+    /// person opened on the page meanwhile keeps the keyboard. The tag
+    /// picker's name field typed into while `/review` is out: the Ok lands
+    /// and the field still has the keys.
+    #[test]
+    fn a_late_send_never_takes_the_keyboard_from_a_field_opened_meanwhile() {
+        let naming = |app: &mut App| {
+            app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL).unwrap();
+            assert_eq!(app.scope(), Scope::TagChord, "^t opened the picker");
+            app.tag_armed.as_mut().unwrap().naming =
+                Some((Naming::New, EditBuffer::new(mesimon_core::board::TAG_MAX_BYTES)));
+            for c in "wip".chars() {
+                press(app, c);
+            }
+        };
+        let (app, before, after) =
+            screen_send_then(SessionKind::Codex, "/review", None, false, naming, Response::Ok);
+        assert!(!before && !after, "the pane never took the keyboard");
+        assert!(app.pending_attach.is_none());
+        let typed = app.tag_armed.as_ref().and_then(|a| a.naming.as_ref());
+        assert_eq!(typed.map(|(_, b)| b.as_str()), Some("wip"), "the field keeps the keys");
+        assert_eq!(app.scope(), Scope::Input);
+    }
+
+    /// Every dialog, chord, confirm and field the page opens without leaving
+    /// `Mode::Normal` holds a late reply's focus off (`page_at_rest`), and
+    /// the page at rest takes it.
+    #[test]
+    fn each_dialog_on_the_page_holds_a_late_focus_off() {
+        let ticket = ulid::Ulid(1);
+        let sid = uuid::Uuid::from_u128(7);
+        let at_rest = || {
+            let (mut app, sent) = page_field(SessionKind::Codex, "");
+            app.mode = Mode::Normal;
+            sent.borrow_mut().clear();
+            (app, sent)
+        };
+        let (mut app, sent) = at_rest();
+        assert!(app.page_at_rest());
+        app.focus_agent_screen(ticket, sid).unwrap();
+        assert!(sent_contains(&sent, "FocusStart") && app.pending_attach.is_some(), "at rest");
+        type Open = fn(&mut App);
+        let cases: [(&str, Open); 12] = [
+            ("help", |a| a.help = true),
+            ("tag picker", |a| {
+                a.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL).unwrap();
+            }),
+            ("tag name", |a| {
+                let mut arm = TagArm::new(Some(ulid::Ulid(1)));
+                arm.naming =
+                    Some((Naming::New, EditBuffer::new(mesimon_core::board::TAG_MAX_BYTES)));
+                a.tag_armed = Some(arm);
+            }),
+            ("merge dialog", |a| {
+                a.merge_dialog = Some(MergeDialog {
+                    ticket: ulid::Ulid(1),
+                    stage: MergeStage::Merge,
+                    branch: "msmn/x".into(),
+                    ahead: 1,
+                    outstanding: false,
+                    running: None,
+                    outcome: String::new(),
+                });
+            }),
+            ("delete", |a| a.delete_armed = Some(Doomed::Ticket(ulid::Ulid(1)))),
+            ("archive", |a| a.archive_armed = Some(ulid::Ulid(1))),
+            ("snooze", |a| a.snooze_armed = Some((ulid::Ulid(1), Preset::OneHour))),
+            ("duplicate", |a| a.duplicate_armed = Some(ulid::Ulid(1))),
+            ("undo", |a| a.undo_armed = Some((ulid::Ulid(1), "archived".into()))),
+            ("shell close", |a| {
+                a.shell_close_armed = Some((uuid::Uuid::from_u128(8), uuid::Uuid::from_u128(9)));
+            }),
+            ("Remote Control", |a| a.mesophon_dialog = true),
+            ("its key", |a| a.key_dialog = true),
+        ];
+        for (what, open) in cases {
+            let (mut app, sent) = at_rest();
+            open(&mut app);
+            assert!(!app.page_at_rest(), "{what}");
+            app.focus_agent_screen(ticket, sid).unwrap();
+            assert!(app.pending_attach.is_none(), "{what}: no attach");
+            assert!(!sent_contains(&sent, "FocusStart"), "{what}: {:?}", sent.borrow());
+        }
     }
 }

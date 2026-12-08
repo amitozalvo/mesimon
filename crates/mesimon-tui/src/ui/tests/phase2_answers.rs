@@ -2322,3 +2322,42 @@ fn an_attached_hand_picture_fits_the_existing_wide_and_narrow_note_rows() {
         assert_eq!(note, choice + usize::from(size.0 == 80));
     }
 }
+
+/// T-1761's delta review: a screen command's late reply never takes the
+/// keyboard from an open hand: its choices, its question back, its note, or
+/// a written reply. The page at rest does take it.
+#[test]
+fn an_open_hand_holds_a_late_focus_off() {
+    let (ticket, sid) = (ulid_n(5), uuid_n(51));
+    let page = |hands| {
+        let mut p = Page::new(snapshot(hands), (120, 30));
+        p.app.screen = crate::app::Screen::Ticket { ticket, rail_idx: 0 };
+        p
+    };
+    let mut p = page(vec![paper()]);
+    assert!(p.app.page_at_rest());
+    p.app.focus_agent_screen(ticket, sid).unwrap();
+    assert!(p.app.pending_attach.is_some(), "at rest, the pane takes it");
+
+    let mut answer = page(vec![paper()]);
+    answer.enter();
+    let mut clarify = page(vec![paper()]);
+    clarify.enter();
+    clarify.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    clarify.typed("which");
+    let mut note = page(vec![paper()]);
+    note.enter();
+    note.press(KeyCode::Char('n'));
+    note.typed("thin");
+    let mut write = page(vec![question()]);
+    write.enter();
+    write.typed("Opening");
+    for (what, mut p) in
+        [("answer", answer), ("clarify", clarify), ("note", note), ("write", write)]
+    {
+        assert!(p.app.answers.sheet.is_some(), "{what}: the sheet is open");
+        assert!(!p.app.page_at_rest(), "{what}");
+        p.app.focus_agent_screen(ticket, sid).unwrap();
+        assert!(p.app.pending_attach.is_none(), "{what}: the sheet keeps the keyboard");
+    }
+}

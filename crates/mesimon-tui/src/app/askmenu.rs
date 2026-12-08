@@ -439,19 +439,40 @@ impl App {
     }
 
     /// The pane that took the command takes the keyboard, the page's own
-    /// focus: the screen it opened is used there, and `^5` comes back. Not
-    /// once the person has moved on: another field open, another page, or
-    /// another agent in the seat.
-    pub(super) fn focus_agent_screen(&mut self, ticket: ulid::Ulid, sid: uuid::Uuid) -> Result<()> {
+    /// focus: the screen it opened is used there, and `^5` comes back. Only
+    /// onto the page it was sent from, at rest (`page_at_rest`), with the
+    /// same agent in the seat: the reply comes late, and whatever the person
+    /// opened or started typing meanwhile keeps the keyboard.
+    pub(crate) fn focus_agent_screen(&mut self, ticket: ulid::Ulid, sid: uuid::Uuid) -> Result<()> {
         let here = matches!(self.screen, Screen::Ticket { ticket: page, .. } if page == ticket);
-        if self.mode != Mode::Normal
-            || !here
+        if !here
+            || !self.page_at_rest()
             || self.board.pane_target(ticket).is_none()
             || self.board.live_agent(ticket).map(|s| s.id) != Some(sid)
         {
             return Ok(());
         }
         self.focus_session(sid)
+    }
+
+    /// The ticket page with nothing over it and nothing armed: its own keys'
+    /// scope, so no dialog, sheet, chord, tag picker or field (`scope`), and
+    /// none of what the scope does not say: help, a text field, an undo or
+    /// shell close waiting for its second press, Remote Control's dialogs,
+    /// a focus already on its way.
+    pub(crate) fn page_at_rest(&self) -> bool {
+        matches!(self.screen, Screen::Ticket { .. })
+            && self.mode == Mode::Normal
+            && self.scope() == Scope::Ticket
+            && !self.help
+            && !self.text_field()
+            && self.undo_armed.is_none()
+            && self.shell_close_armed.is_none()
+            && self.adopt_armed.is_none()
+            && !self.mesophon_dialog
+            && !self.key_dialog
+            && self.focus_ask.is_none()
+            && self.pending_attach.is_none()
     }
 }
 

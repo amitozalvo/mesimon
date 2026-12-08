@@ -61420,3 +61420,23 @@ with it. The agent is the staged `^r` tier's, else the seat's (`Book::seat_provi
 - **Left as limits:** an English `'` or `/` after the `/` maps to a Hebrew-layout key letter
   (`w`, `q`) and finds by it; it can never send. Claude's screen commands stay unmarked until
   measured (above).
+
+**Carbon's delta review of `fab17dd3..2379b912` (HOLD), fixed; the owner's last review follows.**
+- **A late reply never takes the keyboard from what the person opened meanwhile.** Waiting for
+  `Ok` moved the focus after any key pressed while the send was out. The old check was
+  `Mode::Normal` alone, and the tag picker and its name field, an open hand (its choices,
+  question back, note, written reply), the merge dialog, help, the `d`/`a`/`z`/`y` chords, undo,
+  shell close and Remote Control's dialogs all leave the mode Normal. `poll_focus` snapshots
+  the scope only once that dialog was up, so it never cancelled. The focus now needs
+  `App::page_at_rest`: the page's own scope (`Scope::Ticket`, which already covers every chord,
+  picker, dialog and sheet) and what the scope does not say (help, a text field, undo or shell
+  close armed, the adopt arm, Remote Control's two dialogs, a focus or attach already on its
+  way). `poll_focus` also cancels under help. Tests: `^t` with a tag name typed mid-send keeps
+  the keys; each of the twelve dialogs and arms; an open hand's four sheets
+  (`an_open_hand_holds_a_late_focus_off`). All sixteen took the pane on `2379b912`'s check. On
+  the walk: agy `/mcp` + Enter, `^t` at once; the reply said `asked`, the panel opened in the
+  pane, and the TAGS picker kept the keyboard until Esc.
+- **Left as limits, not this ticket's:** the crown's strike bolt, the hover tip and the pointer's
+  hover are drawn after the list and can paint over or through it (all earlier passes than
+  T-1761, after `draw_menu`). `/model <slug>` does not raise an exact slug above a longer one a
+  catalog lists first (`Phase::Options` ranks only by the finder).
