@@ -62055,3 +62055,16 @@ note holds both sizes on both revisions.
 Row 1 and its driver now use 80×24 and check both Final reasons in the hands-only
 preview below SESSIONS before and after restart. The row names the separate 120×30
 conversation behavior.
+
+## A lost agy ask can share the worker's finish headline (T-1817, 2026-12-08)
+
+The worker can be idle while its shared-checkout git probe is still running. If the crown's
+keyed read happens first, the probe can queue the first turn's finish afterward. When the
+ignored ask expires, the finish supplies the headline and the lost ask rides in parentheses.
+That ordering explains the intermittent T-1609 e2e timeout on hooks.
+
+The e2e now checks that the pending crown wake names the worker and carries the exact ask ID,
+`unknown` status and receipt reason once under either headline. It still checks that the board
+owes the notification once, that the keyed read reports the same ask as unknown, that agy never
+runs the words, and that the wake reaches the crown on mod. The isolated e2e passed five
+consecutive runs on hooks and one on mod.

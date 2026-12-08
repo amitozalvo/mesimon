@@ -3634,15 +3634,19 @@ fn a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed() {
     };
     // agy's words wait 30 s for their invocation (T-1588), then the tick.
     wait_until(Duration::from_secs(50), "the crown is owed the lost ask", || owed() == 1);
+    // The first turn's git probe can finish after crown_ask's keyed read.
+    // Its finish then shares the wake and supplies the headline.
+    let worker = format!("{key} \"Start here\" ");
     let lost = format!(
-        "{key} \"Start here\" did not confirm your ask (ask {}: unknown — delivery is no longer \
-         tracked; the agent's receipt was not confirmed)",
+        "ask {}: unknown — delivery is no longer tracked; the agent's receipt was not confirmed",
         ask.ask
     );
     wait_until(Duration::from_secs(30), "the crown's line names the lost ask", || {
         pending_of(&mut c, Some(crown_ticket)).iter().any(|p| {
             p.action == PendingAction::CrownWake
-                && p.text.as_deref().is_some_and(|t| t.contains(&lost))
+                && p.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with(&worker) && t.matches(&lost).count() == 1)
         })
     });
     if test_road() == "mod" {
