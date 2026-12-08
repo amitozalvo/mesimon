@@ -151,12 +151,18 @@ def rounds(output):
     assert len(history["closed_hands"]) == 14
 
     def capture(stage):
-        page = Page(output, 120, 30)
+        page = Page(output, 80, 24)
         page.select("T-1")
-        frame = page.keep(f"1-{stage}", "❯ Review the final proof", "Checking the final proof.", *groups[-1])
-        return page, SGR.sub("", frame)
+        frame = page.keep(f"1-{stage}", "NEEDS YOU", "claude raised a hand", *groups[-1])
+        plain = SGR.sub("", frame)
+        # The preview gives each reason its own line. NEEDS YOU prefixes it with '!'.
+        rows = [line.strip() for line in plain.splitlines()]
+        assert all(hand in rows for hand in groups[-1]), f"missing final hand in 1-{stage}.txt"
+        visible = [hand for group in groups[:2] for hand in group if hand in plain]
+        assert not visible, f"older hands visible in 1-{stage}.txt: {visible}"
+        return page
 
-    page, _ = capture("before")
+    page = capture("before")
     page.tmux("kill-server")  # Only the disposable driver's client.
     with Wire(sock) as wire:
         old_pid = wire.hello["daemon_pid"]
@@ -165,14 +171,12 @@ def rounds(output):
         except ConnectionError:
             pass  # Shutdown may close the socket before its acknowledgement.
     wait(lambda: Path(sock).exists(), lambda exists: not exists, "the old socket to close")
-    _, after = capture("cold")
+    capture("cold")
     with Wire(sock) as wire:
         new_pid = wire.hello["daemon_pid"]
     assert new_pid != old_pid, f"still on daemon {old_pid}"
     assert hand_ids() == history, "the hands changed across the restart"
     print(f"Restarted daemon {old_pid} → {new_pid}. Same 14 closed and two open hands.")
-    visible = [hand for group in groups[:2] for hand in group if hand in after]
-    assert not visible, f"older hands visible on cold open in 1-cold.txt: {visible}"
 
 
 def delivered(key):

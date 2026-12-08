@@ -27,7 +27,7 @@ it. `INCONCLUSIVE` is a failure to fix, in the fixture or the walk, never a pass
 
 | # | Walk | Pass looks like |
 |---|------|-----------------|
-| 1 | On `walk-rounds`, open Catalogue proofs cold after a daemon restart with 14 closed hands from its first two turns and two open hands from its third. | Only the standing round shows. |
+| 1 | At 80×24 on `walk-rounds`, open the Catalogue proofs hands-only preview after a daemon restart with 14 closed hands from its first two turns and two open hands from its third. | Only Final proof 1 and Final proof 2 show in the hands-only preview. At 120×30 the held conversation keeps earlier lowered hands where they were raised, by design. |
 | 2 | Answer a `question`, a `decision` and a `step` hand; wait for delivery; leave and reopen the ticket page. | None stays in `open_hands` or says `"waiting"`. |
 | 3 | Select an answered / applied hand. | Its `↳ Your answer` / `↳ You applied it` rows stay unmuted and readable while unrelated transcript rows recede. |
 | 4 | With the ask field open (`Mode::Input`), hover a ticket key (`T-123`) and an uncached PR link in the transcript; Ctrl+click each. | Both tooltips draw, the PR tooltip loads details, Ctrl+click opens safely, typed draft words survive. |
@@ -54,8 +54,7 @@ Row 8, at both widths:
 
 **TUI.** Lay a board and drive its client in a separate tmux server, reading frames with
 `capture-pane -e` (keeps colour, so muted vs unmuted rows can be told apart). Use 80×24 unless a row specifies a size.
-Rows 1, 4, 6, 11 and 12 use 120×30 so the ticket page has room for the session rail and preview
-(at 80×24 the page draws the rail and no preview).
+Rows 4, 6, 11 and 12 use 120×30 so the ticket page has room for the conversation beside the session rail.
 
 ```sh
 ci/demo/testboard <scenario> --bin <mesimon> --exec <driver command>
@@ -93,7 +92,8 @@ walk walk-scroll 12
 - **1.** The driver lowers the seven cover hands, sends the next person prompt, lowers the seven
   page hands, then sends the final prompt. It checks the three turns in the Claude transcript
   and captures the ticket before shutdown and on a fresh client and daemon. Compare
-  `1-before.txt` and `1-cold.txt`. Only the two final proof hands should show.
+  `1-before.txt` and `1-cold.txt`. In both 80×24 frames, the hands-only preview below SESSIONS
+  should show only the two final proof hands.
 - **4.** T-1 lists PR #41. With its ask field open, hover the other PR (#42) for its first
   `gh pr view` and Ctrl+click it to record the exact URL. Hover and Ctrl+click T-2, choose the
   fixture’s **Check now** decision on PR #41 and see it delivered (a hand's link is only a link,

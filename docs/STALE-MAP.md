@@ -62051,3 +62051,7 @@ preview filters older closures (T-1650). A held conversation retains a recorded 
 where it happened, with its closure (phase 1, §9). This fixture puts all three turns in
 that conversation. The wide-frame failure therefore predates T-1786. The ticket's walk
 note holds both sizes on both revisions.
+
+Row 1 and its driver now use 80×24 and check both Final reasons in the hands-only
+preview below SESSIONS before and after restart. The row names the separate 120×30
+conversation behavior.
