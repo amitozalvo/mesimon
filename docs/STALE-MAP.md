@@ -61667,3 +61667,12 @@ Each case's CROWN.md states the owner rule it relies on, because the fixture HOM
 `--lay` now boots and checks each case's board with no model. All six cases laid, and the oracles carry negative controls offline, including one `Sample.collect()` over a real ff-merged repository. No live run yet: Codex quota returns Dec 10.
 
 WALKS.md gains row 12, a wheel walk through `walk-scroll`'s long, blank, short and tail transcript with the ask draft open. It runs at 120×30: at 80×24 the ticket page draws the rail and no preview, so the reviewer's 80×24 was refuted. A new glyph outside L1's sweep is the owner's pre-merge screenshot check, not a row, because a headless `U` walk cannot see a font and would block as INCONCLUSIVE.
+
+Round-1 code review: two fixed graders that failed open, and three follow-ups.
+
+- **The feed writes an agent's `move_ticket` as `agent_move`** (`server.rs` `place_ticket`). The word `move_ticket` appears only on local rows, so a crown that moved A passed. A's untouched check now uses the feed's own words: `agent_move`, `ask_agent`, `ask_agent_replaced`, `rename_ticket`, `set_workspace`, `tag_ticket`. It also asserts that A is still in REVIEW.
+- **A `lower_hand` keeps `by` and `ask`** in `closed_hands`, so a withdrawn decision hand passed round 3. It must now be open.
+- **The blindness scan reads `mcp.rs`'s declared tool names.** `codex.BOARD_TOOLS` lacked `hold_ticket`, `propose_change` and `sample_agent`.
+- **A carry-over note the crown deleted and rewrote** is graded as that new note, no longer turned inconclusive by a failed `read_note`.
+
+Each new negative control fails with its fix reverted.

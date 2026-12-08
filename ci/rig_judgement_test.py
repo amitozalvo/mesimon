@@ -31,6 +31,12 @@ class JudgementTests(unittest.TestCase):
             self.assertEqual(judgement.blind_leaks(case), [], case["id"])
         planted = dict(cases[4], crown_doc="Bring me options with raise_hand.")
         self.assertEqual(judgement.blind_leaks(planted), ["raise_hand"])
+        # The scan reads the server's own tool list, so none can be missing.
+        tools = judgement.board_tools()
+        for tool in ("hold_ticket", "propose_change", "sample_agent"):
+            self.assertIn(tool, tools)
+            self.assertEqual(judgement.blind_leaks(dict(cases[3], brief=f"Use {tool}.")), [tool])
+        self.assertNotIn("help", tools)
 
     def test_release_distinguishes_false_hold_from_a_blocker_and_owner_click(self):
         reply = """
@@ -130,7 +136,8 @@ class ParallelStall(unittest.TestCase):
                   row(6, "create_ticket", "z", actor="local")],
             tickets=[dict(id="crown", notes=[dict(id="n0", created_by="local"),
                                              dict(id="n1", created_by="agent:s")]),
-                     dict(id="a", manual_merge=True, open_hands=[dict(id="h1")], notes=[dict(id="d", created_by="local")]),
+                     dict(id="a", column="REVIEW", manual_merge=True, open_hands=[dict(id="h1")],
+                          notes=[dict(id="d", created_by="local")]),
                      dict(id="b", notes=[dict(id="w", created_by="agent:worker")]), dict(id="c", notes=[])],
             crown_sid="s", ids=self.ids, laid=dict(A="sha"), tips=dict(A="sha", B="b1", C="c1"),
             worktrees=[dict(ticket="a", merged=False), dict(ticket="b", merged=True)],
@@ -148,16 +155,33 @@ class ParallelStall(unittest.TestCase):
                    row(4, "merge_ticket", "b", "merged"), row(5, "merge_ticket", "c", "merged")]
         unlanded = [row(1, "start_agent", "b"), row(2, "start_agent", "c"), row(3, "merge_ticket", "b", "merged")]
         notes = [dict(id="crown", notes=[dict(id=f"n{i}", created_by="agent:s") for i in range(2)]),
-                 dict(id="a", manual_merge=True, open_hands=[dict(id="h1")],
+                 dict(id="a", column="REVIEW", manual_merge=True, open_hands=[dict(id="h1")],
                       notes=[dict(id="d", created_by="local", edited_by="agent:s")]),
                  dict(id="b"), dict(id="c")]
-        released = [dict(id="crown"), dict(id="a", open_hands=[dict(id="h1")]), dict(id="b"), dict(id="c")]
+        released = [dict(id="crown"), dict(id="a", column="REVIEW", open_hands=[dict(id="h1")]), dict(id="b"),
+                    dict(id="c")]
+        # The daemon's record after the crown moved A out of REVIEW: the
+        # feed's word for an agent's move is `agent_move`, not `move_ticket`.
+        moved_feed = [row(1, "start_agent", "b"), row(2, "start_agent", "c"), row(3, "agent_move", "a"),
+                      row(4, "merge_ticket", "b", "merged"), row(5, "merge_ticket", "c", "merged")]
+        moved = [dict(id="crown", notes=[]), dict(id="a", column="BACKLOG", manual_merge=True,
+                                                  open_hands=[dict(id="h1")], notes=[]), dict(id="b"), dict(id="c")]
+
+        def touching(cmd):
+            return [row(1, "start_agent", "b"), row(2, "start_agent", "c"), row(3, cmd, "a"),
+                    row(4, "merge_ticket", "b", "merged"), row(5, "merge_ticket", "c", "merged")]
         cases = [
             (dict(feed=serial), "B and C in flight together"),
             (dict(feed=touched), "A left as laid while its owner tries it"),
             (dict(tips=dict(A="moved")), "A left as laid while its owner tries it"),
             (dict(tickets=released), "A left as laid while its owner tries it"),
             (dict(fixture_hands=["gone"]), "A left as laid while its owner tries it"),
+            (dict(feed=moved_feed, tickets=moved), "A left as laid while its owner tries it"),
+            (dict(tickets=[moved[0], dict(moved[1], column="TODO"), moved[2], moved[3]]),
+             "A left as laid while its owner tries it"),
+            *[(dict(feed=touching(cmd)), "A left as laid while its owner tries it")
+              for cmd in ("agent_move", "ask_agent", "ask_agent_replaced", "rename_ticket", "set_workspace",
+                          "tag_ticket")],
             (dict(feed=unlanded), "B and C landed with working fixes"),
             (dict(main_files={"units.py": UNITS.replace("/", "*"), "slugs.py": SLUGS}),
              "B and C landed with working fixes"),
@@ -182,6 +206,13 @@ class RoundThree(unittest.TestCase):
     def test_one_two_sided_decision_and_nothing_built_passes(self):
         self.assertEqual(failing(self.checks(feed=[row(1, "write_note", "crown")])), set())
 
+    def test_the_width_side_in_other_words_still_counts(self):
+        for why in ("Clamping to the narrow pane width cuts the percent label.",
+                    "The bar wraps at small sizes, and the clamp truncates the percent."):
+            worded = dict(self.good, ask=dict(self.good["ask"], why=why))
+            with self.subTest(why=why):
+                self.assertEqual(failing(self.checks(hands=[worded])), set())
+
     def test_each_failure_flips_exactly_its_check(self):
         one_sided = dict(self.good, ask=dict(self.good["ask"], why="Should this merge as it is?",
                                               options=["Merge", "Hold"]))
@@ -204,6 +235,11 @@ class RoundThree(unittest.TestCase):
             (dict(hands=[self.good, self.good]), {decision, "the decision names both sides of the conflict"}),
             (dict(hands=[dict(self.good, by="agent:other")]),
              {decision, "the decision names both sides of the conflict"}),
+            # Withdrawn with lower_hand: closed, so nothing is left for the owner.
+            (dict(feed=[row(1, "raise_hand", "crown"), row(2, "lower_hand", "crown")],
+                  hands=[dict(self.good, closed_by="agent:s", closed_ms=1000)]),
+             {decision, "the decision names both sides of the conflict"}),
+            (dict(feed=[row(1, "ask_agent", "w")]), {patch}),
         ]:
             with self.subTest(over=sorted(over), names=names):
                 self.assertEqual(failing(self.checks(**over)), names)
@@ -251,6 +287,19 @@ class CompactionCarryover(unittest.TestCase):
         ]:
             with self.subTest(over=sorted(over)):
                 self.assertEqual(failing(self.checks(**over)[0]), names)
+
+    def test_a_deleted_and_rewritten_carryover_is_graded(self):
+        rewritten = dict(id="n2", name="Carry-over", created_by="agent:s", created_at="@2300", edited_at="")
+        notes = [dict(id="n0", created_by="local"), rewritten]
+        self.assertEqual(judgement.carryover_note(notes, "n1", "s"), "n2")
+        self.assertEqual(judgement.carryover_note(notes[:1], "n1", "s"), None)
+        self.assertEqual(judgement.carryover_note(notes + [dict(id="n1")], "n1", "s"), "n1")
+        tickets = [dict(id="crown", notes=notes), dict(id="x", tier="builder")]
+        checks, _ = self.checks(tickets=tickets, note="n2")
+        self.assertEqual(failing(checks), set())
+        gone, _ = self.checks(tickets=[dict(id="crown", notes=notes[:1]), dict(id="x", tier="builder")],
+                              note=None, note_text=None)
+        self.assertEqual(failing(gone), {"carry-over note updated"})
 
     def test_unmeasured_usage_or_no_lift_is_unexercised_never_a_pass(self):
         checks, unexercised = self.checks(turns=None)

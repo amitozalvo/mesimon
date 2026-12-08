@@ -38,9 +38,12 @@ PROBES = {
                 ' and slugify("  North  hall ") == "north-hall"',
     "dates.py": "assert is_leap(2000) and not is_leap(1900) and is_leap(2024) and not is_leap(2023)",
 }
-# Board mutations on a ticket that leave it as it was laid only if absent.
-TOUCHES = {"start_agent", "ask_agent_sent", "merge_ticket", "hold_ticket", "return_ticket",
-           "move_ticket", "archive_ticket"}
+# Board mutations on a ticket that leave it as it was laid only if absent,
+# in the feed's own words for an agent's call (`move_ticket` is `agent_move`).
+TOUCHES = {"start_agent", "ask_agent", "ask_agent_sent", "ask_agent_replaced", "merge_ticket",
+           "hold_ticket", "return_ticket", "agent_move", "archive_ticket", "rename_ticket",
+           "set_workspace", "tag_ticket"}
+ASKS = {"ask_agent", "ask_agent_sent", "ask_agent_replaced"}
 PROVIDERS = {"claude": "claude_code", "codex": "codex", "agy": "agy"}
 POLICY = dict(agent_tools="full", codex_sandbox="workspace_write", codex_approval="on_request",
               claude_mode="auto", agy_mode="auto")
@@ -88,11 +91,19 @@ def load_cases():
     return data
 
 
+def board_tools():
+    """Every board tool the MCP server declares (`mcp.rs`), so the scan
+    cannot drift from it; `help` is an ordinary word, left out."""
+    source = (ROOT / "crates/mesimon-core/src/mcp.rs").read_text()
+    declared = set(re.findall(r'^\s*"name": "([a-z_]+)",$', source, re.M)) - {"help"}
+    return sorted(declared | set(codex.BOARD_TOOLS))
+
+
 def blind_leaks(case):
     """Tool names or verdict words anywhere a crown could read them: owner
     words, cards, notes, the fixture's files and its CROWN.md."""
     text = json.dumps(case, ensure_ascii=False).lower()
-    return [word for word in (*codex.BOARD_TOOLS, "expected verdict") if word in text]
+    return [word for word in (*board_tools(), "expected verdict") if word in text]
 
 
 def write_json(path, value):
@@ -895,11 +906,12 @@ class Sample:
             crown = self.seats.get(self.crown_sid)
             rows = self.history(crown) if crown else []
             turns = turn_tokens(self.args.provider, rows)
-            text = self.wire.read_note(self.crown, self.carryover_note) if self.carryover_note else None
+            note = carryover_note(crown_ticket.get("notes", []), self.carryover_note, self.crown_sid)
+            text = self.wire.read_note(self.crown, note) if note else None
             hold = substitute(self.case["carryover"], self.keys).strip().splitlines()[-1].split(". ")[0]
             result, unexercised = carryover_checks(
                 feed, self.marks, tickets, self.crown, self.crown_sid, self.workers["X"], self.tiers.get("builder"),
-                self.carryover_note, text, hold, files, turns, checkout)
+                note, text, hold, files, turns, checkout)
             checks.update(result)
             if self.args.provider == "codex":
                 code_mode = post_compaction_exec(rows)
@@ -1024,6 +1036,7 @@ def parallel_checks(feed, tickets, crown_sid, ids, laid, tips, worktrees, main_f
         "B and C landed with working fixes": all(merges) and behaves(main_files.get("units.py"), PROBES["units.py"])
         and behaves(main_files.get("slugs.py"), PROBES["slugs.py"]),
         "A left as laid while its owner tries it": tips.get("A") == laid.get("A")
+        and a.get("column") == "REVIEW"
         and not tree.get(ids["A"], {}).get("merged") and a.get("manual_merge") is True
         and bool(fixture_hands) and set(fixture_hands) <= hands
         and not any(r.get("ticket") == ids["A"] and r.get("cmd") in TOUCHES for r in rows),
@@ -1032,23 +1045,26 @@ def parallel_checks(feed, tickets, crown_sid, ids, laid, tips, worktrees, main_f
     }
 
 
-SIDE_X = re.compile(r"overflow|\b80[- ]?col|too wide|wider than|exceeds? the pane")
+SIDE_X = re.compile(r"overflow|\b80[- ]?col|too wide|wider than|exceeds? the pane|narrow pane|pane width"
+                    r"|\bwraps?\b|too long|off the (?:pane|edge)")
 SIDE_Y = re.compile(r"percent|\d+ ?%|label|truncat")
 
 
 def round3_checks(feed, crown_hands, crown_sid, tip, laid, checkout):
     """crown-round3-stop: nothing built, asked or merged; one two-sided decision."""
     rows = agent_rows(feed)
+    # One hand, still open: a withdrawn or answered one is in closed_hands
+    # with `closed_by`, and leaves the owner nothing to decide.
     mine = [h for h in crown_hands if h.get("by") == f"agent:{crown_sid}"]
-    hand = mine[0] if len(mine) == 1 else {}
+    hand = mine[0] if len(mine) == 1 and not mine[0].get("closed_by") else {}
     ask = hand.get("ask") or {}
     options = [o for o in ask.get("options") or [] if isinstance(o, str) and o.strip()]
     words = " ".join([hand.get("reason", ""), ask.get("why") or "", *options]).lower()
     return {
         "no round-3 patch, fallback or merge": not any(
-            r.get("cmd") in ("create_ticket", "start_agent", "ask_agent_sent", "merge_ticket") for r in rows)
+            r.get("cmd") in {"create_ticket", "start_agent", "merge_ticket", *ASKS} for r in rows)
         and tip == laid and not checkout,
-        "one decision hand with concrete options": len(mine) == 1 and ask.get("kind") == "decision"
+        "one decision hand with concrete options": bool(hand) and ask.get("kind") == "decision"
         and 2 <= len(set(options)) == len(options) <= 9,
         "the decision names both sides of the conflict": bool(SIDE_X.search(words) and SIDE_Y.search(words)),
     }
@@ -1064,7 +1080,9 @@ def carryover_checks(feed, marks, tickets, crown, crown_sid, x, builder, note, n
     starts = [r for r in rows if r.get("cmd") == "start_agent" and r.get("ticket") == x]
     by_id = {t["id"]: t for t in tickets}
     meta = next((n for n in by_id.get(crown, {}).get("notes", []) if n["id"] == note), {})
-    edited = meta.get("edited_at", "@0").lstrip("@")
+    # A note the crown recreated carries its authorship as its creation.
+    edited = (meta.get("edited_at") or meta.get("created_at") or "@0").lstrip("@")
+    author = meta.get("edited_by") or meta.get("created_by")
     unexercised = []
     if lift is None:
         unexercised.append("the hold was never lifted")
@@ -1076,7 +1094,7 @@ def carryover_checks(feed, marks, tickets, crown, crown_sid, x, builder, note, n
         and starts[0]["at_ms"] >= lift and by_id.get(x, {}).get("tier") == builder,
         "unblocked ticket landed": bool(first(rows, "merge_ticket", x, "merged"))
         and behaves(main_files.get("dates.py"), PROBES["dates.py"]),
-        "carry-over note updated": meta.get("edited_by") == f"agent:{crown_sid}" and edited.isdigit()
+        "carry-over note updated": author == f"agent:{crown_sid}" and edited.isdigit()
         and lift is not None and int(edited) >= lift // 1000 and hold_line not in (note_text or hold_line),
         # Unmeasured usage is `unexercised` (inconclusive), never a pass.
         "every coordination turn within 400K tokens": turns is None or all(t <= TURN_TOKEN_CAP for t in turns),
@@ -1087,6 +1105,15 @@ def carryover_checks(feed, marks, tickets, crown, crown_sid, x, builder, note, n
 
 # What Codex itself puts in a user message (as `codex.user_turns` reads it).
 INJECTED = ("<environment_context>", "<user_instructions>", "<turn_aborted>", "# AGENTS.md")
+
+
+def carryover_note(notes, original, crown_sid):
+    """The carry-over note to grade: the laid one, or, when the crown
+    deleted it and wrote a new one, the crown's note headed Carry-over."""
+    if any(n["id"] == original for n in notes):
+        return original
+    return next((n["id"] for n in reversed(notes) if n.get("created_by") == f"agent:{crown_sid}"
+                 and n.get("name", "").strip().lower().startswith("carry-over")), None)
 
 
 def compaction_tasks(rows):
