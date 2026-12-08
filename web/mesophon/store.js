@@ -16,7 +16,7 @@ import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, 
 import { handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
-import { Cluster, TIES, groupBoards, ledgerOf, membersOf, mergeBoards, mergeShelves, ownSeats, pairingsOf, peersOf, reroutes } from "./cluster.js";
+import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
 import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
@@ -70,6 +70,11 @@ const setupHand = (ticket, hand) => [ticket?.agent].concat(ticket?.stopped || []
   .flatMap((a) => a?.hands || []).find((h) => h.id === hand && h.setup);
 // A ticket's computer as its line says it: asleep, or out of this page's reach.
 export const hostState = (route) => `${route.name} · ${route.unreachable ? "Out of reach" : "Asleep"}`;
+const withoutPeerHosts = (board) => {
+  if (!board || typeof board !== "object" || !("peer_hosts" in board)) return board;
+  const { peer_hosts: _peers, ...rest } = board;
+  return rest;
+};
 // Why nothing went to a ticket's agent on such a computer.
 const awayWords = (verb, route) => `${verb}: ${hostState(route)}. It runs this ticket's agent.`;
 // Words for an agent on a computer the seat removed (T-1628).
@@ -429,11 +434,42 @@ export class Store {
     } else if (saved?.snapshot && held?.cached) {
       // An older saved board can still name a ticket's newer holder (T-1663).
       holders = held.keepNewerHolders(saved.snapshot.tickets, saved.savedAt || 0, ledgerOf(saved.snapshot));
+    } else if (saved?.snapshot && held && !held.cached) {
+      held.keepClaims(saved.snapshot.tickets, saved.savedAt || 0, ledgerOf(saved.snapshot));
+      // A saved shelf whose daemon clock ran ahead of this browser's must not
+      // outdate a live board already answering on this page (T-1682).
+      if ((saved.savedAt || 0) >= (held.receivedAt || 0)) {
+        const bumped = this.nextLiveAt(id, saved.savedAt);
+        held.receivedAt = bumped;
+        if (this.active === chosen) this.bumpLiveHosts(chosen, bumped);
+        else {
+          for (const t of held.tickets) {
+            if (isMoment(t.holder_at) && t.holder_at < bumped) t.holder_at = bumped;
+            if (isMoment(t.seat_at) && t.seat_at < bumped) t.seat_at = bumped;
+            if (isMoment(t.workspace_at) && t.workspace_at < bumped) t.workspace_at = bumped;
+          }
+        }
+        this.remembered.delete(id);
+        this.rememberBoard(id);
+        if (this.peersKnown(id)) this.persistPeers(id);
+      }
     }
     if (held?.shelved || holders || owed) this.rememberBoard(id, { holders: holders || owed });
     if (this.active === chosen && this.board?.cached) this.sync();
   }
   forgetRemembered(board) {
+    this.peerLists.delete(board);
+    this.pendingShelfPeers?.delete(board);
+    this.pendingShelfHost?.delete(board);
+    this.peerRosterAt?.delete(board);
+    this.peerShelfAt?.delete(board);
+    this.liveClock?.delete(board);
+    this.peersLoaded.delete(board);
+    this.peersRead.delete(board);
+    this.peersOwed?.delete(board);
+    this.peerReads?.delete(board);
+    this.revokedPeers.delete(board);
+    this.peerSigs?.delete(board);
     this.boardReads.delete(board);
     this.owedHolders?.delete(board);
     this.remembered.delete(board);
@@ -674,13 +710,6 @@ export class Store {
       this.lines.delete(at);
       this.edits.purge(at);
       this.boards.delete(at);
-      this.peerLists.delete(at);
-      this.peersLoaded.delete(at);
-      this.peersRead.delete(at);
-      this.peersOwed?.delete(at);
-      this.peerReads?.delete(at);
-      this.revokedPeers.delete(at);
-      this.peerSigs?.delete(at);
       drops.push(this.forgetRemembered(at));
       if (this.composer.board === at) this.composer = emptyDraft(undefined);
       if (this.returnBoard === b) this.returnBoard = undefined;
@@ -1976,7 +2005,7 @@ export class Store {
         // Not the terminal's seal: not the terminal's words.
       }
     }
-    opened.sort((a, b) => Number(b.kind === "board") - Number(a.kind === "board"));
+    opened.sort((a, b) => Number(b.kind === "board") - Number(a.kind === "board") || (b.at || 0) - (a.at || 0));
     // A shelved board under this computer's seal names the seat's removed
     // computers as a live one does (T-1628).
     let cut = false;
@@ -1985,37 +2014,61 @@ export class Store {
         cut = this.revokeHosts(key, item.board) || cut;
     if (!this.active || this.active.revoked || this.cluster.revoked(key) ||
       (key !== this.active.pin.board && !this.cluster.host(key))) return this.sync();
-    // The paired computer's own shelved board says who it is and the seat's
-    // others (T-1630), as its live answer would: at once while no other is
-    // known; once some are, only a shelf that lists the seat and is newer
-    // than what that computer last said, so an older or bare one never drops
-    // a computer the page learned since.
+    // The paired computer's own shelved board says who it is (while at least
+    // as new as what this page holds from it) and merges any peer entries it
+    // carries by each peer's own timestamp (T-1630, T-1682), so a newer bare
+    // shelf never suppresses a sibling pin on an older shelf while older
+    // shelves never downgrade newer pins or names, nor override a live answer.
     const own = key === this.active.pin.board;
+    const boardId = this.active.pin.board;
+    const rosterAt = this.peerRosterAt?.has(boardId) ? this.peerRosterAt.get(boardId) : -1;
+    for (const item of opened)
+      if (item.kind === "board" && item.at <= rosterAt) item.board = withoutPeerHosts(item.board);
+    const beforeSize = this.cluster.size;
     if (own)
       for (const item of opened)
-        if (item.kind === "board" && (this.cluster.size <= 1 ||
-            (Array.isArray(item.board.peer_hosts) && item.board.peer_hosts.length && item.at > (this.cluster.host(key)?.at || 0))))
-          this.learnHost(this.active, item.board, { shelved: true });
+        if (item.kind === "board") {
+          if (item.at <= rosterAt) continue;
+          const heldAt = Math.max(this.cluster.host(key)?.at || 0, this.peerShelfAt?.get(key) || 0, rosterAt);
+          const ownFresh = item.at >= heldAt;
+          const ownTie = heldAt > 0 && item.at === heldAt;
+          if (this.peersKnown(key)) {
+            if (item.at > (this.peerShelfAt?.get(key) || 0)) (this.peerShelfAt ||= new Map()).set(key, item.at);
+          } else {
+            const prev = this.pendingShelfHost?.get(key);
+            if (!prev || item.at > prev.at)
+              (this.pendingShelfHost ||= new Map()).set(key, { at: item.at, reply: item.board });
+            else if (item.at === prev.at) {
+              const mergedReply = { ...prev.reply };
+              for (const f of ["team_board", "host_device", "host_name"])
+                if (typeof item.board[f] === "string" && item.board[f] && (!mergedReply[f] || item.board[f] > mergedReply[f]))
+                  mergedReply[f] = item.board[f];
+              this.pendingShelfHost.set(key, { at: item.at, reply: mergedReply });
+            }
+          }
+          if (ownFresh || item.board.peer_hosts?.length)
+            this.learnHost(this.active, item.board, { shelved: true, at: item.at, ownFresh, ownTie });
+        }
+    const shelves = (this.shelves ||= new Map());
+    shelves.set(key, [...(shelves.get(key) || []), ...opened]);
     if (this.cluster.size <= 1) {
       for (const item of opened) {
         // Held for routing: its cards name where each session is held.
-        if (own && item.kind === "board") this.cluster.remembered(key, item.board, item.at);
+        if (own && item.kind === "board") this.cluster.remembered(key, item.board, item.at, true);
         this.takeShelved(item);
       }
       // A team board on one computer keeps where its sessions were seen (T-1670).
-      if (own && this.active.team && this.peersKnown(key)) this.persistPeers(key);
+      if (own && this.active.team) this.persistPeers(key);
       this.sync();
       return;
     }
     // Every computer's shelf as one (T-1618): the boards merged as live
     // ones are, the newest notes and conversation page whoever wrote them.
     // A shelf comes in frames: each adds to what that computer gave.
-    const shelves = (this.shelves ||= new Map());
-    shelves.set(key, [...(shelves.get(key) || []), ...opened]);
     const merged = mergeShelves([...shelves].map(([host, items]) => ({ host, items })));
-    let grew = false;
+    let grew = this.cluster.size > beforeSize;
     for (const item of merged.filter((i) => i.kind === "board"))
-      grew = this.cluster.remembered(item.host, item.board, item.at) || grew;
+      grew = this.cluster.remembered(item.host, item.board, item.at, true) || grew;
     // A removed computer's tickets and sessions leave the board at once.
     const whole = (grew || cut) && this.cluster.merged();
     // What each computer's shelf gave is kept, as a live answer is, so a
@@ -3117,11 +3170,17 @@ export class Store {
     this.cluster.stop(this.base);
     this.base.stop();
     this.peerLists.clear();
+    this.pendingShelfPeers?.clear();
+    this.pendingShelfHost?.clear();
+    this.peerRosterAt?.clear();
+    this.peerShelfAt?.clear();
+    this.liveClock?.clear();
     this.peersLoaded.clear();
     this.peersRead.clear();
     this.peersOwed?.clear();
     this.peerReads?.clear();
     this.revokedPeers.clear();
+    this.peerSigs?.clear();
     this.peerRetries?.clear();
     this.handDrafts?.clear();
     this.sessions.entries.clear();
@@ -3180,7 +3239,9 @@ export class Store {
   }
   // The board's computers, the paired one first, as the cluster reaches them.
   members(chosen) {
-    return membersOf(this.identity?.boards || [], chosen, this.peersFor);
+    return membersOf(this.identity?.boards || [], chosen, this.peersFor).filter(
+      (m, i) => i === 0 || !this.peerRevoked({ pin: m.pin, device: m.device }, chosen.pin.board),
+    );
   }
   // The cluster key of a connection: the computer's control board.
   keyOf(conn) {
@@ -3223,25 +3284,30 @@ export class Store {
   // The board's computers for a board just opened: those it knows now, then
   // those its memory names.
   openCluster(chosen) {
+    const id = chosen.pin.board;
     this.cluster.stop(this.base);
     this.shelves = new Map();
+    this.pendingShelfPeers?.delete(id);
+    this.pendingShelfHost?.delete(id);
     this.peerRetries?.clear();
     this.cluster.preferred = this.startOn;
-    this.joinPeers(chosen);
-    if (chosen.hostRevoked) this.cluster.revoke(chosen.pin.board, this.base);
+    // Recheck stored discoveries on every open: another tab can have a newer
+    // roster or revocation. Independent pairings can connect immediately.
+    this.joinPeers(chosen, this.storage?.readPeers
+      ? membersOf(this.identity?.boards || [], chosen, () => []) : this.members(chosen));
+    if (chosen.hostRevoked) this.cluster.revoke(id, this.base);
     // A board opened again (T-1630): what was kept of its computers is read
     // again, since the cluster let go of their boards and owners; until that
     // read is back, they are unknown again (T-1673).
-    if (this.peersRead.has(chosen.pin.board)) {
-      this.peersLoaded.delete(chosen.pin.board);
-      this.peersRead.delete(chosen.pin.board);
-    }
+    this.peersLoaded.delete(id);
+    this.peersRead.delete(id);
     this.restorePeers(chosen);
   }
   // Reach each named computer not reached yet; stop those no longer named.
-  joinPeers(chosen) {
+  joinPeers(chosen, members = this.members(chosen)) {
     if (!this.base) return;
-    const started = this.cluster.open(this.members(chosen), this.base);
+    const started = this.cluster.open(members, this.base);
+    if (this.shelves) for (const k of [...this.shelves.keys()]) if (!this.cluster.host(k)) this.shelves.delete(k);
     if (this.kept) return;
     for (const h of started) h.conn.connect({ pin: h.pin, title: chosen.title });
   }
@@ -3274,14 +3340,61 @@ export class Store {
     this.peersRead.add(id);
     for (const key of Array.isArray(saved?.revoked) ? saved.revoked : [])
       if (typeof key === "string") this.revokedOf(id).add(key);
-    // A list learned while the read was out keeps none it names removed.
-    if (this.peerLists.has(id)) this.peerLists.set(id, this.peerLists.get(id).filter((p) => !this.peerRevoked(p, id)));
-    else if (Array.isArray(saved?.peers))
-      this.peerLists.set(id, saved.peers.filter((p) => typeof p?.device === "string" && typeof p.name === "string" &&
-        !this.peerRevoked(p, id)));
-    if (this.active !== chosen) return;
+
+    let savedMax = Math.max(isMoment(saved?.roster_at) ? saved.roster_at : 0, isMoment(saved?.host_at) ? saved.host_at : 0);
+    for (const p of Array.isArray(saved?.peers) ? saved.peers : []) savedMax = Math.max(savedMax, peerSeenAt(p));
+    for (const b of Object.values(saved?.boards || {})) if (isMoment(b?.at) && b.at > savedMax) savedMax = b.at;
+    let liveBumped = false;
+    if (this.active === chosen && this.cluster.anyLive) {
+      const minLive = Math.min(...this.cluster.list().filter((h) => h.live).map((h) => h.at || 0));
+      if (savedMax >= minLive) {
+        const bumped = this.nextLiveAt(id, savedMax);
+        this.bumpLiveHosts(chosen, bumped);
+        if (this.board && !this.board.cached && (this.board.receivedAt || 0) < bumped) {
+          this.board.receivedAt = bumped;
+          this.remembered.delete(id);
+          this.rememberBoard(id);
+        }
+        liveBumped = true;
+      }
+    }
+
+    // Shelf discoveries can carry an obsolete pin. Admit them only after the
+    // saved roster cut and revocations have arrived, including after a retry.
+    const current = {
+      roster_at: this.peerRosterAt?.get(id),
+      host_at: this.peerShelfAt?.get(id),
+      peers: this.peerLists.get(id),
+    };
+    const pendingHost = this.pendingShelfHost?.get(id);
+    this.pendingShelfHost?.delete(id);
+    const shelves = {
+      peers: this.pendingShelfPeers?.get(id),
+      ...(pendingHost && !this.cluster.host(id)?.fresh ? { host_at: pendingHost.at } : {}),
+    };
+    this.pendingShelfPeers?.delete(id);
+    const joined = joinRosters(saved, joinRosters(current, shelves));
+    joined.peers = joined.peers.filter((p) => !this.peerRevoked(p, id));
+    this.peerLists.set(id, joined.peers);
+    if (joined.roster_at) (this.peerRosterAt ||= new Map()).set(id, joined.roster_at);
+    const priorHostAt = Math.max(isMoment(saved?.host_at) ? saved.host_at : 0, isMoment(saved?.roster_at) ? saved.roster_at : 0, current.host_at || 0, current.roster_at || 0);
+    const nextHostAt = Math.max(joined.host_at || 0, joined.roster_at || 0);
+    if (nextHostAt > 0) (this.peerShelfAt ||= new Map()).set(id, nextHostAt);
+    if (pendingHost && !this.cluster.host(id)?.fresh && pendingHost.at >= priorHostAt)
+      this.applyHostFields(chosen, pendingHost.reply, { tie: priorHostAt > 0 && pendingHost.at === priorHostAt });
+
+    if (this.active !== chosen) {
+      // Only this board's record may finish a write owed before the switch.
+      if (this.peersOwed?.delete(id)) {
+        const revoked = [...this.revokedOf(id)];
+        const value = { ...saved, ...joined, ...(revoked.length ? { revoked } : {}) };
+        this.storage.savePeers?.(id, value).catch(() => this.peerSigs?.delete(id));
+      }
+      return;
+    }
     // A write held while the record was unread is owed now, merged with it.
-    const owed = !!this.peersOwed?.delete(id);
+    const owed = !!this.peersOwed?.delete(id) || liveBumped;
+    this.trimShelfPeerHosts(this.peerRosterAt?.get(id) || 0);
     // The computers first: what follows is about them.
     this.joinPeers(chosen);
     if (this.strandIfAlone()) return;
@@ -3290,8 +3403,17 @@ export class Store {
     let merged = false;
     for (const [key, kept] of Object.entries(saved?.boards || {}))
       if (kept?.snapshot && Number.isFinite(kept.at)) {
-        const held = !!this.cluster.host(key)?.reply;
-        merged = (this.cluster.remembered(key, kept.snapshot, kept.at) && held) || merged;
+        const host = this.cluster.host(key);
+        if (host?.fresh && host.reply) {
+          const withLedger = withClaims(host.reply, host.at, claimsOf(kept.snapshot, kept.at, false, claimsOf(host.reply, host.at, true)), false);
+          if (withLedger !== host.reply) {
+            host.reply = withLedger;
+            merged = true;
+          }
+        } else {
+          const held = !!host?.reply;
+          merged = (this.cluster.remembered(key, kept.snapshot, kept.at) && held) || merged;
+        }
       }
     // Where each session was seen (T-1670): what this page saw since stands.
     if (saved?.seats && typeof saved.seats === "object")
@@ -3304,7 +3426,7 @@ export class Store {
       for (const [ticket, key] of Object.entries(saved.owners))
         if (typeof key === "string" && this.cluster.host(key) && !this.cluster.owners.has(ticket)) this.cluster.owners.set(ticket, key);
     // Written with the owners just read back, never without them.
-    if (merged || owed) this.persistPeers(id);
+    if (merged || owed || (this.cluster.size > 1 && this.cluster.host(id)?.reply)) this.persistPeers(id);
     // A mailbox up before this read synced and peeked the paired computer
     // only: the others now too.
     if (this.mailbox?.ready) this.mailReady();
@@ -3337,9 +3459,9 @@ export class Store {
       (this.peersOwed ||= new Set()).add(id);
       return;
     }
-    const peers = (this.peerLists.get(id) || []).map(({ device, name, pin }) => ({ device, name, ...(pin ? { pin } : {}) }));
+    const peers = this.peerLists.get(id) || [];
     const boards = {};
-    for (const h of this.cluster.hosts.values())
+    for (const h of [...this.cluster.hosts.values()].sort((a, b) => (a.key > b.key) - (a.key < b.key)))
       if (h.key !== id && h.reply) {
         const kept = new BoardState();
         kept.update(h.reply);
@@ -3354,25 +3476,95 @@ export class Store {
       for (const entry of [...(reply?.tickets || []), ...Object.values(reply === this.board ? reply?.claims || {} : ledgerOf(reply))])
         for (const t of [entry, ...(Array.isArray(entry?.[TIES]) ? entry[TIES] : [])])
           for (const a of [t?.agent, t?.stopped]) if (a?.session) shown.add(a.session);
-    const seats = Object.fromEntries([...this.cluster.seats].filter(([session]) => shown.has(session)));
-    const value = { peers, boards, owners: Object.fromEntries(this.cluster.owners), ...(Object.keys(seats).length && { seats }),
-      ...(this.revokedOf(id).size ? { revoked: [...this.revokedOf(id)] } : {}) };
+    const seats = Object.fromEntries([...this.cluster.seats].filter(([session]) => shown.has(session)).sort(([a], [b]) => (a > b) - (a < b)));
+    const owners = Object.fromEntries([...this.cluster.owners].sort(([a], [b]) => (a > b) - (a < b)));
+    const rosterAt = this.peerRosterAt?.get(id) || 0;
+    const hostAt = Math.max(this.peerShelfAt?.get(id) || 0, rosterAt);
+    const revoked = [...this.revokedOf(id)];
+    const value = {
+      peers,
+      ...(rosterAt > 0 ? { roster_at: rosterAt } : {}),
+      ...(hostAt > rosterAt ? { host_at: hostAt } : {}),
+      boards,
+      owners,
+      ...(Object.keys(seats).length && { seats }),
+      ...(revoked.length ? { revoked } : {}),
+    };
     const signature = JSON.stringify(value);
     if (this.peerSigs?.get(id) === signature) return;
     (this.peerSigs ||= new Map()).set(id, signature);
     this.storage.savePeers(id, value).catch(() => this.peerSigs.delete(id));
   }
-  // What the paired computer says about itself and the seat's others. Its
-  // list is the authoritative one: a computer it stops naming is dropped.
-  learnHost(chosen, reply, { shelved = false } = {}) {
+  boardHighWater(id = this.active?.pin.board) {
+    let max = Math.max(
+      this.liveClock?.get(id) || 0,
+      this.boards.get(id)?.receivedAt || 0,
+      this.peerRosterAt?.get(id) || 0,
+      this.peerShelfAt?.get(id) || 0,
+    );
+    if (this.active?.pin.board === id) {
+      for (const h of this.cluster.hosts.values()) if ((h.at || 0) > max) max = h.at;
+      for (const items of this.shelves?.values() || [])
+        for (const item of items) if ((item?.at || 0) > max) max = item.at;
+    }
+    for (const list of [this.peerLists.get(id), this.pendingShelfPeers?.get(id)])
+      for (const p of list || []) {
+        const s = peerSeenAt(p);
+        if (s > max) max = s;
+      }
+    return max;
+  }
+  nextLiveAt(id = this.active?.pin.board, floor = 0) {
+    const at = Math.max(Date.now(), this.boardHighWater(id) + 1, (floor || 0) + 1);
+    if (id) (this.liveClock ||= new Map()).set(id, at);
+    return at;
+  }
+  bumpLiveHosts(chosen, bumped) {
+    const id = chosen.pin.board;
+    for (const h of this.cluster.hosts.values()) if (h.fresh && (h.at || 0) < bumped) h.at = bumped;
+    if (this.cluster.host(id)?.fresh && this.peerRosterAt?.has(id)) {
+      this.peerRosterAt.set(id, bumped);
+      (this.peerShelfAt ||= new Map()).set(id, bumped);
+      const raw = peersOf(this.cluster.host(id).reply, chosen.pin.relay, bumped).filter((p) => !this.peerRevoked(p, id));
+      this.peerLists.set(id, mergePeers([], raw));
+    }
+    if (this.active === chosen && this.board && !this.board.cached) {
+      const merged = this.cluster.merged();
+      if (merged) {
+        this.leadKey = merged.lead;
+        const tickets = this.edits.wear(id, merged.reply.tickets.map((t) => this.asleepCard(t)));
+        this.board.update({ ...merged.reply, tickets }, { at: bumped });
+      } else {
+        this.board.receivedAt = bumped;
+      }
+      this.remembered.delete(id);
+      this.rememberBoard(id);
+    }
+  }
+  applyHostFields(chosen, reply, { tie = false, onlyMissing = false } = {}) {
     let changed = false;
     for (const [field, value] of [["team", reply.team_board], ["device", reply.host_device], ["hostName", reply.host_name]])
       if (typeof value === "string" && value && chosen[field] !== value) {
+        if (onlyMissing && chosen[field]) continue;
+        if (tie && chosen[field] && value < chosen[field]) continue;
         chosen[field] = value;
         changed = true;
       }
     if (changed) this.persist();
+  }
+  // What the paired computer says about itself and the seat's others. Its
+  // list is the authoritative one: a computer it stops naming is dropped.
+  learnHost(chosen, reply, { shelved = false, at = 0, ownFresh = true, ownTie = false } = {}) {
     const id = chosen.pin.board;
+    if (ownFresh) {
+      if (!shelved || this.peersKnown(id)) {
+        this.applyHostFields(chosen, reply, { tie: shelved && ownTie });
+        if (at > (this.peerShelfAt?.get(id) || 0)) (this.peerShelfAt ||= new Map()).set(id, at);
+      } else {
+        this.applyHostFields(chosen, reply, { onlyMissing: true });
+        (this.peersOwed ||= new Set()).add(id);
+      }
+    }
     // A seat's live answer omits an empty list; a reply with no seat that
     // omits it (an older host's) says nothing of the board's other computers
     // (T-1678), and neither does a shelf naming none, a seat's included: it
@@ -3381,32 +3573,55 @@ export class Store {
     // a read of it still to come, keeps them.
     if ((shelved && !reply.peer_hosts?.length) ||
       (!Array.isArray(reply.peer_hosts) && !(typeof reply.team_board === "string" && reply.team_board))) return;
-    const peers = peersOf(reply, chosen.pin.relay).filter((p) => !this.peerRevoked(p, id));
-    const stable = (list) => JSON.stringify(list.map(({ device, name, pin }) => [device, name, pin || null]));
-    const before = this.peerLists.get(id) || [];
-    this.peerLists.set(id, peers);
-    if (stable(before) === stable(peers)) return;
+    const raw = peersOf(reply, chosen.pin.relay, at).filter((p) => !this.peerRevoked(p, id));
+    if (shelved && !this.peersKnown(id)) {
+      (this.pendingShelfPeers ||= new Map()).set(id, mergePeers(this.pendingShelfPeers.get(id), raw));
+      (this.peersOwed ||= new Set()).add(id);
+      return;
+    }
+    const current = {
+      peers: this.peerLists.get(id),
+      roster_at: this.peerRosterAt?.get(id),
+      host_at: this.peerShelfAt?.get(id),
+    };
+    const next = joinRosters(current, { peers: raw, roster_at: shelved ? 0 : at, host_at: at });
+    this.peerLists.set(id, next.peers);
+    if (next.roster_at) (this.peerRosterAt ||= new Map()).set(id, next.roster_at);
+    if (next.host_at || next.roster_at)
+      (this.peerShelfAt ||= new Map()).set(id, Math.max(this.peerShelfAt?.get(id) || 0, next.host_at || 0, next.roster_at || 0));
+    if (!shelved) this.trimShelfPeerHosts(next.roster_at);
     this.joinPeers(chosen);
     this.persistPeers(id);
   }
   // A board from every computer that answered: the board on screen.
-  clusterBoard(key, reply) {
+  clusterBoard(key, reply, at = this.nextLiveAt(this.active?.pin.board)) {
     const chosen = this.active;
     if (!chosen || !this.cluster.host(key)) return undefined;
-    this.cluster.took(key, reply);
+    this.cluster.took(key, reply, at);
     this.peerRetries?.delete(key);
-    if (key === chosen.pin.board) this.learnHost(chosen, reply);
+    if (key === chosen.pin.board) this.learnHost(chosen, reply, { at: this.cluster.host(key)?.at });
     const merged = this.cluster.merged();
     if (!merged) return undefined;
     this.leadKey = merged.lead;
     // A team board on one computer keeps where its sessions were seen too
-    // (T-1670), once what was kept is read.
-    if (this.cluster.size > 1 || (chosen.team && this.peersKnown(chosen.pin.board))) this.persistPeers(chosen.pin.board);
+    // (T-1670), and owes its cleared roster while `readPeers` is out (T-1682).
+    if (this.cluster.size > 1 || chosen.team || this.peerRosterAt?.has(chosen.pin.board)) this.persistPeers(chosen.pin.board);
     return { ...merged.reply, tickets: merged.reply.tickets.map((t) => this.asleepCard(t)) };
   }
   // A card whose session's computer is asleep takes no words live.
   asleepCard(ticket) {
     return ticket.agent && this.ownerAsleep(ticket) ? { ...ticket, agent: { ...ticket.agent, promptable: false } } : ticket;
+  }
+  // Strip `peer_hosts` from shelved boards at or before an authoritative live
+  // roster cut `cutAt` (T-1682), so an omitted sibling on a stale shelf never
+  // leaves a `peer_hosts[].tickets` routing hint behind.
+  trimShelfPeerHosts(cutAt) {
+    if (!(cutAt > 0)) return;
+    for (const items of this.shelves?.values() || [])
+      for (const item of items)
+        if (item.kind === "board" && item.at <= cutAt) item.board = withoutPeerHosts(item.board);
+    for (const h of this.cluster.hosts.values())
+      if (h.shelved && h.at <= cutAt) h.reply = withoutPeerHosts(h.reply);
   }
   // The board again from what each computer last said, none of it live.
   remergeCached() {
@@ -3416,17 +3631,22 @@ export class Store {
     const at = Math.max(...this.cluster.list().map((h) => h.at || 0));
     // A board read back before what was kept of its computers keeps itself
     // and the owners it routes by, but takes a newer holder any of them
-    // names (T-1663).
-    if (this.board) {
+    // names (T-1663). One laid from the paired computer's shelf while the
+    // read was out re-merges with the siblings now known (T-1682).
+    if (this.board && !this.board.shelved) {
       const kept = mergeBoards(this.cluster.list(), this.cluster.primary);
       if (kept && this.board.keepNewerHolders(kept.reply.tickets, at, ledgerOf(kept.reply))) this.rememberBoard(undefined, { holders: true });
       return;
     }
     const merged = this.cluster.merged();
     if (!merged) return;
-    this.board = new BoardState(this.active.selected);
-    this.boards.set(this.active.pin.board, this.board);
-    this.board.update(merged.reply, { cached: true, at });
+    const shelved = !!this.board?.shelved;
+    if (!this.board) {
+      this.board = new BoardState(this.active.selected);
+      this.boards.set(this.active.pin.board, this.board);
+    }
+    this.board.update(merged.reply, { cached: true, at, shelved });
+    if (shelved) this.rememberBoard();
   }
   onPeerReady(key) {
     const h = this.cluster.host(key);
@@ -3549,6 +3769,10 @@ export class Store {
     if (marked) this.persist();
     const revoked = this.revokedOf(id);
     for (const d of gone) revoked.add(d);
+    if (this.peerLists.has(id))
+      this.peerLists.set(id, this.peerLists.get(id).filter((p) => !this.peerRevoked(p, id)));
+    if (this.pendingShelfPeers?.has(id))
+      this.pendingShelfPeers.set(id, this.pendingShelfPeers.get(id).filter((p) => !this.peerRevoked(p, id)));
     let cut = false;
     for (const h of [...this.cluster.hosts.values()])
       if (!h.revoked && typeof h.device === "string" && gone.has(h.device.toLowerCase())) {
@@ -3882,11 +4106,14 @@ export class Store {
       this.retryPeers();
       // A board on several computers is one board (T-1618); a board on one
       // is that computer's answer, as before.
-      if (this.cluster.size > 1 || key !== this.active?.pin.board || reply.team_board || reply.peer_hosts?.length) {
-        reply = this.clusterBoard(key, reply);
+      const here = this.active.pin.board;
+      const at = this.nextLiveAt(here);
+      if (this.cluster.size > 1 || key !== here || reply.team_board || this.active?.team || Array.isArray(reply.peer_hosts)) {
+        reply = this.clusterBoard(key, reply, at);
         if (!reply) return;
       } else {
-        this.cluster.took(key, reply);
+        this.cluster.took(key, reply, at);
+        if (key === here) (this.peerShelfAt ||= new Map()).set(here, at);
         // The paired computer's own seat only (T-1667), and a session held
         // where this page cannot reach takes no words (T-1630).
         reply = ownSeats(reply, reply.host_device || this.active.device);
@@ -3895,10 +4122,9 @@ export class Store {
       this.refused = undefined;
       if (!this.board) {
         this.board = new BoardState(this.active.selected);
-        this.boards.set(this.active.pin.board, this.board);
+        this.boards.set(here, this.board);
       }
-      const here = this.active.pin.board;
-      this.board.update({ ...reply, tickets: this.edits.wear(this.active.pin.board, reply.tickets) });
+      this.board.update({ ...reply, tickets: this.edits.wear(here, reply.tickets) }, { at });
       this.noticeHands(here);
       this.notePickups(reply.tickets);
       this.startLanded(reply.tickets);

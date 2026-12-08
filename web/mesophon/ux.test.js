@@ -404,9 +404,6 @@ function fixture() {
           } else
             this.message({ kind: "authenticated", credential: wire.credential || state.register() });
         }
-        // The relay's generic answer while the host is away.
-        else if (wire.kind === "connect" && state.refuse)
-          this.message({ kind: "error", code: "unavailable" });
         // The seat's other computer (T-1618): its own channel, its own board.
         else if (wire.kind === "connect" && state.peer && wire.board === state.peer.board) {
           if (!state.peer.up) this.message({ kind: "error", code: "unavailable" });
@@ -414,7 +411,10 @@ function fixture() {
             this.peerChannel = true;
             this.message({ kind: "welcome", welcome: { board: state.peer.board } });
           }
-        } else if (["pair", "connect"].includes(wire.kind)) {
+        }
+        // The relay's generic answer while the host is away.
+        else if (wire.kind === "connect" && state.refuse)
+          this.message({ kind: "error", code: "unavailable" }); else if (["pair", "connect"].includes(wire.kind)) {
           this.channel = true;
           this.message({ kind: "welcome", welcome: { board: "board-a", grant: "fixture-grant" } });
         } else if (wire.kind === "peek") {
@@ -4281,8 +4281,71 @@ async function clusterFlow(browser, engineName, size, viewport) {
     assert(await page.locator('.ticket[data-id="ticket-0"]').count(), "MacBook's tickets stay on the board");
     assert.equal(await page.locator("#host-asleep").count(), 0, "Studio's own ticket is live");
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster-failover.png`) });
+
+    // Independent tabs of the same origin share IndexedDB: verify both save
+    // orders for newer cuts, equal-time disagreement keeping a disputed peer
+    // offline, and sibling observations surviving newer primary cuts.
+    const tab = await context.newPage();
+    await tab.route("**/second-tab", (route) => route.fulfill({ contentType: "text/html", body: "<title>Second tab</title>" }));
+    await tab.goto(origin + "/second-tab");
+    const record = (p, op, key, value) =>
+      p.evaluate(async ([op, key, value]) => {
+        const db = await (await import("/identity.js")).openIdentity();
+        return db[op](key, value);
+      }, [op, key, value]);
+    const old = { roster_at: 50, peers: [{ device: "b", name: "Studio", name_at: 50 }] };
+    const fresh = { roster_at: 90, peers: [] };
+    const studioRow = { device: "b", name: "Studio", pin: { board: "studio", grant: "g" } };
+    const observation = { at: 12000, snapshot: { tickets: [{ id: "u1", agent: { session: "winter" } }] } };
+    const facts = { boards: { studio: observation }, owners: { u1: "studio" }, seats: { winter: "studio" } };
+    const roster = (at) => ({ roster_at: at, peers: [{ ...studioRow, pin_at: at, name_at: at }] });
+    const cases = [
+      [old, fresh, fresh],
+      [old, { ...fresh, roster_at: old.roster_at }, { peers: [], roster_at: old.roster_at }],
+      [{ ...roster(10000), ...facts }, roster(11000), { ...roster(11000), ...facts }],
+    ];
+    for (const [i, [a, b, expected]] of cases.entries())
+      for (const [j, writers] of [[[page, a], [tab, b]], [[tab, b], [page, a]]].entries()) {
+        const key = `tabs-${i}-${j}`;
+        assert.deepEqual(await Promise.all([page, tab].map((p) => record(p, "readPeers", key))), [undefined, undefined]);
+        for (const [p, value] of writers) await record(p, "savePeers", key, value);
+        assert.deepEqual(await record(tab, "readPeers", key), expected);
+      }
+    await Promise.all([record(page, "savePeers", "overlap", old), record(tab, "savePeers", "overlap", fresh)]);
+    assert.deepEqual(await record(page, "readPeers", "overlap"), fresh);
+    await tab.close();
+
+    // Flush the active board's saved two-computer state before reloading:
+    // reload with MacBook still asleep and Studio going away then coming back.
+    await until(page, async () => {
+      const db = await (await import("/identity.js")).openIdentity();
+      const saved = await db.readPeers("board-a");
+      return saved?.peers?.length === 1;
+    });
+    await context.addInitScript(() => {
+      window.fixture.refuse = true;
+      window.fixture.peer.up = false;
+    });
+    await page.reload();
+    await page.locator('.ticket[data-id="studio-1"]').first().waitFor({ state: "attached" });
+    assert.equal(await page.locator("#pair").isVisible(), false, "no pairing flash on reload");
+    await overview();
+    await page.locator('.ticket[data-id="studio-1"]').locator("visible=true").first().waitFor();
+    await chipsAre(["MacBook · Asleep", "Studio · Asleep"]);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster-reload-away.png`) });
+
+    await page.evaluate(() => (fixture.peer.up = true));
+    await chipsAre(["MacBook · Asleep", "Studio · Running"]);
+    assert.equal(await page.locator("#connection").textContent(), "Connected");
+    await open("studio-1");
+    await until(page, () => document.querySelector("#host-asleep") === null);
+    await page.locator("#prompt").fill("after reload to studio");
+    await page.locator("#send").click();
+    await until(page, () => fixture.peer.requests.some((r) => r.op === "prompt" && r.text === "after reload to studio"));
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster-reload-back.png`) });
+
     assert.deepEqual(errors, []);
-    console.log(`${engineName} ${size}: one board on two computers routes, starts, sleeps and fails over`);
+    console.log(`${engineName} ${size}: one board on two computers routes, starts, sleeps, fails over and reloads`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster-failure.png`) });
     throw error;

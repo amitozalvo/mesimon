@@ -61705,3 +61705,74 @@ running with the menu visible but ended before a title delay could be measured.
 The scripted regression suppresses the title entirely. On the original daemon
 the real captured menu was still visible at its three-second timeout. The
 fixed board also recovers an older daemon's saved unknown without a page open.
+
+## Saved-peer roster semilattice and causal live timestamps in Mesophon (T-1682, slice B, 2026-12-08)
+
+Astra round 10 finding #5 (`web/mesophon/` only; slice A's ticket/claim/seat/workspace
+fold already shipped on T-1736 at `7eb07fb1`).
+
+- **Convergence rule and measured bounds (Fable cold review on `T-1566`, `01M9AMJ27BA5D3PS76GHADW1K1`).**
+  The associative, commutative and idempotent join law holds for the list of computers, the
+  cut (`roster_at`, `host_at`) and `revoked` while each computer keeps one device id and one
+  control board; `boards`, `owners` and `seats` converge for two saves in either order, not
+  for three:
+  1. `revoked` joins by set union (`∪`) and filters `peers`, `boards`, `seats` and `owners`.
+  2. Each unrevoked peer entry (grouped by `samePeer` on `pin.board` or case-insensitive
+     `device` and sorted by `device`) joins coordinate-wise by `max` over strict total orders
+     in `mergePeer`: sighting `(seenAt, device)`, display name `(realName, nameAt, name)`
+     where a real name beats `"Another computer"`, and pin `(hasPin, pinAt, pinKey)` where a
+     newer complete grant replaces an older one while bare or unpinned frames never erase a
+     kept pin. Grouping is transitive only while a computer keeps one device id: `mergePeer`
+     retains a single `device`, so one control board appearing under two device ids depends
+     on arrival order (F2).
+  3. Only an authoritative live paired-host answer stamps a roster cut `roster_at > 0`;
+     shelves contribute sightings at their shelf timestamp (`roster_at = 0`), and bare
+     shelves retract nothing. In `joinRosters(a, b)` with `c = max(c_a, c_b)`: an asymmetric
+     older side (`c_i < c`) keeps only post-cut components strictly after `c`
+     (`afterRosterCut(P_i, c)`); at an equal-time live cut (`c_1 = c_2 = c > 0`), per the
+     owner's decision (`01M8Z1380Z89XSWWBS7EN22K1V`), a peer or name/pin field at `<= c`
+     survives iff both lists confirm it at `<= c` (keeping a disputed peer offline until a
+     list at `> c` confirms it), while sightings at `> c` join by `max`.
+  4. `host_at = max(host_at, roster_at)` records the newest paired-host metadata timestamp
+     (persisted when `host_at > roster_at`), updating `team`, `device` and `hostName`
+     monotonically and holding paired-host shelf name updates until `readPeers` settles so
+     an older shelf never clobbers a newer `hostName` across per-step reloads.
+  5. Inside `savePeers`'s IndexedDB transaction, `mergePeerRecords(stored, written)` joins
+     stored and written records rather than overwriting: each admitted sibling's `boards[k]`
+     chooses the newer board under `comparePeerBoards`, primary/boardless host sources
+     compare by `primaryAt = max(host_at, roster_at)` (admitting both on a tie), and `seats`
+     and `owners` from winning host sources pick by `(routeAt, hostKey)`. Two saves in either
+     order produce the same record. Three saves need not (F1): omitting a computer discards
+     its `boards`, `owners` and `seats`, so a third save that lists that computer again
+     without a board loses them in one save order and keeps them in another (preserving a
+     left-out computer's state requires the separate per-host cache work).
+- **Pending `readPeers`, stale `peer_hosts` hints and causal live clock (`store.js`).**
+  - While `readPeers` is pending or retrying, `openCluster` connects only the paired host
+    and unrevoked independent pairings; shelf peer sightings accumulate in
+    `pendingShelfPeers` with `peersOwed` and merge once `restorePeers` settles, and
+    `remergeCached()` re-projects a shelved board across the restored cluster.
+  - Shelved boards at `at <= roster_at` strip `peer_hosts` (`withoutPeerHosts` /
+    `trimShelfPeerHosts`) so an omitted sibling's stale `peer_hosts[].tickets` hint never
+    sends a local legacy session `"Out of reach"`.
+  - Refuted from `archive/T-1736-combined-c9a1d523`: stamping live replies with raw
+    `Date.now()` (bumping only `ctl-a` against `peerRosterAt`) let two same-millisecond
+    live replies on one sibling connection tie in `comparePeerBoards` and let a prior shelf
+    whose daemon clock ran ahead of the phone's `Date.now()` beat a subsequent live reply
+    after reload. `nextLiveAt` advances every live board answer strictly past all timestamps
+    observed for that board (and bumps live hosts if an in-flight `restoreBoard`/`restorePeers`
+    resolves with a higher saved shelf timestamp), stamping `Cluster.took`, `learnHost` and
+    `BoardState.update` together.
+  - Offline eviction of cards already blended into the flat `board:<id>` snapshot remains
+    separate per-host board cache work.
+- **Changed by this decision:** four T-1630/T-1667/T-1673 tests that delivered shelf peers
+  before `readPeers` settled now assert the shelf-discovered socket stays closed until the
+  read resolves (or pair Studio independently where Studio's own shelf is tested ahead of
+  the roster read), matching the pending-read gate.
+- **Tests and mutations:** 8 new test blocks in `state.test.js` (6-order `[readPeers, newer
+  bare shelf, older nonempty shelf]` direct, retried, batched and reloaded after every step;
+  equal-time disagreement in both tab save orders + revocation in all 6 orders; same-ms
+  same-connection and skewed-clock replays asserting actual outgoing session and destination
+  after reload; unpinned-peer pin learning and grant rotation; `roster_at` `L`/`L-1`/`L+1`
+  and stale `peer_hosts` strip; board-switch/revoked delayed reads; four-sample triple
+  semilattice checks) plus multi-tab IndexedDB and two-computer reload steps in `ux.test.js`.
+  19 single-rule mutations (`M1`–`M17b`), each reverted alone: all 19 red.

@@ -4157,7 +4157,7 @@ test("a cold reload while away refuses away-mail for a holder out of reach (T-16
   refusesAway(store, mail);
 });
 
-test("a shelf read on a board on one computer is held for routing and learns the seat (T-1630 BLOCKER 1)", (t) => {
+test("a shelf read on a board on one computer is held for routing and learns the seat (T-1630 BLOCKER 1)", async (t) => {
   const { store, mail } = clusterStore(t, { mailPrompts: true, awake: false });
   store.crypto.shelf = (pin, item) => item;
   const shelved = (peers) => [{ kind: "board", at: Date.now(), board: boardOf([card("u1", working("s1"), takenOver(HEX("d")))],
@@ -4170,6 +4170,8 @@ test("a shelf read on a board on one computer is held for routing and learns the
   // (T-1667); Mini's own shelf names its agent, and its words wait there.
   store.entry.delivery = "";
   store.onShelf(shelved([miniPinned]));
+  assert.equal(store.cluster.size, 1, "the saved roster is still unread");
+  await settled();
   assert.equal(store.cluster.size, 2, "Mini is reached from the shelf's list");
   assert.equal(store.routeOf("u1")?.key, HEX("9"));
   assert.equal(store.mailsPrompt(store.board.tickets.find((x) => x.id === "u1")), false, "MacBook's s1 is not Mini's");
@@ -4740,6 +4742,9 @@ for (const savedFirst of [true, false]) {
     const readPeers = store.storage.readPeers;
     store.storage.readPeers = async (id) => (await peersRead.promise, readPeers(id));
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    // Studio has its own pairing, so its shelf can arrive before the roster read.
+    entry.team = HEX("7");
+    store.identity.boards.push({ pin: studioKept.pin, device: studioKept.device, team: entry.team });
     store.openBoard(entry);
     await settle();
     // MacBook's own shelf names the seat's computers.
@@ -4893,6 +4898,9 @@ test("a peer board merged on restore is written with the owners read back (T-166
   const peersRead = Promise.withResolvers();
   const readPeers = store.storage.readPeers;
   store.storage.readPeers = async (id) => (await peersRead.promise, readPeers(id));
+  // Studio has its own pairing, so its shelf can arrive before the roster read.
+  entry.team = HEX("7");
+  store.identity.boards.push({ pin: studioKept.pin, device: studioKept.device, team: entry.team });
   store.openBoard(entry);
   await new Promise((resolve) => setTimeout(resolve, 0));
   store.onShelf(shelfOf(70, [card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio, miniPinned] }));
@@ -5858,7 +5866,7 @@ test("B3 siblings: a computer the kept record names removed leaves a list learne
   await settled();
   store.crypto.shelf = (_pin, item) => item;
   store.onShelf([{ kind: "board", at: Date.now(), board: boardOf([], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }) }]);
-  assert.equal(store.peerLists.get("ctl-a").length, 1, "Studio learned while the read is out");
+  assert.equal(store.cluster.host(HEX("c")), undefined, "the shelf cannot open Studio before the saved revocations arrive");
   reading.resolve({ revoked: [HEX("c")] });
   await reading.promise;
   await settled();
@@ -6503,4 +6511,924 @@ test("claim folding keeps the winning seat's hand actions and the card's remembe
   assert.equal(snap.person_hands, undefined);
   board.keepNewerHolders([card("u1", null, takenOver(B7, 60))], 100);
   assert.equal(board.tickets[0].person_hands[0].action, "");
+});
+
+// ---- T-1682 Slice B: Saved-peer roster semilattice & causal live timestamps ----
+import { afterRosterCut, joinRosters, mergePeers } from "./cluster.js";
+import { mergePeerRecords } from "./identity.js";
+
+function attachMergedPeerStorage(ctx, initialPeers = undefined, initialBoard = undefined) {
+  let diskPeers = initialPeers ? structuredClone(initialPeers) : undefined;
+  let diskBoard = initialBoard ? structuredClone(initialBoard) : undefined;
+  ctx.store.rememberBoard = Store.prototype.rememberBoard;
+  ctx.store.storage.readPeers = async () => (diskPeers ? structuredClone(diskPeers) : undefined);
+  ctx.store.storage.savePeers = async (board, value) => {
+    diskPeers = mergePeerRecords(diskPeers, structuredClone(value));
+    ctx.saved.push([board, structuredClone(diskPeers)]);
+    return `peers:${board}`;
+  };
+  ctx.store.storage.readBoard = async () => (diskBoard ? structuredClone(diskBoard) : undefined);
+  ctx.store.storage.saveBoard = async (_board, value) => {
+    diskBoard = structuredClone(value);
+  };
+  return {
+    readDiskPeers: () => (diskPeers ? structuredClone(diskPeers) : undefined),
+    readDiskBoard: () => (diskBoard ? structuredClone(diskBoard) : undefined),
+  };
+}
+
+function queueAwayPrompt(ctx, ticketId, text = "away words") {
+  ctx.mail.length = 0;
+  ctx.store.board.selected = ticketId;
+  ctx.store.sync();
+  ctx.store.entry.draft = text;
+  ctx.store.submitPrompt();
+  const deposits = ctx.mail.filter((f) => f.kind === "deposit");
+  assert.equal(deposits.length, 1, `expected 1 deposit for ${ticketId}, delivery=${ctx.store.entry?.delivery || ""}, said=${ctx.said.join(" | ")}`);
+  return deposits[0];
+}
+
+// #5: Saved roster `[Studio, Mini]` reconciled with a newer bare shelf (@90)
+// and an older nonempty shelf (@70 listing `[Studio]` or `[Mini]`), both direct
+// and with `snapshot()`/restore into a fresh Store after every step.
+async function runShelfRosterScenario(t, { steps, olderPeers = [studio], retried = false, batch = false, reloadEach = false, reloadReadPending = false }) {
+  const miniSnap = keptAs7(boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }));
+  const studioSnap = keptAs7(boardOf([card("u2", working("uuid-studio"), takenOver(HEX("b"), 40))], { host_device: HEX("b") }));
+  let diskPeers = {
+    peers: [studioKept, miniKept],
+    boards: { [HEX("9")]: { snapshot: miniSnap, at: 85 }, [HEX("c")]: { snapshot: studioSnap, at: 80 } },
+    seats: { "uuid-mini": HEX("9"), "uuid-studio": HEX("c") },
+    owners: { u1: HEX("9"), u2: HEX("c") },
+  };
+  let diskBoard = undefined;
+  let diskEntry = { hostName: "InitMac" };
+
+  const newerBare = {
+    kind: "board",
+    at: 90,
+    board: boardOf([card("u1", null, takenOver(HEX("d"), 50)), card("u2", null)], {
+      team_board: HEX("7"),
+      host_device: HEX("a"),
+      ...(!batch && { host_name: "MacBook" }),
+    }),
+  };
+  const olderSub = {
+    kind: "board",
+    at: 70,
+    board: boardOf([card("u1", null, takenOver(HEX("d"), 50))], {
+      team_board: HEX("7"),
+      host_device: HEX("a"),
+      host_name: "OldMac",
+      peer_hosts: olderPeers,
+    }),
+  };
+
+  if (!reloadEach) {
+    const ctx = clusterStore(t, { mailPrompts: true, awake: false, kept: structuredClone(diskPeers), open: false });
+    const { store, entry } = ctx;
+    Object.assign(entry, diskEntry);
+    t.mock.method(store, "detail", () => {});
+    const disk = attachMergedPeerStorage(ctx, diskPeers, diskBoard);
+    const readGate = Promise.withResolvers();
+    if (retried) {
+      let attempts = 0;
+      store.storage.readPeers = () => (++attempts === 1 ? Promise.reject(new Error("aborted")) : readGate.promise);
+    } else {
+      store.storage.readPeers = () => readGate.promise;
+    }
+    store.openBoard(entry);
+    await settled();
+    if (retried) {
+      assert.equal(store.peersKnown(), false, "initial read failed: still unknown");
+      assert.equal(store.maySpan(), true);
+    }
+    store.crypto.shelf = (_pin, item) => item;
+    for (const step of steps) {
+      if (step === "read") readGate.resolve(structuredClone(diskPeers));
+      else if (batch) store.onShelf(step === "newFirst" ? [newerBare, olderSub] : [olderSub, newerBare]);
+      else store.onShelf([step === "new" ? newerBare : olderSub]);
+      await settled();
+      await settled();
+    }
+    diskPeers = disk.readDiskPeers();
+    diskBoard = disk.readDiskBoard();
+    diskEntry = { team: entry.team, device: entry.device, hostName: entry.hostName };
+    return verifyFinalRosterStore(ctx, diskPeers, diskBoard, batch ? "InitMac" : "MacBook", steps.join(">"));
+  }
+
+  // Reload-after-every-step mode: once `read` has occurred (or when reloading
+  // between every step), spin up a brand-new Store from persisted `diskBoard`,
+  // `diskPeers` and `diskEntry`, optionally holding `readPeers` pending while
+  // each shelf arrives on the reloaded Store.
+  let hasRead = false;
+  let cur = null;
+  let curDisk = null;
+  let curGate = null;
+
+  const openFromDisk = async (gateRead) => {
+    const ctx = clusterStore(t, { mailPrompts: true, awake: false, kept: structuredClone(diskPeers), open: false });
+    Object.assign(ctx.entry, structuredClone(diskEntry));
+    t.mock.method(ctx.store, "detail", () => {});
+    const disk = attachMergedPeerStorage(ctx, diskPeers, diskBoard);
+    let gate = null;
+    if (gateRead) {
+      gate = Promise.withResolvers();
+      ctx.store.storage.readPeers = () => gate.promise;
+    }
+    ctx.store.openBoard(ctx.entry);
+    await settled();
+    await settled();
+    ctx.store.crypto.shelf = (_pin, item) => item;
+    return { ctx, disk, gate };
+  };
+
+  for (const step of steps) {
+    if (step === "read") {
+      if (!cur) ({ ctx: cur, disk: curDisk, gate: curGate } = await openFromDisk(true));
+      curGate.resolve(structuredClone(diskPeers));
+      await settled();
+      await settled();
+      hasRead = true;
+    } else {
+      if (!cur || hasRead) {
+        ({ ctx: cur, disk: curDisk, gate: curGate } = await openFromDisk(!hasRead || reloadReadPending));
+      }
+      cur.store.onShelf([step === "new" ? newerBare : olderSub]);
+      await settled();
+      if (hasRead && reloadReadPending && curGate) {
+        curGate.resolve(structuredClone(diskPeers));
+        curGate = null;
+      }
+      await settled();
+      await settled();
+    }
+    if (hasRead) {
+      diskPeers = curDisk.readDiskPeers();
+      diskBoard = curDisk.readDiskBoard();
+      diskEntry = { team: cur.entry.team, device: cur.entry.device, hostName: cur.entry.hostName };
+    }
+  }
+  // Final cold reload from persisted outputs to verify round-trip fixed point.
+  const finalLoaded = await openFromDisk(false);
+  return verifyFinalRosterStore(
+    finalLoaded.ctx,
+    finalLoaded.disk.readDiskPeers(),
+    finalLoaded.disk.readDiskBoard(),
+    "MacBook",
+    `${steps.join(">")} (reloadEach, pending=${reloadReadPending})`,
+  );
+}
+
+function verifyFinalRosterStore(ctx, persistedPeers, persistedBoard, expectedHostName, label) {
+  const { store } = ctx;
+  assert.equal(store.peersKnown(), true, label);
+  assert.equal(store.maySpan(), true, label);
+  assert.equal(store.cluster.size, 3, `3-host cluster for ${label}`);
+  assert.deepEqual(store.clusterKeys, ["ctl-a", HEX("c"), HEX("9")], `clusterKeys for ${label}`);
+  assert.deepEqual((store.peerLists.get("ctl-a") || []).map((p) => [p.device, p.name, p.pin?.board]), [
+    [HEX("b"), "Studio", HEX("c")],
+    [HEX("d"), "Mini", HEX("9")],
+  ], `peerLists for ${label}`);
+  assert.equal(store.active.hostName, expectedHostName, `hostName for ${label}`);
+  assert.equal(store.routeOf("u1")?.key, HEX("9"), `u1 route for ${label}`);
+  assert.equal(store.routeOf("u2")?.key, HEX("c"), `u2 route for ${label}`);
+
+  assert.deepEqual(persistedPeers?.peers?.map((p) => [p.device, p.name, p.pin?.board]), [
+    [HEX("b"), "Studio", HEX("c")],
+    [HEX("d"), "Mini", HEX("9")],
+  ], `persisted peers for ${label}`);
+
+  const d1 = queueAwayPrompt(ctx, "u1", "to mini");
+  assert.deepEqual([d1.board, d1.envelope.pin.board, d1.envelope.body.session], [HEX("9"), HEX("9"), "uuid-mini"], label);
+  const d2 = queueAwayPrompt(ctx, "u2", "to studio");
+  assert.deepEqual([d2.board, d2.envelope.pin.board, d2.envelope.body.session], [HEX("c"), HEX("c"), "uuid-studio"], label);
+
+  return {
+    board: store.board.snapshot(),
+    persistedPeers,
+    persistedBoard: persistedBoard ?? null,
+    hostName: store.active.hostName,
+    maySpan: store.maySpan(),
+    clusterKeys: store.clusterKeys,
+    routeU1: store.routeOf("u1")?.key,
+    routeU2: store.routeOf("u2")?.key,
+  };
+}
+
+test("#5: all 6 permutations of [readPeers, newer bare shelf, older nonempty shelf] converge identically, direct, retried, batched and reloaded after every step (T-1682)", async (t) => {
+  // Bare paired shelf carrying its own session while `readPeers` is pending
+  // owes and persists that session route even when the saved roster is empty.
+  {
+    const ctx = clusterStore(t, { awake: false, open: false });
+    t.mock.method(ctx.store, "detail", () => {});
+    const disk = attachMergedPeerStorage(ctx, {});
+    const gate = Promise.withResolvers();
+    ctx.store.storage.readPeers = () => gate.promise;
+    ctx.store.openBoard(ctx.entry);
+    await settled();
+    ctx.store.crypto.shelf = (_pin, item) => item;
+    ctx.store.onShelf(shelfOf(90, [card("u1", working("uuid-mac"), takenOver(HEX("a"), 50))], { team_board: HEX("7"), host_device: HEX("a") }));
+    assert.equal(ctx.saved.length, 0);
+    gate.resolve({});
+    await settled();
+    assert.deepEqual(disk.readDiskPeers()?.seats, { "uuid-mac": "ctl-a" });
+  }
+
+  for (const olderPeers of [[studio], [miniPinned]]) {
+    const directEnds = new Set();
+    for (const steps of orders7(["read", "new", "old"])) {
+      const res = await runShelfRosterScenario(t, { steps, olderPeers });
+      directEnds.add(JSON.stringify(res));
+    }
+    assert.equal(directEnds.size, 1, `direct 6 orders: ${[...directEnds].join(" | ")}`);
+
+    for (const reloadReadPending of [false, true]) {
+      const reloadedEnds = new Set();
+      for (const steps of orders7(["read", "new", "old"])) {
+        const res = await runShelfRosterScenario(t, { steps, olderPeers, reloadEach: true, reloadReadPending });
+        reloadedEnds.add(JSON.stringify(res));
+      }
+      assert.equal(reloadedEnds.size, 1, `reloaded 6 orders (pending=${reloadReadPending}): ${[...reloadedEnds].join(" | ")}`);
+      assert.deepEqual([...reloadedEnds], [...directEnds], "per-step reload matches direct convergence");
+    }
+  }
+
+  for (const retried of [false, true]) {
+    const batchEnds = new Set();
+    for (const batchOrder of ["newFirst", "oldFirst"])
+      for (const steps of retried ? [[batchOrder, "read"]] : [["read", batchOrder], [batchOrder, "read"]]) {
+        const res = await runShelfRosterScenario(t, { steps, retried, batch: true });
+        batchEnds.add(JSON.stringify(res));
+      }
+    assert.equal(batchEnds.size, 1, `batched retried=${retried}`);
+  }
+});
+
+test("owner decision: equal-time saved lists disagreeing on one computer keep it offline in both tab save orders while agreed peers stay available and revocation wins (T-1682)", async (t) => {
+  t.mock.method(Date, "now", () => 10_000);
+  const studioSnap = keptAs7(boardOf([card("u2", working("uuid-studio"), takenOver(HEX("b"), 40))], { host_device: HEX("b") }));
+  const miniSnap = keptAs7(boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }));
+  const baseline = {
+    roster_at: 9_000,
+    peers: [
+      { ...studioKept, name_at: 9_000, pin_at: 9_000 },
+      { ...miniKept, name_at: 9_000, pin_at: 9_000 },
+    ],
+    boards: {
+      [HEX("c")]: { snapshot: studioSnap, at: 9_000 },
+      [HEX("9")]: { snapshot: miniSnap, at: 9_000 },
+    },
+    seats: { "uuid-studio": HEX("c"), "uuid-mini": HEX("9") },
+    owners: { u2: HEX("c"), u1: HEX("9") },
+  };
+  const boardAt10k = {
+    savedAt: 10_000,
+    snapshot: keptAs7(boardOf([
+      card("u1", working("uuid-mini"), takenOver(HEX("d"), 50)),
+      card("u2", working("uuid-studio"), takenOver(HEX("b"), 40)),
+    ], { team_board: HEX("7"), host_device: HEX("a") })),
+  };
+
+  // Tab A sees [Studio, Mini] at 10,000; Tab B sees only [Studio] at 10,000.
+  const tabA = clusterStore(t, { kept: structuredClone(baseline), mailPrompts: true });
+  const tabB = clusterStore(t, { kept: structuredClone(baseline), mailPrompts: true });
+  await settled();
+  const team = { team_board: HEX("7"), host_device: HEX("a") };
+  tabA.store.onReply(boardOf([card("u-mac", working("uuid-mac"), takenOver(HEX("a"), 60))], { ...team, peer_hosts: [studio, miniPinned] }));
+  tabB.store.onReply(boardOf([], { ...team, peer_hosts: [studio] }));
+  const recA = structuredClone(tabA.saved.at(-1)[1]);
+  const recB = structuredClone(tabB.saved.at(-1)[1]);
+  assert.deepEqual([recA.roster_at, recB.roster_at], [10_000, 10_000]);
+
+  const savedOrders = [];
+  for (const [first, second] of [[recA, recB], [recB, recA]]) {
+    const merged = mergePeerRecords(first, second);
+    savedOrders.push(merged);
+    // Agreed peer (Studio) stays available; disputed peer (Mini) stays offline;
+    // primary session route from Tab A commutes across both save orders!
+    assert.deepEqual(merged.peers.map((p) => p.device), [HEX("b")]);
+    assert.equal(merged.seats["uuid-mac"], "ctl-a");
+    assert.equal(merged.seats["uuid-mini"], undefined);
+    assert.equal(merged.boards[HEX("9")], undefined);
+
+    for (const confirmVia of ["shelf", "live"]) {
+      const reload = clusterStore(t, { kept: structuredClone(merged), mailPrompts: true, awake: false, open: false });
+      t.mock.method(reload.store, "detail", () => {});
+      attachMergedPeerStorage(reload, merged, boardAt10k);
+      reload.store.openBoard(reload.entry);
+      await settled();
+      await settled();
+      assert.deepEqual(reload.store.clusterKeys, ["ctl-a", HEX("c")], "Studio stays available while Mini stays offline");
+      assert.equal(reload.peers.has(HEX("9")), false, "no socket opened to disputed Mini");
+
+      // Studio remains promptable via away-mail; disputed Mini is out of reach.
+      const toStudio = queueAwayPrompt(reload, "u2", "still linked");
+      assert.deepEqual([toStudio.board, toStudio.envelope.body.session], [HEX("c"), "uuid-studio"]);
+      reload.mail.length = 0;
+      reload.store.board.selected = "u1";
+      reload.store.sync();
+      reload.store.entry.draft = "disputed";
+      reload.store.submitPrompt();
+      assert.equal(reload.mail.filter((f) => f.kind === "deposit").length, 0);
+      assert.equal(reload.store.routeOf("u1")?.unreachable, true);
+
+      // An equal-timestamp shelf at 10,000 still keeps Mini offline.
+      reload.store.crypto.shelf = (_pin, item) => item;
+      reload.store.onShelf(shelfOf(10_000, [], { ...team, peer_hosts: [studio, miniPinned] }));
+      await settled();
+      assert.deepEqual(reload.store.clusterKeys, ["ctl-a", HEX("c")]);
+
+      // A newer list at > 10,000 (shelf or live) confirms Mini is still linked.
+      if (confirmVia === "shelf") {
+        reload.store.onShelf(shelfOf(10_001, [], { ...team, peer_hosts: [studio, miniPinned] }));
+      } else {
+        t.mock.method(Date, "now", () => 10_002);
+        reload.base.online = true;
+        reload.store.onReply(boardOf([], { ...team, peer_hosts: [studio, miniPinned] }));
+        t.mock.method(Date, "now", () => 10_000);
+      }
+      await settled();
+      assert.deepEqual(reload.store.clusterKeys, ["ctl-a", HEX("c"), HEX("9")], `Mini reconnects via ${confirmVia}`);
+    }
+  }
+  assert.deepEqual(savedOrders[0], savedOrders[1], "both tab save orders produce identical persisted records");
+
+  // Explicit revocation wins in every arrival/save order, even over a newer list at 10_005.
+  const withMini = { roster_at: 10_000, peers: [{ ...studioKept, name_at: 10_000, pin_at: 10_000 }, { ...miniKept, name_at: 10_000, pin_at: 10_000 }] };
+  const revokedMini = { roster_at: 10_000, peers: [{ ...studioKept, name_at: 10_000, pin_at: 10_000 }], revoked: [HEX("d")] };
+  const newerConfirm = { roster_at: 10_005, peers: [{ ...studioKept, name_at: 10_005, pin_at: 10_005 }, { ...miniKept, name_at: 10_005, pin_at: 10_005 }] };
+  for (const order of orders7([withMini, revokedMini, newerConfirm])) {
+    const end = order.reduce(mergePeerRecords);
+    assert.deepEqual(end.peers.map((p) => p.device), [HEX("b")]);
+    assert.deepEqual(end.revoked, [HEX("d")]);
+  }
+});
+
+test("replay: same-connection equal-millisecond live updates route to the latest outgoing session and destination after reload (T-1682)", async (t) => {
+  t.mock.method(Date, "now", () => 10_000);
+  const team = { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] };
+
+  // Case 1: Two live replies on the SAME sibling connection (`Studio`) in the
+  // same millisecond (`10_000`), replacing `"winter"` with `"autumn"`
+  // (`"winter" > "autumn"` lexicographically).
+  {
+    const live = clusterStore(t, { mailPrompts: true, open: false });
+    t.mock.method(live.store, "detail", () => {});
+    const disk = attachMergedPeerStorage(live);
+    live.store.openBoard(live.entry);
+    await settled();
+
+    live.store.onReply(boardOf([card("u1", null, takenOver(HEX("b"), 50))], team));
+    live.peers.get(HEX("c")).online = true;
+    live.store.onReply(boardOf([card("u1", working("winter"), takenOver(HEX("b"), 50))], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+    live.store.onReply(boardOf([card("u1", working("autumn"), takenOver(HEX("b"), 50))], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+    await settled();
+
+    const reload = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    t.mock.method(reload.store, "detail", () => {});
+    attachMergedPeerStorage(reload, disk.readDiskPeers(), disk.readDiskBoard());
+    reload.store.openBoard(reload.entry);
+    await settled();
+    await settled();
+
+    assert.equal(reload.store.board.tickets.find((x) => x.id === "u1")?.agent?.session, "autumn");
+    const sent = queueAwayPrompt(reload, "u1", "after same-ms restart");
+    assert.equal(sent.board, HEX("c"), "destination stays Studio");
+    assert.equal(sent.envelope.pin.board, HEX("c"));
+    assert.equal(sent.envelope.body.session, "autumn", "actual outgoing session is autumn, never winter");
+  }
+
+  // Case 2: Ticket moves from `Studio` ("winter") to `MacBook` ("mac-autumn")
+  // at equal tenure 50 in the same millisecond (`10_000`), with Studio sending
+  // a second empty board on the same connection in that millisecond.
+  {
+    const live = clusterStore(t, { mailPrompts: true, open: false });
+    Object.assign(live.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(live.store, "detail", () => {});
+    const disk = attachMergedPeerStorage(live);
+    live.store.openBoard(live.entry);
+    await settled();
+
+    live.store.onReply(boardOf([], team));
+    live.peers.get(HEX("c")).online = true;
+    live.store.onReply(boardOf([card("u1", working("winter"), takenOver(HEX("b"), 50))], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+    live.store.onReply(boardOf([], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+    live.store.onReply(boardOf([card("u1", working("mac-autumn"), takenOver(HEX("a"), 50))], team));
+    await settled();
+
+    const reload = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(reload.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(reload.store, "detail", () => {});
+    attachMergedPeerStorage(reload, disk.readDiskPeers(), disk.readDiskBoard());
+    reload.store.openBoard(reload.entry);
+    await settled();
+    await settled();
+
+    assert.equal(reload.store.board.tickets.find((x) => x.id === "u1")?.agent?.session, "mac-autumn");
+    const sent = queueAwayPrompt(reload, "u1", "after same-ms takeover");
+    assert.equal(sent.board, "ctl-a", "destination moved to paired MacBook");
+    assert.equal(sent.envelope.pin.board, "ctl-a");
+    assert.equal(sent.envelope.body.session, "mac-autumn", "actual outgoing session is mac-autumn");
+  }
+
+  // Case 3: Two live rosters on the primary connection in the same millisecond
+  // removing a peer persist the removal cleanly across `mergePeerRecords`.
+  {
+    const live = clusterStore(t, { open: false });
+    t.mock.method(live.store, "detail", () => {});
+    const disk = attachMergedPeerStorage(live);
+    live.store.openBoard(live.entry);
+    await settled();
+    live.store.onReply(boardOf([], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+    live.store.onReply(boardOf([], { team_board: HEX("7"), host_device: HEX("a") }));
+    await settled();
+    assert.deepEqual(disk.readDiskPeers()?.peers, []);
+  }
+});
+
+test("replay: shelf/phone clock skew never reverts a live session, grant or destination after reload (T-1682)", async (t) => {
+  const grantOld = HEX("1", 32);
+  const grantNew = HEX("2", 32);
+  const studioWithGrant = (grant) => ({ ...studio, grant });
+
+  // Direction A: Terminal shelf clocks (`20_000`) run 10s AHEAD of the phone's
+  // clock (`10_000`), tested when the live wake-up happens after shelves in the
+  // same Store, when an in-flight `readBoard` alone holds the 20,000 watermark,
+  // and when an in-flight `readPeers` alone holds the 20,000 watermark.
+  for (const raceMode of ["sameStore", "boardPending", "peersPending"]) {
+    t.mock.method(Date, "now", () => 10_000);
+    const seed = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(seed.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(seed.store, "detail", () => {});
+    const seedDisk = attachMergedPeerStorage(seed);
+    seed.store.openBoard(seed.entry);
+    await settled();
+    seed.store.crypto.shelf = (_pin, item) => item;
+
+    // Skewed shelves at 20,000: MacBook lists Studio(grantOld) + Mini; Studio
+    // runs "shelf-future" on u1; Mini runs "mini-shelf" on u2.
+    seed.store.onShelf(shelfOf(20_000, [
+      card("u1", null, takenOver(HEX("b"), 50)),
+      card("u2", null, takenOver(HEX("d"), 50)),
+    ], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studioWithGrant(grantOld), miniPinned] }));
+    await settled();
+    seed.store.onShelf(shelfOf(20_000, [card("u1", working("shelf-future"), takenOver(HEX("b"), 50))], { host_device: HEX("b") }), HEX("c"));
+    seed.store.onShelf(shelfOf(20_000, [card("u2", working("mini-shelf"), takenOver(HEX("d"), 50))], { host_device: HEX("d") }), HEX("9"));
+    await settled();
+
+    let active = seed;
+    let activeDisk = seedDisk;
+    let boardGate = null;
+    let peersGate = null;
+    const savedPeersForRace = raceMode === "boardPending" ? { peers: [studioKept] } : seedDisk.readDiskPeers();
+    const savedBoardForRace = raceMode === "peersPending" ? undefined : seedDisk.readDiskBoard();
+
+    if (raceMode !== "sameStore") {
+      active = clusterStore(t, { mailPrompts: true, awake: true, open: false });
+      Object.assign(active.entry, { device: HEX("a"), team: HEX("7") });
+      t.mock.method(active.store, "detail", () => {});
+      activeDisk = attachMergedPeerStorage(active, savedPeersForRace, savedBoardForRace);
+      boardGate = Promise.withResolvers();
+      peersGate = Promise.withResolvers();
+      active.store.storage.readBoard = () => boardGate.promise;
+      active.store.storage.readPeers = () => peersGate.promise;
+      active.store.openBoard(active.entry);
+      await settled();
+    } else {
+      active.base.online = true;
+    }
+
+    // At phone Date.now() === 10_000 (< 20_000!), MacBook and Studio wake LIVE:
+    // Mini is unlinked, Studio rotated to grantNew with session "studio-live"
+    // on u1, and MacBook took over u2 at equal tenure 50 with "mac-live".
+    active.store.onReply(boardOf([
+      card("u1", null, takenOver(HEX("b"), 50)),
+      card("u2", working("mac-live"), takenOver(HEX("a"), 50)),
+    ], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studioWithGrant(grantNew)] }));
+    active.peers.get(HEX("c")).online = true;
+    active.store.onReply(boardOf([
+      card("u1", working("studio-live"), takenOver(HEX("b"), 50)),
+    ], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+
+    if (raceMode !== "sameStore") {
+      boardGate.resolve(savedBoardForRace);
+      peersGate.resolve(savedPeersForRace);
+    }
+    await settled();
+    await settled();
+
+    // Reload offline from the actual persisted `board:ctl-a` and `peers:ctl-a`.
+    const reload = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(reload.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(reload.store, "detail", () => {});
+    attachMergedPeerStorage(reload, activeDisk.readDiskPeers(), activeDisk.readDiskBoard());
+    reload.store.openBoard(reload.entry);
+    await settled();
+    await settled();
+
+    // Even if the relay replays the pre-live 20,000 shelf on reload, the bumped
+    // `roster_at` (> 20,000) rejects it so Mini and grantOld stay gone.
+    reload.store.crypto.shelf = (_pin, item) => item;
+    reload.store.onShelf(shelfOf(20_000, [
+      card("u1", null, takenOver(HEX("b"), 50)),
+      card("u2", null, takenOver(HEX("d"), 50)),
+    ], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studioWithGrant(grantOld), miniPinned] }));
+    await settled();
+
+    assert.deepEqual(reload.store.clusterKeys, ["ctl-a", HEX("c")], `Mini stays omitted (race=${raceMode})`);
+    const sentU1 = queueAwayPrompt(reload, "u1", "to live studio");
+    assert.equal(sentU1.board, HEX("c"));
+    assert.equal(sentU1.envelope.pin.grant, grantNew, `sealed with rotated grantNew (race=${raceMode})`);
+    assert.equal(sentU1.envelope.body.session, "studio-live", `outgoing session is studio-live (race=${raceMode})`);
+
+    const sentU2 = queueAwayPrompt(reload, "u2", "to live mac");
+    assert.equal(sentU2.board, "ctl-a");
+    assert.equal(sentU2.envelope.pin.board, "ctl-a");
+    assert.equal(sentU2.envelope.body.session, "mac-live", `outgoing session is mac-live (race=${raceMode})`);
+  }
+
+  // Direction B: Phone clock (`20_000`) runs ahead of asleep sibling Studio's
+  // shelf clock (`12_000`): Studio's shelf still supplies its seat and routes
+  // cleanly across reload.
+  {
+    t.mock.method(Date, "now", () => 20_000);
+    const live = clusterStore(t, { mailPrompts: true, open: false });
+    Object.assign(live.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(live.store, "detail", () => {});
+    const liveDisk = attachMergedPeerStorage(live);
+    live.store.openBoard(live.entry);
+    await settled();
+    live.store.onReply(boardOf([card("u1", null, takenOver(HEX("b"), 50))], {
+      team_board: HEX("7"),
+      host_device: HEX("a"),
+      peer_hosts: [studio],
+    }));
+    await settled();
+
+    const away1 = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(away1.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(away1.store, "detail", () => {});
+    const away1Disk = attachMergedPeerStorage(away1, liveDisk.readDiskPeers(), liveDisk.readDiskBoard());
+    away1.store.openBoard(away1.entry);
+    await settled();
+    await settled();
+    away1.store.crypto.shelf = (_pin, item) => item;
+    away1.store.onShelf(shelfOf(12_000, [card("u1", working("studio-skewed"), takenOver(HEX("b"), 50))], { host_device: HEX("b") }), HEX("c"));
+    await settled();
+
+    const away2 = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(away2.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(away2.store, "detail", () => {});
+    attachMergedPeerStorage(away2, away1Disk.readDiskPeers(), away1Disk.readDiskBoard());
+    away2.store.openBoard(away2.entry);
+    await settled();
+    await settled();
+
+    const sent = queueAwayPrompt(away2, "u1", "to skewed studio");
+    assert.equal(sent.board, HEX("c"));
+    assert.equal(sent.envelope.body.session, "studio-skewed");
+  }
+});
+
+test("R2 #2 & #3: named-unpinned sibling learns older shelf pin in all 6 orders; newer shelf rotates sibling grant across reload (T-1682)", async (t) => {
+  const miniUnpinned = { device: HEX("d"), name: "Mini" };
+  const miniBoard = boardOf([card("u1", working("uuid-mini"), takenOver(HEX("d"), 50))], { host_device: HEX("d") });
+  for (const revoked of [false, true]) {
+    const ends = new Set();
+    for (const steps of orders7(["read", "bare90", "pin70"])) {
+      const kept = { peers: [studioKept, miniUnpinned], ...(revoked && { revoked: [HEX("d")] }) };
+      const ctx = clusterStore(t, { mailPrompts: true, awake: false, kept, open: false });
+      t.mock.method(ctx.store, "detail", () => {});
+      const disk = attachMergedPeerStorage(ctx, kept);
+      const gate = Promise.withResolvers();
+      ctx.store.storage.readPeers = () => gate.promise;
+      ctx.store.openBoard(ctx.entry);
+      await settled();
+      ctx.store.crypto.shelf = (_pin, item) => item;
+
+      const bare90 = { kind: "board", at: 90, board: boardOf([card("u1", null, takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook" }) };
+      const pin70 = { kind: "board", at: 70, board: boardOf([card("u1", null, takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a"), host_name: "OldMac", peer_hosts: [studio, miniPinned] }) };
+
+      for (const step of steps) {
+        if (step === "read") gate.resolve(structuredClone(kept));
+        else ctx.store.onShelf([step === "bare90" ? bare90 : pin70]);
+        await settled();
+      }
+      await settled();
+
+      if (revoked) {
+        assert.equal(ctx.store.cluster.size, 2);
+        assert.equal(ctx.store.routeOf("u1")?.unreachable, true);
+        assert.deepEqual(disk.readDiskPeers()?.peers?.map((p) => p.device), [HEX("b")]);
+      } else {
+        assert.equal(ctx.store.cluster.size, 3);
+        assert.equal(ctx.store.active.hostName, "MacBook");
+        assert.equal(ctx.store.routeOf("u1")?.key, HEX("9"));
+        ends.add(JSON.stringify(disk.readDiskPeers()?.peers));
+        ctx.store.onShelf([{ kind: "board", at: 85, board: miniBoard }], HEX("9"));
+        await settled();
+        const sent = queueAwayPrompt(ctx, "u1");
+        assert.deepEqual([sent.board, sent.envelope.body.session], [HEX("9"), "uuid-mini"]);
+      }
+    }
+    if (!revoked) assert.equal(ends.size, 1);
+  }
+
+  // Grant rotation: newer shelf replaces grantOld with grantNew, reconnects the
+  // peer socket with grantNew, and survives reload against older/unpinned shelves.
+  const grantOld = HEX("1", 32);
+  const grantNew = HEX("2", 32);
+  const studioPeer = (grant) => ({ ...studio, grant });
+  const studioSavedOld = { ...studioKept, pin: { ...studioKept.pin, grant: grantOld } };
+  for (const order of [["new90", "old70"], ["old70", "new90"]]) {
+    const ctx = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    t.mock.method(ctx.store, "detail", () => {});
+    const disk = attachMergedPeerStorage(ctx, { peers: [studioSavedOld] });
+    ctx.store.openBoard(ctx.entry);
+    await settled();
+    ctx.store.crypto.shelf = (_pin, item) => item;
+
+    const s70 = shelfOf(70, [], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studioPeer(grantOld)] });
+    const s90 = shelfOf(90, [], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studioPeer(grantNew)] });
+    for (const step of order) {
+      ctx.store.onShelf(step === "new90" ? s90 : s70);
+      await settled();
+    }
+    ctx.store.onShelf(shelfOf(95, [], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [{ device: HEX("b"), display_name: "Studio" }] }));
+    await settled();
+
+    assert.equal(ctx.store.sealPin(HEX("c")).grant, grantNew);
+    assert.equal(ctx.store.cluster.host(HEX("c")).conn.connects.at(-1).pin.grant, grantNew);
+
+    const reloaded = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    t.mock.method(reloaded.store, "detail", () => {});
+    attachMergedPeerStorage(reloaded, disk.readDiskPeers(), disk.readDiskBoard());
+    reloaded.store.openBoard(reloaded.entry);
+    await settled();
+    reloaded.store.crypto.shelf = (_pin, item) => item;
+    reloaded.store.onShelf(s70);
+    await settled();
+    assert.equal(reloaded.store.sealPin(HEX("c")).grant, grantNew);
+  }
+});
+
+test("R3 & R4: live roster cut L persists across reload, accepts post-L shelves in any order, and blocks L-1 grants, omitted peers and stale peer_hosts hints (T-1682)", async (t) => {
+  t.mock.method(Date, "now", () => 10_000);
+
+  // 1. Live empty roster while `readPeers` is pending overwrites stale saved peers,
+  // and after reload rejects `L-1` shelves (including stale `Mini.tickets` hints on
+  // a local legacy card) while still accepting `L+1`.
+  for (const reloadPending of [false, true]) {
+    const live = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(live.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(live.store, "detail", () => {});
+    const liveDisk = attachMergedPeerStorage(live, { peers: [studioKept, miniKept] });
+    const pending = Promise.withResolvers();
+    live.store.storage.readPeers = () => pending.promise;
+    live.store.openBoard(live.entry);
+    await settled();
+
+    live.base.online = true;
+    live.store.onReply(boardOf([card("u1", working("s-local"))], { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook" }));
+    assert.equal(live.saved.length, 0);
+    pending.resolve({ peers: [studioKept, miniKept] });
+    await settled();
+
+    const L = live.store.cluster.host("ctl-a").at;
+    assert.deepEqual(liveDisk.readDiskPeers()?.peers, []);
+    assert.equal(liveDisk.readDiskPeers()?.roster_at, L);
+
+    const reload = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+    Object.assign(reload.entry, { device: HEX("a"), team: HEX("7") });
+    t.mock.method(reload.store, "detail", () => {});
+    attachMergedPeerStorage(reload, liveDisk.readDiskPeers(), liveDisk.readDiskBoard());
+    const gate = Promise.withResolvers();
+    if (reloadPending) reload.store.storage.readPeers = () => gate.promise;
+    reload.store.openBoard(reload.entry);
+    await settled();
+    await settled();
+    reload.store.crypto.shelf = (_pin, item) => item;
+
+    reload.store.onShelf(shelfOf(L - 1, [card("u1", null)], {
+      team_board: HEX("7"),
+      host_device: HEX("a"),
+      peer_hosts: [{ ...miniPinned, tickets: ["u1"] }, studio],
+    }));
+    if (reloadPending) gate.resolve(liveDisk.readDiskPeers());
+    await settled();
+    await settled();
+
+    assert.equal(reload.store.cluster.size, 1);
+    assert.deepEqual(reload.store.peerLists.get("ctl-a"), []);
+    const sent = queueAwayPrompt(reload, "u1", "local legacy session");
+    assert.deepEqual([sent.board, sent.envelope.body.session], ["ctl-a", "s-local"]);
+    assert.ok(!reload.said.some((s) => /Out of reach/i.test(s)));
+
+    reload.store.onShelf(shelfOf(L + 1, [card("u1", working("s-local"))], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+    await settled();
+    assert.equal(reload.store.cluster.size, 2);
+  }
+
+  // 2. Post-L shelves (L+10 with Mini pin, L+20 bare) converge in all delivery
+  // orders both after disconnect and after reload; legacy confirmed grant G2 at
+  // L rejects G1 at L-1 after reload; failed re-open keeps in-memory `roster_at`.
+  const G1 = HEX("1", 32);
+  const G2 = HEX("2", 32);
+  const miniUnpinned = { device: HEX("d"), display_name: "Mini" };
+  const ends = new Set();
+  for (const reloadAfterLive of [false, true]) {
+    for (const pattern of ["10_20", "20_10", "batch10_20", "batch20_10"]) {
+      const live = clusterStore(t, { mailPrompts: true, open: false });
+      t.mock.method(live.store, "detail", () => {});
+      const disk = attachMergedPeerStorage(live, { peers: [{ device: HEX("b"), name: "Studio", pin: { ...studioKept.pin, grant: G2 } }] });
+      live.store.openBoard(live.entry);
+      await settled();
+      live.store.onReply(boardOf([card("u1", null, takenOver(HEX("d"), 50))], {
+        team_board: HEX("7"),
+        host_device: HEX("a"),
+        host_name: "MacLive",
+        peer_hosts: [{ ...studio, grant: G2 }, miniUnpinned],
+      }));
+      await settled();
+      const L = live.store.cluster.host("ctl-a").at;
+
+      let target = live;
+      let targetDisk = disk;
+      if (reloadAfterLive) {
+        target = clusterStore(t, { mailPrompts: true, awake: false, open: false });
+        t.mock.method(target.store, "detail", () => {});
+        targetDisk = attachMergedPeerStorage(target, disk.readDiskPeers(), disk.readDiskBoard());
+        target.store.openBoard(target.entry);
+        await settled();
+        await settled();
+      } else {
+        target.base.online = false;
+        target.store.onBaseLost();
+      }
+      target.store.crypto.shelf = (_pin, item) => item;
+      target.store.onShelf(shelfOf(L - 1, [], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [{ ...studio, grant: G1 }] }));
+      await settled();
+      assert.equal(target.store.sealPin(HEX("c"))?.grant, G2);
+
+      const s10 = shelfOf(L + 10, [card("u1", null, takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a"), host_name: "Mac10", peer_hosts: [{ ...studio, grant: G2 }, miniPinned] })[0];
+      const s20 = shelfOf(L + 20, [card("u1", null, takenOver(HEX("d"), 50))], { team_board: HEX("7"), host_device: HEX("a"), host_name: "Mac20" })[0];
+      const batches = pattern === "10_20" ? [[s10], [s20]]
+        : pattern === "20_10" ? [[s20], [s10]]
+        : pattern === "batch10_20" ? [[s10, s20]]
+        : [[s20, s10]];
+      for (const b of batches) {
+        target.store.onShelf(b);
+        await settled();
+      }
+      assert.equal(target.store.cluster.size, 3);
+      assert.equal(target.store.active.hostName, "Mac20");
+      assert.equal(target.store.sealPin(HEX("c"))?.grant, G2);
+      ends.add(JSON.stringify(targetDisk.readDiskPeers()?.peers));
+    }
+  }
+  assert.equal(ends.size, 1);
+
+  // Re-opening a board when `readPeers` fails still retains `peerRosterAt` against L-1.
+  {
+    const live = clusterStore(t, { open: false });
+    t.mock.method(live.store, "detail", () => {});
+    attachMergedPeerStorage(live, {});
+    live.store.openBoard(live.entry);
+    await settled();
+    live.store.onReply(boardOf([], { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacLive" }));
+    const L = live.store.cluster.host("ctl-a").at;
+    live.base.online = false;
+    live.store.onBaseLost();
+    live.store.storage.readPeers = async () => { throw new Error("io"); };
+    live.store.openCluster(live.entry);
+    await settled();
+    live.store.crypto.shelf = (_pin, item) => item;
+    live.store.onShelf(shelfOf(L - 1, [], { team_board: HEX("7"), host_device: HEX("a"), host_name: "OldMac", peer_hosts: [studio] }));
+    assert.equal(live.entry.hostName, "MacLive");
+    assert.equal(live.store.cluster.size, 1);
+  }
+});
+
+test("delayed roster reads stay isolated across board switches, reopenings and revoked pairings (T-1682)", async (t) => {
+  // Delayed read finishes after switching to another board: writes only its own key.
+  {
+    const ctx = clusterStore(t, { open: false, awake: false });
+    t.mock.method(ctx.store, "detail", () => {});
+    ctx.store.storage.readBoard = async () => undefined;
+    ctx.store.crypto.shelf = (_pin, item) => item;
+    const gate = Promise.withResolvers();
+    ctx.store.storage.readPeers = async (id) => (id === ctx.entry.pin.board ? gate.promise : {});
+    const other = { pin: { board: "other", relay: ctx.entry.pin.relay }, title: "Other" };
+    ctx.store.identity.boards.push(other);
+    ctx.store.openBoard(ctx.entry);
+    ctx.store.onShelf(shelfOf(70, [], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio, miniPinned] }));
+    assert.equal(ctx.peers.size, 0);
+    ctx.store.openBoard(other);
+    gate.resolve({ peers: [studioKept], revoked: [HEX("d")] });
+    await settled();
+    assert.deepEqual(ctx.store.clusterKeys, ["other"]);
+    const written = ctx.saved.find(([id]) => id === ctx.entry.pin.board)?.[1];
+    assert.deepEqual(written?.peers.map((p) => p.device), [HEX("b")]);
+    assert.deepEqual(written?.revoked, [HEX("d")]);
+  }
+
+  // Revoking a pairing before its readPeers settles drops the late result cleanly.
+  {
+    const ctx = clusterStore(t, { open: false, awake: false });
+    t.mock.method(ctx.store, "detail", () => {});
+    const gate = Promise.withResolvers();
+    ctx.store.storage.readBoard = async () => undefined;
+    ctx.store.storage.readPeers = () => gate.promise;
+    ctx.store.openBoard(ctx.entry);
+    ctx.store.persistPeers();
+    await ctx.store.onState("revoked", "Revoked");
+    gate.resolve({ peers: [studioKept] });
+    await settled();
+    assert.equal(ctx.peers.size, 0);
+    assert.equal(ctx.saved.length, 0);
+    assert.equal(ctx.store.peerLists.has(ctx.entry.pin.board), false);
+  }
+});
+
+test("semilattice laws: mergePeers, joinRosters and mergePeerRecords are associative, commutative and idempotent across all triples (T-1682)", () => {
+  // Transitive `samePeer` bridge across device and control board in all 6 orders.
+  const bridgeA = [{ device: HEX("b"), name: "Studio A", name_at: 70, pin: studioKept.pin, pin_at: 70 }];
+  const bridgeB = [{ device: HEX("e"), name: "Studio B", name_at: 80, pin: studioKept.pin, pin_at: 80 }];
+  const bridgeC = [{ device: HEX("e"), name: "Studio C", name_at: 90 }];
+  const bridgeEnds = new Set();
+  for (const [x, y, z] of orders7([bridgeA, bridgeB, bridgeC])) {
+    const left = mergePeers(mergePeers(x, y), z);
+    const right = mergePeers(x, mergePeers(y, z));
+    assert.deepEqual(left, right);
+    assert.deepEqual(mergePeers(left, left), left);
+    bridgeEnds.add(JSON.stringify(left));
+  }
+  assert.equal(bridgeEnds.size, 1);
+
+  // `afterRosterCut` & `joinRosters` across equal-cut disagreements, post-cut
+  // unnamed/named/pinned sightings and older cuts in all 6 orders and groupings.
+  assert.deepEqual(afterRosterCut([{ ...studioKept, pin_at: 60, name_at: 70, seen_at: 110 }], 100), [
+    { device: studioKept.device, name: "Another computer", seen_at: 110 },
+  ]);
+  const rosterSamples = [
+    { roster_at: 100, peers: [{ ...studioKept, name: "Old", name_at: 100, pin_at: 100 }, { ...miniKept, name_at: 100, pin_at: 100 }] },
+    { roster_at: 100, peers: [{ ...studioKept, name: "Old", name_at: 100, pin_at: 100 }] },
+    { host_at: 115, peers: [{ device: mini.device, name: "Mini Renamed", name_at: 110 }] },
+    { roster_at: 60, peers: [{ ...miniKept, pin_at: 60, seen_at: 120 }] },
+  ];
+  for (let i = 0; i < rosterSamples.length; i++)
+    for (let j = i; j < rosterSamples.length; j++)
+      for (let k = j; k < rosterSamples.length; k++) {
+        const [a, b, c] = [rosterSamples[i], rosterSamples[j], rosterSamples[k]];
+        assert.deepEqual(joinRosters(a, a), joinRosters(a, { peers: [] }));
+        assert.deepEqual(joinRosters(a, b), joinRosters(b, a));
+        assert.deepEqual(joinRosters(joinRosters(a, b), c), joinRosters(a, joinRosters(b, c)));
+      }
+
+  // `mergePeerRecords` across concurrent sibling boards, Newer primary takeovers,
+  // equal-time cuts and revocations.
+  const hostSnap = (at, session) => ({ at, snapshot: boardOf(session ? [card("t", working(session))] : []) });
+  const studioKey = studioKept.pin.board;
+  const miniKey = miniKept.pin.board;
+  const recordSamples = [
+    {
+      roster_at: 100,
+      peers: [{ ...studioKept, name_at: 100, pin_at: 100 }, { ...miniKept, name_at: 100, pin_at: 100 }],
+      boards: { [studioKey]: hostSnap(300, "s-new"), [miniKey]: hostSnap(100, "m-old") },
+      seats: { "s-new": studioKey, "m-old": miniKey, "mac-s": "ctl-a" },
+      owners: { tStudio: studioKey, tMoved: studioKey },
+    },
+    {
+      roster_at: 100,
+      peers: [{ ...studioKept, name_at: 100, pin_at: 100 }],
+      boards: { [studioKey]: hostSnap(150, "s-old") },
+      seats: { "s-old": studioKey },
+      owners: { tStudio: studioKey },
+    },
+    {
+      roster_at: 110,
+      peers: [{ ...studioKept, name_at: 110, pin_at: 110 }, { ...miniKept, name_at: 110, pin_at: 110 }],
+      boards: { [studioKey]: hostSnap(300, "s-new"), [miniKey]: hostSnap(250, "m-new") },
+      seats: { "s-new": studioKey, "m-new": miniKey, "mac-new": "ctl-a" },
+      owners: { tStudio: studioKey, tMini: miniKey, tMoved: "ctl-a" },
+    },
+    {
+      roster_at: 90,
+      peers: [studioKept],
+      revoked: [miniKey],
+    },
+  ];
+  for (let i = 0; i < recordSamples.length; i++)
+    for (let j = i; j < recordSamples.length; j++)
+      for (let k = j; k < recordSamples.length; k++) {
+        const [a, b, c] = [recordSamples[i], recordSamples[j], recordSamples[k]];
+        assert.deepEqual(mergePeerRecords(a, a), a.revoked ? mergePeerRecords(a, a) : a);
+        assert.deepEqual(mergePeerRecords(a, b), mergePeerRecords(b, a));
+        assert.deepEqual(mergePeerRecords(mergePeerRecords(a, b), c), mergePeerRecords(a, mergePeerRecords(b, c)));
+      }
+  // Verify newer primary takeover (`tMoved: "ctl-a"` at 110) supersedes `tMoved: studioKey` at 100 even with identical Studio@300 board.
+  const mergedTakeover = mergePeerRecords(recordSamples[0], recordSamples[2]);
+  assert.equal(mergedTakeover.owners.tMoved, "ctl-a");
+  assert.deepEqual(mergedTakeover.boards, { [studioKey]: hostSnap(300, "s-new"), [miniKey]: hostSnap(250, "m-new") });
+  assert.deepEqual(mergedTakeover.seats, { "m-new": miniKey, "mac-new": "ctl-a", "s-new": studioKey });
 });

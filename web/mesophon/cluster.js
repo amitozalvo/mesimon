@@ -30,22 +30,126 @@ export function peerPin(peer, relay) {
 }
 
 // The board reply's other computers, as this page keeps them: the device,
-// its name, and its pin where there is one.
-export function peersOf(reply, relay) {
+// its name, and its pin where there is one. `at` stamps when a shelf or live
+// reply supplied that name or pin (T-1682), so newer grants and names
+// supersede older ones while older or bare frames never downgrade them.
+const realName = (s) => typeof s === "string" && !!s.trim() && s !== "Another computer";
+export function peersOf(reply, relay, at = 0) {
   const listed = Array.isArray(reply?.peer_hosts) ? reply.peer_hosts : [];
+  const stamp = isMoment(at) ? at : 0;
   const peers = [];
   for (const p of listed) {
-    if (!hex(p?.device) || p.device === reply.host_device || peers.some((q) => q.device === p.device)) continue;
+    if (!hex(p?.device) || p.device === reply.host_device || peers.some((q) => q.device.toLowerCase() === p.device.toLowerCase())) continue;
     const pin = peerPin(p, relay);
+    const name = typeof p.display_name === "string" && p.display_name.trim() ? p.display_name.trim() : "Another computer";
+    const hasName = realName(name);
     peers.push({
       device: p.device,
-      name: typeof p.display_name === "string" && p.display_name.trim() ? p.display_name.trim() : "Another computer",
+      name,
       online: p.online === true,
       tickets: Array.isArray(p.tickets) ? p.tickets.filter((t) => typeof t === "string") : [],
       ...(pin ? { pin } : {}),
+      ...(stamp && hasName ? { name_at: stamp } : {}),
+      ...(stamp && pin ? { pin_at: stamp } : {}),
+      ...(stamp && !hasName && !pin ? { seen_at: stamp } : {}),
     });
   }
   return peers;
+}
+
+const samePeer = (a, b) =>
+  (!!a?.pin?.board && a.pin.board === b?.pin?.board) ||
+  (typeof a?.device === "string" && typeof b?.device === "string" && a.device.toLowerCase() === b.device.toLowerCase());
+
+const nameAt = (p) => (realName(p?.name) && isMoment(p?.name_at) ? p.name_at : 0);
+const pinAt = (p) => (p?.pin && isMoment(p?.pin_at) ? p.pin_at : 0);
+export const peerSeenAt = (p) => Math.max(isMoment(p?.seen_at) ? p.seen_at : 0, nameAt(p), pinAt(p));
+const pinKey = (p) => (p?.pin ? JSON.stringify([p.pin.board, p.pin.grant, p.pin.host?.sign, p.pin.host?.kex, p.pin.relay || null]) : "");
+const nameOrder = (a, b) =>
+  Number(realName(a?.name)) - Number(realName(b?.name)) ||
+  (realName(a?.name) ? nameAt(a) - nameAt(b) || cmp(a.name, b.name) : cmp(a?.name || "", b?.name || ""));
+const pinOrder = (a, b) =>
+  Number(!!a?.pin) - Number(!!b?.pin) ||
+  (a?.pin ? pinAt(a) - pinAt(b) || cmp(pinKey(a), pinKey(b)) : 0);
+
+function mergePeer(a, b) {
+  const [aAt, bAt] = [peerSeenAt(a), peerSeenAt(b)];
+  const seen = Math.max(aAt, bAt);
+  const device = (bAt - aAt || cmp(b.device || "", a.device || "")) > 0 ? b.device : a.device;
+  const [nWin, nSeen] = nameOrder(b, a) > 0 ? [b, nameAt(b)] : [a, nameAt(a)];
+  const [pWin, pSeen] = pinOrder(b, a) > 0 ? [b, pinAt(b)] : [a, pinAt(a)];
+  const keepName = realName(nWin.name) && nSeen > 0;
+  const keepPin = !!pWin.pin && pSeen > 0;
+  const out = {
+    device,
+    name: nWin.name,
+    ...(pWin.pin ? { pin: pWin.pin } : {}),
+    ...(keepName ? { name_at: nSeen } : {}),
+    ...(keepPin ? { pin_at: pSeen } : {}),
+  };
+  if (seen > Math.max(keepName ? nSeen : 0, keepPin ? pSeen : 0)) out.seen_at = seen;
+  return out;
+}
+
+// Offline shelves contribute sightings. Absence only has a timestamp on a
+// live roster. Transitive closure over `samePeer` keeps the join associative.
+export function mergePeers(base = [], incoming = []) {
+  const peers = [];
+  for (const p of [...(Array.isArray(base) ? base : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (typeof p?.device !== "string" || typeof p.name !== "string") continue;
+    let merged = mergePeer(p, p);
+    for (let i = peers.length - 1; i >= 0; i--)
+      if (samePeer(peers[i], merged)) {
+        merged = mergePeer(peers[i], merged);
+        peers.splice(i, 1);
+      }
+    peers.push(merged);
+  }
+  return peers.sort((a, b) => cmp(a.device.toLowerCase(), b.device.toLowerCase()) || cmp(a.device, b.device));
+}
+
+// Keep observations newer than the live roster cut. A concurrent roster at
+// the same cut confirms only common evidence at that cut (owner decision,
+// T-1682), keeping a disputed computer offline until a newer list confirms it.
+export function afterRosterCut(peers = [], cutAt = 0, concurrent = null) {
+  if (!(cutAt > 0)) return Array.isArray(peers) ? mergePeers(peers) : [];
+  const sameCut = Array.isArray(concurrent) ? mergePeers(concurrent) : null;
+  const out = [];
+  for (const p of mergePeers(peers)) {
+    const seen = peerSeenAt(p);
+    const agreed = sameCut?.find((other) => samePeer(p, other));
+    if (seen <= cutAt && !agreed) continue;
+    const [nAt, pAt] = [nameAt(p), pinAt(p)];
+    const keepName = realName(p.name) && (nAt > cutAt || realName(agreed?.name));
+    const keepPin = !!p.pin && (pAt > cutAt || !!agreed?.pin);
+    const next = {
+      device: p.device,
+      name: keepName ? p.name : "Another computer",
+      ...(keepPin ? { pin: p.pin, ...(pAt > 0 ? { pin_at: pAt } : {}) } : {}),
+      ...(keepName && nAt > 0 ? { name_at: nAt } : {}),
+    };
+    if (seen > Math.max(keepName ? nAt : 0, keepPin ? pAt : 0)) next.seen_at = seen;
+    out.push(next);
+  }
+  return out;
+}
+
+export function joinRosters(base, incoming) {
+  const cut = (r) => (isMoment(r?.roster_at) ? r.roster_at : 0);
+  const hostCut = (r) => Math.max(isMoment(r?.host_at) ? r.host_at : 0, cut(r));
+  const roster_at = Math.max(cut(base), cut(incoming));
+  const host_at = Math.max(hostCut(base), hostCut(incoming));
+  const list = (r) => (Array.isArray(r?.peers) ? r.peers : []);
+  const surviving = (r, other) => {
+    if (cut(r) < roster_at) return afterRosterCut(list(r), roster_at);
+    if (roster_at && cut(other) === roster_at) return afterRosterCut(list(r), roster_at, list(other));
+    return mergePeers(list(r));
+  };
+  return {
+    peers: mergePeers(surviving(base, incoming), surviving(incoming, base)),
+    ...(roster_at > 0 && { roster_at }),
+    ...(host_at > roster_at && { host_at }),
+  };
 }
 
 // The board switcher's rows: one per board, however many of its computers
@@ -782,18 +886,23 @@ export class Cluster {
       if (!keys.has(key)) {
         if (h.conn !== base) h.conn?.stop();
         this.hosts.delete(key);
+        this.unown(key);
       }
     const started = [];
+    const ordered = new Map();
     members.forEach((m, i) => {
       let h = this.hosts.get(m.key);
       if (!h) {
         h = { key: m.key, pin: m.pin, device: m.device, name: m.name, conn: i === 0 ? base : this.make(m.key), reply: undefined, at: 0, fresh: false };
-        this.hosts.set(m.key, h);
         if (i > 0) started.push(h);
+      } else if (i > 0 && pinKey({ pin: h.pin }) !== pinKey({ pin: m.pin })) {
+        started.push(h);
       }
       Object.assign(h, { pin: m.pin, device: m.device || h.device, name: m.name || h.name });
       if (i === 0) h.conn = base;
+      ordered.set(m.key, h);
     });
+    this.hosts = ordered;
     this.primary = members[0]?.key;
     return started;
   }
@@ -847,7 +956,7 @@ export class Cluster {
     // Its cards are the daemon's word; what this page kept of tickets it
     // leaves out stays in its ledger (T-1673).
     if (h.reply) reply = withClaims(reply, at, claimsOf(h.reply, h.at, false, claimsOf(reply, at, true)), false);
-    Object.assign(h, { reply, at, fresh: true });
+    Object.assign(h, { reply, at, fresh: true, shelved: false });
     this.seen(key, reply);
     if (hex(reply.host_device)) h.device = reply.host_device;
     if (typeof reply.host_name === "string" && reply.host_name.trim()) h.name = reply.host_name.trim();
@@ -858,7 +967,7 @@ export class Cluster {
   // holder it names later than the held board does stays, either way round.
   // An awake answer is the daemon's word, and no memory changes it, however
   // new its moment (a terminal's clock can run ahead of this page's).
-  remembered(key, reply, at) {
+  remembered(key, reply, at, shelved = false) {
     const h = this.hosts.get(key);
     if (!h || h.revoked) return false;
     // An older memory of the computer's own board still says its sessions.
@@ -871,7 +980,7 @@ export class Cluster {
       h.reply = kept;
       return true;
     }
-    Object.assign(h, { reply: h.reply ? withNewerHolders(reply, at, h.reply, h.at) : reply, at, fresh: false });
+    Object.assign(h, { reply: h.reply ? withNewerHolders(reply, at, h.reply, h.at) : reply, at, fresh: false, shelved });
     return true;
   }
   lost(key) {
