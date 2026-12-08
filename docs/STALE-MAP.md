@@ -61454,3 +61454,62 @@ ranking, aliases and the exact match, the list's drawing, a refused send's words
 sends `/review` (Codex) and `/mcp` (agy), each from Enter and from `^s`, and asserts no focus
 or attach is asked for; `a_refused_or_parked_screen_command_says_so_on_the_page` keeps the
 refusal and park cases.
+
+## Resume a prompted Codex reviewer after its worktree is reclaimed (T-1795, 2026-12-08)
+
+The no-crown control on `f6c5b4bc` reproduced T-1787 R1 with Codex CLI
+0.173.0, gpt-6.2-astra high. The worker completed one turn in its ticket
+worktree. After park and archive the directory was gone, and the recorded
+`codex-home/sessions/2026/12/08/rollout-2026-12-08T11-15-29-01a254ef-c736-76b2-bf11-315b13eb7dbf.jsonl`
+still existed. The person's `ResumeSession` rebuilt the same cwd. The launch
+requested the recorded thread `01a254ef-c736-76b2-bf11-315b13eb7dbf`, and
+the rollout still existed at exit. On this revision Enter on the sleeping
+session sends that command. Lowercase `c` copies the ticket ID.
+
+In control capture `20261208T091525Z-70149282` under `target/rig/codex`,
+the daemon logged teardown and reprovisioning. The app-server log contained
+the original pre-trust warning, and the stopped snapshot had
+`launch_phase: selection_pending` and a null thread ID. The card said
+`resume failed ∙ no thread selected`. Three diagnostic reruns on the same
+tier captured the native error.
+
+- `091633Z-38bcc7e4` captured the native “Resuming session…” screen before
+  cleanup removed the pane.
+- `091725Z-62d7fae2` recorded two successful `thread/read` requests for
+  the requested ID. The terminal closed before sending `thread/resume`.
+- `091853Z-4678267d` let the terminal finish after its WebSocket closed.
+  It exited 1 with “Permission overrides are not supported when resuming a
+  remote task.” It opened no replacement connection.
+
+The private app-server and native terminal both received the column's
+sandbox and approval overrides on their command lines. A remote resume
+rejects those flags in the terminal. The runtime now gives the app-server
+the full configuration and carries explicit column permissions on the
+native terminal's initial resume request for the recorded ID. Inherited
+settings and subsequent native permission choices stay with Codex.
+
+In rerun `092000Z-f4e63ac4`, moving the flags off the terminal restored
+the thread, but the resume response still carried the previous
+`on-request` approval after the column changed to `never`. In
+`092312Z-4eb8fbf6`, carrying the explicit permissions on the request
+restored the thread with `readOnly` and `never`.
+
+The final rerun `20261208T092723Z-513d9db3` passed both cases on Astra High.
+The no-crown worker resumed `01a254fa-b8d0-73c2-a1a4-c08e6e196d69` and
+completed a second turn whose rollout recorded the changed column's
+`read-only` sandbox and `never` approval. The prompted T-1787
+`takeover-superseded` rerun restored `01a254fb-3a63-7543-86d2-b953b561f436`
+in the rebuilt tree. The person kept the seat, the board issued one
+cancellation notice, and the crown replied `OWNER PERSON`.
+
+The provider regression with a real runtime and two argv-recording child
+processes failed on the original runtime at the terminal's read-only flag.
+The unit case checks the fields on the initial native resume request and
+preservation of inherited permissions.
+The same provider regression passed with the fix. Of 63 provider and
+archive e2es, 62 passed in the batch. The merge-notice case
+`native_notice_releases_when_the_person_submits_their_draft` saw
+“a prompt is already waiting for this session” and passed on its isolated
+rerun. That case uses the synthetic runtime throughout.
+The workspace unit run passed 5,064 tests with 99 ignored. All 43 Codex
+rig harness tests passed.

@@ -638,6 +638,58 @@ fn verify_upstream_listener(path: &Path) -> Result<()> {
     }
 }
 
+/// A remote Codex terminal rejects permission overrides on its resume CLI.
+/// The server still needs every launch flag. The terminal takes the remaining
+/// flags and its first exact thread/resume carries the column's explicit
+/// permissions (otherwise Codex can restore the previous turn's approval).
+struct NativeLaunch<'a> {
+    flags: Vec<&'a String>,
+    resume_permissions: serde_json::Map<String, Value>,
+}
+
+impl<'a> NativeLaunch<'a> {
+    fn from_config(config: &'a RuntimeConfig) -> Result<Self> {
+        let mut launch = Self { flags: Vec::new(), resume_permissions: Default::default() };
+        for pair in config.config_flags.chunks(2) {
+            let permission = match pair {
+                [flag, setting] if config.resume.is_some() && flag == "-c" => {
+                    setting.split_once('=')
+                }
+                _ => None,
+            };
+            let (field, value) = match permission {
+                Some(("approval_policy", value)) => ("approvalPolicy", value),
+                Some(("sandbox_mode", value)) => ("sandbox", value),
+                _ => {
+                    launch.flags.extend(pair);
+                    continue;
+                }
+            };
+            let value =
+                serde_json::from_str::<String>(value).context("invalid Codex launch permission")?;
+            launch.resume_permissions.insert(field.into(), Value::String(value));
+        }
+        Ok(launch)
+    }
+
+    fn apply_permissions(&self, frame: &mut Value, thread: Option<&str>) -> bool {
+        if self.resume_permissions.is_empty()
+            || frame["method"] != "thread/resume"
+            || thread.is_none()
+            || frame["params"]["threadId"].as_str() != thread
+        {
+            return false;
+        }
+        let Some(params) = frame["params"].as_object_mut() else { return false };
+        if self.resume_permissions.contains_key("sandbox") {
+            // The named profile and an explicit sandbox are mutually exclusive.
+            params.remove("permissions");
+        }
+        params.extend(self.resume_permissions.clone());
+        true
+    }
+}
+
 fn relay(
     config: &RuntimeConfig,
     observation: &mut Observation,
@@ -680,13 +732,14 @@ fn relay(
         observation.publish(config)?;
         std::thread::sleep(Duration::from_millis(50));
     }
+    let launch = NativeLaunch::from_config(config)?;
     let mut native = Command::new(&config.executable);
     native
         .arg("--remote")
         .arg(format!("unix://{}", config.proxy_socket.display()))
         .arg("-C")
         .arg(&config.cwd)
-        .args(&config.config_flags)
+        .args(&launch.flags)
         .current_dir(&config.cwd)
         .envs(config.env.iter().cloned())
         .stdin(Stdio::inherit())
@@ -723,7 +776,7 @@ fn relay(
             .map_err(|e| anyhow!("Codex app-server handshake: {e}"))?;
     native.get_mut().upgraded = true;
     upstream.get_mut().upgraded = true;
-    relay_connected(config, observation, owned, signals, native, upstream)
+    relay_connected(config, observation, owned, signals, native, upstream, &launch)
 }
 
 fn relay_connected(
@@ -733,6 +786,7 @@ fn relay_connected(
     signals: &mut Signals,
     mut native: WebSocket<RelayStream>,
     mut upstream: WebSocket<RelayStream>,
+    launch: &NativeLaunch<'_>,
 ) -> Result<()> {
     let fds = [
         native.get_ref().socket.as_raw_fd(),
@@ -784,8 +838,10 @@ fn relay_connected(
                 if !board_input.native(&mut frame, observation)? {
                     continue;
                 }
+                let permissions_set = observation.snapshot.thread_id.is_none()
+                    && launch.apply_permissions(&mut frame, config.resume.as_deref());
                 observation.before_native_forward(config, &frame)?;
-                if original_id != frame["id"] {
+                if permissions_set || original_id != frame["id"] {
                     message = Message::Text(frame.to_string().into());
                 }
             }
@@ -2056,6 +2112,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn remote_resume_carries_only_explicit_permissions_to_the_requested_thread() {
+        let mut config = config();
+        config.config_flags = ["-c", r#"model="test""#, "-c", r#"approval_policy="never""#]
+            .map(str::to_owned)
+            .to_vec();
+        let fresh = NativeLaunch::from_config(&config).unwrap();
+        assert!(fresh.flags.into_iter().eq(&config.config_flags));
+        assert!(fresh.resume_permissions.is_empty());
+
+        config.resume = Some("old".into());
+        let request = json!({"id":7,"method":"thread/resume","params":{
+            "threadId":"old","permissions":"profile","excludeTurns":true}});
+        let launch = NativeLaunch::from_config(&config).unwrap();
+        assert!(launch.flags.iter().copied().eq(&config.config_flags[..2]));
+        let mut frame = request.clone();
+        assert!(!launch.apply_permissions(&mut frame, Some("other")));
+        assert_eq!(frame, request);
+        assert!(launch.apply_permissions(&mut frame, Some("old")));
+        assert_eq!(
+            frame["params"],
+            json!({"threadId":"old","permissions":"profile",
+            "excludeTurns":true,"approvalPolicy":"never"})
+        );
+
+        config.config_flags.extend(["-c".into(), r#"sandbox_mode="read-only""#.into()]);
+        let launch = NativeLaunch::from_config(&config).unwrap();
+        assert!(launch.apply_permissions(&mut frame, Some("old")));
+        assert_eq!(
+            frame["params"],
+            json!({"threadId":"old","excludeTurns":true,
+            "approvalPolicy":"never","sandbox":"read-only"})
+        );
+        let mut other_method =
+            json!({"method":"thread/settings/update","params":{"threadId":"old"}});
+        assert!(!launch.apply_permissions(&mut other_method, Some("old")));
+    }
+
     pub(super) fn selected() -> Observation {
         let mut observer = Observation::new(&config());
         observer.outgoing(&json!({"id":1,"method":"thread/start","params":{}})).unwrap();
@@ -2865,6 +2959,7 @@ mod tests {
             &mut signals,
             socket(relay_in, Role::Server),
             socket(relay_out, Role::Client),
+            &NativeLaunch::from_config(&config).unwrap(),
         );
         let continued = quit.join().unwrap();
         result.unwrap();

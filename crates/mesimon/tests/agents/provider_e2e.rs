@@ -594,6 +594,80 @@ fn failed_empty_codex_selection_can_retry_on_the_same_seat() {
     }
 }
 
+/// The provider bed normally replaces the entire runtime. For the wake, let
+/// the production supervisor launch both children and record their actual argv.
+#[test]
+fn reclaimed_codex_rollout_resumes_without_native_terminal_permission_flags() {
+    use mesimon_core::board::{CodexApproval, CodexSandbox};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let Some(h) = Fixture::boot("codex-reclaimed-resume") else { return };
+    initial(&h, json!({"deferred_rollout":true}));
+    let mut c = h.client();
+    select(&mut c, AgentProvider::Codex);
+    let (ticket, id, _, tree) = cut(&mut c, "resume the reviewer");
+    h.codex_ready(&mut c, id);
+    h.control(id, json!({"state":{"state":"idle","stop_reason":"end_turn"},"turn_id":"prior"}));
+    c.await_state(id, "completed reviewer", |s| {
+        *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
+    });
+    let worker = c.record(id);
+    let thread = worker.codex_thread_id.unwrap();
+    let rollout = PathBuf::from(worker.transcript_path.unwrap());
+    assert!(matches!(c.request(Command::SleepSession { id }), Response::Ok));
+    wait_until(Duration::from_secs(10), "park cleanup", || !c.record(id).codex_stopping);
+    assert!(matches!(c.request(Command::ArchiveTicket { id: ticket }), Response::Ok));
+    wait_until(Duration::from_secs(15), "worktree reclaimed", || !tree.exists());
+    assert!(rollout.is_file());
+    assert!(matches!(c.request(Command::UnarchiveTicket { id: ticket }), Response::Ok));
+    let board = c.board();
+    let name = board.ticket(ticket).unwrap().column.clone();
+    let mut settings = board.column(&name).unwrap().settings.clone();
+    settings.codex_sandbox = CodexSandbox::ReadOnly;
+    settings.codex_approval = CodexApproval::Never;
+    assert!(matches!(c.request(Command::SetColumnSettings { name, settings }), Response::Ok));
+
+    let runtime = h.owner.dir.join("fake-codex-runtime.py");
+    std::fs::remove_file(&runtime).unwrap();
+    symlink(env!("CARGO_BIN_EXE_mesimon"), runtime).unwrap();
+    let cli = h.owner.dir.join("must-not-launch-real-codex");
+    std::fs::write(
+        &cli,
+        r#"#!/usr/bin/env python3
+import json, socket, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+server = "app-server" in args
+root = Path(__file__).parent
+capture = root / ("server-argv" if server else "terminal-argv")
+capture.with_suffix(".tmp").write_text(json.dumps(args))
+capture.with_suffix(".tmp").replace(capture)
+if server:
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(args[args.index("--listen") + 1].removeprefix("unix://"))
+        listener.listen()
+        time.sleep(15)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(
+        c.request(Command::ResumeSession { id, confirm: false }),
+        Response::Provisioning
+    ));
+    let terminal = h.owner.dir.join("terminal-argv");
+    wait_until(Duration::from_secs(15), "native resume command", || terminal.exists());
+    let args = |path| serde_json::from_slice::<Vec<String>>(&std::fs::read(path).unwrap()).unwrap();
+    let native = args(terminal);
+    let server = args(h.owner.dir.join("server-argv"));
+    assert!(tree.is_dir() && rollout.is_file());
+    assert!(native.ends_with(&["resume".into(), thread]));
+    for setting in [r#"sandbox_mode="read-only""#, r#"approval_policy="never""#] {
+        assert!(server.iter().any(|arg| arg == setting), "{server:?}");
+        assert!(!native.iter().any(|arg| arg == setting), "remote resume rejects {setting}");
+    }
+}
+
 #[test]
 fn parked_codex_with_a_turn_reports_failed_thread_selection() {
     let Some(h) = Fixture::boot("codex_failed_selection") else { return };

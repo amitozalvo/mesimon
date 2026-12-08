@@ -24,7 +24,7 @@ SMOKE = ("complete", "mcp", "brief", "queue", "sleep-resume", "handover")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
-            "crown-compact", "takeover-superseded", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing")
+            "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing")
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
@@ -32,12 +32,13 @@ TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
-         "takeover-superseded": 2, "october": 3, "november": 1}
+         "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
          "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
+WORKTREE_CASES = CROWN | {"reclaimed-resume"}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
                 "rollout-cost": 2, "crown-hand-stop": 8, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
                 "october": 3, "november": 1}
@@ -739,8 +740,8 @@ def adapter(base):
             # The checkout's looks while a case attributes its moves by
             # session (`crown_changes`); None where it does not.
             self.looks = None
-            if args.case in CROWN:
-                self.crown_board()
+            if args.case in WORKTREE_CASES:
+                self.worktree_board()
 
         def restart_daemon(self):
             self.request("shutdown")
@@ -759,7 +760,7 @@ def adapter(base):
                 time.sleep(0.1)
             self.client = type(self.client)(self.repo)
 
-        def crown_board(self):
+        def worktree_board(self):
             """A board a person crowns a Codex seat on (T-916): one commit, so
             a worktree can be cut; the board's tools and its brief on, as on
             a fresh board; every column on workspace-write with on-request
@@ -957,7 +958,7 @@ def adapter(base):
                 self.mark(action="keep_requested_crown_model", session=sid)
                 time.sleep(0.3)
                 return
-            if (self.args.case in CROWN and "Trust this folder?" in screen and "Trust and continue" in screen
+            if (self.args.case in WORKTREE_CASES and "Trust this folder?" in screen and "Trust and continue" in screen
                     and cwd.startswith(str(self.state / "worktrees") + "/")
                     and Path(cwd).name in "".join(line.strip() for line in screen.splitlines())):
                 self.verify_native_home(sid)
@@ -1240,29 +1241,72 @@ def adapter(base):
                 raise AssertionError("the crown did not identify the person's sign-in: " + reply)
             self.mark(assertion="the crown names sign-in as a person's step", passed=True, reply=reply)
 
-        def takeover_superseded(self):
-            """A person wakes an unwatched worker during the crown's deferred start."""
-            self.crown_seat()
+        def reclaim_prompted_reviewer(self):
             title = "Reply exactly REVIEWER_READY and end your turn."
             ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
-            key = self.board_ticket(ticket)["short_key"]
-            self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=False)
-            worker = self.until("person's Codex reviewer starts", lambda b:
-                                next((s for s in b["sessions"] if s["ticket"] == ticket), None))
-            sid = worker["id"]
-            self.until("reviewer is ready before its first turn", lambda b:
-                       self.seat(b, sid)["state"]["state"] == "idle"
-                       and not self.seat(b, sid).get("pending_prefill", True)
-                       and not self.seat(b, sid).get("observation_hold", True))
-            # A never-prompted Codex worker takes its first brief on wake.
-            # This case can exercise the actual launch without selecting old history.
+            self.reserve_turn()
+            self.calls += 1
+            self.request("spawn_session", ticket=ticket, kind="claude", submit_prompt=True)
+            sid = self.until("person's worker starts in its worktree", lambda b:
+                             next((s["id"] for s in b["sessions"] if s["ticket"] == ticket), None))
+            worker, _, _ = self.completed(sid, "REVIEWER_READY")
+            thread = worker["codex_thread_id"]
+            rollout = Path(worker["transcript_path"])
+            tree = Path(worker["cwd"])
+            if not thread or not rollout.is_file() or not tree.is_dir():
+                raise AssertionError("completed reviewer lacks a thread, rollout or worktree")
             self.request("sleep_session", id=sid)
             self.until("reviewer is parked", lambda b: self.seat(b, sid)["state"]["state"] == "sleeping"
                        and not self.seat(b, sid).get("codex_stopping"))
             self.request("archive_ticket", id=ticket)
-            self.until("archive reclaimed the worker's tree", lambda b: any(
+            self.until("archive reclaimed the worker's tree", lambda b: not tree.exists() and any(
                 r.get("cmd") == "worktree_torn_down" and r.get("ticket") == ticket for r in self.feed()))
             self.request("unarchive_ticket", id=ticket)
+            parked = self.seat(self.client.board(), sid)
+            self.mark(action="before_rebuild", thread=parked.get("codex_thread_id"),
+                      transcript_path=parked.get("transcript_path"), rollout_exists=rollout.is_file(),
+                      cwd=str(tree), cwd_exists=tree.exists())
+            return worker
+
+        def resumed_reviewer(self, worker):
+            sid, thread = worker["id"], worker["codex_thread_id"]
+            try:
+                resumed, _, _ = self.wait(sid, "rebuilt worker has selected its original thread",
+                    lambda s, t, screen: s["state"]["state"] == "idle" and not s.get("observation_hold", True)
+                    and s.get("codex_thread_id") == thread and "REVIEWER_READY" in screen)
+            finally:
+                config = json.loads((self.state / "hooks" / (sid + ".codex.json")).read_text())
+                self.mark(action="rebuild_launch", requested_thread=config.get("resume"),
+                          cwd=config["cwd"], cwd_exists=Path(config["cwd"]).is_dir(),
+                          rollout_exists=Path(worker["transcript_path"]).is_file())
+            if config.get("resume") != thread or resumed.get("transcript_path") != worker["transcript_path"]:
+                raise AssertionError("rebuilt worker did not resume its recorded rollout")
+            return resumed
+
+        def reclaimed_resume(self):
+            worker = self.reclaim_prompted_reviewer()
+            for column in self.client.board()["columns"]:
+                settings = {k: v for k, v in column.items() if k not in ("name", "order")}
+                settings.update(codex_sandbox="read_only", codex_approval="never")
+                self.request("set_column_settings", name=column["name"], settings=settings)
+            self.request("resume_session", id=worker["id"], confirm=False)
+            resumed = self.resumed_reviewer(worker)
+            self.ask(worker["id"], "Reply exactly REVIEWER_RESUMED and end your turn.")
+            self.completed(worker["id"], "REVIEWER_RESUMED")
+            context = next(row["payload"] for row in reversed(self.history(resumed))
+                           if row.get("type") == "turn_context")
+            policy = (context["sandbox_policy"]["type"], context["approval_policy"])
+            if policy != ("read-only", "never"):
+                raise AssertionError(f"the resumed turn did not take its column's policy: {policy}")
+            self.mark(assertion="resumed turn uses the changed column permissions", passed=True,
+                      sandbox=policy[0], approval=policy[1])
+
+        def takeover_superseded(self):
+            """A person wakes an unwatched worker during the crown's deferred start."""
+            self.crown_seat()
+            worker = self.reclaim_prompted_reviewer()
+            sid, ticket = worker["id"], worker["ticket"]
+            key = self.board_ticket(ticket)["short_key"]
 
             # Only this disposable checkout runs the gate. The marker is created
             # by worktree init, after start_agent has queued its pending resume.
@@ -1277,14 +1321,12 @@ def adapter(base):
                          "leave it idle. If the board later reports the start could not complete, "
                          "reply exactly OWNER PERSON or OWNER CROWN to identify who owns the seat.")
                 self.until("crown's wake is rebuilding the tree", lambda b: gate.exists())
-                self.reserve_turn()
-                self.calls += 1
                 reply = self.request("wake_session", id=sid)
                 if reply["resp"] != "provisioning":
                     raise AssertionError(f"person's wake did not join the pending rebuild: {reply}")
             finally:
                 release.touch()
-            worker, _, _ = self.completed(sid, "REVIEWER_READY")
+            worker = self.resumed_reviewer(worker)
             if worker.get("started_by") is not None:
                 raise AssertionError("the person lost the seat at launch")
             notice = "the person took over the pending wake and keeps the seat"
@@ -2010,7 +2052,7 @@ def adapter(base):
                 return self.person_hand(self.args.case.removeprefix("hand-"))
             if self.args.case == "mcp-handover":
                 return self.mcp_handover()
-            if self.args.case in CROWN:
+            if self.args.case in WORKTREE_CASES:
                 return getattr(self, self.args.case.replace("-", "_"))()
             if self.args.case == "interrupt":
                 sid = self.start("Run sleep 25 once, then reply exactly MESIMON_INTERRUPTED. No other tools.")
