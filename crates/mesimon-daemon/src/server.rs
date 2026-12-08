@@ -29018,7 +29018,8 @@ mod queued_person_push_tests {
             })));
             let permission = SessionState::RequiresAction { reason: Reason::Permission };
             assert_eq!(d.board.session(id).unwrap().state, permission, "{tool} at title");
-            d.on_tick_with_clock(|| now_ms() + attention::STALE_DEMOTE_MS + 1);
+            let entered_at = d.machines[&id].view().entered_at;
+            d.on_tick_with_clock(|| entered_at + attention::STALE_DEMOTE_MS + 1);
             assert_eq!(d.board.session(id).unwrap().state, permission, "{tool} after silence");
         }
     }
