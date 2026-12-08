@@ -1365,7 +1365,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             path = transcript_path(conversation)
 
             def this_turn():
-                # The turn's own input row and its final reply, or not yet.
+                # The turn's own input row, a result row for every call, and
+                # its final reply, or not yet. A declined call interrupts the
+                # turn: its result row (the denial) is then the last one.
                 if not path.exists():
                     return None
                 rows = read_transcript(path)
@@ -1373,9 +1375,12 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                 if len(starts) != 1:
                     return None
                 rows = rows[starts[0] + 1:]
-                if not rows or rows[-1].get("type") != "PLANNER_RESPONSE" or rows[-1].get("tool_calls"):
+                results = sum(row.get("type") == "GENERIC" for row in rows)
+                if not rows or results < len(tool_calls(rows)):
                     return None
-                return rows
+                last = rows[-1]
+                final = last.get("type") == "PLANNER_RESPONSE" and not last.get("tool_calls")
+                return rows if final or last.get("type") == "GENERIC" else None
             rows = self.wait(f"the {label} turn's transcript rows", this_turn, 30)
             shutil.copyfile(path, self.out / "transcript_full.jsonl")
             calls = tool_calls(rows)
