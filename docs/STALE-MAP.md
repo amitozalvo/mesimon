@@ -62037,3 +62037,17 @@ the locked Playwright package and its Chromium build in a clean checkout.
 - On a running Codex seat a person's `now` slash command waits in the idle
   queue. Ctrl+Y on a queued slash command leaves it there. A crown request
   for `immediately` gets Codex's send-now refusal at idle and mid-turn.
+
+## Row 1 on the earlier passing revision (T-1819, 2026-12-08)
+
+The same `walk-rounds` fixture at `a2a64224` and `3cb70f2a` showed Pages proofs 5–7
+in the 120×30 conversation, marked lowered above the final prompt, before and after
+restart. NEEDS YOU listed the two Final hands in all eight captures. At 80×24, row 1's
+documented size at `a2a64224`, only the Final hands showed. Both sizes preserved all
+14 closures and both open hands across restart.
+
+Row 1 applies “only the standing round” too broadly for this fixture. The hands-only
+preview filters older closures (T-1650). A held conversation retains a recorded raise
+where it happened, with its closure (phase 1, §9). This fixture puts all three turns in
+that conversation. The wide-frame failure therefore predates T-1786. The ticket's walk
+note holds both sizes on both revisions.
