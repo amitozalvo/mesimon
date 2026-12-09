@@ -62696,3 +62696,52 @@ inherited list, and no rule on start or wake for each of the four shapes. `cargo
 tests and `agy_e2e` passed 79. `ci/rig_agy_test.py` (11 tests) pins where a Git call ran, by its
 `Cwd`, a leading `cd`, `git -C`, or Git's own answer; anything else is `unknown`. The rig's
 dialog-reading turn is `Case.typed_turn`, shared by `worktree-link` and `session-git`.
+## A raised hand's preview draws at once (T-1837, 2026-12-09, the person: "pressing up to see raised hand shows a blank preview for about 3 seconds until it loads the hand")
+
+**What changed** (Carbon's consult on T-1543, each cause checked against the code first).
+- **A.** `App::live_row` is the one rule for the live window's row: an agent session row
+  with a pane, the page's zone up and the tmux socket known. `poll_live` starts a window by it
+  and `live_pending` waits by it, so a hand row (which parks the window to show its asker's
+  conversation) never holds the zone for `live::GRACE`. The hold needed a `live_wait` not yet
+  stamped for the session, which a crown-acts log on the page's first frame ensures; unit tests
+  never saw it because `tmux_sock` was `None` there (the new tests set it). A step on the page
+  now runs `poll_live` and `poll_page_transcript` in `tick_until` before its frame.
+- **B.** A hand row whose asker's conversation is not held (`page_conversation_due`: the crown
+  acts' first read, or the transcript's own read) draws the hand from the board
+  (`due_hand_rows`: `alone_layout` with the reveal's lead of blank rows over it) under the
+  conversation's pager key (`conversation_key`), so the reveal's pin holds it on that row as the
+  conversation fills in. The narrow page does the same (its alone rows used another key, so the
+  conversation's reveal never found the pin). A transcript's first read runs on a thread
+  (`Transcript::first_read`, `from_first`; `App::page_openings`), waited for `PAGE_OPEN_WAIT`
+  (25 ms) so a small conversation still lands on the key's frame (T-1143); an opening in flight
+  counts as `history_pending`, so a session row holds its zone rather than flash the last reply.
+- **C.** `PageMessage::names` keeps every key `want_key` saw while the message was laid out
+  (`App::noting_keys`). A key found (`poll_key_resolve`) or moved on the board (`settle_key_cache`,
+  now diffing `live_key_set`) drops only the messages naming it (`keys_dirty`); the rest keep
+  their rows. A pull-request inventory change still clears all (`links_dirty`).
+- **D.** The page's shown note reads on its own lane (`ReadKey::Shown`), waited for 4 ms
+  (`SHOWN_WAIT`), and `frame_wait` is `SNAPSHOT_FRAME` while it is on the wire: the cards'
+  summaries reading 320 bodies on `ReadKey::Note` no longer hold a step onto a note.
+
+**Where the code disagreed with the consult.** C: rows do depend on key resolution: a crown
+wake's rows draw an unresolved key differently (`render_wake`'s `key_ticket` test), so keeping
+rows and re-resolving links alone would leave those stale; the messages naming the key are laid
+out again instead. B: the hand stands on its reading line only where the conversation has
+history above it; a hand with less above moves up when the conversation lands (nothing says how
+much before the file is read).
+
+**Walk** (testboard, debug builds of `11032e0a` and this branch, 140x38; a crown with five
+typed asks in its live pane, 320 notes, 41 archived tickets, an 8 MB transcript of 21,356
+messages naming them, 5,000 crown acts). Time from the key to the hand's `why` on screen:
+settled page, Up onto the live crown's hand naming three archived keys 1,570 ms (290 blank
+frames) → 72 ms (none); cold page open then Up 3,778 ms → 26 ms; the next Up 72 → 77 ms (the
+debug build's steady cost on 21k messages); after a daemon restart 6 → 6 ms. Twelve note steps:
+one `fetching` of 109 ms (17 frames) → none. Without a crown-acts log the settled Up did not
+blank on either build (51 vs 52 ms). Seen on both builds and left: about a second after Up
+following a daemon restart, the rail shows a session row for ~70 ms (its footer and an empty
+zone) and comes back to the hand.
+
+**Tests** (each fails with its fix taken out): `hand_at_once::up_onto_a_live_agents_hand_draws_it_on_the_next_frame`,
+`a_hand_draws_while_its_conversation_is_held_back`, `a_cold_transcript_opens_off_the_ui_thread_around_its_hand`,
+`tip::a_found_key_lays_out_only_the_messages_naming_it` (`Rc::ptr_eq` on the untouched message),
+`app::tests::a_summary_read_on_the_wire_does_not_hold_a_step_onto_a_note`.
