@@ -13,14 +13,18 @@ stty -echo
 mkdir -p "$d/shell-snapshots"
 : > "$d/shell-snapshots/fixture"
 sh -c 'sleep 45; :' &
-while [ ! -f "$d/helper" ]; do sleep 0.1; done
-sh -c 'sleep 4; :'
-touch "$d/helper-ended"
+run_helper() {
+  while [ ! -f "$d/$1" ]; do sleep 0.1; done
+  sh -c 'sleep 4; :'
+  touch "$d/$1-ended"
+}
+run_helper helper
 while IFS= read -r line; do
   [ "$line" = '!sleep 6' ] || continue
   printf '\033[2J\033[H! sleep 6\r\n  ⎿  Running…\r\n────────────────────\r\n❯ \r\n────────────────────\r\n  esc to interrupt'
   bash -c "source '$d/shell-snapshots/fixture' 2>/dev/null || true && eval 'sleep 6'; :"
   printf '\033[2J\033[H! sleep 6\r\n  ⎿  (Bash completed with no output)\r\n────────────────────\r\n❯ \r\n────────────────────\r\n  ? for shortcuts'
+  if [ ! -f "$d/after-stop-ended" ]; then run_helper after-stop; fi
 done
 "#;
 
@@ -43,19 +47,24 @@ fn replay(start: &str) {
     hook("SessionStart", r#"{"source":"startup"}"#);
     c.await_state(sid, "idle", |s| *s == SessionState::Idle { stop_reason: StopReason::Unknown });
     assert_eq!(seat(&mut c).frames_by_mod(), test_road() == "mod");
-    std::thread::sleep(Duration::from_secs(2));
-    std::fs::write(h.dir.join("helper"), "").unwrap();
-    // Sample during the helper and after it exits. The feed catches a move
-    // and return even if both were between snapshot requests.
-    wait_until(Duration::from_secs(12), "the startup helper to exit", || {
-        let rec = seat(&mut c);
-        assert_eq!(rec.foreground, None, "{start}: helper on the card");
-        assert_ne!(rec.state_word(), "working");
-        assert_eq!(column(&mut c), start);
-        h.dir.join("helper-ended").exists()
-    });
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(moves(), 0);
+    let helper = |c: &mut TestClient, marker: &str, expected_column: &str, before: usize| {
+        // Age the idle spell so this direct child qualifies as a candidate.
+        std::thread::sleep(Duration::from_secs(2));
+        std::fs::write(h.dir.join(marker), "").unwrap();
+        let ended = h.dir.join(format!("{marker}-ended"));
+        wait_until(Duration::from_secs(12), "the bare helper to exit", || {
+            let rec = seat(c);
+            assert_eq!(rec.foreground, None, "{marker}: helper on the card");
+            assert_ne!(rec.state_word(), "working");
+            assert_eq!(column(c), expected_column);
+            ended.exists()
+        });
+        // Let the sampler see the exit. The feed catches a move and return
+        // even if both were between snapshot requests.
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(moves(), before);
+    };
+    helper(&mut c, "helper", start, 0);
     let target = seat(&mut c).sid16();
     let keys = |args: &[&str]| {
         assert!(tmux(&h.paths.tmux_sock())
@@ -90,8 +99,7 @@ fn replay(start: &str) {
         *s == SessionState::Idle { stop_reason: StopReason::EndTurn }
     });
     wait_until(Duration::from_secs(3), "both turn moves in the feed", || moves() == 4);
-    // Allow the ordinary turn's idle spell to age before the later command.
-    std::thread::sleep(Duration::from_secs(2));
+    helper(&mut c, "after-stop", "REVIEW", 4);
     command(&mut c, 4);
     assert!(matches!(c.request(Command::Shutdown), Response::Ok));
 }

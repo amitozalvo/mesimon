@@ -1362,12 +1362,12 @@ impl ProcRow {
 
     /// Match the words for a snapshot shell. If ps cut off the quoted eval,
     /// the direct child's whole command can still corroborate the words.
-    pub fn runs_bash_line(&self, words: &str, rows: &[ProcRow]) -> bool {
+    pub fn runs_bash_line(&self, rows: &[ProcRow], matches: impl Fn(&str) -> bool) -> bool {
         match evaluated_words(&self.args) {
-            Some(command) => command == words,
+            Some(command) => matches(&command),
             None => {
                 self.args.contains(" eval ")
-                    && rows.iter().any(|r| r.ppid == self.pid && r.args == words)
+                    && rows.iter().any(|r| r.ppid == self.pid && matches(&r.args))
             }
         }
     }

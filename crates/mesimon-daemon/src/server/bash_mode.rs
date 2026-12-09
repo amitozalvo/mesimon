@@ -7,6 +7,7 @@ use mesimon_backend_tmux::{InputScreen, PaneFacts};
 use mesimon_core::board::{
     bash_mode_candidates, ProcRow, SessionKind, SessionRecord, SessionState, StopReason,
 };
+use mesimon_core::text::squeeze;
 use uuid::Uuid;
 
 use super::{idle_at_prompt, INFLIGHT_MS};
@@ -91,12 +92,17 @@ impl Tracker {
                 continue;
             }
             let screen = screens.get(&sid);
-            let line = screen.and_then(composer::live_bash_line);
+            let line = screen.and_then(composer::live_bash_line).map(|words| squeeze(&words));
             let sent = self.sent.get(&rec.id).filter(|(sent_at, _)| *sent_at <= at);
             let matched = candidates.find(|shell| {
-                line.as_ref().is_some_and(|line| shell.runs_bash_line(line, rows))
+                // A wrapped pane loses word boundaries. Board deliveries keep the exact words.
+                line.as_ref()
+                    .is_some_and(|line| shell.runs_bash_line(rows, |cmd| squeeze(cmd) == *line))
                     || sent.is_some_and(|(sent_at, words)| {
-                        shell.age_secs <= (at - sent_at) / 1000 && shell.runs_bash_line(words, rows)
+                        // ps reports whole wall seconds. Its fork can cross one more
+                        // boundary after the sampler timestamps the read.
+                        let max_age = at / 1000 - sent_at / 1000 + 1;
+                        shell.age_secs <= max_age && shell.runs_bash_line(rows, |cmd| cmd == words)
                     })
             });
             if let Some(child) = matched {
@@ -283,7 +289,13 @@ mod tests {
         let helper = [row(12, 10, "sh -c true && eval 'echo starting && sleep 1.5'")];
         f.sample(Some(&helper), None, 8_000);
         assert_eq!(f.column(), "TODO");
-        f.sample(Some(&[shell()]), None, 8_250);
+        // Sent at 7.950 s, forked at 7.980 s, sampled at 8.250 s:
+        // ps can already report a full second for this shell.
+        let older = ProcRow { age_secs: 3, ..shell() };
+        f.sample(Some(&[older]), None, 8_125);
+        assert!(f.d.foregrounds.is_empty());
+        let child = ProcRow { age_secs: 1, ..shell() };
+        f.sample(Some(&[child]), None, 8_250);
         assert_eq!(f.d.foregrounds[&f.id], LINE);
         f.fact.pane_pid = 11;
         f.sample(None, None, 8_500);
@@ -293,15 +305,45 @@ mod tests {
     }
 
     #[test]
+    fn ps_can_cross_a_second_after_the_sample_stamp() {
+        let mut f = Fixture::new(StopReason::Unknown, "TODO");
+        f.d.bash_mode.delivered(f.id, SessionKind::Claude, &format!("!{LINE}"), 7_950);
+        // The sample starts just before 9 s and ps reads just after it.
+        let child = ProcRow { age_secs: 2, ..shell() };
+        f.sample(Some(&[child]), None, 8_990);
+        assert_eq!(f.d.foregrounds.get(&f.id).map(String::as_str), Some(LINE));
+    }
+
+    #[test]
     fn truncated_eval_needs_the_matching_child_before_using_its_basename() {
         let mut f = Fixture::new(StopReason::EndTurn, "REVIEW");
         let cut = row(23, 10, "sh -c source /tmp/shell-snapshots/current && eval 'sleep");
         let frame = LIVE.replace(LINE, "sleep 6");
         f.sample(Some(&[cut.clone(), row(31, 23, "sleep 60")]), Some(&frame), 8_000);
         assert!(f.d.foregrounds.is_empty());
-        f.sample(Some(&[cut, row(31, 23, "sleep 6")]), Some(&frame), 8_250);
+        f.sample(Some(&[cut, row(31, 23, "sleep    6")]), Some(&frame), 8_250);
         assert_eq!(f.d.foregrounds[&f.id], "sleep");
         assert_eq!(f.moves(), ["IN PROGRESS"]);
+    }
+
+    #[test]
+    fn an_80_column_command_wrap_preserves_the_original_shell_words() {
+        let words = "python3 -B ci/test-run.py -- cargo test -p mesimon --test agents bash_mode_e2e::a_startup_helper";
+        let (head, tail) = words.split_at(78); // the first two cells are "! "
+        let drawn = format!("{head}\n  {tail}");
+        for command in [words.to_owned(), format!("{head}   {tail}")] {
+            let child = row(23, 10, &shell().args.replace(LINE, &command));
+            let mut f = Fixture::new(StopReason::EndTurn, "REVIEW");
+            f.sample(Some(&[child]), Some(&LIVE.replace(LINE, &drawn)), 8_000);
+            assert_eq!(f.d.foregrounds.get(&f.id), Some(&command));
+        }
+    }
+
+    #[test]
+    fn an_80_column_wrap_inside_the_interrupt_hint_keeps_the_bash_block_live() {
+        let footer = format!("{:>80}\n  t", "auto mode on · esc to interrup");
+        let frame = LIVE.replace("  auto mode on · esc to interrupt", &footer);
+        assert_eq!(composer::live_bash_line(&screen(&frame)).as_deref(), Some(LINE));
     }
 
     #[test]

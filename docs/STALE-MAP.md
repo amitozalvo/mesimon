@@ -62626,3 +62626,12 @@ REVIEW once on disposable boards. The daemon tests cover Unknown, EndTurn,
 Interrupted and Monitoring, overlapping children and a turn's Stop between
 samples. The hooks and mod e2es replay the helper from TODO and REVIEW and
 then exercise a first shell command, a model turn and a later shell command.
+
+### Wrapped bash commands and whole-second process ages (T-1845 review)
+
+At 80 columns Claude can split a token in the command or in its interrupt
+hint. The pane match now ignores display whitespace, including for the
+child-argv fallback. The board-delivery match keeps the exact command.
+A delivery at 7.950 s can already have a one-second-old shell in an 8.250 s
+sample. Compare wall-clock seconds and allow one more boundary while the
+worker starts ps. The e2e also starts a bare helper after Stop in REVIEW.

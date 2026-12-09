@@ -233,6 +233,21 @@ pub fn compacting(screen: &InputScreen) -> bool {
     })
 }
 
+/// Footer hints can span physical rows, even inside a word. A middle dot
+/// separates hints, and a new row may also begin a standalone hint.
+fn has_interrupt_hint(footer: &[String]) -> bool {
+    const HINT: &str = "esctointerrupt";
+    footer.join("\n").split('·').any(|hint| {
+        let mut remaining = HINT;
+        hint.lines().any(|row| {
+            let part = squeeze(row);
+            remaining =
+                remaining.strip_prefix(&part).or_else(|| HINT.strip_prefix(&part)).unwrap_or(HINT);
+            remaining.is_empty()
+        })
+    })
+}
+
 /// The submitted bash block immediately above Claude's active composer.
 /// The output row can already contain stdout on the very first sample.
 pub(crate) fn live_bash_line(screen: &InputScreen) -> Option<String> {
@@ -240,9 +255,7 @@ pub(crate) fn live_bash_line(screen: &InputScreen) -> Option<String> {
     const BACKGROUND: &str = "(ctrl+b twice to run in background)";
     let (block, interrupt) = if let Some(box_at) = locate(lines, CLAUDE) {
         let footer = &lines[box_at.row + box_at.wrapped.len() + 2..];
-        let interrupt =
-            footer.iter().any(|l| l.split('·').any(|hint| hint.trim() == "esc to interrupt"));
-        (&lines[..box_at.row - 1], interrupt)
+        (&lines[..box_at.row - 1], has_interrupt_hint(footer))
     } else {
         let end = lines.iter().rposition(|l| !l.trim().is_empty())?;
         if lines[end].trim() != BACKGROUND {
