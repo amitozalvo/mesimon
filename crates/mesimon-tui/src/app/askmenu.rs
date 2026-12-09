@@ -13,6 +13,9 @@
 //! A word starting `T-` lists the board's tickets the same way (T-1822):
 //! anywhere in the field, while the cursor ends it. Digits find by key,
 //! letters by a title word, and the pick writes its key and a space.
+//! There Enter always completes, a key typed whole as a partial one
+//! (T-1835): the key and its space close the list, and the next Enter
+//! sends.
 
 use super::*;
 use mesimon_core::askmenu::{self, Builtin, Choices};
@@ -422,7 +425,8 @@ pub(crate) fn asks_tickets(text: &str, cursor: usize) -> bool {
 /// The ticket list the field's words open, or `None`: pure, as [`menu_of`].
 /// It opens on a `T-` word the cursor ends, anywhere in the field, while
 /// some ticket answers it: a key typed whole first, then newest first. Taking a row writes its key
-/// and one space; Enter sends only when the word is the picked key whole.
+/// and one space; Enter always takes it, a key typed whole too (T-1835).
+/// The space closes the list, so the next Enter sends.
 pub(crate) fn ticket_menu_of(
     text: &str,
     cursor: usize,
@@ -469,7 +473,7 @@ pub(crate) fn ticket_menu_of(
     let rows: Vec<Row> = found.into_iter().map(|(.., row)| row).collect();
     let picked = marks.picked(text, start);
     let sel = picked.and_then(|n| rows.iter().position(|r| r.name == n)).unwrap_or(0);
-    let enter = if rows[sel].name == word { Enter::Send } else { Enter::Complete };
+    let enter = Enter::Complete;
     // The one space after the word is the fill's own: never two.
     let end = cursor + usize::from(text[cursor..].starts_with(' '));
     let tab = text[start..end] != rows[sel].fill;
@@ -806,7 +810,7 @@ mod tests {
         board.push(Listed { key: "T-17", title: "Old".into(), column: "DONE".into() });
         let m = ticket_menu_of("T-17", 4, &board, &AskMenuMarks::default()).unwrap();
         assert_eq!(m.rows[0].name, "T-17");
-        assert_eq!(m.enter, Enter::Send);
+        assert_eq!(m.enter, Enter::Complete);
     }
 
     /// The word the cursor ends, anywhere: after a space, a `(` or a line's
@@ -878,14 +882,19 @@ mod tests {
         assert_eq!(word_start("/co", 2), 0, "inside a word: its start");
     }
 
-    /// Enter never sends a partly typed key: only the picked key, whole.
+    /// Enter never sends while the list is open: a partly typed key and a
+    /// whole one alike complete (T-1835).
     #[test]
-    fn enter_sends_only_the_picked_key_whole() {
+    fn enter_completes_a_partial_key_and_a_whole_one() {
         assert_eq!(keys("T-17").unwrap().enter, Enter::Complete);
         assert_eq!(keys("T-176").unwrap().enter, Enter::Complete);
         let whole = keys("T-1761").unwrap();
-        assert_eq!(whole.enter, Enter::Send);
+        assert_eq!(whole.enter, Enter::Complete, "a whole key completes too");
+        assert_eq!(whole.keys(), "tab complete ∙ enter complete ∙ esc close list");
         assert!(whole.tab, "Tab adds the space");
+        let spaced = keys_at("T-1761 now", 6).unwrap();
+        assert_eq!(spaced.enter, Enter::Complete, "a space after it: the cursor steps over it");
+        assert_eq!(spaced.span, (0, 7));
         assert_eq!(keys("t-1761").unwrap().enter, Enter::Complete, "as typed: t- is not the key");
         // Picked away from the key typed, Enter takes the pick.
         let marks =

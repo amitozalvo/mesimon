@@ -62365,3 +62365,18 @@ This reverses T-1822's "archived after live" and its archive ask.
   `BACKLOG` (7), giving the title one cell, which follows from the widest listed row.
 - **Not done:** building the list once per key and frame instead of about six times. At
   ~0.03 ms per live ticket it is needed only past a few hundred live tickets.
+
+## Enter on a whole `T-` key completes, never sends (T-1835, 2026-12-09)
+
+**The person's decision:** while the `T-` list is open, Enter always completes: the selected key
+and one space, list closed, nothing sent, whether the key typed is partial or whole. The next
+Enter, with the list closed, sends. This reverses T-1822's "Enter sends only when the word is the
+picked key whole", which left Enter sending on a whole key while the list still showed.
+
+- `ticket_menu_of` sets `Enter::Complete` always; the `/` list keeps its own send-on-whole rule.
+  The footer and the list's rule read `enter complete`, never `enter send`, while it is open.
+- No loop: the fill's space moves the cursor past the word (`replace_span`), so the list closes
+  even when the field already held `T-<key> ` (the span takes the one space after the word).
+- Tests: `enter_completes_a_partial_key_and_a_whole_one` (unit, the spaced case too) and
+  `enter_completes_a_partial_or_whole_key_then_sends` (keys: whole key, Enter, field `see T-2 `,
+  nothing sent, list shut, Enter sends). No golden drew a whole key, so none changed.

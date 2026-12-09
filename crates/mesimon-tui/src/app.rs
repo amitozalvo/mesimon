@@ -41492,11 +41492,11 @@ mod tests {
         assert!(!with(&mut app, purpose), "the board's field");
     }
 
-    /// Enter on a partly typed key writes the key and a space and sends
-    /// nothing; the next Enter sends the ask. A key typed whole goes at
-    /// once. Tab takes the row, `↓` picks, Esc shuts the list on its words.
+    /// Enter on a typed key, partial or whole (T-1835), writes the key and
+    /// a space and sends nothing; the next Enter sends the ask. Tab takes
+    /// the row, `↓` picks, Esc shuts the list on its words.
     #[test]
-    fn enter_completes_a_partial_key_and_sends_a_whole_one() {
+    fn enter_completes_a_partial_or_whole_key_then_sends() {
         let (mut app, sent) = page_field(SessionKind::Claude, "see T-");
         sent.borrow_mut().clear();
         enter(&mut app);
@@ -41509,9 +41509,15 @@ mod tests {
 
         let (mut app, sent) = page_field(SessionKind::Claude, "see T-2");
         sent.borrow_mut().clear();
-        assert!(app.ctx().ask_menu_sends);
+        assert_eq!(listed(&app), ["T-2"], "the whole key's list");
+        assert!(!app.ctx().ask_menu_sends, "the footer reads enter complete");
         enter(&mut app);
-        assert!(sent_contains(&sent, "see T-2"), "a whole key goes: {:?}", sent.borrow());
+        assert_eq!(field_text(&app), "see T-2 ", "a whole key completes too");
+        assert!(!sent_contains(&sent, "PromptSession"), "nothing sent: {:?}", sent.borrow());
+        assert!(app.ask_menu().is_none(), "the space closes the list");
+        enter(&mut app);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(sent_contains(&sent, "see T-2"), "the second Enter sends: {:?}", sent.borrow());
 
         let (mut app, sent) = page_field(SessionKind::Claude, "see T-");
         app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
