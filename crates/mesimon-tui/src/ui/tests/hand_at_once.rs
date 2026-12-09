@@ -275,12 +275,37 @@ fn a_late_read_of_a_replaced_conversation_is_not_installed() {
     let _ = std::fs::remove_dir_all(other.parent().unwrap());
 }
 
-/// Review finding 3: a link picked on the hand while its conversation is
-/// read is the same link once the conversation lands.
+/// Review finding 3, settled by the delta review: a pick on the lone hand
+/// waits for its conversation, whose links they are. The hand draws at
+/// once; `^n` then picks among the conversation's own links.
 #[test]
-fn a_link_picked_while_the_conversation_is_read_stays_picked() {
+fn a_link_is_picked_only_once_the_conversation_is_read() {
     let reason = "Approve the cutover? It follows T-1 and T-2.";
     let (mut app, path, gate) = cold_open("t1837-link-pick", 12, reason);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    let shown = zone(&app);
+    assert!(shown.contains("It follows T-1 and T-2."), "the hand draws:\n{shown}");
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.page_cursor_link(), None, "no pick on the lone hand");
+    drop(held);
+    land_held(&mut app);
+    let after = zone(&app);
+    assert!(after.contains("Earlier step 11."), "landed:\n{after}");
+    assert_eq!(app.page_cursor_link(), None, "nothing carried");
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+    let _ = zone(&app);
+    assert!(app.page_cursor_link().is_some(), "the conversation's links are picked:\n{after}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The delta review's P2: a pick never lands on another item. Two inline
+/// commands share a target kind; the second, picked while the read is held,
+/// is never the first once the conversation lands.
+#[test]
+fn a_pick_made_while_the_conversation_is_read_is_no_other_command() {
+    let reason = "Run `git status` then `git diff` and approve?";
+    let (mut app, path, gate) = cold_open("t1837-two-commands", 12, reason);
     let held = gate.write().unwrap();
     app.poll_page_transcript();
     let _ = zone(&app);
@@ -288,13 +313,103 @@ fn a_link_picked_while_the_conversation_is_read_stays_picked() {
         app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
         let _ = zone(&app);
     }
-    let picked = app.page_cursor_link().expect("a link picked on the lone hand");
     drop(held);
     land_held(&mut app);
     let after = zone(&app);
     assert!(after.contains("Earlier step 11."), "landed:\n{after}");
-    assert_eq!(app.page_cursor_link(), Some(picked), "the same link:\n{after}");
+    let picked = app.page_cursor_link();
+    assert!(
+        picked.as_ref().is_none_or(|l| l.text.contains("git diff")),
+        "the same command or none: {picked:?}\n{after}"
+    );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The delta review's P1: once the board names another conversation for
+/// the asker, nothing drawn or picked is the last one's. A and B differ at
+/// the same offset by the same length, so a cache keyed by place and size
+/// cannot tell them apart; A's link, picked first, is never Enter's after.
+#[test]
+fn nothing_of_the_last_conversation_is_drawn_or_picked_after_it_changes() {
+    let file = |name: &str, said: &str| {
+        let mut rows: Vec<_> = (0..12)
+            .map(|n| {
+                json!({
+                    "uuid": format!("before-{n}"), "type": "user",
+                    "timestamp": format!("2024-11-07T09:50:{n:02}Z"),
+                    "message": {"role": "user", "content": format!("Earlier step {n}.")}
+                })
+            })
+            .collect();
+        rows.push(json!({
+            "uuid": "one", "type": "assistant", "timestamp": "2024-11-07T10:00:00Z",
+            "message": {"role": "assistant", "content": [{
+                "type": "tool_use", "id": "one", "name": "mcp__mesimon__raise_hand",
+                "input": {"reason": ASK}
+            }]}
+        }));
+        rows.push(json!({
+            "uuid": "said", "type": "user", "timestamp": "2024-11-07T10:01:00Z",
+            "message": {"role": "user", "content": said}
+        }));
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        write_transcript(name, &text)
+    };
+    let a = file("t1837-source-a", "See old T-2 now.");
+    let b = file("t1837-source-b", "See new T-3 now.");
+    assert_eq!(std::fs::metadata(&a).unwrap().len(), std::fs::metadata(&b).unwrap().len());
+    let set_path = |app: &mut App, path: Option<&std::path::Path>| {
+        let board = std::sync::Arc::make_mut(&mut app.board);
+        board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+            path.map(|p| p.to_string_lossy().into_owned());
+    };
+    // The page waits until the zone says `want`, or long enough that it
+    // never will.
+    let settle = |app: &mut App, want: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !zone(app).contains(want) && std::time::Instant::now() < deadline {
+            app.poll_page_transcript();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        zone(app)
+    };
+    for pick in [false, true] {
+        let (mut board, first) = asked_board(&format!("t1837-source-{pick}"));
+        board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+            Some(a.to_string_lossy().into_owned());
+        let mut app = with_socket(board);
+        // The crown's acts held: the hand row reads at once all the same.
+        let _acts = app.crown_acts.pending_read();
+        hand_rail::open_ticket(&mut app);
+        select_open_hand(&mut app, "h1");
+        let shown = settle(&mut app, "See old T-2 now.");
+        assert!(shown.contains("See old T-2 now."), "A is read:\n{shown}");
+        if pick {
+            app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+            let _ = zone(&app);
+            let picked = app.page_cursor_link().map(|l| l.text);
+            assert_eq!(picked.as_deref(), Some("T-2"), "A's link picked");
+        }
+        set_path(&mut app, Some(&b));
+        let shown = settle(&mut app, "See new T-3 now.");
+        assert!(shown.contains("See new T-3 now."), "B is drawn:\n{shown}");
+        assert!(!shown.contains("See old T-2"), "nothing of A is drawn:\n{shown}");
+        let picked = app.page_cursor_link().map(|l| l.text);
+        assert_ne!(picked.as_deref(), Some("T-2"), "Enter is never A's link");
+        // No file for a while (Claude's `/clear`): still nothing of A.
+        set_path(&mut app, Some(&a));
+        let _ = settle(&mut app, "See old T-2 now.");
+        set_path(&mut app, None);
+        for _ in 0..5 {
+            app.poll_page_transcript();
+        }
+        let shown = zone(&app);
+        assert!(!shown.contains("See old T-2") && shown.contains(ASK), "pathless:\n{shown}");
+        assert_eq!(app.page_cursor_link(), None);
+        let _ = std::fs::remove_dir_all(first.parent().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(a.parent().unwrap());
+    let _ = std::fs::remove_dir_all(b.parent().unwrap());
 }
 
 /// The words of session 52's document row `at`, as the page laid it out.

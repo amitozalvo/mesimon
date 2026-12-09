@@ -835,6 +835,12 @@ pub(crate) struct Transcript {
     acts_stamp: u64,
     /// The `crownacts::Acts::version` the acts were read from.
     pub acts_seen: Option<u64>,
+    /// Which conversation `rows` are (T-1837): new for each first read and
+    /// each start over on another conversation, another file or a file cut
+    /// short, so nothing laid out from another one is reused. A start over
+    /// on more than a page of the same one keeps it: its messages are the
+    /// same bytes at the same places.
+    generation: u64,
     messages: Vec<Message>,
     earlier: Option<Receiver<Page>>,
     /// The tail read in flight, one at a time; `again` when the file moved
@@ -969,14 +975,31 @@ impl Transcript {
             stat,
             checked: Instant::now(),
             walked: Instant::now(),
+            generation: 0,
         };
-        t.start_over(page);
+        t.start_over(page, true);
         t
+    }
+
+    /// Which conversation the rows are: another after a start over.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The session's conversation as the board names it now is the one
+    /// held (T-1837): its record, not another's or none.
+    pub(crate) fn reads(&self, rec: &SessionRecord) -> bool {
+        rec.kind == self.kind
+            && rec.transcript_path.as_deref().map(Path::new) == Some(self.record.as_path())
     }
 
     /// A page as the whole of what is held: the first read, and a new
     /// conversation's.
-    fn start_over(&mut self, page: Page) {
+    fn start_over(&mut self, page: Page, another: bool) {
+        static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        if another || page.conversation != self.conversation {
+            self.generation = GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.conversation = page.conversation;
         self.rows = page.rows;
         self.end = page.end;
@@ -1389,10 +1412,11 @@ impl Transcript {
                 Ok(tail) => {
                     self.tail = None;
                     if let Some(Tail { path, stat, page, over: anew }) = tail {
+                        let another = path != self.path || stat.0 < self.end;
                         (self.path, self.stat) = (path, stat);
                         if anew {
                             over = true;
-                            self.start_over(page);
+                            self.start_over(page, another);
                         } else {
                             rows |= self.append(page);
                         }
@@ -2276,10 +2300,12 @@ pub(crate) mod tests {
         std::fs::write(&old, lines(&[("user", "first"), ("a", "first reply")])).unwrap();
         let mut rec = rec(&old);
         let mut t = Transcript::open(&rec, None).expect("a conversation");
+        let first = t.generation();
         std::fs::write(&new, lines(&[("user", "second"), ("a", "on it"), ("a", "done")])).unwrap();
         rec.transcript_path = Some(new.to_string_lossy().into_owned());
         settle(&mut t, &rec, |t| t.messages().len() == 3);
         assert_eq!(texts(&t), ["second", "on it", "done"]);
+        assert_ne!(t.generation(), first, "another conversation (T-1837)");
         // And its tail is read from there on.
         append(&new, "a", "merged");
         settle(&mut t, &rec, |t| t.messages().len() == 4);
@@ -2296,11 +2322,32 @@ pub(crate) mod tests {
         std::fs::write(&path, lines(&[("user", "fix it"), ("a", "fixed")])).unwrap();
         let rec = rec(&path);
         let mut t = Transcript::open(&rec, None).expect("a conversation");
+        let first = t.generation();
         std::fs::write(&path, "").unwrap();
         settle(&mut t, &rec, |t| t.messages().is_empty());
+        assert_ne!(t.generation(), first, "a file cut short is another (T-1837)");
         std::fs::write(&path, lines(&[("user", "again")])).unwrap();
         settle(&mut t, &rec, |t| t.messages().len() == 1);
         assert_eq!(texts(&t), ["again"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// More than a page written since the held part starts over on the
+    /// same conversation (T-1837): what was laid out from it stays good.
+    #[test]
+    fn more_than_a_page_since_is_the_same_conversation() {
+        let dir = scratch("page-since");
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[("user", "fix it"), ("a", "on it")])).unwrap();
+        let rec = rec(&path);
+        let mut t = Transcript::open(&rec, None).expect("a conversation");
+        let first = t.generation();
+        let long = "word ".repeat(2000);
+        for _ in 0..12 {
+            append(&path, "a", &long);
+        }
+        settle(&mut t, &rec, |t| t.messages().last().is_some_and(|m| t.text(m).len() > 9000));
+        assert_eq!(t.generation(), first, "the same conversation");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

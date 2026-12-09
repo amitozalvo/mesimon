@@ -2053,7 +2053,9 @@ impl Composed {
 /// to end, so a conversation of hundreds re-renders only the one message
 /// that grew.
 pub(crate) struct PageMessage {
-    pub stamp: (usize, usize, crate::theme::Flavor),
+    /// What it was laid out from: its words' size or hash, the width, the
+    /// flavor, and which conversation it is (`Transcript::generation`).
+    pub stamp: (usize, usize, crate::theme::Flavor, u64),
     pub rows: std::rc::Rc<Vec<ratatui::text::Line<'static>>>,
     pub links: std::rc::Rc<TranscriptLinks>,
     /// Each link's row within `rows` (`None` when on `message_head`).
@@ -8511,6 +8513,27 @@ impl App {
             _ => None,
         };
         let selected = shown.filter(|s| s.kind.is_agent() && s.transcript_path.is_some()).cloned();
+        let mut changed = false;
+        let shown_id = shown.map(|s| s.id);
+        // A held conversation its session no longer names (a `/clear`, a
+        // wake, no file for a while) is another's (T-1837): it goes, with
+        // all the page laid out or picked from it, and the session's own
+        // is read as a cold one is.
+        let replaced: Vec<uuid::Uuid> = self
+            .board
+            .sessions
+            .iter()
+            .filter(|s| self.page_transcripts.get(&s.id).is_some_and(|t| !t.reads(s)))
+            .map(|s| s.id)
+            .collect();
+        for id in replaced {
+            self.page_transcripts.remove(&id);
+            self.forget_conversation(id);
+            if self.page_transcript_tried.is_some_and(|(of, _)| of == id) {
+                self.page_transcript_tried = None;
+            }
+            changed |= shown_id == Some(id);
+        }
         type Record = (
             uuid::Uuid,
             SessionKind,
@@ -8529,7 +8552,6 @@ impl App {
                 (s.id, s.kind, s.transcript_path.clone(), hand, hands)
             })
             .collect();
-        let mut changed = false;
         self.crown_acts.poll();
         let version = self.acts_version();
         let newest = crate::transcript::session_of(&self.board, ticket).map(|s| s.id);
@@ -8538,9 +8560,15 @@ impl App {
             .values()
             .any(|t| t.acts_seen != Some(version))
             .then(|| self.acts_for(ticket));
+        let mut started_over = Vec::new();
         for (id, kind, path, hand, hands) in records {
             let Some(t) = self.page_transcripts.get_mut(&id) else { continue };
+            let generation = t.generation();
             let mut moved = t.poll(path.as_deref().map(|p| (kind, p)));
+            if t.generation() != generation {
+                // Another conversation under the same name (T-1837).
+                started_over.push(id);
+            }
             if let Some(lines) = lines.as_ref().filter(|_| t.acts_seen != Some(version)) {
                 t.acts_seen = Some(version);
                 moved |= t.set_acts(lines.clone(), newest == Some(id));
@@ -8553,6 +8581,9 @@ impl App {
                 }
                 changed |= selected.as_ref().is_some_and(|s| s.id == id);
             }
+        }
+        for id in started_over {
+            self.forget_conversation(id);
         }
         // Openings that finished land, whichever row asked them: a step
         // away and back finds the conversation, not a second read.
@@ -11272,6 +11303,22 @@ impl App {
     /// and their composed conversations and the open reader's. The next
     /// draw resolves them against the board and the key cache as they are
     /// now.
+    /// Everything the page laid out or picked from `session`'s
+    /// conversation (T-1837): its messages' rows and links, its document,
+    /// and a link picked or to be picked again in it. A conversation read
+    /// from another source starts from nothing.
+    fn forget_conversation(&self, session: uuid::Uuid) {
+        self.page_messages.borrow_mut().retain(|(of, _), _| *of != session);
+        self.page_composed.borrow_mut().remove(&session);
+        if self.page_link.borrow().as_ref().is_some_and(|(of, _)| *of == session) {
+            self.page_link.replace(None);
+        }
+        if self.page_link_restore.borrow().as_ref().is_some_and(|(of, _, _)| *of == session) {
+            self.page_link_restore.replace(None);
+        }
+        self.ctx_dirty();
+    }
+
     fn links_dirty(&self) {
         self.page_messages.borrow_mut().clear();
         self.links_relaid();

@@ -1190,7 +1190,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             let room = rail_h.saturating_sub(rail_used + 1) as usize;
             let budget = room.saturating_sub(if room >= 6 { 2 } else { 1 });
             let asker = app.hand_asker(ticket_id, hand);
-            if alone_layout(app, ticket_id, hand, asker, width, None).rows.len() > budget {
+            if alone_layout(app, ticket_id, hand, asker, width).rows.len() > budget {
                 *f.buffer_mut() = buf;
                 app.hits.borrow_mut().rewind(mark);
                 rail_used =
@@ -3328,24 +3328,12 @@ fn conversation_body(
     // one for seconds after the page opens).
     let key = conversation_key(rec.id);
     let owner = app.page_link_owner();
-    let mut selected = app
+    let selected = app
         .page_link
         .borrow()
         .as_ref()
         .filter(|(of, _)| Some(*of) == owner && *of == rec.id)
         .map(|(_, at)| *at);
-    // A link picked on the hand drawn while this conversation was read
-    // (T-1837): the same link of the same hand, once its message is laid.
-    let mut carried: Option<(String, crate::app::LinkTarget)> = None;
-    if let Some(at) = selected.filter(|(k, _)| crate::app::is_pending_hand_key(*k)) {
-        let composed = app.page_composed.borrow();
-        let pending = composed.get(&rec.id).filter(|c| c.pending.is_some());
-        carried = pending.and_then(|c| {
-            let link = c.doc.links.iter().find(|l| l.at == at)?;
-            Some((c.pending.clone()?, link.link.target.clone()))
-        });
-        selected = None;
-    }
     // The draw cache's key: everything a row depends on, and the minute,
     // for the heads' clocks.
     let now = mesimon_core::clock::now_ms();
@@ -3365,7 +3353,7 @@ fn conversation_body(
     };
     let folds: Vec<_> = t.person_hands().iter().map(fold_of).collect();
     let stamp = crate::text::hash64((
-        (key, &folds),
+        (key, &folds, t.generation()),
         prompt_width,
         messages.len(),
         last,
@@ -3493,7 +3481,7 @@ fn conversation_body(
             (None, None) => text.len(),
         };
         let body_width = if persons(m) { prompt_width } else { width };
-        let stamp = (size, body_width, flavor);
+        let stamp = (size, body_width, flavor, t.generation());
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let (((finished, keys), (found, link_scopes)), names) = app.noting_keys(|| {
                 let laid = finish(m, text, body_width, newline, fold, None);
@@ -3530,15 +3518,6 @@ fn conversation_body(
             );
         }
         let entry = &cache[&(rec.id, m.key)];
-        if let Some((hand, target)) = &carried {
-            if t.person_hand(m).is_some_and(|h| h.id == *hand) {
-                if let Some(j) = entry.links.iter().position(|(_, l)| l.target == *target) {
-                    selected = Some((m.key, j));
-                    *app.page_link.borrow_mut() = Some((rec.id, (m.key, j)));
-                }
-                carried = None;
-            }
-        }
         selected = selected.or_else(|| app.restore_page_pr_pick(rec.id, m.key, &entry.links));
         let hand = t.person_hand(m);
         if let Some(h) = hand {
@@ -4120,7 +4099,6 @@ fn alone_layout(
     hand: &crate::app::VisitHand,
     asker: Option<&mesimon_core::board::SessionRecord>,
     width: usize,
-    keyed: Option<(u64, usize)>,
 ) -> HandLayout {
     let held = match asker {
         Some(rec) => crate::transcript::hands_for(&app.board, rec),
@@ -4153,7 +4131,7 @@ fn alone_layout(
             None,
         ));
     }
-    let mut layout = hand_rows_keyed(app, ticket, &one, width, keyed);
+    let mut layout = hand_rows(app, ticket, &one, width);
     if asker.is_none() {
         layout.rows.push(Line::default());
         layout.rows.push(Line::from(vec![
@@ -4177,7 +4155,8 @@ fn conversation_key(session: uuid::Uuid) -> u64 {
 /// conversation's `key`, and laid down as that conversation's composed
 /// layout, one message keyed by the hand (`pending_hand_key`). The
 /// conversation that lands takes the reader's place, a page turn included,
-/// and a pick among the hand's links, from it (`conversation_body`).
+/// from it (`conversation_body`). Its links are none: a pick and Enter on a
+/// link wait for the conversation, whose links they are.
 fn due_hand_rows(
     app: &App,
     ticket: ulid::Ulid,
@@ -4187,7 +4166,8 @@ fn due_hand_rows(
     key: u64,
 ) -> Vec<Line<'static>> {
     let message = crate::app::pending_hand_key(&hand.id);
-    let layout = alone_layout(app, ticket, hand, Some(asker), width, Some(message));
+    let mut layout = alone_layout(app, ticket, hand, Some(asker), width);
+    layout.links.clear();
     let rows = bind_layout(app, key, layout);
     let doc = app.page_doc.borrow().clone().expect("bound above");
     app.page_composed.borrow_mut().insert(
@@ -4217,7 +4197,7 @@ fn alone_rows(
     width: usize,
     key: u64,
 ) -> Vec<Line<'static>> {
-    bind_layout(app, key, alone_layout(app, ticket, hand, asker, width, None))
+    bind_layout(app, key, alone_layout(app, ticket, hand, asker, width))
 }
 
 /// A hand layout's rows as the document drawn under pager `key`: its links,
@@ -4296,18 +4276,6 @@ fn hand_rows(
     hands: &[(crate::transcript::PersonHand, Option<&'static str>)],
     width: usize,
 ) -> HandLayout {
-    hand_rows_keyed(app, ticket, hands, width, None)
-}
-
-/// `hand_rows`, its links named under `keyed` where given (a hand standing
-/// in for its conversation's message, T-1837), else by each hand's place.
-fn hand_rows_keyed(
-    app: &App,
-    ticket: ulid::Ulid,
-    hands: &[(crate::transcript::PersonHand, Option<&'static str>)],
-    width: usize,
-    keyed: Option<(u64, usize)>,
-) -> HandLayout {
     let theme = &app.theme;
     // An answered ask under the cursor this visit is lit too (T-1661).
     let picked =
@@ -4328,7 +4296,6 @@ fn hand_rows_keyed(
             if !rows.is_empty() {
                 rows.push(Line::default());
             }
-            let link_key = keyed.unwrap_or((0, idx));
             let start = rows.len();
             let raise = if h.up() {
                 crate::transcript::Raise::Board
@@ -4378,7 +4345,7 @@ fn hand_rows_keyed(
                 })
             };
             let sel_source = selected_link
-                .filter(|(k, _)| *k == link_key)
+                .filter(|(k, _)| *k == (0, idx))
                 .and_then(|(_, j)| found.get(j))
                 .filter(|(source, _)| is_page_stop(source))
                 .map(|(f, _)| f);
@@ -4425,7 +4392,7 @@ fn hand_rows_keyed(
                 let r = row_of(&body_lines, &source.spelling());
                 doc_links.push(crate::app::PageLink {
                     row: body_at + r,
-                    at: (link_key, j),
+                    at: ((0, idx), j),
                     link: link.clone(),
                     scope_ticket: None,
                     muted: false,
@@ -4442,7 +4409,7 @@ fn hand_rows_keyed(
                 rows.extend(answered);
             }
             if let Some(id) = &h.latest {
-                let at = (link_key, found.len());
+                let at = ((0, idx), found.len());
                 doc_links.push(crate::app::PageLink {
                     row: rows.len(),
                     at,

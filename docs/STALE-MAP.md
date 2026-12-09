@@ -62754,9 +62754,9 @@ zone) and comes back to the hand.
   `reveal_hand` pads blank rows over the head where less than that was said before it, the
   heading gap's reclaim included. With history enough, the loaded frame is as before.
 - **The stand-in is the conversation's composed layout** (`Composed::pending`, one message under
-  `pending_hand_key`): a link picked on it is the same link (by target) on the hand's message once
-  laid out, and a page turned on it (which hands the reader to the asker's row, T-1633) is
-  translated through that message by `restore_window`. Never a cache hit.
+  `pending_hand_key`): a page turned on it (which hands the reader to the asker's row, T-1633) is
+  translated through that message by `restore_window`. Never a cache hit. It has no links (the
+  delta round, below).
 - **A hand row's conversation no longer waits for the crown's acts** (a session row's still does,
   for its foot): the pin holds the hand while acts land around it, so the pending frame is now
   only a slow read.
@@ -62783,9 +62783,36 @@ blank). The late read the first finding names does not happen here: the 8 MB rea
 
 **Tests**: `hand_at_once::a_late_read_of_a_replaced_conversation_is_not_installed` (another
 file, no file, the same name over another file), `a_hand_keeps_its_row_with_little_history_before_it`
-(0 to 12 records before the raise at 120x30, 120x20, 80x24), `a_link_picked_while_the_conversation_is_read_stays_picked`,
-`a_page_turned_while_the_conversation_is_read_is_kept`, `a_hand_row_does_not_wait_for_the_crowns_acts`,
+(0 to 12 records before the raise at 120x30, 120x20, 80x24), `a_page_turned_while_the_conversation_is_read_is_kept`, `a_hand_row_does_not_wait_for_the_crowns_acts`,
 `a_lone_hand_draws_scrubbed_words` (box drawing and a bidi override; ratatui drops controls
 itself), `tip::a_key_gone_in_the_first_snapshot_change_stops_linking` (`^n` walks to it on
 `434abb95`). The cold-open test holds each read behind a test gate (`App::page_open_gate`)
 between the disk and the page, so what it sees in flight is not the scheduler's to say.
+
+**Delta round (Astra's second HOLD).** Two inputs this round's early open exposed, fixed as their class:
+- **Nothing of a conversation outlives its source.** The page poll drops a held conversation
+  whose session names another record, another kind or none (`Transcript::reads`), and with it
+  everything laid out or picked from it (`App::forget_conversation`: message rows, composed
+  layout, `page_link`, `page_link_restore`); the session's own is then read as a cold one is.
+  A start over on another conversation, another file or a file cut short gives the transcript
+  a new `generation`, which forgets the same and is in both cache stamps, so rows keyed by
+  session, offset and length are never another file's. A start over on more than a page of the
+  same conversation keeps the generation: a forced bump there relaid all 21k messages (3 s).
+  The message cache predates this ticket; it showed now because a hand row stopped waiting for
+  the crown's acts, so the old conversation was laid out before the board named the new one.
+- **Picks wait for the conversation.** The lone hand drawn while it is read has no links, so
+  `^n`, copy and Enter on a link act only on the conversation's own. Deleted: the carry by
+  `LinkTarget` (it took the first of equal targets: every command is `Command`), the stand-in's
+  link keys and `hand_rows_keyed`.
+- **Tests**: `hand_at_once::nothing_of_the_last_conversation_is_drawn_or_picked_after_it_changes`
+  (A and B at the same offset and length, with and without a pick, then no path),
+  `a_pick_made_while_the_conversation_is_read_is_no_other_command`,
+  `a_link_is_picked_only_once_the_conversation_is_read`, and in `transcript`
+  `more_than_a_page_since_is_the_same_conversation` with generation checks in the follow and
+  cut-short tests.
+- **Walk** (this round's build): settled Up 98 ms, next Up 110 ms, cold open then Up 32 ms,
+  note steps none fetching, short history 7 ms. The restart row read 3.2 s on three runs here,
+  and 3.3 s on a rerun of `368b2f93`'s binary that gave 6 ms before: it is whether a full layout
+  (T-1851) is running when the key comes. `/clear`: the old conversation from 36 ms, the fresh
+  one at 4,833 ms; the same `368b2f93` binary gave 6,085 then 7,998 ms, so one walk per build
+  does not rank the rounds.
