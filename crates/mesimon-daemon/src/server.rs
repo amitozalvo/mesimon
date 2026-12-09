@@ -6824,6 +6824,7 @@ impl Daemon {
                     s.id,
                     s.sid16(),
                     s.on_trust_dialog(),
+                    s.on_repository_trust(),
                     s.on_agy_sign_in(),
                     s.cwd.clone(),
                     s.kind,
@@ -6832,7 +6833,7 @@ impl Daemon {
             })
             .collect();
         let mut dirty = false;
-        for (id, sid, at_trust, at_sign_in, cwd, kind, ticket) in candidates {
+        for (id, sid, at_trust, was_repository, at_sign_in, cwd, kind, ticket) in candidates {
             let principal = Principal::Automation { rule: "claude_startup".into() };
             if authorize(&principal, &Action::Mutate, &Resource::Session { id }).denied() {
                 continue;
@@ -6841,11 +6842,18 @@ impl Daemon {
             let (signal, detail) = match crate::trust_dialog::read(screen) {
                 Some(dialog) => {
                     let folder = dialog.folder.unwrap_or_else(|| cwd.clone());
-                    dirty |= self.control_offer_trust(id, Some(folder.clone()));
-                    if at_trust {
+                    let repository = dialog.scope == crate::trust_dialog::Scope::Repository;
+                    dirty |= if repository {
+                        self.control_drop_trust(id)
+                    } else {
+                        self.control_offer_trust(id, Some(folder.clone()))
+                    };
+                    if at_trust && was_repository == repository {
                         continue;
                     }
-                    let detail = if kind == SessionKind::Agy {
+                    let detail = if repository {
+                        mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into()
+                    } else if kind == SessionKind::Agy {
                         let cwd = std::path::Path::new(&cwd);
                         crate::agents::agy::trust_detail(
                             &self.paths.repo_root,
@@ -6856,6 +6864,13 @@ impl Daemon {
                     } else {
                         "Claude Code asks to trust this folder".into()
                     };
+                    if at_trust {
+                        if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                            rec.detail = Some(detail);
+                            dirty = true;
+                        }
+                        continue;
+                    }
                     (Signal::Attention { reason: Reason::Trust }, Some(detail))
                 }
                 None if kind == SessionKind::Agy && crate::agents::agy::sign_in_screen(screen) => {

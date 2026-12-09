@@ -49,9 +49,16 @@ pub enum Selected {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Folder,
+    Repository,
+}
+
 /// The dialog as the screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dialog {
+    pub scope: Scope,
     pub selected: Selected,
     /// Whether the Yes row is drawn above the No row: which arrow reaches it.
     pub yes_first: bool,
@@ -81,6 +88,7 @@ impl Dialog {
 }
 
 const CLAUDE_YES: &str = "Yes, I trust this folder";
+const REPOSITORY_YES: &str = "Yes, I trust this folder and its repository";
 const CLAUDE_NO: &[&str] = &["No, exit", "No, continue without these permissions"];
 const CLAUDE_HEADINGS: &[&str] =
     &["Quick safety check", "Do you trust the files in this folder", "Accessing workspace:"];
@@ -152,6 +160,38 @@ pub fn claude(lines: &[&str]) -> Option<Dialog> {
     if !lines.iter().any(|l| CLAUDE_HEADINGS.iter().any(|h| l.contains(h))) {
         return None;
     }
+    // 2.1.340's worktree menu grants trust to the entire repository. Match
+    // the active menu at the foot of the screen, including its warning,
+    // before considering any folder-only rows earlier in the pane.
+    if lines.iter().any(|line| row(line).1 == REPOSITORY_YES) {
+        let visible: Vec<_> =
+            lines.iter().copied().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let [warning @ .., no, yes, "Enter to confirm · Esc to cancel"] = visible.as_slice()
+        else {
+            return None;
+        };
+        let (on_no, no_label) = row(no);
+        let (on_yes, yes_label) = row(yes);
+        if no_label != "No, exit"
+            || yes_label != REPOSITORY_YES
+            || on_no == on_yes
+            || warning.iter().any(|line| row(line).0)
+        {
+            return None;
+        }
+        let warning = warning.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if !warning.contains("This folder is part of the repository at:")
+            && !warning.contains("Trust the whole repository:")
+        {
+            return None;
+        }
+        return Some(Dialog {
+            scope: Scope::Repository,
+            selected: if on_yes { Selected::Yes } else { Selected::No },
+            yes_first: false,
+            folder: None,
+        });
+    }
     let (yes_first, selected) = rows(lines, CLAUDE_YES, CLAUDE_NO)?;
     let folder = lines
         .iter()
@@ -159,7 +199,7 @@ pub fn claude(lines: &[&str]) -> Option<Dialog> {
         .map(str::trim)
         .filter(|f| !f.is_empty())
         .map(str::to_string);
-    Some(Dialog { selected, yes_first, folder })
+    Some(Dialog { scope: Scope::Folder, selected, yes_first, folder })
 }
 
 /// Codex's folder trust dialog (its hook review is another dialog, and
@@ -169,7 +209,7 @@ pub fn codex(lines: &[&str]) -> Option<Dialog> {
         return None;
     }
     let (yes_first, selected) = rows(lines, CODEX_YES, CODEX_NO)?;
-    Some(Dialog { selected, yes_first, folder: None })
+    Some(Dialog { scope: Scope::Folder, selected, yes_first, folder: None })
 }
 
 /// agy's folder trust dialog (1.5.9). The folder under `Accessing
@@ -183,25 +223,24 @@ pub fn agy(lines: &[&str]) -> Option<Dialog> {
         .position(|l| l.trim() == "Accessing workspace:")
         .map(|at| lines[at + 1..heading].iter().map(|l| l.trim()).collect::<String>())
         .filter(|f| !f.is_empty());
-    Some(Dialog { selected, yes_first, folder })
+    Some(Dialog { scope: Scope::Folder, selected, yes_first, folder })
 }
 
 /// Any harness's dialog, off a captured screen.
 pub fn read(screen: &InputScreen) -> Option<Dialog> {
     let lines: Vec<&str> = screen.lines.iter().map(String::as_str).collect();
-    read_lines(&lines)
+    // A live composer below a past dialog is the current input surface.
+    agy(&lines)
+        .or_else(|| {
+            use crate::agents::claude::composer;
+            (composer::read(screen) == composer::Composer::Absent).then(|| claude(&lines)).flatten()
+        })
+        .or_else(|| codex(&lines))
 }
 
 /// Either harness's dialog, off the pane's text.
 pub fn read_text(screen: &str) -> Option<Dialog> {
-    let lines: Vec<&str> = screen.lines().collect();
-    read_lines(&lines)
-}
-
-/// agy's is read first: it shares Claude Code's `Accessing workspace:`
-/// heading and its row labels, under another marker.
-fn read_lines(lines: &[&str]) -> Option<Dialog> {
-    agy(lines).or_else(|| claude(lines)).or_else(|| codex(lines))
+    read(&InputScreen { lines: screen.lines().map(str::to_owned).collect(), cursor: None })
 }
 
 #[cfg(test)]
@@ -244,6 +283,28 @@ mod tests {
 
     fn lines(s: &str) -> Vec<&str> {
         s.lines().collect()
+    }
+
+    #[test]
+    fn repository_scope_needs_the_warning_and_active_menu_without_a_composer() {
+        let menu = "Accessing workspace: /fixture/worktree\nQuick safety check\nTrust the whole repository:\n /fixture\n ❯ No, exit\n   Yes, I trust this folder and its repository\n Enter to confirm · Esc to cancel";
+        for warning in
+            ["Trust the whole repository:", "This folder is part of the\n repository at:"]
+        {
+            let screen = menu.replace("Trust the whole repository:", warning);
+            assert_eq!(read_text(&screen).unwrap().scope, Scope::Repository);
+            let selected = screen.replace("❯ No", "  No").replace("   Yes", " ❯ Yes");
+            assert_eq!(read_text(&selected).unwrap().selected, Selected::Yes);
+        }
+        for bad in [
+            menu.replace("❯ No", "  No"),
+            menu.replace("   Yes", " ❯ Yes"),
+            menu.replace("Trust the whole repository:", "Security guide"),
+            menu.replace("❯ No, exit", "❯ No, quit"),
+            format!("{menu}\n────────────\n❯ draft\n────────────"),
+        ] {
+            assert!(read_text(&bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

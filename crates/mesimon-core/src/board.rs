@@ -338,6 +338,7 @@ pub const CODEX_RESUME_FAILED: &str = "resume failed ∙ no thread selected";
 
 pub const AGY_SIGN_IN: &str = "agy asks you to sign in";
 
+pub const CLAUDE_REPOSITORY_TRUST: &str = "Claude Code asks to trust this repository";
 pub const AGY_FOLDER_TRUST: &str = "agy asks to trust this folder";
 
 /// A single delivery in this daemon's pane. Never replay its hook receipt after a restart.
@@ -1203,6 +1204,12 @@ impl SessionRecord {
     /// for a person who asked.
     pub fn on_trust_dialog(&self) -> bool {
         self.state == (SessionState::RequiresAction { reason: Reason::Trust })
+    }
+
+    pub fn on_repository_trust(&self) -> bool {
+        self.kind == SessionKind::Claude
+            && self.on_trust_dialog()
+            && self.detail.as_deref() == Some(CLAUDE_REPOSITORY_TRUST)
     }
 
     /// agy's measured startup stop, distinct from a turn that failed on authentication.

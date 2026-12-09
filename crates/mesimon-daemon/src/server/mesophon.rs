@@ -7558,6 +7558,9 @@ impl Daemon {
         if rec.state != (SessionState::RequiresAction { reason: Reason::Trust }) {
             return Response::Err { message: "no trust dialog waiting".into() };
         }
+        if rec.on_repository_trust() {
+            return Response::Err { message: "answer repository trust in its pane".into() };
+        }
         let id = rec.id;
         let Some(dialog) = self.trust_dialog(id) else {
             return Response::Err { message: crate::trust_dialog::NOT_RECOGNISED.into() };
@@ -10932,7 +10935,8 @@ fn dialog_shape(dialog: &api::Dialog, screen: &str) -> bool {
                 != Err(crate::plan_dialog::NOT_RECOGNISED)
                 && dialog_rows(screen).is_some_and(|rows| cursor(&rows).is_ok())
         }
-        api::DialogContent::Trust { .. } => crate::trust_dialog::read_text(screen).is_some(),
+        api::DialogContent::Trust { .. } => crate::trust_dialog::read_text(screen)
+            .is_some_and(|d| d.scope == crate::trust_dialog::Scope::Folder),
     }
 }
 
@@ -12356,7 +12360,9 @@ fn trust_step(plan: &Plan, screen: &str) -> Result<DialogStep, Miss> {
     if *plan != Plan::Accept {
         return Err(Miss::ShapeUnrecognised);
     }
-    let dialog = trust_dialog::read_text(screen).ok_or(Miss::ShapeUnrecognised)?;
+    let dialog = trust_dialog::read_text(screen)
+        .filter(|d| d.scope == trust_dialog::Scope::Folder)
+        .ok_or(Miss::ShapeUnrecognised)?;
     match dialog.toward_yes().ok_or(Miss::ShapeUnrecognised)? {
         Step::Up => Ok(DialogStep::Up),
         Step::Down => Ok(DialogStep::Down),
@@ -13879,6 +13885,20 @@ mod tests {
         let on_yes = opened.replace(" ❯ No, exit", "   No, exit").replace("   Yes,", " ❯ Yes,");
         assert_eq!(dialog_step(&trust, &accept, &on_yes, &Walk::default()), Ok(DialogStep::Submit));
         assert!(dialog_shape(&trust, opened));
+        // A previously issued folder accept cannot finish on a wider Yes,
+        // even when the pointer is already there on its next read.
+        let repository = on_yes
+            .replace("   No, exit", "Trust the whole repository:\n /fixture\n   No, exit")
+            .replace("Yes, I trust this folder", "Yes, I trust this folder and its repository");
+        assert_eq!(
+            crate::trust_dialog::read_text(&repository).unwrap().scope,
+            crate::trust_dialog::Scope::Repository
+        );
+        assert!(!dialog_shape(&trust, &repository));
+        assert_eq!(
+            dialog_step(&trust, &accept, &repository, &Walk::default()),
+            Err(Miss::ShapeUnrecognised)
+        );
         assert!(!dialog_shape(&trust, "────\n❯ \n────"));
         // `No, exit` ends the agent: the pane's alone.
         assert_eq!(dialog_plan(&trust, &api::DialogAnswer::Reject), None);

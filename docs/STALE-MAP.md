@@ -62850,3 +62850,8 @@ between the disk and the page, so what it sees in flight is not the scheduler's 
   irregular step runs are steps written out of order, skipped or repeated, every earlier one
   still in the file. A same-name rewrite would need the reader to keep the file's inode
   (`FirstRead` already does for the first read); revisit if a provider is seen doing it.
+## Claude Code 2.1.340 names repository-wide trust in a worktree (T-1840, 2026-12-09)
+
+On an untrusted worktree, both Claude roads showed `No, exit` and `Yes, I trust this folder and its repository` before SessionStart. The full pane explained that the folder is part of the repository, and the shorter preview said `Trust the whole repository:`. A fresh checkout root still showed the older folder-only Yes. The startup reader now recognizes the repository warning across physical lines, checks the selected menu and footer, and excludes history above a live composer. The session's existing detail records the wider scope.
+
+The 1 Hz screen probe already runs on both roads. Changing the ten-second generic setup timer would have left the exact option-label mismatch in place. Once the screen reads Trust, the existing parked-launch hold survives SessionStart's attention settle. Hooks deliver the brief by paste. The mod submits once with an early or late bridge, or takes the existing paste fallback when the bridge stays absent. The two new e2e checks independently failed the paint deadline and lost the brief on unmodified main on each road. No submit/retry or handover change was required.

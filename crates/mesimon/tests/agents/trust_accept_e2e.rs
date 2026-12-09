@@ -23,7 +23,7 @@
 use crate::common;
 use common::*;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use mesimon_core::board::{AgentProvider, Reason, SessionKind, SessionState};
 use mesimon_core::command::{Command, Response};
@@ -44,6 +44,7 @@ d = os.path.dirname(os.path.abspath(sys.argv[0]))
 fd = sys.stdin.fileno()
 tty.setcbreak(fd)
 sel = "no"
+repository = os.path.isfile(os.path.join(d, "repository-trust"))
 def paint():
     rows = [
         "\x1b[2J\x1b[H Accessing workspace: " + os.getcwd(), "",
@@ -52,11 +53,18 @@ def paint():
         " If not, take a moment to review what's in this folder first.", "",
         " Claude Code'll be able to read, edit, and execute files here.", "",
     ]
+    if repository:
+        rows += [" This folder is part of the", " repository at:", " │ /fixture/checkout",
+                 " Saying yes trusts that whole repository, including anything added there later,",
+                 " and its settings can run commands.", ""]
     rows += [" ❯ No, exit", "   Yes, I trust this folder"] if sel == "no" else ["   No, exit", " ❯ Yes, I trust this folder"]
+    if repository:
+        rows = [line.replace("Yes, I trust this folder", "Yes, I trust this folder and its repository") for line in rows]
     rows += ["", " Enter to confirm · Esc to cancel"]
     sys.stdout.write("\r\n".join(rows))
     sys.stdout.flush()
 paint()
+open(os.path.join(d, "painted"), "w").close()
 log = open(os.path.join(d, "keys.txt"), "a")
 buf = b""
 while True:
@@ -64,6 +72,8 @@ while True:
     if not b:
         sys.exit(0)
     buf += b
+    if repository and buf == b"q":
+        sys.exit(0)
     if buf in (b"\x1b", b"\x1b["):
         continue
     key = {b"\x1b[B": "Down", b"\x1b[A": "Up", b"\r": "Enter", b"\n": "Enter"}.get(buf, repr(buf))
@@ -76,8 +86,10 @@ while True:
     elif key == "Up":
         sel = "no"
         paint()
-    elif key == "Enter" and sel == "yes":
-        break
+    elif key == "Enter":
+        if sel == "yes":
+            break
+        sys.exit(0)
 sys.stdout.write("\x1b[?2004h\x1b[2J\x1b[H\x1b[999;1H\x1b[3A────────────────────\r\n❯ \r\n────────────────────\r\n  ? for shortcuts\x1b[H")
 sys.stdout.flush()
 open(os.path.join(d, "trusted"), "w").close()
@@ -180,6 +192,178 @@ fn the_board_trusts_the_workspace_with_the_dialog_s_own_keys_and_the_brief_follo
     assert_eq!(keys(&h), "Down\nEnter\n", "no key went after the accept");
     // And nothing to accept any more.
     err_containing(c.request(Command::AcceptTrust { ticket }), "no trust dialog");
+}
+
+const REPO_TITLE: &str = "Repository trust fixture";
+const REPO_BRIEF: &str = "First line of the brief.\n\nA second paragraph.";
+
+fn repository_start(bridge: &str, submit: bool) -> Option<(Harness, TestClient, uuid::Uuid)> {
+    let env = [("MESIMON_MOD_BRIDGE_WAIT_MS", "5000")];
+    let h = Harness::boot_staged("repotrust", Some(STUB), &env, |owner, repo| {
+        init_repo(repo, "file", "fixture");
+        std::fs::write(owner.dir.join("repository-trust"), "").unwrap();
+        std::fs::write(owner.dir.join("mod-submit-aside"), "").unwrap();
+        if !bridge.is_empty() {
+            std::fs::write(owner.dir.join(bridge), "").unwrap();
+        }
+    })?;
+    let mut c = h.client("repotrust");
+    let id = c.create_ticket(REPO_TITLE);
+    assert!(matches!(
+        c.request(Command::WriteNote {
+            ticket: id,
+            note: None,
+            text: REPO_BRIEF.into(),
+            rev: None
+        }),
+        Response::NoteWritten { .. }
+    ));
+    assert!(matches!(
+        c.request(Command::SetWorkspace {
+            id,
+            workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree)
+        }),
+        Response::Ok
+    ));
+    assert!(matches!(
+        c.request(Command::SpawnSession {
+            ticket: id,
+            kind: SessionKind::Claude,
+            submit_prompt: submit,
+            plan: false
+        }),
+        Response::Provisioning
+    ));
+    wait_until(Duration::from_secs(15), "the worktree dialog painted", || {
+        h.dir.join("painted").exists()
+    });
+    let rec = c.board().sessions.into_iter().find(|s| s.ticket == id).unwrap();
+    assert_eq!(rec.road == mesimon_core::road::Road::Mod, test_road() == "mod");
+    Some((h, c, rec.id))
+}
+
+fn person_keys(h: &Harness, c: &mut TestClient, id: uuid::Uuid, keys: &[&str]) {
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["send-keys", "-t", &c.record(id).sid16()])
+        .args(keys)
+        .status()
+        .unwrap()
+        .success());
+}
+
+fn aside(h: &Harness) -> String {
+    std::fs::read_to_string(h.dir.join("submitted.txt")).unwrap_or_default()
+}
+
+#[test]
+fn repository_trust_is_named_within_two_seconds_of_paint() {
+    let Some((h, mut c, id)) = repository_start("", true) else { return };
+    let painted = std::fs::metadata(h.dir.join("painted")).unwrap().modified().unwrap();
+    loop {
+        let rec = c.record(id);
+        assert!(
+            SystemTime::now().duration_since(painted).unwrap() < Duration::from_secs(2),
+            "late trust: {:?}",
+            rec.state
+        );
+        if rec.on_trust_dialog() {
+            assert_eq!(rec.detail.as_deref(), Some("Claude Code asks to trust this repository"));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn repository_delivery(bridge: &str) {
+    let Some((h, mut c, id)) = repository_start(bridge, true) else { return };
+    // Wait until the old ten-second generic probe would have fired. This
+    // delivery assertion can fail independently of the recognition deadline.
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(
+        keys(&h).is_empty() && got(&h).is_empty() && aside(&h).is_empty(),
+        "input before the person's answer"
+    );
+    person_keys(&h, &mut c, id, &["Down", "Enter"]);
+    wait_until(Duration::from_secs(3), "person answered in pane", || {
+        h.dir.join("trusted").exists()
+    });
+    let session = id.to_string();
+    hook_send(&h.paths.hook_sock(), &session, "SessionStart", r#"{"source":"startup"}"#);
+    if bridge == "mod-hold-bridge" {
+        // The guarded retry (500 ms) must precede the bridge's first poll.
+        std::thread::sleep(Duration::from_millis(1250));
+        std::fs::remove_file(h.dir.join(bridge)).unwrap();
+    }
+    let by_mod = test_road() == "mod" && bridge != "mod-silent";
+    wait_until(Duration::from_secs(12), "one submitted brief", || {
+        if by_mod {
+            !aside(&h).is_empty()
+        } else {
+            got(&h).split_once("\x1b[201~").is_some_and(|(_, after)| after.contains(['\r', '\n']))
+        }
+    });
+    hook_send(&h.paths.hook_sock(), &session, "UserPromptSubmit", "{}");
+    wait_until(Duration::from_secs(4), "receipt", || !c.record(id).pending_submit);
+    let input = got(&h).replace('\r', "\n");
+    let full = format!("{REPO_TITLE}\n\n{REPO_BRIEF}");
+    if by_mod {
+        assert_eq!(aside(&h), format!("{full}\n"));
+        assert!(input.is_empty(), "mod also pasted: {input:?}");
+    } else {
+        let expected = if test_road() == "mod" { full } else { format!("\n\n{REPO_BRIEF}") };
+        assert_eq!(input.trim_end_matches('\n'), format!("\x1b[200~{expected}\x1b[201~"));
+        assert!(aside(&h).is_empty());
+    }
+    assert_eq!(keys(&h), "Down\nEnter\n");
+    assert!(!h.feed().contains("prompt_submit_abandoned"));
+}
+
+#[test]
+fn the_brief_survives_repository_trust_and_a_late_bridge() {
+    repository_delivery("mod-hold-bridge");
+}
+
+#[test]
+fn repository_trust_with_an_early_bridge_sends_once() {
+    if test_road() == "mod" {
+        repository_delivery("");
+    }
+}
+
+#[test]
+fn repository_trust_with_no_bridge_sends_once_by_paste() {
+    if test_road() == "mod" {
+        repository_delivery("mod-silent");
+    }
+}
+
+#[test]
+fn repository_trust_decline_quit_and_plain_start_submit_nothing() {
+    for (submit, keys) in
+        [(true, &["Enter"][..]), (true, &["q"][..]), (false, &["Down", "Enter"][..])]
+    {
+        let Some((h, mut c, id)) = repository_start("", submit) else { return };
+        c.await_state(id, "trust", |s| {
+            *s == (SessionState::RequiresAction { reason: Reason::Trust })
+        });
+        person_keys(&h, &mut c, id, keys);
+        if submit {
+            c.await_state(id, "pane exit", |s| !s.has_pane());
+        } else {
+            wait_until(Duration::from_secs(3), "person answered in pane", || {
+                h.dir.join("trusted").exists()
+            });
+            hook_send(
+                &h.paths.hook_sock(),
+                &id.to_string(),
+                "SessionStart",
+                r#"{"source":"startup"}"#,
+            );
+            c.await_state(id, "plain start ready", |s| matches!(s, SessionState::Idle { .. }));
+        }
+        assert!(aside(&h).is_empty() && got(&h).is_empty());
+        assert!(!c.record(id).pending_submit);
+    }
 }
 
 #[test]

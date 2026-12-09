@@ -218,6 +218,8 @@ def main():
             time.sleep(int(f.read().strip()) / 1000)
     except (OSError, ValueError):
         pass
+    while switch("mod-hold-bridge"):
+        time.sleep(0.05)
     seen = []
     backoff = 1.0
     while True:
