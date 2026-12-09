@@ -125,8 +125,7 @@ fn every_cell_of_the_list_is_on_its_ground() {
 // ------------------------------------------------------ `T-` keys (T-1822)
 
 /// The approved frames' tickets, on the live page's board: six live, two
-/// archived. The Plan's frame drew `T-1688` last, which `T-17` never finds:
-/// `T-1701` stands in its row.
+/// archived, which the list never offers (T-1833).
 fn key_board(app: &mut App) {
     let rows = [
         (1795, "Resume a prompted Codex reviewer after its worktree is reclaimed", "MERGED", false),
@@ -165,11 +164,12 @@ fn golden_ticket_key_menu_120() {
     ask_field(&mut app, "look at T-17", false);
     let lines = render(&app, 120, 30);
     let field = lines.iter().position(|l| l.starts_with(" ❯  look at T-17")).expect("the field");
-    let title = lines.iter().position(|l| l.contains("TICKETS ∙ 1/8")).expect("the list");
+    let title = lines.iter().position(|l| l.contains("TICKETS ∙ 1/6")).expect("the list");
     assert!(title < field - 1, "above the box's top rule: {lines:#?}");
     assert!(lines[field - 1].contains(&"─".repeat(78)), "the rule stays whole: {lines:#?}");
     assert!(lines[title + 1].contains(" › T-1795  Resume a prompted"), "{lines:#?}");
-    assert!(lines[title + 7].contains("T-1703") && lines[title + 7].contains("archived"));
+    assert!(lines[title + 6].contains("T-1712"), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("T-1703") || l.contains("T-1701")), "archived");
     assert!(lines[field - 2].contains("tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list"));
     let foot = lines.last().unwrap();
     assert!(foot.contains("enter complete") && foot.contains("esc close list"), "{foot}");
@@ -192,7 +192,7 @@ fn golden_ticket_key_menu_80() {
     key_board(&mut app);
     ask_field(&mut app, "look at T-17", false);
     let lines = render(&app, 80, 24);
-    assert!(lines.iter().any(|l| l.contains("TICKETS ∙ 1/8")), "{lines:#?}");
+    assert!(lines.iter().any(|l| l.contains("TICKETS ∙ 1/6")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains(" › T-1795")), "{lines:#?}");
     golden("ticket_key_menu_80x24", &lines);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));

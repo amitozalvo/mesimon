@@ -103,7 +103,7 @@ pub(crate) struct Row {
     pub(crate) about: String,
     /// It opens the agent's own screen.
     pub(crate) screen: bool,
-    /// A ticket's column, or `archived`; empty on a command.
+    /// A ticket's column; empty on a command.
     pub(crate) column: String,
     /// Characters of `about` the typed letters matched: a ticket's title
     /// word.
@@ -317,33 +317,40 @@ pub(crate) fn menu_of(
     }
 }
 
-/// One ticket the `T-` list may offer: the page's own is left out by the
-/// caller. Its words are a person's or an agent's, so they are drawn as
-/// [`Listed::of`] scrubs them.
+/// One ticket the `T-` list may offer: a live one, the page's own left
+/// out by the caller. Archived tickets are never listed (T-1833): search
+/// covers them. Its words are a person's or an agent's, so they are drawn
+/// as [`Listed::of`] scrubs them.
 #[derive(Debug, Clone)]
 pub(crate) struct Listed<'a> {
     pub(crate) key: &'a str,
     pub(crate) title: String,
-    /// The live column's name, as the board draws it (uppercase), or
-    /// [`ARCHIVED`].
+    /// The column's name, as the board draws it (uppercase).
     pub(crate) column: String,
-    pub(crate) archived: bool,
 }
 
 impl<'a> Listed<'a> {
     /// A board ticket as the list shows it: the title and the column
-    /// scrubbed to one line (`scrub_cells`), the live column uppercase, as
-    /// `App::ticket_tip` draws them; an archived one says `archived`.
+    /// scrubbed to one line (`scrub_cells`), the column uppercase, as
+    /// `App::ticket_tip` draws them.
     pub(crate) fn of(t: &'a mesimon_core::board::Ticket) -> Self {
+        #[cfg(test)]
+        LISTED.with(|n| n.set(n.get() + 1));
         let clean = |s: &str| crate::text::one_line(&mesimon_core::text::scrub_cells(s, false));
-        let archived = t.is_archived();
-        let column = if archived { ARCHIVED.to_string() } else { clean(&t.column).to_uppercase() };
-        Listed { key: &t.short_key, title: clean(&t.title), column, archived }
+        Listed {
+            key: &t.short_key,
+            title: clean(&t.title),
+            column: clean(&t.column).to_uppercase(),
+        }
     }
 }
 
-/// What a ticket row says where a live one names its column.
-pub(crate) const ARCHIVED: &str = "archived";
+#[cfg(test)]
+thread_local! {
+    /// How many tickets [`Listed::of`] has read on this thread: the work a
+    /// key and a frame cost (T-1833).
+    pub(crate) static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a `T-` word asks the list for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,16 +413,15 @@ fn title_word(title: &str, q: &[char]) -> Option<Vec<usize>> {
     })
 }
 
-/// The cursor ends a `T-` word: the list wants the archived tickets too,
-/// which the snapshot leaves out (T-842).
+/// The cursor ends a `T-` word: the ticket list may open. Checked before
+/// any ticket is read, so plain words cost nothing (T-1833).
 pub(crate) fn asks_tickets(text: &str, cursor: usize) -> bool {
     word_at(text, cursor).and_then(|(_, word)| key_query(word)).is_some()
 }
 
 /// The ticket list the field's words open, or `None`: pure, as [`menu_of`].
 /// It opens on a `T-` word the cursor ends, anywhere in the field, while
-/// some ticket answers it: a key typed whole first, then live tickets,
-/// then archived ones, newest first in each. Taking a row writes its key
+/// some ticket answers it: a key typed whole first, then newest first. Taking a row writes its key
 /// and one space; Enter sends only when the word is the picked key whole.
 pub(crate) fn ticket_menu_of(
     text: &str,
@@ -429,7 +435,7 @@ pub(crate) fn ticket_menu_of(
     }
     let query = key_query(word)?;
     let number = |key: &str| key.strip_prefix("T-").and_then(|d| d.parse::<u64>().ok());
-    let mut found: Vec<(bool, bool, std::cmp::Reverse<u64>, Row)> = tickets
+    let mut found: Vec<(bool, std::cmp::Reverse<u64>, Row)> = tickets
         .iter()
         .filter_map(|t| {
             let n = number(t.key)?;
@@ -453,13 +459,13 @@ pub(crate) fn ticket_menu_of(
                 about_at,
                 fill: format!("{} ", t.key),
             };
-            Some((!exact, t.archived, std::cmp::Reverse(n), row))
+            Some((!exact, std::cmp::Reverse(n), row))
         })
         .collect();
     if found.is_empty() {
         return None;
     }
-    found.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    found.sort_by_key(|f| (f.0, f.1));
     let rows: Vec<Row> = found.into_iter().map(|(.., row)| row).collect();
     let picked = marks.picked(text, start);
     let sel = picked.and_then(|n| rows.iter().position(|r| r.name == n)).unwrap_or(0);
@@ -527,23 +533,26 @@ impl App {
     }
 
     /// The list open on the field now, if any: the agent's commands, else
-    /// the board's tickets by a `T-` word.
+    /// the board's live tickets by a `T-` word. No ticket is read unless
+    /// the cursor ends one, and an archived one the board holds (a page
+    /// open on it) is never listed (T-1833).
     pub(crate) fn ask_menu(&self) -> Option<Menu> {
         let (ticket, provider, buffer) = self.ask_menu_field()?;
         let models = self.tier_models.of(provider);
         let (text, cursor) = (buffer.as_str(), buffer.cursor());
         menu_of(text, cursor, provider, models, &self.ask_menu_marks).or_else(|| {
-            let listed: Vec<Listed> =
-                self.board.tickets.iter().filter(|t| t.id != ticket).map(Listed::of).collect();
+            if !asks_tickets(text, cursor) {
+                return None;
+            }
+            let listed: Vec<Listed> = self
+                .board
+                .tickets
+                .iter()
+                .filter(|t| t.id != ticket && !t.is_archived())
+                .map(Listed::of)
+                .collect();
             ticket_menu_of(text, cursor, &listed, &self.ask_menu_marks)
         })
-    }
-
-    /// The page's ask ends a `T-` word: the archived tickets are asked for
-    /// (`wants_archive`), so the list can offer them.
-    pub(crate) fn ask_wants_archive(&self) -> bool {
-        self.ask_menu_field()
-            .is_some_and(|(_, _, buffer)| asks_tickets(buffer.as_str(), buffer.cursor()))
     }
 
     /// The dim hint after the cursor, where the list is shut.
@@ -743,33 +752,24 @@ mod tests {
 
     // ------------------------------------------------ `T-` keys (T-1822)
 
-    /// The approved frames' board: six live, two archived.
-    const BOARD: [(&str, &str, &str, bool); 9] = [
-        ("T-1688", "Fix the auth redirect loop", "DONE", false),
-        ("T-1701", "Fix the card's age after a move", "DONE", true),
-        ("T-1712", "Expire superseded Claude command receipts", "BACKLOG", false),
-        ("T-1703", "Standing seat history survives a restart", "DONE", true),
-        ("T-1730", "Keep linked boards from publishing at cursor zero", "TODO", false),
-        ("T-1744", "Settle Claude maintenance asks", "REVIEW", false),
-        ("T-1761", "The ticket page's ask field lists the agent's commands", "MERGED", false),
-        ("T-1787", "Codex reviewer loses its thread when the worktree goes", "DONE", false),
-        (
-            "T-1795",
-            "Resume a prompted Codex reviewer after its worktree is reclaimed",
-            "MERGED",
-            false,
-        ),
+    /// The approved frames' board, live tickets only: the caller leaves
+    /// archived ones out (T-1833).
+    const BOARD: [(&str, &str, &str); 9] = [
+        ("T-1688", "Fix the auth redirect loop", "DONE"),
+        ("T-1701", "Fix the card's age after a move", "DONE"),
+        ("T-1712", "Expire superseded Claude command receipts", "BACKLOG"),
+        ("T-1703", "Standing seat history survives a restart", "DONE"),
+        ("T-1730", "Keep linked boards from publishing at cursor zero", "TODO"),
+        ("T-1744", "Settle Claude maintenance asks", "REVIEW"),
+        ("T-1761", "The ticket page's ask field lists the agent's commands", "MERGED"),
+        ("T-1787", "Codex reviewer loses its thread when the worktree goes", "DONE"),
+        ("T-1795", "Resume a prompted Codex reviewer after its worktree is reclaimed", "MERGED"),
     ];
 
     fn board() -> Vec<Listed<'static>> {
         BOARD
             .iter()
-            .map(|&(key, title, column, archived)| Listed {
-                key,
-                title: title.into(),
-                column: if archived { ARCHIVED.into() } else { column.into() },
-                archived,
-            })
+            .map(|&(key, title, column)| Listed { key, title: title.into(), column: column.into() })
             .collect()
     }
 
@@ -785,10 +785,9 @@ mod tests {
         m.rows.iter().map(|r| r.name.as_str()).collect()
     }
 
-    /// Live tickets first, then archived ones, newest first in each; a key
-    /// typed whole above them all, archived or not.
+    /// Newest first; a key typed whole above them all.
     #[test]
-    fn keys_list_live_then_archived_newest_first() {
+    fn keys_list_newest_first() {
         let m = keys("look at T-17").expect("the list");
         assert_eq!(m.phase, Phase::Tickets);
         assert_eq!(
@@ -796,20 +795,15 @@ mod tests {
             ["T-1795", "T-1787", "T-1761", "T-1744", "T-1730", "T-1712", "T-1703", "T-1701"]
         );
         assert_eq!(m.title(), "TICKETS ∙ 1/8");
-        assert_eq!(m.rows[6].column, ARCHIVED, "an archived ticket names no column");
+        assert_eq!(m.rows[6].column, "DONE");
         assert_eq!(m.rows[0].column, "MERGED");
         assert_eq!(m.rows[0].at, vec![2, 3], "the typed digits raised");
         assert_eq!(names(&keys("T-").unwrap())[..2], ["T-1795", "T-1787"]);
         assert_eq!(keys("T-").unwrap().rows.len(), 9);
-        assert_eq!(names(&keys("T-1703").unwrap()), ["T-1703"], "archived, typed whole");
-        // An exact key outranks live ones: T-17 typed whole, archived.
+        assert_eq!(names(&keys("T-1703").unwrap()), ["T-1703"], "typed whole");
+        // An exact key outranks newer ones: T-17 typed whole.
         let mut board = board();
-        board.push(Listed {
-            key: "T-17",
-            title: "Old".into(),
-            column: ARCHIVED.into(),
-            archived: true,
-        });
+        board.push(Listed { key: "T-17", title: "Old".into(), column: "DONE".into() });
         let m = ticket_menu_of("T-17", 4, &board, &AskMenuMarks::default()).unwrap();
         assert_eq!(m.rows[0].name, "T-17");
         assert_eq!(m.enter, Enter::Send);
@@ -858,12 +852,8 @@ mod tests {
     /// accent before the word moves nothing (Carbon's HOLD, finding 2).
     #[test]
     fn a_title_word_is_raised_in_graphemes() {
-        let board = [Listed {
-            key: "T-2",
-            title: "Cafe\u{301} crash".into(),
-            column: "TODO".into(),
-            archived: false,
-        }];
+        let board =
+            [Listed { key: "T-2", title: "Cafe\u{301} crash".into(), column: "TODO".into() }];
         let m = ticket_menu_of("T-crash", 7, &board, &AskMenuMarks::default()).unwrap();
         assert_eq!(m.rows[0].about_at, vec![5, 6, 7, 8, 9], "crash is graphemes 5..10");
     }

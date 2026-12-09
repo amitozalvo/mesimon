@@ -62334,3 +62334,34 @@ field; `server.rs` changes outside its tests).
 
 Verified: `cargo ut` (5,178 passed); the doctests; both team e2e files under `ci/test-run.py`,
 each green on its only run; each new or changed test failed with its fix taken out.
+
+## The `T-` ticket list lists live tickets only, and costs nothing on plain words (T-1833, 2026-12-09)
+
+On the real board (89 live, 1,555 archived) a key in the page's ask cost 82 ms on `T-`, 158 ms
+on a title word and 37 ms on plain words (Fable's consult on T-1566, `CONSULT · T-1822 speed`).
+**The person's decision:** the list no longer offers archived tickets; search covers them.
+This reverses T-1822's "archived after live" and its archive ask.
+
+- **Gate first.** `App::ask_menu` checks `asks_tickets(text, cursor)` before reading any
+  ticket, so plain typing builds no list. It lists only `!is_archived()` tickets: the board can
+  still hold archived ones for other reasons (a page open on one), so the filter stays even
+  without the archive ask.
+- **No archive ask.** `ask_wants_archive` and its branch in `wants_archive` are gone, and so
+  are `Listed::archived`, the sort key's archived slot and `ARCHIVED`. A `T-` word no longer
+  makes every snapshot lay 1,555 tickets into the board.
+- **Draw the window only.** `ui/askmenu.rs` styles only the rows in the shown window (the
+  rest are empty placeholders, so the window's index arithmetic is unchanged). The column
+  width is still measured over every listed row.
+- **Tests.** `a_key_word_asks_for_the_archived_tickets` became `a_key_word_asks_for_nothing`
+  (no archive read, an archived ticket on the board not listed).
+  `a_key_reads_only_live_tickets_and_plain_words_read_none` counts `Listed::of` calls through
+  a test-only thread-local `LISTED`, over a key and a drawn frame, with 50 live and 2,000
+  archived tickets. Plain words read 0, and a `T-1` key reads only live tickets, a few lists'
+  worth, with no archive asked. Both halves were checked to fail on the slow version: without
+  the gate, and with the gate but archived tickets still listed. The pure `ticket_menu_of`
+  board is now all live, in the same order.
+- **Frames.** `ticket_key_menu_120x30` and `ticket_key_menu_80x24` lose their two archived
+  rows (`1/8` → `1/6`, the box two rows shorter). The column narrows from `archived` (8) to
+  `BACKLOG` (7), giving the title one cell, which follows from the widest listed row.
+- **Not done:** building the list once per key and frame instead of about six times. At
+  ~0.03 ms per live ticket it is needed only past a few hundred live tickets.

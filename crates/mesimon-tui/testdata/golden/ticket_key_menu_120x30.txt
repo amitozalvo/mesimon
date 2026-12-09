@@ -12,15 +12,15 @@
    you
  ❯ Go on; measure the pane sizes too.
 
- ╭─ TICKETS ∙ 1/8 ──────────────────────────────────────────────────────────────╮
- │ › T-1795  Resume a prompted Codex reviewer after its worktree is r~ MERGED   │
- │   T-1787  Codex reviewer loses its thread when the worktree goes    DONE     │
- │   T-1761  The ticket page's ask field lists the agent's commands    MERGED   │
- │   T-1744  Settle Claude maintenance asks                            REVIEW   │
- │   T-1730  Keep linked boards from publishing at cursor zero         TODO     │
- │   T-1712  Expire superseded Claude command receipts                 BACKLOG  │
- │   T-1703  Standing seat history survives a restart                  archived │
- │   T-1701  Fix the card's age after a move                           archived │
+   claude
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured
+ ╭─ TICKETS ∙ 1/6 ──────────────────────────────────────────────────────────────╮
+ │ › T-1795  Resume a prompted Codex reviewer after its worktree is re~ MERGED  │
+ │   T-1787  Codex reviewer loses its thread when the worktree goes     DONE    │
+ │   T-1761  The ticket page's ask field lists the agent's commands     MERGED  │
+ │   T-1744  Settle Claude maintenance asks                             REVIEW  │
+ │   T-1730  Keep linked boards from publishing at cursor zero          TODO    │
+ │   T-1712  Expire superseded Claude command receipts                  BACKLOG │
  ╰───────────────── tab complete ∙ enter complete ∙ ↑↓ select ∙ esc close list ─╯            ▀█ ▄▀▀   █▀
  ──────────────────────────────────────────────────────────────────────────────             ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
  ❯  look at T-17                                                                            ███▀▀████▀▀█ █▀████

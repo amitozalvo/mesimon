@@ -44,6 +44,11 @@ pub(super) fn draw(
     }
     let inner = (w - 2) as usize;
     let mut rows: Vec<(Vec<Run>, bool)> = Vec::new();
+    // The window: as many rows as fit, the pick inside it.
+    let window = |n: usize| {
+        let shown = n.min(SHOWN).min(room - 2);
+        (shown, menu.sel.saturating_sub(shown - 1).min(n - shown))
+    };
     let ink = |c: Color| Style::default().fg(c);
     let raised = ink(theme.rest.base).add_modifier(Modifier::BOLD);
     let marked = |text: &str, at: &[usize], width: usize, rest: Style| -> Vec<Run> {
@@ -113,11 +118,17 @@ pub(super) fn draw(
         }
         Phase::Tickets => {
             // The column as wide as the longest listed, one cell of margin
-            // before the edge, and the title the rest.
+            // before the edge, and the title the rest. Only the window's
+            // rows are styled: the rest stay blank (T-1833).
             let col_w = menu.rows.iter().map(|r| r.column.width()).max().unwrap_or(0).min(COLUMN_W);
             let title_w = inner.saturating_sub(3 + KEY_W + 1 + 1 + col_w + 1);
+            let (shown, first) = window(menu.rows.len());
             for (i, r) in menu.rows.iter().enumerate() {
                 let picked = i == menu.sel;
+                if !(first..first + shown).contains(&i) {
+                    rows.push((Vec::new(), picked));
+                    continue;
+                }
                 let name = if picked { ink(theme.rest.base) } else { ink(theme.rest.dim1) };
                 let mut runs = vec![(mark(picked), name)];
                 runs.extend(marked(&r.name, &r.at, KEY_W, name));
@@ -135,9 +146,7 @@ pub(super) fn draw(
             ));
         }
     }
-    // The window: as many rows as fit, the pick inside it.
-    let shown = rows.len().min(SHOWN).min(room - 2);
-    let first = menu.sel.saturating_sub(shown - 1).min(rows.len() - shown);
+    let (shown, first) = window(rows.len());
     let h = shown as u16 + 2;
     let y = bottom - h;
     let ground = theme.tip_ground();

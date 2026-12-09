@@ -10950,10 +10950,6 @@ impl App {
             Mode::Search(s) if s.archived => return true,
             _ => {}
         }
-        // The ask field's `T-` list offers archived tickets too (T-1822).
-        if self.ask_wants_archive() {
-            return true;
-        }
         self.ticket_page().is_some_and(|t| {
             board.ticket(t).is_none_or(|t| t.is_archived())
                 || self.archive.as_ref().is_some_and(|a| a.stale && a.inserted.contains(&t))
@@ -41566,32 +41562,75 @@ mod tests {
         assert!(app.ask_menu().is_none(), "Hebrew writing");
     }
 
-    /// The snapshot leaves archived tickets out (T-842): a `T-` word asks
-    /// for them, and the list offers them after the live ones.
+    /// Archived tickets are search's, never the list's (T-1833): a `T-`
+    /// word asks the daemon for nothing, and an archived ticket the board
+    /// holds for another reason is not listed.
     #[test]
-    fn a_key_word_asks_for_the_archived_tickets() {
+    fn a_key_word_asks_for_nothing() {
         let (mut app, _) = page_field(SessionKind::Claude, "see T-");
         app.client.request(Command::ArchiveTicket { id: ulid::Ulid(2) }).unwrap();
         let hold = hold_background(&mut app);
         app.refresh().unwrap();
         assert!(app.board.ticket(ulid::Ulid(2)).is_none(), "the snapshot carries no archive");
         assert_eq!(listed(&app), ["T-3"]);
-        assert!(app.ask_wants_archive());
         assert!(!app.poll_archive());
-        assert_eq!(hold.borrow().asks, 1, "asked once");
-        release(&hold);
-        assert!(app.poll_archive());
-        let menu = app.ask_menu().unwrap();
-        assert_eq!(listed(&app), ["T-3", "T-2"], "archived after live");
-        assert_eq!(menu.rows[1].column, askmenu::ARCHIVED);
-        // Past the word, nothing is asked.
-        press(&mut app, ' ');
-        assert!(!app.ask_wants_archive());
+        assert_eq!(hold.borrow().asks, 0, "no archive read");
+        let t = app.board_mut().tickets.iter_mut().find(|t| t.id == ulid::Ulid(3)).unwrap();
+        t.archived = Some(mesimon_core::board::Archived {
+            at: "@1000".into(),
+            by: "local".into(),
+            until: None,
+            needs_you: false,
+        });
+        assert!(app.ask_menu().is_none(), "an archived ticket on the board is not listed");
+    }
+
+    /// A key and its frame read the live tickets once per list, and plain
+    /// words read none (T-1833): 50 live and 2,000 archived on the board.
+    #[test]
+    fn a_key_reads_only_live_tickets_and_plain_words_read_none() {
+        let (mut app, _) = page_field(SessionKind::Claude, "look at plain");
+        let hold = hold_background(&mut app);
+        let base = app.board.tickets[0].clone();
+        for n in 0..2050u128 {
+            let mut t = base.clone();
+            t.id = ulid::Ulid(1000 + n);
+            t.short_key = format!("T-{}", 1000 + n);
+            t.title = format!("Ticket number {n}");
+            if n >= 50 {
+                t.archived = Some(mesimon_core::board::Archived {
+                    at: "@1000".into(),
+                    by: "local".into(),
+                    until: None,
+                    needs_you: false,
+                });
+            }
+            app.board_mut().tickets.push(t);
+        }
+        let live = app.board.tickets.iter().filter(|t| !t.is_archived()).count();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        let mut key_and_frame = |app: &mut App, c: char| {
+            askmenu::LISTED.with(|n| n.set(0));
+            press(app, c);
+            terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+            app.poll_archive();
+            askmenu::LISTED.with(|n| n.get())
+        };
+        assert_eq!(key_and_frame(&mut app, 's'), 0, "plain words read no ticket");
+        for c in " T-".chars() {
+            press(&mut app, c);
+        }
+        let read = key_and_frame(&mut app, '1');
+        assert!(read > 0 && read <= 6 * (live - 1), "the live tickets, a few lists: {read}");
+        assert_eq!(read % (live - 1), 0, "only live tickets, the page's own left out: {read}");
+        assert!(app.ask_menu().unwrap().rows.len() <= live);
+        assert_eq!(hold.borrow().asks, 0, "no archive read");
     }
 
     /// A ticket's words are a person's or an agent's: the list draws them
-    /// scrubbed to one line, the live column uppercase as the board and the
-    /// key's tip do, `archived` only for an archived ticket (finding 1).
+    /// scrubbed to one line, the column uppercase as the board and the
+    /// key's tip do (finding 1).
     #[test]
     fn ticket_rows_are_scrubbed_and_name_columns_as_the_board_does() {
         let (mut app, _) = page_field(SessionKind::Claude, "see T-");
@@ -41610,7 +41649,6 @@ mod tests {
         assert_eq!(three.column, three.column.to_uppercase(), "a live column, uppercase");
         assert!(three.column.starts_with("RE"), "{:?}", three.column);
         assert_eq!(row("T-2").column, "ARCHIVED", "a live column named archived");
-        assert_ne!(row("T-2").column, askmenu::ARCHIVED);
     }
 
     /// Esc on a `T-` word on line 2 shuts that list alone: back on line 1's
