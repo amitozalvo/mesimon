@@ -5799,6 +5799,7 @@ fn repository_trust_names_the_wider_question_on_the_card_and_page() {
     let mut app = trust_app();
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.on_trust_dialog()).unwrap();
     rec.detail = Some(mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into());
+    let session = rec.id;
     app.cursor_col = 0;
     app.cursor_row = Some(0);
     for (width, height) in [(80, 24), (120, 30)] {
@@ -5815,6 +5816,16 @@ fn repository_trust_names_the_wider_question_on_the_card_and_page() {
         };
         assert!(page.lines().any(|line| line.trim_end().ends_with(rail_hint)), "{page}");
     }
+
+    let frame =
+        include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/compact-80.txt");
+    app.live = Some(crate::live::Live::fixed(
+        session,
+        crate::live::Shot { rows: crate::live::parse(frame), cols: 80, ..Default::default() },
+    ));
+    let page = render(&app, 120, 30).join("\n");
+    assert!(page.contains("Yes, I trust this folder and its repository"), "{page}");
+    assert!(page.contains("-- enter  open pane to answer --"), "{page}");
 }
 
 /// The ticket page says the same on its owed row, the key beside it, and
