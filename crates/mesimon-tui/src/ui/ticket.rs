@@ -1190,7 +1190,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             let room = rail_h.saturating_sub(rail_used + 1) as usize;
             let budget = room.saturating_sub(if room >= 6 { 2 } else { 1 });
             let asker = app.hand_asker(ticket_id, hand);
-            if alone_layout(app, ticket_id, hand, asker, width).rows.len() > budget {
+            if alone_layout(app, ticket_id, hand, asker, width, None).rows.len() > budget {
                 *f.buffer_mut() = buf;
                 app.hits.borrow_mut().rewind(mark);
                 rail_used =
@@ -1959,7 +1959,10 @@ fn draw_preview(
     } else if let Some((hand, rec)) = due_hand {
         // Laid out as the conversation lays its window, under the same
         // pager key, so the pin the reveal makes now holds the hand on
-        // this row when the conversation fills in around it.
+        // this row when the conversation fills in around it. At the top of
+        // the window: how much was said before it is the file's to say, and
+        // the conversation can always keep a hand on its window's first
+        // row, history or none.
         word = Some("PREVIEW");
         lines.push(Line::default());
         lines.push(Line::default());
@@ -1968,9 +1971,8 @@ fn draw_preview(
         let budget = control_row.saturating_sub(lines.len());
         let width = (area.width as usize).saturating_sub(3);
         app.answers.room.set(budget);
-        let lead = budget.saturating_sub(1) / 3;
         let key = conversation_key(rec.id);
-        let rows = due_hand_rows(app, rec.ticket, &hand, rec, width, key, lead);
+        let rows = due_hand_rows(app, rec.ticket, &hand, rec, width, key);
         let heading_gap = budget > 0;
         let viewport = HandViewport {
             total: rows.len(),
@@ -1978,10 +1980,11 @@ fn draw_preview(
             bottom_aligned: false,
             heading_gap,
         };
-        let run = lead..rows.len();
+        let run = 0..rows.len();
         let hand_window =
             reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |_| Some(run));
         let budget = hand_window.map_or(budget, |w| w.budget);
+        lines.resize(lines.len() + hand_window.map_or(0, |w| w.pad), Line::default());
         let room = TranscriptRoom { budget, heading_gap, tail_row: false };
         let (shown, _) = transcript_window(app, rec, key, &rows, room, &mut lines);
         doc_tip_area(app, area, lines.len(), budget, page_keys(app));
@@ -2061,6 +2064,8 @@ fn draw_preview(
                 let heading_gap = budget > 0;
                 let tail_row = heading_gap && app.rail_hand().is_none() && rows.len() > budget;
                 let budget = hand_window.map_or(budget, |w| w.budget);
+                // Over a hand held where it stood alone (T-1837).
+                lines.resize(lines.len() + hand_window.map_or(0, |w| w.pad), Line::default());
                 // New rows come in line by line under the ones above
                 // (T-1601).
                 let vis = arriving(app, key, rows.len(), width + GUTTER.len());
@@ -3323,12 +3328,24 @@ fn conversation_body(
     // one for seconds after the page opens).
     let key = conversation_key(rec.id);
     let owner = app.page_link_owner();
-    let selected = app
+    let mut selected = app
         .page_link
         .borrow()
         .as_ref()
         .filter(|(of, _)| Some(*of) == owner && *of == rec.id)
         .map(|(_, at)| *at);
+    // A link picked on the hand drawn while this conversation was read
+    // (T-1837): the same link of the same hand, once its message is laid.
+    let mut carried: Option<(String, crate::app::LinkTarget)> = None;
+    if let Some(at) = selected.filter(|(k, _)| crate::app::is_pending_hand_key(*k)) {
+        let composed = app.page_composed.borrow();
+        let pending = composed.get(&rec.id).filter(|c| c.pending.is_some());
+        carried = pending.and_then(|c| {
+            let link = c.doc.links.iter().find(|l| l.at == at)?;
+            Some((c.pending.clone()?, link.link.target.clone()))
+        });
+        selected = None;
+    }
     // The draw cache's key: everything a row depends on, and the minute,
     // for the heads' clocks.
     let now = mesimon_core::clock::now_ms();
@@ -3371,7 +3388,12 @@ fn conversation_body(
     // Laid out already for all of that: as it is (the session's own
     // entry, so a note read in between evicts nothing).
     if let Some(c) = app.page_composed.borrow().get(&rec.id) {
-        if c.stamp == stamp && c.width == width && c.flavor == flavor && c.selected == selected {
+        if c.pending.is_none()
+            && c.stamp == stamp
+            && c.width == width
+            && c.flavor == flavor
+            && c.selected == selected
+        {
             *app.page_doc.borrow_mut() = Some(c.doc.clone());
             if !c.lit_tail.is_empty() {
                 app.answers.tail.replace(Rc::clone(&c.lit_tail));
@@ -3508,6 +3530,15 @@ fn conversation_body(
             );
         }
         let entry = &cache[&(rec.id, m.key)];
+        if let Some((hand, target)) = &carried {
+            if t.person_hand(m).is_some_and(|h| h.id == *hand) {
+                if let Some(j) = entry.links.iter().position(|(_, l)| l.target == *target) {
+                    selected = Some((m.key, j));
+                    *app.page_link.borrow_mut() = Some((rec.id, (m.key, j)));
+                }
+                carried = None;
+            }
+        }
         selected = selected.or_else(|| app.restore_page_pr_pick(rec.id, m.key, &entry.links));
         let hand = t.person_hand(m);
         if let Some(h) = hand {
@@ -3669,9 +3700,40 @@ fn conversation_body(
         heads: Rc::new(heads),
         starts: Rc::new(starts),
         lit_tail: Rc::clone(&lit_tail),
+        pending: None,
     };
     let mut composed = app.page_composed.borrow_mut();
-    if let Some(old) = composed.get(&rec.id) {
+    // The hand drawn alone while this conversation was read (T-1837)
+    // stands for its message here: the reader's place in it, a page turn
+    // included, is kept on that message.
+    let stood_in = composed
+        .get(&rec.id)
+        .and_then(|old| Some((old, old.pending.as_deref()?)))
+        .map(|(old, hand)| {
+            let mine = layout.heads.iter().find(|(h, _)| h == hand).map(|(_, run)| run.start);
+            let message = mine.and_then(|row| layout.place(row)).map(|(m, _)| m);
+            crate::app::Composed {
+                starts: Rc::new(
+                    old.starts
+                        .iter()
+                        .filter_map(|(k, at)| {
+                            let k = if crate::app::is_pending_hand_key(*k) { message? } else { *k };
+                            Some((k, *at))
+                        })
+                        .collect(),
+                ),
+                stamp: old.stamp,
+                width: old.width,
+                flavor: old.flavor,
+                selected: old.selected,
+                rows: Rc::clone(&old.rows),
+                doc: old.doc.clone(),
+                heads: Rc::clone(&old.heads),
+                lit_tail: Rc::clone(&old.lit_tail),
+                pending: None,
+            }
+        });
+    if let Some(old) = stood_in.as_ref().or_else(|| composed.get(&rec.id)) {
         // Earlier pages and board actions can land anywhere among messages
         // already drawn. Only growth at the foot uses the arrival animation.
         if old.width == width && !layout.starts.starts_with(&old.starts) {
@@ -3975,18 +4037,30 @@ fn narrow_hand_preview(
                 hand_run(app, rec.id, id)
             });
             let budget = hand_window.map_or(budget, |w| w.budget);
+            out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
             let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
             transcript_window(app, rec, key, &rows, room, &mut out).0
         }
         // Its asker's conversation on its way (T-1837): the hand alone
-        // under the conversation's key, so the reveal's pin carries over.
+        // under the conversation's key, laid as the conversation is, so
+        // the reveal's pin carries over.
         None => match asker.filter(|rec| app.page_conversation_due(rec)) {
             Some(rec) => {
                 let key = conversation_key(rec.id);
-                let lead = if budget >= 4 { 2 } else { 0 };
-                let rows = due_hand_rows(app, ticket, hand, rec, width, key, lead);
-                reveal_hand(app, ticket, key, budget, true, None, |_| Some(lead..rows.len()));
-                window(app, Some(key), &rows, budget, width + GUTTER.len(), false)
+                let rows = due_hand_rows(app, ticket, hand, rec, width, key);
+                let viewport = HandViewport {
+                    total: rows.len(),
+                    height: room,
+                    bottom_aligned: false,
+                    heading_gap: room >= 6,
+                };
+                let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |_| {
+                    Some(0..rows.len())
+                });
+                let budget = hand_window.map_or(budget, |w| w.budget);
+                out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
+                let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
+                transcript_window(app, rec, key, &rows, room, &mut out).0
             }
             None => {
                 let key = crate::text::hash64((ticket, "hand", &hand.id));
@@ -4046,6 +4120,7 @@ fn alone_layout(
     hand: &crate::app::VisitHand,
     asker: Option<&mesimon_core::board::SessionRecord>,
     width: usize,
+    keyed: Option<(u64, usize)>,
 ) -> HandLayout {
     let held = match asker {
         Some(rec) => crate::transcript::hands_for(&app.board, rec),
@@ -4078,7 +4153,7 @@ fn alone_layout(
             None,
         ));
     }
-    let mut layout = hand_rows(app, ticket, &one, width);
+    let mut layout = hand_rows_keyed(app, ticket, &one, width, keyed);
     if asker.is_none() {
         layout.rows.push(Line::default());
         layout.rows.push(Line::from(vec![
@@ -4098,8 +4173,11 @@ fn conversation_key(session: uuid::Uuid) -> u64 {
 }
 
 /// A hand whose asker's conversation is still being read (T-1837): its
-/// rows as `alone_rows` lays them, `lead` blank rows over its head, so the
-/// head stands where the conversation's reveal will put it.
+/// rows as `alone_rows` lays them, bound as the document under the
+/// conversation's `key`, and laid down as that conversation's composed
+/// layout, one message keyed by the hand (`pending_hand_key`). The
+/// conversation that lands takes the reader's place, a page turn included,
+/// and a pick among the hand's links, from it (`conversation_body`).
 fn due_hand_rows(
     app: &App,
     ticket: ulid::Ulid,
@@ -4107,14 +4185,27 @@ fn due_hand_rows(
     asker: &mesimon_core::board::SessionRecord,
     width: usize,
     key: u64,
-    lead: usize,
 ) -> Vec<Line<'static>> {
-    let mut layout = alone_layout(app, ticket, hand, Some(asker), width);
-    for link in &mut layout.links {
-        link.row += lead;
-    }
-    layout.rows.splice(0..0, std::iter::repeat_n(Line::default(), lead));
-    bind_layout(app, key, layout)
+    let message = crate::app::pending_hand_key(&hand.id);
+    let layout = alone_layout(app, ticket, hand, Some(asker), width, Some(message));
+    let rows = bind_layout(app, key, layout);
+    let doc = app.page_doc.borrow().clone().expect("bound above");
+    app.page_composed.borrow_mut().insert(
+        asker.id,
+        crate::app::Composed {
+            stamp: 0,
+            width,
+            flavor: app.theme.flavor,
+            selected: None,
+            rows: Rc::new(rows.clone()),
+            doc,
+            heads: Rc::new(vec![(hand.id.clone(), 0..rows.len())]),
+            starts: Rc::new(vec![(message, 0)]),
+            lit_tail: Rc::default(),
+            pending: Some(hand.id.clone()),
+        },
+    );
+    rows
 }
 
 /// `alone_layout`'s rows as the document drawn under pager `key`.
@@ -4126,7 +4217,7 @@ fn alone_rows(
     width: usize,
     key: u64,
 ) -> Vec<Line<'static>> {
-    bind_layout(app, key, alone_layout(app, ticket, hand, asker, width))
+    bind_layout(app, key, alone_layout(app, ticket, hand, asker, width, None))
 }
 
 /// A hand layout's rows as the document drawn under pager `key`: its links,
@@ -4205,6 +4296,18 @@ fn hand_rows(
     hands: &[(crate::transcript::PersonHand, Option<&'static str>)],
     width: usize,
 ) -> HandLayout {
+    hand_rows_keyed(app, ticket, hands, width, None)
+}
+
+/// `hand_rows`, its links named under `keyed` where given (a hand standing
+/// in for its conversation's message, T-1837), else by each hand's place.
+fn hand_rows_keyed(
+    app: &App,
+    ticket: ulid::Ulid,
+    hands: &[(crate::transcript::PersonHand, Option<&'static str>)],
+    width: usize,
+    keyed: Option<(u64, usize)>,
+) -> HandLayout {
     let theme = &app.theme;
     // An answered ask under the cursor this visit is lit too (T-1661).
     let picked =
@@ -4225,6 +4328,7 @@ fn hand_rows(
             if !rows.is_empty() {
                 rows.push(Line::default());
             }
+            let link_key = keyed.unwrap_or((0, idx));
             let start = rows.len();
             let raise = if h.up() {
                 crate::transcript::Raise::Board
@@ -4274,15 +4378,16 @@ fn hand_rows(
                 })
             };
             let sel_source = selected_link
-                .filter(|(k, _)| *k == (0, idx))
+                .filter(|(k, _)| *k == link_key)
                 .and_then(|(_, j)| found.get(j))
                 .filter(|(source, _)| is_page_stop(source))
                 .map(|(f, _)| f);
             let body_at = rows.len();
             // A typed ask's question, reason and link are a line each
             // (T-1607); with its sheet open it folds to the question.
+            // Drawn words cross the cell scrub, as the links found in them did.
             let line = |line: &str| -> Vec<Line<'static>> {
-                plain(line)
+                plain(&crate::peek::sanitize(line))
                     .into_iter()
                     .map(|row| Line::from(crate::rich::style_plain_links(&row, ink, sel_source)))
                     .collect()
@@ -4320,7 +4425,7 @@ fn hand_rows(
                 let r = row_of(&body_lines, &source.spelling());
                 doc_links.push(crate::app::PageLink {
                     row: body_at + r,
-                    at: ((0, idx), j),
+                    at: (link_key, j),
                     link: link.clone(),
                     scope_ticket: None,
                     muted: false,
@@ -4337,7 +4442,7 @@ fn hand_rows(
                 rows.extend(answered);
             }
             if let Some(id) = &h.latest {
-                let at = ((0, idx), found.len());
+                let at = (link_key, found.len());
                 doc_links.push(crate::app::PageLink {
                     row: rows.len(),
                     at,
@@ -4512,8 +4617,14 @@ fn reveal_hand(
         }
         let head = run.as_ref()?.start;
         app.hand_reveal.set(false);
+        // The hand standing alone for its conversation (T-1837) has nothing
+        // over it yet: its row is the reveal's, whatever lands above.
+        let hold = app.page_composed.borrow().values().any(|c| {
+            c.doc.key == key && c.pending.is_some()
+        });
+        let lead = if hold { lead } else { lead.min(head) };
         *app.hand_pin.borrow_mut() =
-            Some(HandPin { key, id: id.clone(), lead: lead.min(head), placement: None });
+            Some(HandPin { key, id: id.clone(), lead, placement: None, hold });
     }
     let mut pin = app.hand_pin.borrow_mut();
     let pin = pin.as_mut().filter(|pin| pin.key == key && pin.id == id)?;
@@ -4547,6 +4658,10 @@ fn reveal_hand(
             // eye where it was, so a transcript flush cannot bounce the hand.
             (p.preferred_row, p.preferred_row.min(p.row + p.run.saturating_sub(run)))
         }
+        _ if pin.hold => {
+            let row = gap + pin.lead.min(lead);
+            (row, row)
+        }
         _ => {
             let offset = start.min(viewport.total.saturating_sub(budget));
             let pad =
@@ -4562,7 +4677,15 @@ fn reveal_hand(
         head.saturating_sub(row.saturating_sub(gap))
     };
     let reclaimed = usize::from(gap > 0 && start > 0);
-    let pad = if viewport.bottom_aligned { row.saturating_sub(head + gap) } else { 0 };
+    let pad = if pin.hold {
+        // Whatever the window starts on and whether it took the heading's
+        // gap back, the head lands on the row it was revealed on.
+        (row + reclaimed).saturating_sub(gap + head.saturating_sub(start))
+    } else if viewport.bottom_aligned {
+        row.saturating_sub(head + gap)
+    } else {
+        0
+    };
     let row = gap - reclaimed + pad + head.saturating_sub(start);
     pin.placement = Some(HandPlacement {
         preferred_row,

@@ -62708,9 +62708,8 @@ dialog-reading turn is `Case.typed_turn`, shared by `worktree-link` and `session
   now runs `poll_live` and `poll_page_transcript` in `tick_until` before its frame.
 - **B.** A hand row whose asker's conversation is not held (`page_conversation_due`: the crown
   acts' first read, or the transcript's own read) draws the hand from the board
-  (`due_hand_rows`: `alone_layout` with the reveal's lead of blank rows over it) under the
-  conversation's pager key (`conversation_key`), so the reveal's pin holds it on that row as the
-  conversation fills in. The narrow page does the same (its alone rows used another key, so the
+  (`due_hand_rows`) under the conversation's pager key (`conversation_key`), so the reveal's pin
+  holds it on that row as the conversation fills in. The narrow page does the same (its alone rows used another key, so the
   conversation's reveal never found the pin). A transcript's first read runs on a thread
   (`Transcript::first_read`, `from_first`; `App::page_openings`), waited for `PAGE_OPEN_WAIT`
   (25 ms) so a small conversation still lands on the key's frame (T-1143); an opening in flight
@@ -62726,9 +62725,7 @@ dialog-reading turn is `Case.typed_turn`, shared by `worktree-link` and `session
 **Where the code disagreed with the consult.** C: rows do depend on key resolution: a crown
 wake's rows draw an unresolved key differently (`render_wake`'s `key_ticket` test), so keeping
 rows and re-resolving links alone would leave those stale; the messages naming the key are laid
-out again instead. B: the hand stands on its reading line only where the conversation has
-history above it; a hand with less above moves up when the conversation lands (nothing says how
-much before the file is read).
+out again instead.
 
 **Walk** (testboard, debug builds of `11032e0a` and this branch, 140x38; a crown with five
 typed asks in its live pane, 320 notes, 41 archived tickets, an 8 MB transcript of 21,356
@@ -62742,6 +62739,53 @@ following a daemon restart, the rail shows a session row for ~70 ms (its footer 
 zone) and comes back to the hand.
 
 **Tests** (each fails with its fix taken out): `hand_at_once::up_onto_a_live_agents_hand_draws_it_on_the_next_frame`,
-`a_hand_draws_while_its_conversation_is_held_back`, `a_cold_transcript_opens_off_the_ui_thread_around_its_hand`,
+`a_cold_transcript_opens_off_the_ui_thread_around_its_hand`,
 `tip::a_found_key_lays_out_only_the_messages_naming_it` (`Rc::ptr_eq` on the untouched message),
 `app::tests::a_summary_read_on_the_wire_does_not_hold_a_step_onto_a_note`.
+
+**Review round (Astra's HOLD, six findings on the pending-hand path; each test below fails on
+`434abb95`).**
+- **A late first read is checked before it lands** (`FirstRead::still_current`): the session's
+  record must still be the one read (a `/clear` or a wake names another, or none in Claude's
+  pathless moment), and the file still there, the same inode, not shorter. A stale read is
+  dropped unstamped, so the current record is asked next.
+- **The hand keeps its row with little or no history.** The stand-in is the hand alone; the pin
+  made on it (`HandPin::hold`) keeps the reveal row (a third down, two rows narrow), and
+  `reveal_hand` pads blank rows over the head where less than that was said before it, the
+  heading gap's reclaim included. With history enough, the loaded frame is as before.
+- **The stand-in is the conversation's composed layout** (`Composed::pending`, one message under
+  `pending_hand_key`): a link picked on it is the same link (by target) on the hand's message once
+  laid out, and a page turned on it (which hands the reader to the asker's row, T-1633) is
+  translated through that message by `restore_window`. Never a cache hit.
+- **A hand row's conversation no longer waits for the crown's acts** (a session row's still does,
+  for its foot): the pin holds the hand while acts land around it, so the pending frame is now
+  only a slow read.
+- **The key set the snapshots are compared with is seeded at start** (`App::new` settles it), so
+  a key the first change removes is laid out again and no longer walked to.
+- **The lone hand's words cross `scrub_cells`** in `hand_rows` (both its callers); the links were
+  found in scrubbed text, the words drawn from the original.
+
+**Walk, repeated** (`11032e0a` → `434abb95` → this round, same load; debug builds): settled Up
+onto the live hand 1,574 ms (302 blank frames) → 84 → 74 ms; the next Up 73 → 71 → 72 ms;
+cold open then Up 4,010 ms (696 blank) → 27 → 21 ms; note steps one 106 ms `fetching` (21
+frames) → none → none; after a daemon restart 5 → 6 → 6 ms. **Short history** (an agent whose
+raise is its first record, cold board): 1,507 ms (304 blank) → 5 → 5 ms, the head on one row
+throughout on all three; its three-record file lands inside `PAGE_OPEN_WAIT`, so the walk
+cannot show a pending frame there and the unit test holds the read instead. **`/clear` right
+after Up** (the scripted agent's `SessionEnd`/`SessionStart` with a new id; the board has the
+new path at ~380 ms): main a blank then the fresh conversation at 1,515 ms; `434abb95` and this
+round the old conversation from 25 ms until the fresh one at 5,722 and 6,085 ms. Measured with
+timers on this round and on `0efc1170`: each full layout of this conversation (21k messages,
+5,000 acts) costs 0.8 to 2.3 s on either build, and the `/clear`'s board changes set off
+several; `0efc1170` hides them behind the 1.5 s blank fix A removed (it lays nothing out while
+blank). The late read the first finding names does not happen here: the 8 MB read lands at
+25 ms, before the board learns the new path.
+
+**Tests**: `hand_at_once::a_late_read_of_a_replaced_conversation_is_not_installed` (another
+file, no file, the same name over another file), `a_hand_keeps_its_row_with_little_history_before_it`
+(0 to 12 records before the raise at 120x30, 120x20, 80x24), `a_link_picked_while_the_conversation_is_read_stays_picked`,
+`a_page_turned_while_the_conversation_is_read_is_kept`, `a_hand_row_does_not_wait_for_the_crowns_acts`,
+`a_lone_hand_draws_scrubbed_words` (box drawing and a bidi override; ratatui drops controls
+itself), `tip::a_key_gone_in_the_first_snapshot_change_stops_linking` (`^n` walks to it on
+`434abb95`). The cold-open test holds each read behind a test gate (`App::page_open_gate`)
+between the disk and the page, so what it sees in flight is not the scheduler's to say.

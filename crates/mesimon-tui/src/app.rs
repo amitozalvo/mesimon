@@ -1436,6 +1436,10 @@ pub(crate) struct HandPin {
     pub id: String,
     pub lead: usize,
     pub placement: Option<HandPlacement>,
+    /// Made while the hand stood alone for its conversation (T-1837): the
+    /// head keeps its reveal row when the conversation lands, blank rows
+    /// over it where less was said before it than that.
+    pub hold: bool,
 }
 
 /// The head's row in the preview after the pager's clamp and any live-pane padding.
@@ -1991,10 +1995,24 @@ pub(crate) struct Composed {
     pub starts: std::rc::Rc<Vec<((u64, usize), usize)>>,
     /// The lit hand's answer rows under its bar (`Answers::tail`, T-1660).
     pub lit_tail: std::rc::Rc<Vec<String>>,
+    /// The hand whose rows these are while its conversation is read
+    /// (T-1837): never a cache hit, and the stand-in for its message once
+    /// the conversation is laid out.
+    pub pending: Option<String>,
+}
+
+/// The message key a hand drawn alone stands under while its conversation
+/// is read (T-1837). No record offset reaches it.
+pub(crate) fn pending_hand_key(id: &str) -> (u64, usize) {
+    (u64::MAX, crate::text::hash64(("pending hand", id)) as usize)
+}
+
+pub(crate) fn is_pending_hand_key(key: (u64, usize)) -> bool {
+    key.0 == u64::MAX
 }
 
 impl Composed {
-    fn place(&self, row: usize) -> Option<((u64, usize), usize)> {
+    pub(crate) fn place(&self, row: usize) -> Option<((u64, usize), usize)> {
         let i = self.starts.partition_point(|(_, start)| *start <= row).checked_sub(1)?;
         let (message, start) = self.starts[i];
         Some((message, row - start))
@@ -2977,6 +2995,9 @@ pub struct App {
     /// How long a poll waits for an opening it just started: a small
     /// conversation is on the frame the key draws, as before.
     pub(crate) page_open_wait: Duration,
+    /// A test's hold on each opening between its read and its landing.
+    #[cfg(test)]
+    pub(crate) page_open_gate: Option<std::sync::Arc<std::sync::RwLock<()>>>,
     /// Each held message's rendered rows and links, by its session and key.
     pub page_messages: std::cell::RefCell<PageMessages>,
     /// Each session's conversation as last laid out, whole: a draw that
@@ -3649,6 +3670,8 @@ impl App {
             page_transcript_tried: None,
             page_openings: std::collections::HashMap::new(),
             page_open_wait: PAGE_OPEN_WAIT,
+            #[cfg(test)]
+            page_open_gate: None,
             page_messages: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_composed: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_arrive: std::cell::RefCell::new(crate::arrive::Arrive::default()),
@@ -3876,6 +3899,9 @@ impl App {
         // A proposal up when the board opens is read before the first frame
         // asks whether it is this computer's (T-1573 S3).
         app.poll_proposals();
+        // The first frame resolves its links against this board: the keys
+        // it carries are the ones a later snapshot is compared with.
+        app.settle_key_cache();
         Ok(app)
     }
 
@@ -8547,7 +8573,12 @@ impl App {
         if let Some(rec) = selected.filter(|s| {
             !self.page_transcripts.contains_key(&s.id) && !self.page_openings.contains_key(&s.id)
         }) {
-            if self.crown_acts.first_read_pending() {
+            // A session row's conversation waits for the crown's acts, so
+            // its foot does not move when they land. A hand row's opens at
+            // once (T-1837): the hand is pinned where it reads, and acts
+            // landing around it move nothing on screen.
+            let on_hand = matches!(self.rail_row(), Some(RailRow::Hand(_)));
+            if self.crown_acts.first_read_pending() && !on_hand {
                 return changed;
             }
             let tried = self.page_transcript_tried;
@@ -8559,8 +8590,14 @@ impl App {
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let kind = rec.kind;
+            #[cfg(test)]
+            let gate = self.page_open_gate.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(crate::transcript::Transcript::first_read(kind, record));
+                let first = crate::transcript::Transcript::first_read(kind, record);
+                // A test holds a read between the disk and the page.
+                #[cfg(test)]
+                let _held = gate.as_ref().map(|g| g.read());
+                let _ = tx.send(first);
             });
             match rx.recv_timeout(self.page_open_wait) {
                 Ok(first) => {
@@ -8589,8 +8626,16 @@ impl App {
         version: u64,
     ) -> bool {
         let rec = self.board.sessions.iter().find(|s| s.id == id).cloned();
+        // A read of what the session no longer is (T-1837): dropped
+        // unheld and unstamped, so the session's current record is asked.
+        if let (Some(f), Some(r)) = (&first, &rec) {
+            if !f.still_current(r) {
+                return false;
+            }
+        }
         let (Some(first), Some(rec)) = (first, rec) else {
             self.page_transcript_tried = Some((id, std::time::Instant::now()));
+            self.page_composed.borrow_mut().remove(&id);
             return true;
         };
         let hand = crate::transcript::hand_of(&self.board, rec.ticket, rec.id);

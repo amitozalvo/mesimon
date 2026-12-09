@@ -11,9 +11,14 @@ const ASK: &str = "Approve the schema cutover?";
 /// Session 51 raised `ASK` on T-5, with a conversation before it and a
 /// few things said after it.
 fn asked_board(name: &str) -> (Board, PathBuf) {
+    asked_board_with(name, 12, ASK)
+}
+
+/// As `asked_board`, `earlier` records before the raise of `reason`.
+fn asked_board_with(name: &str, earlier: usize, reason: &str) -> (Board, PathBuf) {
     let mut b = board(1, false);
-    b.ticket_mut(ulid_n(5)).unwrap().open_hands[0].reason = ASK.into();
-    let mut rows: Vec<_> = (0..12)
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands[0].reason = reason.into();
+    let mut rows: Vec<_> = (0..earlier)
         .map(|n| {
             json!({
                 "uuid": format!("before-{n}"), "type": "user",
@@ -26,7 +31,7 @@ fn asked_board(name: &str) -> (Board, PathBuf) {
         "uuid": "one", "type": "assistant", "timestamp": "2024-11-07T10:00:00Z",
         "message": {"role": "assistant", "content": [{
             "type": "tool_use", "id": "one", "name": "mcp__mesimon__raise_hand",
-            "input": {"reason": ASK}
+            "input": {"reason": reason}
         }]}
     }));
     for n in 0..16 {
@@ -84,39 +89,38 @@ fn head_row(app: &App) -> Option<usize> {
     wide_preview(app, 30).iter().position(|l| l.contains("raised a hand"))
 }
 
-/// Fix B: the crown's acts' first read holds a conversation back on a cold
-/// open. The hand row draws its hand from the board meanwhile, never a
-/// blank zone, and the conversation fills in around it on the same row.
+/// Fix B and the review's second finding: the crown's acts' first read
+/// holds a session row's conversation back, never a hand row's. The hand
+/// is pinned where it reads, so acts landing around it move nothing.
 #[test]
-fn a_hand_draws_while_its_conversation_is_held_back() {
+fn a_hand_row_does_not_wait_for_the_crowns_acts() {
     let (b, path) = asked_board("t1837-acts-pending");
     let mut app = with_socket(b);
     let acts = app.crown_acts.pending_read();
     hand_rail::open_ticket(&mut app);
     select_open_hand(&mut app, "h1");
-    assert!(app.page_transcripts.is_empty(), "the conversation waits for the acts");
+    app.poll_page_transcript();
+    assert!(app.page_transcripts.contains_key(&uuid_n(51)), "the hand row reads at once");
     let shown = zone(&app);
-    assert!(
-        shown.contains("raised a hand") && shown.contains(ASK),
-        "the hand draws before its conversation:\n{shown}"
-    );
+    assert!(shown.contains(ASK) && shown.contains("Earlier step 11."), "{shown}");
     let before = head_row(&app).expect("a head");
     acts.send(((1, 1), Vec::new())).unwrap();
     app.poll_page_transcript();
-    assert!(app.page_transcripts.contains_key(&uuid_n(51)), "the conversation is held");
     let after = zone(&app);
-    assert!(after.contains("Earlier step 11."), "the conversation fills in:\n{after}");
     assert_eq!(head_row(&app), Some(before), "the hand keeps its row:\n{after}");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-/// Fix B: a cold transcript is read off the UI thread. The hand's asker
-/// is a second session, so the page has not read its file before the step;
-/// until the read lands the hand stands alone, on the row the conversation
-/// then keeps it on.
-#[test]
-fn a_cold_transcript_opens_off_the_ui_thread_around_its_hand() {
-    let (mut b, path) = asked_board("t1837-cold-open");
+/// The board of `asked_board_with`, its raise by a second session (52,
+/// exited) whose file the page has not read: Up onto the hand opens it
+/// cold. The read is held between the disk and the page while the gate is
+/// written, so what is drawn in flight is not the scheduler's to say.
+fn cold_open(
+    name: &str,
+    earlier: usize,
+    reason: &str,
+) -> (App, PathBuf, std::sync::Arc<std::sync::RwLock<()>>) {
+    let (mut b, path) = asked_board_with(name, earlier, reason);
     let first = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
     let file = first.transcript_path.take();
     let mut other = session(
@@ -131,30 +135,237 @@ fn a_cold_transcript_opens_off_the_ui_thread_around_its_hand() {
     let mut app = with_socket(b);
     // The read never lands inside the poll that starts it.
     app.page_open_wait = std::time::Duration::ZERO;
+    let gate = std::sync::Arc::new(std::sync::RwLock::new(()));
+    app.page_open_gate = Some(gate.clone());
     hand_rail::open_ticket(&mut app);
     // Up onto the hand, as the person steps, with no poll after it.
     while !matches!(app.rail_row(), Some(RailRow::Hand(0))) {
         app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
     }
+    (app, path, gate)
+}
+
+/// Poll until session 52's opening has landed or been dropped.
+fn land(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        app.poll_page_transcript();
+        if !app.page_transcript_opening(uuid_n(52)) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "the opening never landed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Poll until session 52's conversation is held.
+fn land_held(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !app.page_transcripts.contains_key(&uuid_n(52)) {
+        assert!(std::time::Instant::now() < deadline, "the conversation never landed");
+        land(app);
+    }
+}
+
+/// Fix B: a cold transcript is read off the UI thread. Until the read
+/// lands the hand stands alone, on the row the conversation then keeps it
+/// on.
+#[test]
+fn a_cold_transcript_opens_off_the_ui_thread_around_its_hand() {
+    let (mut app, path, gate) = cold_open("t1837-cold-open", 12, ASK);
     assert!(!app.page_transcript_opening(uuid_n(52)), "nothing asked of it yet");
     // The frame before any poll: never asked, the hand draws.
     let shown = zone(&app);
     assert!(shown.contains(ASK), "the hand draws before its file is read:\n{shown}");
     let before = head_row(&app).expect("a head");
+    let held = gate.write().unwrap();
     app.poll_page_transcript();
     assert!(app.page_transcript_opening(uuid_n(52)), "read on a thread of its own");
     assert!(!app.page_transcripts.contains_key(&uuid_n(52)));
     let shown = zone(&app);
     assert!(shown.contains(ASK), "the hand draws while its file is read:\n{shown}");
     assert_eq!(head_row(&app), Some(before));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !app.page_transcripts.contains_key(&uuid_n(52)) {
-        assert!(std::time::Instant::now() < deadline, "the opening never landed");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        app.poll_page_transcript();
-    }
+    drop(held);
+    land_held(&mut app);
     let after = zone(&app);
     assert!(after.contains("Earlier step 11."), "the conversation fills in:\n{after}");
     assert_eq!(head_row(&app), Some(before), "the hand keeps its row:\n{after}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The row the head of the hand is drawn on in a `width` x `height` frame.
+fn head_at(app: &App, width: u16, height: u16) -> Option<usize> {
+    render(app, width, height).iter().position(|l| l.contains("raised a hand"))
+}
+
+/// Review finding 2: with little or nothing said before the raise, the
+/// hand stays on the row it stood on alone when the conversation lands.
+#[test]
+fn a_hand_keeps_its_row_with_little_history_before_it() {
+    for (width, height) in [(120, 30), (120, 20), (80, 24)] {
+        for earlier in [0, 1, 2, 3, 4, 5, 12] {
+            let name = format!("t1837-short-{width}-{height}-{earlier}");
+            let (mut app, path, gate) = cold_open(&name, earlier, ASK);
+            let held = gate.write().unwrap();
+            app.poll_page_transcript();
+            let before = head_at(&app, width, height).expect("a head");
+            drop(held);
+            land_held(&mut app);
+            let frame = render(&app, width, height).join("\n");
+            assert!(frame.contains("Review proof 0."), "landed:\n{frame}");
+            assert_eq!(
+                head_at(&app, width, height),
+                Some(before),
+                "{width}x{height}, {earlier} before the raise:\n{frame}"
+            );
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+}
+
+/// Review finding 1: a read that lands after the seat's file changed is
+/// not installed: a `/clear` or a wake naming another file, the pathless
+/// moment after Claude's `/clear`, or the same name over another file.
+#[test]
+fn a_late_read_of_a_replaced_conversation_is_not_installed() {
+    let fresh = json!({
+        "uuid": "fresh", "type": "user", "timestamp": "2024-11-07T11:00:00Z",
+        "message": {"role": "user", "content": "A fresh start."}
+    });
+    let other = write_transcript("t1837-cleared-to", &format!("{fresh}\n"));
+    let set_path = |app: &mut App, path: Option<String>| {
+        let board = std::sync::Arc::make_mut(&mut app.board);
+        board.sessions.iter_mut().find(|s| s.id == uuid_n(52)).unwrap().transcript_path = path;
+    };
+    // Another file.
+    let (mut app, path, gate) = cold_open("t1837-late-moved", 12, ASK);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    set_path(&mut app, Some(other.to_string_lossy().into_owned()));
+    drop(held);
+    land_held(&mut app);
+    let shown = zone(&app);
+    assert!(!shown.contains("Earlier step"), "the old conversation stays out:\n{shown}");
+    assert!(shown.contains("A fresh start."), "the seat's own is read:\n{shown}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    // No file yet.
+    let (mut app, path, gate) = cold_open("t1837-late-pathless", 12, ASK);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    set_path(&mut app, None);
+    drop(held);
+    land(&mut app);
+    assert!(!app.page_transcripts.contains_key(&uuid_n(52)), "nothing to install");
+    let shown = zone(&app);
+    assert!(!shown.contains("Earlier step") && shown.contains(ASK), "{shown}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    // The same name over another file.
+    let (mut app, path, gate) = cold_open("t1837-late-replaced", 12, ASK);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    let swap = path.with_extension("swap");
+    std::fs::copy(&other, &swap).unwrap();
+    std::fs::rename(&swap, &path).unwrap();
+    drop(held);
+    land_held(&mut app);
+    let shown = zone(&app);
+    assert!(!shown.contains("Earlier step"), "the replaced file stays out:\n{shown}");
+    assert!(shown.contains("A fresh start."), "{shown}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    let _ = std::fs::remove_dir_all(other.parent().unwrap());
+}
+
+/// Review finding 3: a link picked on the hand while its conversation is
+/// read is the same link once the conversation lands.
+#[test]
+fn a_link_picked_while_the_conversation_is_read_stays_picked() {
+    let reason = "Approve the cutover? It follows T-1 and T-2.";
+    let (mut app, path, gate) = cold_open("t1837-link-pick", 12, reason);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    let _ = zone(&app);
+    for _ in 0..2 {
+        app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+        let _ = zone(&app);
+    }
+    let picked = app.page_cursor_link().expect("a link picked on the lone hand");
+    drop(held);
+    land_held(&mut app);
+    let after = zone(&app);
+    assert!(after.contains("Earlier step 11."), "landed:\n{after}");
+    assert_eq!(app.page_cursor_link(), Some(picked), "the same link:\n{after}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The words of session 52's document row `at`, as the page laid it out.
+fn row_words(app: &App, at: usize) -> String {
+    let composed = app.page_composed.borrow();
+    let rows = &composed.get(&uuid_n(52)).expect("laid out").rows;
+    rows[at].spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim().to_string()
+}
+
+/// The row the zone reads from once a page turn's glide has come to rest.
+fn resting_offset(app: &App) -> usize {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let _ = zone(app);
+        if app.preview.glide.get().is_none() {
+            return app.preview.view.get().offset;
+        }
+        assert!(std::time::Instant::now() < deadline, "the glide never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Review finding 4: a page turned on the hand while its conversation is
+/// read hands the reader to the asker's row at that place (T-1633), and
+/// the place is kept once the conversation lands.
+#[test]
+fn a_page_turned_while_the_conversation_is_read_is_kept() {
+    let reason: String = (0..160).map(|n| format!("Sentence {n} of the ask. ")).collect();
+    let (mut app, path, gate) = cold_open("t1837-page-turn", 12, reason.trim_end());
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    let _ = zone(&app);
+    app.handle_key(KeyCode::PageDown, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
+    // The row turned to, counted from the hand's head: the hand alone
+    // starts on it.
+    let (_, at) = app.preview.request.get().expect("a page turned");
+    assert!(at > 0, "the page moved");
+    drop(held);
+    land_held(&mut app);
+    let after = zone(&app);
+    let head = {
+        let composed = app.page_composed.borrow();
+        let heads = &composed.get(&uuid_n(52)).expect("laid out").heads;
+        heads.iter().find(|(id, _)| id == "h1").expect("the hand's rows").1.start
+    };
+    let words = row_words(&app, head + at);
+    assert!(words.contains("Sentence "), "a row of the hand: {words:?}");
+    assert_eq!(row_words(&app, resting_offset(&app)), words, "the place is kept:\n{after}");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Review finding 6: what a hand drawn alone shows crosses the cell scrub,
+/// as the conversation's rows do: box drawing, which terminals measure
+/// apart from `unicode-width`, and a bidi override.
+#[test]
+fn a_lone_hand_draws_scrubbed_words() {
+    let reason = "Approve the \u{2500}\u{2502}schema\u{202E} cutover?";
+    let hazards = ['\u{2500}', '\u{2502}', '\u{202E}'];
+    let (mut app, path, gate) = cold_open("t1837-scrub", 12, reason);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    let shown = zone(&app);
+    assert!(shown.contains("Approve the schema cutover?"), "scrubbed while read:\n{shown}");
+    assert!(!shown.contains(hazards), "scrubbed while read:\n{shown:?}");
+    drop(held);
+    // The hand with no conversation of its asker's at all.
+    let board = std::sync::Arc::make_mut(&mut app.board);
+    board.sessions.retain(|s| s.id != uuid_n(52));
+    let shown = zone(&app);
+    assert!(shown.contains("Approve the schema cutover?"), "scrubbed alone:\n{shown}");
+    assert!(!shown.contains(hazards), "scrubbed alone:\n{shown:?}");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

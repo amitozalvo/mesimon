@@ -855,7 +855,35 @@ pub(crate) struct FirstRead {
     record: PathBuf,
     path: PathBuf,
     stat: (u64, u64),
+    /// The file read (device, inode) before the read, where the platform
+    /// says: a file replaced under the same name is another file.
+    ident: Option<(u64, u64)>,
     page: Page,
+}
+
+impl FirstRead {
+    /// The read is still `rec`'s conversation as the board has it now
+    /// (T-1837): the record it was asked of is the session's record (a
+    /// `/clear` or a wake names another, or none for a while), and the file
+    /// read is still there, the same file, not shorter. A read that lands
+    /// late is never another conversation put back on the page.
+    pub(crate) fn still_current(&self, rec: &SessionRecord) -> bool {
+        rec.kind == self.kind
+            && rec.transcript_path.as_deref().map(Path::new) == Some(self.record.as_path())
+            && std::fs::metadata(&self.path)
+                .is_ok_and(|m| ident_of(&m) == self.ident && m.len() >= self.stat.0)
+    }
+}
+
+#[cfg(unix)]
+fn ident_of(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn ident_of(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 /// The file's (len, mtime): what moves when anything is written.
@@ -901,11 +929,12 @@ impl Transcript {
     pub(crate) fn first_read(kind: SessionKind, record: PathBuf) -> Option<FirstRead> {
         let path = mesimon_daemon::agents::transcript_file(kind, &record);
         let stat = stat_of(&path);
+        let ident = std::fs::metadata(&path).ok().and_then(|m| ident_of(&m));
         let page = read(kind, &path, Ask::default(), None)?;
         if page.rows.iter().all(|r| r.kind == RowKind::Tool) {
             return None;
         }
-        Some(FirstRead { kind, record, path, stat, page })
+        Some(FirstRead { kind, record, path, stat, ident, page })
     }
 
     /// The conversation from its first read, on the UI thread.
@@ -915,7 +944,7 @@ impl Transcript {
         person_hands: impl Into<BoardHands>,
     ) -> Self {
         let BoardHands { hands: person_hands, askers, delivered } = person_hands.into();
-        let FirstRead { kind, record, path, stat, page } = first;
+        let FirstRead { kind, record, path, stat, page, .. } = first;
         let mut t = Transcript {
             kind,
             record,

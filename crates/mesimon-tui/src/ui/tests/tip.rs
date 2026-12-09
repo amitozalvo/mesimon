@@ -1149,6 +1149,27 @@ fn a_found_key_lays_out_only_the_messages_naming_it() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+/// T-1837 review finding 5: a key the very first snapshot change takes
+/// away is compared with the board the first frame resolved against, so
+/// the message naming it is laid out again and its link goes.
+#[test]
+fn a_key_gone_in_the_first_snapshot_change_stops_linking() {
+    let (mut app, path, _) = app_logged("tip-first-gone", "It replaced T-2, long gone.");
+    let _ = render(&app, 120, 30);
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+    assert!(app.page_cursor_link().is_some(), "T-2 is walked to while live");
+    app.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL).unwrap();
+    let id = ulid_n(2);
+    let delete = mesimon_core::command::Command::DeleteTicket { id, discard_worktree: false };
+    app.client.request(delete).unwrap();
+    app.refresh().unwrap();
+    assert!(app.board.ticket(id).is_none(), "the snapshot took it away");
+    let _ = render(&app, 120, 30);
+    app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(app.page_cursor_link(), None, "T-2 is no longer walked to");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
 /// T-1584, E2 and E14: the key is asked once whatever the snapshots do,
 /// one landing between the ask and its answer included; a reconnect asks
 /// it again.
