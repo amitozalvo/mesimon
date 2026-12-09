@@ -42,7 +42,7 @@ fn shown(c: &mut TestClient, p: &mesimon_core::proposal::Proposal, revision: u64
     }
     let w = World { board: &board, machine: &machine, global: doc(&docs[0]), doc: doc(&docs[1]) };
     let plan = proposal::plan(p, &proposal::kept(p), &w);
-    proposal::shown_stamp(revision, p, &plan, &w)
+    proposal::shown_stamp(revision, p, &plan, &w, false)
 }
 
 #[test]

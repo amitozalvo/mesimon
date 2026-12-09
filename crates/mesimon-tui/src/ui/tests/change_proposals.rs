@@ -1280,13 +1280,13 @@ fn approve_names_the_screen_it_was_pressed_on() {
     assert_eq!(w[0]["review_stamp"], json!(drawn));
 }
 
-/// Review P2·8: the person's sample (a QA lane that merges by itself and
-/// three lines of rules) is taller than an 80×24 ticket page leaves the
-/// sheet, so it scrolls: it opens on the first change with the rest cued,
-/// and the cursor cannot reach Approve without the sentence saying what
-/// approving does coming into view with it.
+/// Review P2·8, pinned while the person decides whether 80×24 may scroll:
+/// the person's sample (a QA lane that merges by itself and three lines of
+/// rules) at 80×24, opened and on Approve, frame for frame. On Approve the
+/// whole sentence saying what approving does sits right above it, nothing
+/// cut between them.
 #[test]
-fn at_80x24_the_sample_scrolls_and_approve_shows_what_it_does() {
+fn the_samples_80x24_frames() {
     let b = crowned();
     let changes = [
         json!({"column":"QA","add":{"after":"REVIEW"},"set":{"train":"merge","on_merged":"DONE"}}),
@@ -1296,10 +1296,18 @@ fn at_80x24_the_sample_scrolls_and_approve_shows_what_it_does() {
     let prop = built(&b, "", &changes, "Add a QA lane that merges by itself");
     let mut p = page_for(b, &prop, "", (80, 24));
     p.enter();
-    assert!(cursor_row(&p).contains("New column QA"), "{}", p.text());
-    assert!(p.text().contains("more rows"), "{}", p.text());
+    golden_of("sample_open", &p);
     cursor_to(&mut p, "Approve");
-    let text = p.text();
-    assert!(text.contains("After approving, QA merges branches"), "{text}");
-    assert!(text.contains("❯ Approve") && text.contains("Reject"), "{text}");
+    golden_of("sample_approve", &p);
+    let rows: Vec<String> = p.lines().iter().map(|l| l.trim_end().to_string()).collect();
+    let at = rows.iter().position(|l| l.contains("❯ Approve")).expect("Approve drawn");
+    let said =
+        rows.iter().position(|l| l.contains("After approving, QA merges branches")).expect("drawn");
+    assert!(said < at, "{}", rows.join("\n"));
+    assert!(
+        rows[said..at].iter().all(|l| !l.contains("more rows")),
+        "nothing is cut between the sentence and Approve:\n{}",
+        rows.join("\n")
+    );
+    assert!(rows[said + 1].contains("asking you."), "the sentence whole:\n{}", rows.join("\n"));
 }

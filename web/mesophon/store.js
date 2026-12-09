@@ -1515,6 +1515,7 @@ export class Store {
       if (reply.result === "proposal") {
         const nextSheet = reply.sheet || {};
         this.proposals.set(key, { revision: reply.revision || 0, sheet: nextSheet });
+        if (this.proposalOpen?.hand === hand) this.pageCutProposalDiffs();
         if (this.proposalOpen?.hand === hand && this.proposalOpen.armed &&
             this.proposalOpen.armedStamp !== nextSheet.review_stamp) {
           this.proposalOpen.armed = false;
@@ -1687,6 +1688,28 @@ export class Store {
       return `The board changed since ${provider} proposed this. Reject it with a note, and ${provider} can propose again.`;
     }
     return null;
+  }
+  // The lines whose diff the answer cut, by rows or by bytes (T-1836):
+  // each is read whole by pages as the sheet arrives, however few its rows.
+  proposalCutLines(shown) {
+    return this.proposalLines(shown?.read?.sheet)
+      .filter((l) => l.doc_rev && !this.proposalDiffState(shown, this.proposalLineGroup(l)).allLoaded);
+  }
+  pageCutProposalDiffs() {
+    const shown = this.proposalShown;
+    if (!shown || !this.proposalPlain(shown.read?.sheet)) return;
+    for (const l of this.proposalCutLines(shown)) {
+      const g = this.proposalLineGroup(l);
+      if (!this.proposalDiffState(shown, g).loading) this.loadProposalDiffPages(shown, g);
+    }
+  }
+  // Why Approve waits on a diff the page does not hold whole, if it does.
+  proposalDiffWaiting(shown) {
+    const cut = this.proposalCutLines(shown);
+    if (cut.length === 0) return null;
+    return cut.some((l) => this.proposalDiffState(shown, this.proposalLineGroup(l)).loading)
+      ? "Reading the rest of the diff…"
+      : "The whole diff could not be read here: answer it on the board.";
   }
   // A CROWN.md line as the diff pages read it (`proposal_diff`).
   proposalLineGroup(l) {
@@ -1974,7 +1997,7 @@ export class Store {
     const board = this.active?.pin.board;
     if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
     const plain = this.proposalPlain(sheet);
-    if (plain && this.proposalBlocked(sheet)) return;
+    if (plain && (this.proposalBlocked(sheet) || this.proposalDiffWaiting(shown))) return;
     if (!plain && this.firstUnreadProposalGroup(shown)) return;
     if ((sheet.counts?.applied ?? 0) === 0 || (sheet.counts?.refused ?? 0) > 0) return;
     const open = shown.open;

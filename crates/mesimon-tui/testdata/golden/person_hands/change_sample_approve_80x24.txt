@@ -1,0 +1,24 @@
+ TICKET (T-3) - ♛ Run the release queue  mesimon › kanban-tui  !1
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Add a QA lane that merges by itself                              4 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎   ↑ 6 more rows
+ ▎
+ ▎   claude's rules for this board  CROWN.md ∙ 3 lines added
+ ▎       + • Send a finished ticket to QA, not DONE
+ ▎       + • Tag QA on anything touching ci/
+ ▎       + • Never merge a QA-tagged ticket yourself
+ ▎
+ ▎   After approving, QA merges branches and moves tickets to DONE without
+ ▎   asking you.
+ ▎
+ ▎ ❯ Approve
+ ▎   Reject
+ CHANGE  ↑↓ move ∙ enter approve ∙ n note ∙ esc close                    ? keys

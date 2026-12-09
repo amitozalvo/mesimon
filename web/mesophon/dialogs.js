@@ -458,6 +458,7 @@ const diffText = (t) => t.replace(/^[-*] /, "• ");
 // behind Show, then what the board will do without the person (T-1836).
 function PlainProposal({ store, shown, sheet }) {
   return html`<ul class="proposal-lines">${store.proposalLines(sheet).map((l, k) => {
+      // A short diff is drawn inline, its cut rows read in as they come.
       const long = (l.diff || []).length > SHORT_DIFF || (l.diff_total || 0) > SHORT_DIFF;
       const open = !long || store.isProposalLineShown(shown, k);
       // An opened diff reads past what the answer cut, page by page.
@@ -488,7 +489,7 @@ function PlainProposal({ store, shown, sheet }) {
 // Reject. Approve is off, with one sentence, when the board moved since.
 function PlainFooter({ store, shown, sheet, provider, busy }) {
   const { open } = shown;
-  const blocked = store.proposalBlocked(sheet, provider);
+  const blocked = store.proposalBlocked(sheet, provider) || store.proposalDiffWaiting(shown);
   return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
       const field = document.activeElement;
       if (e.target.closest("button") && field?.matches("input,textarea") &&

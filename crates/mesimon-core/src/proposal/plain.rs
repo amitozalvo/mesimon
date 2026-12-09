@@ -446,9 +446,17 @@ pub fn blocked(p: &Proposal, plan: &Plan, w: &World<'_>, who: &str) -> Option<St
 /// the grey sentences and each `CROWN.md`'s revision. The board's sheet and
 /// the phone's both send it with Approve, and the daemon approves only while
 /// its own reading gives the same, so nothing is written that the person
-/// was not shown (T-1836). The crown's provider word and team sharing, which
-/// the two clients may word differently, are left out.
-pub fn shown_stamp(revision: u64, p: &Proposal, plan: &Plan, w: &World<'_>) -> String {
+/// was not shown (T-1836). `shared` is whether the sheet said the board's
+/// people see these changes, so a board shared since it was drawn is not
+/// approved from it. The crown's provider word, which the two clients may
+/// word differently, is left out.
+pub fn shown_stamp(
+    revision: u64,
+    p: &Proposal,
+    plan: &Plan,
+    w: &World<'_>,
+    shared: bool,
+) -> String {
     let mut buf = Vec::new();
     let push = |buf: &mut Vec<u8>, s: &str| {
         buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
@@ -463,10 +471,10 @@ pub fn shown_stamp(revision: u64, p: &Proposal, plan: &Plan, w: &World<'_>) -> S
             push(&mut buf, &format!("{:?}", w.doc(scope).rev));
         }
     }
-    for l in lines(p, w, &plan.board, "", false) {
+    for l in lines(p, w, &plan.board, "", shared) {
         push(&mut buf, &format!("{}|{}|{}|{}|{:?}", l.indent, l.what, l.before, l.after, l.state));
     }
-    for n in notes(p, w, false) {
+    for n in notes(p, w, shared) {
         push(&mut buf, &n);
     }
     format!("{:016x}", crate::text::fnv1a(buf))

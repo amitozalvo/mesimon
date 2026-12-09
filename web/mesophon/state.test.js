@@ -7560,6 +7560,49 @@ test("an older host's groups read as plain lines, decided whole, and Show pages 
   assert.equal(ds.allLoaded, true);
 });
 
+test("a diff of few long rows that the answer cut is paged whole, and Approve waits for it (T-1836 review)", () => {
+  const { store } = handStore();
+  const requests = [];
+  const holder = {
+    key: "holder",
+    online: true,
+    features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
+    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+  };
+  const hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
+  const ticket = { id: "t-crown", key: "T-1", crown: true, agent: { session: "crown-s", provider: "claude", state: "idle" }, hand_board: "holder", person_hands: [hand] };
+  const board = new BoardState("t-crown");
+  board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
+  Object.assign(store, {
+    live: true, active: { pin: { board: "seat", grant: "g1" } }, board,
+    handDrafts: new Map(), proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
+  });
+  // Four 4,094-character lines replaced: eight rows, cut by bytes to the four removals.
+  const long = (c) => c.repeat(4094);
+  const all = [..."ABCD"].map((c) => ({ mark: "-", text: long(c) })).concat([..."EFGH"].map((c) => ({ mark: "+", text: long(c) })));
+  store.openProposal(ticket, "p1");
+  requests[0].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: {
+    reason: "Reword the rules", count: 1, digest: "dig-1", keep: ["d0"], review_stamp: "stamp-1", can_decide: true, arms: false,
+    counts: { applied: 1, skipped: 0, held: 0, refused: 0 }, diff_truncated: true, groups: [],
+    lines: [{ what: "claude's rules for this board", after: "CROWN.md ∙ 4 lines changed", key: "d0", doc_rev: "rev-1", diff_total: 8, diff: all.slice(0, 4) }],
+  } });
+  const page = requests.find((r) => r.body.op === "proposal_diff");
+  assert.ok(page, "the cut rows are asked for though there are only eight");
+  assert.equal(page.body.offset, 4);
+  assert.match(store.proposalDiffWaiting(store.proposalShown), /Reading the rest/);
+  store.submitProposalApply();
+  assert.ok(!requests.some((r) => r.body.op === "apply_proposal"), "no Approve on a diff known to be cut");
+  page.reply({ result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-1", key: "d0",
+    offset: 4, total: 8, rows: all.slice(4) });
+  const shown = store.proposalShown;
+  const line = store.proposalLines(shown.read.sheet)[0];
+  assert.deepEqual(store.proposalDiffState(shown, store.proposalLineGroup(line)).rows.map((r) => r.mark), ["-", "-", "-", "-", "+", "+", "+", "+"]);
+  assert.equal(store.proposalDiffWaiting(shown), null);
+  store.submitProposalApply();
+  assert.equal(requests.at(-1).body.op, "apply_proposal", "the whole diff read, one press approves");
+});
+
 test("proposal_decisions_v1 gates wire requests, routes only to the projecting holder, pages diffs contiguously, isolates notes and computes the live CROWN.md union", async () => {
   const { Connection } = await import("./connection.js");
   // 1. Connection capability negotiation: old hosts never receive unknown proposal ops or flags.
@@ -7715,42 +7758,42 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   requests[1].reply({ result: "proposal", ticket: ticket.id, hand: "p2", revision: 1, sheet: makeSheet(["doc:board"]) });
   assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true, "p1 still proposes crown:board while p2 skipped it");
 
+  // The open sheet's cut diff is read as it arrives (T-1836), contiguously from offset 2 -> 3 -> 4.
+  assert.equal(requests[2].body.op, "proposal_diff");
+  assert.equal(requests[2].body.offset, 2);
+  requests[2].reply({
+    result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-a",
+    key: "doc:board", offset: 2, total: 4, rows: [{ mark: "+", line: 3, text: "line 3" }],
+  });
+  assert.equal(requests[3].body.op, "proposal_diff");
+  assert.equal(requests[3].body.offset, 3);
+  requests[3].reply({
+    result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-a",
+    key: "doc:board", offset: 3, total: 4, rows: [{ mark: "+", line: 4, text: "line 4" }],
+  });
+
   // Skipping crown:board on p1 as well immediately clears change proposed across the union.
   store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 2 }, true);
-  assert.equal(requests[2].body.op, "proposal_skips");
-  requests[2].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["doc:board"], "rev-a", "stamp-2") });
+  assert.equal(requests[4].body.op, "proposal_skips");
+  requests[4].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["doc:board"], "rev-a", "stamp-2") });
   assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), false, "both live proposals skipped crown:board");
 
   // Keep crown:board again while skipping parent col:QA (so col:REVIEW:on_merged is blocked / needs change 1):
   // unread diff gate returns, blocking pressProposalApply until final row is seen, and sheet.keep echoes blocked child!
   store.toggleProposalSkip(ticket, "p1", { kind: "group", group: 2 }, false);
-  requests[3].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["col:QA"], "rev-a", "stamp-3") });
+  requests[5].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: makeSheet(["col:QA"], "rev-a", "stamp-3") });
   assert.equal(store.isCrownDocProposed(ticket, crownBoardRow), true);
   assert.ok(store.firstUnreadProposalGroup(store.proposalShown), "kept doc diff starts unread");
   store.pressProposalApply();
   assert.equal(store.proposalOpen.armed, false, "cannot arm Apply while kept diff is unread");
 
-  // Read diff unfolds group 2, expands CodeBox whole, and pages contiguously from offset 2 -> 3 -> 4.
+  // Read diff unfolds group 2 and asks no page again: the diff is held whole.
   store.readNextProposalDiff();
-  assert.equal(requests[4].body.op, "proposal_diff");
-  assert.equal(requests[4].body.offset, 2);
-  requests[4].reply({
-    result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-a",
-    key: "doc:board", offset: 2, total: 4, rows: [{ mark: "+", line: 3, text: "line 3" }],
-  });
-  assert.equal(requests[5].body.op, "proposal_diff");
-  assert.equal(requests[5].body.offset, 3);
-  // Before final page lands, viewport check still refuses to mark read.
+  assert.equal(requests.length, 6, "no page asked twice");
   const sig = store.proposalDiffSig(store.proposalShown, store.proposalShown.read.sheet.groups[2]);
   const fakeBody = (lastTop, lastBottom) => ({
     getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }),
     querySelectorAll: () => [{ dataset: { diffLast: sig }, getBoundingClientRect: () => ({ top: lastTop, bottom: lastBottom, height: lastBottom - lastTop }) }],
-  });
-  store.checkProposalDiffsVisible(fakeBody(120, 160));
-  assert.ok(store.firstUnreadProposalGroup(store.proposalShown), "incomplete pages cannot mark diff read");
-  requests[5].reply({
-    result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-1", doc_rev: "rev-a",
-    key: "doc:board", offset: 3, total: 4, rows: [{ mark: "+", line: 4, text: "line 4" }],
   });
   // Final row below viewport bottom (240 > 200) still does not mark read; scrolling it into view (150..185) marks read!
   store.checkProposalDiffsVisible(fakeBody(210, 240));

@@ -5340,6 +5340,55 @@ fn an_applied_column_change_publishes_the_columns_once_e26() {
     assert_eq!(queued.count(), 1, "published once");
 }
 
+/// T-1836 review: a sheet drawn while the board was private does not approve
+/// a change once the board is shared. Its stamp named the scope it showed,
+/// so the stale press publishes nothing; a sheet drawn shared approves.
+#[test]
+fn a_sheet_drawn_private_does_not_approve_a_shared_change() {
+    let mut b = Bed::owner();
+    b.d.team.sharing_on = false;
+    assert_eq!(b.d.team_setup_proposal("columns"), Ok(false));
+    let crown = ulid::Ulid::new();
+    let id = b.proposal_on(crown, serde_json::json!([{ "column": "QA", "add": {} }]));
+    let p = crate::store::proposals::read(&b.d.paths, &id).unwrap().proposal;
+    let (_, private) = b.d.proposal_sheet_for(&Principal::Local, crown, &id).unwrap();
+    assert!(!private.notes.iter().any(|n| n.contains("shared with")), "{:?}", private.notes);
+    b = b.sharing();
+    b.d.team.state.as_mut().unwrap().outbox.clear();
+    let (_, shared) = b.d.proposal_sheet_for(&Principal::Local, crown, &id).unwrap();
+    assert!(shared.notes.iter().any(|n| n.contains("shared with")), "{:?}", shared.notes);
+    assert_ne!(shared.review_stamp, private.review_stamp, "the scope shown is in the stamp");
+    let apply = |b: &mut Bed, stamp: &str| {
+        b.d.apply_proposal(
+            crown,
+            &id,
+            1,
+            &p.digest(),
+            Some(stamp),
+            p.keys(),
+            None,
+            uuid::Uuid::new_v4(),
+        )
+    };
+    let stale = apply(&mut b, &private.review_stamp);
+    assert!(
+        matches!(&stale, Response::Err { message } if message.contains("changed since it was shown")),
+        "{stale:?}"
+    );
+    assert!(b.d.board.column("QA").is_none(), "nothing written");
+    b.d.team_after_broadcast();
+    let has_qa = |b: &Bed| {
+        b.outbound(project::columns_id()).is_some_and(
+            |o| matches!(o.object, SharedObject::Columns(c) if c.names.iter().any(|n| n == "QA")),
+        )
+    };
+    assert!(!has_qa(&b), "QA is not published");
+    let fresh = apply(&mut b, &shared.review_stamp);
+    assert!(matches!(fresh, Response::HandReceipt { .. }), "{fresh:?}");
+    b.d.team_after_broadcast();
+    assert!(has_qa(&b), "approved from the shared sheet, QA goes out");
+}
+
 /// E27: on a joined board this computer does not own, a proposal changes no
 /// column, at propose time and at Apply; a viewer's board refuses outright.
 #[test]

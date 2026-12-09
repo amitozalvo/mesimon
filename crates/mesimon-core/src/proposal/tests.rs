@@ -2415,10 +2415,10 @@ fn the_two_offer_settings_read_apart_t1836() {
 fn the_shown_stamp_moves_with_a_new_columns_place() {
     let mut fx = Fx::new();
     let p = fx.proposal(json!([{ "column": "QA", "add": { "after": "REVIEW" } }]));
-    let drawn = shown_stamp(1, &p, &fx.all(&p), &fx.world());
+    let drawn = shown_stamp(1, &p, &fx.all(&p), &fx.world(), false);
     assert_eq!(
         drawn,
-        shown_stamp(1, &p, &fx.all(&p), &fx.world()),
+        shown_stamp(1, &p, &fx.all(&p), &fx.world(), false),
         "the same screen, the same stamp"
     );
     let place = |fx: &Fx| {
@@ -2428,15 +2428,15 @@ fn the_shown_stamp_moves_with_a_new_columns_place() {
     assert_eq!(place(&fx), "between REVIEW and DONE");
     fx.board.add_column("HOTFIX".into(), Some("REVIEW")).unwrap();
     assert_eq!(place(&fx), "between REVIEW and HOTFIX");
-    assert_ne!(shown_stamp(1, &p, &fx.all(&p), &fx.world()), drawn);
+    assert_ne!(shown_stamp(1, &p, &fx.all(&p), &fx.world(), false), drawn);
     // And a `CROWN.md` that came and went: shown already so, now absent.
     let mut fx = Fx::new();
     let p = fx.proposal(json!([{ "crown_doc": "board", "text": "QA rules", "base": "absent" }]));
     fx.doc = "QA rules".into();
     assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
-    let drawn = shown_stamp(1, &p, &fx.all(&p), &fx.world());
+    let drawn = shown_stamp(1, &p, &fx.all(&p), &fx.world(), false);
     fx.doc.clear();
-    assert_ne!(shown_stamp(1, &p, &fx.all(&p), &fx.world()), drawn);
+    assert_ne!(shown_stamp(1, &p, &fx.all(&p), &fx.world(), false), drawn);
 }
 
 /// What Approve writes of a tier is on the sheet: a new tier's description,

@@ -2129,6 +2129,83 @@ fn a_retry_after_a_partial_write_undoes_whole() {
     assert_eq!(board_doc(&b), None, "the first press's file goes back too");
 }
 
+fn proposals_unwritable(b: &Bed, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = b.d.paths.board_dir.join("board/proposals");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(if on { 0o555 } else { 0o755 }))
+        .unwrap();
+}
+
+/// Round 2 (c): with only `board/proposals/` unwritable at Approve, the
+/// retry finishes once it is writable again, and every answer on the way
+/// tells the truth about what is on disk: an Approve that cannot record
+/// itself writes nothing, so a Reject's "Nothing changed" holds.
+#[test]
+fn an_approve_that_cannot_record_itself_leaves_a_retry_and_a_true_reject() {
+    for then_reject in [false, true] {
+        let mut b = bed();
+        let id = b.propose(doc_and_qa())["id"].as_str().unwrap().to_string();
+        proposals_unwritable(&b, true);
+        let r = b.apply(&id, None);
+        proposals_unwritable(&b, false);
+        assert_eq!(r["resp"], "err", "{r}");
+        let on_disk = b.d.board.column("QA").is_some() || board_doc(&b).is_some();
+        if then_reject {
+            let r = b.reject(&id, 1, None);
+            assert_eq!(r["resp"], "hand_receipt", "{r}");
+            let said = b.hand(&id).responses.last().cloned().unwrap().text;
+            assert!(
+                !said.contains("Nothing changed")
+                    || (b.d.board.column("QA").is_none() && board_doc(&b).is_none()),
+                "{said}"
+            );
+            assert!(!on_disk || !said.contains("Nothing changed"), "{said}");
+        } else {
+            let r = b.apply(&id, None);
+            assert_eq!(r["resp"], "hand_receipt", "the retry finishes: {r}");
+            assert!(b.d.board.column("QA").is_some());
+            assert!(board_doc(&b).is_some());
+        }
+    }
+}
+
+/// Round 2 (d): a local Apply's operation is saved in the form builds before
+/// T-1836 saved it, so the same operation retried, by this build or by a
+/// client from before with no stamp, replays its receipt.
+#[test]
+fn a_committed_local_apply_replays_across_the_upgrade() {
+    let mut b = bed();
+    let id = b.propose(doc_and_qa())["id"].as_str().unwrap().to_string();
+    let f = b.file(&id);
+    let (digest, keep) = (f.proposal.digest(), f.proposal.keys());
+    let operation = Uuid::new_v4();
+    let stamp = b.stamp(&id);
+    let send = |b: &mut Bed, review_stamp: Option<String>| {
+        b.local(Command::ApplyProposal {
+            ticket: b.crown,
+            hand: id.clone(),
+            revision: 1,
+            digest: digest.clone(),
+            review_stamp,
+            keep: keep.clone(),
+            note: None,
+            operation,
+        })
+    };
+    let first = send(&mut b, stamp.clone());
+    assert_eq!(first["resp"], "hand_receipt", "{first}");
+    let saved = b.hand(&id).operations.iter().find(|o| o.operation == operation).cloned().unwrap();
+    assert_eq!(
+        saved.request,
+        json!(["apply", id, 1, digest, keep, null]).to_string(),
+        "the request as an earlier build wrote it"
+    );
+    for retry in [stamp, None] {
+        let again = send(&mut b, retry);
+        assert_eq!(again, first, "the saved receipt, not a second write");
+    }
+}
+
 /// Review P1·4: Undo never takes away a column the person edited after
 /// approving: it stays, with their edit, and the crown is told which.
 #[test]

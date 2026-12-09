@@ -834,8 +834,10 @@ impl Daemon {
                 json!(["apply", origin, hand, revision, digest, expected_review_stamp, keep, note])
                     .to_string()
             }
-            None => json!(["apply", hand, revision, digest, expected_review_stamp, keep, note])
-                .to_string(),
+            // The stamp checks what was shown and writes nothing, so a local
+            // operation's input is as before T-1836: its retry, one saved by
+            // an earlier build included, replays its receipt (T-1836 review).
+            None => json!(["apply", hand, revision, digest, keep, note]).to_string(),
         };
         if let Some(t) = self.board.ticket(ticket) {
             if let Some(r) = person_hands::answers::replay(&t.person_hands(), operation, &request) {
@@ -872,7 +874,8 @@ impl Daemon {
         // Approve writes only what its screen showed (T-1836): a client
         // that names no screen is from before, and reads it again first.
         let Some(want_stamp) = expected_review_stamp else { return error(REOPEN) };
-        if proposal::shown_stamp(revision, &p, &plan, &world) != want_stamp {
+        let shared = self.team_setup_proposal("columns").unwrap_or(false);
+        if proposal::shown_stamp(revision, &p, &plan, &world, shared) != want_stamp {
             return error(CHANGED);
         }
         if !plan.stands() {
@@ -934,11 +937,29 @@ impl Daemon {
             Err(e) => return error(e.to_string()),
         };
         let applied = plan.applied();
+        // Saved before anything is written (T-1836): the pre-images, and
+        // what this press is about to write counted as the proposal's, so a
+        // write that lands and an outcome that cannot then be saved still
+        // leave a retry and a Reject that know it. Where it cannot be saved,
+        // nothing is written.
+        let mut ahead = file.clone();
+        ahead.outcome = None;
+        let mut claimed = earlier.clone();
+        claimed.extend(only(|v| matches!(v, Verdict::Apply)));
+        claimed.sort_unstable();
+        claimed.dedup();
+        ahead.proposal.landed = claimed;
+        if let Err(e) = files::write(&self.paths, &ahead) {
+            return error(format!(
+                "the proposal could not be saved, so nothing was written: {e:#}"
+            ));
+        }
         let mut landed = Vec::new();
         if let Err(message) = self.write_plan(by, &p, plan, Road::Apply, &mut landed) {
             // What landed is the proposal's from now on (T-1836): the next
-            // press finds it already so, Undo and Reject put it back.
-            if !landed.is_empty() {
+            // press finds it already so, Undo and Reject put it back. The
+            // save ahead claimed the whole press; this narrows it.
+            {
                 let mut all = earlier;
                 all.extend(landed);
                 all.sort_unstable();
@@ -1508,7 +1529,7 @@ impl Daemon {
         let plan = proposal::plan(p, &keep, &w);
         let notes = proposal::notes(p, &w, shared);
         let blocked = proposal::blocked(p, &plan, &w, who);
-        let review_stamp = proposal::shown_stamp(revision, p, &plan, &w);
+        let review_stamp = proposal::shown_stamp(revision, p, &plan, &w, shared);
         let mut counts = ProposalCounts::default();
         for v in &plan.verdicts {
             match v {

@@ -62523,3 +62523,39 @@ is left as it is and named: "QA was edited since you approved".
   column is named as left.
 - A stamp from the local client alone: the paired sheet had one already, so both now share
   `shown_stamp` and the daemon's `compute_review_stamp` is gone.
+
+## Setup proposals, second review round: sharing in the stamp, cut diffs paged, the save before the write, replay across the upgrade (T-1836, 2026-12-09)
+
+**The stamp names the sharing scope shown.** `shown_stamp` takes `shared`, the flag each
+client words the sheet with (the board's `proposal_shared`, the daemon's `team_setup_proposal`).
+A sheet drawn while the board was private does not approve once it is shared, so a stale press
+publishes nothing. When the two clients read sharing differently, Approve is refused, never
+published.
+
+**Every cut diff is paged.** The 48 KiB trimmer halves the diff with the most rows, so four
+4,094-character lines are cut to four rows of eight. The page used to judge a diff complete by
+its row count. Now it reads every line whose diff holds fewer rows than `diff_total` by
+`proposal_diff` as the sheet arrives (`pageCutProposalDiffs`). Approve waits with "Reading the
+rest of the diff…", or with "The whole diff could not be read here: answer it on the board."
+
+**Saved before it writes.** Approve saves the proposal's file before writing anything: the
+pre-images, plus every change it is about to write counted as `landed`. If that save fails
+(`board/proposals/` unwritable), nothing is written and the answer says so. A press that stops
+partway still narrows `landed` to what landed. A press that writes everything and then cannot
+save its outcome leaves a retry that finds its own column already so and finishes, and a Reject
+that puts back what is there.
+
+**Replay across the upgrade.** A local Apply's operation signature is again
+`["apply", hand, revision, digest, keep, note]`, without the stamp. The stamp checks what was
+shown and writes nothing. A committed operation retried with or without a stamp, including one
+saved by a build before T-1836, returns its receipt.
+
+**80×24 is pinned, not changed.** The person is deciding whether that screen may scroll.
+`the_samples_80x24_frames` holds both frames as goldens and checks that the whole "After
+approving…" sentence sits directly above Approve.
+
+**Left for a follow-up** (gaps in the engine that predate this branch):
+- A renewed hand after a partial write loses the landed pre-images.
+- A person's edit after a partial write still gets "put back / Undone 0 of 1".
+- Undo removes a column the person moved after approving.
+- An approval from before T-1836 has no saved image, so its Undo is unguarded.

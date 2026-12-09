@@ -151,7 +151,7 @@ impl App {
         c.notes = proposal::notes(p, &w, shared);
         let waiting = c.pending.iter().any(|w| *w);
         c.blocked = if waiting { None } else { proposal::blocked(p, &c.plan, &w, who) };
-        c.stamp = proposal::shown_stamp(c.revision, p, &c.plan, &w);
+        c.stamp = proposal::shown_stamp(c.revision, p, &c.plan, &w, shared);
     }
 
     /// The plan again, on the board as it is now.
