@@ -404,10 +404,15 @@ fn place(
     let shapes: [Vec<(String, Row)>; 3] = [
         titled(wrap(title, words_w, 2)).into_iter().chain([column.clone()]).collect(),
         titled(vec![crate::text::truncate(title, words_w)]).into_iter().chain([column]).collect(),
-        titled(vec![format!(
-            "{} ∙ {meta}",
-            crate::text::truncate(title, words_w.saturating_sub(meta.width() + 3).max(1))
-        )]),
+        // One row: the title as far as it fits beside ` ∙ ` and the
+        // column, and where even a letter of it does not, the column alone
+        // (T-1834 review: a cut title's `~` pushed the tier past the edge).
+        if meta.width() + 4 <= words_w {
+            let head = crate::text::truncate(title, words_w - meta.width() - 3);
+            titled(vec![format!("{head} ∙ {meta}")])
+        } else {
+            vec![(format!("{first}{meta}"), Row::Meta)]
+        },
     ];
     let mut tip = place_rows(area, a, keys, max_w, shapes)?;
     tip.mark = glyph.map(|(_, style)| style);
@@ -798,6 +803,47 @@ mod tests {
         let tip = place(roomy, a, "A title", "TODO", None, None).unwrap();
         let rows: Vec<&str> = tip.rows.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!((rows, tip.mark), (vec!["A title", "TODO"], None));
+    }
+
+    /// The one-row tip never runs past its box (T-1834 review): a column
+    /// with its tier that leaves no room for a letter of the title beside
+    /// it stands alone after the glyph, whole; with room, the title is cut
+    /// to fit and the row is exactly as wide as the words inside.
+    #[test]
+    fn a_one_row_tip_keeps_its_column_whole_inside_the_box() {
+        let ink = Style::default().fg(Color::Red);
+        let one_row = Rect { x: 0, y: 0, width: 80, height: 7 };
+        let a = anchor_at(10, 15, 3);
+        let title = "Long title that needs truncation";
+        let text_w = (MAX_W - 4) as usize;
+        for glyph in [Some(('⠋', ink)), None] {
+            let lead = if glyph.is_some() { 2 } else { 0 };
+            // 45 to 46 cells of column: no room for ` ∙ ` and a letter.
+            for meta in [
+                "WAITING FOR REVIEW for 15d ∙ claude-opus-high",
+                "WAITING FOR REVIEWS for 15d ∙ claude-opus-high",
+            ] {
+                let tip = place(one_row, a, title, meta, glyph, None).unwrap();
+                assert_eq!(tip.rows.len(), 1);
+                let (row, _) = &tip.rows[0];
+                assert!(row.width() <= text_w, "{row:?} is {} cells", row.width());
+                assert!(row.ends_with(&crate::text::truncate(meta, text_w - lead)), "{row:?}");
+            }
+            // Room for the title's head: cut with `~`, the column whole.
+            let tip =
+                place(one_row, a, title, "IN PROGRESS for 15d ∙ carbon", glyph, None).unwrap();
+            let (row, _) = &tip.rows[0];
+            assert!(
+                row.width() <= text_w && row.ends_with(" ∙ IN PROGRESS for 15d ∙ carbon"),
+                "{row:?}"
+            );
+        }
+        // A narrow surface: the column alone, cut with its own `~`.
+        let narrow = Rect { x: 0, y: 0, width: 24, height: 7 };
+        let tip = place(narrow, a, title, "IN PROGRESS for 15d ∙ opus", Some(('⠋', ink)), None);
+        let (row, _) = &tip.unwrap().rows[0];
+        assert_eq!(row.as_str(), "⠋ IN PROGRESS for 1~");
+        assert!(row.width() <= 20);
     }
 
     /// Walked and hung above, the notch is in the keys' edge: a short

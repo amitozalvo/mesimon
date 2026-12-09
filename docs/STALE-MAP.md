@@ -62401,3 +62401,13 @@ unchanged; no golden moved (each golden tip names an agentless ticket).
 tip but asked for the card's order, so the glyph went before the title. Naming the seat's launch
 tier (`session_tier_word`): it is None for a built-in, so the default seat would show no tier,
 and the table row already names the ticket's.
+
+**Carbon's review of `699eb2f3..b6400559` (HOLD), all three taken.** An archived ticket the
+board holds (a laid-in archive, a kept pane) drew a glyph, even a woken snooze's `!`, over an
+indented `archived`: `board::ticket_glyph` now skips archived tickets as `ticket_tip` does
+(`an_archived_ticket_on_the_board_tips_no_glyph`). The one-row shape cut the title to `~` even
+with no room for it, so a column with a long tier ran up to four cells past the box and lost the
+tier's tail with no `~`: it now keeps the title only where `meta + 4` fits, else the glyph and
+the column alone (`a_one_row_tip_keeps_its_column_whole_inside_the_box`). The hover test now
+gives T-5 a board tier named `op\u{7}us`, so it tells a tier from the provider and proves the
+scrub. Each test failed with its fix taken out (the tier one with the provider's word put back).

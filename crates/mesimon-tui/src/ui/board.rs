@@ -162,9 +162,11 @@ fn ticket_sessions(app: &App, ticket: ulid::Ulid) -> Vec<&SessionRecord> {
 
 /// The state glyph a ticket's card wears now, for a ticket key's tip
 /// (T-1834): `card::state_glyph` on what the board's card reads, drawn as a
-/// resting card (not the cursor's, not a move's trail).
+/// resting card (not the cursor's, not a move's trail). None for an
+/// archived ticket the board holds (a laid-in archive, a kept pane): it has
+/// no card, and its tip says `archived` as `App::ticket_tip` does.
 pub(super) fn ticket_glyph(app: &App, id: ulid::Ulid) -> Option<(char, crate::glyphs::Register)> {
-    let t = app.board.ticket(id)?;
+    let t = app.board.ticket(id).filter(|t| !t.is_archived())?;
     let crown_wake = app.board.crown_wake_notice.is_some() && app.board.is_crowned(id);
     card::state_glyph(
         t,

@@ -411,6 +411,44 @@ fn a_tip_on_every_profile_keeps_the_colour_laws() {
     }
 }
 
+/// T-1834 review: an archived ticket the board holds (a laid-in archive,
+/// a kept pane) has no card, so its tip wears no glyph, not even a woken
+/// snooze's or a waiting session's needs-you `!`: its title and `archived`
+/// as they were, unindented, and no cell in the saturated colour.
+#[test]
+fn an_archived_ticket_on_the_board_tips_no_glyph() {
+    let (mut app, path) = app_saying("tip-archived-woke", "It replaced T-7, long gone.");
+    let mut t7 = fixture_archived().tickets.into_iter().find(|t| t.id == ulid_n(7)).unwrap();
+    t7.woke_at = Some("@100".into());
+    let board = std::sync::Arc::make_mut(&mut app.board);
+    board.tickets.push(t7);
+    let mut waiting = session(
+        72,
+        ulid_n(7),
+        SessionKind::Claude,
+        SessionState::RequiresAction { reason: Reason::Permission },
+    );
+    waiting.waiting_since = Some(1);
+    board.sessions.push(waiting);
+    app.page_messages.borrow_mut().clear();
+    app.page_composed.borrow_mut().clear();
+    let lines = render(&app, 120, 30);
+    let (kx, ky) = spot(&lines, "T-7,");
+    app.pointer.set(Some((kx, ky)));
+    let buf = risen(&mut app, 120, 30);
+    let lines = lines_of(&buf);
+    let text = lines.join("\n");
+    assert!(text.contains("│ Painted accent bar"), "{text}");
+    assert!(text.contains("│ archived "), "unindented, no tier\n{text}");
+    let (tx, ty) = spot(&lines, "Painted accent bar");
+    for y in ty - 1..ty + 3 {
+        for x in tx.saturating_sub(4)..tx + 30 {
+            assert_ne!(buf[(x, y)].fg, app.theme.attn, "a saturated cell at {x},{y}\n{text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
 /// T-1834: the tip names the state glyph its ticket's card wears, before
 /// the title in the card's own ink as the card draws it, the column row
 /// standing in under the title's words, and the tier its agent runs on. A
@@ -421,7 +459,20 @@ fn a_tip_names_the_cards_glyph_and_tier() {
     use crate::glyphs::Register;
     let words = "Compare T-4, T-5, T-6 and T-1, as measured.";
     for waiting in [false, true] {
-        let (mut app, path) = app_said_on(fixture(waiting), "tip-glyph", words);
+        // T-5 runs on a board tier of its own, named unlike its provider,
+        // a control in its name (T-1834 review): the tip names the tier,
+        // scrubbed.
+        let mut b = fixture(waiting);
+        b.tiers.push(mesimon_core::tier::Tier {
+            id: "01OPUS".into(),
+            name: "op\u{7}us".into(),
+            provider: mesimon_core::board::AgentProvider::ClaudeCode,
+            model: "opus".into(),
+            effort: mesimon_core::tier::Effort::High,
+            description: String::new(),
+        });
+        b.tickets.iter_mut().find(|t| t.id == ulid_n(5)).unwrap().tier = Some("01OPUS".into());
+        let (mut app, path) = app_said_on(b, "tip-glyph", words);
         // The title row, the column row and the title row's first cell.
         let tip_rows = |app: &mut App, key: &str| {
             // Each tip rises from its own first frame.
@@ -461,7 +512,8 @@ fn a_tip_names_the_cards_glyph_and_tier() {
         assert_eq!(glyph.symbol(), "✓", "{text}");
         assert_eq!(glyph.fg, ink(&app, Register::Grey), "{text}");
         assert!(title.contains("│ ✓ Grapheme truncation"), "{title}");
-        assert!(column.contains("│   REVIEW") && column.contains(" ∙ claude "), "{column}");
+        assert!(column.contains("│   REVIEW") && column.contains(" ∙ opus "), "{column}");
+        assert!(!column.contains("claude") && !column.contains('\u{7}'), "{column}");
         // Failed: the card's `x` in its error ink.
         let (title, _, glyph, text) = tip_rows(&mut app, "T-6 and");
         assert_eq!(glyph.symbol(), "x", "{text}");
