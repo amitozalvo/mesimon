@@ -21,6 +21,11 @@ fn app_saying(name: &str, words: &str) -> (App, std::path::PathBuf) {
 
 /// As `app_saying`, the agent's words ending with `words`.
 fn app_said(name: &str, words: &str) -> (App, std::path::PathBuf) {
+    app_said_on(fixture_archived(), name, words)
+}
+
+/// As `app_said`, on `b`.
+fn app_said_on(mut b: Board, name: &str, words: &str) -> (App, std::path::PathBuf) {
     let lines = [
         user_line("Where did the order come from?"),
         said_line("The research is at https://mesimon.dev/research for the long version."),
@@ -29,7 +34,6 @@ fn app_said(name: &str, words: &str) -> (App, std::path::PathBuf) {
     ];
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let path = write_transcript(name, &jsonl);
-    let mut b = fixture_archived();
     attach_transcript(&mut b, &path);
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
@@ -403,6 +407,66 @@ fn a_tip_on_every_profile_keeps_the_colour_laws() {
         assert_eq!(shadowed && app.theme.tip_shadow().is_some(), has_shadow, "{profile:?}");
         assert_eq!(app.theme.tip_shadow().is_some(), has_shadow, "{profile:?}");
         let _ = ty;
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+}
+
+/// T-1834: the tip names the state glyph its ticket's card wears, before
+/// the column in the card's own ink, and the tier its agent runs on. A
+/// ticket with no agent names neither; needs-you's `!` is the one cell in
+/// the saturated colour, as on its card.
+#[test]
+fn a_tip_names_the_cards_glyph_and_tier() {
+    use crate::glyphs::Register;
+    let words = "Compare T-4, T-5, T-6 and T-1, as measured.";
+    for waiting in [false, true] {
+        let (mut app, path) = app_said_on(fixture(waiting), "tip-glyph", words);
+        let tip_row = |app: &mut App, key: &str| {
+            // Each tip rises from its own first frame.
+            app.now = || 1_000_000;
+            let lines = render(app, 120, 30);
+            let (kx, ky) = spot(&lines, key);
+            app.pointer.set(Some((kx, ky)));
+            let buf = risen(app, 120, 30);
+            let lines = lines_of(&buf);
+            // The column row: the box's last row of words, over its edge,
+            // whichever way the box hangs.
+            let y = lines
+                .iter()
+                .position(|l| l.contains("^click open"))
+                .unwrap_or_else(|| panic!("{key}: no tip\n{}", lines.join("\n")))
+                as u16
+                - 1;
+            let _ = ky;
+            let row = lines[y as usize].clone();
+            let x = row[..row.find("│ ").expect("the frame")].width() as u16 + 2;
+            (row, buf[(x, y)].clone(), lines.join("\n"))
+        };
+        let ink = |app: &App, reg| super::super::card::register_style(&app.theme, reg).fg.unwrap();
+        // Working: the card's spinner, grey, then the column and the tier.
+        let (row, glyph, text) = tip_row(&mut app, "T-4,");
+        if waiting {
+            assert_eq!(glyph.symbol(), "!", "{text}");
+            assert_eq!(glyph.fg, app.theme.attn, "needs-you's own ink\n{text}");
+        } else {
+            assert!("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(glyph.symbol()), "{text}");
+            assert_eq!(glyph.fg, ink(&app, Register::Grey), "{text}");
+        }
+        assert!(row.contains(" IN PROGRESS") && row.contains(" ∙ claude "), "{row}");
+        // Finished and seen: the thin check, grey, as its resting card.
+        let (row, glyph, text) = tip_row(&mut app, "T-5,");
+        assert_eq!(glyph.symbol(), "✓", "{text}");
+        assert_eq!(glyph.fg, ink(&app, Register::Grey), "{text}");
+        assert!(row.contains("✓ REVIEW") && row.contains(" ∙ claude "), "{row}");
+        // Failed: the card's `x` in its error ink.
+        let (row, glyph, text) = tip_row(&mut app, "T-6 and");
+        assert_eq!(glyph.symbol(), "x", "{text}");
+        assert_eq!(glyph.fg, ink(&app, Register::Err), "{text}");
+        assert!(row.contains("x REVIEW"), "{row}");
+        // No agent: the column alone, no glyph and no tier.
+        let (row, glyph, text) = tip_row(&mut app, "T-1,");
+        assert_eq!(glyph.symbol(), "T", "the column opens the row\n{text}");
+        assert!(row.contains("│ TODO") && !row.contains('∙'), "{row}");
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 }
@@ -1045,7 +1109,8 @@ fn the_board_wins_over_the_key_cache() {
     assert!(!app.key_cache.contains_key("T-7"), "the board's to say");
     let text = point(&app, "T-7,", 0).join("\n");
     assert!(text.contains("│ Painted accent bar"), "{text}");
-    assert!(text.contains("│ DONE") && !text.contains("│ archived"), "{text}");
+    // A sleeping shell, no agent: its card's `z`, and no tier (T-1834).
+    assert!(text.contains("│ z DONE") && !text.contains("│ archived"), "{text}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 

@@ -585,7 +585,8 @@ fn parked_reviewer_age_on_the_card_page_search_and_tip() {
     app.board_mut().sessions[0].set_state(SessionState::Spawning);
     let awake = card(&app);
     assert!(awake.contains("now"), "{awake}");
-    assert_eq!(app.ticket_tip(id).unwrap().1, "CROWN WORK just now");
+    // The tip names the tier its agent runs on after the column (T-1834).
+    assert_eq!(app.ticket_tip(id).unwrap().1, "CROWN WORK just now ∙ claude");
     app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
     assert!(render(&app, 120, 30).iter().any(|row| row.contains("CROWN WORK just now")));
     app.screen = Screen::Board;

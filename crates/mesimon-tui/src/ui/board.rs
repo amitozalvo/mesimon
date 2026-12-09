@@ -160,6 +160,26 @@ fn ticket_sessions(app: &App, ticket: ulid::Ulid) -> Vec<&SessionRecord> {
     sessions
 }
 
+/// The state glyph a ticket's card wears now, for a ticket key's tip
+/// (T-1834): `card::state_glyph` on what the board's card reads, drawn as a
+/// resting card (not the cursor's, not a move's trail).
+pub(super) fn ticket_glyph(app: &App, id: ulid::Ulid) -> Option<(char, crate::glyphs::Register)> {
+    let t = app.board.ticket(id)?;
+    let crown_wake = app.board.crown_wake_notice.is_some() && app.board.is_crowned(id);
+    card::state_glyph(
+        t,
+        &ticket_sessions(app, id),
+        app.terminal_busy(id),
+        app.wt_item(id),
+        crown_wake,
+        &app.proposals.elsewhere,
+        app.spoke_unseen(id),
+        app.owed(id),
+        app.theme.glyph_tier(),
+        app.spin_frame(),
+    )
+}
+
 /// One card's rows, in display order, and what the column needs to know
 /// about them.
 struct Group {

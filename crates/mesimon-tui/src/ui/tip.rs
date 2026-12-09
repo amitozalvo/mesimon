@@ -2,7 +2,8 @@
 //! ^n ^p should reveal it like a tooltip"; then "the tooltip needs to be
 //! very distinctive"). Walked to with `^n ^p`, or under the pointer, a key
 //! that names another ticket on the board hangs a small box with that
-//! ticket's title and its column.
+//! ticket's title and its column, the state glyph its card wears before
+//! the column in the card's own ink (T-1834), and the tier it runs on.
 //!
 //! It is drawn last over the finished frame, so no hint is scraped from it,
 //! no spot is recorded on it and no selection copies it. Its look:
@@ -100,9 +101,11 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
         walked: anchor.walked,
     }));
     let chosen = match target {
-        LinkTarget::Ticket(ticket) => app
-            .ticket_tip(ticket)
-            .and_then(|(title, meta)| place(area.rect, anchor, &title, &meta, Some(edge))),
+        LinkTarget::Ticket(ticket) => app.ticket_tip(ticket).and_then(|(title, meta)| {
+            let glyph = super::board::ticket_glyph(app, ticket)
+                .map(|(g, reg)| (g, super::card::register_style(&app.theme, reg)));
+            place(area.rect, anchor, &title, &meta, glyph, Some(edge))
+        }),
         LinkTarget::UnresolvedPr { ref spelling, reason } => {
             place_pr(area.rect, anchor, None, "", spelling, reason.words(), "")
         }
@@ -349,6 +352,9 @@ struct Tip {
     below: bool,
     notch: u16,
     rows: Vec<(String, Row)>,
+    /// The state glyph (T-1834): its row, its cell among the row's words,
+    /// and the card's ink for it.
+    mark: Option<(usize, usize, Style)>,
     /// The surface's words: the shadow is cut to them.
     area: Rect,
 }
@@ -364,14 +370,26 @@ enum Row {
 /// fits, below the key first, then above it. Fullest is the title on up to
 /// two rows over the column row; then the title on one; then one row,
 /// `title ∙ COLUMN`. A surface with no room for even that, or too narrow
-/// for a frame and a few letters, hangs none.
-fn place(area: Rect, a: Anchor, title: &str, meta: &str, keys: Option<&str>) -> Option<Tip> {
+/// for a frame and a few letters, hangs none. `glyph` (T-1834) leads the
+/// column, in its own ink: `⠋ IN PROGRESS 4m ∙ opus`.
+fn place(
+    area: Rect,
+    a: Anchor,
+    title: &str,
+    meta: &str,
+    glyph: Option<(char, Style)>,
+    keys: Option<&str>,
+) -> Option<Tip> {
     let max_w = MAX_W.min(area.width);
     if max_w < MIN_W {
         return None;
     }
     let text_w = (max_w - 4) as usize;
-    let meta = crate::text::truncate(meta, text_w);
+    let meta = match glyph {
+        Some((g, _)) => format!("{g} {meta}"),
+        None => meta.to_string(),
+    };
+    let meta = crate::text::truncate(&meta, text_w);
     let shapes: [Vec<(String, Row)>; 3] = [
         wrap(title, text_w, 2)
             .into_iter()
@@ -387,7 +405,15 @@ fn place(area: Rect, a: Anchor, title: &str, meta: &str, keys: Option<&str>) -> 
             Row::Title,
         )],
     ];
-    place_rows(area, a, keys, max_w, shapes)
+    let mut tip = place_rows(area, a, keys, max_w, shapes)?;
+    // The glyph opens the column's words: on the last row, after the
+    // title and its ` ∙ ` where they share one.
+    tip.mark = glyph.map(|(_, style)| {
+        let last = tip.rows.len() - 1;
+        let col = if tip.rows.len() == 1 { tip.rows[0].0.width() - meta.width() } else { 0 };
+        (last, col, style)
+    });
+    Some(tip)
 }
 
 fn place_pr(
@@ -472,7 +498,7 @@ fn place_rows(
         let y = if below { a.y + 1 } else { a.y - h };
         let notch = mid.clamp(x + 1, x + w - 2);
         let rect = Rect { x, y, width: w, height: h };
-        return Some(Tip { rect, below, notch, rows, area });
+        return Some(Tip { rect, below, notch, rows, mark: None, area });
     }
     None
 }
@@ -641,9 +667,13 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, keys: Option<&str>, rise: f32) {
             if gw == 0 || cx + gw > x + w - 2 {
                 break;
             }
+            let at = (cx - x - 2) as usize;
             let style = match row {
+                _ if tip.mark.is_some_and(|(r, c, _)| r == i && c == at) => {
+                    tip.mark.expect("checked").2
+                }
                 Row::Title => theme.tip_title(),
-                Row::Mixed(n) if ((cx - x - 2) as usize) < *n => theme.tip_title(),
+                Row::Mixed(n) if at < *n => theme.tip_title(),
                 Row::Meta | Row::Mixed(_) => theme.tip_meta(),
             };
             put(buf, cx, cy, grapheme, style);
@@ -717,7 +747,7 @@ mod tests {
     }
 
     fn place_w(area: Rect, a: Anchor, title: &str, meta: &str) -> Option<Tip> {
-        place(area, a, title, meta, None)
+        place(area, a, title, meta, None, None)
     }
 
     fn anchor_at(x0: u16, x1: u16, y: u16) -> Anchor {
@@ -748,6 +778,26 @@ mod tests {
         assert_eq!(place_w(thin, anchor_at(1, 5, 2), "A title", "DONE"), None);
     }
 
+    /// The state glyph (T-1834) opens the column's words, in its own ink:
+    /// the first cell of the column row, or after ` ∙ ` on a one-row tip.
+    #[test]
+    fn the_glyph_leads_the_column_on_every_shape() {
+        let ink = Style::default().fg(Color::Red);
+        let a = anchor_at(10, 15, 2);
+        let roomy = Rect { x: 0, y: 0, width: 80, height: 20 };
+        let tip = place(roomy, a, "A title", "DONE ∙ opus", Some(('!', ink)), None).unwrap();
+        assert_eq!(tip.rows[1].0, "! DONE ∙ opus");
+        assert_eq!(tip.mark, Some((1, 0, ink)));
+        let short = Rect { x: 0, y: 0, width: 80, height: 7 };
+        let tip = place(short, anchor_at(10, 15, 3), "A title", "DONE", Some(('!', ink)), None);
+        let tip = tip.unwrap();
+        assert_eq!(tip.rows, vec![("A title ∙ ! DONE".to_string(), Row::Title)]);
+        assert_eq!(tip.mark, Some((0, "A title ∙ ".width(), ink)));
+        // No glyph, no mark, and the column as it was.
+        let tip = place(roomy, a, "A title", "TODO", None, None).unwrap();
+        assert_eq!((tip.rows[1].0.as_str(), tip.mark), ("TODO", None));
+    }
+
     /// Walked and hung above, the notch is in the keys' edge: a short
     /// title's box is widened until ` enter open ` stands clear of it.
     #[test]
@@ -755,7 +805,7 @@ mod tests {
         let area = Rect { x: 0, y: 0, width: 120, height: 20 };
         let a = anchor_at(30, 32, 19);
         for keys in [KEYS, CLICK_KEYS] {
-            let tip = place(area, a, "T", "TODO for 2d", Some(keys)).unwrap();
+            let tip = place(area, a, "T", "TODO for 2d", None, Some(keys)).unwrap();
             assert!(!tip.below);
             let edge = keys.width() as u16;
             let at = keys_at(tip.rect.x, tip.rect.width, Some(tip.notch), edge);
@@ -764,7 +814,7 @@ mod tests {
             assert!(tip.notch + 2 <= s || s + seg < tip.notch, "{tip:?} keys at {s}");
             assert_eq!(tip.notch, 31, "over the key");
             // With no keys the box keeps its own width.
-            let plain = place(area, a, "T", "TODO for 2d", None).unwrap();
+            let plain = place(area, a, "T", "TODO for 2d", None, None).unwrap();
             assert!(plain.rect.width <= tip.rect.width);
         }
     }
@@ -775,7 +825,8 @@ mod tests {
     fn a_walked_tip_below_has_room_for_its_keys() {
         let area = Rect { x: 0, y: 0, width: 120, height: 20 };
         for keys in [KEYS, CLICK_KEYS] {
-            let tip = place(area, anchor_at(30, 32, 2), "T", "TODO for 2d", Some(keys)).unwrap();
+            let tip =
+                place(area, anchor_at(30, 32, 2), "T", "TODO for 2d", None, Some(keys)).unwrap();
             assert!(tip.below);
             let edge = keys.width() as u16;
             assert!(keys_at(tip.rect.x, tip.rect.width, None, edge).is_some(), "{tip:?}");

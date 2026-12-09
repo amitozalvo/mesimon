@@ -605,6 +605,75 @@ pub(super) fn interrupt_ink(theme: &Theme) -> Style {
     theme.err_text().add_modifier(Modifier::BOLD)
 }
 
+/// The card's state glyph (T-1834: and a ticket key's tip, which names the
+/// same mark): the needs-you producers over the sessions' own glyph, the
+/// done mark's decay once seen and the owed mark over a still slot.
+/// `crown_wake` is a crowned ticket's undelivered wake notice; `unseen` is
+/// false for the cursor card and the move ghost, whose ticket is being
+/// acked as it is drawn.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn state_glyph(
+    ticket: &Ticket,
+    sessions: &[&SessionRecord],
+    terminal_busy: bool,
+    wt: Option<&mesimon_core::command::WorktreeItem>,
+    crown_wake: bool,
+    elsewhere: &std::collections::HashSet<String>,
+    unseen: bool,
+    owed: bool,
+    tier: glyphs::Tier,
+    spin: usize,
+) -> Option<(char, Register)> {
+    // A ticket back from a snooze that asked to be lit (T-74), or one whose
+    // agent raised its hand (T-107), wears the needs-you mark with no
+    // session state behind it — the two ticket-level producers of the
+    // saturated colour. It outranks the sessions' glyph the way a waiting
+    // session outranks a working one: someone asked to be told. A raised
+    // hand therefore covers the spinner while its agent works on, which is
+    // right — the question is owed whatever the pane is doing, and the
+    // ticket page still says what the session is at.
+    // Words a launch never delivered (T-570) are the third: the agent sits
+    // at an empty prompt and the person is the only way forward.
+    let glyph = if crown_wake
+        || ticket.is_woke()
+        || ticket.hand_raised_by(|h| here(h, elsewhere))
+        || is_unsent(sessions)
+        || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())
+    {
+        Some(('!', Register::Attn))
+    } else {
+        glyphs::card_glyph(sessions, terminal_busy, tier, spin).or_else(|| {
+            let launching = wt.is_some_and(mesimon_core::command::WorktreeItem::making);
+            launching.then(|| (glyphs::launching(tier, spin), Register::Grey))
+        })
+    };
+    // The done mark decays once seen (T-173, the D19 decay 06 §3.6 parked
+    // for M6): while the reply it stands for is one the cursor has not been
+    // on the card for it is the HEAVY check in the calm register, and the
+    // moment it has it is the thin check on the grey ramp — shape and
+    // loudness both step down (author 2026-09-04: "play with the glyph
+    // itself"). `Calm` was always defined as "done-UNSEEN"; this is the half
+    // that makes the word true. No cell is spent: a `◊` beside the title
+    // shipped for an hour and was cut ("too big, and with the worktree mark
+    // it takes too much space"). The caller passes `unseen` false for the
+    // cursor card and the move ghost, whose ticket is being acked as it is
+    // drawn.
+    let glyph = match glyph {
+        Some((_, Register::Calm)) if unseen => Some((glyphs::done_unread(tier), Register::Calm)),
+        Some((g, Register::Calm)) => Some((g, Register::Grey)),
+        other => other,
+    };
+    // Mesimon owes this ticket an action — a queued ask, a train merge or
+    // rebase ask (2026-09-04) — and the card says so on every card, not only
+    // the cursor's: the slow owed mark over a still or empty glyph slot,
+    // never over a moving or a loud one (`glyphs::queued_over`).
+    if owed {
+        glyphs::queued_over(glyph, tier, spin)
+    } else {
+        glyph
+    }
+}
+
 pub(super) fn register_style(theme: &Theme, reg: Register) -> Style {
     match reg {
         Register::Attn => theme.attn_text(),
@@ -891,54 +960,22 @@ pub(super) fn render(
     // in-flight binding IS a parked spawn, and nothing else queues one. So
     // the card carries the same slow arc it will carry a moment later, and
     // Shift+Enter is answered on the frame after the press either way.
-    // A ticket back from a snooze that asked to be lit (T-74), or one whose
-    // agent raised its hand (T-107), wears the needs-you mark with no
-    // session state behind it — the two ticket-level producers of the
-    // saturated colour. It outranks the sessions' glyph the way a waiting
-    // session outranks a working one: someone asked to be told. A raised
-    // hand therefore covers the spinner while its agent works on, which is
-    // right — the question is owed whatever the pane is doing, and the
-    // ticket page still says what the session is at.
-    // Words a launch never delivered (T-570) are the third: the agent sits
-    // at an empty prompt and the person is the only way forward.
     let wake_notice = match crown {
         CrownMark::Holder { wake, .. } => wake,
         _ => None,
     };
-    let glyph = if wake_notice.is_some()
-        || ticket.is_woke()
-        || ticket.hand_raised_by(|h| here(h, ctx.elsewhere))
-        || is_unsent(sessions)
-        || sessions.iter().any(|s| s.tasks_need_you && s.state.on_tasks())
-    {
-        Some(('!', Register::Attn))
-    } else {
-        glyphs::card_glyph(sessions, terminal_busy, tier, ctx.spin).or_else(|| {
-            let launching = wt.is_some_and(mesimon_core::command::WorktreeItem::making);
-            launching.then(|| (glyphs::launching(tier, ctx.spin), Register::Grey))
-        })
-    };
-    // The done mark decays once seen (T-173, the D19 decay 06 §3.6 parked
-    // for M6): while the reply it stands for is one the cursor has not been
-    // on the card for it is the HEAVY check in the calm register, and the
-    // moment it has it is the thin check on the grey ramp — shape and
-    // loudness both step down (author 2026-09-04: "play with the glyph
-    // itself"). `Calm` was always defined as "done-UNSEEN"; this is the half
-    // that makes the word true. No cell is spent: a `◊` beside the title
-    // shipped for an hour and was cut ("too big, and with the worktree mark
-    // it takes too much space"). The caller passes `unseen` false for the
-    // cursor card and the move ghost, whose ticket is being acked as it is
-    // drawn.
-    let glyph = match glyph {
-        Some((_, Register::Calm)) if unseen => Some((glyphs::done_unread(tier), Register::Calm)),
-        Some((g, Register::Calm)) => Some((g, Register::Grey)),
-        other => other,
-    };
-    // Mesimon owes this ticket an action — a queued ask, a train merge or
-    // rebase ask (2026-09-04) — and the card says so on every card, not only
-    // the cursor's: the slow owed mark over a still or empty glyph slot,
-    // never over a moving or a loud one (`glyphs::queued_over`).
-    let glyph = if owed { glyphs::queued_over(glyph, tier, ctx.spin) } else { glyph };
+    let glyph = state_glyph(
+        ticket,
+        sessions,
+        terminal_busy,
+        wt,
+        wake_notice.is_some(),
+        ctx.elsewhere,
+        unseen,
+        owed,
+        tier,
+        ctx.spin,
+    );
     // A pending move's trail is semi-transparent everything — even an attn
     // card demotes while its ghost is in hand (the ghost carries the weight).
     let attn_card = !trail && matches!(glyph, Some((_, Register::Attn)));

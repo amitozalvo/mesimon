@@ -62380,3 +62380,22 @@ picked key whole", which left Enter sending on a whole key while the list still 
 - Tests: `enter_completes_a_partial_key_and_a_whole_one` (unit, the spaced case too) and
   `enter_completes_a_partial_or_whole_key_then_sends` (keys: whole key, Enter, field `see T-2 `,
   nothing sent, list shut, Enter sends). No golden drew a whole key, so none changed.
+## A ticket key's tip names its card's state glyph and its tier (T-1834, 2026-12-09, the person: "hovering a ticket id shows state glyph and tier on the tooltip")
+
+**What changed.** T-1576's tip keeps its title row and adds two facts to its column row: the
+state glyph the ticket's card wears, first and in the card's own ink, and the tier its agent
+runs on, last (`⠋ IN PROGRESS 4m ∙ opus`). A ticket with no agent names neither (`TODO 2d`),
+and an archived one stays `archived`. The glyph is one function now: `card::state_glyph` is the
+card's former inline precedence (needs-you producers, then `glyphs::card_glyph`, then the done
+mark's decay once seen and the owed mark over a still slot), and `board::ticket_glyph` feeds it
+what a resting card reads. So the tip cannot drift from the card, and needs-you's `!` is the only
+tip cell in the saturated colour, as on the card. The tier is the ticket's
+(`App::ticket_tier_name`, as a table row names it), shown while `agent_or_corpse` finds a
+seat; a sleeping shell is no agent. On the one-row shape the glyph follows `title ∙ `
+(`Tip::mark` holds its row and cell). Hover timing, `^click`, the rise, the frame and the words
+are unchanged; no golden moved (each golden tip names an agentless ticket).
+
+**Refuted.** Putting the glyph before the title, as the card does: the title wraps to two rows
+and the one-row shape would split it from its column, so the glyph opens the column row
+instead. Naming the seat's launch tier (`session_tier_word`): it is None for a built-in, so the
+default seat would show no tier, and the table row already names the ticket's.

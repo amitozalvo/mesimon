@@ -4207,7 +4207,9 @@ impl App {
 
     /// What a ticket key's tip says (T-1576): the title, scrubbed to one
     /// line, and the column with its age in the page header's own words
-    /// (`DONE for 15d`), or `archived`. `None` for a ticket not on the board.
+    /// (`DONE for 15d`), or `archived`; then, on a ticket with an agent, the
+    /// tier it runs on (T-1834: `DONE for 15d ∙ opus`), as a table row names
+    /// it. `None` for a ticket not on the board.
     pub(crate) fn ticket_tip(&self, id: ulid::Ulid) -> Option<(String, String)> {
         let Some(t) = self.board.ticket(id) else {
             // An archived ticket the key cache found (T-1584).
@@ -4228,6 +4230,18 @@ impl App {
                 ),
                 None => column,
             }
+        };
+        let tier = (!t.is_archived() && self.board.agent_or_corpse(id).is_some())
+            .then(|| {
+                crate::text::one_line(&mesimon_core::text::scrub_cells(
+                    &self.ticket_tier_name(id),
+                    false,
+                ))
+            })
+            .filter(|tier| !tier.is_empty());
+        let meta = match tier {
+            Some(tier) => format!("{meta} ∙ {tier}"),
+            None => meta,
         };
         Some((title, meta))
     }
