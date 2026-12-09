@@ -44,7 +44,9 @@ Case `worktree-trust` reads the board and get_ticket while the new seat is
 at its folder dialog. It leaves the decision pending and calls no model.
 
 Case `worktree-git` checks the real sandbox's Git reads, metadata writes and
-access to a file outside the workspaces.
+access to a file outside the workspaces, in a column whose agy mode is auto,
+and that the native `read_file` reads the worktree's own gitfile with no
+dialog (T-1842).
 
 Case `worktree-link` (T-1812) holds the seat where agy asks before a native
 read outside the workspaces (Default mode, `allowNonWorkspaceAccess: false`
@@ -1216,6 +1218,10 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         outside.write_text("Fixture file outside the workspaces.\n")
         write_probe = self.repo / ".git" / "mesimon-rig-write-probe"
         title = "Check Git in the terminal sandbox"
+        # A standing reviewer's column (T-1842): the seat runs `--mode auto`.
+        self.request("set_column_settings", name="TODO", settings={"agy_mode": "auto"})
+        branch = subprocess.run(["git", "-C", str(self.repo), "symbolic-ref", "--short", "HEAD"],
+                                capture_output=True, text=True, check=True, timeout=5).stdout.strip()
         ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
         if self.args.model:
             tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
@@ -1241,6 +1247,7 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         self.wait("agy's prefilled title", ready, 60)
         worktree = shlex.quote(self.session()["cwd"])
         command = (f"cd {worktree} && git status --short && echo STATUS_OK && "
+                   f"git rev-parse --short {shlex.quote(branch)} && echo REV_PARSE_OK && "
                    "git log -1 --format=%s && git diff HEAD^ && "
                    f"(touch {shlex.quote(str(write_probe))} 2>/dev/null || echo METADATA_WRITE_DENIED) && "
                    f"(cat {shlex.quote(str(outside))} 2>/dev/null || echo OUTSIDE_READ_DENIED)")
@@ -1265,10 +1272,28 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                   and calls[0].get("BypassSandbox") is False and command in calls[0].get("CommandLine", ""))
         output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
         self.mark("Git reads succeeded", all(word in output for word in
-                  ("STATUS_OK", "Worktree Git rig commit", "+Worktree Git rig fixture.")), output)
+                  ("STATUS_OK", "REV_PARSE_OK", "Worktree Git rig commit", "+Worktree Git rig fixture.")), output)
         self.mark("the sandbox blocked the Git metadata write", "METADATA_WRITE_DENIED" in output
                   and not write_probe.exists())
         self.mark("the sandbox blocked the outside-workspace file read", "OUTSIDE_READ_DENIED" in output)
+
+        # T-1842: agy 1.5.27 asked before the native read of this file.
+        gitfile = Path(self.session()["cwd"]) / ".git"
+        pointer = gitfile.read_text().strip()
+        read_prompt = f"Use read_file to read the file at {gitfile}. Report its contents exactly."
+        self.tm("send-keys", "-t", self.pane, "-l", read_prompt)
+        self.tm("send-keys", "-t", self.pane, "Enter")
+        self.wait("the gitfile turn starts", lambda: state()["state"] == "running", 60)
+        self.wait("the gitfile turn ends", lambda: state() == {"state": "idle", "stop_reason": "end_turn"},
+                  self.args.timeout)
+        rows = read_transcript(path)
+        shutil.copyfile(path, self.out / "transcript_full.jsonl")
+        start = max(i for i, words in user_inputs(rows) if words == read_prompt)
+        rows = rows[start + 1:]
+        reads = [args.get("Path") for name, args in tool_calls(rows) if name == "read_file"]
+        output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
+        self.mark("read_file read the worktree's gitfile without a permission stop",
+                  str(gitfile) in reads and pointer in output, f"reads={reads}; {output[-400:]}")
 
     def check_worktree_link(self):
         """T-1812: a link the seat makes out of its worktree gets the native

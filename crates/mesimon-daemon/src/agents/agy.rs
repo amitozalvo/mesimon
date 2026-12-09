@@ -398,7 +398,14 @@ fn allow_rule() -> String {
 /// Git follows the worktree's gitfile to its index and the common object
 /// store. Only grant the board checkout's own metadata directory. The
 /// gitfile can be edited from the worktree, so it cannot choose the grant.
-fn worktree_git_read_rule(context: &LaunchContext<'_>) -> Option<String> {
+///
+/// The gitfile itself, by its exact path, is the second rule (T-1842): agy
+/// 1.5.27 in auto mode asked before its native `read_file` of a worktree's
+/// own `.git` file, inside a trusted workspace. It is granted only once the
+/// regular file is checked to point into this checkout, so a link in its
+/// place gets neither rule, and agy matches a read through a link by the
+/// path it names (T-1812).
+fn worktree_git_read_rules(context: &LaunchContext<'_>) -> Option<[String; 2]> {
     if !context.managed_git_worktree {
         return None;
     }
@@ -418,7 +425,8 @@ fn worktree_git_read_rule(context: &LaunchContext<'_>) -> Option<String> {
     if !admin.is_dir() || admin.parent()? != common.join(crate::paths::WORKTREES_DIR) {
         return None;
     }
-    Some(format!("read_file({})", common.to_str()?))
+    let own = context.cwd.join(".git");
+    Some([format!("read_file({})", common.to_str()?), format!("read_file({})", own.to_str()?)])
 }
 
 /// The session's settings. `trustedWorkspaces` is the person's own list
@@ -453,7 +461,7 @@ fn render_settings(context: &LaunchContext<'_>, dir: &Path, bin: &Path, person: 
     if context.tools != AgentTools::Off {
         added.push(json!(allow_rule()));
     }
-    added.extend(worktree_git_read_rule(context).map(Value::String));
+    added.extend(worktree_git_read_rules(context).into_iter().flatten().map(Value::String));
     if !added.is_empty() {
         // agy replaces the saved allow list when the session supplies one.
         // Ask and deny are inherited from agy's own settings.
@@ -2736,6 +2744,8 @@ mod tests {
         let builtin = Tier::builtin(AgentProvider::Agy);
         let mut ctx = context(&paths, &tree, builtin);
         let rule = format!("read_file({}/.git)", paths.repo_root.display());
+        // T-1842: the worktree's own gitfile, by its exact path.
+        let own = format!("read_file({}/.git)", tree.display());
         let settings = settings_file(&paths, ctx.session);
 
         launch_with(&ctx, None, &Value::Null).unwrap();
@@ -2749,13 +2759,13 @@ mod tests {
         let argv = launch_with(&ctx, None, &person).unwrap();
         let dir = session_dir(&paths, ctx.session);
         assert_eq!(pair(&argv, "--add-dir"), [dir.to_str().unwrap()]);
-        assert_eq!(read_json(&settings)["permissions"], json!({"allow": ["mcp(other/*)", rule]}));
+        assert_eq!(read_json(&settings)["permissions"], json!({"allow": ["mcp(other/*)", rule, own]}));
 
         ctx.tools = AgentTools::Full;
         launch_with(&ctx, Some(ID), &person).unwrap();
         assert_eq!(
             read_json(&settings)["permissions"],
-            json!({"allow": ["mcp(other/*)", allow_rule(), rule]})
+            json!({"allow": ["mcp(other/*)", allow_rule(), rule, own]})
         );
 
         let unrelated = root.path().join("unrelated");

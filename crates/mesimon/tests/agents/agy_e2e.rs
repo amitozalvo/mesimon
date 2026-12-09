@@ -1256,9 +1256,16 @@ fn an_agy_worktree_launch_reads_git_metadata_without_widening_its_write_gate() {
     let settings = std::fs::read_to_string(pair(argv, "--settings")[0]).unwrap();
     let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
     let git = bed.h.paths.repo_root.join(".git");
+    // And the worktree's own gitfile, which agy 1.5.27 asked before reading (T-1842).
+    let gitfile = Path::new(&rec.cwd).join(".git");
     assert_eq!(
         settings["permissions"],
-        serde_json::json!({"allow": ["mcp(other/*)", "mcp(mesimon/*)", format!("read_file({})", git.display())]})
+        serde_json::json!({"allow": [
+            "mcp(other/*)",
+            "mcp(mesimon/*)",
+            format!("read_file({})", git.display()),
+            format!("read_file({})", gitfile.display()),
+        ]})
     );
 
     bed.cue_with(

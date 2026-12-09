@@ -62559,3 +62559,34 @@ approving…" sentence sits directly above Approve.
 - A person's edit after a partial write still gets "put back / Undone 0 of 1".
 - Undo removes a column the person moved after approving.
 - An approval from before T-1836 has no saved image, so its Undo is unguarded.
+
+## agy worktree seats read their own gitfile without a dialog (T-1842, 2026-12-09)
+
+**What changed.** Beside T-1759's `read_file(<checkout>/.git)`, a managed worktree seat's session
+allow list now carries `read_file(<worktree>/.git)`, the gitfile by its exact path
+(`worktree_git_read_rules` in `agents/agy.rs`). It is granted only behind T-1759's checks: a
+regular gitfile pointing into the checkout's own `.git/worktrees/`. A link in its place gets
+neither rule, and agy matches a read through a link by the path it names (T-1812).
+
+**Measured on agy 1.5.27, Carbon High, `--mode auto`, sandboxed, a board-cut worktree.** Without
+the rule, the native `read_file` of `<worktree>/.git` stopped on `File access` / `Allow access to
+this file?` with **no** `Reason:` line (an outside read says `Reason: outside workspace`). That
+matched the standing Carbon reviewer's stop on T-1543. With the rule it read the file with no
+dialog. The rig's `worktree-git` case now runs its column in auto mode and adds that read.
+
+**Refuted: "T-1759 no longer holds on 1.5.27."** The Carbon seat's failing command was
+`git status --short -b && git rev-parse --short main HEAD`. Its `status` printed the branch line,
+and `rev-parse --short` with two revisions exits 128 with `fatal: Needed a single revision` outside
+any sandbox too (`--short` implies `--verify`). In the rig, with T-1759's rule alone,
+sandboxed `git status`, `git rev-parse --short <main>`, `git log` and `git diff` ran without a
+dialog. A metadata write and an outside read were denied, as T-1759 recorded on 1.5.25.
+
+**Checks.** Rig runs (`target/rig/agy/`): `worktree-git` on unchanged code failed at the gitfile
+read's dialog (`20261209T133036Z`). With the rule it passed every checkpoint (`20261209T133140Z`).
+`worktree-link` still passed with the rule (`20261209T133236Z`). One earlier `worktree-git` start
+was stopped mid-build because the fix had been edited into its sources, so it measured nothing.
+The unit test `a_managed_worktree_gets_only_its_checkouts_git_metadata_on_start_and_wake` pins
+both rules and the link refusal. `cargo ut` passed. `agy_e2e` failed once, on
+`an_agy_worktree_launch_reads_git_metadata_without_widening_its_write_gate`, which pins the
+allow list. Its expectation now includes the gitfile rule, and the file's second run passed
+all 79 tests.
