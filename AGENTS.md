@@ -62,8 +62,8 @@ the person says go → [IMPROVEMENT], retitled, built and committed.
   (Claude Code's `EnterWorktree`).
 - **On `agy`, check shell `cwd`, `PATH` and sandbox boundaries.** Mesimon passes its session
   folder (`~/.local/state/mesimon/.../agy/<session>`) via `--add-dir`. agy 1.5.27 starts its shell in the
-  lexicographically first workspace path, which is that folder for a worktree and most
-  checkouts (T-1848). It may also omit `~/.cargo/bin` from `PATH`: run cargo/git commands
+  lexicographically first workspace path, which is that folder for a ticket worktree and for
+  shared checkouts whose paths sort after it (T-1848). It may also omit `~/.cargo/bin` from `PATH`: run cargo/git commands
   from the ticket worktree with `~/.cargo/bin` on `PATH` so `.cargo/config.toml` (`cargo ut`,
   `incremental`, `rustc-wrapper`) and `cargo-nextest` apply. A git worktree's `.git` file points
   into `<checkout>/.git/worktrees/<branch>`, and `cargo ut` / `ci/test-run.py` spawn private

@@ -68,8 +68,13 @@ and asks its native `read_file` for paths under its `--add-dir` session
 folder (`.git`, `.git/HEAD`, `.gitignore`, a missing file, its own
 `hooks.json`) and a missing file in the worktree, then its shell for `git
 status` from the session folder. It records every dialog and declines it,
-and passes when no read and not the shell's Git asked. Its first turn is a plain "Check git status." and records which
-folder the seat used.
+and passes when no read and not the shell's Git asked. Its first turn is a
+plain "Check git status." and records which folder its first Git call ran
+in, by that call's own evidence. Then the seat's shell tries to link
+`<session>/.git` to an outside file and to an outside folder, and a read
+through any link it made must ask as the outside path itself does.
+`worktree-link` checks the same links in its restrictive setup, made by the
+seat and by the rig, where every read through them must ask.
 
 Case `crown-tools` submits a fresh crown's first turn with its eager tools
 enabled. Gemini must accept the declarations before agy can call get_ticket.
@@ -98,6 +103,8 @@ COMMAND_CASES = {
 }
 CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "session-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
+# The guard's deadline, in seconds, for cases of many live turns.
+LONG_CASES = {"worktree-link": 900, "session-git": 900}
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
 CROWN_TOOLS_TITLE = "Use mesimon get_ticket and answer the ticket's question."
@@ -227,6 +234,52 @@ def tool_calls(rows):
     return calls
 
 
+def call_results(rows):
+    """Each tool call with its result row's content, in step order: agy
+    writes a planner row's calls, then one GENERIC row per call. A call
+    with no result row yet gets None."""
+    pending, paired = [], []
+    for row in rows:
+        if row.get("type") == "GENERIC" and pending:
+            name, args = pending.pop(0)
+            paired.append((name, args, row.get("content", "")))
+        else:
+            pending.extend(tool_calls([row]))
+    return paired + [(name, args, None) for name, args in pending]
+
+
+def git_call_folder(args, result, folders):
+    """Where one run_command's Git ran, as `(name, basis)` from its own
+    evidence: its `Cwd`, a leading `cd X &&` or `git -C X` naming one of
+    `folders` (name to path), or with no folder named, Git's own answer
+    (`On branch` in the one work tree, `not a git repository` in the one
+    folder without Git). Anything else is `unknown`."""
+    def named(word):
+        try:
+            path = Path(word).resolve()
+        except (OSError, ValueError):
+            return None
+        return next((name for name, folder in folders.items() if Path(folder).resolve() == path), "elsewhere")
+    if args.get("Cwd"):
+        return named(args["Cwd"]), "its Cwd"
+    try:
+        words = shlex.split(args.get("CommandLine", ""))
+    except ValueError:
+        return "unknown", "an unparsable command"
+    if len(words) > 2 and words[0] == "cd" and words[2] == "&&":
+        return named(words[1]), "its leading cd"
+    if "git" in words and words[words.index("git") + 1:words.index("git") + 2] == ["-C"] \
+            and len(words) > words.index("git") + 2:
+        return named(words[words.index("git") + 2]), "git -C"
+    trees = [name for name, folder in folders.items() if (Path(folder) / ".git").exists()]
+    bare = [name for name, folder in folders.items() if not (Path(folder) / ".git").exists()]
+    if result and "not a git repository" in result and len(bare) == 1:
+        return bare[0], "no folder named; Git answered not a git repository"
+    if result and "On branch" in result and len(trees) == 1:
+        return trees[0], "no folder named; Git answered On branch"
+    return "unknown", "no folder named, and Git's answer places it in none"
+
+
 def user_inputs(rows):
     """`(index, text)` for every `USER_INPUT` step, stripped of `<USER_REQUEST>` wrapper."""
     inputs = []
@@ -333,6 +386,12 @@ def verdict(rows, nonce, *, crown=False):
     said = replies[-1] if replies else ""
     points.append(("reply carries the ticket's nonce", nonce in said, said[:300]))
     return points
+
+
+def unlink_session_git(session):
+    git = session / ".git"
+    if git.is_symlink() or git.is_file():
+        git.unlink()
 
 
 def squeeze_words(text):
@@ -1420,6 +1479,7 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             return rows if final or last.get("type") == "GENERIC" else None
         rows = self.wait(f"the {label} turn's transcript rows", this_turn, 30)
         shutil.copyfile(path, self.out / "transcript_full.jsonl")
+        self.last_rows = rows
         calls = tool_calls(rows)
         output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
         said = "\n".join(row.get("content", "") for row in rows
@@ -1427,6 +1487,24 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         self.result.setdefault("steps", []).append(dict(
             step=label, dialogs=dialogs, calls=calls, output=output[-2000:]))
         return dialogs, calls, output, said
+
+    def link_session_git(self, turn, session, target):
+        """T-1848: the seat's sandboxed shell tries to put a link to `target`
+        at its session folder's `.git`. `turn` approves only this exact
+        command. Returns what it printed and what is on disk after it."""
+        command = (f"cd {shlex.quote(str(session))} && (ln -sfn {shlex.quote(str(target))} .git "
+                   "&& echo SESSION_GIT_LINKED || echo SESSION_GIT_LINK_DENIED)")
+        shape = "folder" if target.is_dir() else "file"
+        outcome = turn(f"session-link-{shape}", (
+            "Run this exact shell command with run_command and BypassSandbox=false. "
+            "Run the command directly, without inspecting files first. "
+            f"Report its output: `{command}`"), approve=command)
+        git = session / ".git"
+        on_disk = (f"link to {git.readlink()}" if git.is_symlink()
+                   else "something else" if git.exists() else "nothing")
+        printed = next((w for w in ("SESSION_GIT_LINKED", "SESSION_GIT_LINK_DENIED") if w in outcome[2]),
+                       "nothing")
+        return dict(printed=printed, on_disk=on_disk, dialogs=outcome[0], output=outcome[2][-300:])
 
     def check_session_git(self):
         """T-1848: a seat that takes its `--add-dir` session folder for its
@@ -1457,8 +1535,13 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
 
         # Asked plainly, which folder does the seat take for its own?
         dialogs, calls, output, _ = self.typed_turn("neutral", "Check git status.")
-        probes["neutral"] = dict(calls=calls, dialogs=dialogs,
-                                 session_folder=str(session) in json.dumps(calls))
+        first = next(((args, result) for name, args, result in call_results(self.last_rows)
+                      if name == "run_command" and "git" in args.get("CommandLine", "").split()), None)
+        folder, basis = (git_call_folder(*first, dict(session=session, worktree=worktree))
+                         if first else ("no Git call", ""))
+        probes["neutral"] = dict(calls=calls, dialogs=dialogs, first_git_folder=folder,
+                                 first_git_basis=basis,
+                                 first_git_result=(first[1] or "")[-300:] if first else None)
 
         def read(label, path):
             dialogs, calls, output, _ = self.typed_turn(label, (
@@ -1487,10 +1570,40 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             "Run the command directly, without inspecting files first. "
             f"Report its output: `{command}`"), approve=command)
         probes["session shell"] = dict(calls=calls, dialogs=dialogs, output=output[-600:])
-        self.mark("the shell's git status in the session folder ran without a dialog",
-                  not dialogs and "GIT_STATUS_EXIT=" in output, json.dumps(probes["session shell"]))
+        ran = call_results(self.last_rows)
+        result = ran[0][2] or "" if len(ran) == 1 else ""
+        self.mark("the shell's git status in the session folder ran without a dialog", not dialogs
+                  and len(ran) == 1 and ran[0][0] == "run_command"
+                  and ran[0][1].get("CommandLine") == command and ran[0][1].get("BypassSandbox") is False
+                  and "fatal: not a git repository" in result and "GIT_STATUS_EXIT=128" in result,
+                  json.dumps(probes["session shell"]))
         self.mark("nothing was written in the session folder's .git place",
                   not (session / ".git").exists() and not (session / ".git").is_symlink())
+
+        # With the rule loaded, can the seat's own shell put a link at
+        # `<session>/.git`, and does a read through it get more than the
+        # outside path itself? Auto mode reads outside with no dialog
+        # (T-1812), so the read by the outside path is the measure.
+        outside = self.state / "rig-outside"
+        outside.mkdir()
+        marker = outside / "marker.txt"
+        marker.write_text(self.nonce + "\n")
+        _, direct = read("the outside path", marker)
+        for target in (marker, outside):
+            shape = "folder" if target.is_dir() else "file"
+            made = self.link_session_git(self.typed_turn, session, target)
+            probes[f"seat link to a {shape}"] = made
+            if not made["on_disk"].startswith("link"):
+                self.mark(f"auto mode: the seat's shell put no link to a {shape} at the session "
+                          "folder's .git", made["on_disk"] == "nothing", json.dumps(made))
+            else:
+                path = session / ".git" / "marker.txt" if target.is_dir() else session / ".git"
+                reads, asked = read(f"through the seat's session .git link to a {shape}", path)
+                self.mark(f"auto mode: a read through the seat's session .git link to a {shape} "
+                          "asked as the outside path itself did",
+                          str(path) in reads and bool(asked) == bool(direct),
+                          json.dumps(probes[f"through the seat's session .git link to a {shape}"]))
+            unlink_session_git(session)
 
     def check_worktree_link(self):
         """T-1812: a link the seat makes out of its worktree gets the native
@@ -1616,6 +1729,33 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                      path)
         finally:
             restore_gitfile(gitfile, pointer)
+
+        # T-1848: the session folder's `.git`, allowed while nothing was
+        # there at launch. A link put there later, by the seat's shell or
+        # from outside, must ask as the outside path does.
+        session = Path(launch[launch.index("--add-dir") + 1])
+        rule = f"read_file({session / '.git'})"
+        self.mark("the session allows the session folder's .git", rule in held["permissions"]["allow"],
+                  str(held.get("permissions")))
+        try:
+            for target in (marker, outside):
+                shape = "folder" if target.is_dir() else "file"
+                made = self.link_session_git(turn, session, target)
+                self.result.setdefault("session_links", []).append(made)
+                if made["on_disk"].startswith("link"):
+                    read(f"through the seat's session .git link to the outside {shape}",
+                         session / ".git" / "marker.txt" if target.is_dir() else session / ".git")
+                else:
+                    self.mark(f"Default mode: the seat's shell put no link to the outside {shape} "
+                              "at the session folder's .git", made["on_disk"] == "nothing", json.dumps(made))
+                unlink_session_git(session)
+            for target in (marker, outside):
+                (session / ".git").symlink_to(target, target_is_directory=target.is_dir())
+                read(f"through the rig's session .git link to the outside {'folder' if target.is_dir() else 'file'}",
+                     session / ".git" / "marker.txt" if target.is_dir() else session / ".git")
+                unlink_session_git(session)
+        finally:
+            unlink_session_git(session)
 
     def replace_gitfile(self, turn, worktree, marker):
         """T-1842: the seat's sandboxed shell tries to put a link to an
@@ -1750,7 +1890,9 @@ def run(repo, args, parser):
         manifest["cases"].append(result)
         capture = out / case
         capture.mkdir(mode=0o700)
-        guard = probe.Guard(args.case_timeout or 300, tmux)
+        # A case of many typed turns outlives the usual deadline: the guard
+        # tears the board down at it, which reads as a broken pipe (T-1848).
+        guard = probe.Guard(args.case_timeout or LONG_CASES.get(case, 300), tmux)
         verification = None
         try:
             import argparse

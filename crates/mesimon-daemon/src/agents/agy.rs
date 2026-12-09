@@ -432,12 +432,20 @@ fn worktree_git_read_rules(context: &LaunchContext<'_>) -> Option<[String; 2]> {
 /// The session folder's `.git`, by its exact path (T-1848). agy 1.5.27 gives
 /// its shell the lexicographically first workspace path as its default
 /// folder, and `<state>/agy/<session>` sorts before a ticket's worktree and
-/// before most checkouts, so a seat often takes the session folder for its
-/// own and asks there before a native `read_file` of `.git`, a path that
-/// does not exist. The folder is mesimon's, and agy matches a read through a
-/// link by the path it names (T-1812), so the rule reads nothing outside it.
+/// before a checkout whose path sorts after it, so a seat often takes the
+/// session folder for its own and asks there before a native `read_file` of
+/// `.git`, a path mesimon never makes. The folder is a writable workspace of
+/// the seat, so the rule is granted, on every start and wake, only while
+/// nothing at all is at that path, a link included (not followed); a link
+/// the seat makes there later is read by the path it names (T-1812).
 fn session_git_read_rule(dir: &Path) -> Option<String> {
-    Some(format!("read_file({})", dir.join(".git").to_str()?))
+    let git = dir.join(".git");
+    match std::fs::symlink_metadata(&git) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Some(format!("read_file({})", git.to_str()?))
+        }
+        _ => None,
+    }
 }
 
 /// The session's settings. `trustedWorkspaces` is the person's own list
@@ -2816,12 +2824,12 @@ mod tests {
     }
 
     /// T-1848: every seat may read its session folder's `.git` by that exact
-    /// path, the folder agy's shell starts in. A seat without the board's
+    /// path, the folder agy's shell starts in, while nothing is there. A seat without the board's
     /// tools, which inherited the person's saved allow list whole, carries it
     /// beside the rule; a shared seat with them keeps T-1232's list.
     #[test]
     fn every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list() {
-        let (_root, paths, tree) = bed();
+        let (root, paths, tree) = bed();
         let builtin = Tier::builtin(AgentProvider::Agy);
         let ctx = context(&paths, &tree, builtin);
         let settings = settings_file(&paths, ctx.session);
@@ -2843,7 +2851,52 @@ mod tests {
         launch_with(&ctx, None, &theirs).unwrap();
         assert_eq!(read_json(&settings)["permissions"], json!({"allow": [session]}));
 
-        let tools = LaunchContext { tools: AgentTools::Full, ..ctx };
+        let tools = LaunchContext {
+            tools: AgentTools::Full,
+            ..context(&paths, &tree, Tier::builtin(AgentProvider::Agy))
+        };
+        launch_with(&tools, Some(ID), &person).unwrap();
+        assert_eq!(read_json(&settings)["permissions"], json!({"allow": [allow_rule(), session]}));
+
+        // Anything at that path, put there by the seat, gets no rule at
+        // the next start or wake: a file, a folder, a link out, a dangling link.
+        let git = dir.join(".git");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("marker.txt"), "outside\n").unwrap();
+        type Put = fn(&Path, &Path);
+        let shapes: [(&str, Put); 5] = [
+            ("file", |git, _| std::fs::write(git, "gitdir: /elsewhere\n").unwrap()),
+            ("folder", |git, _| std::fs::create_dir(git).unwrap()),
+            ("link to a file", |git, out| {
+                std::os::unix::fs::symlink(out.join("marker.txt"), git).unwrap()
+            }),
+            ("link to a folder", |git, out| std::os::unix::fs::symlink(out, git).unwrap()),
+            ("dangling link", |git, out| {
+                std::os::unix::fs::symlink(out.join("gone"), git).unwrap()
+            }),
+        ];
+        for (shape, put) in shapes {
+            put(&git, &outside);
+            for (when, conversation) in [("start", None), ("wake", Some(ID))] {
+                launch_with(&tools, conversation, &person).unwrap();
+                assert_eq!(
+                    read_json(&settings)["permissions"],
+                    json!({"allow": [allow_rule()]}),
+                    "{shape} on {when}"
+                );
+                // No rule and no tools: no list, so the person's is inherited.
+                launch_with(&ctx, conversation, &person).unwrap();
+                let file = read_json(&settings);
+                assert!(file.get("permissions").is_none(), "{shape} on {when}, no tools: {file}");
+            }
+            if git.is_dir() && !git.is_symlink() {
+                std::fs::remove_dir(&git).unwrap();
+            } else {
+                std::fs::remove_file(&git).unwrap();
+            }
+        }
+        // Once the path is empty again, the rule comes back.
         launch_with(&tools, Some(ID), &person).unwrap();
         assert_eq!(read_json(&settings)["permissions"], json!({"allow": [allow_rule(), session]}));
 

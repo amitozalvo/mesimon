@@ -94,5 +94,49 @@ class FirstRequestEvidence(unittest.TestCase):
             self.assertIsNone(agy.declaration_names(b"truncated MCP trace"))
 
 
+
+class GitCallFolderTests(unittest.TestCase):
+    """T-1848: where the neutral turn's first Git call ran, by its own evidence."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.session, self.tree = root / "agy" / "s", root / "worktrees" / "T-1"
+        self.session.mkdir(parents=True)
+        self.tree.mkdir(parents=True)
+        (self.tree / ".git").write_text("gitdir: /checkout/.git/worktrees/T-1\n")
+        self.folders = dict(session=self.session, worktree=self.tree)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def place(self, args, result=""):
+        return agy.git_call_folder(args, result, self.folders)[0]
+
+    def test_a_bare_call_is_placed_by_gits_own_answer(self):
+        self.assertEqual(self.place({"CommandLine": "git status"},
+                                    "Command exited with code 128.\nfatal: not a git repository"), "session")
+        self.assertEqual(self.place({"CommandLine": "git status"}, "On branch msmn/T-1"), "worktree")
+        self.assertEqual(self.place({"CommandLine": "git status"}, "Command exited with code 1."), "unknown")
+        self.assertEqual(self.place({"CommandLine": "git status"}, None), "unknown")
+
+    def test_a_named_folder_wins_over_the_answer(self):
+        failed = "fatal: not a git repository"
+        self.assertEqual(self.place({"CommandLine": "git status", "Cwd": str(self.tree)}, failed), "worktree")
+        self.assertEqual(self.place({"CommandLine": f"cd {self.session} && git status"}), "session")
+        self.assertEqual(self.place({"CommandLine": f"git -C {self.tree} status"}, failed), "worktree")
+        self.assertEqual(self.place({"CommandLine": "git -C /elsewhere status"}), "elsewhere")
+
+    def test_results_pair_with_their_calls_in_order(self):
+        turn = [{"type": "USER_INPUT", "content": "x"},
+                {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "a"}},
+                                                            {"name": "run_command", "args": {"CommandLine": "b"}}]},
+                {"type": "GENERIC", "content": "A"}, {"type": "GENERIC", "content": "B"},
+                {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {"Path": "c"}}]}]
+        self.assertEqual(agy.call_results(turn), [("run_command", {"CommandLine": "a"}, "A"),
+                                                  ("run_command", {"CommandLine": "b"}, "B"),
+                                                  ("read_file", {"Path": "c"}, None)])
+
 if __name__ == "__main__":
     unittest.main()

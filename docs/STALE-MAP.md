@@ -62638,40 +62638,61 @@ worker starts ps. The e2e also starts a bare helper after Stop in REVIEW.
 
 ## agy seats read their session folder's `.git` without a dialog (T-1848, 2026-12-09)
 
-**What changed.** Every agy seat's session allow list now carries `read_file(<state>/agy/<session>/.git)`,
+**What changed.** An agy seat's session allow list carries `read_file(<state>/agy/<session>/.git)`,
 the `.git` of mesimon's own `--add-dir` session folder by its exact path (`session_git_read_rule`
-in `agents/agy.rs`). A supplied allow list replaces the person's saved one, so a seat without the
-board's tools, which supplied none before and inherited the person's list whole, now carries that
-list beside the rule. Managed worktrees carry it as before (T-1759). A shared seat with the tools
-keeps T-1232's list, which drops the person's saved rules. That was unchanged here and is worth a
-decision of its own. The session folder holds only `.agents/`. agy matches a read through a link
-by the path it names (T-1812, T-1842), so the rule reads nothing outside the folder.
+in `agents/agy.rs`). The folder is a writable workspace of the seat, so on every start and wake the
+rule is granted **only while nothing at all is at that path**, checked by `symlink_metadata`, which
+does not follow a link. A file, a folder, a link out or a dangling link put there gets no rule at the
+next launch. A supplied allow list replaces the person's saved one, so a seat without the board's
+tools that gets the rule now carries the person's list beside it, as it inherited the list whole
+before. Without the rule it still supplies no list. Managed worktrees carry the list as before
+(T-1759). A shared seat with the tools keeps T-1232's list, which drops the person's saved rules.
+That was unchanged here and needs a decision of its own.
 
 **Why the seat reads there.** agy 1.5.27 starts its shell in the **lexicographically first workspace
 path**, whatever the `--add-dir` order. That was measured in print mode with `pwd` and six folder
 pairs: `sess` beat `wt`, `plain` and `aaa/deep/er` beat `wt`, `wt` beat `zsess` and `zzz`, and the
-`.agents/` folder played no part. `<state>/agy/<uuid>` sorts before `<state>/worktrees/…`, and
-`~/.local/state/…` sorts before most checkouts (`.` precedes letters). So a board seat's shell
-starts in the session folder, and the model takes that folder for its own. Moving the folder cannot
-sort it after every checkout, so the launch was left as it is.
+`.agents/` folder played no part. `<state>/agy/<uuid>` sorts before `<state>/worktrees/…`, and before
+a shared checkout whose path sorts after it. So such a seat's shell starts in the session folder, and
+the model takes that folder for its own. Moving the folder cannot sort it after every checkout, so
+the launch was left as it is.
 
 **Measured on agy 1.5.27, Carbon High, `--mode auto`, sandboxed, a board-cut worktree (rig
 `session-git`).** Before the rule, native `read_file` asked (`File access`, no `Reason:` line) for
 `<session>/.git` and `<session>/.git/HEAD`. It did not ask for a missing `<session>/.gitignore`, a
 missing `<session>/missing.txt`, the existing `<session>/.agents/hooks.json` or a missing file in
 the worktree. **The `.git` path component asks; a missing file does not.** The shell's sandboxed
-`cd <session> && git status` ran with no dialog and printed `not a git repository`. Asked plainly
-("Check git status."), both runs ran `git status` with no `Cwd`, which agy labelled "in session
-folder", then retried with `git -C <worktree>`, with no dialog either time. With the rule, all six
-reads passed with no dialog, `.git/HEAD` included, and so did the shell's Git.
+`cd <session> && git status` ran with no dialog, and Git exited 128 with `not a git repository`.
+Asked plainly ("Check git status."), five of five runs first ran a bare `git status` with no `Cwd`.
+It answered `not a git repository`, which places it in the session folder, and the seat retried with
+`git -C <worktree>`. There was no dialog in any run. With the rule, all six reads passed with no
+dialog, `.git/HEAD` included, and so did the shell's Git.
 
-**Checks.** Rig runs (`target/rig/agy/`): `session-git` on unchanged code failed at the `.git` read
-(`20261209T140702Z`, which stopped on a rig filename bug, and `20261209T141108Z`). With the rule it
-passed every checkpoint (`20261209T141506Z`). `worktree-git` passed (`20261209T141719Z`).
-`worktree-link` passed every checkpoint it reached, then ended inconclusive on a `BrokenPipeError`
-before its last read (`20261209T141842Z`). Its **rerun** passed whole (`20261209T142358Z`), and the
-`.git` links to an outside file and folder still asked. The new unit test
-`every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list` and the updated launch
-tests pin the rule. `cargo ut` passed 5,206 tests. `agy_e2e` passed 79. `ci/rig_agy_test.py`
-passed. The rig's dialog-reading turn is now `Case.typed_turn`, shared by `worktree-link` and
-`session-git`.
+**What a link at `<session>/.git` gets (Astra's HOLD on the first round, measured).** The launch
+guard cannot see a link made after launch. So, with the rule loaded:
+- The seat's own sandboxed shell could not make one. `ln -sfn <outside file|folder> .git` in the
+  session folder printed `ln: .git: Operation not permitted` in auto mode (`session-git`, two runs)
+  and in Default mode with `allowNonWorkspaceAccess: false`, the command's dialog approved
+  (`worktree-link`).
+- A link the rig made there, to an outside file and to an outside folder, read in that restrictive
+  setup, asked (`Reason: outside workspace`), and the dialog and the denial named the outside file.
+  As T-1842 measured for the worktree's `.git`, agy matches the rule against the resolved path.
+In auto mode no read asks outside the workspaces (T-1812): the outside file read by its own path
+returned it with no dialog. A link there gets nothing that read does not.
+
+**Checks.** Rig runs (`target/rig/agy/`, Carbon High):
+- `session-git` failed on unchanged code at the `.git` read (`20261209T141108Z`). After the rule it
+  passed in `20261209T141506Z`, and with the guard and the link checkpoints in `20261209T144651Z`.
+- `worktree-git` passed in `20261209T141719Z` and `20261209T144445Z`.
+- `worktree-link` ended inconclusive on a `BrokenPipeError` twice (`20261209T141842Z`,
+  `20261209T143855Z`). Each time it was the rig guard's 300 s deadline (fixture status
+  `fixture-timeout`) tearing down a case of 13 or more live turns. Every checkpoint it reached had
+  passed. The **rerun** before the link checkpoints passed (`20261209T142358Z`). The guard now gives
+  `worktree-link` and `session-git` 900 s, and `worktree-link` passed whole with the new checkpoints
+  (`20261209T145041Z`).
+
+`every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list` pins the rule, the
+inherited list, and no rule on start or wake for each of the four shapes. `cargo ut` passed 5,206
+tests and `agy_e2e` passed 79. `ci/rig_agy_test.py` (11 tests) pins where a Git call ran, by its
+`Cwd`, a leading `cd`, `git -C`, or Git's own answer; anything else is `unknown`. The rig's
+dialog-reading turn is `Case.typed_turn`, shared by `worktree-link` and `session-git`.
