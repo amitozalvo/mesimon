@@ -62258,8 +62258,9 @@ df463460`). No frame, wording on the wire, relay or promise moves.
   if it fails), the same rewind `team_attachment_refetch` uses. A restart mid-read resumes
   from its page; a schema still too new is skipped again and waits for its reader. What it
   recovers is each object's current visible head, not a revision overwritten before the
-  upgrade: what a fresh reader gets. `an_upgrade_reads_again_once_per_skipped_schema`,
-  `a_failed_rewind_save_changes_nothing`.
+  upgrade: what a fresh reader gets, which is less than a store of the records would keep
+  (below). `an_upgrade_reads_again_once_per_skipped_schema`,
+  `a_failed_rewind_save_is_decided_again_on_a_pull`.
 - **The desk's crown on a joined board.** `crown_ticket` set `board.crown` on a board with no
   checkout, from `^o` on an ordinary joined Contributor board, where the phone already refused
   (T-1613). It now refuses in the phone's words, `this board has no repository on this
@@ -62277,7 +62278,9 @@ publication recovery and quota arithmetic; the separate newer area alone removes
 handoff back into pending; the claim that it recovers nothing the re-read does not is **wrong**
 (Astra's code review, finding 1): a reader that saw revision 1 of a newer-schema object, which
 by its upgrade has a revision 2 it still cannot read, would recover revision 1 from a store and
-nothing from the re-read. Whether S0 keeps that gap is the person's decision, open. **Carbon's cohort gate**: an old build
+nothing from the re-read. **The person accepted the gap (2026-12-09): current version only.**
+After an upgrade a newer item shows at the relay's current version, or stays missing with the
+update prompt; an older copy a computer once saw is deliberately not kept. **Carbon's cohort gate**: an old build
 redeems a new invite; owner decision 1 takes no gate. **The 64 KiB record cap**: it is
 `MAX_RECORD_BYTES = 256 KiB` (`mesimon-team/src/crypto.rs`), what the relay enforces.
 
