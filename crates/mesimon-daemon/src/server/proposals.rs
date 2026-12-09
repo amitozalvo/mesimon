@@ -19,7 +19,7 @@ use mesimon_core::person_hand::{
 };
 use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
 use mesimon_core::structure::Parts;
-use mesimon_core::tier::MachineTiers;
+use mesimon_core::tier::{MachineTiers, TierScope};
 use serde_json::{json, Map, Value};
 use ulid::Ulid;
 use uuid::Uuid;
@@ -58,6 +58,9 @@ pub(super) const WHOLE: &str = "a proposal is approved or rejected whole, with a
 
 /// A proposal that moved between the screen's draw and the press (E23).
 pub(super) const CHANGED: &str = "this proposal changed since it was shown ∙ look again";
+/// An Approve that names no screen: a client from before T-1836.
+pub(super) const REOPEN: &str =
+    "this board was updated since the proposal opened ∙ close it and open it again to approve";
 
 /// Whether `h` is a proposal still waiting on the person or the crown: not
 /// yet applied, rejected or withdrawn.
@@ -661,7 +664,16 @@ impl Daemon {
         note: Option<String>,
         operation: Uuid,
     ) -> Response {
-        self.reject_proposal_as(&Principal::Local, None, ticket, hand, revision, None, note, operation)
+        self.reject_proposal_as(
+            &Principal::Local,
+            None,
+            ticket,
+            hand,
+            revision,
+            None,
+            note,
+            operation,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -681,7 +693,9 @@ impl Daemon {
             Err(m) => return error(m),
         };
         let request = match &paired {
-            Some(origin) => json!(["reject", origin, hand, revision, expected_digest, note]).to_string(),
+            Some(origin) => {
+                json!(["reject", origin, hand, revision, expected_digest, note]).to_string()
+            }
             None => json!(["reject", hand, revision, note]).to_string(),
         };
         if let Some(t) = self.board.ticket(ticket) {
@@ -700,32 +714,74 @@ impl Daemon {
         if expected_digest.is_some_and(|d| file.proposal.digest() != d) {
             return error(CHANGED);
         }
+        // An Approve that stopped partway wrote some of it (T-1836): Reject
+        // puts that back, and the crown hears what is on disk either way.
+        let text = match self.put_back_landed(by, hand, &mut file) {
+            Ok(text) => text,
+            Err(message) => return error(message),
+        };
         file.outcome = Some(Outcome {
             kind: "rejected".into(),
             at_ms: now_ms(),
             revision,
             applied: Vec::new(),
             written: None,
-            text: proposal::rejected(&file.proposal),
+            text: text.clone(),
         });
         if let Err(e) = files::write(&self.paths, &file) {
             return error(format!("the proposal could not be saved: {e:#}"));
         }
         let resp = self.answer_proposal(
-            ticket,
-            hands,
-            idx,
-            paired,
-            "rejected",
-            proposal::rejected(&file.proposal),
-            note,
-            operation,
-            request,
+            ticket, hands, idx, paired, "rejected", text, note, operation, request,
         );
         if matches!(resp, Response::HandReceipt { .. }) {
             self.feed.board_outcome(by.actor(), "reject_proposal", Some(ticket), "rejected");
         }
         resp
+    }
+
+    /// Reject's words, once what an Approve that stopped partway wrote is
+    /// put back (T-1836). Nothing landed: "Nothing changed." What cannot be
+    /// put back (edited since, or the write fails) stays, and is named.
+    fn put_back_landed(
+        &mut self,
+        by: &Principal,
+        hand: &str,
+        file: &mut ProposalFile,
+    ) -> Result<String, String> {
+        let p = file.proposal.clone();
+        if p.landed.is_empty() {
+            return Ok(proposal::rejected(&p));
+        }
+        let Ok(hand_id) = hand.parse() else { return Err("not a proposal id".into()) };
+        self.refresh_setup();
+        let world = self.proposal_world();
+        let pre: Vec<(usize, Value)> =
+            file.pre.iter().map(|x| (x.change, x.before.clone())).collect();
+        let undo = proposal::undo(hand_id, &p, &p.landed, &pre, &world);
+        let plan = proposal::plan_undo(&undo, &world);
+        let what: Vec<String> =
+            (0..undo.proposal.changes.len()).map(|i| proposal::line(&undo.proposal, i)).collect();
+        let stays = |why: &str| {
+            proposal::rejected_after_partial(
+                &p,
+                &format!(
+                    "An earlier Approve stopped partway, and what it wrote stays: {} ({why}).",
+                    what.join("; ")
+                ),
+            )
+        };
+        if !plan.stands() {
+            let why = held_words(&undo.proposal, &plan).replace("nothing applied", "left as it is");
+            return Ok(stays(&why));
+        }
+        let words = proposal::undone_words(&undo, &plan, &world);
+        self.write_plan(by, &undo.proposal, plan, Road::Undo, &mut Vec::new())?;
+        file.proposal.landed.clear();
+        Ok(proposal::rejected_after_partial(
+            &p,
+            &format!("An earlier Approve stopped partway; what it wrote is put back.\n{words}"),
+        ))
     }
 
     /// `ApplyProposal`: the person's Apply, on the writer in one message.
@@ -736,6 +792,7 @@ impl Daemon {
         hand: &str,
         revision: u64,
         digest: &str,
+        review_stamp: Option<&str>,
         keep: Vec<String>,
         note: Option<String>,
         operation: Uuid,
@@ -747,7 +804,7 @@ impl Daemon {
             hand,
             revision,
             digest,
-            None,
+            review_stamp,
             keep,
             note,
             operation,
@@ -777,7 +834,8 @@ impl Daemon {
                 json!(["apply", origin, hand, revision, digest, expected_review_stamp, keep, note])
                     .to_string()
             }
-            None => json!(["apply", hand, revision, digest, keep, note]).to_string(),
+            None => json!(["apply", hand, revision, digest, expected_review_stamp, keep, note])
+                .to_string(),
         };
         if let Some(t) = self.board.ticket(ticket) {
             if let Some(r) = person_hands::answers::replay(&t.person_hands(), operation, &request) {
@@ -809,17 +867,14 @@ impl Daemon {
         }
         let kept = proposal::kept(&p);
         self.refresh_setup();
-        let shared = self.team_setup_proposal("columns").unwrap_or(false);
         let world = self.proposal_world();
-        if let Some(want_stamp) = expected_review_stamp {
-            let sheet_plan = proposal::plan(&p, &kept, &world);
-            let notes = proposal::notes(&p, &world, shared);
-            let actual_stamp = compute_review_stamp(revision, digest, &p, &sheet_plan, &world, &notes);
-            if actual_stamp != want_stamp {
-                return error(CHANGED);
-            }
-        }
         let mut plan = proposal::plan(&p, &kept, &world);
+        // Approve writes only what its screen showed (T-1836): a client
+        // that names no screen is from before, and reads it again first.
+        let Some(want_stamp) = expected_review_stamp else { return error(REOPEN) };
+        if proposal::shown_stamp(revision, &p, &plan, &world) != want_stamp {
+            return error(CHANGED);
+        }
         if !plan.stands() {
             return error(held_words(&p, &plan));
         }
@@ -827,9 +882,23 @@ impl Daemon {
         plan.mark_new_tags(&p, hand_id);
         let applying =
             |i: usize| matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo));
+        // A change an earlier press already wrote keeps the pre-image read
+        // before that press; a column made keeps its settings as made, so
+        // Undo leaves it once the person edits it (T-1836).
         let pre: Vec<PreImage> = (0..p.changes.len())
             .filter(|&i| applying(i))
-            .map(|i| PreImage { change: i, before: proposal::pre_image(&p, i, &world) })
+            .map(|i| {
+                let kept = p.landed.contains(&i).then(|| file.pre.iter().find(|x| x.change == i));
+                match kept.flatten() {
+                    Some(old) => old.clone(),
+                    None => {
+                        let made = proposal::made_image(&p, i, &plan.board);
+                        let before =
+                            if made.is_null() { proposal::pre_image(&p, i, &world) } else { made };
+                        PreImage { change: i, before }
+                    }
+                }
+            })
             .collect();
         let text = proposal::outcome(&p, &plan);
         let only = |want: fn(&Verdict) -> bool| -> Vec<usize> {
@@ -839,12 +908,18 @@ impl Daemon {
         // Its retry still owns that addition, while a person's identical tag stays theirs.
         let mut written = only(|v| matches!(v, Verdict::Apply));
         for i in only(|v| matches!(v, Verdict::AlreadySo)) {
-            if let Op::NewTag { group, name } = &p.changes[i].op {
-                if self.board.tag_def(*group, name).and_then(|t| t.proposal) == Some(hand_id) {
-                    written.push(i);
+            let ours = match &p.changes[i].op {
+                Op::NewTag { group, name } => {
+                    self.board.tag_def(*group, name).and_then(|t| t.proposal) == Some(hand_id)
                 }
+                _ => p.landed.contains(&i),
+            };
+            if ours {
+                written.push(i);
             }
         }
+        written.sort_unstable();
+        let earlier = p.landed.clone();
         file.pre = pre;
         file.outcome = Some(Outcome {
             kind: "applied".into(),
@@ -859,23 +934,29 @@ impl Daemon {
             Err(e) => return error(e.to_string()),
         };
         let applied = plan.applied();
-        if let Err(message) = self.write_plan(by, &p, plan, Road::Apply) {
+        let mut landed = Vec::new();
+        if let Err(message) = self.write_plan(by, &p, plan, Road::Apply, &mut landed) {
+            // What landed is the proposal's from now on (T-1836): the next
+            // press finds it already so, Undo and Reject put it back.
+            if !landed.is_empty() {
+                let mut all = earlier;
+                all.extend(landed);
+                all.sort_unstable();
+                all.dedup();
+                file.outcome = None;
+                file.pre.retain(|x| all.contains(&x.change));
+                file.proposal.landed = all;
+                if let Err(e) = files::write(&self.paths, &file) {
+                    self.journal.line(&format!("proposal's partial write not recorded: {e:#}"));
+                }
+            }
             return error(message);
         }
         if let Err(e) = files::write_encoded(&self.paths, &file.hand, &encoded) {
             return error(format!("proposal outcome could not be saved: {e:#}"));
         }
-        let resp = self.answer_proposal(
-            ticket,
-            hands,
-            idx,
-            paired,
-            "applied",
-            text,
-            note,
-            operation,
-            request,
-        );
+        let resp = self
+            .answer_proposal(ticket, hands, idx, paired, "applied", text, note, operation, request);
         if matches!(resp, Response::HandReceipt { .. }) {
             let outcome = format!("applied {applied} of {}", p.changes.len());
             self.feed.board_outcome(by.actor(), "apply_proposal", Some(ticket), &outcome);
@@ -982,23 +1063,15 @@ impl Daemon {
             Ok(encoded) => encoded,
             Err(e) => return error(e.to_string()),
         };
-        if let Err(message) = self.write_plan(by, &undo.proposal, plan, Road::Undo) {
+        if let Err(message) = self.write_plan(by, &undo.proposal, plan, Road::Undo, &mut Vec::new())
+        {
             return error(message);
         }
         if let Err(e) = files::write_encoded(&self.paths, &file.hand, &encoded) {
             return error(format!("proposal outcome could not be saved: {e:#}"));
         }
-        let resp = self.answer_proposal(
-            ticket,
-            hands,
-            idx,
-            paired,
-            "undone",
-            text,
-            note,
-            operation,
-            request,
-        );
+        let resp = self
+            .answer_proposal(ticket, hands, idx, paired, "undone", text, note, operation, request);
         if matches!(resp, Response::HandReceipt { .. }) {
             let outcome = format!("undone {count} of {total}");
             self.feed.board_outcome(by.actor(), "undo_proposal", Some(ticket), &outcome);
@@ -1067,8 +1140,27 @@ impl Daemon {
         p: &Proposal,
         plan: Plan,
         road: Road,
+        landed_changes: &mut Vec<usize>,
     ) -> Result<(), String> {
         let (board_moves, machine_moves) = self.preflight(p, &plan)?;
+        // Which of `p`'s changes each step writes, so a stop partway names
+        // the changes that landed (T-1836).
+        let applying: Vec<usize> = (0..p.changes.len())
+            .filter(|&i| matches!(plan.verdicts.get(i), Some(Verdict::Apply)))
+            .collect();
+        let doc_of = |i: usize| match p.changes[i].op {
+            Op::CrownDoc { scope, .. } => Some(scope),
+            _ => None,
+        };
+        let on_machine = |i: usize| {
+            matches!(
+                &p.changes[i].op,
+                Op::NewTier { scope: TierScope::Machine, .. }
+                    | Op::TierField { scope: TierScope::Machine, .. }
+                    | Op::RemoveTier { scope: TierScope::Machine, .. }
+                    | Op::DefaultTier { scope: TierScope::Machine, .. }
+            )
+        };
         let world = self.proposal_world();
         let renames: Vec<(String, String)> = p
             .changes
@@ -1135,6 +1227,7 @@ impl Daemon {
                         CrownScope::Global => "global CROWN.md",
                         CrownScope::Board => "board CROWN.md",
                     });
+                    landed_changes.extend(applying.iter().filter(|&&i| doc_of(i) == Some(scope)));
                 }
             }
         }
@@ -1145,6 +1238,7 @@ impl Daemon {
             }
             self.broadcast();
             landed.push("tiers.toml");
+            landed_changes.extend(applying.iter().filter(|&&i| on_machine(i)));
         }
         // 3. The board's columns, its tiers and its settings, by the checked
         // road a laid structure takes.
@@ -1157,6 +1251,8 @@ impl Daemon {
                 return Err(self.stopped(by, road, &landed, &message));
             }
             landed.push("columns.toml");
+            landed_changes
+                .extend(applying.iter().filter(|&&i| doc_of(i).is_none() && !on_machine(i)));
             for (from, to) in &renames {
                 self.moves.rename_column(from, to);
                 for g in self.grace.values_mut() {
@@ -1203,7 +1299,7 @@ impl Daemon {
     /// already so.
     fn stopped(&mut self, by: &Principal, road: Road, landed: &[&str], message: &str) -> String {
         let (verb, again) = match road {
-            Road::Apply => ("apply_proposal", "Apply again"),
+            Road::Apply => ("apply_proposal", "Approve again"),
             Road::Undo => ("undo_proposal", "u again"),
         };
         self.feed.board_outcome(by.actor(), verb, None, "stopped");
@@ -1280,16 +1376,6 @@ impl Daemon {
     }
 }
 
-/// The words a phone draws for one change's standing (T-1573 S4).
-fn status_word(s: proposal::Status) -> String {
-    match s {
-        proposal::Status::Open => String::new(),
-        proposal::Status::AlreadySo => "already so".into(),
-        proposal::Status::Held(why) => format!("held: {why}"),
-        proposal::Status::Unfinished => "unfinished".into(),
-    }
-}
-
 /// A `CROWN.md` change's diff as the sheet's line carries it and the diff
 /// pages read it (T-1836): one line of context, no hunk heads, no line
 /// numbers, every text scrubbed.
@@ -1303,47 +1389,6 @@ fn line_diff(p: &Proposal, i: usize, w: &World<'_>) -> Vec<mesimon_core::mesopho
             text: mesimon_core::text::scrub_text(&r.text),
         })
         .collect()
-}
-
-fn compute_review_stamp(
-    revision: u64,
-    digest: &str,
-    p: &Proposal,
-    plan: &Plan,
-    w: &World<'_>,
-    notes: &[String],
-) -> String {
-    let mut buf = Vec::new();
-    let push = |buf: &mut Vec<u8>, s: &str| {
-        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
-        buf.extend_from_slice(s.as_bytes());
-    };
-    buf.extend_from_slice(&revision.to_le_bytes());
-    push(&mut buf, digest);
-    for i in 0..p.changes.len() {
-        let st = status_word(proposal::status(p, i, w));
-        push(&mut buf, &st);
-        let verdict = match plan.verdicts.get(i) {
-            Some(Verdict::Apply) => "apply".to_string(),
-            Some(Verdict::AlreadySo) => "already_so".to_string(),
-            Some(Verdict::Skipped) => "skipped".to_string(),
-            Some(Verdict::Needs(k)) => format!("needs:{k}"),
-            Some(Verdict::Held(why)) => format!("held:{why}"),
-            Some(Verdict::Refused(why)) => format!("refused:{why}"),
-            None => "none".to_string(),
-        };
-        push(&mut buf, &verdict);
-        if let Op::CrownDoc { scope, .. } = p.changes[i].op {
-            let doc = w.doc(scope);
-            push(&mut buf, &stamp_of(doc.rev));
-            buf.extend_from_slice(&doc.bytes.to_le_bytes());
-        }
-    }
-    buf.extend_from_slice(&(notes.len() as u64).to_le_bytes());
-    for n in notes {
-        push(&mut buf, n);
-    }
-    format!("{:016x}", mesimon_core::text::fnv1a(buf))
 }
 
 impl Daemon {
@@ -1463,7 +1508,7 @@ impl Daemon {
         let plan = proposal::plan(p, &keep, &w);
         let notes = proposal::notes(p, &w, shared);
         let blocked = proposal::blocked(p, &plan, &w, who);
-        let review_stamp = compute_review_stamp(revision, &digest, p, &plan, &w, &notes);
+        let review_stamp = proposal::shown_stamp(revision, p, &plan, &w);
         let mut counts = ProposalCounts::default();
         for v in &plan.verdicts {
             match v {
@@ -1532,10 +1577,16 @@ impl Daemon {
                     (true, false) => format!("{}  {}", line.what, line.after),
                     (false, false) => format!("{}  {} → {}", line.what, line.before, line.after),
                 };
+                // A `CROWN.md` line's diff and what pages it, so an older
+                // page shows what Approve writes too.
                 groups.push(SheetGroup {
                     index: groups.len(),
                     head,
                     rows: if l.head && line.after.is_empty() { Vec::new() } else { vec![row] },
+                    diff: line.diff.clone(),
+                    doc: l.doc.map(|scope| scope.control_id().to_string()),
+                    doc_rev: line.doc_rev.clone(),
+                    diff_total: line.diff_total,
                     tick: "kept".into(),
                     ..SheetGroup::default()
                 });
@@ -1551,7 +1602,8 @@ impl Daemon {
         } else if let Err(message) = question_on_its_way(h) {
             read_only_reason = Some(message.into());
         } else if !self.board.is_crowned(ticket) {
-            read_only_reason = Some("this ticket no longer wears the crown: nothing applied".into());
+            read_only_reason =
+                Some("this ticket no longer wears the crown: nothing applied".into());
         } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
             if let Err(reason) = self.team_setup_proposal(noun) {
                 read_only_reason = Some(reason);

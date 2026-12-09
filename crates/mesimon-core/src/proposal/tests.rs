@@ -552,7 +552,7 @@ fn a_rename_has_no_dependents_since_every_change_holds_the_column_itself() {
     let mut fx = Fx::new();
     fx.board.add_column("QA".into(), None).unwrap();
     fx.board.tickets = (1..=3).map(|n| ticket(&format!("T-{n}"), "QA")).collect();
-    let mut p = fx.proposal(json!([
+    let p = fx.proposal(json!([
         { "column": "QA", "rename": "VERIFY", "before": "REVIEW", "set": { "on_done": "REVIEW" } },
         { "column": "IN PROGRESS", "set": { "on_done": "VERIFY" } },
     ]));
@@ -1020,9 +1020,12 @@ fn a_plan_once_landed_leaves_every_change_already_so_and_nothing_to_write() {
     let mut picked = ticket("T-41", "TODO");
     picked.tier = Some(SCOUT.into());
     fx.board.tickets = vec![picked, ticket("T-7", "DONE")];
-    let p = fx.proposal(lane());
+    let mut p = fx.proposal(lane());
     let first = fx.all(&p);
     fx.land(&first);
+    // The columns it made are its own once recorded as landed (T-1836).
+    p.landed =
+        (0..p.changes.len()).filter(|&i| matches!(p.changes[i].op, Op::NewColumn { .. })).collect();
     assert!(fx.statuses(&p).iter().all(|s| *s == Status::AlreadySo), "{:?}", fx.statuses(&p));
     let second = fx.all(&p);
     assert!(second.verdicts.iter().all(|v| *v == Verdict::AlreadySo));
@@ -1373,7 +1376,10 @@ fn the_crown_hears_approved_or_rejected_with_the_reason_and_the_note_t1836() {
     assert_eq!(rejected(&stopped), "Rejected: Add a QA lane. Nothing changed.");
     let one = fx.proposal(json!([{ "column": "TODO", "set": { "train": "merge" } }]));
     let lone = super::plan(&one, &kept(&one), &fx.world());
-    assert_eq!(outcome(&one, &lone), "Approved: Set up a QA lane before DONE. Applied its one change.");
+    assert_eq!(
+        outcome(&one, &lone),
+        "Approved: Set up a QA lane before DONE. Applied its one change."
+    );
 }
 
 #[test]
@@ -1527,10 +1533,16 @@ fn a_new_column_under_a_name_the_board_has_is_refused_and_touches_nothing() {
     assert_eq!(fx.statuses(&p), [Status::Open]);
     fx.land(&fx.all(&p));
     assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
-    // And once a new column landed, the stored change reads as done (E19).
-    let made =
+    // A column of the same name made any other way is the person's: held,
+    // its place and settings never written over (T-1836).
+    let mut made =
         fx.proposal(json!([{ "column": "QA", "add": {}, "set": { "requires_merge": true } }]));
     fx.board.add_column("QA".into(), None).unwrap();
+    assert_eq!(fx.statuses(&made)[0], Status::Held("a column named QA already exists".into()));
+    assert!(!fx.all(&made).stands());
+    // Once this proposal's own press made it, the stored change reads as
+    // done (E19).
+    made.landed = vec![0];
     assert_eq!(fx.statuses(&made), [Status::AlreadySo, Status::Open]);
     assert_eq!(fx.all(&made).verdicts, [Verdict::AlreadySo, Verdict::Apply]);
 }
@@ -1763,6 +1775,7 @@ fn a_place_before_a_column_yet_to_be_made_still_notices_a_move() {
     let plan = fx.all(&p);
     assert_eq!(order_strip(&plan.board, "TODO"), "IN PROGRESS  REVIEW  DONE  ‹TODO›  QA");
     fx.land(&plan);
+    let p = Proposal { landed: vec![0], ..p };
     assert_eq!(fx.statuses(&p), [Status::AlreadySo, Status::AlreadySo]);
 }
 
@@ -1845,7 +1858,14 @@ fn apply_recording(fx: &mut Fx, p: &Proposal) -> (Vec<usize>, Vec<(usize, Value)
     assert!(plan.stands(), "{:?}", plan.verdicts);
     let written: Vec<usize> =
         (0..p.changes.len()).filter(|&i| plan.verdicts[i] == Verdict::Apply).collect();
-    let pre = written.iter().map(|&i| (i, pre_image(p, i, &fx.world()))).collect();
+    // A column it makes keeps its settings as made, as the daemon saves.
+    let pre = written
+        .iter()
+        .map(|&i| match made_image(p, i, &plan.board) {
+            Value::Null => (i, pre_image(p, i, &fx.world())),
+            made => (i, made),
+        })
+        .collect();
     fx.land(&plan);
     (written, pre)
 }
@@ -2384,4 +2404,92 @@ fn the_two_offer_settings_read_apart_t1836() {
     once.sort_unstable();
     once.dedup();
     assert_eq!(once.len(), labels.len(), "every setting reads by its own name");
+}
+
+// ------------------------------------------------------- T-1836 review
+
+/// Approve names what its screen showed: the stamp moves with the words a
+/// line says, a new column's place among them, so a column added beside it
+/// after the sheet was drawn stops an Approve made from the old sheet.
+#[test]
+fn the_shown_stamp_moves_with_a_new_columns_place() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([{ "column": "QA", "add": { "after": "REVIEW" } }]));
+    let drawn = shown_stamp(1, &p, &fx.all(&p), &fx.world());
+    assert_eq!(
+        drawn,
+        shown_stamp(1, &p, &fx.all(&p), &fx.world()),
+        "the same screen, the same stamp"
+    );
+    let place = |fx: &Fx| {
+        let plan = fx.all(&p);
+        crate::proposal::lines(&p, &fx.world(), &plan.board, "claude", false)[0].after.clone()
+    };
+    assert_eq!(place(&fx), "between REVIEW and DONE");
+    fx.board.add_column("HOTFIX".into(), Some("REVIEW")).unwrap();
+    assert_eq!(place(&fx), "between REVIEW and HOTFIX");
+    assert_ne!(shown_stamp(1, &p, &fx.all(&p), &fx.world()), drawn);
+    // And a `CROWN.md` that came and went: shown already so, now absent.
+    let mut fx = Fx::new();
+    let p = fx.proposal(json!([{ "crown_doc": "board", "text": "QA rules", "base": "absent" }]));
+    fx.doc = "QA rules".into();
+    assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
+    let drawn = shown_stamp(1, &p, &fx.all(&p), &fx.world());
+    fx.doc.clear();
+    assert_ne!(shown_stamp(1, &p, &fx.all(&p), &fx.world()), drawn);
+}
+
+/// What Approve writes of a tier is on the sheet: a new tier's description,
+/// and the tickets a removed tier sends back to the default, which Undo
+/// cannot pick again.
+#[test]
+fn a_tiers_description_and_its_tickets_lost_pick_are_on_the_sheet() {
+    let mut fx = Fx::new();
+    let mut picked = ticket("T-1", "TODO");
+    picked.tier = Some(SCOUT.into());
+    let mut also = ticket("T-5", "TODO");
+    also.tier = Some(SCOUT.into());
+    fx.board.tickets = vec![picked, also, ticket("T-7", "TODO")];
+    let p = fx.proposal(json!([
+        { "tier": { "name": "verifier", "provider": "codex", "description": "cold reads of a finished diff" }, "scope": "board" },
+        { "tier": "scout", "scope": "board", "remove": true },
+    ]));
+    let plan = fx.all(&p);
+    let ls = crate::proposal::lines(&p, &fx.world(), &plan.board, "claude", false);
+    assert!(
+        ls.iter().any(|l| l.indent
+            && l.what == "Description"
+            && l.after == "cold reads of a finished diff"),
+        "{ls:?}"
+    );
+    let notes = crate::proposal::notes(&p, &fx.world(), false);
+    assert!(
+        notes.contains(&"T-1 and T-5 picked scout and go back to the default tier; Undo does not pick it again.".to_string()),
+        "{notes:?}"
+    );
+}
+
+/// Undo takes a column away only as Apply left it: the person's later edit
+/// holds it, says so, and nothing of theirs is removed.
+#[test]
+fn undo_never_removes_a_column_the_person_edited_since() {
+    let mut fx = Fx::new();
+    let p = fx.proposal(
+        json!([{ "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" } }]),
+    );
+    let (written, pre) = apply_recording(&mut fx, &p);
+    fx.set("QA", |s| s.description = Some("a second read".into()));
+    let (u, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert_eq!(plan.verdicts, [Verdict::Skipped], "left as it is");
+    assert!(plan.board.column("QA").is_some_and(|c| c.settings.description.is_some()));
+    let words = undone_words(&u, &plan, &fx.world());
+    assert!(
+        words.contains("left as it is") && words.contains("QA was edited since you approved"),
+        "{words}"
+    );
+    // Untouched, it goes.
+    fx.set("QA", |s| s.description = None);
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert!(plan.stands(), "{:?}", plan.verdicts);
+    assert!(plan.board.column("QA").is_none());
 }

@@ -74,14 +74,22 @@ impl Bed {
         t.open_hands.iter().find(|h| h.id == id).cloned().expect("open")
     }
 
+    /// What a client shows of proposal `id` now: the stamp Approve names.
+    fn stamp(&mut self, id: &str) -> Option<String> {
+        let crown = self.crown;
+        self.d.proposal_sheet_for(&Principal::Local, crown, id).ok().map(|(_, s)| s.review_stamp)
+    }
+
     fn apply(&mut self, id: &str, keep: Option<Vec<String>>) -> Value {
         let f = self.file(id);
         let keep = keep.unwrap_or_else(|| f.proposal.keys());
+        let review_stamp = self.stamp(id);
         self.local(Command::ApplyProposal {
             ticket: self.crown,
             hand: id.into(),
             revision: self.hand(id).revision,
             digest: f.proposal.digest(),
+            review_stamp,
             keep,
             note: None,
             operation: Uuid::new_v4(),
@@ -167,6 +175,7 @@ fn a_proposal_writes_nothing_until_the_persons_apply_e21() {
         hand: id.clone(),
         revision: 1,
         digest: f.proposal.digest(),
+        review_stamp: b.stamp(&id),
         keep: f.proposal.keys(),
         note: Some("thanks".into()),
         operation: op,
@@ -199,6 +208,7 @@ fn a_paired_phone_and_an_agent_cannot_apply_e28() {
         hand: id.clone(),
         revision: 1,
         digest: f.proposal.digest(),
+        review_stamp: b.stamp(&id),
         keep: f.proposal.keys(),
         note: None,
         operation: Uuid::new_v4(),
@@ -354,11 +364,13 @@ fn a_proposal_renewed_since_it_was_shown_is_refused_e23() {
         Some(id.clone()),
     );
     assert_eq!(r["status"], "renewed", "{r}");
+    let stamp = b.stamp(&id);
     let r = b.local(Command::ApplyProposal {
         ticket: b.crown,
         hand: id.clone(),
         revision: 1,
         digest: shown.proposal.digest(),
+        review_stamp: stamp.clone(),
         keep: shown.proposal.keys(),
         note: None,
         operation: Uuid::new_v4(),
@@ -369,6 +381,7 @@ fn a_proposal_renewed_since_it_was_shown_is_refused_e23() {
         hand: id.clone(),
         revision: 2,
         digest: shown.proposal.digest(),
+        review_stamp: stamp.clone(),
         keep: shown.proposal.keys(),
         note: None,
         operation: Uuid::new_v4(),
@@ -493,6 +506,7 @@ fn a_proposal_without_its_body_here_is_refused_e34() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     let f = b.file(&id);
+    let stamp = b.stamp(&id);
     std::fs::remove_file(files::path(&b.d.paths, &id).unwrap()).unwrap();
     err(&b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() }), "another computer");
     err(&b.reject(&id, 1, None), "another computer");
@@ -501,6 +515,7 @@ fn a_proposal_without_its_body_here_is_refused_e34() {
         hand: id,
         revision: 1,
         digest: f.proposal.digest(),
+        review_stamp: stamp,
         keep: f.proposal.keys(),
         note: None,
         operation: Uuid::new_v4(),
@@ -548,6 +563,7 @@ fn a_symlinked_board_directory_refuses_the_docs_write_e5() {
     let changes = json!([{ "crown_doc": "board", "text": "Merge after QA.", "base": "absent" }]);
     let id = b.propose(changes)["id"].as_str().unwrap().to_string();
     let f = b.file(&id);
+    let stamp = b.stamp(&id);
     let board_dir = b.d.paths.board_dir.clone();
     let aside = board_dir.with_extension("aside");
     std::fs::rename(&board_dir, &aside).unwrap();
@@ -559,6 +575,7 @@ fn a_symlinked_board_directory_refuses_the_docs_write_e5() {
         hand: id,
         revision: 1,
         digest: f.proposal.digest(),
+        review_stamp: stamp,
         keep: f.proposal.keys(),
         note: None,
         operation: Uuid::new_v4(),
@@ -793,7 +810,11 @@ fn a_phone_reads_the_proposal_as_plain_lines_t1836() {
     // Nothing to skip, read through, confirm twice or ask back.
     assert!(!sheet.arms && !sheet.can_clarify && sheet.impacts.is_empty());
     assert!(sheet.groups.iter().all(|g| !g.unread_diff && g.toggle.is_empty()));
-    assert!(sheet.groups.iter().flat_map(|g| &g.rows).all(|r| r.toggle.is_empty() && r.why.is_empty()));
+    assert!(sheet
+        .groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .all(|r| r.toggle.is_empty() && r.why.is_empty()));
     let diff = &sheet.lines[2].diff;
     assert_eq!(diff.len(), 1);
     assert_eq!((diff[0].mark.as_str(), diff[0].line), ("+", None));
@@ -803,7 +824,10 @@ fn a_phone_reads_the_proposal_as_plain_lines_t1836() {
     let heads: Vec<_> = sheet.groups.iter().map(|g| g.head.as_str()).collect();
     assert_eq!(
         heads,
-        ["New column QA  between REVIEW and DONE", "claude's rules for this board  CROWN.md ∙ 1 line added"]
+        [
+            "New column QA  between REVIEW and DONE",
+            "claude's rules for this board  CROWN.md ∙ 1 line added"
+        ]
     );
     assert_eq!(sheet.groups[0].rows.len(), 2);
     // Nothing moved: reading is not applying.
@@ -1047,7 +1071,10 @@ fn an_undo_waits_on_a_dispatch_and_carries_an_answer_not_yet_sent() {
     set(&mut b, "queued");
     assert_eq!(b.undo(&id)["resp"], "hand_receipt");
     let text = b.hand(&id).responses.last().unwrap().text.clone();
-    assert!(text.starts_with("Approved: A QA lane.") && text.contains("\nUndone 1 of 1."), "{text}");
+    assert!(
+        text.starts_with("Approved: A QA lane.") && text.contains("\nUndone 1 of 1."),
+        "{text}"
+    );
 }
 
 /// A setting the person changed after the Apply is left and named; the
@@ -1331,11 +1358,7 @@ fn legacy_doc_undo_uses_the_saved_revision_to_recover_a_missing_final_newline() 
 // -------------------------------------------- Remote Control decisions (T-1755)
 
 fn paired_origin() -> PairedHandOrigin {
-    PairedHandOrigin {
-        host: "11".repeat(16),
-        device: "22".repeat(16),
-        grant: "33".repeat(16),
-    }
+    PairedHandOrigin { host: "11".repeat(16), device: "22".repeat(16), grant: "33".repeat(16) }
 }
 
 fn paired_principal() -> Principal {
@@ -1348,11 +1371,10 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
     // (a) Held-at-review: column setting moved before review; the sheet says
     // Approve is off, and an Apply anyway writes nothing, CROWN.md included.
     let mut b = bed();
-    let id = b
-        .propose(json!([
-            { "column": "TODO", "set": { "on_merged": "DONE" } },
-            { "crown_doc": "board", "text": "# Playbook\n- verify\n", "base": "absent" },
-        ]))["id"]
+    let id = b.propose(json!([
+        { "column": "TODO", "set": { "on_merged": "DONE" } },
+        { "crown_doc": "board", "text": "# Playbook\n- verify\n", "base": "absent" },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1385,19 +1407,15 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
     // Approved whole (T-1836): the held setting stops the open document too.
     err(&applied, "nothing applied");
     assert!(board_doc(&b).is_none());
-    assert_eq!(
-        b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
-        Some("REVIEW")
-    );
+    assert_eq!(b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(), Some("REVIEW"));
 
     // (b) Became held AFTER review via daemon/TUI column change: whole Apply refuses
     // preserving both CROWN.md and columns.toml.
     let mut b2 = bed();
-    let id2 = b2
-        .propose(json!([
-            { "column": "TODO", "set": { "on_merged": "DONE" } },
-            { "crown_doc": "board", "text": "# Playbook\n", "base": "absent" },
-        ]))["id"]
+    let id2 = b2.propose(json!([
+        { "column": "TODO", "set": { "on_merged": "DONE" } },
+        { "crown_doc": "board", "text": "# Playbook\n", "base": "absent" },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1419,6 +1437,8 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         Uuid::new_v4(),
     ));
     err(&refused, "changed since it was shown");
+    // Drawn as the board is now: the held setting still stops it whole.
+    let local_stamp = b2.stamp(&id2);
     let local_refused = val(b2.d.apply_proposal_as(
         &Principal::Local,
         None,
@@ -1426,7 +1446,7 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         &id2,
         rev2,
         &sheet2.digest,
-        None,
+        local_stamp.as_deref(),
         sheet2.keep.clone(),
         None,
         Uuid::new_v4(),
@@ -1441,16 +1461,18 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
     let mut b3 = bed();
     assert!(b3.d.columns_written.is_empty(), "boot baseline starts with empty columns_written");
     let orig_budget3 = b3.d.board.crown_budget;
-    let id3 = b3
-        .propose(json!([
-            { "column": "TODO", "set": { "on_merged": "DONE" } },
-            { "crown_doc": "board", "text": "# Never written on drift\n", "base": "absent" },
-        ]))["id"]
+    let id3 = b3.propose(json!([
+        { "column": "TODO", "set": { "on_merged": "DONE" } },
+        { "crown_doc": "board", "text": "# Never written on drift\n", "base": "absent" },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
     let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
-    assert!(b3.d.columns_written.is_empty(), "reading a sheet must not seed or mutate columns_written");
+    assert!(
+        b3.d.columns_written.is_empty(),
+        "reading a sheet must not seed or mutate columns_written"
+    );
 
     let mut external3 = b3.d.board.clone();
     external3.crown_budget = 7;
@@ -1492,6 +1514,7 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         Uuid::new_v4(),
     ));
     err(&drift_refused, "columns.toml changed on disk since this daemon started");
+    let local_stamp = b3.stamp(&id3);
     let local_drift_refused = val(b3.d.apply_proposal_as(
         &Principal::Local,
         None,
@@ -1499,13 +1522,16 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         &id3,
         rev3,
         &sheet3.digest,
-        None,
+        local_stamp.as_deref(),
         sheet3.keep,
         None,
         Uuid::new_v4(),
     ));
     err(&local_drift_refused, "columns.toml changed on disk since this daemon started");
-    assert_eq!(b3.d.board.crown_budget, orig_budget3, "crown_budget must never be adopted from disk");
+    assert_eq!(
+        b3.d.board.crown_budget, orig_budget3,
+        "crown_budget must never be adopted from disk"
+    );
     assert!(b3.d.board.column("TODO").unwrap().settings.description.is_none());
     assert!(b3.d.board.column("TODO").unwrap().settings.on_merged.is_none());
     assert!(board_doc(&b3).is_none(), "CROWN.md must not be written when preflight refuses drift");
@@ -1530,20 +1556,18 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
     assert_eq!(b4.d.board.crown_mode, orig_mode4, "propose_change must never adopt columns.toml");
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
 
-    let id4 = b4
-        .propose(json!([
-            { "column": "TODO", "set": { "on_merged": "DONE" } },
-            { "crown_doc": "board", "text": "# Crown rules\n", "base": "absent" },
-        ]))["id"]
+    let id4 = b4.propose(json!([
+        { "column": "TODO", "set": { "on_merged": "DONE" } },
+        { "crown_doc": "board", "text": "# Crown rules\n", "base": "absent" },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
     assert_eq!(b4.d.board.crown_mode, orig_mode4);
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
     let (rev4, sheet4, _) = sheet_of(&mut b4, &id4);
-    let _ = b4
-        .d
-        .proposal_diff_page(
+    let _ =
+        b4.d.proposal_diff_page(
             b4.crown,
             &id4,
             rev4,
@@ -1553,7 +1577,10 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
             0,
         )
         .unwrap();
-    assert_eq!(b4.d.board.crown_mode, orig_mode4, "sheet and diff reads must never adopt columns.toml");
+    assert_eq!(
+        b4.d.board.crown_mode, orig_mode4,
+        "sheet and diff reads must never adopt columns.toml"
+    );
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
 
     let apply4 = val(b4.d.apply_proposal_as(
@@ -1585,11 +1612,10 @@ fn review_stamp_catches_already_so_restored_to_base() {
         base_text.as_bytes(),
         base_text.len() as u64,
     ));
-    let id = b
-        .propose(json!([
-            { "crown_doc": "board", "text": want_text, "base": base_rev },
-            { "column": "TODO", "set": { "on_merged": "DONE" } },
-        ]))["id"]
+    let id = b.propose(json!([
+        { "crown_doc": "board", "text": want_text, "base": base_rev },
+        { "column": "TODO", "set": { "on_merged": "DONE" } },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1650,8 +1676,7 @@ fn proposal_diff_pages_contiguously_within_cap_and_refuses_stale_doc_rev() {
         old_text.as_bytes(),
         old_text.len() as u64,
     ));
-    let id = b
-        .propose(json!([{ "crown_doc": "board", "text": new_text, "base": base_rev }]))["id"]
+    let id = b.propose(json!([{ "crown_doc": "board", "text": new_text, "base": base_rev }]))["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1685,14 +1710,17 @@ fn proposal_diff_pages_contiguously_within_cap_and_refuses_stale_doc_rev() {
     }
     assert!(pages >= 2, "expected multiple pages, got {pages}");
     assert_eq!(collected.len(), g.diff_total);
-    assert_eq!(collected[..g.diff.len()], g.diff[..], "the pages go on where the sheet's rows stop");
+    assert_eq!(
+        collected[..g.diff.len()],
+        g.diff[..],
+        "the pages go on where the sheet's rows stop"
+    );
 
     // Modifying CROWN.md on disk invalidates `doc_rev` on the next page request.
     std::fs::write(&doc_path, "# Changed mid-read\n").unwrap();
-    let err_msg = b
-        .d
-        .proposal_diff_page(b.crown, &id, rev, &truncated_sheet.digest, &doc_rev, &key, 0)
-        .unwrap_err();
+    let err_msg =
+        b.d.proposal_diff_page(b.crown, &id, rev, &truncated_sheet.digest, &doc_rev, &key, 0)
+            .unwrap_err();
     assert!(err_msg.contains("changed since it was shown"), "{err_msg}");
 }
 
@@ -1725,23 +1753,21 @@ fn paired_partial_undo_across_restart_replay_binding_revocation_and_two_proposal
         original_doc.len() as u64,
     ));
 
-    let id = b
-        .propose(json!([
-            { "tag": { "name": "ALREADY", "group": 2 } },
-            { "tag": { "name": "SKIPME", "group": 3 } },
-            { "column": "TODO", "set": { "on_merged": "DONE" } },
-            { "tier": "01FAST", "scope": "board", "remove": true },
-            { "crown_doc": "board", "text": "# Updated playbook\n- rule two\n", "base": base_rev },
-        ]))["id"]
+    let id = b.propose(json!([
+        { "tag": { "name": "ALREADY", "group": 2 } },
+        { "tag": { "name": "SKIPME", "group": 3 } },
+        { "column": "TODO", "set": { "on_merged": "DONE" } },
+        { "tier": "01FAST", "scope": "board", "remove": true },
+        { "crown_doc": "board", "text": "# Updated playbook\n- rule two\n", "base": base_rev },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
 
     // Two-proposal Notes `proposed` union (E7): open a second live proposal targeting board CROWN.md.
-    let id2 = b
-        .propose(json!([
-            { "crown_doc": "board", "text": "# Second proposal\n", "base": base_rev },
-        ]))["id"]
+    let id2 = b.propose(json!([
+        { "crown_doc": "board", "text": "# Second proposal\n", "base": base_rev },
+    ]))["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1853,7 +1879,10 @@ fn paired_partial_undo_across_restart_replay_binding_revocation_and_two_proposal
     assert!(feed.contains("\"actor\":\"paired\""), "{feed}");
     assert!(!feed.contains("\"actor\":\"local\""), "{feed}");
     assert!(feed.contains("apply_proposal"), "{feed}");
-    assert_eq!(b.hand(&id).responses.last().unwrap().paired.as_ref().unwrap().device, "22".repeat(16));
+    assert_eq!(
+        b.hand(&id).responses.last().unwrap().paired.as_ref().unwrap().device,
+        "22".repeat(16)
+    );
 
     // ReplyHand recovery never offers cancel/edit/resend on committed outcomes.
     assert!(b.d.hand_review(b.crown, &b.hand(&id)).is_none());
@@ -1877,10 +1906,7 @@ fn paired_partial_undo_across_restart_replay_binding_revocation_and_two_proposal
     // Original CROWN.md restored byte-for-byte; edited TODO setting and ALREADY tag survive;
     // SKIPME stays absent; "not restored" names T-2's removed tier pick!
     assert_eq!(std::fs::read_to_string(&doc_path).unwrap(), original_doc);
-    assert_eq!(
-        b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
-        Some("REVIEW")
-    );
+    assert_eq!(b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(), Some("REVIEW"));
     assert!(b.d.board.tag_def(2, "ALREADY").is_some(), "AlreadySo tag not owned by Undo");
     assert!(b.d.board.tag_def(3, "SKIPME").is_none(), "Skipped tag untouched by Undo");
     assert!(b.d.board.tiers.iter().any(|t| t.name == "fast"), "removed tier restored");
@@ -1974,4 +2000,165 @@ fn post_commit_grant_revocation_preserves_outcome_and_a_paired_clarify_is_refuse
     let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
     assert_eq!(rev3, 1);
     assert_eq!(sheet3.count, 2);
+}
+
+// ------------------------------------------------------- T-1836 review
+
+impl Bed {
+    /// Approve as a client that drew the sheet with `stamp`.
+    fn apply_shown(&mut self, id: &str, review_stamp: Option<String>) -> Value {
+        let f = self.file(id);
+        self.local(Command::ApplyProposal {
+            ticket: self.crown,
+            hand: id.into(),
+            revision: self.hand(id).revision,
+            digest: f.proposal.digest(),
+            review_stamp,
+            keep: f.proposal.keys(),
+            note: None,
+            operation: Uuid::new_v4(),
+        })
+    }
+}
+
+/// Review P1·1: a local Approve writes only what its screen showed. The
+/// rules were on disk when the sheet was drawn ("already so", no diff) and
+/// gone by the press: the Approve is refused and no file is made. One that
+/// names no screen (a client from before) is told to open it again.
+#[test]
+fn a_local_approve_writes_only_what_its_screen_showed() {
+    let mut b = bed();
+    let changes = json!([{ "crown_doc": "board", "text": "QA rules", "base": "absent" }]);
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    std::fs::write(b.d.paths.board_dir.join("CROWN.md"), "QA rules\n").unwrap();
+    let drawn = b.stamp(&id);
+    std::fs::remove_file(b.d.paths.board_dir.join("CROWN.md")).unwrap();
+    err(&b.apply_shown(&id, drawn), "changed since it was shown");
+    assert_eq!(board_doc(&b), None, "no file the person never saw");
+    err(&b.apply_shown(&id, None), "open it again");
+    assert_eq!(board_doc(&b), None);
+    // Drawn again, as the file is now, it goes.
+    let now = b.stamp(&id);
+    assert_eq!(b.apply_shown(&id, now)["resp"], "hand_receipt");
+    assert_eq!(board_doc(&b).as_deref(), Some("QA rules\n"));
+}
+
+/// Review P1·2: the column approved is the column shown. A column added
+/// beside it after the sheet was drawn moves its place and stops the old
+/// screen's Approve; a column of the same name the person made is theirs,
+/// so the proposal cannot be approved and their column is left alone.
+#[test]
+fn the_column_approved_is_the_column_shown() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    let drawn = b.stamp(&id);
+    b.d.board.add_column("HOTFIX".into(), Some("REVIEW")).unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    err(&b.apply_shown(&id, drawn), "changed since it was shown");
+    assert!(b.d.board.column("QA").is_none());
+
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+    b.d.board.add_column("QA".into(), Some("TODO")).unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let before = b.d.board.column("QA").unwrap().settings.clone();
+    let (_, sheet) = b.d.proposal_sheet_for(&Principal::Local, b.crown, &id).unwrap();
+    assert!(sheet.blocked.is_some(), "{sheet:?}");
+    assert!(sheet.lines[0].changed, "{:?}", sheet.lines[0]);
+    let now = b.stamp(&id);
+    assert_eq!(b.apply_shown(&id, now)["resp"], "err");
+    assert_eq!(b.d.board.column("QA").unwrap().settings, before, "the person's QA untouched");
+}
+
+/// A board whose `board/` folder takes no new file: the column write stops
+/// after the `CROWN.md` landed.
+fn columns_unwritable(b: &Bed, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = b.d.paths.board_dir.join("board");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(if on { 0o555 } else { 0o755 }))
+        .unwrap();
+}
+
+fn doc_and_qa() -> Value {
+    json!([
+        { "crown_doc": "board", "text": "Merge after QA.", "base": "absent" },
+        { "column": "QA", "add": { "after": "REVIEW" } },
+    ])
+}
+
+/// Review P1·3: an Approve that stops partway records what landed. Reject
+/// then puts it back and tells the crown so; it never says "Nothing changed"
+/// over a file on disk.
+#[test]
+fn a_partial_write_is_recorded_and_reject_puts_it_back() {
+    let mut b = bed();
+    let id = b.propose(doc_and_qa())["id"].as_str().unwrap().to_string();
+    columns_unwritable(&b, true);
+    let r = b.apply(&id, None);
+    columns_unwritable(&b, false);
+    err(&r, "board CROWN.md written");
+    assert_eq!(board_doc(&b).as_deref(), Some("Merge after QA.\n"));
+    assert!(b.d.board.column("QA").is_none());
+    assert_eq!(b.file(&id).proposal.landed, vec![0], "the press's own record");
+    assert!(b.file(&id).outcome.is_none());
+    let r = b.reject(&id, 1, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert_eq!(board_doc(&b), None, "what landed is put back");
+    let last = b.hand(&id).responses.last().cloned().unwrap();
+    assert_eq!(last.kind, "rejected");
+    assert!(!last.text.contains("Nothing changed"), "{}", last.text);
+    assert!(last.text.contains("what it wrote is put back"), "{}", last.text);
+}
+
+/// Review P1·3, the other road: the press again finishes it, and Undo puts
+/// back what both presses wrote, the first one's `CROWN.md` included.
+#[test]
+fn a_retry_after_a_partial_write_undoes_whole() {
+    let mut b = bed();
+    let id = b.propose(doc_and_qa())["id"].as_str().unwrap().to_string();
+    columns_unwritable(&b, true);
+    err(&b.apply(&id, None), "Approve again finishes what is left");
+    columns_unwritable(&b, false);
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.column("QA").is_some());
+    b.answer_delivered(&id);
+    let r = b.undo(&id);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    assert!(b.d.board.column("QA").is_none());
+    assert_eq!(board_doc(&b), None, "the first press's file goes back too");
+}
+
+/// Review P1·4: Undo never takes away a column the person edited after
+/// approving: it stays, with their edit, and the crown is told which.
+#[test]
+fn undo_leaves_a_column_edited_since_and_says_so() {
+    let mut b = bed();
+    let id = b.applied(lane_and_doc());
+    let mut s = b.d.board.column("QA").unwrap().settings.clone();
+    s.description = Some("a second read".into());
+    b.d.board.set_column_settings("QA", s).unwrap();
+    store::save_columns(&b.d.paths, &b.d.board).unwrap();
+    let r = b.undo(&id);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    let qa = b.d.board.column("QA").expect("the person's column stays");
+    assert_eq!(qa.settings.description.as_deref(), Some("a second read"));
+    assert_eq!(board_doc(&b), None, "the rest is undone");
+    let last = b.hand(&id).responses.last().cloned().unwrap();
+    assert!(last.text.contains("QA was edited since you approved"), "{}", last.text);
+}
+
+/// Review P2·6: a page from before T-1836 reads the `CROWN.md` diff and
+/// what pages it in its groups, so it never approves from a line count.
+#[test]
+fn an_older_pages_groups_carry_the_diff_and_its_pages() {
+    let mut b = bed();
+    let changes = json!([{ "crown_doc": "board", "text": "one\ntwo\nthree", "base": "absent" }]);
+    let id = b.propose(changes)["id"].as_str().unwrap().to_string();
+    let (_, sheet) = b.d.proposal_sheet_for(&Principal::Local, b.crown, &id).unwrap();
+    let g = &sheet.groups[0];
+    assert_eq!(g.diff.len(), 3, "{g:?}");
+    assert_eq!(g.diff_total, 3);
+    assert_eq!(g.doc.as_deref(), Some("crown:board"));
+    assert!(g.doc_rev.is_some() && !g.rows[0].key.is_empty());
 }

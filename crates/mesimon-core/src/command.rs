@@ -741,6 +741,11 @@ pub enum Command {
         hand: String,
         revision: u64,
         digest: String,
+        /// What the screen showed (`proposal::shown_stamp`, T-1836): the
+        /// daemon approves only while its own reading gives the same. A
+        /// client from before T-1836 sends none and is told to reopen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_stamp: Option<String>,
         #[serde(default)]
         keep: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2772,6 +2777,11 @@ pub enum Response {
     CrownDoc {
         meta: CrownDocMeta,
         text: String,
+        /// The file as the daemon reads it, where that is not `text` with
+        /// one final newline (a trailing blank line, a blank file, no final
+        /// newline): a setup proposal is read against it (T-1836).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<String>,
     },
     /// WriteCrownDoc's receipt (T-1515): whether blank text unlinked the file,
     /// and the fresh metadata when written.

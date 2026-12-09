@@ -20,5 +20,5 @@
  ▎       After its branch merges: moves to DONE → moves to QA
  ▎       Free worktree: off → on
  ▎
- ▎   ↓ 15 more rows
+ ▎   ↓ 16 more rows
  CHANGE  ↑↓ move ∙ n note ∙ esc close                                    ? keys

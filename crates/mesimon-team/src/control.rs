@@ -840,11 +840,9 @@ mod tests {
             }
         });
         let req_record = browser_ch.seal(&browser_keys, req_body.clone()).unwrap();
-        let req_wire = serde_json::to_string(&Wire::Packet {
-            peer: "p1".into(),
-            record: req_record.clone(),
-        })
-        .unwrap();
+        let req_wire =
+            serde_json::to_string(&Wire::Packet { peer: "p1".into(), record: req_record.clone() })
+                .unwrap();
         assert!(req_wire.len() < MAX_BYTES, "req packet size {}", req_wire.len());
         assert!(!req_wire.contains(req_canary), "request note leaked in Wire::Packet");
         assert!(!req_wire.contains("apply_proposal"), "request op leaked in Wire::Packet");

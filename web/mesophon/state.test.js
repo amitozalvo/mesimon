@@ -7461,7 +7461,7 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
   store.openProposal(ticket, "p1");
   requests[0].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: sheet(true) });
   assert.equal(store.proposalPlain(store.proposalShown.read.sheet), true);
-  assert.equal(store.proposalPlain({ groups: [{}] }), false, "an older host's sheet keeps its groups");
+  assert.equal(store.proposalPlain({ groups: [{ head: "x", rows: [] }] }), true, "an older host's sheet reads as lines too");
   store.setProposalNote("apply", "Not this week");
   store.submitProposalApply();
   assert.equal(requests.length, 1, "a blocked sheet sends no Approve");
@@ -7482,6 +7482,82 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
   assert.equal(apply.op, "apply_proposal", "one press approves");
   assert.deepEqual(apply.keep, ["col:QA", "doc:board"]);
   assert.equal(apply.note, "Not this week");
+});
+
+test("an older host's groups read as plain lines, decided whole, and Show pages a diff the answer cut (T-1836 review)", () => {
+  const { store } = handStore();
+  const requests = [];
+  const holder = {
+    key: "holder",
+    online: true,
+    features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
+    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+  };
+  const hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
+  const ticket = { id: "t-crown", key: "T-1", crown: true, agent: { session: "crown-s", provider: "claude", state: "idle" }, hand_board: "holder", person_hands: [hand] };
+  const board = new BoardState("t-crown");
+  board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
+  Object.assign(store, {
+    live: true, active: { pin: { board: "seat", grant: "g1" } }, board,
+    handDrafts: new Map(), proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
+  });
+  // A sheet from before T-1836: groups, skips on the board, a question back, an armed Apply.
+  const older = (skipped) => ({
+    reason: "Set up QA", count: 3, digest: "dig-1", keep: ["c0", "c1", "d2"], review_stamp: "stamp-1",
+    can_decide: true, can_clarify: true, arms: true, impacts: ["acts by itself"], skipped,
+    counts: { applied: 3, skipped: skipped.length, held: 0, refused: 0 },
+    groups: [
+      { head: "New column QA ∙ after REVIEW ∙ 2 settings", rows: [
+        { key: "c0", label: "New column", after: "QA", tick: "kept" },
+        { key: "c1", label: "Auto merge", before: "off", after: "auto-merge", tick: "kept" }] },
+      { head: "Board CROWN.md ∙ +3 lines", doc: "crown:board", doc_rev: "rev-1", diff_total: 3,
+        diff: [{ mark: "+", text: "a" }, { mark: "+", text: "b" }, { mark: "+", text: "c" }],
+        rows: [{ key: "d2", label: "Board CROWN.md", tick: "kept" }] },
+    ],
+  });
+  store.openProposal(ticket, "p1");
+  requests[0].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: older(["c1"]) });
+  const sheet = store.proposalShown.read.sheet;
+  assert.equal(store.proposalPlain(sheet), true, "never the old Skip/Clarify sheet");
+  const lines = store.proposalLines(sheet);
+  assert.deepEqual(lines.map((l) => [l.what, !!l.indent]), [
+    ["New column QA ∙ after REVIEW ∙ 2 settings", false], ["New column", true], ["Auto merge", true],
+    ["Board CROWN.md ∙ +3 lines", false],
+  ]);
+  assert.equal(lines[3].diff.length, 3, "the diff Approve writes is drawn");
+  assert.match(store.proposalBlocked(sheet), /skipped on the board/, "an old host's skips stop a whole Approve");
+  store.submitProposalApply();
+  assert.equal(requests.length, 1, "nothing sent over a skip");
+  store.proposals.get("seat:p1").sheet = older([]);
+  assert.equal(store.proposalBlocked(store.proposalShown.read.sheet), null);
+  store.submitProposalApply();
+  const apply = requests.at(-1).body;
+  assert.equal(apply.op, "apply_proposal", "one press, no armed second step");
+  assert.deepEqual(apply.keep, ["c0", "c1", "d2"], "every change");
+  requests.at(-1).reply({ result: "rejected", message: "offline" });
+
+  // A new host's line whose diff the 48 KiB answer cut: Show reads the rest.
+  const cut = {
+    reason: "Rules", count: 1, digest: "dig-2", keep: ["d0"], review_stamp: "stamp-2", can_decide: true, arms: false,
+    counts: { applied: 1, skipped: 0, held: 0, refused: 0 }, diff_truncated: true, groups: [],
+    lines: [{ what: "claude's rules for this board", after: "CROWN.md ∙ 20 lines added", key: "d0", doc_rev: "rev-2",
+      diff_total: 20, diff: Array.from({ length: 10 }, (_, i) => ({ mark: "+", text: `line ${i}` })) }],
+  };
+  store.proposals.get("seat:p1").sheet = cut;
+  store.proposals.get("seat:p1").revision = 1;
+  const before = requests.length;
+  store.toggleProposalLine(0);
+  const page = requests.slice(before).find((r) => r.body.op === "proposal_diff");
+  assert.ok(page, "Show asks for the rest");
+  assert.equal(page.body.key, "d0");
+  assert.equal(page.body.doc_rev, "rev-2");
+  assert.equal(page.body.offset, 10);
+  page.reply({ result: "proposal_diff", hand: "p1", revision: 1, digest: "dig-2", doc_rev: "rev-2", key: "d0",
+    offset: 10, total: 20, rows: Array.from({ length: 10 }, (_, i) => ({ mark: "+", text: `line ${10 + i}` })) });
+  const ds = store.proposalDiffState(store.proposalShown, store.proposalLineGroup(cut.lines[0]));
+  assert.equal(ds.rows.length, 20);
+  assert.equal(ds.allLoaded, true);
 });
 
 test("proposal_decisions_v1 gates wire requests, routes only to the projecting holder, pages diffs contiguously, isolates notes and computes the live CROWN.md union", async () => {
@@ -7690,11 +7766,15 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   assert.equal(requests.length, 6, "non-projecting computer cannot send proposal decisions");
   route = holder;
 
-  store.pressProposalApply();
-  assert.equal(store.proposalOpen.armed, true, "arms impact confirmation before writing");
+  // T-1836: the page reads this older host's groups as plain lines,
+  // decided whole. Its skip on the board stops a whole Approve; once the
+  // board keeps everything, one press approves every change, never armed.
+  store.submitProposalApply();
+  assert.equal(requests.length, 6, "an older host's skip stops a whole Approve");
+  store.proposals.get(`${store.active.pin.board}:p1`).sheet = makeSheet([], "rev-a", "stamp-4");
   store.submitProposalApply();
   assert.equal(requests[6].body.op, "apply_proposal");
-  assert.deepEqual(requests[6].body.keep, ["col:REVIEW:on_merged", "doc:board"], "echoes sheet.keep including blocked needs child");
+  assert.deepEqual(requests[6].body.keep, ["col:QA", "col:REVIEW:on_merged", "doc:board"], "every change");
   assert.equal(requests[6].body.note, "Start with QA", "Apply carries only Apply's note, never Reject's");
   const firstOp = requests[6].body.operation;
 

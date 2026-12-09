@@ -4904,6 +4904,7 @@ mod tests {
                 hand: "h".into(),
                 revision: 1,
                 digest: "d".into(),
+                review_stamp: None,
                 keep: vec![],
                 note: None,
                 operation: s,

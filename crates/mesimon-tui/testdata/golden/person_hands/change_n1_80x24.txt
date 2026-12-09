@@ -20,5 +20,5 @@
  ▎ ! claude raised a hand  >1y ∙ 7 changes to this board's setup   enter review
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ▎ Nothing changes until you apply it.
- enter review ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys
+ ▎ Nothing changes until you approve it.
+ enter review ∙ jk select row ∙ r rename ∙ d delete                      ? keys

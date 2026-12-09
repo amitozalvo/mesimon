@@ -292,6 +292,11 @@ pub struct Proposal {
     pub why: String,
     #[serde(default)]
     pub changes: Vec<Change>,
+    /// The changes an Approve that failed partway already wrote (T-1836),
+    /// 0-based: the next press finds them already so, Undo puts them back
+    /// with the rest and Reject puts them back. Not part of the digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landed: Vec<usize>,
 }
 
 impl Proposal {
@@ -828,9 +833,14 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
             Some(_) => Status::Open,
         },
         Op::NewColumn { name, .. } => {
-            if live(p, &ColRef::Made(i), b).is_some() {
+            // Only a column this proposal's own earlier press made is
+            // already so: one of the same name made any other way is the
+            // person's, and its place and settings are theirs (T-1836).
+            if live(p, &ColRef::Made(i), b).is_some() && p.landed.contains(&i) {
                 Status::AlreadySo
-            } else if b.columns.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+            } else if live(p, &ColRef::Made(i), b).is_some()
+                || b.columns.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+            {
                 Status::Held(format!("a column named {name} already exists"))
             } else {
                 Status::Open
@@ -909,6 +919,13 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
                     ColRef::Made(_) => Status::Open,
                 };
             };
+            // Undo removes a column it made only as Apply left it (T-1836).
+            if let Some(made) = c.base.value().filter(|v| !v.is_null()) {
+                let now = b.column(&name).map(|c| serde_json::json!(c.settings));
+                if now.as_ref() != Some(made) {
+                    return Status::Held(format!("{name} was edited since you approved"));
+                }
+            }
             match b.column_tickets(&name).len() {
                 0 => Status::Open,
                 1 => Status::Held("move its ticket first".into()),
@@ -2376,6 +2393,12 @@ pub fn rejected(p: &Proposal) -> String {
     format!("Rejected: {}. Nothing changed.", reason_words(p))
 }
 
+/// What the crown is told of a Reject after an Approve that stopped partway
+/// (T-1836): `tail` says what that press wrote and what became of it.
+pub fn rejected_after_partial(p: &Proposal, tail: &str) -> String {
+    format!("Rejected: {}. {tail}", reason_words(p))
+}
+
 /// The proposal's reason as a clause: one line, no closing stop.
 fn reason_words(p: &Proposal) -> String {
     let r = p.reason.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2383,10 +2406,10 @@ fn reason_words(p: &Proposal) -> String {
 }
 
 mod plain;
-pub use plain::{blocked, lines, notes, Line, LineState};
+pub use plain::{blocked, lines, notes, shown_stamp, Line, LineState};
 
 mod undo;
-pub use undo::{pre_image, undo, undone_words, Undo};
+pub use undo::{made_image, pre_image, undo, undone_words, Undo};
 
 #[cfg(test)]
 mod tests;

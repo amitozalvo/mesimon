@@ -17,6 +17,34 @@ fn read(c: &mut TestClient, ticket: ulid::Ulid, hand: &str) -> mesimon_core::pro
     }
 }
 
+/// What the board shows of `p` at `revision`, read as the board client
+/// reads it (a snapshot, each `CROWN.md` by `ReadCrownDoc`): the stamp an
+/// Approve names (T-1836).
+fn shown(c: &mut TestClient, p: &mesimon_core::proposal::Proposal, revision: u64) -> String {
+    use mesimon_core::command::CrownScope;
+    use mesimon_core::proposal::{self, Doc, World};
+    let (board, machine) = match c.request(Command::Snapshot) {
+        Response::Board { board, machine_tiers, .. } => (board, machine_tiers),
+        other => panic!("snapshot: {other:?}"),
+    };
+    let mut docs = Vec::new();
+    for scope in [CrownScope::Global, CrownScope::Board] {
+        docs.push(match c.request(Command::ReadCrownDoc { scope }) {
+            Response::CrownDoc { meta, text, disk } => (
+                Some(meta.rev),
+                disk.unwrap_or_else(|| mesimon_core::crowndoc::with_final_newline(&text)),
+            ),
+            _ => (None, String::new()),
+        });
+    }
+    fn doc(d: &(Option<u64>, String)) -> Doc<'_> {
+        Doc { rev: d.0, bytes: d.1.len() as u64, text: &d.1 }
+    }
+    let w = World { board: &board, machine: &machine, global: doc(&docs[0]), doc: doc(&docs[1]) };
+    let plan = proposal::plan(p, &proposal::kept(p), &w);
+    proposal::shown_stamp(revision, p, &plan, &w)
+}
+
 #[test]
 fn the_crown_proposes_and_only_the_persons_apply_writes() {
     let Some(h) = Harness::boot_with_env(
@@ -92,11 +120,13 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
         Response::Err { message } => assert!(message.contains(whole), "{message}"),
         other => panic!("skip: {other:?}"),
     }
+    let stamp = shown(&mut c, &p, 1);
     let part = Command::ApplyProposal {
         ticket: crown,
         hand: id.clone(),
         revision: 1,
         digest: p.digest(),
+        review_stamp: Some(stamp.clone()),
         keep: vec![p.key(0), p.key(2)],
         note: None,
         operation: uuid::Uuid::new_v4(),
@@ -106,12 +136,27 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
         other => panic!("part: {other:?}"),
     }
     assert_eq!(std::fs::read_to_string(&columns).unwrap(), before, "a refusal writes nothing");
+    // An Approve that names no screen is a client from before T-1836.
+    match c.request(Command::ApplyProposal {
+        ticket: crown,
+        hand: id.clone(),
+        revision: 1,
+        digest: p.digest(),
+        review_stamp: None,
+        keep: p.keys(),
+        note: None,
+        operation: uuid::Uuid::new_v4(),
+    }) {
+        Response::Err { message } => assert!(message.contains("open it again"), "{message}"),
+        other => panic!("stampless: {other:?}"),
+    }
     let op = uuid::Uuid::new_v4();
     let apply = Command::ApplyProposal {
         ticket: crown,
         hand: id.clone(),
         revision: 1,
         digest: p.digest(),
+        review_stamp: Some(stamp.clone()),
         keep: p.keys(),
         note: None,
         operation: op,
@@ -139,6 +184,7 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
             hand: id.clone(),
             revision: receipt.revision,
             digest: p.digest(),
+            review_stamp: Some(stamp.clone()),
             keep: p.keys(),
             note: None,
             operation: op,
@@ -239,6 +285,7 @@ fn a_tag_only_apply_survives_restart_and_opens_the_existing_tag_tool() {
         hand: id.clone(),
         revision: 1,
         digest: p.digest(),
+        review_stamp: Some(shown(&mut c, &p, 1)),
         keep: p.keys(),
         note: None,
         operation: uuid::Uuid::new_v4(),
@@ -334,7 +381,8 @@ fn undo_restores_the_original_playbook_bytes_and_file_presence() {
             std::fs::write(&path, &original).unwrap();
         }
         assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes(), "{label} save");
-        let Response::CrownDoc { meta, text } = c.request(Command::ReadCrownDoc { scope }) else {
+        let Response::CrownDoc { meta, text, .. } = c.request(Command::ReadCrownDoc { scope })
+        else {
             panic!("{label} read")
         };
         assert!(!meta.read_clipped);
@@ -356,11 +404,13 @@ fn undo_restores_the_original_playbook_bytes_and_file_presence() {
         );
         let id = hand["id"].as_str().unwrap().to_owned();
         let p = read(&mut c, crown, &id);
+        let stamp = shown(&mut c, &p, 1);
         let applied = c.request(Command::ApplyProposal {
             ticket: crown,
             hand: id.clone(),
             revision: 1,
             digest: p.digest(),
+            review_stamp: Some(stamp),
             keep: p.keys(),
             note: None,
             operation: uuid::Uuid::new_v4(),
@@ -392,7 +442,7 @@ fn undo_restores_the_original_playbook_bytes_and_file_presence() {
         assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes(), "{label} undo");
     }
     std::fs::write(&path, "x".repeat(40 * 1024)).unwrap();
-    let Response::CrownDoc { meta, text } = c.request(Command::ReadCrownDoc { scope }) else {
+    let Response::CrownDoc { meta, text, .. } = c.request(Command::ReadCrownDoc { scope }) else {
         panic!("bounded preview")
     };
     assert!(meta.read_clipped);

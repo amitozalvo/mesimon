@@ -382,20 +382,14 @@ impl Daemon {
         v2: bool,
         proposal_v1: bool,
     ) -> Vec<api::HandSummary> {
-        let mut rows: Vec<_> =
-            t.open_hands
-                .iter()
-                .map(|h| self.hand_summary(t.id, h, None, v2, proposal_v1))
-                .chain(t.closed_hands.iter().map(|c| {
-                    self.hand_summary(
-                        t.id,
-                        &c.hand,
-                        Some((&c.closed_by, c.closed_ms)),
-                        v2,
-                        proposal_v1,
-                    )
-                }))
-                .collect();
+        let mut rows: Vec<_> = t
+            .open_hands
+            .iter()
+            .map(|h| self.hand_summary(t.id, h, None, v2, proposal_v1))
+            .chain(t.closed_hands.iter().map(|c| {
+                self.hand_summary(t.id, &c.hand, Some((&c.closed_by, c.closed_ms)), v2, proposal_v1)
+            }))
+            .collect();
         rows.sort_by(|a, b| {
             mesimon_core::person_hand::raise_order(a.row.ms, &a.row.id)
                 .cmp(&mesimon_core::person_hand::raise_order(b.row.ms, &b.row.id))

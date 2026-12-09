@@ -439,7 +439,12 @@ impl Sampler {
                     doc.path
                 ),
             },
-            Some(doc) => Response::CrownDoc { meta: doc.meta.clone(), text: doc.body().to_owned() },
+            Some(doc) => {
+                let body = doc.body().to_owned();
+                let disk = (mesimon_core::crowndoc::with_final_newline(&body) != doc.text)
+                    .then(|| doc.text.clone());
+                Response::CrownDoc { meta: doc.meta.clone(), text: body, disk }
+            }
             // `is absent` is the one answer a client may create on, so it is
             // reserved for a path that is not there (T-1557): a regular file
             // the daemon cannot open (mode 000, a read error) is refused.
@@ -1060,7 +1065,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&global_path).unwrap(), "   \n\t\n");
 
         let empty_rev = match s_empty.read(&paths, CrownScope::Global).0 {
-            Response::CrownDoc { meta, text } => {
+            Response::CrownDoc { meta, text, .. } => {
                 assert!(text.is_empty(), "empty regular file reads as empty text, got {text:?}");
                 meta.rev
             }
@@ -1078,7 +1083,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&global_path).unwrap(), "\n");
 
         let fresh_empty_rev = match s_empty.read(&paths, CrownScope::Global).0 {
-            Response::CrownDoc { meta, text } if text.is_empty() => meta.rev,
+            Response::CrownDoc { meta, text, .. } if text.is_empty() => meta.rev,
             other => panic!("expected fresh empty CrownDoc, got {other:?}"),
         };
         let (ok_write, r_populated) = s_empty.write(
@@ -1166,6 +1171,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// A read carries the file as it is wherever the body plus one final
+    /// newline is not it, so a setup proposal on the board is read against
+    /// the daemon's own bytes (T-1836 review).
+    #[test]
+    fn a_read_carries_the_file_where_its_body_would_not_rebuild_it() {
+        let (base, paths) = temp_paths("disk-text");
+        let path = paths.global_crown_file().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut s = Sampler::default();
+        for (file, disk) in [
+            ("rule\n", None),
+            ("rule\n\n", Some("rule\n\n")),
+            ("rule", Some("rule")),
+            ("   \n", Some("   \n")),
+            ("", None),
+        ] {
+            std::fs::write(&path, file).unwrap();
+            match s.read(&paths, CrownScope::Global).0 {
+                Response::CrownDoc { disk: got, .. } => {
+                    assert_eq!(got.as_deref(), disk, "{file:?}")
+                }
+                other => panic!("{file:?}: {other:?}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     /// A file of the staged body reports `crowndoc::written_rev`; a longer
     /// one whose 32 KiB readback is the same text does not (T-1557).
     #[test]
@@ -1180,7 +1212,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match s.read(&paths, CrownScope::Global).0 {
-            Response::CrownDoc { meta, text } => {
+            Response::CrownDoc { meta, text, .. } => {
                 assert_eq!(meta.rev, want);
                 assert_eq!(text, body);
             }
@@ -1192,7 +1224,7 @@ mod tests {
         for bytes in [[0xEF, 0xBF, 0xBD, b'\n'], [0xF0, 0x9F, 0x92, b'\n']] {
             std::fs::write(&path, bytes).unwrap();
             match s.read(&paths, CrownScope::Global).0 {
-                Response::CrownDoc { meta, text } => {
+                Response::CrownDoc { meta, text, .. } => {
                     assert_eq!(text, "\u{FFFD}", "{bytes:02x?} reads as U+FFFD");
                     assert_eq!(meta.rev, mesimon_core::crowndoc::disk_rev(&bytes, 4));
                     revs.push(meta.rev);
@@ -1204,7 +1236,7 @@ mod tests {
         // Another's file: the same 32,767 bytes, then two newlines, not one.
         std::fs::write(&path, format!("{body}\n\n")).unwrap();
         match s.read(&paths, CrownScope::Global).0 {
-            Response::CrownDoc { meta, text } => {
+            Response::CrownDoc { meta, text, .. } => {
                 assert_eq!(text, body, "the capped readback is the same text");
                 assert_ne!(meta.rev, want, "the revision tells them apart");
             }
@@ -1253,7 +1285,7 @@ mod tests {
         std::fs::write(&path, "    ").unwrap();
         let mut s = Sampler::default();
         let rev = match s.read(&paths, CrownScope::Global).0 {
-            Response::CrownDoc { meta, text } => {
+            Response::CrownDoc { meta, text, .. } => {
                 assert!(text.is_empty());
                 meta.rev
             }

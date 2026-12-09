@@ -7228,15 +7228,17 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await see.click();
     const sheet = page.locator("#proposal-sheet[open]");
     await sheet.waitFor();
-    const tag = sheet.locator("details", { hasText: "New tag QA ∙ group 2" });
-    assert.match(await tag.innerText(), /absent → QA/);
+    // Since T-1836 an older host's groups read as the same plain lines.
+    await until(page, () => document.querySelector("#proposal-sheet .proposal-lines"));
+    assert.match(await sheet.locator(".proposal-line-sub", { hasText: "Group 2" }).innerText(), /absent → QA/);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-tag-proposal.png`) });
-    await sheet.locator("summary", { hasText: "Board CROWN.md" }).click();
     const words = await sheet.innerText();
-    for (const w of ["New column QA", "acts by itself", "crown rules", "stays → QA", "Apply or reject it on the board."])
+    for (const w of ["New tag QA ∙ group 2", "New column QA", "acts by itself", "crown rules", "stays → QA",
+      "• a ticket leaves REVIEW", "Approve or reject it on the board."])
       assert(words.includes(w), `${w}\n${words}`);
+    assert.equal(await sheet.locator("details").count(), 0, "never the old grouped sheet");
     const buttons = await sheet.locator("button").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") || n.textContent.trim()));
-    assert(buttons.every((b) => b === "Close" || /show the whole diff|show less/i.test(b)), buttons.join("|"));
+    assert(buttons.every((b) => b === "Close" || /^(show|hide)$/i.test(b)), buttons.join("|"));
     assert(!buttons.some((b) => /apply|reject|lower/i.test(b)), "nothing on the sheet answers it (E28)");
     // The sheet stays inside the screen, its foot reachable.
     const box = await sheet.boundingBox();
@@ -7577,6 +7579,90 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.match(await row.innerText(), /Asker unavailable/);
     assert.match(await row.innerText(), /Undone 4 of 5\./);
     assert.doesNotMatch(await row.innerText(), /lowered by you/);
+
+    // T-1836 review: this page on a host from before T-1836. Its sheet has
+    // groups only, a skip made on the board, and a 2000-line CROWN.md diff
+    // the answer cut at 40: the page draws plain lines (never the old
+    // Skip/Clarify sheet), Approve stays off over the skip, and Show reads
+    // the rest of the diff by pages.
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      const full = Array.from({ length: 2000 }, (_, i) => ({ mark: "+", line: i + 1, text: `- rule ${i + 1}` }));
+      let skipped = ["c1"];
+      const older = () => ({
+        reason: "Rules for the release train", count: 3, digest: "dig-p3", keep: ["c0", "c1", "d2"].filter((k) => !skipped.includes(k)),
+        review_stamp: `stamp-p3-${skipped.length}`, can_decide: true, can_clarify: true, arms: true, impacts: [{ word: "acts by itself" }],
+        skipped, counts: { applied: 3 - skipped.length, skipped: skipped.length, held: 0, refused: 0 },
+        groups: [
+          { head: "New column QA ∙ after REVIEW", rows: [
+            { key: "c0", label: "New column", after: "QA", tick: "kept" },
+            { key: "c1", label: "Auto merge", before: "off", after: "auto-merge", tick: skipped.includes("c1") ? "skipped" : "kept",
+              skipped: skipped.includes("c1") }] },
+          { head: "Board CROWN.md ∙ +2000 lines", doc: "crown:board", doc_rev: "rev-p3", diff_total: 2000, diff: full.slice(0, 40),
+            rows: [{ key: "d2", label: "Board CROWN.md", tick: "kept" }] },
+        ],
+      });
+      // Kept again on the board: a new revision of the hand, read again.
+      let rev = 1;
+      fixture.p3 = { keepAll() {
+        skipped = [];
+        rev = 2;
+        t.person_hands.find((h) => h.id === "p3").revision = 2;
+        fixture.update();
+      } };
+      t.person_hands.push({ id: "p3", ms: fixture.handsAt + 40 * 60000, reason: "Rules for the release train", session: t.agent.session,
+        asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [] });
+      t.hand = { reason: "Rules for the release train", more: 0 };
+      const prior = fixture.handleProposalOp;
+      fixture.handleProposalOp = (req, answer) => {
+        if (req.hand !== "p3") return prior(req, answer);
+        if (req.op === "proposal") {
+          answer({ result: "proposal", ticket: req.ticket, hand: "p3", revision: rev, sheet: older() });
+          return true;
+        }
+        if (req.op === "proposal_diff") {
+          fixture.proposalWrites.push(req);
+          answer({ result: "proposal_diff", ticket: req.ticket, hand: "p3", revision: 1, digest: "dig-p3", doc_rev: "rev-p3", key: req.key,
+            offset: req.offset, total: full.length, rows: full.slice(req.offset, req.offset + 500), revision: rev });
+          return true;
+        }
+        if (req.op === "apply_proposal") {
+          fixture.proposalWrites.push(req);
+          answer({ result: "rejected", message: "held for the test" });
+          return true;
+        }
+        return prior(req, answer);
+      };
+      t.noted = `p3-${Date.now()}`;
+      fixture.update();
+    });
+    const row3 = page.locator('#chat [data-hand="p3"]');
+    await until(page, () => document.querySelector('#chat [data-hand="p3"]')?.textContent.includes("Review proposal"));
+    await row3.getByRole("button", { name: "Review proposal", exact: true }).click();
+    await sheet.waitFor();
+    await until(page, () => document.querySelector("#proposal-sheet")?.textContent.includes("Board CROWN.md ∙ +2000 lines"));
+    const older = await sheet.innerText();
+    for (const w of ["New column QA ∙ after REVIEW", "Auto merge", "off → auto-merge", "skipped on the board", "Board CROWN.md ∙ +2000 lines"]) {
+      assert(older.includes(w), `${w}: ${older}`);
+    }
+    for (const w of ["Skip", "Keep", "Read diff", "Clarify", "Confirm"]) {
+      assert.equal(await sheet.getByRole("button", { name: w }).count(), 0, w);
+    }
+    assert.match(await sheet.locator(".proposal-blocked").innerText(), /skipped on the board/);
+    assert(await sheet.getByRole("button", { name: "Approve", exact: true }).isDisabled(), "a skip stops a whole Approve");
+    await sheet.getByRole("button", { name: "Show", exact: true }).first().click();
+    await until(page, () => document.querySelectorAll("#proposal-sheet .proposal-line-diff .proposal-diff-row").length === 2000);
+    assert.match(await sheet.locator(".proposal-line-diff").first().innerText(), /rule 2000/);
+    assert.doesNotMatch(await sheet.innerText(), /The whole diff is on the board\./);
+    const pages = await page.evaluate(() => fixture.proposalWrites.filter((r) => r.op === "proposal_diff" && r.hand === "p3").map((r) => r.offset));
+    assert.deepEqual(pages, [40, 540, 1040, 1540], "read on from where the answer cut");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-older-host.png`) });
+    await page.evaluate(() => fixture.p3.keepAll());
+    await until(page, () => !document.querySelector("#proposal-sheet .proposal-blocked"));
+    await sheet.getByRole("button", { name: "Approve", exact: true }).click();
+    await until(page, () => fixture.proposalWrites.some((r) => r.op === "apply_proposal" && r.hand === "p3"));
+    const older_apply = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "apply_proposal" && r.hand === "p3"));
+    assert.deepEqual(older_apply.keep, ["c0", "c1", "d2"], "one press approves every change");
 
     assert.deepEqual(errors, []);
   } finally {

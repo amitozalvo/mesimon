@@ -76,6 +76,18 @@ pub fn pre_image(p: &Proposal, i: usize, w: &World<'_>) -> Value {
     }
 }
 
+/// What Apply leaves of change `i` that Undo must find unchanged before it
+/// takes it away (T-1836): a column it makes, as `after` (the planned board)
+/// has it, settings only, so a column the person edited since is never
+/// removed with their edit. `Null` for every other change.
+pub fn made_image(p: &Proposal, i: usize, after: &Board) -> Value {
+    let Some(Change { op: Op::NewColumn { .. }, .. }) = p.changes.get(i) else {
+        return Value::Null;
+    };
+    let Some(name) = live(p, &ColRef::Made(i), after) else { return Value::Null };
+    after.column(&name).map_or(Value::Null, |c| serde_json::json!({ "made": c.settings }))
+}
+
 /// The inverse of the changes of `p` that Apply wrote (`written`, 0-based),
 /// against `w`, the board as it is now. `pre` is each change's pre-image as
 /// Apply saved it.
@@ -343,8 +355,16 @@ pub fn undo(
                 Some((Op::UndoTag { name: name.clone(), group: *group, hand }, Base::None))
             }
             Op::UndoTag { .. } => None,
-            Op::NewColumn { .. } => after(&ColRef::Made(i))
-                .map(|n| (Op::RemoveColumn { col: ColRef::Name(n) }, Base::None)),
+            // The column goes only as Apply left it: one the person edited
+            // since holds the undo (T-1836). A pre-image saved before T-1836
+            // has no `made` and is removed as it was then.
+            Op::NewColumn { .. } => after(&ColRef::Made(i)).map(|n| {
+                let base = match pre_of(i).and_then(|v| v.get("made")) {
+                    Some(made) => Base::Value { value: made.clone() },
+                    None => Base::None,
+                };
+                (Op::RemoveColumn { col: ColRef::Name(n) }, base)
+            }),
             // What Apply did to a column it made goes with that column.
             Op::RenameColumn { col, .. }
             | Op::PlaceColumn { col, .. }
@@ -416,6 +436,7 @@ pub fn undo(
         reason: format!("Undo: {}", p.reason),
         why: String::new(),
         changes,
+        ..Proposal::default()
     };
     out
 }

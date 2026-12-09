@@ -81,7 +81,10 @@ fn line_rows(
     let ground = if selected { theme.selected_row() } else { Style::default() };
     let mut under = vec![Span::raw("        ")];
     under.extend(right);
-    vec![line(app, lit, selected, left, Vec::new(), width), bar_row(theme, lit, under, width, ground)]
+    vec![
+        line(app, lit, selected, left, Vec::new(), width),
+        bar_row(theme, lit, under, width, ground),
+    ]
 }
 
 /// What a line says it changes: `before → after`, or what it makes where
@@ -167,7 +170,11 @@ fn diff_rows(app: &App, lit: bool, c: &ChangeSheet, k: usize, width: usize) -> V
         out.push(Built::of(bar_row(
             theme,
             lit,
-            vec![Span::raw(lead), Span::styled(mark.to_string(), theme.dim1()), Span::styled(text, ink)],
+            vec![
+                Span::raw(lead),
+                Span::styled(mark.to_string(), theme.dim1()),
+                Span::styled(text, ink),
+            ],
             width,
             Style::default(),
         )));
@@ -327,7 +334,10 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
                     Span::styled(part, theme.base()),
                 ]
             } else {
-                vec![Span::raw(" ".repeat(lead.width() + head.width())), Span::styled(part, theme.base())]
+                vec![
+                    Span::raw(" ".repeat(lead.width() + head.width())),
+                    Span::styled(part, theme.base()),
+                ]
             };
             out.push(Built {
                 row: row_of(Item::Note),

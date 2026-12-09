@@ -1635,19 +1635,88 @@ export class Store {
     if (!group?.unread_diff) return true;
     return !!shown?.open?.readDiffs?.has(this.proposalDiffSig(shown, group));
   }
-  // A sheet of plain lines (T-1836): a host that sends them decides a
-  // proposal whole, with one note; an older host sends groups alone.
+  // Every proposal is read as plain lines and decided whole, with one note
+  // (T-1836), an older host's included: it sends groups alone, and the page
+  // reads the same lines from them, never a skip or a question back.
   proposalPlain(sheet) {
-    return Array.isArray(sheet?.lines) && sheet.lines.length > 0;
+    return this.proposalLines(sheet).length > 0;
+  }
+  proposalLines(sheet) {
+    if (Array.isArray(sheet?.lines) && sheet.lines.length > 0) return sheet.lines;
+    const out = [];
+    // An older host says what acts by itself in impact words and what is
+    // skipped in a flag; both stay on the line they belong to.
+    const said = (r) => [r.status, r.skipped && "skipped on the board", ...(r.impact || [])].filter(Boolean).join(" · ");
+    for (const g of sheet?.groups || []) {
+      const rows = g.rows || [];
+      const one = rows.length === 1 && !g.doc && rows[0].label === g.head ? rows[0] : null;
+      const own = (g.impact || []).filter((w) => !rows.some((r) => (r.impact || []).includes(w)));
+      out.push({
+        what: g.head,
+        head: rows.length > 0 && !one,
+        before: one?.before || "",
+        after: one?.after || "",
+        state: one ? said(one) : own.join(" · "),
+        changed: false,
+        key: rows[0]?.key || "",
+        doc: g.doc || null,
+        doc_rev: g.doc_rev || null,
+        diff: g.diff || [],
+        diff_total: g.diff_total || (g.diff || []).length,
+      });
+      // A CROWN.md group's one row is its own line again.
+      if (!one && !g.doc) for (const r of rows) {
+        out.push({ what: r.label, before: r.before || "", after: r.after || "", indent: true, state: said(r) });
+      }
+    }
+    return out;
+  }
+  // What approving does, in sentences: an older host's impacts stand in.
+  proposalNotes(sheet) {
+    if (Array.isArray(sheet?.lines) && sheet.lines.length > 0) return sheet.notes || [];
+    return (sheet?.impacts || []).map((i) => (i.detail ? `${i.word}: ${i.detail}` : i.word)).filter(Boolean);
+  }
+  // Why Approve is off, if it is. An older host says it in counts and skips
+  // rather than a sentence.
+  proposalBlocked(sheet, provider = "claude") {
+    if (sheet?.blocked) return sheet.blocked;
+    if (Array.isArray(sheet?.lines) && sheet.lines.length > 0) return null;
+    if (sheet?.skipped?.length > 0) return "Some of it is skipped on the board: answer it there.";
+    const c = sheet?.counts;
+    if (c && (c.held > 0 || c.refused > 0 || c.applied === 0)) {
+      return `The board changed since ${provider} proposed this. Reject it with a note, and ${provider} can propose again.`;
+    }
+    return null;
+  }
+  // A CROWN.md line as the diff pages read it (`proposal_diff`).
+  proposalLineGroup(l) {
+    return {
+      doc: l?.doc || (l?.doc_rev ? "doc" : null),
+      doc_rev: l?.doc_rev || null,
+      rows: [{ key: l?.key || "" }],
+      diff: l?.diff || [],
+      diff_total: l?.diff_total || (l?.diff || []).length,
+      head: l?.what || "",
+    };
   }
   isProposalLineShown(shown, k) {
     return !!shown?.open?.shownLines?.has(k);
   }
   toggleProposalLine(k) {
+    const shown = this.proposalShown;
     const open = this.proposalOpen;
     if (!open) return;
     open.shownLines ||= new Set();
-    if (!open.shownLines.delete(k)) open.shownLines.add(k);
+    if (!open.shownLines.delete(k)) {
+      open.shownLines.add(k);
+      // Show opens the whole diff: what the answer cut is read by pages.
+      const l = this.proposalLines(shown?.read?.sheet)[k];
+      const g = this.proposalLineGroup(l);
+      if (shown && g.doc && g.rows[0].key) {
+        const ds = this.proposalDiffState(shown, g);
+        if (!ds.allLoaded && !ds.loading) this.loadProposalDiffPages(shown, g);
+      }
+    }
     this.emit();
   }
   firstUnreadProposalGroup(shown) {
@@ -1904,11 +1973,12 @@ export class Store {
     const conn = shown && this.proposalDecisionConnection(shown.ticket);
     const board = this.active?.pin.board;
     if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
-    if (this.proposalPlain(sheet) && sheet.blocked) return;
-    if (this.firstUnreadProposalGroup(shown)) return;
+    const plain = this.proposalPlain(sheet);
+    if (plain && this.proposalBlocked(sheet)) return;
+    if (!plain && this.firstUnreadProposalGroup(shown)) return;
     if ((sheet.counts?.applied ?? 0) === 0 || (sheet.counts?.refused ?? 0) > 0) return;
     const open = shown.open;
-    if (sheet.arms && sheet.impacts?.length > 0 && (!open.armed || open.armedStamp !== sheet.review_stamp)) {
+    if (!plain && sheet.arms && sheet.impacts?.length > 0 && (!open.armed || open.armedStamp !== sheet.review_stamp)) {
       open.armed = false;
       open.armedStamp = undefined;
       this.emit();

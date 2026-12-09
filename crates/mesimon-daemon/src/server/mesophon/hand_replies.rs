@@ -54,7 +54,11 @@ fn single_operation(h: &OpenHand, mut op: Uuid) -> bool {
 }
 
 impl Daemon {
-    pub(in crate::server) fn hand_review(&self, ticket: Ulid, h: &OpenHand) -> Option<api::HandReview> {
+    pub(in crate::server) fn hand_review(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+    ) -> Option<api::HandReview> {
         if self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
             return None;
         }

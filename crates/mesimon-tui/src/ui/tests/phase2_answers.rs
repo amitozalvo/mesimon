@@ -111,6 +111,7 @@ impl Daemon {
                                 mesimon_core::board::NOTE_MAX_BYTES,
                             )
                             .to_owned(),
+                            disk: None,
                         }
                     }
                     None => Response::Err { message: format!("{} is absent", scope.rail_label()) },

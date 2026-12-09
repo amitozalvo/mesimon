@@ -62464,3 +62464,62 @@ because Undo exists. Hiding every `CROWN.md` diff behind Show: a three-line rule
 proposal, so a short one is drawn whole. The cursor opening on Approve: it opens on the first
 change, where Enter does nothing, and stays on the note row once a note is attached, so Approve is
 always pressed on purpose.
+
+## Setup proposals after Astra's HOLD: Approve binds to the screen, partial writes are recorded, Undo keeps later edits (T-1836, 2026-12-09)
+
+**Approve binds to what its client drew.** `proposal::shown_stamp` (core `proposal/plain.rs`)
+hashes the revision, digest, each change's status and verdict, the `CROWN.md` rev, every drawn
+line (its words, a new column's place and indent) and the notes. The board, the daemon and the
+paired sheet's `review_stamp` all compute it the same way. `ApplyProposal` gained `review_stamp`
+(serde default). The daemon now requires it from every principal, the local one included. A
+missing stamp gets "close it and open it again to approve", a different one gets
+"changed since it was shown". The board refuses on its own side if the sheet it drew moved as
+Enter was pressed.
+
+**The board reads `CROWN.md` as the daemon does.** `ReadCrownDoc` serves the body less one
+final newline, and the board rebuilt the file by adding one. For a file ending in a blank line,
+a blank file, or one with no final newline, that is not the file, so the board's stamp could
+never match and Approve was refused forever. The e2e found it. `Response::CrownDoc` gained
+`disk` (serde default), the file as the daemon reads it, sent only where the body would not
+rebuild it. The board's proposal world reads that.
+
+**A same-name column is not this proposal's.** A `NewColumn` reads as already so only when this
+proposal landed it (`Proposal.landed`). Another column of that name is held: "a column named X
+already exists".
+
+**A partial write is recorded.** `write_plan` reports which changes each stage landed. When a
+later stage fails, the file keeps `landed` and the landed changes' pre-images. The message says
+"Approve again finishes what is left". A retry writes the rest and keeps the first pre-images, so
+Undo puts the whole write back. Reject after a partial undoes what landed and says so; when it
+cannot put it back, it says what stays and why. The answer never says "Nothing changed" with a
+file on disk.
+
+**Undo never removes a later edit.** A new column's pre-image is `made_image`: the settings it was
+made with. Undo removes the column only while its settings are still those. A column edited since
+is left as it is and named: "QA was edited since you approved".
+
+**Sheet.**
+- Every opening starts on the first change.
+- The folded change hand offers no Shift+Enter question back, and its footer no longer names one.
+- A new tier's description is an indented line.
+- Removing a tier says which tickets lose their pick and that Undo does not pick it again.
+- `doctor` teaches Approve or Reject whole.
+- The folded preview says "Nothing changes until you approve it."
+
+**Remote Control.**
+- Show reads a `CROWN.md` diff the 48 KiB answer cut, page by page (`proposal_diff`).
+- A new page on an older host draws the older host's groups as the same plain lines. Impact words
+  stay on their line and impacts become the notes.
+- An older host's skip or hold turns Approve off with one sentence. Approve sends every key in
+  one press, never armed.
+- The daemon's compatibility groups carry `diff`, `doc`, `doc_rev` and `diff_total`, so an older
+  page still pages a long diff. Its skip is refused in words.
+
+**Refuted.**
+- Fitting the person's sample into 80×24: the ticket page leaves the sheet 13 rows and the sample
+  needs 19. The sheet scrolls instead: it opens on the first change with "↓ N more rows", and
+  reaching Approve brings "After approving…" into view above it.
+- Refusing the whole Undo over one edited column: the other changes still undo, and the edited
+  column is named as left.
+- A stamp from the local client alone: the paired sheet had one already, so both now share
+  `shown_stamp` and the daemon's `compute_review_stamp` is gone.

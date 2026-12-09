@@ -9,7 +9,7 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 15 more rows
+ ▎   ↑ 16 more rows
  ▎       −   merge when the worker reports green
  ▎       +   a ticket leaves REVIEW once the verifier tier read it
  ▎       + • raise a hand before any merge that touches ci/ or a release

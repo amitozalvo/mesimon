@@ -41,6 +41,11 @@ pub(crate) struct ChangeSheet {
     /// `CROWN.md` changes whose file is not read yet (or could not be).
     pub pending: Vec<bool>,
     pub plan: Plan,
+    /// The hand's revision this sheet was read at.
+    pub revision: u64,
+    /// What the sheet last drew (`proposal::shown_stamp`): Approve names it,
+    /// and the daemon writes only while it reads the same (T-1836).
+    pub stamp: String,
     /// Long `CROWN.md` diffs the person opened, by line.
     pub shown: BTreeSet<usize>,
     /// How far the cursor's open diff is read down, in rows from its top.
@@ -103,7 +108,13 @@ impl App {
     }
 
     /// A sheet for `p` on this board, asked by `who`, the plan run.
-    pub(crate) fn change_sheet(&self, p: &Proposal, new: &[usize], who: &str) -> ChangeSheet {
+    pub(crate) fn change_sheet(
+        &self,
+        p: &Proposal,
+        new: &[usize],
+        revision: u64,
+        who: &str,
+    ) -> ChangeSheet {
         let mut c = ChangeSheet {
             proposal: p.clone(),
             digest: p.digest(),
@@ -113,6 +124,8 @@ impl App {
             blocked: None,
             pending: Vec::new(),
             plan: proposal::plan(p, &proposal::kept(p), &self.proposal_world()),
+            revision,
+            stamp: String::new(),
             shown: BTreeSet::new(),
             diff_scroll: 0,
         };
@@ -138,17 +151,26 @@ impl App {
         c.notes = proposal::notes(p, &w, shared);
         let waiting = c.pending.iter().any(|w| *w);
         c.blocked = if waiting { None } else { proposal::blocked(p, &c.plan, &w, who) };
+        c.stamp = proposal::shown_stamp(c.revision, p, &c.plan, &w);
     }
 
     /// The plan again, on the board as it is now.
     pub(crate) fn change_replan(&mut self) {
-        let Some((ticket, id)) = self.answers.sheet.as_ref().map(|s| (s.ticket, s.id.clone())) else {
+        let Some((ticket, id)) = self.answers.sheet.as_ref().map(|s| (s.ticket, s.id.clone()))
+        else {
             return;
         };
         let who = self.ticket_hand(ticket, &id).map_or("the crown", |h| self.asker_word(h));
         let Some(mut c) = self.answers.sheet.as_ref().and_then(|s| s.change.clone()) else {
             return;
         };
+        // A body read again (an Approve that stopped partway, T-1836) brings
+        // what that press wrote.
+        if let Some((p, _)) = self.proposal_body(ticket, &id) {
+            if p.digest() == c.digest && p.landed != c.proposal.landed {
+                c.proposal = p.clone();
+            }
+        }
         self.change_plan(&mut c, who);
         if let Some(sh) = self.answers.sheet.as_mut() {
             sh.change = Some(c);
@@ -180,7 +202,7 @@ impl App {
         else {
             return;
         };
-        let sheet = self.change_sheet(&p, &new, who);
+        let sheet = self.change_sheet(&p, &new, revision, who);
         if let Some(s) = self.answers.sheet.as_mut() {
             s.change = Some(sheet);
             s.cursor = 0;
@@ -276,8 +298,10 @@ impl App {
     /// note written so far.
     fn change_note_edit(&mut self) {
         let Some(sh) = self.answers.sheet.as_mut() else { return };
-        sh.note_edit =
-            Some(crate::text::EditBuffer::from_text(sh.note.clone(), super::hand_answers::NOTE_MAX));
+        sh.note_edit = Some(crate::text::EditBuffer::from_text(
+            sh.note.clone(),
+            super::hand_answers::NOTE_MAX,
+        ));
         if let Some(at) = Self::change_at(sh, Item::Note) {
             sh.cursor = at;
         }
@@ -291,6 +315,7 @@ impl App {
     /// Enter on Approve: the plan run again on the board as it is, then the
     /// whole proposal sent, unless something moved since the crown asked.
     fn change_apply(&mut self, s: &Sheet, h: &OpenHand) -> Result<()> {
+        let drawn = s.change.as_ref().map(|c| c.stamp.clone()).unwrap_or_default();
         self.change_replan();
         let Some(c) = self.answers.sheet.as_ref().and_then(|s| s.change.clone()) else {
             return Ok(());
@@ -298,11 +323,20 @@ impl App {
         if c.blocked.is_some() {
             return Ok(());
         }
+        // The board or a file moved under the press: the sheet now shows
+        // it, and the person reads it before approving (T-1836).
+        if c.stamp != drawn {
+            self.answers.error = "it changed as you pressed ∙ read it again".into();
+            return Ok(());
+        }
         if let Some(i) = c.pending.iter().position(|w| *w) {
             // A file never read is never written over: its error, or a wait.
-            let why = c.lines.iter().find(|l| l.change == i).and_then(|l| l.doc).and_then(|scope| {
-                self.proposal_doc_error(scope).map(str::to_string)
-            });
+            let why = c
+                .lines
+                .iter()
+                .find(|l| l.change == i)
+                .and_then(|l| l.doc)
+                .and_then(|scope| self.proposal_doc_error(scope).map(str::to_string));
             self.answers.error = why.unwrap_or_else(|| "CROWN.md is still being read".into());
             return Ok(());
         }
@@ -314,12 +348,16 @@ impl App {
             hand: h.id.clone(),
             revision: h.revision,
             digest: c.digest.clone(),
+            review_stamp: Some(drawn),
             keep: c.proposal.keys(),
             note: Self::change_note(s),
             operation: s.operation,
         });
         if sent {
             self.after_send(s.ticket, &h.id);
+        } else {
+            // What a refused press wrote, if anything, is read again.
+            self.forget_proposal_body(s.ticket, &h.id);
         }
         Ok(())
     }

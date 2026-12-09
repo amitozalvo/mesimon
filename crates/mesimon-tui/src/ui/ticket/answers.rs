@@ -108,7 +108,7 @@ pub(super) fn change_trailer(app: &App, id: &str) -> Option<&'static str> {
     Some(if app.proposal_elsewhere(id) {
         "Proposed on another computer ∙ answer it there."
     } else {
-        "Nothing changes until you apply it."
+        "Nothing changes until you approve it."
     })
 }
 
@@ -756,11 +756,7 @@ fn foot_line(
             spans.push(Span::styled(words, theme.dim2()));
         }
     }
-    Built {
-        line: bar_row(theme, lit, spans, width, Style::default()),
-        row: None,
-        clarify,
-    }
+    Built { line: bar_row(theme, lit, spans, width, Style::default()), row: None, clarify }
 }
 
 /// The words the person's last operation carried, as the recovery states
@@ -980,14 +976,8 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
                 out.extend(field);
                 out.push(blank(theme, lit));
                 let what = if h.ask.is_some() { "the ask" } else { "the hand" };
-                // A proposal is quoted whole, its skips with it (N7).
-                let words = match s.change.as_ref() {
-                    Some(c) => format!(
-                        "{who} gets this with all {} quoted. Nothing is applied and your skips are kept.",
-                        crate::app::proposals::changes_word(c.proposal.changes.len())
-                    ),
-                    None => format!("{who} gets this with {what} quoted; the hand goes back to {who}."),
-                };
+                let words =
+                    format!("{who} gets this with {what} quoted; the hand goes back to {who}.");
                 out.extend(words_lines(theme, lit, &words, width, theme.dim2(), "  "));
             }
         }
@@ -1036,10 +1026,7 @@ pub(super) fn splice(
     app.answers.diff_at.set(0);
     let (insert, removed) = if 1 + body + lines.len() <= room {
         drawn.caret = caret;
-        drawn.lines = lines
-            .iter()
-            .map(|b| DrawnLine { row: b.row, clarify: b.clarify })
-            .collect();
+        drawn.lines = lines.iter().map(|b| DrawnLine { row: b.row, clarify: b.clarify }).collect();
         (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
         // The head stays; the ask's words and the rows scroll under it.

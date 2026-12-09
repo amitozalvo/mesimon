@@ -16,11 +16,11 @@
  ▎                                                                                         ♛ global CROWN.md  none yet
  ▎   Remove tier scout  removed                                                            ♛ board CROWN.md   none yet
  ▎                                                                                         N new note
+ ▎   T-1 and T-5 picked scout and go back to the default tier; Undo does not pick it
+ ▎   again.
+ ▎
  ▎   Approve
  ▎   Reject
-
-
-
                                                                                              ▀█ ▄▀▀   █▀
                                                                                             ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
                                                                                             ███▀▀████▀▀█ █▀████

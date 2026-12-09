@@ -2252,24 +2252,14 @@ impl Daemon {
                 measured = bytes.map(Some);
                 reply
             }
-            api::Request::ProposalDiff {
-                ticket,
-                hand,
-                revision,
-                digest,
-                doc_rev,
-                key,
-                offset,
-            } => {
+            api::Request::ProposalDiff { ticket, hand, revision, digest, doc_rev, key, offset } => {
                 let (reply, bytes) = self.control_proposal_diff(
                     &by, &ticket, &hand, revision, &digest, &doc_rev, &key, offset,
                 );
                 measured = bytes.map(Some);
                 reply
             }
-            api::Request::ProposalSkips { ticket, .. } => {
-                self.control_proposal_skips(&by, &ticket)
-            }
+            api::Request::ProposalSkips { ticket, .. } => self.control_proposal_skips(&by, &ticket),
             api::Request::ApplyProposal {
                 ticket,
                 hand,
@@ -2291,7 +2281,9 @@ impl Daemon {
                 operation,
             ),
             api::Request::RejectProposal { ticket, hand, revision, digest, note, operation } => {
-                self.control_reject_proposal(&by, &ticket, &hand, revision, &digest, note, operation)
+                self.control_reject_proposal(
+                    &by, &ticket, &hand, revision, &digest, note, operation,
+                )
             }
             api::Request::UndoProposal { ticket, hand, operation } => {
                 self.control_undo_proposal(&by, &ticket, &hand, operation)
@@ -2373,19 +2365,16 @@ impl Daemon {
                 self.control_pictured(grant, &ticket, text, &uploads, start)
             }
             api::Request::Rename { ticket, title } => self.control_rename(&by, &ticket, &title),
-            api::Request::HandDetail {
-                ticket,
-                hand,
-                hand_answers_v2,
-                proposal_decisions_v1,
-            } => self.read_hand_detail(
-                &by,
-                &ticket,
-                &hand,
-                hand_answers_v2 || proposal_decisions_v1,
-                proposal_decisions_v1,
-                false,
-            ),
+            api::Request::HandDetail { ticket, hand, hand_answers_v2, proposal_decisions_v1 } => {
+                self.read_hand_detail(
+                    &by,
+                    &ticket,
+                    &hand,
+                    hand_answers_v2 || proposal_decisions_v1,
+                    proposal_decisions_v1,
+                    false,
+                )
+            }
             api::Request::ReviewHand { ticket, hand } => {
                 self.read_hand_detail(&by, &ticket, &hand, true, true, true)
             }
@@ -7254,11 +7243,19 @@ impl Daemon {
         let mut bytes = measure(&reply);
         while bytes.is_none_or(|n| n > ANSWER_MAX_BYTES) {
             let Reply::Proposal { sheet, .. } = &mut reply else { unreachable!() };
-            let Some(longest) = sheet.lines.iter_mut().max_by_key(|l| l.diff.len()) else { break };
-            if longest.diff.is_empty() {
+            // The lines' diffs and an older page's groups' copies, longest first.
+            let sheet = &mut **sheet;
+            let longest = sheet
+                .lines
+                .iter_mut()
+                .map(|l| &mut l.diff)
+                .chain(sheet.groups.iter_mut().map(|g| &mut g.diff))
+                .max_by_key(|d| d.len());
+            let Some(longest) = longest else { break };
+            if longest.is_empty() {
                 break;
             }
-            longest.diff.truncate(longest.diff.len() / 2);
+            longest.truncate(longest.len() / 2);
             sheet.diff_truncated = true;
             bytes = measure(&reply);
         }

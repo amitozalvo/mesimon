@@ -457,11 +457,13 @@ const diffText = (t) => t.replace(/^[-*] /, "• ");
 // indented under it, a short CROWN.md diff under its line and a long one
 // behind Show, then what the board will do without the person (T-1836).
 function PlainProposal({ store, shown, sheet }) {
-  const truncated = !!sheet.diff_truncated;
-  return html`<ul class="proposal-lines">${sheet.lines.map((l, k) => {
-      const diff = l.diff || [];
-      const long = diff.length > SHORT_DIFF || (l.diff_total || 0) > SHORT_DIFF;
+  return html`<ul class="proposal-lines">${store.proposalLines(sheet).map((l, k) => {
+      const long = (l.diff || []).length > SHORT_DIFF || (l.diff_total || 0) > SHORT_DIFF;
       const open = !long || store.isProposalLineShown(shown, k);
+      // An opened diff reads past what the answer cut, page by page.
+      const ds = l.doc_rev ? store.proposalDiffState(shown, store.proposalLineGroup(l)) : null;
+      const diff = (open && ds ? ds.rows : l.diff) || [];
+      const whole = ds ? ds.allLoaded : true;
       const cls = ["proposal-line", l.indent && "proposal-line-sub", l.head && "proposal-line-head",
         l.changed && "proposal-line-changed", l.state && !l.changed && "proposal-line-so"].filter(Boolean).join(" ");
       const change = l.before ? `${l.before} → ${l.after}` : l.after;
@@ -473,31 +475,32 @@ function PlainProposal({ store, shown, sheet }) {
           onClick=${() => store.toggleProposalLine(k)}>${open ? "Hide" : "Show"}</button>`}
         ${diff.length > 0 && open && html`<div class="attention-code proposal-diff proposal-line-diff">${diff.map((d, i) =>
           html`<div key=${i} class="proposal-diff-row" data-mark=${d.mark}>
-            <span class="proposal-diff-mark">${d.mark}</span><span class="proposal-diff-text" dir="auto">${diffText(d.text)}</span>
+            <span class="proposal-diff-mark">${d.mark === "@@" ? "" : d.mark}</span><span class="proposal-diff-text" dir="auto">${diffText(d.text)}</span>
           </div>`)}</div>`}
-        ${diff.length > 0 && open && (truncated || diff.length < (l.diff_total || 0)) &&
-          html`<p class="proposal-note proposal-line-more">The whole diff is on the board.</p>`}
+        ${diff.length > 0 && open && !whole &&
+          html`<p class="proposal-note proposal-line-more">${ds?.loading ? "Reading the rest…" : "The whole diff is on the board."}</p>`}
       </li>`;
     })}</ul>
-    ${(sheet.notes || []).map((n, i) => html`<p key=${i} class="proposal-line-note" dir="auto">${n}</p>`)}`;
+    ${store.proposalNotes(sheet).map((n, i) => html`<p key=${i} class="proposal-line-note" dir="auto">${n}</p>`)}`;
 }
 
 // One optional note, sent with whichever answer is chosen, then Approve and
 // Reject. Approve is off, with one sentence, when the board moved since.
 function PlainFooter({ store, shown, sheet, provider, busy }) {
   const { open } = shown;
+  const blocked = store.proposalBlocked(sheet, provider);
   return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
       const field = document.activeElement;
       if (e.target.closest("button") && field?.matches("input,textarea") &&
           e.currentTarget.contains(field)) e.preventDefault();
     }}>
     ${open.error && html`<p class="compose-error proposal-error" role="alert">${open.error}</p>`}
-    ${sheet.blocked && html`<p class="proposal-blocked" role="status" dir="auto">${sheet.blocked}</p>`}
+    ${blocked && html`<p class="proposal-blocked" role="status" dir="auto">${blocked}</p>`}
     <label class="field proposal-note-field"><span>Note to ${provider} (optional), sent with your answer</span>
       <input type="text" maxlength="512" autocomplete="off" dir="auto" value=${open.notes.apply} disabled=${busy}
         onInput=${(e) => store.setProposalNote("apply", e.currentTarget.value)} /></label>
     <div class="proposal-action-row">
-      <button type="button" class="btn btn-pri" disabled=${busy || !!sheet.blocked}
+      <button type="button" class="btn btn-pri" disabled=${busy || !!blocked}
         onClick=${() => store.submitProposalApply()}>Approve</button>
       <button type="button" class="btn" disabled=${busy}
         onClick=${() => store.submitProposalReject()}>Reject</button>

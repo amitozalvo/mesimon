@@ -8289,7 +8289,7 @@ impl App {
     }
 
     fn poll_crown_doc(&mut self, scope: mesimon_core::command::CrownScope, rev: u64) -> bool {
-        if let Ok(Response::CrownDoc { meta, text }) =
+        if let Ok(Response::CrownDoc { meta, text, .. }) =
             self.client.request(Command::ReadCrownDoc { scope })
         {
             let text = crate::peek::sanitize(&text);
@@ -10849,13 +10849,6 @@ impl App {
             }
             if proposals::live(h) {
                 keys.push(&REVIEW_CHANGE);
-                if Self::clarifiable(h) {
-                    keys.push(if self.shift_enter_native() {
-                        &CLARIFY_ASK
-                    } else {
-                        &CLARIFY_ASK_ALT
-                    });
-                }
                 return keys;
             }
         }
@@ -19118,7 +19111,7 @@ impl App {
         scope: mesimon_core::command::CrownScope,
     ) -> GhostDisk {
         match self.client.request(Command::ReadCrownDoc { scope }) {
-            Ok(Response::CrownDoc { meta, text }) => {
+            Ok(Response::CrownDoc { meta, text, .. }) => {
                 let clean = crate::peek::sanitize(&text);
                 if clean.trim().is_empty() {
                     self.crown_doc_disk_probe.insert(scope, CrownDiskProbe::Empty);
@@ -19654,7 +19647,7 @@ impl App {
         let (opened_rev, body, seeded) = if let Some(seed_text) = seed {
             if matches!(self.crown_doc_disk_probe.get(&scope), Some(CrownDiskProbe::Empty)) {
                 match self.req(Command::ReadCrownDoc { scope }) {
-                    Response::CrownDoc { meta, text } => {
+                    Response::CrownDoc { meta, text, .. } => {
                         if !read_only
                             && (meta.read_clipped
                                 || text.len() > mesimon_core::board::NOTE_MAX_BYTES)
@@ -19711,7 +19704,7 @@ impl App {
             }
         } else {
             match self.req(Command::ReadCrownDoc { scope }) {
-                Response::CrownDoc { meta, text } => {
+                Response::CrownDoc { meta, text, .. } => {
                     let clean = crate::peek::sanitize(&text);
                     self.crown_doc_bodies.insert(
                         scope,
@@ -23107,7 +23100,9 @@ pub(crate) mod test_support {
                                 text.clone()
                             };
                             let text = view.strip_suffix('\n').unwrap_or(&view).to_string();
-                            Response::CrownDoc { meta, text }
+                            let disk = (mesimon_core::crowndoc::with_final_newline(&text) != view)
+                                .then_some(view);
+                            Response::CrownDoc { meta, text, disk }
                         }
                         (None, Some(raw)) if raw.len() > mesimon_core::board::NOTE_MAX_BYTES => {
                             Response::Err {
@@ -23126,6 +23121,7 @@ pub(crate) mod test_support {
                                 modified_ms: Some(1_000_000),
                             },
                             text: String::new(),
+                            disk: (!raw.is_empty()).then(|| raw.clone()),
                         },
                         _ => Response::Err { message: format!("{} is absent", scope.rail_label()) },
                     });

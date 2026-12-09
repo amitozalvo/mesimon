@@ -546,7 +546,10 @@ mod tests {
             Resource::Shell { ticket: t, id: uuid::Uuid::nil() },
         ] {
             for p in non_owners.iter().chain([&agent()]) {
-                assert!(authorize(p, &Action::ApplySetup, &resource).denied(), "{p:?} {resource:?}");
+                assert!(
+                    authorize(p, &Action::ApplySetup, &resource).denied(),
+                    "{p:?} {resource:?}"
+                );
             }
         }
     }

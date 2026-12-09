@@ -159,7 +159,6 @@ fn footer(p: &Page) -> String {
     p.lines().last().cloned().unwrap_or_default()
 }
 
-
 // ---- the frames ------------------------------------------------------------
 
 /// Every row of the open sheet, the window's cut ones too.
@@ -1228,4 +1227,79 @@ fn an_undo_carrying_the_unheard_apply_says_undone() {
     let head = row_of(&page, "claude raised a hand");
     assert!(head.contains("undone 5 of 5"), "{}", page.text());
     assert!(!page.text().contains("undone Applied"), "{}", page.text());
+}
+
+// ---- T-1836 review ----------------------------------------------------------
+
+/// Review P1·5: every opening starts on the first change. Closed with the
+/// cursor on Approve and opened again, the next Enter approves nothing.
+#[test]
+fn every_opening_starts_on_the_first_change() {
+    let (mut p, _) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "Approve");
+    p.press(KeyCode::Esc);
+    assert!(p.app.answers.sheet.is_none(), "{}", p.text());
+    p.enter();
+    assert!(cursor_row(&p).contains("New column QA"), "{}", p.text());
+    p.enter();
+    assert!(sent_of(&p, "apply_proposal").is_empty(), "Enter on a change approves nothing");
+}
+
+/// Review P2·7: a folded proposal offers no question back, and Shift+Enter
+/// (or its Alt twin) on it opens none.
+#[test]
+fn the_folded_proposal_offers_no_question_back() {
+    let (mut p, _) = qa_page((80, 24));
+    assert!(!footer(&p).contains("ask"), "{}", footer(&p));
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.key(KeyCode::Enter, KeyModifiers::ALT);
+    let s = p.app.answers.sheet.as_ref();
+    assert!(
+        s.is_none_or(|s| !matches!(s.step, crate::app::hand_answers::Step::Clarify(_))),
+        "{}",
+        p.text()
+    );
+    assert!(!p.text().contains("Ask claude"), "{}", p.text());
+    assert!(!p.text().contains("skips are kept"), "{}", p.text());
+    p.untouched();
+}
+
+/// Review P1·1: Approve names what the sheet last drew, and the daemon
+/// writes only while its own reading gives the same.
+#[test]
+fn approve_names_the_screen_it_was_pressed_on() {
+    let (mut p, _) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "Approve");
+    let drawn = p.app.answers.sheet.as_ref().and_then(|s| s.change.as_ref()).unwrap().stamp.clone();
+    assert_eq!(drawn.len(), 16, "{drawn:?}");
+    p.enter();
+    let w = sent_of(&p, "apply_proposal");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0]["review_stamp"], json!(drawn));
+}
+
+/// Review P2·8: the person's sample (a QA lane that merges by itself and
+/// three lines of rules) is taller than an 80×24 ticket page leaves the
+/// sheet, so it scrolls: it opens on the first change with the rest cued,
+/// and the cursor cannot reach Approve without the sentence saying what
+/// approving does coming into view with it.
+#[test]
+fn at_80x24_the_sample_scrolls_and_approve_shows_what_it_does() {
+    let b = crowned();
+    let changes = [
+        json!({"column":"QA","add":{"after":"REVIEW"},"set":{"train":"merge","on_merged":"DONE"}}),
+        json!({"crown_doc":"board","base":"absent",
+               "text":"- Send a finished ticket to QA, not DONE\n- Tag QA on anything touching ci/\n- Never merge a QA-tagged ticket yourself"}),
+    ];
+    let prop = built(&b, "", &changes, "Add a QA lane that merges by itself");
+    let mut p = page_for(b, &prop, "", (80, 24));
+    p.enter();
+    assert!(cursor_row(&p).contains("New column QA"), "{}", p.text());
+    assert!(p.text().contains("more rows"), "{}", p.text());
+    cursor_to(&mut p, "Approve");
+    let text = p.text();
+    assert!(text.contains("After approving, QA merges branches"), "{text}");
+    assert!(text.contains("❯ Approve") && text.contains("Reject"), "{text}");
 }

@@ -65,8 +65,8 @@ impl Daemon {
             return (false, false, false);
         }
         let applied_last = h.responses.last().is_some_and(|r| r.kind == "applied");
-        let file_applied = file.outcome.as_ref().is_some_and(|o| o.kind == "applied")
-            && file.undone.is_none();
+        let file_applied =
+            file.outcome.as_ref().is_some_and(|o| o.kind == "applied") && file.undone.is_none();
         let undo_busy = applied_last && file_applied && h.status == "sending";
         let can_undo = applied_last && file_applied && h.status != "sending";
         let can_dismiss = h.dismissible_proposal();

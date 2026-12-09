@@ -5302,7 +5302,21 @@ impl Bed {
 
     fn apply_all(&mut self, crown: ulid::Ulid, id: &str) -> Response {
         let p = crate::store::proposals::read(&self.d.paths, id).unwrap().proposal;
-        self.d.apply_proposal(crown, id, 1, &p.digest(), p.keys(), None, uuid::Uuid::new_v4())
+        let stamp = self
+            .d
+            .proposal_sheet_for(&Principal::Local, crown, id)
+            .map(|(_, s)| s.review_stamp)
+            .unwrap();
+        self.d.apply_proposal(
+            crown,
+            id,
+            1,
+            &p.digest(),
+            Some(&stamp),
+            p.keys(),
+            None,
+            uuid::Uuid::new_v4(),
+        )
     }
 }
 
@@ -5380,7 +5394,7 @@ fn a_proposal_s_hand_reaches_a_sibling_without_its_body_e34_e35() {
     b.d.board.crown = Some(crown);
     let op = uuid::Uuid::new_v4();
     for r in [
-        b.d.apply_proposal(crown, &id, 1, "d", vec!["k".into()], None, op),
+        b.d.apply_proposal(crown, &id, 1, "d", Some("s"), vec!["k".into()], None, op),
         b.d.reject_proposal(crown, &id, 1, None, op),
         b.d.read_proposal(crown, &id),
     ] {

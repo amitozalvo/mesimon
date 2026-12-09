@@ -18,13 +18,13 @@
  ▎       Free worktree: off → on                                                           N new note
  ▎
  ▎   New tier verifier  Codex ∙ gpt-6.2-astra ∙ high
+ ▎       Description: cold reads of a finished diff
  ▎
  ▎   claude's rules for this board  CROWN.md ∙ 2 lines added, 1 removed
- ▎         • **Review & merge preferences:**
- ▎       −   merge when the worker reports green                                             ▀█ ▄▀▀   █▀
- ▎       +   a ticket leaves REVIEW once the verifier tier read it                          ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
- ▎       + • raise a hand before any merge that touches ci/ or a release script             ███▀▀████▀▀█ █▀████
- ▎         • **Workflow & conventions:**                                                    █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
- ▎                                                                                          ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
- ▎   ↓ 8 more rows
+ ▎         • **Review & merge preferences:**                                                 ▀█ ▄▀▀   █▀
+ ▎       −   merge when the worker reports green                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ ▎       +   a ticket leaves REVIEW once the verifier tier read it                          ███▀▀████▀▀█ █▀████
+ ▎       + • raise a hand before any merge that touches ci/ or a release script             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+ ▎         • **Workflow & conventions:**                                                    ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+ ▎   ↓ 9 more rows
  CHANGE  ↑↓ move ∙ n note ∙ esc close                                                                            ? keys

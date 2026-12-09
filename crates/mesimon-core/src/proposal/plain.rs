@@ -5,7 +5,7 @@
 //! the phone's both draw these, so the two read the same.
 
 use super::{
-    diff_counts, impact, layer, row, seen_tier, shown, spec, status, target, ColRef,
+    diff_counts, impact, layer, row, seen_tier, shown, spec, status, target, tier_users, ColRef,
     Impact, Op, Plan, Proposal, Status, Target, Verdict, World, MOVES,
 };
 use crate::board::Board;
@@ -161,7 +161,11 @@ fn parts(p: &Proposal, i: usize, w: &World<'_>, after: &Board, who: &str, shared
             } else {
                 ""
             };
-            Parts { place: format!("New tag {name}"), after: format!("in group {group}{with}"), ..blank() }
+            Parts {
+                place: format!("New tag {name}"),
+                after: format!("in group {group}{with}"),
+                ..blank()
+            }
         }
         Op::UndoTag { name, .. } => {
             Parts { place: format!("Tag {name}"), after: "removed".into(), ..blank() }
@@ -272,6 +276,18 @@ pub fn lines(p: &Proposal, w: &World<'_>, after: &Board, who: &str, shared: bool
                 state: state(p, first, w),
                 ..Line::default()
             });
+            // What a new tier is for goes with it: Approve writes it too.
+            if let Op::NewTier { tier, .. } = &p.changes[first].op {
+                if !tier.description.trim().is_empty() {
+                    out.push(Line {
+                        change: first,
+                        indent: true,
+                        what: "Description".into(),
+                        after: tier.description.clone(),
+                        ..Line::default()
+                    });
+                }
+            }
             continue;
         }
         let rest = if made {
@@ -383,6 +399,17 @@ pub fn notes(p: &Proposal, w: &World<'_>, shared: bool) -> Vec<String> {
     }
     out.extend(freer);
     out.extend(gates);
+    // A removed tier's tickets lose their pick, and Undo cannot give it back.
+    for c in &p.changes {
+        let Op::RemoveTier { id, name, .. } = &c.op else { continue };
+        let users = tier_users(w.board, id);
+        let who = match users.as_slice() {
+            [] => continue,
+            [one] => format!("{one} picked {name} and goes"),
+            [rest @ .., last] => format!("{} and {last} picked {name} and go", rest.join(", ")),
+        };
+        out.push(format!("{who} back to the default tier; Undo does not pick it again."));
+    }
     if machine {
         out.push("This changes every board on this machine.".into());
     }
@@ -406,9 +433,41 @@ pub fn blocked(p: &Proposal, plan: &Plan, w: &World<'_>, who: &str) -> Option<St
     }) {
         return Some(format!("The board would refuse this: {why}. {again}"));
     }
-    if !plan.stands() || plan.verdicts.iter().any(|v| !matches!(v, Verdict::Apply | Verdict::AlreadySo)) {
+    if !plan.stands()
+        || plan.verdicts.iter().any(|v| !matches!(v, Verdict::Apply | Verdict::AlreadySo))
+    {
         return Some(format!("The board changed since {who} proposed this. {again}"));
     }
     None
 }
 
+/// A fingerprint of what a sheet shows for `p` at `revision`: each change's
+/// state and verdict, each line's words (a new column's place among them),
+/// the grey sentences and each `CROWN.md`'s revision. The board's sheet and
+/// the phone's both send it with Approve, and the daemon approves only while
+/// its own reading gives the same, so nothing is written that the person
+/// was not shown (T-1836). The crown's provider word and team sharing, which
+/// the two clients may word differently, are left out.
+pub fn shown_stamp(revision: u64, p: &Proposal, plan: &Plan, w: &World<'_>) -> String {
+    let mut buf = Vec::new();
+    let push = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    buf.extend_from_slice(&revision.to_le_bytes());
+    push(&mut buf, &p.digest());
+    for i in 0..p.changes.len() {
+        push(&mut buf, &format!("{:?}", status(p, i, w)));
+        push(&mut buf, &format!("{:?}", plan.verdicts.get(i)));
+        if let Op::CrownDoc { scope, .. } = p.changes[i].op {
+            push(&mut buf, &format!("{:?}", w.doc(scope).rev));
+        }
+    }
+    for l in lines(p, w, &plan.board, "", false) {
+        push(&mut buf, &format!("{}|{}|{}|{}|{:?}", l.indent, l.what, l.before, l.after, l.state));
+    }
+    for n in notes(p, w, false) {
+        push(&mut buf, &n);
+    }
+    format!("{:016x}", crate::text::fnv1a(buf))
+}

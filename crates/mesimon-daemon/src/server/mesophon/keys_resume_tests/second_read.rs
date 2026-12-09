@@ -68,7 +68,8 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         }
         phone.receive(id, &req)
     };
-    d.machine_tiers = crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    d.machine_tiers =
+        crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
     d.board.crown = Some(t);
     store::save_columns(&d.paths, &d.board).unwrap();
 
@@ -134,6 +135,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
                 hand: hand_id.clone(),
                 revision,
                 digest: digest.clone(),
+                review_stamp: None,
                 keep: initial_keep.clone(),
                 note: None,
                 operation: uuid::Uuid::new_v4(),
@@ -161,6 +163,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
                 hand: hand_id.clone(),
                 revision,
                 digest: digest.clone(),
+                review_stamp: None,
                 keep: initial_keep.clone(),
                 note: None,
                 operation: uuid::Uuid::new_v4(),
@@ -199,12 +202,8 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
 
     // Notes endpoint marks `crown:board` proposed and `crown:global` not proposed.
     let notes = phone.send(&mut d, json!({"op": "notes", "ticket": t}));
-    let board_note = notes["crown_docs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["id"] == "crown:board")
-        .unwrap();
+    let board_note =
+        notes["crown_docs"].as_array().unwrap().iter().find(|n| n["id"] == "crown:board").unwrap();
     assert_eq!(board_note["proposed"], true, "{notes}");
 
     // Negative control 3: viewer role on a shared board refuses Skips, Clarify, and Apply!
@@ -385,8 +384,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         "Owner".into(),
     );
     *d.team_state_for_test() = Some(contrib);
-    let contrib_sheet =
-        phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
+    let contrib_sheet = phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
     assert!(
         !contrib_sheet["sheet"]["can_decide"].as_bool().unwrap_or(false),
         "shared tags/columns refused: {contrib_sheet}"
@@ -407,10 +405,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         }),
     );
     assert_eq!(contrib_apply["result"], "rejected", "{contrib_apply}");
-    assert!(
-        contrib_apply["message"].as_str().unwrap().contains("this board's"),
-        "{contrib_apply}"
-    );
+    assert!(contrib_apply["message"].as_str().unwrap().contains("this board's"), "{contrib_apply}");
     *d.team_state_for_test() = None;
 
     // Negative control 4: uncrowned ticket refuses Apply with zero setup writes.
@@ -487,10 +482,13 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     let pre_q_hand = &pre_queued["tickets"][0]["agent"]["hands"][0];
     assert_eq!(pre_q_hand["setup"], true);
     assert!(pre_q_hand["closed_by"].is_null());
-    assert!(pre_q_hand["reason"].as_str().unwrap().contains("Applied all 5 changes."), "{pre_q_hand}");
+    assert!(
+        pre_q_hand["reason"].as_str().unwrap().contains("Applied all 5 changes."),
+        "{pre_q_hand}"
+    );
 
-    let v2_queued =
-        phone.send(&mut d, json!({"op": "snapshot", "hand_decision_v1": true, "hand_answers_v2": true}));
+    let v2_queued = phone
+        .send(&mut d, json!({"op": "snapshot", "hand_decision_v1": true, "hand_answers_v2": true}));
     let v2_q_hand = &v2_queued["tickets"][0]["person_hands"][0];
     assert_eq!(v2_q_hand["waits"], false, "older v2 client must not draw undecided setup lines");
     assert!(v2_q_hand["option"].as_str().unwrap().contains("Applied all 5 changes."));
@@ -564,10 +562,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         }),
     );
     assert_eq!(applied2["result"], "hand_decision", "{applied2}");
-    assert_eq!(
-        d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
-        Some("REVIEW")
-    );
+    assert_eq!(d.board.column("TODO").unwrap().settings.on_merged.as_deref(), Some("REVIEW"));
 
     let undone2 = send(
         &mut phone,
@@ -605,7 +600,8 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
         }
         phone.receive(id, &req)
     };
-    d.machine_tiers = crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    d.machine_tiers =
+        crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
     d.board.crown = Some(t);
     store::save_columns(&d.paths, &d.board).unwrap();
     assert!(d.columns_written.is_empty(), "boot baseline starts with empty columns_written");

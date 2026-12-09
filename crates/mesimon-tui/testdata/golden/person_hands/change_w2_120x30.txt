@@ -6,7 +6,7 @@
 
    ! claude raised a hand  >1y                                                             ! Set up a QA lane before ~
    Set up a QA lane before DONE                                                            ! Have me read risky diffs~
-   Nothing changes until you apply it.
+   Nothing changes until you approve it.
                                                                                            SESSIONS                  1
  ▎ ! claude raised a hand  >1y                                                   2 of 2
  ▎ Have me read risky diffs before they merge                                             ⠋ ✻ claude               >1y

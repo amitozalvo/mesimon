@@ -232,8 +232,8 @@ impl Daemon {
             op.receipt.status = "not_sent".into();
             op.receipt.revision = rev_now;
         }
-        let committed_proposal = mesimon_core::person_hand::is_change(h)
-            && !crate::server::proposals::live(h);
+        let committed_proposal =
+            mesimon_core::person_hand::is_change(h) && !crate::server::proposals::live(h);
         h.details.status = if resend {
             // Keep the revoked operation's terminal receipt. The previous
             // response is again the one whose delivery needs confirmation.

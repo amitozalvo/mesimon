@@ -319,7 +319,8 @@ impl App {
         let target = (ticket, hand);
         if self.undo_armed.as_ref() != Some(&target) {
             self.undo_armed = Some(target);
-            self.status = "u again undoes the settings you approved ∙ any other key keeps it".into();
+            self.status =
+                "u again undoes the settings you approved ∙ any other key keeps it".into();
             return Ok(());
         }
         self.undo_armed = None;
@@ -361,11 +362,7 @@ impl App {
     /// What every proposal is read against on this computer.
     pub(crate) fn proposal_world(&self) -> World<'_> {
         let doc = |scope: CrownScope| match self.proposal_doc(scope) {
-            Some(d) => Doc {
-                rev: d.rev,
-                bytes: mesimon_core::crowndoc::with_final_newline(&d.text).len() as u64,
-                text: d.text.as_str(),
-            },
+            Some(d) => Doc { rev: d.rev, bytes: d.text.len() as u64, text: d.text.as_str() },
             None => Doc::default(),
         };
         World {
@@ -484,6 +481,11 @@ impl App {
         changed
     }
 
+    /// Drops `hand`'s body, so the next poll reads it again.
+    pub(crate) fn forget_proposal_body(&mut self, ticket: Ulid, hand: &str) {
+        self.proposals.entries.retain(|e| !(e.ticket == ticket && e.hand == hand));
+    }
+
     /// One `ReadProposal`'s answer, kept for its hand.
     pub(super) fn remember_proposal(
         &mut self,
@@ -542,9 +544,14 @@ impl App {
                     under: Some(under),
                     ..Default::default()
                 },
-                Ok(Response::CrownDoc { meta, text }) => {
-                    DocRead { rev: Some(meta.rev), text, error: None, under: Some(under) }
-                }
+                // The file as the daemon reads it, so the sheet and its
+                // stamp are the daemon's to the byte (T-1836).
+                Ok(Response::CrownDoc { meta, text, disk }) => DocRead {
+                    rev: Some(meta.rev),
+                    text: disk.unwrap_or_else(|| mesimon_core::crowndoc::with_final_newline(&text)),
+                    error: None,
+                    under: Some(under),
+                },
                 // The one answer that means the file is not there (T-1557).
                 Ok(Response::Err { message }) if message.ends_with("is absent") => {
                     DocRead { rev: None, text: String::new(), error: None, under: Some(under) }

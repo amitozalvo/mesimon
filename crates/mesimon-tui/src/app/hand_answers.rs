@@ -383,8 +383,12 @@ impl App {
     /// Whether the person can ask the hand's agent about it (T-1633): an
     /// ask that takes an answer, or a hand of words alone whose raising
     /// conversation the board knows.
+    /// A crown's proposal is never asked back (T-1836): a note on Reject is
+    /// the question, and the daemon refuses a clarify on it.
     pub(crate) fn clarifiable(h: &OpenHand) -> bool {
-        Self::answerable(h) && (h.ask.is_some() || !h.conversation.is_empty())
+        Self::answerable(h)
+            && !mesimon_core::person_hand::is_change(h)
+            && (h.ask.is_some() || !h.conversation.is_empty())
     }
 
     /// A hand in a state the open hand recovers: delivery unknown, its
@@ -703,20 +707,20 @@ impl App {
                 s.pictures.field = images;
             }
         }
-        // A setup proposal (T-1573 S3): its body as read, the person's
-        // groups and cursor from an earlier opening of the same revision.
+        // A setup proposal (T-1573 S3): its body as read, the long diffs the
+        // person opened on an earlier opening of the same revision. Every
+        // opening starts on the first change, never on an answer (T-1836).
         // The `CROWN.md` files are read afresh, a blank one included.
         if super::proposals::live(h) {
             let kept = s.change.take();
+            s.cursor = 0;
             self.poll_proposal_docs(true);
             if let Some((p, new)) =
                 self.proposal_body(ticket, &h.id).map(|(p, n)| (p.clone(), n.to_vec()))
             {
-                let mut sheet = self.change_sheet(&p, &new, self.asker_word(h));
+                let mut sheet = self.change_sheet(&p, &new, h.revision, self.asker_word(h));
                 if let Some(k) = kept {
                     sheet.shown = k.shown;
-                } else {
-                    s.cursor = 0;
                 }
                 s.change = Some(sheet);
             }
