@@ -62411,3 +62411,19 @@ tier's tail with no `~`: it now keeps the title only where `meta + 4` fits, else
 the column alone (`a_one_row_tip_keeps_its_column_whole_inside_the_box`). The hover test now
 gives T-5 a board tier named `op\u{7}us`, so it tells a tier from the provider and proves the
 scrub. Each test failed with its fix taken out (the tier one with the provider's word put back).
+
+## `MESIMON_ANIMATE=1` plays the opening intro again (T-1839, 2026-12-09, the person: "can you allow me to do something like `mesimon --animate` to show the opening animation regardless of first / non first time")
+
+**What changed.** `MESIMON_ANIMATE=1 mesimon` plays T-869's intro on that launch whether or not
+the `welcomed` marker says this machine saw it, then opens the board. `intro::animate_asked`
+takes `1` and nothing else; `lib.rs::run` reads the variable (never `App::new`) and passes it to
+`before_board`. On a seen machine `marker_to_write` hands `play` no marker, so a replay leaves
+`welcomed` byte for byte as it was; a machine that never saw it marks it as before. A `U` does
+not replay it: the re-exec inherits the environment and is the same launch. Documented in
+`docs/USING.md` under "On the board". `animate_plays_it_again_and_leaves_the_marker_as_it_was`
+drives the road in a pty on a seen machine, without and with the variable. A testboard walk
+with the built binary (whose HOME holds a seen marker) saw the intro and an unchanged marker
+under the variable, and the board straight away without it.
+
+**Refuted.** The ticket's `--animate` launch flag: the person changed it to the environment
+variable before any flag was written.

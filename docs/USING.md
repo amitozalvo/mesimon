@@ -166,6 +166,10 @@ On the board, `o` adds a ticket, `enter` opens its page by default, and `space` 
 it. `HJKL` or shift+arrows move the card (`>` or `<` twice does too). `p` shows each agent's
 latest reply under its card, `,` opens Settings, and `q` quits.
 
+The opening animation plays once per machine, before the first board this machine opens; any
+key skips it. `MESIMON_ANIMATE=1 mesimon` plays it again on that launch, whether or not this
+machine has seen it, then opens the board as usual.
+
 To start a board like one you already have, answer **Like another board**. It lists the boards
 open in mesimon right now (open the one you want in another terminal if it is not listed), then
 three switches for what comes along: its columns and what each one does, its tags, and its board

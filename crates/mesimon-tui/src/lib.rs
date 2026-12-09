@@ -282,7 +282,11 @@ pub fn run(repo_root: &Path) -> Result<()> {
     app.apple_terminal = app.legacy_shift_enter;
     // The intro (T-869): a machine that never saw it, the installer's or
     // this, sees it here once, before the board's first frame.
-    intro::before_board(&mut terminal, &app.theme)?;
+    // `MESIMON_ANIMATE=1` plays it again on a launch (T-1839), though not
+    // on a `U`, which inherits the environment and is the same launch.
+    let animate =
+        !inherited && intro::animate_asked(std::env::var_os("MESIMON_ANIMATE").as_deref());
+    intro::before_board(&mut terminal, &app.theme, animate)?;
     // Setup over a board that was just made (T-816), with the prefs and
     // the keys it draws in now known; it may ask git and the forge's CLI.
     arm_first_run(&mut app, crate::boards::discover, true);

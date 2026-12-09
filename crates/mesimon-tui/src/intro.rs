@@ -6,6 +6,8 @@
 //! that far marks nothing and plays again. An update is not an installation
 //! and asks nothing. A terminal too narrow or too short for the word, or one
 //! with no colour, plays nothing and marks nothing, so a wider one plays it.
+//! `MESIMON_ANIMATE=1` plays it on a launch whatever the marker says, and
+//! leaves a marker that is there as it was (T-1839).
 //!
 //! The installer played it inline until T-903: ratatui's inline viewport
 //! asks the cursor position, and under `install.sh`'s `</dev/tty` macOS
@@ -521,7 +523,7 @@ fn play<B: Backend<Error = io::Error>>(
     term: &mut Terminal<B>,
     theme: &Theme,
     ink: &CreatureInk,
-    marker: &Path,
+    marker: Option<&Path>,
     pace: u64,
 ) -> io::Result<()> {
     let beats = storyboard();
@@ -545,7 +547,7 @@ fn play<B: Backend<Error = io::Error>>(
         })?;
         if ms >= end && seen.is_none() {
             seen = Some(Seen::Played);
-            mark(marker, Seen::Played);
+            marker.inspect(|m| mark(m, Seen::Played));
         }
         if !event::poll(Duration::from_millis(25))? {
             continue;
@@ -562,7 +564,7 @@ fn play<B: Backend<Error = io::Error>>(
         }
         if seen.is_none() {
             seen = Some(Seen::Skipped);
-            mark(marker, Seen::Skipped);
+            marker.inspect(|m| mark(m, Seen::Skipped));
         }
         if ms >= end || keys.iter().any(is_interrupt) {
             return Ok(());
@@ -602,35 +604,56 @@ fn seen(path: &Path) -> bool {
         .is_ok_and(|s| matches!(s.split_whitespace().next(), Some("played" | "skipped")))
 }
 
-/// Whether this machine is still to see it, and in this terminal.
-fn due(theme: &Theme) -> Option<(PathBuf, CreatureInk)> {
-    let path = marker_path()?;
-    if seen(&path) || !io::stdout().is_terminal() {
+/// `MESIMON_ANIMATE`'s value asks for the intro on this launch: `1` and
+/// nothing else, so an unset or other value is the once-per-machine rule.
+pub(crate) fn animate_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
+/// Whether it plays, and with which marker to write once seen: the
+/// machine's when it never saw it, none when it did and `animate` asked for
+/// it anyway, so a replay leaves the marker as it was.
+fn marker_to_write(path: PathBuf, animate: bool) -> Option<Option<PathBuf>> {
+    match (seen(&path), animate) {
+        (false, _) => Some(Some(path)),
+        (true, true) => Some(None),
+        (true, false) => None,
+    }
+}
+
+/// Whether this machine is still to see it (or `animate` asks), and in
+/// this terminal.
+fn due(theme: &Theme, animate: bool) -> Option<(Option<PathBuf>, CreatureInk)> {
+    let marker = marker_to_write(marker_path()?, animate)?;
+    if !io::stdout().is_terminal() {
         return None;
     }
     let ink = theme.creature_ink(false)?;
     let (cols, rows) = ratatui::crossterm::terminal::size().ok()?;
-    fits(cols, rows).then_some((path, ink))
+    fits(cols, rows).then_some((marker, ink))
 }
 
-/// The board's turn, before its first frame: the intro fullscreen, once.
+/// The board's turn, before its first frame: the intro fullscreen, once,
+/// or on every launch `animate` asks.
 pub(crate) fn before_board<B: Backend<Error = io::Error>>(
     term: &mut Terminal<B>,
     theme: &Theme,
+    animate: bool,
 ) -> io::Result<()> {
-    road(term, theme, 1)
+    road(term, theme, 1, animate)
 }
 
 fn road<B: Backend<Error = io::Error>>(
     term: &mut Terminal<B>,
     theme: &Theme,
     pace: u64,
+    animate: bool,
 ) -> io::Result<()> {
-    let Some((path, ink)) = due(theme) else { return Ok(()) };
+    let Some((marker, ink)) = due(theme, animate) else { return Ok(()) };
     term.hide_cursor()?;
     // A terminal it cannot read keys from ends it unmarked; the board's own
     // loop is what says so.
-    let _ = play(term, theme, &ink, &path, pace);
+    let _ = play(term, theme, &ink, marker.as_deref(), pace);
     crate::quiet::clear(term)
 }
 
@@ -814,7 +837,8 @@ mod tests {
         enable_raw_mode().expect("raw mode");
         let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
         let mut term = Terminal::new(crate::quiet::Quiet::new(io::stdout())).expect("terminal");
-        road(&mut term, &theme, pace).expect("the road");
+        let animate = animate_asked(std::env::var_os("MESIMON_ANIMATE").as_deref());
+        road(&mut term, &theme, pace, animate).expect("the road");
         disable_raw_mode().expect("cooked mode");
     }
 
@@ -830,13 +854,19 @@ mod tests {
 
     impl Pty {
         fn spawn(pace: u64, old_marker: bool) -> Pty {
+            Pty::spawn_with(pace, old_marker.then_some("mesimon 0.1.0-beta.11\n"), false)
+        }
+
+        /// `marker`'s words in the home's marker first, and the child run
+        /// with `MESIMON_ANIMATE=1` when `animate`, without it otherwise.
+        fn spawn_with(pace: u64, marker_words: Option<&str>, animate: bool) -> Pty {
             use std::os::fd::{FromRawFd, OwnedFd};
             use std::os::unix::process::CommandExt;
             let home = std::env::temp_dir().join(format!("msmn-intro-{}", uuid::Uuid::new_v4()));
             let marker = home.join(".local/state/mesimon/welcomed");
             std::fs::create_dir_all(marker.parent().expect("dir")).expect("home");
-            if old_marker {
-                std::fs::write(&marker, "mesimon 0.1.0-beta.11\n").expect("old marker");
+            if let Some(words) = marker_words {
+                std::fs::write(&marker, words).expect("marker");
             }
             let (mut m, mut s) = (0, 0);
             let (name, termp, winp) =
@@ -852,9 +882,13 @@ mod tests {
             cmd.args(["--exact", "intro::tests::pty_child", "--ignored", "--nocapture"])
                 .env("INTRO_PTY_PACE", pace.to_string())
                 .env("HOME", &home)
+                .env_remove("MESIMON_ANIMATE")
                 .stdin(tty())
                 .stdout(tty())
                 .stderr(tty());
+            if animate {
+                cmd.env("MESIMON_ANIMATE", "1");
+            }
             // Its own session with the pty as its terminal, as a shell gives
             // a board: a Ctrl+C not read as a key would be a SIGINT.
             unsafe {
@@ -984,6 +1018,44 @@ mod tests {
         p.press(b"q");
         assert!(p.ends(soon), "a key left the intro up");
         p.asked_nothing();
+    }
+
+    /// T-1839: `MESIMON_ANIMATE=1` plays it on a machine that saw it and
+    /// writes nothing; a machine that never saw it still marks it.
+    #[test]
+    fn animate_plays_it_again_and_leaves_the_marker_as_it_was() {
+        assert!(animate_asked(Some("1".as_ref())));
+        for other in ["", "0", "true", "yes", " 1"] {
+            assert!(!animate_asked(Some(other.as_ref())), "{other:?} asked for it");
+        }
+        assert!(!animate_asked(None));
+
+        let dir = std::env::temp_dir().join(format!("msmn-intro-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("welcomed");
+        assert_eq!(marker_to_write(path.clone(), false), Some(Some(path.clone())), "never seen");
+        assert_eq!(marker_to_write(path.clone(), true), Some(Some(path.clone())), "still marks");
+        mark(&path, Seen::Skipped);
+        assert_eq!(marker_to_write(path.clone(), false), None, "seen: plays nothing");
+        assert_eq!(marker_to_write(path.clone(), true), Some(None), "seen: plays, marks nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // In a terminal: a seen machine sees nothing without it, and with it
+        // the intro plays to the seat's words while the marker stays put.
+        let first = Duration::from_secs(10);
+        let soon = Duration::from_secs(2);
+        let words = "skipped board 0.1.0\n";
+        let mut p = Pty::spawn_with(1, Some(words), false);
+        assert!(p.ends(first), "a seen machine waited without MESIMON_ANIMATE");
+        assert!(!p.has("▀"), "a seen machine drew the intro");
+        assert_eq!(p.marker().as_deref(), Some(words));
+
+        let mut p = Pty::spawn_with(1, Some(words), true);
+        assert!(p.shows("▀", first), "MESIMON_ANIMATE=1 drew nothing on a seen machine");
+        p.press(b"x");
+        assert!(p.shows("opens", soon), "a key did not skip to the end");
+        p.press(b"\r");
+        assert!(p.ends(soon), "enter left the intro up");
+        assert_eq!(p.marker().as_deref(), Some(words), "the replay rewrote the marker");
     }
 
     #[test]
