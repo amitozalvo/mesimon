@@ -61,8 +61,9 @@ the person says go → [IMPROVEMENT], retitled, built and committed.
   workspace setting: never relocate the session with an agent's native worktree command
   (Claude Code's `EnterWorktree`).
 - **On `agy`, check shell `cwd`, `PATH` and sandbox boundaries.** Mesimon passes its session
-  folder (`~/.local/state/mesimon/.../agy/<session>`) via `--add-dir`, which `agy` may use as
-  the initial command directory while omitting `~/.cargo/bin` from `PATH`: run cargo/git commands
+  folder (`~/.local/state/mesimon/.../agy/<session>`) via `--add-dir`. agy 1.5.27 starts its shell in the
+  lexicographically first workspace path, which is that folder for a worktree and most
+  checkouts (T-1848). It may also omit `~/.cargo/bin` from `PATH`: run cargo/git commands
   from the ticket worktree with `~/.cargo/bin` on `PATH` so `.cargo/config.toml` (`cargo ut`,
   `incremental`, `rustc-wrapper`) and `cargo-nextest` apply. A git worktree's `.git` file points
   into `<checkout>/.git/worktrees/<branch>`, and `cargo ut` / `ci/test-run.py` spawn private

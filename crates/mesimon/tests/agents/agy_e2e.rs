@@ -697,7 +697,14 @@ fn an_agy_seat_takes_words_by_its_box_and_wakes_into_its_conversation() {
         // A writable seat also declares the typed ask up front (T-1606).
         serde_json::json!({ "get_ticket": { "eager": true }, "raise_hand": { "eager": true } })
     );
-    assert_eq!(read(&settings)["permissions"]["allow"], serde_json::json!(["mcp(mesimon/*)"]));
+    // And the session folder's own `.git`, by its exact path (T-1848).
+    assert_eq!(
+        read(&settings)["permissions"]["allow"],
+        serde_json::json!([
+            "mcp(mesimon/*)",
+            format!("read_file({})", folder.join(".git").display())
+        ])
+    );
     // The shim answered as agy dials it: `server/discover` refused at once,
     // then the older handshake and the board's tools.
     wait_until(Duration::from_secs(10), "the stand-in's server probe", || {
@@ -1265,6 +1272,7 @@ fn an_agy_worktree_launch_reads_git_metadata_without_widening_its_write_gate() {
             "mcp(mesimon/*)",
             format!("read_file({})", git.display()),
             format!("read_file({})", gitfile.display()),
+            format!("read_file({})", folder.join(".git").display()),
         ]})
     );
 

@@ -62635,3 +62635,43 @@ child-argv fallback. The board-delivery match keeps the exact command.
 A delivery at 7.950 s can already have a one-second-old shell in an 8.250 s
 sample. Compare wall-clock seconds and allow one more boundary while the
 worker starts ps. The e2e also starts a bare helper after Stop in REVIEW.
+
+## agy seats read their session folder's `.git` without a dialog (T-1848, 2026-12-09)
+
+**What changed.** Every agy seat's session allow list now carries `read_file(<state>/agy/<session>/.git)`,
+the `.git` of mesimon's own `--add-dir` session folder by its exact path (`session_git_read_rule`
+in `agents/agy.rs`). A supplied allow list replaces the person's saved one, so a seat without the
+board's tools, which supplied none before and inherited the person's list whole, now carries that
+list beside the rule. Managed worktrees carry it as before (T-1759). A shared seat with the tools
+keeps T-1232's list, which drops the person's saved rules. That was unchanged here and is worth a
+decision of its own. The session folder holds only `.agents/`. agy matches a read through a link
+by the path it names (T-1812, T-1842), so the rule reads nothing outside the folder.
+
+**Why the seat reads there.** agy 1.5.27 starts its shell in the **lexicographically first workspace
+path**, whatever the `--add-dir` order. That was measured in print mode with `pwd` and six folder
+pairs: `sess` beat `wt`, `plain` and `aaa/deep/er` beat `wt`, `wt` beat `zsess` and `zzz`, and the
+`.agents/` folder played no part. `<state>/agy/<uuid>` sorts before `<state>/worktrees/…`, and
+`~/.local/state/…` sorts before most checkouts (`.` precedes letters). So a board seat's shell
+starts in the session folder, and the model takes that folder for its own. Moving the folder cannot
+sort it after every checkout, so the launch was left as it is.
+
+**Measured on agy 1.5.27, Carbon High, `--mode auto`, sandboxed, a board-cut worktree (rig
+`session-git`).** Before the rule, native `read_file` asked (`File access`, no `Reason:` line) for
+`<session>/.git` and `<session>/.git/HEAD`. It did not ask for a missing `<session>/.gitignore`, a
+missing `<session>/missing.txt`, the existing `<session>/.agents/hooks.json` or a missing file in
+the worktree. **The `.git` path component asks; a missing file does not.** The shell's sandboxed
+`cd <session> && git status` ran with no dialog and printed `not a git repository`. Asked plainly
+("Check git status."), both runs ran `git status` with no `Cwd`, which agy labelled "in session
+folder", then retried with `git -C <worktree>`, with no dialog either time. With the rule, all six
+reads passed with no dialog, `.git/HEAD` included, and so did the shell's Git.
+
+**Checks.** Rig runs (`target/rig/agy/`): `session-git` on unchanged code failed at the `.git` read
+(`20261209T140702Z`, which stopped on a rig filename bug, and `20261209T141108Z`). With the rule it
+passed every checkpoint (`20261209T141506Z`). `worktree-git` passed (`20261209T141719Z`).
+`worktree-link` passed every checkpoint it reached, then ended inconclusive on a `BrokenPipeError`
+before its last read (`20261209T141842Z`). Its **rerun** passed whole (`20261209T142358Z`), and the
+`.git` links to an outside file and folder still asked. The new unit test
+`every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list` and the updated launch
+tests pin the rule. `cargo ut` passed 5,206 tests. `agy_e2e` passed 79. `ci/rig_agy_test.py`
+passed. The rig's dialog-reading turn is now `Case.typed_turn`, shared by `worktree-link` and
+`session-git`.

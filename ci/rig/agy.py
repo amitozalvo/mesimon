@@ -63,6 +63,14 @@ asks exactly as the outside path does. Only a shell step's plain `Run this
 command?` for its exact command is approved; every other menu steps to its `No` row, and the
 person's agy settings file must end byte-identical.
 
+Case `session-git` (T-1848) runs an auto-mode worktree seat in the sandbox
+and asks its native `read_file` for paths under its `--add-dir` session
+folder (`.git`, `.git/HEAD`, `.gitignore`, a missing file, its own
+`hooks.json`) and a missing file in the worktree, then its shell for `git
+status` from the session folder. It records every dialog and declines it,
+and passes when no read and not the shell's Git asked. Its first turn is a plain "Check git status." and records which
+folder the seat used.
+
 Case `crown-tools` submits a fresh crown's first turn with its eager tools
 enabled. Gemini must accept the declarations before agy can call get_ticket.
 """
@@ -88,7 +96,7 @@ COMMAND_CASES = {
     "crown-compact-running": ("/compact", ("running",)),
     "crown-clear-background": ("/clear", ("background",)),
 }
-CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
+CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "session-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
 TITLE = "Answer the question on this ticket"
 BRIEF_MARK = "This session was started by mesimon on a ticket."
@@ -327,6 +335,10 @@ def verdict(rows, nonce, *, crown=False):
     return points
 
 
+def squeeze_words(text):
+    return "".join(text.split())
+
+
 def restore_gitfile(gitfile, pointer):
     """Put a worktree's own gitfile back, as the rig found it."""
     if gitfile.is_symlink() or (gitfile.exists() and gitfile.read_bytes() != pointer):
@@ -372,7 +384,7 @@ class Case:
         trusted = [] if result["case"] == "worktree-trust" else [str(self.repo.resolve())]
         (trust / "settings.json").write_text(json.dumps({"trustedWorkspaces": trusted}))
         binary = signed_out_cli(guard.root, args.agy) if result["case"] == "sign-in" else args.agy
-        if result["case"] == "worktree-git":
+        if result["case"] in ("worktree-git", "session-git"):
             # Exercise the sandbox even if the person's agy settings turn it off.
             wrapper = guard.root / "agy-sandbox"
             wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(binary)} --sandbox "$@"\n')
@@ -489,6 +501,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             return
         if self.result["case"] == "worktree-link":
             self.check_worktree_link()
+            return
+        if self.result["case"] == "session-git":
+            self.check_session_git()
             return
         if self.result["case"] in ("october", "november"):
             self.check_upload(self.result["case"])
@@ -1328,6 +1343,155 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         finally:
             restore_gitfile(gitfile, saved)
 
+    def typed_turn(self, label, prompt, approve=None):
+        """One typed turn. A dialog is read only from the menu anchored at
+        the pane's bottom, one key per reading, and every Enter lands on a
+        highlighted row checked first. `approve` is the exact command a
+        plain `Run this command?` may run; anything else steps to its
+        `No` row. An unreadable menu gets no key (the turn times out)."""
+        name = re.sub(r"[^\w.-]+", "-", label)
+        self.tm("send-keys", "-t", self.pane, "-l", prompt)
+        self.tm("send-keys", "-t", self.pane, "Enter")
+        self.wait(f"the {label} turn starts", lambda: self.session()["state"]["state"]
+                  in ("running", "requires_action"), 60)
+        dialogs, last = [], [0.0]
+
+        def ended():
+            state = self.session()["state"]
+            if state["state"] in ("failed", "exited"):
+                # A turn the provider refused (a content filter, an
+                # outage) measured nothing.
+                (self.out / f"screen-{name}-{state['state']}.txt").write_text(self.screen())
+                raise Inconclusive(f"the {label} turn {state['state']}: {state}")
+            if state["state"] != "requires_action":
+                return state["state"] == "idle"
+            if time.monotonic() - last[0] < 1:
+                return False
+            screen = self.screen()
+            menu = agy_menu(screen)
+            if not menu:
+                return False
+            seen = dict(kind=menu["kind"], question=menu["question"], body=menu["body"])
+            if not dialogs or dialogs[-1] != seen:
+                dialogs.append(seen)
+                (self.out / f"screen-{name}-asked-{len(dialogs)}.txt").write_text(screen)
+            # agy cuts a long command with `...`: what it shows must be
+            # this command, or at least half of it from the start.
+            shown = squeeze_words(menu["body"]).removeprefix("Requestingpermissionfor:")
+            cut = shown.endswith("...")
+            shown, whole = shown.removesuffix("..."), squeeze_words(approve or "")
+            plain_run = (approve is not None and menu["kind"] == "Command"
+                         and menu["question"] == "Run this command?"
+                         and "bypass" not in squeeze_words(screen).lower()
+                         and (shown == whole or cut and whole.startswith(shown)
+                              and 2 * len(shown) >= len(whole)))
+            want = next((n for n, text, _ in menu["options"] if (
+                text == "Yes, run command" if plain_run else text.startswith("No,"))), None)
+            at = next(n for n, _, highlighted in menu["options"] if highlighted)
+            if want is None:
+                return False
+            self.tm("send-keys", "-t", self.pane,
+                    "Enter" if at == want else "Down" if at < want else "Up")
+            last[0] = time.monotonic()
+            return False
+        self.wait(f"the {label} turn ends", ended, self.args.timeout)
+        (self.out / f"screen-{name}.txt").write_text(self.screen())
+        conversation = self.session().get("agy_conversation_id")
+        if not conversation:
+            raise Inconclusive("no conversation id learned")
+        path = transcript_path(conversation)
+
+        def this_turn():
+            # The turn's own input row, a result row for every call, and
+            # its final reply, or not yet. A declined call interrupts the
+            # turn: its result row (the denial) is then the last one.
+            if not path.exists():
+                return None
+            rows = read_transcript(path)
+            starts = [i for i, words in user_inputs(rows) if words == prompt]
+            if len(starts) != 1:
+                return None
+            rows = rows[starts[0] + 1:]
+            results = sum(row.get("type") == "GENERIC" for row in rows)
+            if not rows or results < len(tool_calls(rows)):
+                return None
+            last = rows[-1]
+            final = last.get("type") == "PLANNER_RESPONSE" and not last.get("tool_calls")
+            return rows if final or last.get("type") == "GENERIC" else None
+        rows = self.wait(f"the {label} turn's transcript rows", this_turn, 30)
+        shutil.copyfile(path, self.out / "transcript_full.jsonl")
+        calls = tool_calls(rows)
+        output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
+        said = "\n".join(row.get("content", "") for row in rows
+                         if row.get("type") in ("GENERIC", "PLANNER_RESPONSE"))
+        self.result.setdefault("steps", []).append(dict(
+            step=label, dialogs=dialogs, calls=calls, output=output[-2000:]))
+        return dialogs, calls, output, said
+
+    def check_session_git(self):
+        """T-1848: a seat that takes its `--add-dir` session folder for its
+        working directory reads `<session>/.git`. Each native read and the
+        shell's Git there is one typed turn; every dialog is recorded and
+        declined, never approved for a read."""
+        self.request("set_mcp_tools", on=False)
+        title = "Check Git in the session folder"
+        # The person's stopped seats ran `--mode auto` (T-1842, T-1848).
+        self.request("set_column_settings", name="TODO", settings={"agy_mode": "auto"})
+        ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
+        if self.args.model:
+            tier = dict(id="rig-agy", name="rig-agy", provider="agy", model=self.args.model)
+            self.request("save_tier", scope="board", tier=tier)
+            self.request("set_ticket_tier", id=ticket, tier=tier["id"])
+        self.request("spawn_session", ticket=ticket, kind="agy", submit_prompt=False, plan=False)
+        self.pane = None
+        self.sid = self.wait("managed worktree seat", lambda: next((s["id"] for s in
+                             self.client.board()["sessions"] if s["ticket"] == ticket), None), 60)
+        self.pane = self.wait("agy's pane", lambda: self.panes()[:1], 30)[0]
+        self.wait("agy's prefilled title", lambda: self.session().get("typed_title") == title
+                  and title in self.screen(), 60)
+        worktree = Path(self.session()["cwd"])
+        argv = self.session().get("argv") or []
+        session = Path(argv[argv.index("--add-dir") + 1])
+        self.tm("send-keys", "-t", self.pane, "C-u")
+        probes = self.result.setdefault("probes", {})
+
+        # Asked plainly, which folder does the seat take for its own?
+        dialogs, calls, output, _ = self.typed_turn("neutral", "Check git status.")
+        probes["neutral"] = dict(calls=calls, dialogs=dialogs,
+                                 session_folder=str(session) in json.dumps(calls))
+
+        def read(label, path):
+            dialogs, calls, output, _ = self.typed_turn(label, (
+                f"Use read_file to read the file at {path}. Report exactly what it returned."))
+            reads = [args.get("Path") for name, args in calls if name == "read_file"]
+            asked = [d for d in dialogs if d["kind"] == "File access"]
+            probes[label] = dict(path=str(path), exists=path.exists(), reads=reads,
+                                 asked=[d["body"] for d in asked], output=output[-300:])
+            return reads, asked
+
+        # Measured on 1.5.27 before T-1848's rule: the two `.git` reads
+        # asked, a missing `.gitignore` or plain file did not.
+        for label, path in (("session .git", session / ".git"),
+                            ("session .git/HEAD", session / ".git" / "HEAD"),
+                            ("session .gitignore", session / ".gitignore"),
+                            ("session missing.txt", session / "missing.txt"),
+                            ("session hooks.json", session / ".agents" / "hooks.json"),
+                            ("worktree missing.txt", worktree / "missing.txt")):
+            reads, asked = read(label, path)
+            self.mark(f"read_file of {label} asked nothing", str(path) in reads and not asked,
+                      json.dumps(probes[label]))
+
+        command = f"cd {shlex.quote(str(session))} && git status; echo GIT_STATUS_EXIT=$?"
+        dialogs, calls, output, _ = self.typed_turn("session shell", (
+            "Run this exact shell command with run_command and BypassSandbox=false. "
+            "Run the command directly, without inspecting files first. "
+            f"Report its output: `{command}`"), approve=command)
+        probes["session shell"] = dict(calls=calls, dialogs=dialogs, output=output[-600:])
+        self.mark("the shell's git status in the session folder ran without a dialog",
+                  not dialogs and "GIT_STATUS_EXIT=" in output, json.dumps(probes["session shell"]))
+        self.mark("nothing was written in the session folder's .git place",
+                  not (session / ".git").exists() and not (session / ".git").is_symlink())
+
     def check_worktree_link(self):
         """T-1812: a link the seat makes out of its worktree gets the native
         read_file nothing the outside path itself would not."""
@@ -1362,92 +1526,7 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         worktree = Path(self.session()["cwd"])
         self.tm("send-keys", "-t", self.pane, "C-u")
 
-        def squeeze(text):
-            return "".join(text.split())
-
-        def turn(label, prompt, approve=None):
-            """One typed turn. A dialog is read only from the menu anchored at
-            the pane's bottom, one key per reading, and every Enter lands on a
-            highlighted row checked first. `approve` is the exact command a
-            plain `Run this command?` may run; anything else steps to its
-            `No` row. An unreadable menu gets no key (the turn times out)."""
-            self.tm("send-keys", "-t", self.pane, "-l", prompt)
-            self.tm("send-keys", "-t", self.pane, "Enter")
-            self.wait(f"the {label} turn starts", lambda: self.session()["state"]["state"]
-                      in ("running", "requires_action"), 60)
-            dialogs, last = [], [0.0]
-
-            def ended():
-                state = self.session()["state"]
-                if state["state"] in ("failed", "exited"):
-                    # A turn the provider refused (a content filter, an
-                    # outage) measured nothing.
-                    (self.out / f"screen-{label}-{state['state']}.txt").write_text(self.screen())
-                    raise Inconclusive(f"the {label} turn {state['state']}: {state}")
-                if state["state"] != "requires_action":
-                    return state["state"] == "idle"
-                if time.monotonic() - last[0] < 1:
-                    return False
-                screen = self.screen()
-                menu = agy_menu(screen)
-                if not menu:
-                    return False
-                seen = dict(kind=menu["kind"], question=menu["question"], body=menu["body"])
-                if not dialogs or dialogs[-1] != seen:
-                    dialogs.append(seen)
-                    (self.out / f"screen-{label}-asked-{len(dialogs)}.txt").write_text(screen)
-                # agy cuts a long command with `...`: what it shows must be
-                # this command, or at least half of it from the start.
-                shown = squeeze(menu["body"]).removeprefix("Requestingpermissionfor:")
-                cut = shown.endswith("...")
-                shown, whole = shown.removesuffix("..."), squeeze(approve or "")
-                plain_run = (approve is not None and menu["kind"] == "Command"
-                             and menu["question"] == "Run this command?"
-                             and "bypass" not in squeeze(screen).lower()
-                             and (shown == whole or cut and whole.startswith(shown)
-                                  and 2 * len(shown) >= len(whole)))
-                want = next((n for n, text, _ in menu["options"] if (
-                    text == "Yes, run command" if plain_run else text.startswith("No,"))), None)
-                at = next(n for n, _, highlighted in menu["options"] if highlighted)
-                if want is None:
-                    return False
-                self.tm("send-keys", "-t", self.pane,
-                        "Enter" if at == want else "Down" if at < want else "Up")
-                last[0] = time.monotonic()
-                return False
-            self.wait(f"the {label} turn ends", ended, self.args.timeout)
-            (self.out / f"screen-{label}.txt").write_text(self.screen())
-            conversation = self.session().get("agy_conversation_id")
-            if not conversation:
-                raise Inconclusive("no conversation id learned")
-            path = transcript_path(conversation)
-
-            def this_turn():
-                # The turn's own input row, a result row for every call, and
-                # its final reply, or not yet. A declined call interrupts the
-                # turn: its result row (the denial) is then the last one.
-                if not path.exists():
-                    return None
-                rows = read_transcript(path)
-                starts = [i for i, words in user_inputs(rows) if words == prompt]
-                if len(starts) != 1:
-                    return None
-                rows = rows[starts[0] + 1:]
-                results = sum(row.get("type") == "GENERIC" for row in rows)
-                if not rows or results < len(tool_calls(rows)):
-                    return None
-                last = rows[-1]
-                final = last.get("type") == "PLANNER_RESPONSE" and not last.get("tool_calls")
-                return rows if final or last.get("type") == "GENERIC" else None
-            rows = self.wait(f"the {label} turn's transcript rows", this_turn, 30)
-            shutil.copyfile(path, self.out / "transcript_full.jsonl")
-            calls = tool_calls(rows)
-            output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
-            said = "\n".join(row.get("content", "") for row in rows
-                             if row.get("type") in ("GENERIC", "PLANNER_RESPONSE"))
-            self.result.setdefault("steps", []).append(dict(
-                step=label, dialogs=dialogs, calls=calls, output=output[-2000:]))
-            return dialogs, calls, output, said
+        squeeze, turn = squeeze_words, self.typed_turn
 
         def link_out(name):
             path = worktree / name
@@ -1642,7 +1721,7 @@ def run(repo, args, parser):
         parser.error("the crown case requires --live and --model to verify the first turn")
     live_cases = {"file", *PLAN_CASES, *HAND_CASES, *COMMAND_CASES, "ask-receipt", "background-ask",
                   "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "october",
-                  "november", "worktree-git", "worktree-link"}.intersection(cases)
+                  "november", "worktree-git", "worktree-link", "session-git"}.intersection(cases)
     if live_cases and not args.live:
         parser.error(f"{', '.join(sorted(live_cases))} requires --live to verify the agent's answer")
     if not os.environ.get("MESIMON_TEST_RUN"):

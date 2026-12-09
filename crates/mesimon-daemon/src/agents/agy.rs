@@ -429,6 +429,17 @@ fn worktree_git_read_rules(context: &LaunchContext<'_>) -> Option<[String; 2]> {
     Some([format!("read_file({})", common.to_str()?), format!("read_file({})", own.to_str()?)])
 }
 
+/// The session folder's `.git`, by its exact path (T-1848). agy 1.5.27 gives
+/// its shell the lexicographically first workspace path as its default
+/// folder, and `<state>/agy/<session>` sorts before a ticket's worktree and
+/// before most checkouts, so a seat often takes the session folder for its
+/// own and asks there before a native `read_file` of `.git`, a path that
+/// does not exist. The folder is mesimon's, and agy matches a read through a
+/// link by the path it names (T-1812), so the rule reads nothing outside it.
+fn session_git_read_rule(dir: &Path) -> Option<String> {
+    Some(format!("read_file({})", dir.join(".git").to_str()?))
+}
+
 /// The session's settings. `trustedWorkspaces` is the person's own list
 /// with the session folder added, which mesimon wrote, and the ticket's
 /// worktree **only where the person already trusts its main checkout**: agy
@@ -462,10 +473,15 @@ fn render_settings(context: &LaunchContext<'_>, dir: &Path, bin: &Path, person: 
         added.push(json!(allow_rule()));
     }
     added.extend(worktree_git_read_rules(context).into_iter().flatten().map(Value::String));
+    added.extend(session_git_read_rule(dir).map(Value::String));
     if !added.is_empty() {
         // agy replaces the saved allow list when the session supplies one.
-        // Ask and deny are inherited from agy's own settings.
-        let mut allow = if context.managed_git_worktree {
+        // Ask and deny are inherited from agy's own settings. A managed
+        // worktree carries the saved list (T-1759), and so does a seat
+        // without the board's tools, which supplied no list before T-1848
+        // and so inherited it whole; a shared seat with them keeps T-1232's.
+        let carry = context.managed_git_worktree || context.tools == AgentTools::Off;
+        let mut allow = if carry {
             person["permissions"]["allow"].as_array().cloned().unwrap_or_default()
         } else {
             Vec::new()
@@ -1887,6 +1903,11 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
+    /// T-1848: the session folder's own `.git`, which every seat may read.
+    fn session_git(paths: &crate::paths::Paths, session: uuid::Uuid) -> String {
+        format!("read_file({}/.git)", session_dir(paths, session).display())
+    }
+
     const ID: &str = "e491708f-fd93-4aec-9a23-1ad87af7c910";
 
     #[test]
@@ -2478,7 +2499,7 @@ mod tests {
         assert!(!dir.join(".agents/mcp_config.json").exists());
         let file = read_json(&settings);
         assert!(file["title"]["command"].as_str().unwrap().ends_with(TITLE));
-        assert!(file.get("permissions").is_none(), "{file}");
+        assert_eq!(file["permissions"], json!({"allow": [session_git(&paths, ctx.session)]}));
         // Nobody trusted the checkout: only mesimon's own folder is named.
         assert_eq!(file["trustedWorkspaces"], json!([dir.display().to_string()]));
         use std::os::unix::fs::PermissionsExt;
@@ -2543,7 +2564,10 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
 
         let settings = read_json(&settings_file(&paths, ctx.session));
-        assert_eq!(settings["permissions"]["allow"], json!(["mcp(mesimon/*)"]));
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!(["mcp(mesimon/*)", session_git(&paths, ctx.session)])
+        );
 
         let hooks = read_json(&dir.join(".agents/hooks.json"));
         let start = hooks["mesimon"]["SessionStart"].as_array().unwrap();
@@ -2610,7 +2634,10 @@ mod tests {
             LaunchContext { tools: AgentTools::Off, brief: true, ..context(&paths, &repo, tier) };
         launch_with(&off, Some(ID), &Value::Null).unwrap();
         assert!(!dir.join(".agents/mcp_config.json").exists());
-        assert!(read_json(&settings_file(&paths, ctx.session)).get("permissions").is_none());
+        assert_eq!(
+            read_json(&settings_file(&paths, ctx.session))["permissions"],
+            json!({"allow": [session_git(&paths, ctx.session)]})
+        );
         let hooks = read_json(&dir.join(".agents/hooks.json"));
         assert_eq!(hooks["mesimon"]["SessionStart"].as_array().unwrap().len(), 1);
     }
@@ -2747,9 +2774,10 @@ mod tests {
         // T-1842: the worktree's own gitfile, by its exact path.
         let own = format!("read_file({}/.git)", tree.display());
         let settings = settings_file(&paths, ctx.session);
+        let session = session_git(&paths, ctx.session);
 
         launch_with(&ctx, None, &Value::Null).unwrap();
-        assert!(read_json(&settings).get("permissions").is_none());
+        assert_eq!(read_json(&settings)["permissions"], json!({"allow": [session]}));
         ctx.managed_git_worktree = true;
         let person = json!({"permissions": {
             "allow": ["mcp(other/*)"],
@@ -2759,13 +2787,16 @@ mod tests {
         let argv = launch_with(&ctx, None, &person).unwrap();
         let dir = session_dir(&paths, ctx.session);
         assert_eq!(pair(&argv, "--add-dir"), [dir.to_str().unwrap()]);
-        assert_eq!(read_json(&settings)["permissions"], json!({"allow": ["mcp(other/*)", rule, own]}));
+        assert_eq!(
+            read_json(&settings)["permissions"],
+            json!({"allow": ["mcp(other/*)", rule, own, session]})
+        );
 
         ctx.tools = AgentTools::Full;
         launch_with(&ctx, Some(ID), &person).unwrap();
         assert_eq!(
             read_json(&settings)["permissions"],
-            json!({"allow": ["mcp(other/*)", allow_rule(), rule, own]})
+            json!({"allow": ["mcp(other/*)", allow_rule(), rule, own, session]})
         );
 
         let unrelated = root.path().join("unrelated");
@@ -2776,12 +2807,51 @@ mod tests {
         std::fs::remove_file(&gitfile).unwrap();
         std::os::unix::fs::symlink(elsewhere.join(".git"), &gitfile).unwrap();
         launch_with(&ctx, Some(ID), &Value::Null).unwrap();
-        assert_eq!(read_json(&settings)["permissions"]["allow"], json!([allow_rule()]));
+        assert_eq!(read_json(&settings)["permissions"]["allow"], json!([allow_rule(), session]));
 
         std::fs::remove_file(&gitfile).unwrap();
         std::fs::copy(elsewhere.join(".git"), gitfile).unwrap();
         launch_with(&ctx, Some(ID), &Value::Null).unwrap();
-        assert_eq!(read_json(&settings)["permissions"]["allow"], json!([allow_rule()]));
+        assert_eq!(read_json(&settings)["permissions"]["allow"], json!([allow_rule(), session]));
+    }
+
+    /// T-1848: every seat may read its session folder's `.git` by that exact
+    /// path, the folder agy's shell starts in. A seat without the board's
+    /// tools, which inherited the person's saved allow list whole, carries it
+    /// beside the rule; a shared seat with them keeps T-1232's list.
+    #[test]
+    fn every_seat_may_read_only_its_session_folders_git_and_keeps_its_allow_list() {
+        let (_root, paths, tree) = bed();
+        let builtin = Tier::builtin(AgentProvider::Agy);
+        let ctx = context(&paths, &tree, builtin);
+        let settings = settings_file(&paths, ctx.session);
+        let dir = session_dir(&paths, ctx.session);
+        let session = format!("read_file({})", dir.join(".git").display());
+        assert_eq!(session, session_git(&paths, ctx.session));
+        let person = json!({"permissions": {
+            "allow": ["mcp(other/*)", "command(ls)"],
+            "deny": ["read_file(/protected)"],
+        }});
+
+        launch_with(&ctx, None, &person).unwrap();
+        assert_eq!(
+            read_json(&settings)["permissions"],
+            json!({"allow": ["mcp(other/*)", "command(ls)", session]})
+        );
+        // The person's own rule for the same path is not doubled.
+        let theirs = json!({"permissions": {"allow": [session]}});
+        launch_with(&ctx, None, &theirs).unwrap();
+        assert_eq!(read_json(&settings)["permissions"], json!({"allow": [session]}));
+
+        let tools = LaunchContext { tools: AgentTools::Full, ..ctx };
+        launch_with(&tools, Some(ID), &person).unwrap();
+        assert_eq!(read_json(&settings)["permissions"], json!({"allow": [allow_rule(), session]}));
+
+        // Nothing but the session folder's own `.git` is named: not the
+        // folder, not the seat's folder.
+        let file = std::fs::read_to_string(&settings).unwrap();
+        assert!(!file.contains(&format!("read_file({})\"", dir.display())), "{file}");
+        assert!(!file.contains(&format!("read_file({}", tree.display())), "{file}");
     }
 
     /// T-1235: `ask_question` enters `Reason::Question` on `PreToolUse`, holds
