@@ -10127,10 +10127,20 @@ impl App {
         })
     }
 
-    /// The ticket's paned agent sits on its folder trust dialog (T-844):
-    /// TRUST on the card, `w` accepts it from here.
+    /// The active trust question, including its scope, for the card and page.
+    fn trust_row(&self, ticket: ulid::Ulid) -> Option<&'static str> {
+        let seat = self.board.pane_target(ticket).filter(|s| s.on_trust_dialog())?;
+        Some(if seat.on_repository_trust() { "trust repository?" } else { TRUST_ROW })
+    }
+
     pub(crate) fn ticket_trust_ready(&self, ticket: ulid::Ulid) -> bool {
-        self.board.pane_target(ticket).is_some_and(|s| s.on_trust_dialog())
+        self.board
+            .pane_target(ticket)
+            .is_some_and(|s| s.on_trust_dialog() && !s.on_repository_trust())
+    }
+
+    pub(crate) fn repository_trust(&self, ticket: ulid::Ulid) -> bool {
+        self.board.pane_target(ticket).is_some_and(|s| s.on_repository_trust())
     }
 
     /// The ticket's paned agent was launched in plan mode (T-420) and is
@@ -10472,7 +10482,7 @@ impl App {
         skip: bool,
     ) -> (Option<String>, Option<String>) {
         let row = self.owed_words(ticket, true, skip);
-        let ships = !self.ticket_trust_ready(ticket)
+        let ships = self.trust_row(ticket).is_none()
             && self.unsent_of(ticket).is_none()
             && self.tier_owed_row(ticket).is_none()
             && match self.owed_pending(ticket, skip) {
@@ -10508,8 +10518,11 @@ impl App {
     /// row that leads (trust, unsent).
     pub(crate) fn page_owed_row(&self, ticket: ulid::Ulid) -> Option<(String, bool)> {
         let words = self.owed_words(ticket, false, true)?;
+        if self.repository_trust(ticket) {
+            return Some((words, false));
+        }
         let leads = self.board.pane_target(ticket).is_some_and(|s| s.agy_pane_review())
-            || self.ticket_trust_ready(ticket)
+            || self.trust_row(ticket).is_some()
             || self.unsent_of(ticket).is_some()
             || self.tier_owed_row(ticket).is_some();
         let keys = leads
@@ -10615,7 +10628,7 @@ impl App {
         let words = p.text.as_deref().filter(|t| !t.trim().is_empty())?;
         if !p.is_queued_ask()
             || p.is_held()
-            || self.ticket_trust_ready(ticket)
+            || self.trust_row(ticket).is_some()
             || self.unsent_of(ticket).is_some()
             || self.tier_owed_row(ticket).is_some()
         {
@@ -10636,8 +10649,8 @@ impl App {
         if self.board.pane_target(ticket).is_some_and(|s| s.agy_pane_review()) {
             return Some("review in agy's pane".into());
         }
-        if self.ticket_trust_ready(ticket) {
-            return Some(TRUST_ROW.to_string());
+        if let Some(row) = self.trust_row(ticket) {
+            return Some(row.into());
         }
         // The first prompt never went (T-570): nothing else waits on this
         // seat until it does, and the resend key rides under the words.

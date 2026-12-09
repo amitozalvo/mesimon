@@ -2569,6 +2569,10 @@ pub(super) fn quiet_words(rec: &mesimon_core::board::SessionRecord) -> (String, 
         // The folder trust dialog (T-844) comes before the session and the
         // board can press its Yes: the clause says so, and the key beside
         // the rail says how.
+        SessionState::RequiresAction { reason: Reason::Trust } if rec.on_repository_trust() => (
+            mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into(),
+            vec!["answer in Claude's pane to start".into()],
+        ),
         SessionState::RequiresAction { reason: Reason::Trust } => (
             rec.detail.clone().unwrap_or_else(|| word.to_lowercase()),
             vec!["it cannot start until the folder is trusted ∙ accept it here or in its pane"
@@ -3086,14 +3090,14 @@ fn trust_rule(app: &App, width: usize, ink: Color) -> Line<'static> {
     let ctx = app.frame_ctx();
     let mut spans = Vec::new();
     let mut used = 0;
+    let focus = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Act, &ctx)
+        .filter(|(_, verb)| *verb == "focus");
+    let bold = theme.ticket_keycap().add_modifier(Modifier::BOLD);
     if let Some((key, _)) = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::AcceptTrust, &ctx)
     {
         let cap = format!(" {key} ");
         let said = format!(" {TRUST_WORDS} ");
-        let enter = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Act, &ctx)
-            .filter(|(_, verb)| *verb == "focus")
-            .map(|(key, _)| format!("∙ {key} {TRUST_ENTER} "));
-        let bold = theme.ticket_keycap().add_modifier(Modifier::BOLD);
+        let enter = focus.map(|(key, _)| format!("∙ {key} {TRUST_ENTER} "));
         if let Some((cap, base)) = cap_spans(ink, cap, bold, said, theme.dim1(), width) {
             spans = cap;
             used = base;
@@ -3101,6 +3105,18 @@ fn trust_rule(app: &App, width: usize, ink: Color) -> Line<'static> {
                 used += enter.width();
                 spans.push(Span::styled(enter, theme.dim2()));
             }
+        }
+    } else if let Some((key, _)) = focus {
+        if let Some((cap, base)) = cap_spans(
+            ink,
+            format!(" {key} "),
+            bold,
+            " open pane to answer ".into(),
+            theme.dim1(),
+            width,
+        ) {
+            spans = cap;
+            used = base;
         }
     }
     spans.push(tail_rule(ink, width - used));
@@ -5780,7 +5796,11 @@ fn draw_rail(
         // same row surface so it reads as part of its session, never as an
         // item of its own.
         if matches!(s.state, SessionState::RequiresAction { .. }) {
-            let q = s.detail.clone().unwrap_or_else(|| glyphs::state_word(&s.state).to_lowercase());
+            let q = if s.on_repository_trust() {
+                "trust repository? ∙ open pane to answer".into()
+            } else {
+                s.detail.clone().unwrap_or_else(|| glyphs::state_word(&s.state).to_lowercase())
+            };
             let text = format!("    {}", truncate(&q, w.saturating_sub(4)));
             let pad = w.saturating_sub(text.width());
             lines.push(

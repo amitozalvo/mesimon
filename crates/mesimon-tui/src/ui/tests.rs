@@ -5794,6 +5794,26 @@ fn golden_trust_open_120() {
     golden("board_trust_open_120x30", &lines);
 }
 
+#[test]
+fn repository_trust_names_the_wider_question_on_the_card_and_page() {
+    let mut app = trust_app();
+    let rec = app.board_mut().sessions.iter_mut().find(|s| s.on_trust_dialog()).unwrap();
+    rec.detail = Some(mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into());
+    app.cursor_col = 0;
+    app.cursor_row = Some(0);
+    for (width, height) in [(80, 24), (120, 30)] {
+        app.screen = crate::app::Screen::Board;
+        let card = render(&app, width, height).join("\n");
+        assert!(card.contains("trust repository?") && !card.contains("w confirm"), "{card}");
+        app.screen = crate::app::Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+        let page = render(&app, width, height).join("\n");
+        assert!(page.contains("trust repository?") && !page.contains("trust folder?"), "{page}");
+        if width == 80 {
+            assert!(page.contains("open pane to answer"), "{page}");
+        }
+    }
+}
+
 /// The ticket page says the same on its owed row, the key beside it, and
 /// the zone says why nothing can be read.
 #[test]

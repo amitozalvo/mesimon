@@ -380,6 +380,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         // The trust dialog's accept rides the same row (T-844).
         let keys_ctx = app.frame_ctx();
         let owed_keys = if selected
+            && !app.repository_trust(t.id)
             && (app.ticket_held(t.id)
                 || app.unsent_of(t.id).is_some()
                 || app.ticket_trust_ready(t.id))

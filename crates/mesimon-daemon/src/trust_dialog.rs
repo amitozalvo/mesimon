@@ -287,12 +287,11 @@ mod tests {
 
     #[test]
     fn repository_scope_needs_the_warning_and_active_menu_without_a_composer() {
-        let menu = "Accessing workspace: /fixture/worktree\nQuick safety check\nTrust the whole repository:\n /fixture\n ❯ No, exit\n   Yes, I trust this folder and its repository\n Enter to confirm · Esc to cancel";
-        for warning in
-            ["Trust the whole repository:", "This folder is part of the\n repository at:"]
-        {
-            let screen = menu.replace("Trust the whole repository:", warning);
-            assert_eq!(read_text(&screen).unwrap().scope, Scope::Repository);
+        let menu = include_str!("fixtures/trust-dialog-2.1.340/compact-80.txt");
+        let full = include_str!("fixtures/trust-dialog-2.1.340/worktree-80.txt");
+        let wrapped = full.replace("part of the repository", "part of the\n repository");
+        for screen in [menu, full, &wrapped] {
+            assert_eq!(read_text(screen).unwrap().scope, Scope::Repository);
             let selected = screen.replace("❯ No", "  No").replace("   Yes", " ❯ Yes");
             assert_eq!(read_text(&selected).unwrap().selected, Selected::Yes);
         }

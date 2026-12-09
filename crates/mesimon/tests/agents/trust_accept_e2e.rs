@@ -9,8 +9,8 @@
 //! the dialog's own keys, Down and then Enter, the screen read before each;
 //! the stub then paints its composer and the brief goes in by itself.
 //!
-//! The paste road's mechanics, so the daemon runs on the hook set under
-//! both passes (`HOOKS`), as `spawn_ready_e2e` does.
+//! The older folder test pins hooks. The 2.1.340 repository tests use the
+//! selected road and record mod submissions separately from composer input.
 //!
 //! A Codex seat's dialog takes the same `w` (T-871): the synthetic runtime
 //! (`fake_codex_runtime.py`) paints Codex 0.163's `Trust this folder?`, the
@@ -46,22 +46,23 @@ tty.setcbreak(fd)
 sel = "no"
 repository = os.path.isfile(os.path.join(d, "repository-trust"))
 def paint():
-    rows = [
-        "\x1b[2J\x1b[H Accessing workspace: " + os.getcwd(), "",
-        " Quick safety check: Is this a project you created or one you trust? (Like",
-        " your own code, a well-known open source project, or work from your team).",
-        " If not, take a moment to review what's in this folder first.", "",
-        " Claude Code'll be able to read, edit, and execute files here.", "",
-    ]
     if repository:
-        rows += [" This folder is part of the", " repository at:", " │ /fixture/checkout",
-                 " Saying yes trusts that whole repository, including anything added there later,",
-                 " and its settings can run commands.", ""]
-    rows += [" ❯ No, exit", "   Yes, I trust this folder"] if sel == "no" else ["   No, exit", " ❯ Yes, I trust this folder"]
-    if repository:
-        rows = [line.replace("Yes, I trust this folder", "Yes, I trust this folder and its repository") for line in rows]
-    rows += ["", " Enter to confirm · Esc to cancel"]
-    sys.stdout.write("\r\n".join(rows))
+        with open(os.path.join(d, "repository-trust")) as fixture:
+            screen = fixture.read()
+        if sel == "yes":
+            screen = screen.replace(" ❯ No, exit", "   No, exit").replace("   Yes,", " ❯ Yes,")
+        rows = screen.splitlines()
+    else:
+        rows = [
+            " Accessing workspace: " + os.getcwd(), "",
+            " Quick safety check: Is this a project you created or one you trust? (Like",
+            " your own code, a well-known open source project, or work from your team).",
+            " If not, take a moment to review what's in this folder first.", "",
+            " Claude Code'll be able to read, edit, and execute files here.", "",
+        ]
+        rows += [" ❯ No, exit", "   Yes, I trust this folder"] if sel == "no" else ["   No, exit", " ❯ Yes, I trust this folder"]
+        rows += ["", " Enter to confirm · Esc to cancel"]
+    sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows))
     sys.stdout.flush()
 paint()
 open(os.path.join(d, "painted"), "w").close()
@@ -201,7 +202,14 @@ fn repository_start(bridge: &str, submit: bool) -> Option<(Harness, TestClient, 
     let env = [("MESIMON_MOD_BRIDGE_WAIT_MS", "5000")];
     let h = Harness::boot_staged("repotrust", Some(STUB), &env, |owner, repo| {
         init_repo(repo, "file", "fixture");
-        std::fs::write(owner.dir.join("repository-trust"), "").unwrap();
+        let frame = if test_road() == "mod" {
+            include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/compact-80.txt")
+        } else {
+            include_str!(
+                "../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/worktree-80.txt"
+            )
+        };
+        std::fs::write(owner.dir.join("repository-trust"), frame).unwrap();
         std::fs::write(owner.dir.join("mod-submit-aside"), "").unwrap();
         if !bridge.is_empty() {
             std::fs::write(owner.dir.join(bridge), "").unwrap();
@@ -311,7 +319,7 @@ fn repository_delivery(bridge: &str) {
         assert!(input.is_empty(), "mod also pasted: {input:?}");
     } else {
         let expected = if test_road() == "mod" { full } else { format!("\n\n{REPO_BRIEF}") };
-        assert_eq!(input.trim_end_matches('\n'), format!("\x1b[200~{expected}\x1b[201~"));
+        assert_eq!(input, format!("\x1b[200~{expected}\x1b[201~\n"));
         assert!(aside(&h).is_empty());
     }
     assert_eq!(keys(&h), "Down\nEnter\n");
