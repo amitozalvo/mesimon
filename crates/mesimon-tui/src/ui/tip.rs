@@ -3,7 +3,7 @@
 //! very distinctive"). Walked to with `^n ^p`, or under the pointer, a key
 //! that names another ticket on the board hangs a small box with that
 //! ticket's title and its column, the state glyph its card wears before
-//! the column in the card's own ink (T-1834), and the tier it runs on.
+//! the title in the card's own ink (T-1834), and the tier it runs on.
 //!
 //! It is drawn last over the finished frame, so no hint is scraped from it,
 //! no spot is recorded on it and no selection copies it. Its look:
@@ -352,9 +352,9 @@ struct Tip {
     below: bool,
     notch: u16,
     rows: Vec<(String, Row)>,
-    /// The state glyph (T-1834): its row, its cell among the row's words,
-    /// and the card's ink for it.
-    mark: Option<(usize, usize, Style)>,
+    /// The state glyph's ink (T-1834): the first row's first cell is the
+    /// glyph, as the card's title row begins with it.
+    mark: Option<Style>,
     /// The surface's words: the shadow is cut to them.
     area: Rect,
 }
@@ -371,7 +371,9 @@ enum Row {
 /// two rows over the column row; then the title on one; then one row,
 /// `title ∙ COLUMN`. A surface with no room for even that, or too narrow
 /// for a frame and a few letters, hangs none. `glyph` (T-1834) leads the
-/// column, in its own ink: `⠋ IN PROGRESS 4m ∙ opus`.
+/// title in its own ink, as the card's does, and the rows under it stand
+/// in by the glyph's two cells, as the card's do: `⠋ Fix the notch` over
+/// `  IN PROGRESS 4m ∙ opus`.
 fn place(
     area: Rect,
     a: Anchor,
@@ -385,34 +387,30 @@ fn place(
         return None;
     }
     let text_w = (max_w - 4) as usize;
-    let meta = match glyph {
-        Some((g, _)) => format!("{g} {meta}"),
-        None => meta.to_string(),
+    // The glyph's cells, and what each row says before its words: the
+    // glyph on the first, its blank under it on the rest.
+    let lead = if glyph.is_some() { 2 } else { 0 };
+    let words_w = text_w.saturating_sub(lead).max(1);
+    let first = glyph.map(|(g, _)| format!("{g} ")).unwrap_or_default();
+    let under = " ".repeat(lead);
+    let meta = crate::text::truncate(meta, words_w);
+    let titled = |rows: Vec<String>| -> Vec<(String, Row)> {
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, t)| (format!("{}{t}", if i == 0 { &first } else { &under }), Row::Title))
+            .collect()
     };
-    let meta = crate::text::truncate(&meta, text_w);
+    let column = (format!("{under}{meta}"), Row::Meta);
     let shapes: [Vec<(String, Row)>; 3] = [
-        wrap(title, text_w, 2)
-            .into_iter()
-            .map(|t| (t, Row::Title))
-            .chain([(meta.clone(), Row::Meta)])
-            .collect(),
-        vec![(crate::text::truncate(title, text_w), Row::Title), (meta.clone(), Row::Meta)],
-        vec![(
-            format!(
-                "{} ∙ {meta}",
-                crate::text::truncate(title, text_w.saturating_sub(meta.width() + 3).max(1))
-            ),
-            Row::Title,
-        )],
+        titled(wrap(title, words_w, 2)).into_iter().chain([column.clone()]).collect(),
+        titled(vec![crate::text::truncate(title, words_w)]).into_iter().chain([column]).collect(),
+        titled(vec![format!(
+            "{} ∙ {meta}",
+            crate::text::truncate(title, words_w.saturating_sub(meta.width() + 3).max(1))
+        )]),
     ];
     let mut tip = place_rows(area, a, keys, max_w, shapes)?;
-    // The glyph opens the column's words: on the last row, after the
-    // title and its ` ∙ ` where they share one.
-    tip.mark = glyph.map(|(_, style)| {
-        let last = tip.rows.len() - 1;
-        let col = if tip.rows.len() == 1 { tip.rows[0].0.width() - meta.width() } else { 0 };
-        (last, col, style)
-    });
+    tip.mark = glyph.map(|(_, style)| style);
     Some(tip)
 }
 
@@ -669,9 +667,7 @@ fn draw(buf: &mut Buffer, app: &App, tip: &Tip, keys: Option<&str>, rise: f32) {
             }
             let at = (cx - x - 2) as usize;
             let style = match row {
-                _ if tip.mark.is_some_and(|(r, c, _)| r == i && c == at) => {
-                    tip.mark.expect("checked").2
-                }
+                _ if i == 0 && at == 0 && tip.mark.is_some() => tip.mark.expect("checked"),
                 Row::Title => theme.tip_title(),
                 Row::Mixed(n) if at < *n => theme.tip_title(),
                 Row::Meta | Row::Mixed(_) => theme.tip_meta(),
@@ -778,24 +774,30 @@ mod tests {
         assert_eq!(place_w(thin, anchor_at(1, 5, 2), "A title", "DONE"), None);
     }
 
-    /// The state glyph (T-1834) opens the column's words, in its own ink:
-    /// the first cell of the column row, or after ` ∙ ` on a one-row tip.
+    /// The state glyph (T-1834) leads the title in its own ink, as on the
+    /// card, and every row under it stands in by the glyph's two cells;
+    /// on a one-row tip it leads that row.
     #[test]
-    fn the_glyph_leads_the_column_on_every_shape() {
+    fn the_glyph_leads_the_title_on_every_shape() {
         let ink = Style::default().fg(Color::Red);
         let a = anchor_at(10, 15, 2);
         let roomy = Rect { x: 0, y: 0, width: 80, height: 20 };
         let tip = place(roomy, a, "A title", "DONE ∙ opus", Some(('!', ink)), None).unwrap();
-        assert_eq!(tip.rows[1].0, "! DONE ∙ opus");
-        assert_eq!(tip.mark, Some((1, 0, ink)));
+        let rows: Vec<&str> = tip.rows.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(rows, ["! A title", "  DONE ∙ opus"]);
+        assert_eq!(tip.mark, Some(ink));
+        // A title wrapped to two rows: the second stands under the first's words.
+        let narrow = Rect { x: 0, y: 0, width: 16, height: 20 };
+        let tip = place(narrow, a, "one two three four five", "DONE", Some(('!', ink)), None);
+        let rows: Vec<String> = tip.unwrap().rows.into_iter().map(|(t, _)| t).collect();
+        assert_eq!(rows, ["! one two", "  three fou~", "  DONE"]);
         let short = Rect { x: 0, y: 0, width: 80, height: 7 };
         let tip = place(short, anchor_at(10, 15, 3), "A title", "DONE", Some(('!', ink)), None);
-        let tip = tip.unwrap();
-        assert_eq!(tip.rows, vec![("A title ∙ ! DONE".to_string(), Row::Title)]);
-        assert_eq!(tip.mark, Some((0, "A title ∙ ".width(), ink)));
-        // No glyph, no mark, and the column as it was.
+        assert_eq!(tip.unwrap().rows, vec![("! A title ∙ DONE".to_string(), Row::Title)]);
+        // No glyph, no mark, and the rows as they were.
         let tip = place(roomy, a, "A title", "TODO", None, None).unwrap();
-        assert_eq!((tip.rows[1].0.as_str(), tip.mark), ("TODO", None));
+        let rows: Vec<&str> = tip.rows.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!((rows, tip.mark), (vec!["A title", "TODO"], None));
     }
 
     /// Walked and hung above, the notch is in the keys' edge: a short

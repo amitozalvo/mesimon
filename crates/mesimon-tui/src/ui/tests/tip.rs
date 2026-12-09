@@ -412,7 +412,8 @@ fn a_tip_on_every_profile_keeps_the_colour_laws() {
 }
 
 /// T-1834: the tip names the state glyph its ticket's card wears, before
-/// the column in the card's own ink, and the tier its agent runs on. A
+/// the title in the card's own ink as the card draws it, the column row
+/// standing in under the title's words, and the tier its agent runs on. A
 /// ticket with no agent names neither; needs-you's `!` is the one cell in
 /// the saturated colour, as on its card.
 #[test]
@@ -421,7 +422,8 @@ fn a_tip_names_the_cards_glyph_and_tier() {
     let words = "Compare T-4, T-5, T-6 and T-1, as measured.";
     for waiting in [false, true] {
         let (mut app, path) = app_said_on(fixture(waiting), "tip-glyph", words);
-        let tip_row = |app: &mut App, key: &str| {
+        // The title row, the column row and the title row's first cell.
+        let tip_rows = |app: &mut App, key: &str| {
             // Each tip rises from its own first frame.
             app.now = || 1_000_000;
             let lines = render(app, 120, 30);
@@ -429,22 +431,22 @@ fn a_tip_names_the_cards_glyph_and_tier() {
             app.pointer.set(Some((kx, ky)));
             let buf = risen(app, 120, 30);
             let lines = lines_of(&buf);
-            // The column row: the box's last row of words, over its edge,
-            // whichever way the box hangs.
+            // The column row is the box's last row of words, over its edge,
+            // whichever way the box hangs; each title here is one row.
             let y = lines
                 .iter()
                 .position(|l| l.contains("^click open"))
                 .unwrap_or_else(|| panic!("{key}: no tip\n{}", lines.join("\n")))
                 as u16
                 - 1;
-            let _ = ky;
-            let row = lines[y as usize].clone();
-            let x = row[..row.find("│ ").expect("the frame")].width() as u16 + 2;
-            (row, buf[(x, y)].clone(), lines.join("\n"))
+            let (title, column) = (lines[y as usize - 1].clone(), lines[y as usize].clone());
+            let x = title[..title.find("│ ").expect("the frame")].width() as u16 + 2;
+            (title, column, buf[(x, y - 1)].clone(), lines.join("\n"))
         };
         let ink = |app: &App, reg| super::super::card::register_style(&app.theme, reg).fg.unwrap();
-        // Working: the card's spinner, grey, then the column and the tier.
-        let (row, glyph, text) = tip_row(&mut app, "T-4,");
+        // Working: the card's spinner, grey, before the title; under it the
+        // column and the tier, standing in by the glyph's cells.
+        let (title, column, glyph, text) = tip_rows(&mut app, "T-4,");
         if waiting {
             assert_eq!(glyph.symbol(), "!", "{text}");
             assert_eq!(glyph.fg, app.theme.attn, "needs-you's own ink\n{text}");
@@ -452,21 +454,24 @@ fn a_tip_names_the_cards_glyph_and_tier() {
             assert!("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".contains(glyph.symbol()), "{text}");
             assert_eq!(glyph.fg, ink(&app, Register::Grey), "{text}");
         }
-        assert!(row.contains(" IN PROGRESS") && row.contains(" ∙ claude "), "{row}");
+        assert!(title.contains(&format!("│ {} Adopt drawer import", glyph.symbol())), "{title}");
+        assert!(column.contains("│   IN PROGRESS") && column.contains(" ∙ claude "), "{column}");
         // Finished and seen: the thin check, grey, as its resting card.
-        let (row, glyph, text) = tip_row(&mut app, "T-5,");
+        let (title, column, glyph, text) = tip_rows(&mut app, "T-5,");
         assert_eq!(glyph.symbol(), "✓", "{text}");
         assert_eq!(glyph.fg, ink(&app, Register::Grey), "{text}");
-        assert!(row.contains("✓ REVIEW") && row.contains(" ∙ claude "), "{row}");
+        assert!(title.contains("│ ✓ Grapheme truncation"), "{title}");
+        assert!(column.contains("│   REVIEW") && column.contains(" ∙ claude "), "{column}");
         // Failed: the card's `x` in its error ink.
-        let (row, glyph, text) = tip_row(&mut app, "T-6 and");
+        let (title, _, glyph, text) = tip_rows(&mut app, "T-6 and");
         assert_eq!(glyph.symbol(), "x", "{text}");
         assert_eq!(glyph.fg, ink(&app, Register::Err), "{text}");
-        assert!(row.contains("x REVIEW"), "{row}");
-        // No agent: the column alone, no glyph and no tier.
-        let (row, glyph, text) = tip_row(&mut app, "T-1,");
-        assert_eq!(glyph.symbol(), "T", "the column opens the row\n{text}");
-        assert!(row.contains("│ TODO") && !row.contains('∙'), "{row}");
+        assert!(title.contains("│ x Flaky e2e on runner"), "{title}");
+        // No agent: the title and the column as they were, no glyph, no tier.
+        let (title, column, glyph, text) = tip_rows(&mut app, "T-1,");
+        assert_eq!(glyph.symbol(), "D", "the title opens the row\n{text}");
+        assert!(title.contains("│ Decay treatments"), "{title}");
+        assert!(column.contains("│ TODO") && !column.contains('∙'), "{column}");
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 }
@@ -1108,9 +1113,10 @@ fn the_board_wins_over_the_key_cache() {
     app.refresh().unwrap();
     assert!(!app.key_cache.contains_key("T-7"), "the board's to say");
     let text = point(&app, "T-7,", 0).join("\n");
-    assert!(text.contains("│ Painted accent bar"), "{text}");
-    // A sleeping shell, no agent: its card's `z`, and no tier (T-1834).
-    assert!(text.contains("│ z DONE") && !text.contains("│ archived"), "{text}");
+    // A sleeping shell, no agent: its card's `z` before the title, and no
+    // tier (T-1834).
+    assert!(text.contains("│ z Painted accent bar"), "{text}");
+    assert!(text.contains("│   DONE") && !text.contains("archived"), "{text}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
