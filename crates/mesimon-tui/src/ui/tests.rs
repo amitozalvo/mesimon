@@ -5808,9 +5808,12 @@ fn repository_trust_names_the_wider_question_on_the_card_and_page() {
         app.screen = crate::app::Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
         let page = render(&app, width, height).join("\n");
         assert!(page.contains("trust repository?") && !page.contains("trust folder?"), "{page}");
-        if width == 80 {
-            assert!(page.contains("open pane to answer"), "{page}");
-        }
+        let rail_hint = if width == 80 {
+            "trust repository? ∙ open pane to answer"
+        } else {
+            "trust repo? ∙ open pane"
+        };
+        assert!(page.lines().any(|line| line.trim_end().ends_with(rail_hint)), "{page}");
     }
 }
 

@@ -5796,12 +5796,14 @@ fn draw_rail(
         // same row surface so it reads as part of its session, never as an
         // item of its own.
         if matches!(s.state, SessionState::RequiresAction { .. }) {
+            let room = w.saturating_sub(4);
             let q = if s.on_repository_trust() {
-                "trust repository? ∙ open pane to answer".into()
+                let full = "trust repository? ∙ open pane to answer";
+                if full.width() <= room { full } else { "trust repo? ∙ open pane" }.into()
             } else {
                 s.detail.clone().unwrap_or_else(|| glyphs::state_word(&s.state).to_lowercase())
             };
-            let text = format!("    {}", truncate(&q, w.saturating_sub(4)));
+            let text = format!("    {}", truncate(&q, room));
             let pad = w.saturating_sub(text.width());
             lines.push(
                 Line::from(vec![Span::styled(text, theme.attn_text()), Span::raw(" ".repeat(pad))])
