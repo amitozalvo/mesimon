@@ -76,31 +76,43 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
     assert!(!doc.exists(), "nor any crown instructions");
     assert!(h.repo.join(format!(".mesimon/board/proposals/{id}.json")).exists());
 
-    // A restart reloads the hand and its body; the person's skip holds.
+    // A restart reloads the hand and its body. A proposal is decided whole
+    // (T-1836): a skip, or an Apply that leaves a change out, is refused.
     drop(c);
     h.restart();
     let mut c = h.client("proposal_2");
     let p = read(&mut c, crown, &id);
-    let skip = p.key(1);
-    assert!(matches!(
-        c.request(Command::SetProposalSkips {
-            ticket: crown,
-            hand: id.clone(),
-            revision: 1,
-            skipped: vec![skip.clone()],
-        }),
-        Response::Ok
-    ));
-    let p = read(&mut c, crown, &id);
-    assert!(p.is_skipped(1));
-    let keep: Vec<String> = p.keys().into_iter().filter(|k| *k != skip).collect();
+    let whole = "approved or rejected whole";
+    match c.request(Command::SetProposalSkips {
+        ticket: crown,
+        hand: id.clone(),
+        revision: 1,
+        skipped: vec![p.key(1)],
+    }) {
+        Response::Err { message } => assert!(message.contains(whole), "{message}"),
+        other => panic!("skip: {other:?}"),
+    }
+    let part = Command::ApplyProposal {
+        ticket: crown,
+        hand: id.clone(),
+        revision: 1,
+        digest: p.digest(),
+        keep: vec![p.key(0), p.key(2)],
+        note: None,
+        operation: uuid::Uuid::new_v4(),
+    };
+    match c.request(part) {
+        Response::Err { message } => assert!(message.contains(whole), "{message}"),
+        other => panic!("part: {other:?}"),
+    }
+    assert_eq!(std::fs::read_to_string(&columns).unwrap(), before, "a refusal writes nothing");
     let op = uuid::Uuid::new_v4();
     let apply = Command::ApplyProposal {
         ticket: crown,
         hand: id.clone(),
         revision: 1,
         digest: p.digest(),
-        keep,
+        keep: p.keys(),
         note: None,
         operation: op,
     };
@@ -111,10 +123,10 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
     let after = std::fs::read_to_string(&columns).unwrap();
     assert!(after.contains("name = \"QA\""), "{after}");
     let qa = c.board().column("QA").unwrap().settings.clone();
-    assert_eq!(
+    assert_ne!(
         mesimon_core::proposal::setting(&qa, "train"),
         mesimon_core::proposal::setting(&Default::default(), "train"),
-        "the skipped setting is not written"
+        "every change is written"
     );
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), "Merge after QA.\n");
     match c.request(apply) {
@@ -142,7 +154,7 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
     .unwrap();
     let last = hand["responses"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["kind"], "applied", "{hand}");
-    assert!(last["text"].as_str().unwrap().starts_with("Applied 2 of 3."), "{last}");
+    assert_eq!(last["text"], "Approved: A QA lane. Applied all 3 changes.", "{last}");
     let feed =
         std::fs::read_to_string(h.paths.state_dir.join("activity.jsonl")).unwrap_or_default();
     assert!(feed.contains("\"cmd\":\"propose_change\""), "the crown's feed line");
@@ -182,7 +194,7 @@ fn the_crown_proposes_and_only_the_persons_apply_writes() {
     assert_eq!(last.kind, "undone");
     assert!(last.text.contains("Undone 2 of 2."), "{}", last.text);
     if !heard {
-        assert!(last.text.starts_with("Applied 2 of 3."), "{}", last.text);
+        assert!(last.text.starts_with("Approved: A QA lane."), "{}", last.text);
     }
 }
 

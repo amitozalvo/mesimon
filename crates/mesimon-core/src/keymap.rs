@@ -1169,11 +1169,6 @@ pub enum Verb {
     AnswerNote,
     /// `d` on a kept answer's sheet (T-1607): the kept answer dropped.
     AnswerCopy,
-    /// Space on a proposal's group or change (T-1573 S3): kept, or skipped.
-    ChangeSkip,
-    /// `e` on a proposal's `CROWN.md` change (T-1573 S5, D12): the file's
-    /// own editor, holding the crown's text, saved as the person's own.
-    ChangeEdit,
 }
 
 /// 04 §2.0's legend. `Grace` actions land in the undo band; `Arm` actions name
@@ -1766,20 +1761,10 @@ pub struct Ctx {
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
-    /// What Enter does on the open proposal's row (T-1573 S3): `open`,
-    /// `close`, `read CROWN.md`, `apply`, `reject`, `ask agent`; empty on a
-    /// row where it does nothing.
+    /// What Enter does on the open proposal's row (T-1573 S3, T-1836):
+    /// `show` or `hide` a long `CROWN.md` diff, `edit note`, `approve`,
+    /// `reject`; empty on a row where it does nothing.
     pub change_enter: &'static str,
-    /// What Space does on the open proposal's row: `skip` or `keep`; empty
-    /// where the row has no tick, or its tick is the board's (held, or
-    /// leaning on a skipped change).
-    pub change_space: &'static str,
-    /// The proposal's Apply is armed: Enter applies, Esc steps back.
-    pub change_armed: bool,
-    /// The open proposal's row is a `CROWN.md` change `e` can open in the
-    /// file's own editor (T-1573 S5).
-    pub change_editable: bool,
-    pub change_edit_current: bool,
     /// The terminal spells Shift+Enter itself (the kitty tier, or
     /// Terminal.app's Escape + Return): elsewhere the hints name Alt+Enter,
     /// whose Escape + Return is the same atom (T-1633).
@@ -8519,9 +8504,10 @@ static ANSWER: &[Binding] = &[
     },
 ];
 
-/// A crown's setup proposal unfolded on its hand (T-1573 S3). Enter acts on
-/// the row (a group opens or closes; Apply reads first, then arms, then
-/// applies), Space keeps or skips. Digits do nothing here.
+/// A crown's setup proposal unfolded on its hand (T-1573 S3, T-1836).
+/// Enter acts on the row (a long `CROWN.md` diff opens or closes, the note
+/// opens, Approve, Reject), `n` writes the note from any row. Digits do
+/// nothing here.
 static CHANGE: &[Binding] = &[
     Binding {
         // The whole hand in the reader (T-1786); the hand's own row says
@@ -8541,7 +8527,7 @@ static CHANGE: &[Binding] = &[
         verb: Verb::CursorDown,
         show: "↑↓",
         hint: |_| "move",
-        avail: |c| !c.change_armed,
+        avail: always,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -8559,56 +8545,21 @@ static CHANGE: &[Binding] = &[
         prio: 20,
     },
     Binding {
-        keys: &[Key::Space],
-        verb: Verb::ChangeSkip,
-        show: "space",
-        hint: |c| c.change_space,
-        avail: |c| !c.change_space.is_empty() && !c.change_armed,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: true,
-        prio: 22,
-    },
-    Binding {
-        keys: &[Key::Char('e')],
-        verb: Verb::ChangeEdit,
-        show: "e",
-        hint: |c| if c.change_edit_current { "edit current file" } else { "edit it yourself" },
-        avail: |c| c.change_editable && !c.change_armed,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 24,
-    },
-    Binding {
         keys: &[Key::Char('n')],
         verb: Verb::AnswerNote,
         show: "n",
         hint: |_| "note",
-        avail: |c| c.answer_notes && !c.change_armed,
+        avail: |c| c.answer_notes,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
         prio: 25,
     },
     Binding {
-        keys: &[Key::ShiftEnter],
-        verb: Verb::AnswerClarify,
-        show: "shift+enter",
-        hint: |_| "ask agent",
-        avail: |c| {
-            c.answer_clarifiable && !c.change_armed && (c.shift_enter() || !c.shift_enter_native)
-        },
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 30,
-    },
-    Binding {
         keys: &[Key::Esc, Key::Ctrl(']')],
         verb: Verb::Back,
         show: "esc",
-        hint: |c| if c.change_armed { "back" } else { "close" },
+        hint: |_| "close",
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -11155,34 +11106,28 @@ mod tests {
         );
     }
 
-    /// The proposal's scope (T-1573 S3): Enter's hint is the row's own, Space
-    /// keeps or skips where the row has a tick that is the person's, digits
-    /// do nothing, and an armed Apply leaves Enter and Esc alone.
+    /// The proposal's scope (T-1573 S3, T-1836): Enter's hint is the row's
+    /// own, `n` writes the note from any row, and Space, `e`, Shift+Enter
+    /// and digits do nothing: a proposal is approved or rejected whole.
     #[test]
-    fn a_proposal_takes_space_and_enter_and_no_digit() {
+    fn a_proposal_takes_enter_and_n_and_nothing_to_skip_edit_or_ask() {
         let open = Ctx {
-            change_enter: "open",
-            change_space: "skip",
+            change_enter: "approve",
+            answer_notes: true,
             answer_clarifiable: true,
             shift_enter_native: true,
             rich_keys: true,
             ..Default::default()
         };
-        assert_eq!(resolve(Scope::Change, Key::Space, &open), Some(Verb::ChangeSkip));
-        assert_eq!(hint_for(Scope::Change, Verb::Act, &open), Some(("enter", "open")));
-        assert_eq!(hint_for(Scope::Change, Verb::ChangeSkip, &open), Some(("space", "skip")));
-        assert_eq!(resolve(Scope::Change, Key::Char('1'), &open), None);
-        assert_eq!(resolve(Scope::Change, Key::ShiftEnter, &open), Some(Verb::AnswerClarify));
-        let held = Ctx { change_space: "", ..open.clone() };
-        assert_eq!(resolve(Scope::Change, Key::Space, &held), None);
-        let armed = Ctx { change_enter: "apply", change_armed: true, ..open.clone() };
-        assert_eq!(resolve(Scope::Change, Key::Space, &armed), None);
-        assert_eq!(resolve(Scope::Change, Key::Char('j'), &armed), None);
-        assert_eq!(resolve(Scope::Change, Key::ShiftEnter, &armed), None);
-        assert_eq!(hint_for(Scope::Change, Verb::Back, &armed), Some(("esc", "back")));
+        assert_eq!(hint_for(Scope::Change, Verb::Act, &open), Some(("enter", "approve")));
+        assert_eq!(hint_for(Scope::Change, Verb::AnswerNote, &open), Some(("n", "note")));
         assert_eq!(hint_for(Scope::Change, Verb::Back, &open), Some(("esc", "close")));
+        for key in [Key::Space, Key::Char('e'), Key::ShiftEnter, Key::Char('1')] {
+            assert_eq!(resolve(Scope::Change, key, &open), None, "{key:?}");
+        }
         let nothing = Ctx { change_enter: "", ..open };
         assert_eq!(resolve(Scope::Change, Key::Enter, &nothing), None);
+        assert_eq!(resolve(Scope::Change, Key::Char('j'), &nothing), Some(Verb::CursorDown));
     }
 
     /// Every column setting a proposal may change has the COLUMN dialog's

@@ -1013,9 +1013,6 @@ pub struct Editor {
     /// (`T-1554`): `Esc` leaves cleanly without a discard prompt when untouched,
     /// while `^s` still writes the seeded starter to disk.
     pub seeded: bool,
-    /// Opened by `e` on a crown's proposed `CROWN.md` (T-1573 S5): its text
-    /// is the crown's, and a save that differs skips that change.
-    pub from_proposal: Option<crate::app::proposals::ProposalEdit>,
     pub images: Vec<crate::image_paste::DraftImage>,
     pub purpose: EditorPurpose,
     /// Composing: the new ticket's title, editable. On a note: the ticket's
@@ -1704,7 +1701,6 @@ impl Editor {
             shell_capture: false,
             capture_terminal: None,
             seeded: false,
-            from_proposal: None,
         }
     }
 
@@ -11554,7 +11550,7 @@ impl App {
             undo_word: match &undo {
                 Some(LastUndo::Archive(_)) => "undo archive",
                 Some(LastUndo::Proposal { .. }) if self.undo_armed.is_some() => "again undoes",
-                Some(LastUndo::Proposal { .. }) => "undo setup",
+                Some(LastUndo::Proposal { .. }) => "undo settings",
                 _ => "undo delete",
             },
             can_nudge: self.can_nudge(),
@@ -11810,10 +11806,6 @@ impl App {
             answer_stale: false,
             hand_focused: false,
             change_enter: "",
-            change_space: "",
-            change_armed: false,
-            change_editable: false,
-            change_edit_current: false,
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
@@ -14508,8 +14500,7 @@ impl App {
             | Verb::AnswerNote
             | Verb::AnswerCopy
             | Verb::HandRead
-            | Verb::ChangeSkip
-            | Verb::ChangeEdit => {}
+ => {}
         }
         Ok(())
     }
@@ -18883,7 +18874,6 @@ impl App {
                             self.crown_doc_disk_probe.remove(&scope);
                             self.crown_docs.retain(|m| m.scope != scope);
                             self.status = format!("{} deleted", scope.rail_label());
-                            self.proposal_edit_saved(&ed);
                             if from_playbook == Some(true) {
                                 self.return_to_settings(Verb::CrownPlaybook);
                             } else {
@@ -19572,7 +19562,6 @@ impl App {
                     self.crown_doc_bodies.remove(&scope);
                     self.refresh()?;
                     self.status = "saved".into();
-                    self.proposal_edit_saved(ed);
                     return Ok(true);
                 }
                 // An earlier save landed, and the draft has moved on since:
@@ -19601,7 +19590,6 @@ impl App {
                 self.crown_doc_bodies.remove(&scope);
                 self.refresh()?;
                 self.status = "saved".into();
-                self.proposal_edit_saved(ed);
                 Ok(true)
             }
             Response::Err { message } => {

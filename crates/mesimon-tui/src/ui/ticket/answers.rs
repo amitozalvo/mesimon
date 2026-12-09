@@ -106,7 +106,7 @@ pub(super) fn change_trailer(app: &App, id: &str) -> Option<&'static str> {
         return None;
     }
     Some(if app.proposal_elsewhere(id) {
-        "Proposed on another computer ∙ apply it there."
+        "Proposed on another computer ∙ answer it there."
     } else {
         "Nothing changes until you apply it."
     })
@@ -142,13 +142,14 @@ fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
 /// to review, what the person did with it, or where it can be applied.
 pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     if let Some(done) = crate::app::proposals::answered(h) {
-        // N8: what Apply wrote can be undone from here (T-1573 S5).
+        // N8: the settings Approve wrote can be undone from here (T-1573
+        // S5); a merge the board made since cannot (T-1836).
         let undo = match app.proposal_undo() {
             Some((_, id)) if id == h.id => {
                 if app.undo_armed.as_ref().is_some_and(|(_, a)| *a == h.id) {
                     "u again undoes"
                 } else {
-                    "u undo"
+                    "u undo settings"
                 }
             }
             _ => "",
@@ -462,17 +463,8 @@ pub(super) fn overlay(
     };
     let mut hits = app.hits.borrow_mut();
     let width = preview.right().saturating_sub(x);
-    let open = app.sheet_hand().map(|(s, _)| (s.id.clone(), s.revision));
     for (i, d) in drawn.lines.iter().enumerate() {
         let Some(y) = y_of(sp.at + i) else { continue };
-        // A `CROWN.md` diff drawn on screen to its last row is read
-        // (T-1573 S3): Apply's word moves on the next frame, asked now.
-        if let (Some(change), Some((id, revision))) = (d.read, open.clone()) {
-            if app.answers.read.borrow_mut().insert((id, revision, change)) {
-                app.ctx_dirty();
-                crate::frame_clock::after_ms(1);
-            }
-        }
         if let Some(r) = d.row {
             hits.record(Rect { x, y, width, height: 1 }, crate::mouse::Target::Answer(r));
         }
@@ -494,14 +486,11 @@ struct Built {
     line: Line<'static>,
     row: Option<usize>,
     clarify: Option<(u16, u16)>,
-    /// The last row of change `n`'s `CROWN.md` diff (T-1573 S3): on
-    /// screen, the diff has been read.
-    read: Option<usize>,
 }
 
 impl Built {
     fn of(line: Line<'static>) -> Self {
-        Built { line, row: None, clarify: None, read: None }
+        Built { line, row: None, clarify: None }
     }
 }
 
@@ -771,7 +760,6 @@ fn foot_line(
         line: bar_row(theme, lit, spans, width, Style::default()),
         row: None,
         clarify,
-        read: None,
     }
 }
 
@@ -1042,13 +1030,6 @@ pub(super) fn splice(
     let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
     let room = app.answers.room.get().max(4);
     let body = end - head - 1;
-    // A proposal's `CROWN.md` diffs open unfolded where the whole of it
-    // fits (W0), decided on its first draw; folded, unread, where not (N2).
-    if let Some(c) = s.change.as_ref().filter(|c| c.unfold.get().is_none()) {
-        c.unfold.set(Some(true));
-        let fits = app.answers.room.get() > 0 && 1 + body + block(app, s, h, width).0.len() <= room;
-        c.unfold.set(Some(fits));
-    }
     let (lines, caret, focus) = block(app, s, h, width);
     let mut drawn = Drawn::default();
     app.answers.diff_more.set(false);
@@ -1057,7 +1038,7 @@ pub(super) fn splice(
         drawn.caret = caret;
         drawn.lines = lines
             .iter()
-            .map(|b| DrawnLine { row: b.row, clarify: b.clarify, read: b.read })
+            .map(|b| DrawnLine { row: b.row, clarify: b.clarify })
             .collect();
         (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
@@ -1130,7 +1111,7 @@ pub(super) fn splice(
                 }
             }
             out.push(b.line.clone());
-            meta.push(DrawnLine { row: b.row, clarify: b.clarify, read: b.read });
+            meta.push(DrawnLine { row: b.row, clarify: b.clarify });
         }
         if stop < all.len() {
             out.push(cue(all.len() - stop, false));

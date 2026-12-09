@@ -721,9 +721,9 @@ pub enum Command {
         ticket: ulid::Ulid,
         hand: String,
     },
-    /// The person's skips on a proposal (T-1573), by `proposal::Proposal::key`:
-    /// stored with it, so they outlive a closed screen, a question back, the
-    /// crown's renewal and a restart. The person's alone, at this machine.
+    /// The person's skips on a proposal (T-1573). Refused since T-1836: a
+    /// proposal is approved or rejected whole. Kept so an older client's
+    /// request is answered in words rather than dropped.
     SetProposalSkips {
         ticket: ulid::Ulid,
         hand: String,
@@ -731,11 +731,11 @@ pub enum Command {
         #[serde(default)]
         skipped: Vec<String>,
     },
-    /// The person's Apply of a crown's proposal (T-1573): `digest` is the
-    /// proposal as the screen showed it (`Proposal::digest`) and `keep` the
-    /// keys of the changes it kept. Every kept change is checked against
-    /// disk at this moment and written through the same checks a person's
-    /// own edit passes; the crown is told what was applied, skipped and held.
+    /// The person's Approve of a crown's proposal (T-1573, T-1836): `digest`
+    /// is the proposal as the screen showed it (`Proposal::digest`) and
+    /// `keep` every change's key, or none: a proposal is approved whole.
+    /// Every change is checked against disk at this moment and written
+    /// through the same checks a person's own edit passes.
     ApplyProposal {
         ticket: ulid::Ulid,
         hand: String,

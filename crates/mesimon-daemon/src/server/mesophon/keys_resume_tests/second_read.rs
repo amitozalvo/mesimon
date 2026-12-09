@@ -161,7 +161,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
                 hand: hand_id.clone(),
                 revision,
                 digest: digest.clone(),
-                keep: initial_keep,
+                keep: initial_keep.clone(),
                 note: None,
                 operation: uuid::Uuid::new_v4(),
             },
@@ -176,9 +176,8 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     }
     assert!(d.board.column("QA").is_none());
 
-    // B2 on the real phone road: skip parent group 1 (`New column QA`), turning dependent child
-    // group 2 (`REVIEW · Branch merged → QA`) into `tick == "blocked"` (`needs change 2`), while
-    // `sheet["keep"]` echoes the host's keep flags (including the blocked dependent child).
+    // T-1836 on the real phone road: a proposal is approved or rejected
+    // whole, so a skip is refused in words and the sheet keeps every change.
     let toggled = phone.send(
         &mut d,
         json!({
@@ -192,27 +191,11 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
             "skip": true,
         }),
     );
-    assert_eq!(toggled["result"], "proposal", "{toggled}");
-    assert_eq!(toggled["sheet"]["counts"]["applied"], 2, "{toggled}");
-    assert_eq!(toggled["sheet"]["counts"]["skipped"], 3, "{toggled}");
-    let review_row = &toggled["sheet"]["groups"][2]["rows"][0];
-    assert_eq!(review_row["tick"], "needs", "{toggled}");
-    assert_eq!(review_row["status"], "needs change 2", "{toggled}");
-    let review_stamp = toggled["sheet"]["review_stamp"].as_str().unwrap().to_string();
-    let skipped_now: Vec<String> = toggled["sheet"]["skipped"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect();
-    let keep: Vec<String> = toggled["sheet"]["keep"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(keep.len(), 3, "sheet.keep includes tag QA, blocked REVIEW child, and CROWN.md");
-    assert!(keep.contains(&review_row["key"].as_str().unwrap().to_string()));
+    assert_eq!(toggled["result"], "rejected", "{toggled}");
+    assert!(toggled["message"].as_str().unwrap().contains("approved or rejected whole"));
+    let review_stamp = read_reply["sheet"]["review_stamp"].as_str().unwrap().to_string();
+    let skipped_now: Vec<String> = Vec::new();
+    let keep = initial_keep.clone();
 
     // Notes endpoint marks `crown:board` proposed and `crown:global` not proposed.
     let notes = phone.send(&mut d, json!({"op": "notes", "ticket": t}));
@@ -409,7 +392,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         "shared tags/columns refused: {contrib_sheet}"
     );
     assert_eq!(contrib_sheet["sheet"]["read_only_reason"], "this board's tags are Owner's");
-    assert_eq!(contrib_sheet["sheet"]["can_clarify"], true, "contributor can still clarify");
+    assert!(contrib_sheet["sheet"]["can_clarify"].is_null(), "no question back on a proposal");
     let contrib_apply = phone.send(
         &mut d,
         json!({
@@ -449,52 +432,25 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     assert!(d.board.tag_def(2, "QA").is_none());
     d.board.crown = Some(t);
 
-    // Clarify -> `asker_unavailable` -> `Cancel the undelivered answer` reopens the live proposal
-    // rather than closing the whole proposal hand unanswered!
-    let clarify_op = uuid::Uuid::new_v4();
+    // A question back on a proposal is refused since T-1836; the proposal
+    // stays open at its revision.
     let clarified = phone.send(
         &mut d,
         json!({
             "op": "answer_hand",
             "ticket": t,
-            "operation": clarify_op,
+            "operation": uuid::Uuid::new_v4(),
             "input": { "id": hand_id, "revision": revision, "kind": "clarify", "text": "Keep QA manual?" },
         }),
     );
-    assert_eq!(clarified["result"], "hand_decision", "{clarified}");
-    let clarify_rev = clarified["summary"]["revision"].as_u64().unwrap();
-    let mut hands = d.board.ticket(t).unwrap().person_hands();
-    hands.open_hands[0].details.status = "asker_unavailable".into();
-    d.save_person_hands(t, hands).unwrap();
-
-    let cancelled_clarify = phone.send(
-        &mut d,
-        json!({
-            "op": "reply_hand",
-            "ticket": t,
-            "operation": uuid::Uuid::new_v4(),
-            "previous": clarify_op,
-            "input": { "id": hand_id, "revision": clarify_rev, "kind": "cancel", "text": "Cancel" },
-        }),
-    );
-    assert_eq!(cancelled_clarify["result"], "hand_decision", "{cancelled_clarify}");
-    assert_eq!(cancelled_clarify["summary"]["status"], "open", "{cancelled_clarify}");
-    assert_eq!(cancelled_clarify["summary"]["waits"], true, "{cancelled_clarify}");
-    assert!(cancelled_clarify["summary"]["closed_by"].is_null(), "proposal must remain open");
-    let revision = cancelled_clarify["summary"]["revision"].as_u64().unwrap();
+    assert_eq!(clarified["result"], "rejected", "{clarified}");
     let reopened_sheet =
         phone.send(&mut d, json!({"op": "proposal", "ticket": t, "hand": hand_id}));
     assert_eq!(reopened_sheet["result"], "proposal", "{reopened_sheet}");
     assert_eq!(reopened_sheet["revision"], revision);
-    let review_stamp = reopened_sheet["sheet"]["review_stamp"].as_str().unwrap().to_string();
-    let keep: Vec<String> = reopened_sheet["sheet"]["keep"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect();
+    assert_eq!(reopened_sheet["sheet"]["review_stamp"], review_stamp.as_str());
 
-    // Positive paired Apply over encrypted channel (with B2's blocked `needs` child reported skipped)!
+    // Positive paired Apply over encrypted channel: every change lands.
     let apply_op = uuid::Uuid::new_v4();
     let applied = send(
         &mut phone,
@@ -513,19 +469,13 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     );
     assert_eq!(applied["result"], "hand_decision", "{applied}");
     assert_eq!(applied["summary"]["can_undo_proposal"], true);
-    assert!(d.board.tag_def(2, "QA").is_some(), "kept tag QA applied");
-    assert!(d.board.column("QA").is_none(), "skipped parent column QA not created");
-    assert_eq!(
-        d.board.column("REVIEW").unwrap().settings.on_merged.as_deref(),
-        Some("DONE"),
-        "dependent REVIEW on_merged stayed at template DONE"
-    );
+    assert!(d.board.tag_def(2, "QA").is_some(), "tag QA applied");
+    assert!(d.board.column("QA").is_some(), "column QA made");
+    assert_eq!(d.board.column("REVIEW").unwrap().settings.on_merged.as_deref(), Some("QA"));
     let crown_words = applied["summary"]["option"].as_str().unwrap();
-    assert!(crown_words.contains("Applied 2 of 5."), "{crown_words}");
-    assert!(crown_words.contains("skipped:"), "{crown_words}");
     assert!(
-        crown_words.contains("REVIEW on_merged QA"),
-        "dependent needs child reported skipped: {crown_words}"
+        crown_words.contains("Approved: Set up a QA lane before DONE. Applied all 5 changes."),
+        "{crown_words}"
     );
     assert_eq!(
         std::fs::read_to_string(d.paths.board_crown_file()).unwrap(),
@@ -537,13 +487,13 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     let pre_q_hand = &pre_queued["tickets"][0]["agent"]["hands"][0];
     assert_eq!(pre_q_hand["setup"], true);
     assert!(pre_q_hand["closed_by"].is_null());
-    assert!(pre_q_hand["reason"].as_str().unwrap().contains("Applied 2 of 5."), "{pre_q_hand}");
+    assert!(pre_q_hand["reason"].as_str().unwrap().contains("Applied all 5 changes."), "{pre_q_hand}");
 
     let v2_queued =
         phone.send(&mut d, json!({"op": "snapshot", "hand_decision_v1": true, "hand_answers_v2": true}));
     let v2_q_hand = &v2_queued["tickets"][0]["person_hands"][0];
     assert_eq!(v2_q_hand["waits"], false, "older v2 client must not draw undecided setup lines");
-    assert!(v2_q_hand["option"].as_str().unwrap().contains("Applied 2 of 5."));
+    assert!(v2_q_hand["option"].as_str().unwrap().contains("Applied all 5 changes."));
     assert_eq!(v2_q_hand["note"], "Start with QA tag today");
     assert!(v2_q_hand.get("can_undo_proposal").is_none(), "omitted without proposal_decisions_v1");
 
@@ -569,7 +519,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     );
     assert_eq!(dismissed["result"], "hand_state", "{dismissed}");
     assert_eq!(dismissed["summary"]["closed_by"], "dismissed");
-    assert!(dismissed["summary"]["option"].as_str().unwrap().contains("Applied 2 of 5."));
+    assert!(dismissed["summary"]["option"].as_str().unwrap().contains("Applied all 5 changes."));
 
     let pre_dismissed = phone.send(&mut d, json!({"op": "snapshot"}));
     let pre_closed = &pre_dismissed["tickets"][0]["agent"]["hands"][0];
@@ -709,8 +659,16 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
     assert_eq!(read_reply["result"], "proposal", "{read_reply}");
     let digest = read_reply["sheet"]["digest"].as_str().unwrap().to_string();
     let review_stamp = read_reply["sheet"]["review_stamp"].as_str().unwrap().to_string();
-    let doc_rev = read_reply["sheet"]["groups"][1]["doc_rev"].as_str().unwrap().to_string();
-    let doc_key = read_reply["sheet"]["groups"][1]["rows"][0]["key"].as_str().unwrap().to_string();
+    // The `CROWN.md` line carries its key and rev for the diff pages (T-1836).
+    let doc_line = read_reply["sheet"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["doc_rev"].is_string())
+        .expect("a CROWN.md line")
+        .clone();
+    let doc_rev = doc_line["doc_rev"].as_str().unwrap().to_string();
+    let doc_key = doc_line["key"].as_str().unwrap().to_string();
     let keep: Vec<String> = read_reply["sheet"]["keep"]
         .as_array()
         .unwrap()

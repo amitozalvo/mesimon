@@ -7433,6 +7433,57 @@ test("semilattice laws: mergePeers, joinRosters and mergePeerRecords are associa
   assert.deepEqual(mergedTakeover.seats, { "m-new": miniKey, "mac-new": "ctl-a", "s-new": studioKey });
 });
 
+test("a sheet of plain lines is decided whole: one note goes with either answer, Approve sends every key and stays off when blocked (T-1836)", () => {
+  const { store } = handStore();
+  const requests = [];
+  const holder = {
+    key: "holder",
+    online: true,
+    features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
+    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+  };
+  const hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
+  const ticket = { id: "t-crown", key: "T-1", crown: true, agent: { session: "crown-s", provider: "claude", state: "idle" }, hand_board: "holder", person_hands: [hand] };
+  const board = new BoardState("t-crown");
+  board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
+  Object.assign(store, {
+    live: true, active: { pin: { board: "seat", grant: "g1" } }, board,
+    handDrafts: new Map(), proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
+  });
+  const sheet = (blocked) => ({
+    reason: "Set up QA", count: 2, digest: "dig-1", keep: ["col:QA", "doc:board"], review_stamp: "stamp-1",
+    can_decide: true, can_clarify: false, arms: false, counts: { applied: 2, skipped: 0, held: 0, refused: 0 }, impacts: [],
+    lines: [{ what: "New column QA", after: "between REVIEW and DONE" }, { what: "claude's rules for this board", after: "CROWN.md ∙ 9 lines added", diff: [] }],
+    ...(blocked && { blocked: "The board changed since claude proposed this." }),
+    groups: [{ head: "New column QA", rows: [] }],
+  });
+  store.openProposal(ticket, "p1");
+  requests[0].reply({ result: "proposal", ticket: ticket.id, hand: "p1", revision: 1, sheet: sheet(true) });
+  assert.equal(store.proposalPlain(store.proposalShown.read.sheet), true);
+  assert.equal(store.proposalPlain({ groups: [{}] }), false, "an older host's sheet keeps its groups");
+  store.setProposalNote("apply", "Not this week");
+  store.submitProposalApply();
+  assert.equal(requests.length, 1, "a blocked sheet sends no Approve");
+  store.submitProposalReject();
+  assert.equal(requests[1].body.op, "reject_proposal");
+  assert.equal(requests[1].body.note, "Not this week", "the one note goes with Reject");
+  requests[1].reply({ result: "rejected", message: "offline" });
+
+  assert.equal(store.isProposalLineShown(store.proposalShown, 1), false);
+  store.toggleProposalLine(1);
+  assert.equal(store.isProposalLineShown(store.proposalShown, 1), true, "Show opens a long diff");
+  store.toggleProposalLine(1);
+  assert.equal(store.isProposalLineShown(store.proposalShown, 1), false);
+
+  store.proposals.get("seat:p1").sheet = sheet(false);
+  store.submitProposalApply();
+  const apply = requests.at(-1).body;
+  assert.equal(apply.op, "apply_proposal", "one press approves");
+  assert.deepEqual(apply.keep, ["col:QA", "doc:board"]);
+  assert.equal(apply.note, "Not this week");
+});
+
 test("proposal_decisions_v1 gates wire requests, routes only to the projecting holder, pages diffs contiguously, isolates notes and computes the live CROWN.md union", async () => {
   const { Connection } = await import("./connection.js");
   // 1. Connection capability negotiation: old hosts never receive unknown proposal ops or flags.

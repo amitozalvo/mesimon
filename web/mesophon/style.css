@@ -7383,3 +7383,24 @@ a.set-row {
 .output-body:has(.decision-open) #latest { position: static; flex: none; align-self: flex-end; margin: 2px 12px; box-shadow: none; }
 .decision-radios.measure .decision-radio { width: max-content; }
 .ticket-hands:empty { display: none; }
+
+/* A setup proposal's plain lines (T-1836): one per change, a new column's
+   settings indented under it. */
+.proposal-lines { list-style: none; margin: 6px 0 0; padding: 0; }
+.proposal-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 2px; padding: 9px 0 0; }
+.proposal-line:not(.proposal-line-sub) { margin-top: 6px; }
+.proposal-line:first-child { margin-top: 0; }
+.proposal-line-sub { padding: 4px 0 0 18px; }
+.proposal-line-what { font-weight: 600; }
+.proposal-line-sub .proposal-line-what { font-weight: 400; color: var(--ink2); }
+.proposal-line-change { color: var(--ink2); }
+.proposal-line-sub .proposal-line-change { color: var(--ink); }
+.proposal-line-state { color: var(--ink3); }
+.proposal-line-changed .proposal-line-state { flex-basis: 100%; color: var(--ink); }
+.proposal-line-so .proposal-line-what, .proposal-line-so .proposal-line-change { color: var(--ink4); }
+.proposal-line-show { margin-left: auto; }
+.proposal-line-diff { flex-basis: 100%; margin: 8px 0 0 18px; padding: 8px 10px; border-radius: 8px; }
+.proposal-line-diff .proposal-diff-row { grid-template-columns: 1.5ch 1fr; }
+.proposal-line-more { flex-basis: 100%; margin-left: 18px; }
+.proposal-line-note { margin: 18px 0 2px; color: var(--ink2); }
+.proposal-blocked { margin: 0 0 10px; color: var(--ink2); }

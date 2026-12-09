@@ -494,11 +494,8 @@ fn a_change_is_known_by_what_it_does_whoever_proposed_it_and_when_e31() {
     );
     assert_ne!(keys(&a)[0], keys(&c)[0]);
     assert_eq!(keys(&a)[1], keys(&c)[1]);
-    // The digest is what a screen showed: the why counts, a skip does not.
+    // The digest is what a screen showed: the why counts.
     assert_ne!(a.digest(), b.digest());
-    let mut skipped = a.clone();
-    skipped.set_skipped(1, true);
-    assert_eq!(a.digest(), skipped.digest());
     assert_eq!(
         fx.refusal(json!([
             { "column": "TODO", "set": { "train": "merge" } },
@@ -586,9 +583,8 @@ fn a_rename_has_no_dependents_since_every_change_holds_the_column_itself() {
     assert_eq!(on_done(&skipped.board, "IN PROGRESS").as_deref(), Some("QA"));
     assert_eq!(on_done(&skipped.board, "QA").as_deref(), Some("REVIEW"));
     assert!(skipped.tickets.is_empty());
-    p.set_skipped(0, true);
-    assert_eq!(line(&p, 3), "IN PROGRESS on_done QA", "drawn under the name the column will have");
-    assert_eq!(row(&p, 3, &fx.world()).after, "QA");
+    assert_eq!(line(&p, 3), "IN PROGRESS on_done VERIFY", "drawn under the name it will have");
+    assert_eq!(row(&p, 3, &fx.world()).after, "VERIFY");
 }
 
 #[test]
@@ -778,7 +774,7 @@ fn a_setting_reads_open_already_so_or_held_from_the_board_alone() {
     assert_eq!(fx.statuses(&p), [Status::Open]);
     fx.set("TODO", |s| s.train = TrainReach::Rebase);
     assert_eq!(fx.statuses(&p), [Status::Held("now rebase asks".into())]);
-    assert_eq!(kept(&p, &fx.world()), [false], "a held change is never among the kept");
+    assert!(!fx.all(&p).stands(), "a held change stops the whole proposal");
     fx.set("TODO", |s| s.train = TrainReach::Merge);
     assert_eq!(fx.statuses(&p), [Status::AlreadySo]);
     fx.set("TODO", |s| s.train = TrainReach::Off);
@@ -834,17 +830,16 @@ fn a_persons_edit_of_the_document_holds_that_change_and_the_rest_still_apply_e4(
         fx.statuses(&p),
         [Status::Held("board CROWN.md changed on disk".into()), Status::Open]
     );
-    // Kept by mistake, it stops the whole plan and writes nothing of it.
-    let forced = fx.all(&p);
+    // Approved whole (T-1836), it stops the whole plan and writes nothing of it.
+    assert_eq!(kept(&p), [true, true]);
+    let forced = plan(&p, &kept(&p), &fx.world());
     assert!(!forced.stands() && forced.docs.is_empty());
-    let keep = kept(&p, &fx.world());
-    assert_eq!(keep, [false, true]);
-    let rest = plan(&p, &keep, &fx.world());
-    assert!(rest.stands() && rest.docs.is_empty());
-    assert_eq!(rest.board.column("TODO").unwrap().settings.train, TrainReach::Merge);
     assert_eq!(
-        outcome(&p, &rest),
-        "Applied 1 of 2.\napplied: TODO train merge\nheld: board crown instructions"
+        blocked(&p, &forced, &fx.world(), "claude").as_deref(),
+        Some(
+            "The board changed since claude proposed this. \
+             Reject it with a note, and claude can propose again."
+        )
     );
 }
 
@@ -863,17 +858,16 @@ fn a_tier_of_the_same_name_made_since_holds_the_new_tier_e10() {
 }
 
 #[test]
-fn skips_are_stored_and_status_is_not_e18() {
+fn an_older_files_skips_are_read_and_dropped_and_status_is_never_stored_e18() {
     let mut fx = Fx::new();
-    let mut p = fx.proposal(lane());
-    p.set_skipped(4, true);
-    p.set_skipped(11, true);
-    let file = serde_json::to_string(&p).unwrap();
-    assert!(!file.contains("status") && !file.contains("already") && !file.contains("held"));
-    let back: Proposal = serde_json::from_str(&file).unwrap();
-    assert_eq!(back, p);
-    let skipped: Vec<usize> = (0..back.changes.len()).filter(|i| back.is_skipped(*i)).collect();
-    assert_eq!(skipped, [4, 11], "a skipped change never comes back kept");
+    let p = fx.proposal(lane());
+    let mut file = serde_json::to_value(&p).unwrap();
+    // A build before T-1836 stored the person's skips beside the changes.
+    file["skipped"] = json!([p.key(4), p.key(11)]);
+    let back: Proposal = serde_json::from_value(file).unwrap();
+    assert_eq!(back, p, "a proposal is approved or rejected whole: no skip survives");
+    let again = serde_json::to_string(&back).unwrap();
+    assert!(!again.contains("skipped") && !again.contains("status") && !again.contains("held"));
     // Status is read off the board each time: move the board, and the same
     // file reads differently.
     assert_eq!(status(&back, 4, &fx.world()), Status::Open);
@@ -884,7 +878,7 @@ fn skips_are_stored_and_status_is_not_e18() {
         json!({ "changes": [{ "op": { "op": "remove_column", "col": { "name": "QA" } } }] }),
     )
     .unwrap();
-    assert_eq!((bare.changes[0].base.clone(), bare.skipped.len()), (Base::None, 0));
+    assert_eq!(bare.changes[0].base.clone(), Base::None);
 }
 
 #[test]
@@ -904,7 +898,7 @@ fn a_change_that_landed_before_a_crash_is_counted_not_held_e19() {
     assert_eq!(again.applied(), 2);
     assert_eq!(
         outcome(&p, &again),
-        "Applied 2 of 2.\napplied: board crown instructions; TODO train merge"
+        "Approved: Set up a QA lane before DONE. Applied all 2 changes. One was already so."
     );
 }
 
@@ -948,7 +942,7 @@ fn a_tier_is_followed_by_its_id_so_a_rename_never_reads_as_removed_e40() {
         [Status::Held("now fast ∙ Claude Code ∙ haiku ∙ low".into()), Status::Open],
         "no tier is called scout any more, and T-41 still runs on it"
     );
-    let rest = plan(&p, &kept(&p, &fx.world()), &fx.world());
+    let rest = plan(&p, &keep_but(&p, &[0]), &fx.world());
     assert_eq!(rest.board.tiers.len(), 1);
     assert_eq!(rest.machine.tiers[0].model, "sonnet", "the edit follows the id under its new name");
     assert_eq!(row(&p, 0, &fx.world()).label, "fast");
@@ -1129,9 +1123,6 @@ fn every_change_to_a_crown_document_carries_crown_rules_e38() {
     assert_eq!(board(""), ["crown rules", "removes"]);
     let global = json!([{ "crown_doc": "global", "text": "# Global\n- everywhere\n- and here", "base": stamp(&fx.global) }]);
     assert_eq!(words(&fx, global.clone(), false), [["crown rules", "every board"]]);
-    let p = fx.proposal(global);
-    assert!(arms(&p, &[true], &fx.world(), false));
-    assert!(!arms(&p, &[false], &fx.world(), false), "a skipped change arms nothing");
 }
 
 #[test]
@@ -1182,9 +1173,9 @@ fn tiers_removals_and_shared_columns_carry_their_words() {
     let mut empty = Fx::new();
     empty.board.add_column("OLD".into(), None).unwrap();
     assert_eq!(words(&empty, json!([{ "column": "OLD", "remove": true }]), false), [["removes"]]);
-    // A layout-only proposal applies on one Enter.
+    // A layout-only proposal carries no word, so no sentence under its lines.
     let p = fx.proposal(json!([{ "column": "TODO", "set": { "width": "l", "collapsed": true } }]));
-    assert!(!arms(&p, &[true, true], &fx.world(), false));
+    assert!(notes(&p, &fx.world(), false).is_empty());
 }
 
 // ---------------------------------------------------- rows and the diff
@@ -1326,37 +1317,12 @@ fn qa() -> (Fx, Proposal) {
 }
 
 #[test]
-fn a_question_back_quotes_the_whole_proposal_and_the_skips_so_far_e47() {
-    let (_, mut p) = qa();
-    p.set_skipped(3, true);
-    let quoted = quote(&p, "01HAND", 2);
-    assert_eq!(
-        quoted,
-        "Set up a QA lane before DONE\n\
-         proposal 01HAND revision 2, 5 changes:\n\
-         1 column QA after REVIEW\n\
-         2 QA requires_merge on\n\
-         3 REVIEW on_merged QA\n\
-         4 REVIEW train rebase\n\
-         5 tier verifier (board)\n\
-         skipped so far: 4"
-    );
+fn a_question_back_taken_before_t1836_still_reaches_the_crown_as_a_proposals() {
+    let (_, p) = qa();
     let clarify: HandResponse = serde_json::from_value(json!({
         "kind": "clarify", "text": "Can QA pull from REVIEW instead?", "revision": 2,
     }))
     .unwrap();
-    let sent = person_hand::compose_change(&clarify, &quoted);
-    assert!(sent.starts_with(
-        "Can QA pull from REVIEW instead?\n> Set up a QA lane before DONE\n> proposal 01HAND"
-    ));
-    assert!(sent.ends_with("> skipped so far: 4\nUpdate this proposal or withdraw it if resolved."));
-    assert_eq!(
-        sent.lines().filter(|l| l.starts_with("> ")).count(),
-        8,
-        "every quoted line is marked"
-    );
-
-    // With no body at hand, the generic composer still speaks of a proposal.
     let hand = OpenHand {
         id: "01HAND".into(),
         reason: p.reason.clone(),
@@ -1380,61 +1346,46 @@ fn a_question_back_quotes_the_whole_proposal_and_the_skips_so_far_e47() {
 }
 
 #[test]
-fn the_outcome_names_what_was_applied_skipped_and_held_and_carries_the_note() {
-    let (mut fx, mut p) = qa();
-    p.set_skipped(3, true);
-    fx.board.tiers.push(tier("01THEIRS", "verifier", AgentProvider::Codex, "", Effort::Default));
-    let keep = kept(&p, &fx.world());
-    assert_eq!(keep, [true, true, true, false, false]);
-    let plan = plan(&p, &keep, &fx.world());
+fn the_crown_hears_approved_or_rejected_with_the_reason_and_the_note_t1836() {
+    let (fx, p) = qa();
+    let plan = plan(&p, &kept(&p), &fx.world());
     assert!(plan.stands());
     let told = outcome(&p, &plan);
-    assert_eq!(
-        told,
-        "Applied 3 of 5.\n\
-         applied: column QA after REVIEW; QA requires_merge on; REVIEW on_merged QA\n\
-         skipped: REVIEW train rebase\n\
-         held: tier verifier (board)"
-    );
+    assert_eq!(told, "Approved: Set up a QA lane before DONE. Applied all 5 changes.");
     let applied: HandResponse = serde_json::from_value(json!({
         "kind": "applied", "text": told, "note": "keep REVIEW's merges mine for now",
     }))
     .unwrap();
-    assert!(person_hand::compose_change(&applied, "")
-        .ends_with("held: tier verifier (board)\nNote: keep REVIEW's merges mine for now"));
-    let rejected: HandResponse =
-        serde_json::from_value(json!({ "kind": "rejected", "text": REJECTED })).unwrap();
-    assert_eq!(person_hand::compose_change(&rejected, ""), "Rejected. Nothing was applied.");
-    // What leaned on a skipped change is said as skipped with it.
-    let mut lean = p.clone();
-    lean.skipped.clear();
-    let without = super::plan(&lean, &keep_but(&lean, &[0, 4]), &Fx::new().world());
     assert_eq!(
-        outcome(&{ lean.set_skipped(0, true); lean.set_skipped(4, true); lean }, &without),
-        "Applied 1 of 5.\napplied: REVIEW train rebase\nskipped: column QA after REVIEW; QA requires_merge on; REVIEW on_merged QA; tier verifier (board)"
+        person_hand::compose_change(&applied),
+        "Approved: Set up a QA lane before DONE. Applied all 5 changes.\n\
+         Note: keep REVIEW's merges mine for now"
     );
+    let no: HandResponse =
+        serde_json::from_value(json!({ "kind": "rejected", "text": rejected(&p) })).unwrap();
+    assert_eq!(
+        person_hand::compose_change(&no),
+        "Rejected: Set up a QA lane before DONE. Nothing changed."
+    );
+    // A reason the crown closed with its own stop is not stopped twice.
+    let mut stopped = p.clone();
+    stopped.reason = "Add a QA lane.".into();
+    assert_eq!(rejected(&stopped), "Rejected: Add a QA lane. Nothing changed.");
+    let one = fx.proposal(json!([{ "column": "TODO", "set": { "train": "merge" } }]));
+    let lone = super::plan(&one, &kept(&one), &fx.world());
+    assert_eq!(outcome(&one, &lone), "Approved: Set up a QA lane before DONE. Applied its one change.");
 }
 
 #[test]
-fn a_renewal_keeps_the_skips_on_what_it_left_alone_and_names_what_is_new_e47() {
-    let (fx, mut old) = qa();
-    old.set_skipped(1, true);
-    old.set_skipped(3, true);
-    let mut new = fx.proposal(json!([
+fn a_renewal_names_what_is_new_e47() {
+    let (fx, old) = qa();
+    let new = fx.proposal(json!([
         { "column": "QA", "add": { "after": "REVIEW" }, "set": { "requires_merge": true } },
         { "column": "REVIEW", "set": { "on_merged": "QA", "train": "off" } },
         { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
         { "column": "TODO", "set": { "description": "what waits to start" } },
     ]));
-    let fresh = renew(&old, &mut new);
-    assert_eq!(fresh, [3, 5], "the train's new value and the added description");
-    let skipped: Vec<usize> = (0..new.changes.len()).filter(|i| new.is_skipped(*i)).collect();
-    assert_eq!(
-        skipped,
-        [1],
-        "the skip on the unchanged setting holds; the changed one is asked again"
-    );
-    assert_eq!(new.skipped.len(), 1, "a skip whose change is gone is dropped");
+    assert_eq!(renew(&old, &new), [3, 5], "the train's new value and the added description");
 }
 
 /// E35: the hand a proposal rides on is an ordinary typed ask. `AskSpec`
@@ -1788,7 +1739,7 @@ fn a_rule_whose_target_is_gone_is_held_not_open() {
     // The person removes the column the rule would send tickets to.
     fx.board.delete_column("QA").unwrap();
     assert_eq!(fx.statuses(&p), [Status::Held("no such column: QA".into())]);
-    assert_eq!(kept(&p, &fx.world()), [false]);
+    assert!(blocked(&p, &fx.all(&p), &fx.world(), "claude").is_some());
     // A target this proposal has yet to make is still open, by the name it
     // will get.
     let made = fx.proposal(
@@ -1816,21 +1767,19 @@ fn a_place_before_a_column_yet_to_be_made_still_notices_a_move() {
 }
 
 #[test]
-fn a_default_naming_a_new_tier_keeps_its_key_and_its_skip_across_a_renewal() {
+fn a_default_naming_a_new_tier_keeps_its_key_across_a_renewal() {
     let fx = Fx::new();
     let changes = json!([
         { "tier": { "name": "verifier", "provider": "codex" }, "scope": "board" },
         { "default_tier": "verifier", "scope": "board" },
     ]);
-    let (mut old, mut new) = (fx.proposal(changes.clone()), fx.proposal(changes));
+    let (old, new) = (fx.proposal(changes.clone()), fx.proposal(changes));
     assert_ne!(
         old.changes[1].op, new.changes[1].op,
         "each build's default names its own minted id"
     );
     assert_eq!(old.keys(), new.keys());
-    old.set_skipped(1, true);
-    assert!(renew(&old, &mut new).is_empty(), "nothing is new in the renewal");
-    assert!(new.is_skipped(1), "the skip on the default holds");
+    assert!(renew(&old, &new).is_empty(), "nothing is new in the renewal");
     // A default naming a tier that was there is known by that id.
     let coder = fx.proposal(json!([{ "default_tier": "coder", "scope": "board" }]));
     let scout = fx.proposal(json!([{ "default_tier": "scout", "scope": "board" }]));
@@ -2312,65 +2261,127 @@ fn tag_proposal_e6_undo_preserves_edits_and_wearers() {
 }
 
 #[test]
-fn shared_tag_impact_follows_the_owner_record_boundary_and_skips() {
+fn shared_tag_impact_follows_the_owner_record_boundary() {
     let mut fx = Fx::new();
     let local_only = fx.proposal(json!([tag_item("LOCAL", 10)]));
     assert!(impact(&local_only, 0, &fx.world(), true).is_empty());
     for n in 0..crate::team::MAX_BOARD_TAGS - 1 {
         fx.board.register_tag((n / 10 + 1) as u8, &n.to_string()).unwrap();
     }
-    let mut p = fx.proposal(json!([tag_item("FIRST", 9), tag_item("NEXT", 9)]));
+    let p = fx.proposal(json!([tag_item("FIRST", 9), tag_item("NEXT", 9)]));
     assert_eq!(impact(&p, 0, &fx.world(), true), [Impact::Shared]);
     assert!(impact(&p, 1, &fx.world(), true).is_empty());
-    p.set_skipped(0, true);
-    assert_eq!(impact(&p, 1, &fx.world(), true), [Impact::Shared]);
+}
+
+// ------------------------------------------------- plain lines (T-1836)
+
+/// Each line as the board draws it: an indent, `what`, then `before → after`
+/// or `after` alone.
+fn drawn(ls: &[Line]) -> Vec<String> {
+    ls.iter()
+        .map(|l| {
+            let lead = if l.indent { "    " } else { "" };
+            let change = match (l.before.is_empty(), l.after.is_empty()) {
+                (_, true) => String::new(),
+                (true, false) => format!("  {}", l.after),
+                (false, false) => format!("  {} → {}", l.before, l.after),
+            };
+            let what = if l.indent && !l.after.is_empty() && l.before.is_empty() {
+                format!("{}:", l.what)
+            } else {
+                l.what.clone()
+            };
+            format!("{lead}{what}{change}")
+        })
+        .collect()
 }
 
 #[test]
-fn shared_toggle_skips_and_impacts_preserve_parent_child_rules() {
+fn a_new_column_reads_where_it_stands_with_its_settings_under_it_t1836() {
     let fx = Fx::new();
     let p = fx.proposal(json!([
-        tag_item("QA", 2),
-        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" } },
-        { "column": "REVIEW", "set": { "on_merged": "QA" } },
-        { "crown_doc": "board", "text": "# QA\n- verify before DONE\n", "base": "absent" },
+        { "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge", "on_merged": "DONE" } },
+        { "crown_doc": "board", "text": "- Send a finished ticket to QA\n- Tag QA on ci/\n- Never merge QA yourself", "base": "absent" },
     ]));
-    let gs = groups(&p);
-    assert_eq!(gs.len(), 4);
-    assert_eq!(gs[0].changes, [0]);
-    assert_eq!(gs[1].changes, [1, 2]);
-    assert_eq!(gs[2].changes, [3]);
-    assert_eq!(gs[3].changes, [4]);
-
-    let w = fx.world();
-    let pending = vec![false; p.changes.len()];
-    let keep = keep_flags(&p, &w, &pending);
-    let plan = super::plan(&p, &keep, &w);
-    assert_eq!(counts(&p, &plan, &pending), (5, 0, 0, 0));
-
-    // Skipping group 1 (`New column QA`) skips both its rows and turns group 2 (`REVIEW`) into Needs.
-    let skipped = toggle_skips(&p, &plan, &w, &pending, &gs[1].changes, Some(true)).unwrap();
-    let mut p2 = p.clone();
-    p2.skipped = skipped;
-    let keep2 = keep_flags(&p2, &w, &pending);
-    let plan2 = super::plan(&p2, &keep2, &w);
-    assert_eq!(counts(&p2, &plan2, &pending), (2, 3, 0, 0));
-    assert_eq!(change_tick(&p2, &plan2, 3, &status(&p2, 3, &w), false), Tick::Needs);
-    // Child row alone cannot be kept while its parent column is skipped.
-    assert!(toggle_skips(&p2, &plan2, &w, &pending, &gs[2].changes, Some(false)).is_none());
-    assert!(toggle_skips(&p2, &plan2, &w, &pending, &[2], Some(false)).is_none());
-    // Keeping group 1 restores parent + child setting together.
-    let restored = toggle_skips(&p2, &plan2, &w, &pending, &gs[1].changes, Some(false)).unwrap();
-    assert!(restored.is_empty());
-
-    let lands: Vec<bool> = (0..p.changes.len()).map(|i| verdict_lands(&plan, i)).collect();
-    let impacts = plan_impacts(&p, &lands, &w, false);
+    let plan = fx.all(&p);
+    let ls = super::lines(&p, &fx.world(), &plan.board, "claude", false);
     assert_eq!(
-        impacts,
-        vec![
-            ("acts by itself", "QA Auto merge off → auto-merge".into()),
-            ("acts by itself", "REVIEW moves a ticket to QA when its branch merges".into()),
-            ("crown rules", "this board's crown reads the new CROWN.md next turn".into()),
+        drawn(&ls),
+        [
+            "New column QA  between REVIEW and DONE",
+            "    After its branch merges:  moves to DONE",
+            "    Auto merge:  auto-merge",
+            "claude's rules for this board  CROWN.md ∙ 3 lines added",
         ]
     );
+    assert!(ls[0].head && !ls[0].indent && ls[1].indent);
+    assert_eq!(ls[3].doc, Some(CrownScope::Board));
+    assert!(ls.iter().all(|l| l.state == LineState::Open));
+    assert_eq!(
+        notes(&p, &fx.world(), false),
+        ["After approving, QA merges branches and moves tickets to DONE without asking you."]
+    );
+    assert_eq!(blocked(&p, &plan, &fx.world(), "claude"), None);
+}
+
+#[test]
+fn an_existing_columns_setting_reads_before_and_after_and_two_share_a_heading_t1836() {
+    let mut fx = Fx::new();
+    let one = fx.proposal(json!([{ "column": "TODO", "set": { "train": "merge" } }]));
+    let ls = super::lines(&one, &fx.world(), &fx.all(&one).board, "claude", false);
+    assert_eq!(drawn(&ls), ["TODO ∙ Auto merge  off → auto-merge"]);
+    let two = fx.proposal(json!([
+        { "column": "IN PROGRESS", "set": { "train": "merge", "on_merged": "DONE" } },
+        { "column": "TODO", "set": { "width": "l" } },
+    ]));
+    let ls = super::lines(&two, &fx.world(), &fx.all(&two).board, "claude", false);
+    assert_eq!(
+        drawn(&ls),
+        [
+            "IN PROGRESS",
+            "    After its branch merges  stays → moves to DONE",
+            "    Auto merge  rebase asks → auto-merge",
+            "TODO ∙ Width  M → L",
+        ]
+    );
+    // Moved since the crown asked: the line says what is there now, and
+    // Approve is off.
+    fx.set("IN PROGRESS", |s| s.train = TrainReach::Off);
+    let ls = super::lines(&two, &fx.world(), &fx.all(&two).board, "claude", false);
+    assert_eq!(ls[2].state, LineState::Changed("now off".into()));
+    assert!(blocked(&two, &fx.all(&two), &fx.world(), "claude").is_some());
+    // Already as proposed: grey, never a block.
+    fx.set("IN PROGRESS", |s| s.train = TrainReach::Merge);
+    let ls = super::lines(&two, &fx.world(), &fx.all(&two).board, "claude", false);
+    assert_eq!(ls[2].state, LineState::AlreadySo);
+    assert_eq!(blocked(&two, &fx.all(&two), &fx.world(), "claude"), None);
+}
+
+#[test]
+fn scope_and_team_words_ride_on_the_line_and_in_one_sentence_t1836() {
+    let fx = Fx::new();
+    let p = fx.proposal(json!([
+        { "default_tier": "coder", "scope": "machine" },
+        tag_item("QA", 2),
+        { "column": "TODO", "set": { "claude_mode": "auto" } },
+    ]));
+    let ls = super::lines(&p, &fx.world(), &fx.all(&p).board, "claude", true);
+    assert_eq!(ls[0].what, "Default tier on every board");
+    assert_eq!(ls[1].what, "New tag QA");
+    assert_eq!(ls[1].after, "in group 2, shared with your team");
+    let said = notes(&p, &fx.world(), true);
+    assert!(said.contains(&"This changes every board on this machine.".to_string()), "{said:?}");
+    assert!(said.iter().any(|s| s.starts_with("Agents in TODO ask you less: Mode ")), "{said:?}");
+    assert!(said.contains(&"The people this board is shared with see these changes.".to_string()));
+}
+
+#[test]
+fn the_two_offer_settings_read_apart_t1836() {
+    let (a, b) = (spec("reclaim").unwrap(), spec("offers").unwrap());
+    assert_ne!(a.label, b.label);
+    let labels: Vec<&str> = SETTINGS.iter().map(|s| s.label).collect();
+    let mut once = labels.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), labels.len(), "every setting reads by its own name");
 }

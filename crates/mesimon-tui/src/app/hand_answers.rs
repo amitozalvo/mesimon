@@ -201,8 +201,6 @@ impl Sheet {
 pub(crate) struct DrawnLine {
     pub row: Option<usize>,
     pub clarify: Option<(u16, u16)>,
-    /// The last row of this change's `CROWN.md` diff (T-1573 S3).
-    pub read: Option<usize>,
 }
 
 /// The open hand's rows as the frame's splice laid them (T-1633).
@@ -248,9 +246,6 @@ pub(crate) struct Answers {
     /// The narrow page's rail draws NEEDS YOU alone this frame: a hand is
     /// open under it and SESSIONS steps aside (T-1633).
     pub hands_only: std::cell::Cell<bool>,
-    /// The `CROWN.md` diffs drawn on screen to their last row (T-1573 S3),
-    /// by hand, revision and change: Apply opens an unread one first.
-    pub read: std::cell::RefCell<std::collections::BTreeSet<(String, u64, usize)>>,
     /// The cursor's diff runs on below the window the last frame drew.
     pub diff_more: std::cell::Cell<bool>,
     /// Rows a page of the cursor's diff moves.
@@ -717,10 +712,9 @@ impl App {
             if let Some((p, new)) =
                 self.proposal_body(ticket, &h.id).map(|(p, n)| (p.clone(), n.to_vec()))
             {
-                let mut sheet = self.change_sheet(&p, &new);
+                let mut sheet = self.change_sheet(&p, &new, self.asker_word(h));
                 if let Some(k) = kept {
-                    sheet.toggled = k.toggled;
-                    sheet.unfold = k.unfold;
+                    sheet.shown = k.shown;
                 } else {
                     s.cursor = 0;
                 }
@@ -1131,10 +1125,8 @@ impl App {
         }
         // The option under the cursor, by its words: the note's owner.
         let cursor_words = match Self::change_item(&s) {
-            // A proposal's note is Apply's or Reject's (T-1573 S3).
-            Some(super::change_sheet::Item::Apply) => Some("apply".to_string()),
-            Some(super::change_sheet::Item::Reject) => Some("reject".to_string()),
-            Some(_) => None,
+            // A proposal's one note goes with either answer (T-1836).
+            Some(_) => Some("proposal".to_string()),
             None => s.cursor_row(&self.sheet_rows(&s, &h)).map(|r| r.label.clone()),
         };
         let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
@@ -1145,6 +1137,9 @@ impl App {
                 _ if esc => {
                     sh.note_edit = None;
                     sh.pictures.editing.clear();
+                    if s.change.is_some() {
+                        self.change_note_done();
+                    }
                 }
                 (KeyCode::Enter, m) if m.is_empty() => {
                     let words = crate::text::one_line(buf.as_str()).trim().to_string();
@@ -1170,6 +1165,10 @@ impl App {
                     sh.pictures.editing.clear();
                     sh.note_edit = None;
                     self.answers.error.clear();
+                    // On a proposal the cursor stays on the note's row.
+                    if s.change.is_some() {
+                        self.change_note_done();
+                    }
                 }
                 _ => reply_edit_key(buf, code, mods),
             }

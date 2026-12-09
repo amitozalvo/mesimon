@@ -19,23 +19,9 @@ use ulid::Ulid;
 /// `ELSEWHERE`), by its start.
 pub(crate) const ELSEWHERE: &str = "this proposal is on another computer";
 
-/// The global `CROWN.md` as a person finds it.
-pub(crate) const GLOBAL_PATH: &str = "~/.local/state/mesimon/CROWN.md";
-
-/// Where an editor opened by `e` on a proposed `CROWN.md` came from
-/// (T-1573 S5, D12): the hand, the revision it was opened at and the
-/// change's key.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProposalEdit {
-    pub ticket: Ulid,
-    pub hand: String,
-    pub revision: u64,
-    pub key: String,
-}
-
 /// What the live proposals held here would change (T-1573 S5): what the
 /// rail's `CROWN.md` rows, the TIERS list and the COLUMN dialog mark
-/// "change proposed". A skipped change, and one already so, mark nothing.
+/// "change proposed". A change already so marks nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Targets {
     pub docs: Vec<CrownScope>,
@@ -173,16 +159,20 @@ pub(crate) fn live(h: &OpenHand) -> bool {
     mesimon_core::person_hand::is_change(h) && answered(h).is_none()
 }
 
-/// The person's Apply or Reject on a change hand, if its last response is
-/// one: `applied 6 of 7` or `rejected`.
+/// The person's Approve or Reject on a change hand, if its last response
+/// is one: `approved` or `rejected` (`applied 6 of 7` for an answer a build
+/// before T-1836 wrote).
 pub(crate) fn answered(h: &OpenHand) -> Option<String> {
     let last = h.responses.last()?;
     match last.kind.as_str() {
         "applied" => {
-            // "Applied 6 of 7." is the outcome's first line (`proposal::outcome`).
+            // "Approved: …" since T-1836 (`proposal::outcome`); "Applied 6 of
+            // 7." before it.
             let first = last.text.lines().next().unwrap_or("").trim_end_matches('.');
-            let words = first.strip_prefix("Applied ").unwrap_or(first);
-            Some(format!("applied {words}"))
+            match first.strip_prefix("Applied ") {
+                Some(words) => Some(format!("applied {words}")),
+                None => Some("approved".into()),
+            }
         }
         "rejected" => Some("rejected".into()),
         // "Undone 3 of 4." is the undo's first line (`proposal::undone_words`).
@@ -247,62 +237,6 @@ impl App {
         self.proposals.elsewhere.contains(id)
     }
 
-    /// A `CROWN.md` the person saved from `e` on a proposed one (D12): the
-    /// files read again; where the file now holds the crown's text the
-    /// change reads already so, and where it holds anything else the
-    /// change is skipped, so the rest can still be applied and the crown
-    /// hears it was. A proposal that moved meanwhile is left as it is; the
-    /// save stands either way.
-    pub(crate) fn proposal_edit_saved(&mut self, ed: &Editor) {
-        let Some(pe) = ed.from_proposal.clone() else { return };
-        self.poll_proposal_docs(true);
-        let Some(h) = self.ticket_hand(pe.ticket, &pe.hand).cloned() else { return };
-        if !live(&h) || h.revision != pe.revision {
-            return;
-        }
-        let Some(mut p) = self.proposal_body(pe.ticket, &pe.hand).map(|(p, _)| p.clone()) else {
-            return;
-        };
-        let Some(i) = (0..p.changes.len()).find(|&i| p.key(i) == pe.key) else { return };
-        if p.is_skipped(i)
-            || proposal::status(&p, i, &self.proposal_world()) == proposal::Status::AlreadySo
-        {
-            if let Some(Body::Ready { .. }) =
-                self.proposal_entry(pe.ticket, &pe.hand).map(|e| &e.body)
-            {
-                self.sync_change_sheet();
-                self.change_replan();
-            }
-            return;
-        }
-        p.set_skipped(i, true);
-        let command = Command::SetProposalSkips {
-            ticket: pe.ticket,
-            hand: pe.hand.clone(),
-            revision: h.revision,
-            skipped: p.skipped.clone(),
-        };
-        match self.req(command) {
-            Response::Err { message } => {
-                self.status = format!("saved ∙ the crown's change was not skipped: {message}");
-            }
-            _ => {
-                self.remember_skips(pe.ticket, &pe.hand, &p.skipped);
-                if let Some(c) = self
-                    .answers
-                    .sheet
-                    .as_mut()
-                    .filter(|s| s.id == pe.hand)
-                    .and_then(|s| s.change.as_mut())
-                {
-                    c.proposal.skipped = p.skipped.clone();
-                }
-                self.change_replan();
-                self.status = "saved ∙ your own text; the crown's change is skipped".into();
-            }
-        }
-    }
-
     /// What every live proposal held here would change (T-1573 S5). At
     /// most two proposals of twelve changes each are open per crown, so
     /// this is worked out where it is drawn.
@@ -317,7 +251,7 @@ impl App {
                 continue;
             }
             for i in 0..p.changes.len() {
-                if p.is_skipped(i) || proposal::status(p, i, &w) == Status::AlreadySo {
+                if proposal::status(p, i, &w) == Status::AlreadySo {
                     continue;
                 }
                 match proposal::target(p, i) {
@@ -385,7 +319,7 @@ impl App {
         let target = (ticket, hand);
         if self.undo_armed.as_ref() != Some(&target) {
             self.undo_armed = Some(target);
-            self.status = "u again undoes what you applied ∙ any other key keeps it".into();
+            self.status = "u again undoes the settings you approved ∙ any other key keeps it".into();
             return Ok(());
         }
         self.undo_armed = None;
@@ -574,20 +508,6 @@ impl App {
             body,
             tried: Instant::now(),
         });
-    }
-
-    /// The person's skips, written to the daemon, kept on the body held
-    /// here too (so a reopen at the same revision has them).
-    pub(crate) fn remember_skips(&mut self, ticket: Ulid, id: &str, skipped: &[String]) {
-        if let Some(Body::Ready { proposal, .. }) = self
-            .proposals
-            .entries
-            .iter_mut()
-            .find(|e| e.ticket == ticket && e.hand == id)
-            .map(|e| &mut e.body)
-        {
-            proposal.skipped = skipped.to_vec();
-        }
     }
 
     /// Reads the `CROWN.md` files a live proposal changes: again when the

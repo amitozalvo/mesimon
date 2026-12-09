@@ -11,7 +11,7 @@
  ▎ ! claude raised a hand  >1y ∙ applied 6 of 7                  u again undoes
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ╰─▸ You applied it  >1y
+ ╰─▸ You approved it  >1y
      Applied 6 of 7.
      applied: column QA after REVIEW; QA description work a second agent checks
      before DONE; QA requires_merge on; REVIEW on_merged QA; tier verifier
@@ -21,4 +21,4 @@
 
 
 
- u again undoes what you applied ∙ any other key keeps it
+ u again undoes the settings you approved ∙ any other key keeps it

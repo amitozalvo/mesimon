@@ -20,5 +20,5 @@
  ▎ ! claude raised a hand  >1y ∙ a setup proposal on another computer
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
- ▎ Proposed on another computer ∙ apply it there.
+ ▎ Proposed on another computer ∙ answer it there.
  jk select row ∙ r rename ∙ d delete                                     ? keys

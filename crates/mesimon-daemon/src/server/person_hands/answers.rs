@@ -489,9 +489,10 @@ impl Daemon {
                     match source {
                         AnswerSource::Decision(_) => self.paired_decision_eligible(ticket, h),
                         AnswerSource::Ordinary(_) => {
+                            // A proposal is approved or rejected whole
+                            // (T-1836): the refusal below says so.
                             if is_change(h) {
-                                answers[0].kind == "clarify"
-                                    && self.paired_proposal_clarifiable(ticket, h)
+                                true
                             } else {
                                 self.paired_hand_actions(ticket, h)
                                     .contains(&answers[0].kind.as_str())
@@ -575,6 +576,9 @@ impl Daemon {
             match (a.kind.as_str(), spec.kind.as_str()) {
                 ("acknowledge", "notice") if a.text == "Acknowledge" && answers.len() == 1 => {
                     ack = Some(index)
+                }
+                ("clarify", k) if k == mesimon_core::proposal::KIND => {
+                    return error(super::super::proposals::WHOLE)
                 }
                 ("clarify", _) if answers.len() == 1 => {}
                 ("answer", "question" | "step") => {}

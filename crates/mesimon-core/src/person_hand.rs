@@ -264,8 +264,9 @@ pub const CLARIFY_TAIL: &str = "Update this ask or withdraw it if resolved.";
 /// (T-1633): the two moves its agent has.
 pub const HAND_CLARIFY_TAIL: &str = "Raise the hand again to renew it, or lower it if resolved.";
 
-/// The closing line of a person's question back about a proposed setup
-/// change (T-1573): its two moves are the proposal's, not an ask's.
+/// The closing line of a question back about a proposed setup change, one
+/// a build before T-1836 took: since then a proposal is approved or
+/// rejected, never questioned.
 pub const CHANGE_CLARIFY_TAIL: &str = "Update this proposal or withdraw it if resolved.";
 
 /// Whether `hand` is a crown's proposed setup change (T-1573): a typed ask
@@ -276,16 +277,11 @@ pub fn is_change(hand: &OpenHand) -> bool {
     hand.ask.as_ref().is_some_and(|a| a.kind == crate::proposal::KIND)
 }
 
-/// The bytes a crown receives for one response on its proposal (T-1573).
-/// A question back quotes `quoted`, the proposal as `proposal::quote` words
-/// it (the reason, its id and revision, every change, the person's skips),
-/// a line each after `> `. The outcome of an Apply or a Reject is the
-/// response's own text, composed by the daemon, with the person's note
-/// after it as on any answer.
-pub fn compose_change(r: &HandResponse, quoted: &str) -> String {
-    if r.kind == "clarify" {
-        return format!("{}\n> {}\n{CHANGE_CLARIFY_TAIL}", r.text, quoted.replace('\n', "\n> "));
-    }
+/// The bytes a crown receives for one response on its proposal (T-1573,
+/// T-1836): the outcome of an Approve or a Reject is the response's own
+/// text, composed by the daemon, with the person's note after it as on any
+/// answer.
+pub fn compose_change(r: &HandResponse) -> String {
     with_note(r)
 }
 
@@ -308,13 +304,15 @@ pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
             .rev()
             .find(|old| old.revision == r.revision)
             .map_or(hand.reason.as_str(), |old| old.reason.as_str());
-        // A proposal's question back with no body at hand (the daemon passes
-        // the body to `compose_change`): the reason of the revision it
-        // answers alone, under the proposal's tail.
-        if is_change(hand) {
-            return compose_change(r, reason);
-        }
-        let tail = if hand.ask.is_none() { HAND_CLARIFY_TAIL } else { CLARIFY_TAIL };
+        // A proposal's question back, taken before T-1836: the reason of
+        // the revision it answers, under the proposal's tail.
+        let tail = if is_change(hand) {
+            CHANGE_CLARIFY_TAIL
+        } else if hand.ask.is_none() {
+            HAND_CLARIFY_TAIL
+        } else {
+            CLARIFY_TAIL
+        };
         return format!("{}\n> {}\n{tail}", r.text, reason.replace('\n', "\n> "));
     }
     with_note(r)

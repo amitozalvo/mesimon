@@ -3707,7 +3707,7 @@ fn answer_rows(
             "acknowledge" => "You acknowledged it".to_string(),
             // A setup proposal's Apply and Reject (T-1573 S3): the words are
             // what its crown is told.
-            "applied" => "You applied it".to_string(),
+            "applied" => "You approved it".to_string(),
             "rejected" => "You rejected it".to_string(),
             "undone" => "You undid it".to_string(),
             _ => "Your answer".to_string(),

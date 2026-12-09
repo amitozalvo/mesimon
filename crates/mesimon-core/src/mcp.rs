@@ -383,8 +383,6 @@ pub const CHANGE_SHAPES: &str = concat!(
     r#"{"column":"Review","set":{"on_merged":"QA","train":"merge"}}"#,
     "\n",
     r#"{"column":"QA","rename":"Verify"}  {"column":"QA","before":"Review"}  {"column":"Old","remove":true}"#,
-    "\n",
-    "Each change may carry a why of its own, one line.",
 );
 
 /// One user-authored `CROWN.md` file supplied to [`crown_view_with`] (T-1515).
@@ -1372,8 +1370,10 @@ pub fn tools() -> Vec<Value> {
             "name": "propose_change",
             "description": "Proposes setup (crown only, if the \
                             board lets it: Crown proposes setup): crown instructions, tiers, columns and their settings, or a new tag (name and group). \
-                            Opens a hand on this session's ticket and writes nothing: only a \
-                            person's Apply on the board changes them, each theirs to skip. A changed target is held. The answer lists applied, skipped and held changes.",
+                            Opens a hand on this session's ticket and writes nothing: the person \
+                            approves or rejects it whole, with an optional note; only approval \
+                            changes the board. A target changed since blocks approval. \
+                            The answer says approved or rejected.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4108,8 +4108,9 @@ mod tests {
         assert!(serde_json::to_string(hold).unwrap().len() <= MAX_TOOL_BYTES);
     }
 
-    /// T-1573 (R5): `propose_change` is the crown's, behind its switch, and
-    /// says it writes nothing: only the person's Apply does. Its changes
+    /// T-1573 (R5), T-1836: `propose_change` is the crown's, behind its
+    /// switch, and says it writes nothing: the person approves or rejects
+    /// the whole proposal. Its changes
     /// pass to the daemon as sent; the shapes are the crown's `get_ticket
     /// full` and `help`'s, never this definition's.
     #[test]
@@ -4142,11 +4143,15 @@ mod tests {
         for words in [
             "crown only, if the board lets it: Crown proposes setup",
             "writes nothing",
-            "only a person's Apply on the board changes them",
-            "held",
+            "approves or rejects it whole, with an optional note",
+            "only approval changes the board",
+            "approved or rejected",
         ] {
             assert!(description.contains(words), "propose_change says {words:?}");
         }
+        // T-1836: a proposal is decided whole; nothing in it is skipped.
+        assert!(!description.contains("skip"), "{description}");
+        assert!(!CHANGE_SHAPES.contains("why of its own"));
         assert_eq!(tool["inputSchema"]["required"], json!(["reason", "changes", "seen"]));
         assert_eq!(tier_needed_by_tool("propose_change"), Some(AgentTools::Full));
         lint_tool_text(description).unwrap();

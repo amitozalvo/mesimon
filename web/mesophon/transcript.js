@@ -789,7 +789,7 @@ function ProposalOutcomeActions({ store, ticket, hand }) {
   }
   return html`<div class="hand-actions">
     ${undoAvailable && html`<button type="button" class="btn" disabled=${busy || !hand.can_undo_proposal}
-      onClick=${() => store.askProposalUndo(ticket, hand)}>Undo setup</button>`}
+      onClick=${() => store.askProposalUndo(ticket, hand)}>Undo settings</button>`}
     ${hand.can_dismiss_proposal && html`<button type="button" class="btn btn-quiet" disabled=${busy}
       onClick=${() => store.dismissProposal(ticket, hand)}>${undoAvailable ? "Dismiss (ends undo)" : "Dismiss"}</button>`}
   </div>
@@ -807,7 +807,7 @@ function SetupLines({ store, ticket, row }) {
     ? `${count} ${count === 1 ? "change" : "changes"} to this board's setup${decidable && skipped > 0 ? ` · ${skipped} skipped` : ""}`
     : "Changes to this board's setup";
   return html`<p class="chat-hand-setup">${head}</p>
-    <p class="chat-hand-setup">${decidable ? "Nothing changes until you apply." : "Nothing changes until you apply it on the board."}</p>
+    <p class="chat-hand-setup">${decidable ? "Nothing changes until you approve." : "Nothing changes until you approve it on the board."}</p>
     <button type="button" class="chat-hand-lower chat-hand-see" disabled=${!can}
       onClick=${() => store.openProposal(ticket, row.id)}>${decidable ? "Review proposal" : can ? "See the changes" : "See it on the board"}</button>`;
 }

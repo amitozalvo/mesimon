@@ -219,7 +219,7 @@ test("a setup proposal opens a read-only sheet: no Lower, no Apply", gated, asyn
     await page.waitForFunction(() => document.querySelector('.chat-hand[data-hand="p1"]')?.textContent.includes("3 changes"));
     assert.equal(await setup.getByRole("button", { name: /lower/i }).count(), 0, "a proposal is never lowered here");
     assert.equal(await plain.getByRole("button", { name: /lower/i }).count(), 1, "a plain hand keeps its Lower");
-    assert.match(await setup.innerText(), /Nothing changes until you apply it on the board\./);
+    assert.match(await setup.innerText(), /Nothing changes until you approve it on the board\./);
     await setup.getByRole("button", { name: "See the changes" }).tap();
     const dialog = page.locator("#proposal-sheet[open]");
     await dialog.waitFor();

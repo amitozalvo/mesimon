@@ -393,7 +393,11 @@ export function ProposalSheet({ store }) {
   const canDecide = store.canDecideProposal(ticket, sheet);
   const canClarify = store.canClarifyProposal(ticket, sheet);
   const counts = sheet?.counts;
-  const sub = canDecide && counts
+  // A sheet of plain lines (T-1836) is decided whole: no counts to keep.
+  const plain = store.proposalPlain(sheet);
+  const sub = plain
+    ? `${provider}${count ? ` · ${count} ${count === 1 ? "change" : "changes"}` : ""}`
+    : canDecide && counts
     ? [
         provider,
         count ? `${count} ${count === 1 ? "change" : "changes"}` : "",
@@ -427,18 +431,78 @@ export function ProposalSheet({ store }) {
         ${sheet?.why && html`<p class="proposal-why" dir="auto">${sheet.why}</p>`}
         ${!read && html`<p class="proposal-note" role="status">Reading the changes…</p>`}
         ${read?.refused && html`<p class="proposal-note" role="status">${read.refused}</p>`}
-        ${(sheet?.groups || []).map((g, i) => canDecide
+        ${plain ? html`<${PlainProposal} store=${store} shown=${shown} sheet=${sheet} />` : (sheet?.groups || []).map((g, i) => canDecide
           ? html`<${DecidableProposalGroup} key=${store.proposalGroupKey(g, i)} store=${store} shown=${shown} group=${g} index=${i} busy=${busy} />`
           : html`<${ProposalGroup} key=${`${i}:${g.head}`} group=${g} truncated=${!!sheet.diff_truncated} />`)}
-        ${!canDecide && sheet?.diff_truncated && !(sheet.groups || []).some((g) => g.diff?.length) &&
+        ${!plain && !canDecide && sheet?.diff_truncated && !(sheet.groups || []).some((g) => g.diff?.length) &&
           html`<p class="proposal-note">The full diff is on the board.</p>`}
-        ${!canDecide && sheet && html`<p class="proposal-foot">${sheet.read_only_reason || "Apply or reject it on the board."}</p>`}
+        ${!canDecide && sheet && html`<p class="proposal-foot">${sheet.read_only_reason || (plain ? "Approve or reject it on the board." : "Apply or reject it on the board.")}</p>`}
       </div>
-      ${(canDecide || canClarify) && sheet && html`<${ProposalFooter}
+      ${plain && canDecide && html`<${PlainFooter} store=${store} shown=${shown} sheet=${sheet} provider=${provider} busy=${busy} />`}
+      ${!plain && (canDecide || canClarify) && sheet && html`<${ProposalFooter}
         store=${store} shown=${shown} sheet=${sheet} provider=${provider}
         canDecide=${canDecide} canClarify=${canClarify} busy=${busy} />`}
     </div>
   </dialog>`;
+}
+
+// The most diff rows a `CROWN.md` line shows before Show opens it, as on the
+// board (`change_sheet::SHORT_DIFF`).
+const SHORT_DIFF = 8;
+
+// A list item's dash reads as a bullet, so it never reads as a removal.
+const diffText = (t) => t.replace(/^[-*] /, "• ");
+
+// One line per change in the Settings dialog's words, a new column's settings
+// indented under it, a short CROWN.md diff under its line and a long one
+// behind Show, then what the board will do without the person (T-1836).
+function PlainProposal({ store, shown, sheet }) {
+  const truncated = !!sheet.diff_truncated;
+  return html`<ul class="proposal-lines">${sheet.lines.map((l, k) => {
+      const diff = l.diff || [];
+      const long = diff.length > SHORT_DIFF || (l.diff_total || 0) > SHORT_DIFF;
+      const open = !long || store.isProposalLineShown(shown, k);
+      const cls = ["proposal-line", l.indent && "proposal-line-sub", l.head && "proposal-line-head",
+        l.changed && "proposal-line-changed", l.state && !l.changed && "proposal-line-so"].filter(Boolean).join(" ");
+      const change = l.before ? `${l.before} → ${l.after}` : l.after;
+      return html`<li key=${k} class=${cls}>
+        <span class="proposal-line-what" dir="auto">${l.what}${l.indent && change ? ":" : ""}</span>
+        ${change && html`<span class="proposal-line-change" dir="auto">${change}</span>`}
+        ${l.state && html`<span class="proposal-line-state" dir="auto">${l.state}</span>`}
+        ${long && html`<button type="button" class="btn btn-quiet proposal-line-show" aria-expanded=${String(open)}
+          onClick=${() => store.toggleProposalLine(k)}>${open ? "Hide" : "Show"}</button>`}
+        ${diff.length > 0 && open && html`<div class="attention-code proposal-diff proposal-line-diff">${diff.map((d, i) =>
+          html`<div key=${i} class="proposal-diff-row" data-mark=${d.mark}>
+            <span class="proposal-diff-mark">${d.mark}</span><span class="proposal-diff-text" dir="auto">${diffText(d.text)}</span>
+          </div>`)}</div>`}
+        ${diff.length > 0 && open && (truncated || diff.length < (l.diff_total || 0)) &&
+          html`<p class="proposal-note proposal-line-more">The whole diff is on the board.</p>`}
+      </li>`;
+    })}</ul>
+    ${(sheet.notes || []).map((n, i) => html`<p key=${i} class="proposal-line-note" dir="auto">${n}</p>`)}`;
+}
+
+// One optional note, sent with whichever answer is chosen, then Approve and
+// Reject. Approve is off, with one sentence, when the board moved since.
+function PlainFooter({ store, shown, sheet, provider, busy }) {
+  const { open } = shown;
+  return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
+      const field = document.activeElement;
+      if (e.target.closest("button") && field?.matches("input,textarea") &&
+          e.currentTarget.contains(field)) e.preventDefault();
+    }}>
+    ${open.error && html`<p class="compose-error proposal-error" role="alert">${open.error}</p>`}
+    ${sheet.blocked && html`<p class="proposal-blocked" role="status" dir="auto">${sheet.blocked}</p>`}
+    <label class="field proposal-note-field"><span>Note to ${provider} (optional), sent with your answer</span>
+      <input type="text" maxlength="512" autocomplete="off" dir="auto" value=${open.notes.apply} disabled=${busy}
+        onInput=${(e) => store.setProposalNote("apply", e.currentTarget.value)} /></label>
+    <div class="proposal-action-row">
+      <button type="button" class="btn btn-pri" disabled=${busy || !!sheet.blocked}
+        onClick=${() => store.submitProposalApply()}>Approve</button>
+      <button type="button" class="btn" disabled=${busy}
+        onClick=${() => store.submitProposalReject()}>Reject</button>
+    </div>
+  </footer>`;
 }
 
 const Impact = ({ words }) => words?.length > 0 && html`<span class="proposal-impact">${words.join(" · ")}</span>`;

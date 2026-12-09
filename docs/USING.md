@@ -679,31 +679,27 @@ While the row is off, the crown is refused in words that name it.
 **Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to crown
 instructions (the board's and the machine's `CROWN.md`), agent tiers, columns and their settings.
 It can also propose adding a tag by name and group. A proposal opens a hand on the crown's own ticket
-and writes nothing. You keep or skip each change, ask the crown about it, reject it, or apply
-it at the computer that holds it; a change whose target moved since the crown proposed it is
-held, never written over yours. The crown is then told what was applied, skipped and held.
-Taking the crown off its ticket withdraws its open proposals. While the row is off, the crown is
-refused in words that name it.
+and writes nothing. You approve or reject it whole, with an optional note, at the computer that
+holds it; only approval changes the board, and the crown is told which you chose. A target that
+changed since the crown proposed it is never written over yours: the proposal cannot be approved,
+and the crown can propose again. Taking the crown off its ticket withdraws its open proposals.
+While the row is off, the crown is refused in words that name it.
 
-On the crown's ticket page, Enter on the proposal's NEEDS YOU row unfolds it in place: its
-changes in groups (a column, a tier, a default, a new tag, a `CROWN.md`), each a tick, then Apply, Reject
-and `Clarify…`. Enter opens or closes a group; Space keeps or skips a change or a whole group,
-and a change that leans on a skipped one (a rule sending tickets to a new column) says so at
-once. Each change says what it does in the words of the dialog that sets it, the crown's reason
-beside it in quotes, and its weight in the needs-you colour: `crown rules`, `acts by itself`,
-`gate off`, `removes`, `every board`, `new default`, `shared`. A `CROWN.md` change is a diff, and
-Apply opens it first until its last line has been on screen; whenever a kept change carries a
-word, the first Enter on Apply names them and the second applies. `n` on Apply or Reject adds a
-line for the crown. A proposal whose body is on another of your computers is drawn faded, counts
-in no needs-you there, and says to apply it where it was proposed.
+On the crown's ticket page, Enter on the proposal's NEEDS YOU row unfolds it in place: one line
+per change in the words of the dialog that sets it (a new column's settings indented under it,
+a setting as `before → after`), a `CROWN.md` change as its diff under its line (a diff longer
+than eight lines opens on Enter), then one sentence for what the board will do without asking
+you once approved (merging, moving tickets), then Approve and Reject. The cursor opens on the
+first change, where Enter does nothing, so Approve is always pressed on purpose. `n` writes a
+note from any row; it goes with whichever answer you choose. A line whose target changed since
+says what is there now, and Approve says why it is off. A proposal whose body is on another of
+your computers is drawn faded, counts in no needs-you there, and says to answer it where it was
+proposed.
 
-`e` on a `CROWN.md` change opens the file's own editor holding the crown's proposed text (up to 16 KiB).
-When the original was truncated inline, the sheet shows deletions from the full file and `e`
-opens that full current file so you can edit its tail. Saved as the crown wrote it, the change is already done; saved with your own words,
-the change is skipped so the rest can still be applied. Once applied, the hand says `u undo`:
-the first `u` asks, the second puts back each change from what it replaced and tells the crown.
-A change you edited since is left as it is and named. The undo is one step, while the hand is
-open. It cannot bring back a ticket's pick of a removed tier, or another column's rule that
+Once approved, the hand says `u undo settings`: the first `u` asks, the second puts back each
+setting from what it replaced and tells the crown. It cannot undo what the board did since (a
+merge, a move). A change you edited since is left as it is and named. The undo is one step, while
+the hand is open. It cannot bring back a ticket's pick of a removed tier, or another column's rule that
 pointed at a removed column. While a proposal is open, the `CROWN.md` it changes reads `proposed`
 on the rail, and the TIERS list and the COLUMN dialog say `change proposed` on what it would change.
 

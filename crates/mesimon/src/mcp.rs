@@ -486,8 +486,8 @@ fn render(resp: Response) -> Value {
                 "revision": revision,
                 "status": status,
                 "changes": changes,
-                "detail": "A hand on this ticket. Nothing is written until the person applies; \
-                           what was applied, skipped or held arrives as its answer.",
+                "detail": "A hand on this ticket. Nothing is written unless the person approves; \
+                           approved or rejected arrives as its answer.",
             });
             if !already.is_empty() {
                 body["already"] = json!(already);

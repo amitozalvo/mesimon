@@ -5382,7 +5382,6 @@ fn a_proposal_s_hand_reaches_a_sibling_without_its_body_e34_e35() {
     for r in [
         b.d.apply_proposal(crown, &id, 1, "d", vec!["k".into()], None, op),
         b.d.reject_proposal(crown, &id, 1, None, op),
-        b.d.set_proposal_skips(crown, &id, 1, vec![]),
         b.d.read_proposal(crown, &id),
     ] {
         match r {

@@ -4,16 +4,15 @@
 
   NEEDS YOU                                                                  0
 
-  ! Add a QA tag                                                applied 1 of 1
+  ! Add a QA tag                                                      approved
 
   PREVIEW
 
- ▎ ! claude raised a hand  >1y ∙ applied 1 of 1                          u undo
+ ▎ ! claude raised a hand  >1y ∙ approved                       u undo settings
  ▎ Add a QA tag
  ▎ Mark tickets that need a check.
- ╰─▸ You applied it  >1y
-     Applied 1 of 1.
-     applied: tag QA in group 2
+ ╰─▸ You approved it  >1y
+     Approved: Add a QA tag. Applied its one change.
 
 
 
@@ -21,4 +20,5 @@
 
 
 
- jk select row ∙ u undo setup ∙ r rename ∙ d delete                      ? keys
+
+ jk select row ∙ u undo settings ∙ r rename ∙ d delete                   ? keys

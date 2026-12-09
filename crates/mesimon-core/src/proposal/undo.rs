@@ -416,7 +416,6 @@ pub fn undo(
         reason: format!("Undo: {}", p.reason),
         why: String::new(),
         changes,
-        skipped: Vec::new(),
     };
     out
 }

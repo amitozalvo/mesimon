@@ -12,13 +12,13 @@
  ▎ Add a QA tag
  ▎ Mark tickets that need a check.
  ▎
- ▎ ❯ [x] 1  New tag QA ∙ group 2
- ▎       [x] Group 2                 absent → QA
- ▎       does    offered where a ticket picks its tags
+ ▎ ❯ New tag QA  in group 2
  ▎
- ▎   Apply 1 change
+ ▎   Approve
  ▎   Reject
- ▎
- ▎   Clarify…  ask claude a question first                         shift+enter
 
- CHANGE  ↑↓ move ∙ enter close ∙ space skip ∙ shift+enter ask agent      ? keys
+
+
+
+
+ CHANGE  ↑↓ move ∙ n note ∙ esc close                                    ? keys

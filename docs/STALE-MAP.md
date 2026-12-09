@@ -62427,3 +62427,40 @@ under the variable, and the board straight away without it.
 
 **Refuted.** The ticket's `--animate` launch flag: the person changed it to the environment
 variable before any flag was written.
+## A setup proposal is approved or rejected whole, one line per change (T-1836, 2026-12-09, the person: "very unintuitive. too verbose and causes confusion... proposal is either approve / reject (note possible)")
+
+**What changed.** A crown's `propose_change` sheet is one line per change in the Settings
+dialog's words (`proposal::lines`, core `proposal/plain.rs`), drawn the same on the board and on
+the phone: a new column is one line with its place (`between REVIEW and DONE`) and its settings
+indented under it, two or more settings on one place get a heading, a move setting reads `stays`
+/ `moves to X`, a `CROWN.md` is "claude's rules for this board" with `CROWN.md ∙ N lines added`
+and its diff under it (no hunk heads, no line numbers, a list item's dash drawn `•`), at most
+eight rows inline and a longer one behind Enter / Show. Under the lines, plain sentences
+(`proposal::notes`): what the board will do without the person once approved ("After approving,
+QA merges branches and moves tickets to DONE without asking you."), mode widening, gates removed,
+every board, shared. Then one optional note and Approve / Reject. Approve sends every key in one
+press; a change whose target moved since says what is there now and Approve is off with one
+sentence (`proposal::blocked`), Reject still goes. The crown hears "Approved: {reason}. Applied all
+N changes." or "Rejected: {reason}. Nothing changed." The undo is the same one step, renamed
+`u undo settings` / "Undo settings" because it cannot undo a merge the board made since.
+
+**Removed.** Skips (`Proposal.skipped` dropped; an older file's skips are read and ignored), keep
+ticks, groups, the read-the-diff-first gate, the armed second Enter and its impact words,
+`Clarify…` on a change hand, `e` edit-it-yourself, and the per-change `why` in `CHANGE_SHAPES`.
+`SetProposalSkips`, the page's `proposal_skips` and a clarify on a change hand are refused with
+`WHOLE` ("a proposal is approved or rejected whole, with an optional note"); an `ApplyProposal`
+whose `keep` leaves a key out is refused the same way. `CHANGE_CLARIFY_TAIL` stays for a question
+a build before T-1836 already took.
+
+**Wire.** No new feature flag. `ProposalSheet` gained `lines`, `notes` and `blocked` (serde
+default, skipped when empty); each `CROWN.md` line carries `key`, `doc_rev` and `diff_total` so
+`ProposalDiff` still pages a diff the 48 KB trimmer cut. An older page gets `groups` built from the
+lines (no toggles, `unread_diff` false, `arms` false, `can_clarify` false, `keep` every key), so it
+applies whole. A new page on an older host sees no `lines` and keeps its group sheet.
+
+**Refuted.** Keeping Clarify beside Approve/Reject: a note on Reject is the question back, and a
+third answer was the confusion the person named. Dropping Undo: a one-press Approve is safe only
+because Undo exists. Hiding every `CROWN.md` diff behind Show: a three-line rule change is the
+proposal, so a short one is drawn whole. The cursor opening on Approve: it opens on the first
+change, where Enter does nothing, and stays on the note row once a note is attached, so Approve is
+always pressed on purpose.

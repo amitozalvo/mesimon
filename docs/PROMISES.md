@@ -61,8 +61,8 @@ Samples agents* lets it (on by default), each edit checked against the ticket
 as the agent last read it and lit on the card as it happens. Where *Settings › Crown ›
 Proposes setup* lets it (on by default), the crown may also propose changes to the crown
 instructions, the agent tiers, the columns and their settings, and new tags: a proposal writes nothing,
-and only your Apply on the board or in Remote Control — executed on the computer that holds the crowned
-ticket — writes the changes you keep, each checked then against what is on disk. Starts are capped by a per-board budget
+and only your Approve on the board or in Remote Control — executed on the computer that holds the crowned
+ticket — writes its changes, each checked then against what is on disk. Starts are capped by a per-board budget
 (Settings › Crown, three by default). A watch lets the crown park your agent once it is
 eligible to sleep.
 
@@ -105,7 +105,7 @@ What the tools can and cannot do is in
 
 | Path | What |
 |---|---|
-| `<repo>/.mesimon/` | Your board: columns, tickets, optional user-authored `CROWN.md` instructions (created only if you write or accept one or apply a change your crown proposed, or, on a board shared with sharing on, written there when another of your own linked computers of the board's seat saved one: it syncs among those computers alone, never to a teammate), durable content-import receipts/staging under `board/imports/`, and your crown's proposed setup changes under `board/proposals/`, each with what your Apply replaced. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
+| `<repo>/.mesimon/` | Your board: columns, tickets, optional user-authored `CROWN.md` instructions (created only if you write or accept one or apply a change your crown proposed, or, on a board shared with sharing on, written there when another of your own linked computers of the board's seat saved one: it syncs among those computers alone, never to a teammate), durable content-import receipts/staging under `board/imports/`, and your crown's proposed setup changes under `board/proposals/`, each with what your approval replaced. Excluded via `$GIT_DIR/info/exclude`, never `.gitignore`. |
 | `$GIT_DIR/info/exclude` | One line, so `.mesimon/` does not show up in `git status`. |
 | `~/.local/state/mesimon/<project key>/` | Sessions, worktrees, hook settings, provider launch settings (including each agy session's `agy/<session>/` folder and `agy/<session>.json`), normalized previews, logs, the token counts behind each ticket's estimated cost, the private tmux server's conf, and read-only copies of the agy artifacts you open from a ticket's note (`open/`), each replaced when you open it again. (Its socket is in the runtime dir below.) |
 | `~/.local/state/mesimon/CROWN.md` | Optional machine-wide crown instructions, written (`0600`) only when you accept the starter template, save it yourself in Mesimon or apply a change your crown proposed. |

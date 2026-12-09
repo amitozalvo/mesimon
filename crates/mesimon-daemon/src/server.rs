@@ -4812,10 +4812,8 @@ impl Daemon {
             Command::ReadProposal { ticket, hand } if matches!(env.principal, Principal::Local) => {
                 self.read_proposal(ticket, &hand)
             }
-            Command::SetProposalSkips { ticket, hand, revision, skipped }
-                if matches!(env.principal, Principal::Local) =>
-            {
-                self.set_proposal_skips(ticket, &hand, revision, skipped)
+            Command::SetProposalSkips { .. } if matches!(env.principal, Principal::Local) => {
+                self.set_proposal_skips()
             }
             Command::ApplyProposal { ticket, hand, revision, digest, keep, note, operation }
                 if matches!(env.principal, Principal::Local) =>

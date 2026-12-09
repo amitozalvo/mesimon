@@ -1635,6 +1635,21 @@ export class Store {
     if (!group?.unread_diff) return true;
     return !!shown?.open?.readDiffs?.has(this.proposalDiffSig(shown, group));
   }
+  // A sheet of plain lines (T-1836): a host that sends them decides a
+  // proposal whole, with one note; an older host sends groups alone.
+  proposalPlain(sheet) {
+    return Array.isArray(sheet?.lines) && sheet.lines.length > 0;
+  }
+  isProposalLineShown(shown, k) {
+    return !!shown?.open?.shownLines?.has(k);
+  }
+  toggleProposalLine(k) {
+    const open = this.proposalOpen;
+    if (!open) return;
+    open.shownLines ||= new Set();
+    if (!open.shownLines.delete(k)) open.shownLines.add(k);
+    this.emit();
+  }
   firstUnreadProposalGroup(shown) {
     const groups = shown?.read?.sheet?.groups || [];
     for (let i = 0; i < groups.length; i++) {
@@ -1889,6 +1904,7 @@ export class Store {
     const conn = shown && this.proposalDecisionConnection(shown.ticket);
     const board = this.active?.pin.board;
     if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
+    if (this.proposalPlain(sheet) && sheet.blocked) return;
     if (this.firstUnreadProposalGroup(shown)) return;
     if ((sheet.counts?.applied ?? 0) === 0 || (sheet.counts?.refused ?? 0) > 0) return;
     const open = shown.open;
@@ -1967,8 +1983,10 @@ export class Store {
     const board = this.active?.pin.board;
     if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canDecideProposal(shown.ticket, sheet)) return;
     const open = shown.open;
-    const rawNote = open.notes.reject.trim();
-    const note = rawNote ? open.notes.reject.trim() : undefined;
+    // A plain sheet's one note goes with either answer (T-1836).
+    const which = this.proposalPlain(sheet) ? "apply" : "reject";
+    const rawNote = open.notes[which].trim();
+    const note = rawNote || undefined;
     if (note && new TextEncoder().encode(note).length > 512) {
       open.error = "Shorten the note to 512 bytes.";
       this.emit();
@@ -2122,7 +2140,7 @@ export class Store {
         this.refresh();
         this.loadNotes();
       } else {
-        st.error = reply.message || "Could not undo setup.";
+        st.error = reply.message || "Could not undo settings.";
         this.refresh();
       }
       this.emit();

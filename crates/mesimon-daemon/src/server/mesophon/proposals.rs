@@ -2,7 +2,7 @@
 //! terminal-outcome dismissal on the holding writer (T-1755).
 use super::decisions::{refused, HandAuthority};
 use super::*;
-use crate::server::proposals::{ELSEWHERE, UNDO_ELSEWHERE};
+use crate::server::proposals::{ELSEWHERE, UNDO_ELSEWHERE, WHOLE};
 use mesimon_core::person_hand::{is_change, OpenHand, PairedHandOrigin};
 use ulid::Ulid;
 use uuid::Uuid;
@@ -153,35 +153,15 @@ impl Daemon {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn control_proposal_skips(
-        &mut self,
-        by: &Principal,
-        ticket: &str,
-        hand: &str,
-        revision: u64,
-        digest: &str,
-        expected_skipped: &[String],
-        target: &api::ProposalSkipTarget,
-        skip: bool,
-    ) -> (Reply, Option<usize>) {
-        let (id, _) = match self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
-            Ok(ok) => ok,
-            Err(reply) => return (reply, None),
-        };
-        match self.toggle_proposal_skip_as(
-            by,
-            id,
-            hand,
-            revision,
-            digest,
-            expected_skipped,
-            target,
-            skip,
-        ) {
-            Response::Ok => self.control_proposal(by, &id.to_string(), hand),
-            Response::Err { message } => (refused(message), None),
-            _ => (refused("Could not save skips"), None),
+    /// A page's skip toggle (T-1755): refused since T-1836, after the
+    /// same gate, so an older page hears why in words.
+    pub(super) fn control_proposal_skips(&mut self, by: &Principal, ticket: &str) -> Reply {
+        if let Err(reply) = self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
+            return reply;
+        }
+        match self.set_proposal_skips() {
+            Response::Err { message } => refused(message),
+            _ => refused(WHOLE),
         }
     }
 

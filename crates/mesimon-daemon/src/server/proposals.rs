@@ -3,11 +3,11 @@
 //! The crown's `propose_change` opens a hand of kind `change` on its own
 //! ticket and writes the proposal's body to `.mesimon/board/proposals/<hand
 //! id>.json` (`store::proposals`); nothing of the board moves. The person
-//! skips, applies or rejects it at this machine (`Action::ApplySetup`): an
-//! Apply reads every target afresh, lays the kept changes on a clone with
-//! `proposal::plan` (the functions a person's own edits call) and writes
-//! what stands, each write checked, before the crown is told what was
-//! applied, skipped and held through the hand's ordinary answer road.
+//! approves or rejects it whole at this machine (`Action::ApplySetup`,
+//! T-1836): an Approve reads every target afresh, lays every change on a
+//! clone with `proposal::plan` (the functions a person's own edits call)
+//! and writes it only if all of it stands, each write checked, before the
+//! crown is told through the hand's ordinary answer road.
 
 use super::person_hands::answers::{error, revise};
 use super::*;
@@ -19,7 +19,7 @@ use mesimon_core::person_hand::{
 };
 use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
 use mesimon_core::structure::Parts;
-use mesimon_core::tier::{MachineTiers, TierScope};
+use mesimon_core::tier::MachineTiers;
 use serde_json::{json, Map, Value};
 use ulid::Ulid;
 use uuid::Uuid;
@@ -33,7 +33,7 @@ pub(super) const PROPOSES_OFF: &str =
     "Settings → Crown → Proposes setup is off; a person turns it on, or makes the change";
 
 /// Where the body is on another of the person's computers (E34).
-pub(super) const ELSEWHERE: &str = "this proposal is on another computer: apply it there";
+pub(super) const ELSEWHERE: &str = "this proposal is on another computer: answer it there";
 
 /// Where the body of an applied proposal is on another computer (D14).
 pub(super) const UNDO_ELSEWHERE: &str = "this proposal is on another computer: undo it there";
@@ -51,6 +51,10 @@ enum ProposalAccess {
     Read,
     Dismiss,
 }
+
+/// A proposal is decided whole (T-1836): what a skip or a question back on
+/// one is told.
+pub(super) const WHOLE: &str = "a proposal is approved or rejected whole, with an optional note";
 
 /// A proposal that moved between the screen's draw and the press (E23).
 pub(super) const CHANGED: &str = "this proposal changed since it was shown ∙ look again";
@@ -323,11 +327,11 @@ impl Daemon {
                 }
                 let new = if same_proposal(&old.proposal, &body) {
                     // The same changes: the stored body stays, its minted
-                    // tier ids and the person's skips with it.
+                    // tier ids with it.
                     body = old.proposal.clone();
                     Vec::new()
                 } else {
-                    proposal::renew(&old.proposal, &mut body)
+                    proposal::renew(&old.proposal, &body)
                 };
                 let idx = revise(&mut hands, idx, now);
                 previous = Some(old);
@@ -559,127 +563,10 @@ impl Daemon {
         }
     }
 
-    /// `SetProposalSkips`: the person's skips, kept with the proposal.
-    pub(super) fn set_proposal_skips(
-        &mut self,
-        ticket: Ulid,
-        hand: &str,
-        revision: u64,
-        skipped: Vec<String>,
-    ) -> Response {
-        self.set_proposal_skips_checked(&Principal::Local, ticket, hand, revision, None, None, skipped)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn set_proposal_skips_checked(
-        &mut self,
-        by: &Principal,
-        ticket: Ulid,
-        hand: &str,
-        revision: u64,
-        expected_digest: Option<&str>,
-        expected_skipped: Option<&[String]>,
-        skipped: Vec<String>,
-    ) -> Response {
-        let (hands, idx, mut file) =
-            match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review) {
-                Ok(x) => x,
-                Err(message) => return error(message),
-            };
-        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
-            return error(message);
-        }
-        if expected_digest.is_some_and(|d| file.proposal.digest() != d) {
-            return error(CHANGED);
-        }
-        if expected_skipped.is_some_and(|s| file.proposal.skipped != s) {
-            return error(CHANGED);
-        }
-        let keys = file.proposal.keys();
-        if let Some(k) = skipped.iter().find(|k| !keys.contains(k)) {
-            return error(format!("no change {k} in this proposal"));
-        }
-        let mut next: Vec<String> = Vec::new();
-        for k in skipped {
-            if !next.contains(&k) {
-                next.push(k);
-            }
-        }
-        if next == file.proposal.skipped {
-            return Response::Ok;
-        }
-        file.proposal.skipped = next;
-        if let Err(e) = files::write(&self.paths, &file) {
-            return error(format!("the proposal could not be saved: {e:#}"));
-        }
-        if !matches!(by, Principal::Local) {
-            self.feed.board(by.actor(), "set_proposal_skips", Some(ticket));
-        }
-        self.broadcast();
-        Response::Ok
-    }
-
-    /// Toggle one group or row's skip state on the holder using the shared
-    /// parent-aware toggle rule (T-1755).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn toggle_proposal_skip_as(
-        &mut self,
-        by: &Principal,
-        ticket: Ulid,
-        hand: &str,
-        revision: u64,
-        digest: &str,
-        expected_skipped: &[String],
-        target: &mesimon_core::mesophon::ProposalSkipTarget,
-        skip: bool,
-    ) -> Response {
-        self.refresh_setup();
-        let (hands, idx, file) =
-            match self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review) {
-                Ok(x) => x,
-                Err(message) => return error(message),
-            };
-        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
-            return error(message);
-        }
-        let p = &file.proposal;
-        if p.digest() != digest || p.skipped != expected_skipped {
-            return error(CHANGED);
-        }
-        let groups = proposal::groups(p);
-        let reach: Vec<usize> = match target {
-            mesimon_core::mesophon::ProposalSkipTarget::Group { group } => {
-                let Some(g) = groups.get(*group) else {
-                    return error("no such group in this proposal");
-                };
-                g.changes.clone()
-            }
-            mesimon_core::mesophon::ProposalSkipTarget::Row { key } => {
-                let keys = p.keys();
-                let Some(i) = keys.iter().position(|k| k == key) else {
-                    return error(format!("no change {key} in this proposal"));
-                };
-                vec![i]
-            }
-        };
-        let w = self.proposal_world();
-        let pending = vec![false; p.changes.len()];
-        let keep = proposal::keep_flags(p, &w, &pending);
-        let plan = proposal::plan(p, &keep, &w);
-        let Some(next_skipped) =
-            proposal::toggle_skips(p, &plan, &w, &pending, &reach, Some(skip))
-        else {
-            return error("that change cannot be toggled as it stands");
-        };
-        self.set_proposal_skips_checked(
-            by,
-            ticket,
-            hand,
-            revision,
-            Some(digest),
-            Some(expected_skipped),
-            next_skipped,
-        )
+    /// `SetProposalSkips` and the page's skip toggle: refused since T-1836,
+    /// a proposal is approved or rejected whole.
+    pub(super) fn set_proposal_skips(&mut self) -> Response {
+        error(WHOLE)
     }
 
     /// Where the crown that proposed hears the answer: its conversation,
@@ -819,7 +706,7 @@ impl Daemon {
             revision,
             applied: Vec::new(),
             written: None,
-            text: proposal::REJECTED.into(),
+            text: proposal::rejected(&file.proposal),
         });
         if let Err(e) = files::write(&self.paths, &file) {
             return error(format!("the proposal could not be saved: {e:#}"));
@@ -830,7 +717,7 @@ impl Daemon {
             idx,
             paired,
             "rejected",
-            proposal::REJECTED.into(),
+            proposal::rejected(&file.proposal),
             note,
             operation,
             request,
@@ -916,33 +803,19 @@ impl Daemon {
         if let Some(k) = keep.iter().find(|k| !keys.contains(k)) {
             return error(format!("no change {k} in this proposal"));
         }
-        if keep.iter().any(|k| p.skipped.contains(k)) {
-            return error(CHANGED);
+        // Approved whole (T-1836): every change, as the screen listed them.
+        if keys.iter().any(|k| !keep.contains(k)) {
+            return error(WHOLE);
         }
-        if keep.is_empty() {
-            return error("no change is kept: reject the proposal instead");
-        }
-        let kept: Vec<bool> = keys.iter().map(|k| keep.contains(k)).collect();
+        let kept = proposal::kept(&p);
         self.refresh_setup();
         let shared = self.team_setup_proposal("columns").unwrap_or(false);
         let world = self.proposal_world();
         if let Some(want_stamp) = expected_review_stamp {
-            let pending = vec![false; p.changes.len()];
-            let sheet_keep = proposal::keep_flags(&p, &world, &pending);
-            let sheet_plan = proposal::plan(&p, &sheet_keep, &world);
-            let lands: Vec<bool> =
-                (0..p.changes.len()).map(|i| proposal::verdict_lands(&sheet_plan, i)).collect();
-            let impacts: Vec<mesimon_core::mesophon::ProposalImpact> =
-                proposal::plan_impacts(&p, &lands, &world, shared)
-                    .into_iter()
-                    .map(|(word, detail)| mesimon_core::mesophon::ProposalImpact {
-                        word: word.to_string(),
-                        detail: mesimon_core::text::scrub_text(&detail),
-                    })
-                    .collect();
-            let actual_stamp =
-                compute_review_stamp(revision, digest, &p, &sheet_plan, &world, &impacts);
-            if actual_stamp != want_stamp || kept != sheet_keep {
+            let sheet_plan = proposal::plan(&p, &kept, &world);
+            let notes = proposal::notes(&p, &world, shared);
+            let actual_stamp = compute_review_stamp(revision, digest, &p, &sheet_plan, &world, &notes);
+            if actual_stamp != want_stamp {
                 return error(CHANGED);
             }
         }
@@ -1391,13 +1264,19 @@ impl Daemon {
     /// question back about a proposal, the proposal quoted from its file
     /// (`proposal::quote`), the person's skips included (E47).
     pub(super) fn hand_answer_words(&self, h: &OpenHand, r: &HandResponse) -> String {
-        if is_change(h) && r.kind == "clarify" {
-            if let Ok(f) = files::read(&self.paths, &h.id) {
-                let quoted = proposal::quote(&f.proposal, &h.id, r.revision);
-                return person_hand::compose_change(r, &quoted);
-            }
-        }
         person_hand::compose_answer(h, r)
+    }
+
+    /// The crown's provider word, as the sheet names it ("claude's rules").
+    pub(super) fn proposer_word(&self, h: &OpenHand) -> &'static str {
+        match self.board.sessions.iter().find(|s| person_hand::is_author(&h.by, s.id)) {
+            Some(s) => match s.kind {
+                SessionKind::Codex => "codex",
+                SessionKind::Agy => "agy",
+                SessionKind::Claude | SessionKind::Bash => "claude",
+            },
+            None => "the crown",
+        }
     }
 }
 
@@ -1411,47 +1290,19 @@ fn status_word(s: proposal::Status) -> String {
     }
 }
 
-fn scope_word(scope: TierScope) -> &'static str {
-    match scope {
-        TierScope::Board => "this board",
-        TierScope::Machine => "every board",
-    }
-}
-
-fn words(impact: &[proposal::Impact]) -> Vec<String> {
-    impact.iter().map(|i| i.word().to_string()).collect()
-}
-
-/// A group's head as the phone's sheet reads it (P2): what the group
-/// changes, never the crown's words for it.
-fn group_head(p: &Proposal, first: usize, w: &World<'_>) -> String {
-    let Some(c) = p.changes.get(first) else { return String::new() };
-    match &c.op {
-        Op::CrownDoc { scope, text } => {
-            let name = match scope {
-                CrownScope::Board => "Board CROWN.md",
-                CrownScope::Global => "Global CROWN.md",
-            };
-            let (added, gone) = proposal::diff_counts(w.doc(*scope).text, text);
-            format!("{name} ∙ +{added} −{gone}")
-        }
-        Op::NewTier { scope, tier } => format!("New tier {} ∙ {}", tier.name, scope_word(*scope)),
-        Op::TierField { scope, .. } | Op::RemoveTier { scope, .. } => {
-            let name = proposal::row(p, first, w).label;
-            let name = match &c.op {
-                Op::TierField { name: was, .. } if !was.is_empty() => was.clone(),
-                _ => name,
-            };
-            format!("Tier {name} ∙ {}", scope_word(*scope))
-        }
-        Op::DefaultTier { scope, .. } => format!("Default tier ∙ {}", scope_word(*scope)),
-        Op::NewTag { name, group } => format!("New tag {name} ∙ group {group}"),
-        Op::NewColumn { .. } => format!("New column {}", proposal::shown(p, &ColRef::Made(first))),
-        _ => match proposal::target(p, first) {
-            Some(proposal::Target::Column(r)) => proposal::shown(p, &r),
-            _ => String::new(),
-        },
-    }
+/// A `CROWN.md` change's diff as the sheet's line carries it and the diff
+/// pages read it (T-1836): one line of context, no hunk heads, no line
+/// numbers, every text scrubbed.
+fn line_diff(p: &Proposal, i: usize, w: &World<'_>) -> Vec<mesimon_core::mesophon::SheetDiffRow> {
+    proposal::doc_diff(p, i, w, 4096, 1)
+        .into_iter()
+        .filter(|r| r.mark != proposal::Mark::Hunk)
+        .map(|r| mesimon_core::mesophon::SheetDiffRow {
+            mark: r.mark.glyph().to_string(),
+            line: None,
+            text: mesimon_core::text::scrub_text(&r.text),
+        })
+        .collect()
 }
 
 fn compute_review_stamp(
@@ -1460,7 +1311,7 @@ fn compute_review_stamp(
     p: &Proposal,
     plan: &Plan,
     w: &World<'_>,
-    impacts: &[mesimon_core::mesophon::ProposalImpact],
+    notes: &[String],
 ) -> String {
     let mut buf = Vec::new();
     let push = |buf: &mut Vec<u8>, s: &str| {
@@ -1469,10 +1320,6 @@ fn compute_review_stamp(
     };
     buf.extend_from_slice(&revision.to_le_bytes());
     push(&mut buf, digest);
-    buf.extend_from_slice(&(p.skipped.len() as u64).to_le_bytes());
-    for k in &p.skipped {
-        push(&mut buf, k);
-    }
     for i in 0..p.changes.len() {
         let st = status_word(proposal::status(p, i, w));
         push(&mut buf, &st);
@@ -1492,17 +1339,16 @@ fn compute_review_stamp(
             buf.extend_from_slice(&doc.bytes.to_le_bytes());
         }
     }
-    buf.extend_from_slice(&(impacts.len() as u64).to_le_bytes());
-    for imp in impacts {
-        push(&mut buf, &imp.word);
-        push(&mut buf, &imp.detail);
+    buf.extend_from_slice(&(notes.len() as u64).to_le_bytes());
+    for n in notes {
+        push(&mut buf, n);
     }
     format!("{:016x}", mesimon_core::text::fnv1a(buf))
 }
 
 impl Daemon {
-    /// Whether any live local proposal on `ticket` has an unskipped,
-    /// not-already-so change targeting `scope`'s `CROWN.md` (T-1573 S5, T-1755).
+    /// Whether any live local proposal on `ticket` has a not-already-so
+    /// change targeting `scope`'s `CROWN.md` (T-1573 S5, T-1755).
     pub(super) fn crown_doc_proposed(&self, ticket: Ulid, scope: CrownScope) -> bool {
         if !self.board.is_crowned(ticket) || !self.holds_hand_ticket(ticket) {
             return false;
@@ -1518,9 +1364,7 @@ impl Daemon {
             };
             let p = &file.proposal;
             for i in 0..p.changes.len() {
-                if p.is_skipped(i)
-                    || matches!(proposal::status(p, i, &w), proposal::Status::AlreadySo)
-                {
+                if matches!(proposal::status(p, i, &w), proposal::Status::AlreadySo) {
                     continue;
                 }
                 if matches!(p.changes[i].op, Op::CrownDoc { scope: s, .. } if s == scope) {
@@ -1529,15 +1373,6 @@ impl Daemon {
             }
         }
         false
-    }
-
-    pub(super) fn paired_proposal_clarifiable(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        live(h)
-            && matches!(h.status.as_str(), "" | "open")
-            && self.team_viewer_refusal().is_none()
-            && self.holds_hand_ticket(ticket)
-            && self.paired_hand_asker(ticket, h).is_some()
-            && self.open_proposal(ticket, &h.id, None, ProposalAccess::Review).is_ok()
     }
 
     /// Read one 48 KiB-bounded page of a `CROWN.md` diff on an open setup
@@ -1553,8 +1388,7 @@ impl Daemon {
         key: &str,
         offset: usize,
     ) -> Result<mesimon_core::mesophon::Reply, String> {
-        use mesimon_core::mesophon::{Reply, SheetDiffRow};
-        use mesimon_core::text::scrub_text;
+        use mesimon_core::mesophon::Reply;
         self.refresh_setup();
         let (_, _, file) =
             self.open_proposal(ticket, hand, Some(revision), ProposalAccess::Review)?;
@@ -1573,14 +1407,7 @@ impl Daemon {
         if stamp_of(w.doc(scope).rev) != doc_rev {
             return Err(CHANGED.into());
         }
-        let all: Vec<SheetDiffRow> = proposal::doc_diff(p, i, &w, 4096, 3)
-            .into_iter()
-            .map(|r| SheetDiffRow {
-                mark: r.mark.glyph().to_string(),
-                line: r.line,
-                text: scrub_text(&r.text),
-            })
-            .collect();
+        let all = line_diff(p, i, &w);
         let total = all.len();
         if offset > total || (offset == total && total > 0) {
             return Err("invalid diff page offset".into());
@@ -1608,9 +1435,11 @@ impl Daemon {
         })
     }
 
-    /// A proposal as the owner's phone reads it (T-1573 S4, T-1755): every
-    /// change grouped by its target, with the impact words, status, stable row
-    /// keys, toggles and review stamp read against the board and documents now.
+    /// A proposal as the owner's phone reads it (T-1573 S4, T-1755, T-1836):
+    /// its lines in the Settings dialog's words, the grey sentences, why
+    /// Approve is off if it is, and the review stamp, read against the board
+    /// and documents now. `groups` repeats the lines for a page from before
+    /// T-1836, with nothing in them to skip, read or confirm.
     pub(super) fn proposal_sheet_for(
         &mut self,
         by: &Principal,
@@ -1618,38 +1447,35 @@ impl Daemon {
         hand: &str,
     ) -> Result<(u64, mesimon_core::mesophon::ProposalSheet), String> {
         use mesimon_core::mesophon::{
-            ProposalCounts, ProposalImpact, ProposalSheet, SheetDiffRow, SheetGroup, SheetRow,
+            ProposalCounts, ProposalSheet, SheetGroup, SheetLine, SheetRow,
         };
         use mesimon_core::text::scrub_text;
         self.refresh_setup();
         let (hands, idx, file) = self.open_proposal(ticket, hand, None, ProposalAccess::Review)?;
         let h = &hands.open_hands[idx];
         let revision = h.revision;
+        let who = self.proposer_word(h);
         let shared = self.team_setup_proposal("columns").unwrap_or(false);
         let p = &file.proposal;
         let digest = p.digest();
         let w = self.proposal_world();
-        let pending = vec![false; p.changes.len()];
-        let keep = proposal::keep_flags(p, &w, &pending);
-        let keep_keys: Vec<String> =
-            (0..p.changes.len()).filter(|&i| keep[i]).map(|i| p.key(i)).collect();
+        let keep = proposal::kept(p);
         let plan = proposal::plan(p, &keep, &w);
-        let (applied, skipped_n, held_n, refused_n) = proposal::counts(p, &plan, &pending);
-        let lands: Vec<bool> =
-            (0..p.changes.len()).map(|i| proposal::verdict_lands(&plan, i)).collect();
-        let arms = proposal::arms(p, &lands, &w, shared);
-        let impacts: Vec<ProposalImpact> = proposal::plan_impacts(p, &lands, &w, shared)
-            .into_iter()
-            .map(|(word, detail)| ProposalImpact {
-                word: word.to_string(),
-                detail: scrub_text(&detail),
-            })
-            .collect();
-        let review_stamp = compute_review_stamp(revision, &digest, p, &plan, &w, &impacts);
+        let notes = proposal::notes(p, &w, shared);
+        let blocked = proposal::blocked(p, &plan, &w, who);
+        let review_stamp = compute_review_stamp(revision, &digest, p, &plan, &w, &notes);
+        let mut counts = ProposalCounts::default();
+        for v in &plan.verdicts {
+            match v {
+                Verdict::Apply | Verdict::AlreadySo => counts.applied += 1,
+                Verdict::Refused(_) => counts.refused += 1,
+                _ => counts.held += 1,
+            }
+        }
 
         let mut proposed_docs: Vec<String> = Vec::new();
         for i in 0..p.changes.len() {
-            if p.is_skipped(i) || matches!(proposal::status(p, i, &w), proposal::Status::AlreadySo) {
+            if matches!(proposal::status(p, i, &w), proposal::Status::AlreadySo) {
                 continue;
             }
             if let Op::CrownDoc { scope, .. } = p.changes[i].op {
@@ -1660,98 +1486,61 @@ impl Daemon {
             }
         }
 
-        let base_ctx = mesimon_core::keymap::Ctx::default();
-        let raw_groups = proposal::groups(p);
-        let mut groups: Vec<SheetGroup> = Vec::with_capacity(raw_groups.len());
-        for (g_idx, g) in raw_groups.iter().enumerate() {
-            let first = g.changes[0];
-            let mut sheet_group = SheetGroup {
-                index: g_idx,
-                head: scrub_text(&group_head(p, first, &w)),
-                toggle: proposal::toggle_word(p, &plan, &w, &pending, &g.changes).to_string(),
-                ..SheetGroup::default()
-            };
-            let mut ticks = Vec::with_capacity(g.changes.len());
-            let all_skipped = g.changes.iter().all(|&i| p.is_skipped(i));
-            let any_held = g
-                .changes
-                .iter()
-                .any(|&i| matches!(proposal::status(p, i, &w), proposal::Status::Held(_)));
-            if all_skipped {
-                sheet_group.states.push("skipped".into());
-            } else if any_held {
-                sheet_group.states.push("changed since".into());
-            }
-            if g.changes.iter().any(|i| file.new.contains(i)) {
-                sheet_group.states.push("new".into());
-            }
-
-            if let Some(Op::CrownDoc { scope, .. }) = p.changes.get(first).map(|c| &c.op) {
-                let rows: Vec<SheetDiffRow> = proposal::doc_diff(p, first, &w, 4096, 3)
-                    .into_iter()
-                    .map(|r| SheetDiffRow {
-                        mark: r.mark.glyph().to_string(),
-                        line: r.line,
-                        text: scrub_text(&r.text),
-                    })
-                    .collect();
-                sheet_group.doc = Some(scope.control_id().to_string());
-                sheet_group.doc_rev = Some(stamp_of(w.doc(*scope).rev));
-                sheet_group.diff_total = rows.len();
-                sheet_group.unread_diff = keep[first]
-                    && !matches!(plan.verdicts.get(first), Some(Verdict::AlreadySo))
-                    && !rows.is_empty();
-                sheet_group.diff = rows;
-            }
-
-            for &i in &g.changes {
-                let st = proposal::status(p, i, &w);
-                let tick = proposal::change_tick(p, &plan, i, &st, false);
-                ticks.push(tick);
-                let row = proposal::row(p, i, &w);
-                let impact = words(&proposal::impact(p, i, &w, shared));
-                for word in &impact {
-                    if !sheet_group.impact.contains(word) {
-                        sheet_group.impact.push(word.clone());
-                    }
+        let mut lines: Vec<SheetLine> = Vec::new();
+        let mut groups: Vec<SheetGroup> = Vec::new();
+        for l in proposal::lines(p, &w, &plan.board, who, shared) {
+            let (state, changed) = match &l.state {
+                proposal::LineState::Open => (String::new(), false),
+                proposal::LineState::AlreadySo => ("already so".to_string(), false),
+                proposal::LineState::Changed(now) => {
+                    (format!("changed since {who} asked: {now}"), true)
                 }
-                let row_status = match (&st, plan.verdicts.get(i)) {
-                    (proposal::Status::Held(why), _) | (_, Some(Verdict::Held(why))) => {
-                        format!("held: {why}")
-                    }
-                    (_, Some(Verdict::Needs(k))) => {
-                        let parent_group = raw_groups
-                            .iter()
-                            .position(|grp| grp.changes.contains(k))
-                            .map_or(*k + 1, |idx| idx + 1);
-                        format!("needs change {parent_group}")
-                    }
-                    (_, Some(Verdict::Refused(why))) => format!("refused: {why}"),
-                    _ => status_word(st),
+            };
+            let diff = match l.doc {
+                Some(_) => line_diff(p, l.change, &w),
+                None => Vec::new(),
+            };
+            let line = SheetLine {
+                what: scrub_text(&l.what),
+                before: scrub_text(&l.before),
+                after: scrub_text(&l.after),
+                head: l.head,
+                indent: l.indent,
+                state: scrub_text(&state),
+                changed,
+                key: if l.doc.is_some() { p.key(l.change) } else { String::new() },
+                doc_rev: l.doc.map(|scope| stamp_of(w.doc(scope).rev)),
+                diff_total: diff.len(),
+                diff,
+            };
+            // The page before T-1836: a group per line that stands alone,
+            // the indented lines its rows.
+            let row = SheetRow {
+                key: p.key(l.change),
+                label: line.what.clone(),
+                before: line.before.clone(),
+                after: line.after.clone(),
+                status: line.state.clone(),
+                tick: "kept".into(),
+                ..SheetRow::default()
+            };
+            if l.indent && !groups.is_empty() {
+                groups.last_mut().expect("a group").rows.push(row);
+            } else {
+                let head = match (line.before.is_empty(), line.after.is_empty()) {
+                    (_, true) => line.what.clone(),
+                    (true, false) => format!("{}  {}", line.what, line.after),
+                    (false, false) => format!("{}  {} → {}", line.what, line.before, line.after),
                 };
-                sheet_group.rows.push(SheetRow {
-                    key: p.key(i),
-                    section: row.section.to_string(),
-                    label: scrub_text(&row.label),
-                    before: scrub_text(&row.before),
-                    after: scrub_text(&row.after),
-                    impact,
-                    why: scrub_text(&p.changes[i].why),
-                    skipped: p.is_skipped(i),
-                    status: scrub_text(&row_status),
-                    tick: tick.as_str().to_string(),
-                    toggle: proposal::toggle_word(p, &plan, &w, &pending, &[i]).to_string(),
-                    does: scrub_text(&proposal::change_does(
-                        p,
-                        &plan,
-                        i,
-                        &self.board,
-                        &base_ctx,
-                    )),
+                groups.push(SheetGroup {
+                    index: groups.len(),
+                    head,
+                    rows: if l.head && line.after.is_empty() { Vec::new() } else { vec![row] },
+                    tick: "kept".into(),
+                    ..SheetGroup::default()
                 });
             }
-            sheet_group.tick = proposal::group_tick(&ticks).as_str().to_string();
-            groups.push(sheet_group);
+            lines.push(line);
         }
 
         let mut read_only_reason: Option<String> = None;
@@ -1763,22 +1552,12 @@ impl Daemon {
             read_only_reason = Some(message.into());
         } else if !self.board.is_crowned(ticket) {
             read_only_reason = Some("this ticket no longer wears the crown: nothing applied".into());
-        } else if let Some(noun) = p
-            .changes
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| keep[*i])
-            .find_map(|(_, c)| shared_vocabulary(&c.op))
-        {
+        } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
             if let Err(reason) = self.team_setup_proposal(noun) {
                 read_only_reason = Some(reason);
             }
         }
         let can_decide = read_only_reason.is_none();
-        let can_clarify = self.team_viewer_refusal().is_none()
-            && (!matches!(by, Principal::Paired { .. }) || self.holds_hand_ticket(ticket))
-            && question_on_its_way(h).is_ok()
-            && self.paired_hand_asker(ticket, h).is_some();
 
         Ok((
             revision,
@@ -1789,21 +1568,19 @@ impl Daemon {
                 groups,
                 diff_truncated: false,
                 digest,
-                skipped: p.skipped.clone(),
-                keep: keep_keys,
+                skipped: Vec::new(),
+                keep: p.keys(),
                 review_stamp,
                 can_decide,
-                can_clarify,
+                can_clarify: false,
                 read_only_reason: read_only_reason.map(|r| scrub_text(&r)),
-                counts: Some(ProposalCounts {
-                    applied,
-                    skipped: skipped_n,
-                    held: held_n,
-                    refused: refused_n,
-                }),
-                arms,
-                impacts,
+                counts: Some(counts),
+                arms: false,
+                impacts: Vec::new(),
                 proposed_docs,
+                lines,
+                notes: notes.iter().map(|n| scrub_text(n)).collect(),
+                blocked: blocked.map(|b| scrub_text(&b)),
             },
         ))
     }

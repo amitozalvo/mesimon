@@ -76,12 +76,7 @@ impl Bed {
 
     fn apply(&mut self, id: &str, keep: Option<Vec<String>>) -> Value {
         let f = self.file(id);
-        let keep = keep.unwrap_or_else(|| {
-            (0..f.proposal.changes.len())
-                .filter(|&i| !f.proposal.is_skipped(i))
-                .map(|i| f.proposal.key(i))
-                .collect()
-        });
+        let keep = keep.unwrap_or_else(|| f.proposal.keys());
         self.local(Command::ApplyProposal {
             ticket: self.crown,
             hand: id.into(),
@@ -183,7 +178,7 @@ fn a_proposal_writes_nothing_until_the_persons_apply_e21() {
     let h = b.hand(&id);
     let last = h.responses.last().unwrap();
     assert_eq!((last.kind.as_str(), h.status.as_str()), ("applied", "queued"));
-    assert!(last.text.starts_with("Applied 2 of 2."), "{}", last.text);
+    assert_eq!(last.text, "Approved: A QA lane. Applied all 2 changes.");
     assert!(!h.needs_person());
     assert_eq!(b.local(apply), r, "the same operation replays its receipt");
     let other = b.apply(&id, Some(f.proposal.keys()));
@@ -234,10 +229,10 @@ fn a_crown_md_edited_since_is_held_and_nothing_written_e4() {
     err(&r, "nothing applied");
     assert_eq!(board_doc(&b).as_deref(), Some("Mine.\n"), "the person's words stand");
     assert!(b.d.board.column("QA").is_none(), "no part of the plan is written");
+    // Approved whole (T-1836): leaving the held change out is refused too.
     let f = b.file(&id);
-    let r = b.apply(&id, Some(vec![f.proposal.key(1)]));
-    assert_eq!(r["resp"], "hand_receipt", "{r}");
-    assert!(b.d.board.column("QA").is_some());
+    err(&b.apply(&id, Some(vec![f.proposal.key(1)])), "approved or rejected whole");
+    assert!(b.d.board.column("QA").is_none());
     assert_eq!(board_doc(&b).as_deref(), Some("Mine.\n"));
 }
 
@@ -273,7 +268,10 @@ fn a_change_already_landed_counts_and_the_rest_are_written_e19() {
     assert_eq!(r["resp"], "hand_receipt", "{r}");
     assert!(b.d.board.column("QA").is_some());
     let h = b.hand(&id);
-    assert!(h.responses.last().unwrap().text.starts_with("Applied 2 of 2."));
+    assert_eq!(
+        h.responses.last().unwrap().text,
+        "Approved: A QA lane. Applied all 2 changes. One was already so."
+    );
 }
 
 /// E41: a rename carries its tickets, each ticket file saved.
@@ -379,38 +377,53 @@ fn a_proposal_renewed_since_it_was_shown_is_refused_e23() {
     assert!(b.d.board.column("QA").is_none());
 }
 
-/// Skips are the person's, kept with the proposal: a renewal keeps them on
-/// the changes the crown left alone, and an Apply that keeps a skipped one
-/// is refused. A question back quotes them to the crown (E47).
+/// T-1836: a proposal is approved or rejected whole. A skip, a question
+/// back and an Apply that leaves a change out are refused in words; an
+/// older build's stored skips are ignored, and a renewal names what is new.
 #[test]
-fn skips_survive_a_renewal_and_a_question_back_quotes_them_e47() {
+fn a_proposal_is_decided_whole_and_an_older_files_skips_are_ignored_t1836() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     let f = b.file(&id);
-    let skip = f.proposal.key(1);
     let r = b.local(Command::SetProposalSkips {
         ticket: b.crown,
         hand: id.clone(),
         revision: 1,
-        skipped: vec![skip.clone()],
+        skipped: vec![f.proposal.key(1)],
     });
-    assert_eq!(r["resp"], "ok", "{r}");
-    assert!(b.file(&id).proposal.is_skipped(1));
-    err(&b.apply(&id, Some(f.proposal.keys())), "changed since it was shown");
+    err(&r, "approved or rejected whole");
+    err(&b.apply(&id, Some(vec![f.proposal.key(0)])), "approved or rejected whole");
+    err(&b.apply(&id, Some(Vec::new())), "approved or rejected whole");
     let h = b.hand(&id);
-    let clarify: HandResponse = serde_json::from_value(json!({
-        "kind": "clarify",
-        "text": "Why merge-only?",
-        "revision": h.revision,
-        "operation": Uuid::new_v4(),
-        "position": 0,
-        "queued_ms": 0,
-    }))
-    .unwrap();
-    let words = b.d.hand_answer_words(&h, &clarify);
-    assert!(words.starts_with("Why merge-only?\n> A QA lane\n> proposal "), "{words}");
-    assert!(words.contains("> skipped so far: 2"), "{words}");
-    assert!(words.ends_with(person_hand::CHANGE_CLARIFY_TAIL), "{words}");
+    let clarify = b.local(
+        serde_json::from_value(json!({
+            "cmd": "send_hand_answers",
+            "ticket": b.crown,
+            "operation": Uuid::new_v4(),
+            "answers": [{ "id": id, "revision": h.revision, "kind": "clarify", "text": "Why merge-only?" }],
+        }))
+        .unwrap(),
+    );
+    err(&clarify, "approved or rejected whole");
+    // A body an older build wrote with the person's skips in it.
+    let path = files::path(&b.d.paths, &id).unwrap();
+    let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    raw["proposal"]["skipped"] = json!([f.proposal.key(1)]);
+    std::fs::write(&path, serde_json::to_string(&raw).unwrap()).unwrap();
+    let r = b.apply(&id, None);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    let h = b.hand(&id);
+    assert_eq!(
+        h.responses.last().unwrap().text,
+        "Approved: A QA lane. Applied all 2 changes.",
+        "the stored skip is not read: every change lands"
+    );
+}
+
+#[test]
+fn a_renewal_names_what_is_new() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     let seen = b.d.setup_stamp();
     let r = b.propose_seen(
         json!([{ "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge", "description": "checks" } }]),
@@ -420,7 +433,6 @@ fn skips_survive_a_renewal_and_a_question_back_quotes_them_e47() {
     assert_eq!(r["status"], "renewed", "{r}");
     let renewed = b.file(&id);
     assert_eq!(renewed.revision, 2);
-    assert!(renewed.proposal.skipped.contains(&skip), "the untouched change keeps its skip");
     assert_eq!(renewed.new.len(), 1, "the description is new");
 }
 
@@ -483,15 +495,6 @@ fn a_proposal_without_its_body_here_is_refused_e34() {
     let f = b.file(&id);
     std::fs::remove_file(files::path(&b.d.paths, &id).unwrap()).unwrap();
     err(&b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() }), "another computer");
-    err(
-        &b.local(Command::SetProposalSkips {
-            ticket: b.crown,
-            hand: id.clone(),
-            revision: 1,
-            skipped: vec![],
-        }),
-        "another computer",
-    );
     err(&b.reject(&id, 1, None), "another computer");
     let r = b.local(Command::ApplyProposal {
         ticket: b.crown,
@@ -516,8 +519,9 @@ fn a_reject_writes_nothing_and_tells_the_crown() {
     assert_eq!(columns_file(&b), before);
     let h = b.hand(&id);
     let last = h.responses.last().unwrap();
-    assert_eq!((last.kind.as_str(), last.text.as_str()), ("rejected", proposal::REJECTED));
-    assert_eq!(b.d.hand_answer_words(&h, last), format!("{}\nNote: not now", proposal::REJECTED));
+    let words = "Rejected: A QA lane. Nothing changed.";
+    assert_eq!((last.kind.as_str(), last.text.as_str()), ("rejected", words));
+    assert_eq!(b.d.hand_answer_words(&h, last), format!("{words}\nNote: not now"));
 }
 
 /// E32: supervised and autonomous are the same here: no mode applies one.
@@ -564,18 +568,33 @@ fn a_symlinked_board_directory_refuses_the_docs_write_e5() {
 }
 
 impl Bed {
-    /// The person's question back about proposal `id`, at the hand's
-    /// revision, through the ordinary answer command.
-    fn clarify(&mut self, id: &str) -> Value {
-        let revision = self.hand(id).revision;
-        let command = serde_json::from_value(json!({
-            "cmd": "send_hand_answers",
-            "ticket": self.crown,
-            "operation": Uuid::new_v4(),
-            "answers": [{ "id": id, "revision": revision, "kind": "clarify", "text": "Why QA?" }],
-        }))
-        .unwrap();
-        self.local(command)
+    /// A question back about proposal `id` that a build before T-1836 took
+    /// (the command refuses one since), as it left the hand: the response
+    /// queued at the hand's revision, the revision moved on.
+    fn clarify(&mut self, id: &str) {
+        let hid = id.to_string();
+        self.d
+            .save_ticket_change(self.crown, |t| {
+                let h = t.open_hands.iter_mut().find(|h| h.id == hid).unwrap();
+                h.details.responses.push(HandResponse {
+                    paired: None,
+                    kind: "clarify".into(),
+                    text: "Why QA?".into(),
+                    operation: Uuid::new_v4(),
+                    revision: h.details.revision,
+                    recipient: None,
+                    position: 0,
+                    queued_ms: 0,
+                    frame: None,
+                    pane: None,
+                    note: None,
+                    wire_key: None,
+                    sent_ms: None,
+                });
+                h.details.revision += 1;
+                h.details.status = "queued".into();
+            })
+            .unwrap();
     }
 
     /// The question reached the crown: the hand waits on it, as delivery
@@ -606,39 +625,29 @@ impl Bed {
     }
 }
 
-/// Review defect 1: a question back moves the hand's revision and not the
-/// body's. The proposal still reads, takes skips and applies at the hand's
-/// revision, and nothing changes the body while the question is on its way.
+/// Review defect 1: a question back (one taken before T-1836) moves the
+/// hand's revision and not the body's. The proposal still reads and applies
+/// at the hand's revision, and nothing changes the body while the question
+/// is on its way.
 #[test]
 fn a_question_back_leaves_the_proposal_readable_and_appliable() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
-    let r = b.clarify(&id);
-    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    b.clarify(&id);
     let h = b.hand(&id);
     assert_eq!((h.status.as_str(), h.revision), ("queued", 2));
     let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
     assert_eq!(read["resp"], "proposal", "read while queued: {read}");
-    let skip = b.file(&id).proposal.key(1);
-    let crown = b.crown;
-    let skips = |revision| Command::SetProposalSkips {
-        ticket: crown,
-        hand: id.clone(),
-        revision,
-        skipped: vec![skip.clone()],
-    };
-    let r = b.local(skips(2));
-    err(&r, "on its way to the crown");
     err(&b.reject(&id, 2, None), "on its way to the crown");
+    err(&b.apply(&id, None), "on its way to the crown");
     b.delivered(&id);
     let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
     assert_eq!(read["resp"], "proposal", "read while waiting: {read}");
-    assert_eq!(b.local(skips(2))["resp"], "ok");
     let r = b.apply(&id, None);
     assert_eq!(r["resp"], "hand_receipt", "{r}");
     assert!(b.d.board.column("QA").is_some());
     let last = b.hand(&id).responses.last().cloned().unwrap();
-    assert!(last.text.starts_with("Applied 1 of 2."), "{}", last.text);
+    assert_eq!(last.text, "Approved: A QA lane. Applied all 2 changes.");
 }
 
 /// Review defect 1, Reject's half: rejected at the revision the question
@@ -746,41 +755,57 @@ fn sheet_of(
     }
 }
 
-/// R12's host half (E28): a paired phone reads every change, grouped as
-/// the board groups them, with the impact words, the `CROWN.md` diff in
-/// its own cells and the person's skip; text leaves scrubbed.
+/// R12's host half (E28), T-1836: a paired phone reads a line per change in
+/// the Settings dialog's words, the `CROWN.md` diff under its line, and the
+/// one sentence that applies; nothing to skip, read or confirm; text leaves
+/// scrubbed. A page from before T-1836 reads the same lines as groups.
 #[test]
-fn a_phone_reads_the_proposal_grouped_with_its_words_and_skips() {
+fn a_phone_reads_the_proposal_as_plain_lines_t1836() {
     let mut b = bed();
     let changes = json!([
         { "column": "QA", "add": { "after": "REVIEW" }, "set": { "train": "merge" }, "why": "QA\u{202e} lands it" },
-        { "crown_doc": "board", "text": "Merge after QA.", "base": "absent" },
+        { "crown_doc": "board", "text": "- Merge after QA\u{202e}.", "base": "absent" },
     ]);
     let id = b.propose(changes)["id"].as_str().unwrap().to_string();
     let f = b.file(&id);
-    let r = b.local(Command::SetProposalSkips {
-        ticket: b.crown,
-        hand: id.clone(),
-        revision: 1,
-        skipped: vec![f.proposal.key(1)],
-    });
-    assert_eq!(r["resp"], "ok", "{r}");
     let (revision, sheet, bytes) = sheet_of(&mut b, &id);
     assert_eq!(revision, b.hand(&id).revision);
     assert!(bytes.is_some());
     assert_eq!(sheet.reason, "A QA lane");
     assert_eq!(sheet.count, f.proposal.changes.len());
-    let heads: Vec<_> = sheet.groups.iter().map(|g| g.head.as_str()).collect();
-    assert_eq!(heads, ["New column QA", "Board CROWN.md ∙ +1 −0"]);
-    assert!(sheet.groups[0].impact.contains(&"acts by itself".to_string()), "{sheet:?}");
-    assert!(sheet.groups[1].impact.contains(&"crown rules".to_string()), "{sheet:?}");
-    assert!(sheet.groups[0].rows[1].skipped, "the person's skip is shown");
-    assert!(!sheet.groups[0].rows[0].skipped);
-    assert!(sheet.groups[0].rows.iter().all(|r| !r.why.contains('\u{202e}')), "{sheet:?}");
-    let added: Vec<_> = sheet.groups[1].diff.iter().filter(|r| r.mark == "+").collect();
-    assert_eq!(added.len(), 1);
-    assert_eq!((added[0].line, added[0].text.as_str()), (Some(1), "Merge after QA."));
+    let lines: Vec<_> = sheet
+        .lines
+        .iter()
+        .map(|l| (l.what.as_str(), l.before.as_str(), l.after.as_str(), l.indent))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("New column QA", "", "between REVIEW and DONE", false),
+            ("Auto merge", "", "auto-merge", true),
+            ("claude's rules for this board", "", "CROWN.md ∙ 1 line added", false),
+        ]
+    );
+    assert_eq!(sheet.notes, ["After approving, QA merges branches without asking you."]);
+    assert_eq!(sheet.blocked, None);
+    assert!(sheet.can_decide);
+    assert_eq!(sheet.keep, f.proposal.keys());
+    // Nothing to skip, read through, confirm twice or ask back.
+    assert!(!sheet.arms && !sheet.can_clarify && sheet.impacts.is_empty());
+    assert!(sheet.groups.iter().all(|g| !g.unread_diff && g.toggle.is_empty()));
+    assert!(sheet.groups.iter().flat_map(|g| &g.rows).all(|r| r.toggle.is_empty() && r.why.is_empty()));
+    let diff = &sheet.lines[2].diff;
+    assert_eq!(diff.len(), 1);
+    assert_eq!((diff[0].mark.as_str(), diff[0].line), ("+", None));
+    assert!(!diff[0].text.contains('\u{202e}'), "{diff:?}");
     assert!(!sheet.diff_truncated);
+    // The page before T-1836: the same lines as groups, the indented ones rows.
+    let heads: Vec<_> = sheet.groups.iter().map(|g| g.head.as_str()).collect();
+    assert_eq!(
+        heads,
+        ["New column QA  between REVIEW and DONE", "claude's rules for this board  CROWN.md ∙ 1 line added"]
+    );
+    assert_eq!(sheet.groups[0].rows.len(), 2);
     // Nothing moved: reading is not applying.
     assert!(b.d.board.column("QA").is_none());
     assert!(board_doc(&b).is_none());
@@ -821,9 +846,9 @@ fn a_long_crown_md_diff_is_cut_to_fit_the_answer() {
     let (_, sheet, bytes) = sheet_of(&mut b, &id);
     assert!(bytes.is_some_and(|n| n <= 48 * 1024), "{bytes:?}");
     assert!(sheet.diff_truncated);
-    assert!(!sheet.groups[0].diff.is_empty(), "the diff's head stays");
-    assert!(sheet.groups[0].diff.len() < 4000);
-    assert_eq!(sheet.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 2, "every row stays");
+    assert!(!sheet.lines[0].diff.is_empty(), "the diff's head stays");
+    assert!(sheet.lines[0].diff.len() < 4000);
+    assert_eq!(sheet.lines.len(), 2, "every line stays");
 }
 
 /// E28's host half: a phone's Lower on a proposal is refused before any
@@ -1022,7 +1047,7 @@ fn an_undo_waits_on_a_dispatch_and_carries_an_answer_not_yet_sent() {
     set(&mut b, "queued");
     assert_eq!(b.undo(&id)["resp"], "hand_receipt");
     let text = b.hand(&id).responses.last().unwrap().text.clone();
-    assert!(text.starts_with("Applied 2 of 2.") && text.contains("\nUndone 1 of 1."), "{text}");
+    assert!(text.starts_with("Approved: A QA lane.") && text.contains("\nUndone 1 of 1."), "{text}");
 }
 
 /// A setting the person changed after the Apply is left and named; the
@@ -1155,11 +1180,11 @@ fn tag_proposal_stamp_sheet_and_grace_wearer() {
     err(&b.propose_seen(changes.clone(), Some(seen), None), "setup changed");
     let id = b.propose(changes)["id"].as_str().unwrap().to_string();
     let (_, sheet, _) = sheet_of(&mut b, &id);
-    assert_eq!(sheet.groups[0].head, "New tag QA ∙ group 2");
-    let row = &sheet.groups[0].rows[0];
+    assert_eq!(sheet.groups[0].head, "New tag QA  in group 2");
+    let line = &sheet.lines[0];
     assert_eq!(
-        (row.label.as_str(), row.before.as_str(), row.after.as_str()),
-        ("Group 2", "absent", "QA")
+        (line.what.as_str(), line.before.as_str(), line.after.as_str()),
+        ("New tag QA", "", "in group 2")
     );
     assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
     let mut gone = worker_ticket(Ulid::new(), "TODO", "z");
@@ -1320,8 +1345,8 @@ fn paired_principal() -> Principal {
 #[test]
 fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight_without_adoption()
 {
-    // (a) Held-at-review: column setting moved before review, open CROWN.md still applies,
-    // and TUI vs phone counts and sheet.keep keys match.
+    // (a) Held-at-review: column setting moved before review; the sheet says
+    // Approve is off, and an Apply anyway writes nothing, CROWN.md included.
     let mut b = bed();
     let id = b
         .propose(json!([
@@ -1337,18 +1362,13 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
     let (rev, sheet, _) = sheet_of(&mut b, &id);
     let counts = sheet.counts.clone().unwrap();
     assert_eq!((counts.applied, counts.skipped, counts.held, counts.refused), (1, 0, 1, 0));
-    let w = b.d.proposal_world();
     let f = b.file(&id);
-    let pending = vec![false; f.proposal.changes.len()];
-    let tui_keep = proposal::keep_flags(&f.proposal, &w, &pending);
-    let tui_plan = proposal::plan(&f.proposal, &tui_keep, &w);
-    assert_eq!(proposal::counts(&f.proposal, &tui_plan, &pending), (1, 0, 1, 0));
-    let tui_keep_keys: Vec<String> = (0..f.proposal.changes.len())
-        .filter(|&i| tui_keep[i])
-        .map(|i| f.proposal.key(i))
-        .collect();
-    assert_eq!(sheet.keep, tui_keep_keys);
-    assert_eq!(sheet.keep, vec![f.proposal.key(1)]);
+    assert_eq!(sheet.keep, f.proposal.keys(), "approved whole (T-1836)");
+    assert_eq!(
+        sheet.blocked.as_deref(),
+        Some("The board changed since claude proposed this. Reject it with a note, and claude can propose again.")
+    );
+    assert!(sheet.lines[0].changed);
 
     let applied = val(b.d.apply_proposal_as(
         &paired_principal(),
@@ -1362,8 +1382,9 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         Some("Doc only".into()),
         Uuid::new_v4(),
     ));
-    assert_eq!(applied["resp"], "hand_receipt", "{applied}");
-    assert_eq!(board_doc(&b).as_deref(), Some("# Playbook\n- verify\n"));
+    // Approved whole (T-1836): the held setting stops the open document too.
+    err(&applied, "nothing applied");
+    assert!(board_doc(&b).is_none());
     assert_eq!(
         b.d.board.column("TODO").unwrap().settings.on_merged.as_deref(),
         Some("REVIEW")
@@ -1527,8 +1548,8 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
             &id4,
             rev4,
             &sheet4.digest,
-            sheet4.groups[1].doc_rev.as_deref().unwrap(),
-            &sheet4.groups[1].rows[0].key,
+            sheet4.lines[1].doc_rev.as_deref().unwrap(),
+            &sheet4.lines[1].key,
             0,
         )
         .unwrap();
@@ -1554,7 +1575,7 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
 }
 
 #[test]
-fn review_stamp_catches_already_so_restored_to_base_and_skip_races_both_ways() {
+fn review_stamp_catches_already_so_restored_to_base() {
     let mut b = bed();
     let doc_path = b.d.paths.board_crown_file();
     let base_text = "# Old rules\n";
@@ -1573,16 +1594,14 @@ fn review_stamp_catches_already_so_restored_to_base_and_skip_races_both_ways() {
         .unwrap()
         .to_string();
 
-    // Put want_text on disk before review: doc is AlreadySo, so unread_diff is false!
+    // Put want_text on disk before review: the document reads already so.
     std::fs::write(&doc_path, want_text).unwrap();
     let (rev, sheet, _) = sheet_of(&mut b, &id);
-    assert!(!sheet.groups[0].unread_diff);
-    assert_eq!(sheet.groups[0].rows[0].status, "already so");
-    let keep: Vec<String> =
-        sheet.groups.iter().flat_map(|g| &g.rows).map(|r| r.key.clone()).collect();
+    assert_eq!(sheet.lines[0].state, "already so");
+    assert!(sheet.lines[0].diff.is_empty(), "nothing to read where nothing changes");
 
-    // Now restore doc on disk back to `base_text` before Confirm apply:
-    // revision, digest, and skipped are identical, yet the user never saw a diff!
+    // Now restore the document to `base_text` before Approve: revision and
+    // digest are identical, yet the person never saw a diff.
     std::fs::write(&doc_path, base_text).unwrap();
     let refused = val(b.d.apply_proposal_as(
         &paired_principal(),
@@ -1592,20 +1611,19 @@ fn review_stamp_catches_already_so_restored_to_base_and_skip_races_both_ways() {
         rev,
         &sheet.digest,
         Some(&sheet.review_stamp),
-        keep.clone(),
+        sheet.keep.clone(),
         None,
         Uuid::new_v4(),
     ));
     err(&refused, "changed since it was shown");
     assert_eq!(std::fs::read_to_string(&doc_path).unwrap(), base_text);
 
-    // Fresh review sees unread_diff == true and a new review_stamp; skip races both ways refuse.
+    // A fresh read shows the diff and a new stamp.
     let (_, fresh, _) = sheet_of(&mut b, &id);
-    assert!(fresh.groups[0].unread_diff);
+    assert!(!fresh.lines[0].diff.is_empty());
     assert_ne!(fresh.review_stamp, sheet.review_stamp);
-
-    // Zero kept rows refuses cleanly.
-    let zero = val(b.d.apply_proposal_as(
+    // Approved whole: a page's keep that leaves a change out is refused.
+    let part = val(b.d.apply_proposal_as(
         &paired_principal(),
         Some(paired_origin()),
         b.crown,
@@ -1613,60 +1631,11 @@ fn review_stamp_catches_already_so_restored_to_base_and_skip_races_both_ways() {
         rev,
         &fresh.digest,
         Some(&fresh.review_stamp),
-        vec![],
+        vec![fresh.keep[1].clone()],
         None,
         Uuid::new_v4(),
     ));
-    err(&zero, "no change is kept: reject the proposal instead");
-
-    // Skip race direction 1: kept -> skipped concurrently before toggle or Apply.
-    let key0 = fresh.groups[0].rows[0].key.clone();
-    assert_eq!(
-        b.local(Command::SetProposalSkips {
-            ticket: b.crown,
-            hand: id.clone(),
-            revision: rev,
-            skipped: vec![key0.clone()],
-        })["resp"],
-        "ok"
-    );
-    let stale_toggle = val(b.d.toggle_proposal_skip_as(
-        &paired_principal(),
-        b.crown,
-        &id,
-        rev,
-        &fresh.digest,
-        &[],
-        &mesimon_core::mesophon::ProposalSkipTarget::Group { group: 1 },
-        true,
-    ));
-    err(&stale_toggle, "changed since it was shown");
-
-    // Skip race direction 2: skipped -> kept concurrently before Browser A presses Apply
-    // expecting `[key0]` skipped.
-    let (_, skipped_sheet, _) = sheet_of(&mut b, &id);
-    assert_eq!(
-        b.local(Command::SetProposalSkips {
-            ticket: b.crown,
-            hand: id.clone(),
-            revision: rev,
-            skipped: vec![],
-        })["resp"],
-        "ok"
-    );
-    let stale_apply = val(b.d.apply_proposal_as(
-        &paired_principal(),
-        Some(paired_origin()),
-        b.crown,
-        &id,
-        rev,
-        &skipped_sheet.digest,
-        Some(&skipped_sheet.review_stamp),
-        vec![fresh.groups[1].rows[0].key.clone()],
-        None,
-        Uuid::new_v4(),
-    ));
-    err(&stale_apply, "changed since it was shown");
+    err(&part, "approved or rejected whole");
 }
 
 #[test]
@@ -1689,8 +1658,8 @@ fn proposal_diff_pages_contiguously_within_cap_and_refuses_stale_doc_rev() {
     let (rev, truncated_sheet, bytes) = sheet_of(&mut b, &id);
     assert!(bytes.unwrap() <= 48 * 1024);
     assert!(truncated_sheet.diff_truncated);
-    let g = &truncated_sheet.groups[0];
-    let key = g.rows[0].key.clone();
+    let g = &truncated_sheet.lines[0];
+    let key = g.key.clone();
     let doc_rev = g.doc_rev.clone().unwrap();
     assert!(g.diff.len() < g.diff_total);
 
@@ -1716,6 +1685,7 @@ fn proposal_diff_pages_contiguously_within_cap_and_refuses_stale_doc_rev() {
     }
     assert!(pages >= 2, "expected multiple pages, got {pages}");
     assert_eq!(collected.len(), g.diff_total);
+    assert_eq!(collected[..g.diff.len()], g.diff[..], "the pages go on where the sheet's rows stop");
 
     // Modifying CROWN.md on disk invalidates `doc_rev` on the next page request.
     std::fs::write(&doc_path, "# Changed mid-read\n").unwrap();
@@ -1920,7 +1890,7 @@ fn paired_partial_undo_across_restart_replay_binding_revocation_and_two_proposal
 }
 
 #[test]
-fn post_commit_grant_revocation_preserves_outcome_and_revoked_clarify_stays_readable() {
+fn post_commit_grant_revocation_preserves_outcome_and_a_paired_clarify_is_refused() {
     let enable_without_grant = |d: &mut Daemon| -> PairedHandOrigin {
         let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
         let dev = crate::team::device::DeviceFile::fresh("host".into(), relay);
@@ -1981,14 +1951,14 @@ fn post_commit_grant_revocation_preserves_outcome_and_revoked_clarify_stays_read
     b2.d.drain_hand_answers();
     assert_eq!(b2.hand(&id2).status, "delivery_unknown");
 
-    // 3. Revoked paired `clarify` reopens to "open" while keeping `open_proposal` revision math valid!
+    // 3. A paired `clarify` on a proposal is refused since T-1836 (approved or
+    // rejected whole): the hand stays open at its revision and still reads.
     let mut b3 = bed();
     let origin3 = enable_without_grant(&mut b3.d);
     let id3 = b3.propose(qa())["id"].as_str().unwrap().to_string();
-    let clarify_op = Uuid::new_v4();
-    let queued_clarify = b3.d.accept_hand_answers(
+    let refused = val(b3.d.accept_hand_answers(
         b3.crown,
-        clarify_op,
+        Uuid::new_v4(),
         vec![person_hand::AnswerInput {
             id: id3.clone(),
             revision: 1,
@@ -1998,13 +1968,10 @@ fn post_commit_grant_revocation_preserves_outcome_and_revoked_clarify_stays_read
         }],
         person_hands::answers::AnswerSource::Reviewed(origin3, "[\"clarify\"]"),
         |d, hands| d.save_person_hands(b3.crown, hands),
-    );
-    assert!(matches!(queued_clarify, Response::HandReceipt { .. }));
-    b3.d.drain_hand_answers();
-    assert_eq!(b3.hand(&id3).status, "open");
-    assert_eq!(b3.hand(&id3).revision, 3);
-    // `proposal_sheet_for` (which calls `open_proposal`) must succeed, not lock with CHANGED!
+    ));
+    err(&refused, "approved or rejected whole");
+    assert_eq!((b3.hand(&id3).status.as_str(), b3.hand(&id3).revision), ("open", 1));
     let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
-    assert_eq!(rev3, 3);
+    assert_eq!(rev3, 1);
     assert_eq!(sheet3.count, 2);
 }

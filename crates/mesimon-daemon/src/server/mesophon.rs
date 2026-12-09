@@ -2267,27 +2267,8 @@ impl Daemon {
                 measured = bytes.map(Some);
                 reply
             }
-            api::Request::ProposalSkips {
-                ticket,
-                hand,
-                revision,
-                digest,
-                expected_skipped,
-                target,
-                skip,
-            } => {
-                let (reply, bytes) = self.control_proposal_skips(
-                    &by,
-                    &ticket,
-                    &hand,
-                    revision,
-                    &digest,
-                    &expected_skipped,
-                    &target,
-                    skip,
-                );
-                measured = bytes.map(Some);
-                reply
+            api::Request::ProposalSkips { ticket, .. } => {
+                self.control_proposal_skips(&by, &ticket)
             }
             api::Request::ApplyProposal {
                 ticket,
@@ -7242,9 +7223,10 @@ impl Daemon {
         Some(phone_dialog_within(whole, PHONE_PLAN_CROWDED_BYTES))
     }
 
-    /// A crown's setup proposal for the owner's phone (T-1573 S4): the
-    /// board's words for each change, read only. Diffs are cut from their
-    /// tails, longest first, until the answer fits; the rows never are.
+    /// A crown's setup proposal for the owner's phone (T-1573 S4, T-1836):
+    /// the board's words for each change. A `CROWN.md` line's diff is cut
+    /// from its tail, longest first, until the answer fits; the lines never
+    /// are, and `diff_truncated` says the whole diff is on the board.
     pub(super) fn control_proposal(
         &mut self,
         by: &Principal,
@@ -7272,7 +7254,7 @@ impl Daemon {
         let mut bytes = measure(&reply);
         while bytes.is_none_or(|n| n > ANSWER_MAX_BYTES) {
             let Reply::Proposal { sheet, .. } = &mut reply else { unreachable!() };
-            let Some(longest) = sheet.groups.iter_mut().max_by_key(|g| g.diff.len()) else { break };
+            let Some(longest) = sheet.lines.iter_mut().max_by_key(|l| l.diff.len()) else { break };
             if longest.diff.is_empty() {
                 break;
             }

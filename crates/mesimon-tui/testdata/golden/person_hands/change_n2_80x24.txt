@@ -12,13 +12,13 @@
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ▎
- ▎ ❯ [x] 1  New column QA ∙ after REVIEW ∙ 2 settings
- ▎   [x] 2  REVIEW ∙ 2 settings                                 acts by itself
- ▎   [x] 3  New tier verifier ∙ this board
- ▎   [x] 4  Board CROWN.md ∙ +2 −1 lines                  crown rules ∙ unread
+ ▎ ❯ New column QA  between REVIEW and DONE
+ ▎       Description: work a second agent checks before DONE
+ ▎       Needs merged branch: on
  ▎
- ▎   Apply 7 changes                                      opens CROWN.md first
- ▎   Reject
+ ▎   REVIEW
+ ▎       After its branch merges: moves to DONE → moves to QA
+ ▎       Free worktree: off → on
  ▎
- ▎   Clarify…  ask claude a question first                         shift+enter
- CHANGE  ↑↓ move ∙ enter open ∙ space skip ∙ shift+enter ask agent       ? keys
+ ▎   ↓ 15 more rows
+ CHANGE  ↑↓ move ∙ n note ∙ esc close                                    ? keys

@@ -955,6 +955,50 @@ pub struct ProposalSheet {
     pub impacts: Vec<ProposalImpact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposed_docs: Vec<String>,
+    /// T-1836: one line per change in the Settings dialog's words, as the
+    /// board's sheet draws them. A page that reads `lines` draws them and
+    /// approves or rejects the whole; an older page reads `groups`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<SheetLine>,
+    /// The grey sentences under the lines, only those that apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Why Approve is off: a target moved since the crown asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// One line of a proposal (T-1836), `proposal::Line` on the wire.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetLine {
+    #[serde(default)]
+    pub what: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub before: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub after: String,
+    /// A heading over the indented lines of one place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub head: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indent: bool,
+    /// `""`, `"already so"`, or what is there now since the crown asked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// A `CROWN.md` line's diff: added, removed and context rows, no hunk
+    /// heads, no line numbers. Cut from its tail to fit the answer, the rest
+    /// read by `ProposalDiff` pages at `key` and `doc_rev`, `diff_total` rows
+    /// in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<SheetDiffRow>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_rev: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub diff_total: usize,
 }
 
 /// Consecutive changes to one target: a column, a tier, a `CROWN.md`.
