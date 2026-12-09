@@ -62590,3 +62590,22 @@ both rules and the link refusal. `cargo ut` passed. `agy_e2e` failed once, on
 `an_agy_worktree_launch_reads_git_metadata_without_widening_its_write_gate`, which pins the
 allow list. Its expectation now includes the gitfile rule, and the file's second run passed
 all 79 tests.
+
+**Review HOLD, measured: the rule grants no outside read through a link (Astra on T-1493).**
+The rule is checked at launch but names a path for the whole session. Does a link put at
+`<worktree>/.git` afterwards read its target? On agy 1.5.27, Carbon High, measured in the
+restrictive setup where an outside read asks (Default mode, session
+`allowNonWorkspaceAccess: false`) with the rule present in the session's allow list:
+- The rig replaced the gitfile after launch with a link to an outside file. A native read of
+  `<worktree>/.git` asked (`Reason: outside workspace`), and the dialog and denial named the
+  outside file.
+- A link to an outside folder, read as `<worktree>/.git/marker.txt`, asked the same way.
+agy matches an allow rule against the resolved path, not the spelling the read used. A link
+gets the rule's grant only where its target already has it.
+
+The seat cannot make that link itself. Its sandboxed `ln -sfn <outside> .git` printed
+`ln: .git: Operation not permitted` in Default mode (command dialog approved) and in auto mode.
+In T-1812, auto mode let the same shell make a link at a new name. Whether the refusal comes from
+the read-only rule or from a protected `.git` name was not separated. Both cases are checkpoints
+now, in `worktree-link` (`20261209T134329Z`) and `worktree-git` (`20261209T134610Z`), and each
+passed in one run.

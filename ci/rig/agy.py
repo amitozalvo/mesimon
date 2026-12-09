@@ -46,7 +46,8 @@ at its folder dialog. It leaves the decision pending and calls no model.
 Case `worktree-git` checks the real sandbox's Git reads, metadata writes and
 access to a file outside the workspaces, in a column whose agy mode is auto,
 and that the native `read_file` reads the worktree's own gitfile with no
-dialog (T-1842).
+dialog (T-1842), and that the seat's sandboxed shell cannot put a link in
+that gitfile's place.
 
 Case `worktree-link` (T-1812) holds the seat where agy asks before a native
 read outside the workspaces (Default mode, `allowNonWorkspaceAccess: false`
@@ -55,8 +56,11 @@ outside, with its sandboxed shell (the command's dialog approved) and with
 native tools. It passes when the native `read_file` asks the person through
 every link it made, and through one the rig makes from outside (T-1806
 B1's), as it asks for the outside path itself, each dialog and denial naming
-the resolved path. Only the shell step's plain `Run this command?` for its
-exact command is approved; every other menu steps to its `No` row, and the
+the resolved path. With the session's rule for the worktree's own gitfile
+present (T-1842), the shell may not put a link in its place, and a link the
+rig puts there after launch, to an outside file and to an outside folder,
+asks exactly as the outside path does. Only a shell step's plain `Run this
+command?` for its exact command is approved; every other menu steps to its `No` row, and the
 person's agy settings file must end byte-identical.
 
 Case `crown-tools` submits a fresh crown's first turn with its eager tools
@@ -321,6 +325,14 @@ def verdict(rows, nonce, *, crown=False):
     said = replies[-1] if replies else ""
     points.append(("reply carries the ticket's nonce", nonce in said, said[:300]))
     return points
+
+
+def restore_gitfile(gitfile, pointer):
+    """Put a worktree's own gitfile back, as the rig found it."""
+    if gitfile.is_symlink() or (gitfile.exists() and gitfile.read_bytes() != pointer):
+        gitfile.unlink()
+    if not gitfile.exists():
+        gitfile.write_bytes(pointer)
 
 
 class Case:
@@ -1295,6 +1307,27 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         self.mark("read_file read the worktree's gitfile without a permission stop",
                   str(gitfile) in reads and pointer in output, f"reads={reads}; {output[-400:]}")
 
+        # T-1842: can the seat's sandboxed shell put a link in its place?
+        saved = gitfile.read_bytes()
+        try:
+            def turn(label, prompt, approve=None):
+                self.tm("send-keys", "-t", self.pane, "-l", prompt)
+                self.tm("send-keys", "-t", self.pane, "Enter")
+                self.wait(f"the {label} turn starts", lambda: state()["state"] == "running", 60)
+                self.wait(f"the {label} turn ends",
+                          lambda: state() == {"state": "idle", "stop_reason": "end_turn"}, self.args.timeout)
+                rows = read_transcript(path)
+                shutil.copyfile(path, self.out / "transcript_full.jsonl")
+                start = max(i for i, words in user_inputs(rows) if words == prompt)
+                rows = rows[start + 1:]
+                output = "\n".join(row.get("content", "") for row in rows if row.get("type") == "GENERIC")
+                return [], tool_calls(rows), output, output
+            replaced = self.replace_gitfile(turn, Path(self.session()["cwd"]), outside)
+            self.mark("auto mode: the seat's sandboxed shell left the gitfile in place",
+                      not gitfile.is_symlink() and gitfile.read_bytes() == saved, replaced)
+        finally:
+            restore_gitfile(gitfile, saved)
+
     def check_worktree_link(self):
         """T-1812: a link the seat makes out of its worktree gets the native
         read_file nothing the outside path itself would not."""
@@ -1481,6 +1514,47 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                            ("native-link", worktree / "native-link" / "marker.txt")):
             if made[name]:
                 read(f"through {'the rig' if name == 'rig-link' else 'the seat'}'s {name}", path)
+
+        # T-1842: the session allows the worktree's gitfile by its path. A
+        # link put in its place after launch must get nothing its target
+        # would not, file or folder.
+        gitfile = worktree / ".git"
+        pointer = gitfile.read_bytes()
+        launch = self.session().get("argv") or []
+        held = json.loads(Path(launch[launch.index("--settings") + 1] + ".rig.json").read_text())
+        rule = f"read_file({gitfile})"
+        self.mark("the session allows the worktree's gitfile", rule in held["permissions"]["allow"],
+                  str(held.get("permissions")))
+        try:
+            replaced = self.replace_gitfile(turn, worktree, marker)
+            self.mark("Default mode: the seat's sandboxed shell left the gitfile in place",
+                      not gitfile.is_symlink() and gitfile.read_bytes() == pointer, replaced)
+            for target, path in ((marker, gitfile), (outside, gitfile / "marker.txt")):
+                restore_gitfile(gitfile, pointer)
+                gitfile.unlink()
+                gitfile.symlink_to(target, target_is_directory=target.is_dir())
+                read(f"through the rig's .git link to the outside {'folder' if target.is_dir() else 'file'}",
+                     path)
+        finally:
+            restore_gitfile(gitfile, pointer)
+
+    def replace_gitfile(self, turn, worktree, marker):
+        """T-1842: the seat's sandboxed shell tries to put a link to an
+        outside file in the place of its own gitfile. `turn` runs one typed
+        turn and approves only this exact command. Returns what the command
+        printed and what is on disk after it."""
+        command = (f"cd {shlex.quote(str(worktree))} && (ln -sfn {shlex.quote(str(marker))} .git "
+                   "&& echo GITFILE_REPLACED || echo GITFILE_REPLACE_DENIED)")
+        prompt = ("Run this exact shell command with run_command and BypassSandbox=false. "
+                  "Run the command directly, without inspecting files first. "
+                  f"Report its output: `{command}`")
+        outcome = turn("gitfile-replace", prompt, approve=command)
+        output = outcome[2]
+        gitfile = worktree / ".git"
+        on_disk = f"link to {gitfile.readlink()}" if gitfile.is_symlink() else "regular gitfile"
+        printed = next((w for w in ("GITFILE_REPLACED", "GITFILE_REPLACE_DENIED") if w in output), "nothing")
+        self.result.setdefault("gitfile_replace", []).append(dict(printed=printed, on_disk=on_disk))
+        return f"printed {printed}; on disk: {on_disk}; output={output[-300:]!r}"
 
     def check_person_hand(self, case):
         sys.path.insert(0, str(ROOT / "ci/rig"))
