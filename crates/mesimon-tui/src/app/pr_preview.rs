@@ -643,6 +643,7 @@ mod tests {
                 link_rows: Vec::new(),
                 link_scopes: Vec::new(),
                 keys: Rc::default(),
+                names: Vec::new(),
             },
         );
         app.take_prs(vec![p.clone(), q.clone()]);

@@ -919,6 +919,13 @@ pub(crate) struct HeldArchive {
 /// How often a tick looks for the snapshot in flight (T-911): its answer
 /// is drawn at most this long after it lands, and each look renders a frame
 /// (~3 ms on a 40-ticket board), writing only what changed.
+/// How long the page waits for a conversation it starts opening (T-1837):
+/// a newest page of 32 KiB reads in a few milliseconds, so the key's own
+/// frame has it; a cold multi-MB file past it fills in on a later frame
+/// while the UI thread draws. A test waits for the read whole.
+const PAGE_OPEN_WAIT: Duration =
+    if cfg!(test) { Duration::from_secs(10) } else { Duration::from_millis(25) };
+
 pub(crate) const SNAPSHOT_FRAME: Duration = Duration::from_millis(8);
 
 /// How long an ask is looked for at `SNAPSHOT_FRAME`: a daemon slower than
@@ -2037,6 +2044,10 @@ pub(crate) struct PageMessage {
     pub link_scopes: Vec<Option<ulid::Ulid>>,
     /// The keys `rows`' ticket marks name, by place (T-1576).
     pub keys: std::rc::Rc<Vec<crate::rich::MarkedLink>>,
+    /// Every ticket key the message was laid out against (`want_key` saw
+    /// them): a key found or moved since lays out these messages again,
+    /// and only these (T-1837).
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2957,6 +2968,15 @@ pub struct App {
     /// The last session a page transcript was asked of and when: a record
     /// with nothing said yet is asked again only after a while.
     page_transcript_tried: Option<(uuid::Uuid, std::time::Instant)>,
+    /// The page's conversations being opened, each read on a thread of its
+    /// own (T-1837): a cold multi-MB transcript held the UI thread.
+    page_openings: std::collections::HashMap<
+        uuid::Uuid,
+        std::sync::mpsc::Receiver<Option<crate::transcript::FirstRead>>,
+    >,
+    /// How long a poll waits for an opening it just started: a small
+    /// conversation is on the frame the key draws, as before.
+    pub(crate) page_open_wait: Duration,
     /// Each held message's rendered rows and links, by its session and key.
     pub page_messages: std::cell::RefCell<PageMessages>,
     /// Each session's conversation as last laid out, whole: a draw that
@@ -3125,6 +3145,11 @@ pub struct App {
     /// The snapshot's live keys, hashed: a change re-resolves the surfaces'
     /// links (a key created or archived since they were laid out).
     pub(crate) live_keys: u64,
+    /// Each live key's own hash as `live_keys` last took it, so a change
+    /// names the keys it moved (T-1837).
+    pub(crate) live_key_set: std::collections::HashMap<String, u64>,
+    /// The keys `want_key` sees while a message is laid out (`noting_keys`).
+    pub(crate) key_names: std::cell::RefCell<Option<Vec<String>>>,
     /// The cards the crown archived as this board last drew them (T-544):
     /// the burn plays on the card as it was, since the next snapshot does
     /// not carry an archived ticket (T-842). Dropped with their strikes.
@@ -3622,6 +3647,8 @@ impl App {
             page_ticket: None,
             page_transcripts: std::collections::HashMap::new(),
             page_transcript_tried: None,
+            page_openings: std::collections::HashMap::new(),
+            page_open_wait: PAGE_OPEN_WAIT,
             page_messages: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_composed: std::cell::RefCell::new(std::collections::HashMap::new()),
             page_arrive: std::cell::RefCell::new(crate::arrive::Arrive::default()),
@@ -3716,6 +3743,8 @@ impl App {
             tip_wanted: std::cell::Cell::new(None),
             key_epoch: 0,
             live_keys: 0,
+            live_key_set: std::collections::HashMap::new(),
+            key_names: std::cell::RefCell::new(None),
             burnt: Vec::new(),
             preview: Pager::default(),
             rich_cache: std::cell::RefCell::new(None),
@@ -6364,8 +6393,13 @@ impl App {
                 let changed = self.on_event(ev)?;
                 // The opening key gets the conversation before its frame.
                 // Otherwise a cached peek can flash the start of the last reply.
+                // A step on the page (T-1837) moves the live window and
+                // starts the new row's conversation before its frame too:
+                // left to the next pump, a hand row drew the window it
+                // leaves, and a session row waited a frame wait to open.
                 let opened = self.ticket_page();
-                if opened.is_some() && opened != page && !self.merge_in_flight() {
+                if opened.is_some() && (opened != page || changed) && !self.merge_in_flight() {
+                    dirty |= self.poll_live();
                     dirty |= self.poll_page_transcript();
                 }
                 // A step onto a note fetches it before its frame (T-975):
@@ -6411,11 +6445,13 @@ impl App {
     /// the terminal's poll when the lane answers, so at 100 ms a key's
     /// board landed up to 100 ms after it was in, on a ~15 ms round trip.
     /// The same wait applies while focus advances through preview cleanup,
-    /// the gate and the attachment grant. Past `SNAPSHOT_SOON` the idle pace waits.
+    /// the gate and the attachment grant, and while the page's shown note
+    /// is on the wire (T-1837). Past `SNAPSHOT_SOON` the idle pace waits.
     fn frame_wait(&self, moving: bool) -> Duration {
         if self.ranking.active.is_some()
             || (self.snapshot_rx.is_some() && self.snapshot_asked_at.elapsed() < SNAPSHOT_SOON)
             || self.focus_ask.as_ref().is_some_and(|ask| ask.started.elapsed() < SNAPSHOT_SOON)
+            || self.shown_note_due()
         {
             SNAPSHOT_FRAME
         } else if moving {
@@ -8201,7 +8237,7 @@ impl App {
             if self.notes.get(&id).is_some_and(|n| n.fresh(rev)) {
                 continue;
             }
-            changed |= self.poll_note(ticket, id, rev);
+            changed |= self.poll_note(ticket, id, rev, true);
         }
         changed
     }
@@ -8312,16 +8348,7 @@ impl App {
         if !self.live_stopped() || self.focus_ask.is_some() || self.pending_attach.is_some() {
             return false;
         }
-        let want = match (&self.tmux_sock, self.rail_row()) {
-            // Only while the page has its zone: a terminal too narrow for
-            // it draws no window, so the pane is not held at a size.
-            (Some(_), Some(RailRow::Session(s)))
-                if s.kind.is_agent() && s.state.has_pane() && self.page_zone.get() =>
-            {
-                Some((s.id, s.sid16()))
-            }
-            _ => None,
-        };
+        let want = self.live_row().map(|s| (s.id, s.sid16()));
         match (want, &mut self.live) {
             (None, None) => false,
             (None, Some(_)) => {
@@ -8343,6 +8370,25 @@ impl App {
         }
     }
 
+    /// The session whose pane the page's live window reads: the rail's
+    /// cursor on an agent's session row with a pane, while the page has
+    /// its zone (a terminal too narrow for it draws no window, so the pane
+    /// is not held at a size) and the board has its tmux socket. The one
+    /// rule `poll_live` starts a window by and `live_pending` waits by: a
+    /// hand row shows its asker's conversation, never its pane, so the zone
+    /// never waits there for a window nobody starts (T-1837).
+    fn live_row(&self) -> Option<&mesimon_core::board::SessionRecord> {
+        self.tmux_sock.as_ref()?;
+        match self.rail_row()? {
+            RailRow::Session(s)
+                if s.kind.is_agent() && s.state.has_pane() && self.page_zone.get() =>
+            {
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
     /// The page's zone waits for `rec`'s pane (T-1156): an agent with a
     /// pane whose window has no picture yet and whose first capture is
     /// still due (`live::GRACE`) — or whose window the next tick starts.
@@ -8354,7 +8400,7 @@ impl App {
         }
         match &self.live {
             Some(l) if l.session == rec.id => l.pending(),
-            _ if self.tmux_sock.is_some() => {
+            _ if self.live_row().is_some_and(|s| s.id == rec.id) => {
                 let now = std::time::Instant::now();
                 let since = match self.live_wait.get() {
                     Some((s, t)) if s == rec.id => t,
@@ -8425,6 +8471,7 @@ impl App {
             self.page_messages.borrow_mut().clear();
             self.page_composed.borrow_mut().clear();
             self.page_transcript_tried = None;
+            self.page_openings.clear();
         }
         // The conversation the zone shows: the session row's, or a hand
         // row's asker's (phase 1).
@@ -8481,7 +8528,25 @@ impl App {
                 changed |= selected.as_ref().is_some_and(|s| s.id == id);
             }
         }
-        if let Some(rec) = selected.filter(|s| !self.page_transcripts.contains_key(&s.id)) {
+        // Openings that finished land, whichever row asked them: a step
+        // away and back finds the conversation, not a second read.
+        let landed: Vec<_> = self
+            .page_openings
+            .iter()
+            .filter_map(|(id, rx)| match rx.try_recv() {
+                Ok(first) => Some((*id, first)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((*id, None)),
+            })
+            .collect();
+        for (id, first) in landed {
+            self.page_openings.remove(&id);
+            changed |= self.land_page_transcript(ticket, id, first, lines.as_ref(), version)
+                && selected.as_ref().is_some_and(|s| s.id == id);
+        }
+        if let Some(rec) = selected.filter(|s| {
+            !self.page_transcripts.contains_key(&s.id) && !self.page_openings.contains_key(&s.id)
+        }) {
             if self.crown_acts.first_read_pending() {
                 return changed;
             }
@@ -8489,21 +8554,78 @@ impl App {
             if tried.is_some_and(|(id, at)| id == rec.id && at.elapsed() < AGAIN) {
                 return changed;
             }
-            self.page_transcript_tried = Some((rec.id, std::time::Instant::now()));
-            let hand = crate::transcript::hand_of(&self.board, rec.ticket, rec.id);
-            let hands = crate::transcript::hands_for(&self.board, &rec);
-            if let Some(mut t) = crate::transcript::Transcript::open_with(&rec, hand, hands) {
-                let acts = lines.unwrap_or_else(|| self.acts_for(ticket));
-                t.set_acts(acts, newest == Some(rec.id));
-                t.acts_seen = Some(version);
-                self.page_transcripts.insert(rec.id, t);
-                changed = true;
-            } else if tried.is_none_or(|(id, _)| id != rec.id) {
-                // The first read can also release the preview to its empty state.
-                changed = true;
+            let Some(record) = rec.transcript_path.as_ref().map(std::path::PathBuf::from) else {
+                return changed;
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let kind = rec.kind;
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::transcript::Transcript::first_read(kind, record));
+            });
+            match rx.recv_timeout(self.page_open_wait) {
+                Ok(first) => {
+                    changed |=
+                        self.land_page_transcript(ticket, rec.id, first, lines.as_ref(), version)
+                            || tried.is_none_or(|(id, _)| id != rec.id);
+                }
+                Err(_) => {
+                    self.page_openings.insert(rec.id, rx);
+                }
             }
         }
         changed
+    }
+
+    /// A conversation's first read (`page_openings`) laid under the board's
+    /// hands and the crown's acts, and held; nothing said, it is asked
+    /// again after a while. True when it is held, or when an opening that
+    /// kept the zone waiting found nothing (the zone is released).
+    fn land_page_transcript(
+        &mut self,
+        ticket: ulid::Ulid,
+        id: uuid::Uuid,
+        first: Option<crate::transcript::FirstRead>,
+        lines: Option<&Vec<crate::transcript::ActLine>>,
+        version: u64,
+    ) -> bool {
+        let rec = self.board.sessions.iter().find(|s| s.id == id).cloned();
+        let (Some(first), Some(rec)) = (first, rec) else {
+            self.page_transcript_tried = Some((id, std::time::Instant::now()));
+            return true;
+        };
+        let hand = crate::transcript::hand_of(&self.board, rec.ticket, rec.id);
+        let hands = crate::transcript::hands_for(&self.board, &rec);
+        let mut t = crate::transcript::Transcript::from_first(first, hand, hands);
+        let newest = crate::transcript::session_of(&self.board, ticket).map(|s| s.id);
+        let acts = lines.cloned().unwrap_or_else(|| self.acts_for(ticket));
+        t.set_acts(acts, newest == Some(rec.id));
+        t.acts_seen = Some(version);
+        self.page_transcripts.insert(rec.id, t);
+        true
+    }
+
+    /// The page will hold `id`'s conversation soon (T-1837): its opening
+    /// is on a thread, or it was never asked. What the zone shows a hand
+    /// row's asker by meanwhile.
+    pub(crate) fn page_transcript_due(&self, id: uuid::Uuid) -> bool {
+        !self.page_transcripts.contains_key(&id)
+            && (self.page_openings.contains_key(&id)
+                || self.page_transcript_tried.is_none_or(|(t, _)| t != id))
+    }
+
+    /// `rec`'s conversation is on its way to the page (T-1837): an agent's
+    /// with a transcript, not held yet, its read due or the crown's acts'
+    /// first read still pending. A hand row draws its hand meanwhile.
+    pub(crate) fn page_conversation_due(&self, rec: &mesimon_core::board::SessionRecord) -> bool {
+        rec.kind.is_agent()
+            && rec.transcript_path.is_some()
+            && !self.page_transcripts.contains_key(&rec.id)
+            && (self.crown_acts.first_read_pending() || self.page_transcript_due(rec.id))
+    }
+
+    /// `id`'s conversation is being read off the UI thread.
+    pub(crate) fn page_transcript_opening(&self, id: uuid::Uuid) -> bool {
+        self.page_openings.contains_key(&id)
     }
 
     /// A message's link candidates resolved against the live board.
@@ -10981,6 +11103,11 @@ impl App {
     /// nor the cache knows it and it is not on the wire already: a reading
     /// surface drew it.
     pub(crate) fn want_key(&self, key: &str) {
+        if let Some(names) = self.key_names.borrow_mut().as_mut() {
+            if !names.iter().any(|k| k == key) {
+                names.push(key.to_string());
+            }
+        }
         let asking = self.key_asking.as_ref().is_some_and(|(_, b)| b.iter().any(|k| k == key));
         if !asking && !self.key_cache.contains_key(key) && self.board.ticket_by_key(key).is_none() {
             self.key_wanted.borrow_mut().insert(key.to_string());
@@ -11030,17 +11157,27 @@ impl App {
         for key in &asked {
             self.key_cache.insert(key.clone(), None);
         }
-        let mut any = false;
+        let mut moved = std::collections::HashSet::new();
         for t in found {
             if asked.contains(&t.key) && self.board.ticket_by_key(&t.key).is_none() {
+                moved.insert(t.key.clone());
                 self.key_cache.insert(t.key.clone(), Some(t));
-                any = true;
             }
         }
-        if any {
-            self.links_dirty();
+        if moved.is_empty() {
+            return false;
         }
-        any
+        self.keys_dirty(&moved);
+        true
+    }
+
+    /// `f`'s result and every ticket key `want_key` saw while it ran: what
+    /// a laid-out message depends on (T-1837).
+    pub(crate) fn noting_keys<R>(&self, f: impl FnOnce() -> R) -> (R, Vec<String>) {
+        let outer = self.key_names.borrow_mut().replace(Vec::new());
+        let out = f();
+        let names = std::mem::replace(&mut *self.key_names.borrow_mut(), outer);
+        (out, names.unwrap_or_default())
     }
 
     /// The board's keys came or went (T-1584): forget each key the
@@ -11055,7 +11192,22 @@ impl App {
         }
         if live != self.live_keys {
             self.live_keys = live;
-            self.links_dirty();
+            // The keys that came, went or changed: only the messages
+            // naming one are laid out again.
+            let now: std::collections::HashMap<String, u64> = self
+                .board
+                .tickets
+                .iter()
+                .map(|t| (t.short_key.clone(), crate::text::hash64((t.id, t.is_archived()))))
+                .collect();
+            let old = std::mem::replace(&mut self.live_key_set, now);
+            let mut moved: std::collections::HashSet<String> = old
+                .iter()
+                .filter(|(k, h)| self.live_key_set.get(*k) != Some(*h))
+                .map(|(k, _)| k.clone())
+                .collect();
+            moved.extend(self.live_key_set.keys().filter(|k| !old.contains_key(*k)).cloned());
+            self.keys_dirty(&moved);
         }
     }
 
@@ -11077,6 +11229,21 @@ impl App {
     /// now.
     fn links_dirty(&self) {
         self.page_messages.borrow_mut().clear();
+        self.links_relaid();
+    }
+
+    /// `links_dirty` for the ticket keys in `moved` alone (T-1837): a page
+    /// message naming none keeps its rows, so a key found on a crown's
+    /// conversation of thousands lays out the few that name it, not all.
+    fn keys_dirty(&self, moved: &std::collections::HashSet<String>) {
+        self.page_messages.borrow_mut().retain(|_, m| !m.names.iter().any(|k| moved.contains(k)));
+        self.links_relaid();
+    }
+
+    /// The surfaces past the page's messages: the composed conversations,
+    /// laid out again from the messages kept, the reader's links and the
+    /// note cache's.
+    fn links_relaid(&self) {
         for c in self.page_composed.borrow_mut().values_mut() {
             c.stamp = 0;
         }
@@ -27796,6 +27963,38 @@ mod tests {
         assert!(app.tick_until(None).unwrap());
         assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: rows - 2 });
         assert_eq!(app.note_text(&second), Some("second"), "{:?}", sent.borrow());
+    }
+
+    /// T-1837: a summary read on the wire does not hold a step onto a
+    /// note. The page's note has a lane of its own, so the frame after the
+    /// key reads it; and while it is on the wire the frame wait is short.
+    #[test]
+    fn a_summary_read_on_the_wire_does_not_hold_a_step_onto_a_note() {
+        let (mut app, _sent) = app_with_three_notes();
+        let rows = app.rail_rows(ulid::Ulid(1)).len();
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: rows - 3 };
+        assert!(app.poll_summaries());
+        let second = app.board.tickets[0].notes[1].clone();
+        app.notes.remove(&second.id);
+        // The cards' summaries are reading a note the daemon has not
+        // answered yet: 286 of a crown's 350 notes are read this way.
+        let third = app.board.tickets[0].notes[2].id;
+        let (_summary, waiting) = std::sync::mpsc::channel();
+        app.background_reads.0[0] =
+            Some((background::ReadKey::Note(ulid::Ulid(1), third, 1), waiting));
+        app.queued_event =
+            Some(TermEvent::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)));
+        assert!(app.tick_until(None).unwrap());
+        assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: rows - 2 });
+        assert_eq!(app.note_text(&second), Some("second"), "read before the frame");
+        // A shown note still on the wire paces the frames like a snapshot.
+        let (_shown, waiting) = std::sync::mpsc::channel();
+        app.background_reads.0[7] =
+            Some((background::ReadKey::Shown(ulid::Ulid(1), second.id, 1), waiting));
+        app.background_reads.1 = Some(Instant::now());
+        assert_eq!(app.frame_wait(false), SNAPSHOT_FRAME);
+        app.background_reads.0[7] = None;
+        assert_eq!(app.frame_wait(false), Duration::from_millis(100));
     }
 
     /// The open page's description outlives a walk down a long rail

@@ -3,7 +3,12 @@ use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ReadKey {
+    /// A note body the cards' summaries read (T-696).
     Note(ulid::Ulid, ulid::Ulid, u64),
+    /// A note body the page shows (its description, the rail's note): a
+    /// lane of its own, so a summary read on the wire never holds a step
+    /// onto a note at `fetching` for a frame wait (T-1837).
+    Shown(ulid::Ulid, ulid::Ulid, u64),
     Archive(u64),
     Held(ulid::Ulid, u64),
     Tail(TailKey),
@@ -26,6 +31,7 @@ impl ReadKey {
             Self::Keys(..) => 4,
             Self::PrPreview(..) => 5,
             Self::Proposal(..) => 6,
+            Self::Shown(..) => 7,
         }
     }
 }
@@ -34,7 +40,16 @@ impl ReadKey {
 pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pending ∙ draft kept";
 
 #[derive(Default)]
-pub(super) struct Reads([Option<(ReadKey, Receiver<Result<Response>>)>; 7]);
+pub(super) struct Reads(
+    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 8],
+    /// When the page's shown note was last asked (`ReadKey::Shown`).
+    pub(super) Option<Instant>,
+);
+
+/// How long a step onto a note waits for its body before the frame: the
+/// daemon answers a `ReadNote` in well under a millisecond (T-1837), so the
+/// frame after the key reads the note, not `fetching`.
+const SHOWN_WAIT: Duration = Duration::from_millis(4);
 
 /// One worker, with duplicate acknowledgements coalesced until the board
 /// reflects them. Navigation never waits for these incidental writes.
@@ -364,8 +379,10 @@ impl App {
                     let response = self.answer(result);
                     self.remember_proposal(*ticket, hand, *rev, response);
                 }
-            } else if let (ReadKey::Note(ticket, id, rev), Ok(Response::Note { text, meta })) =
-                (prior, result)
+            } else if let (
+                ReadKey::Note(ticket, id, rev) | ReadKey::Shown(ticket, id, rev),
+                Ok(Response::Note { text, meta }),
+            ) = (prior, result)
             {
                 if meta.id == id
                     && meta.rev == rev
@@ -378,21 +395,43 @@ impl App {
                 }
             }
         }
+        let shown = matches!(key, ReadKey::Shown(..));
         self.background_reads.0[slot] = Some((key, self.client.read_detached(command)));
         // Fakes and already available answers preserve immediate cached frames.
         let (_, rx) = self.background_reads.0[slot].as_ref().expect("just asked");
-        if let Ok(result) = rx.try_recv() {
+        let answer = if shown {
+            self.background_reads.1 = Some(Instant::now());
+            rx.recv_timeout(SHOWN_WAIT).ok()
+        } else {
+            rx.try_recv().ok()
+        };
+        if let Some(result) = answer {
             self.background_reads.0[slot] = None;
             return Some(self.answer(result));
         }
         None
     }
 
-    pub(super) fn poll_note(&mut self, ticket: ulid::Ulid, id: ulid::Ulid, rev: u64) -> bool {
-        let Some(response) = self.background_read(
-            ReadKey::Note(ticket, id, rev),
-            Command::ReadNote { ticket, note: id },
-        ) else {
+    /// The page's shown note read on the wire, asked under a second ago:
+    /// the frame wait is `SNAPSHOT_FRAME` until it lands (`frame_wait`).
+    pub(super) fn shown_note_due(&self) -> bool {
+        self.background_reads.0[7].is_some()
+            && self.background_reads.1.is_some_and(|t| t.elapsed() < SNAPSHOT_SOON)
+    }
+
+    /// Note `id`'s body at `rev`, for the page (`shown`, its own lane) or
+    /// for the cards' summaries.
+    pub(super) fn poll_note(
+        &mut self,
+        ticket: ulid::Ulid,
+        id: ulid::Ulid,
+        rev: u64,
+        shown: bool,
+    ) -> bool {
+        let key =
+            if shown { ReadKey::Shown(ticket, id, rev) } else { ReadKey::Note(ticket, id, rev) };
+        let Some(response) = self.background_read(key, Command::ReadNote { ticket, note: id })
+        else {
             return false;
         };
         let text = match response {

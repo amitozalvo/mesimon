@@ -265,7 +265,7 @@ impl App {
         }
         let mut read = false;
         for (ticket, id, rev) in wanted.into_iter().take(SUMMARY_READS_PER_TICK) {
-            read |= self.poll_note(ticket, id, rev);
+            read |= self.poll_note(ticket, id, rev, false);
         }
         // Pulses that have played out are dropped here, once a tick.
         let done: Vec<ulid::Ulid> = self

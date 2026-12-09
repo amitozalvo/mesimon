@@ -1350,12 +1350,19 @@ fn draw_preview(
     // state word, so a stale reply (or no reply yet) reads as in-progress.
     // A thought is never a reply (T-1601): the conversation's thinking
     // block has it, clipped, while the turn runs.
-    let history_pending = app.crown_acts.first_read_pending()
-        && record.is_some_and(|r| {
-            r.kind.is_agent()
-                && r.transcript_path.is_some()
-                && !app.page_transcripts.contains_key(&r.id)
-        });
+    // A conversation still being read (the crown's acts' first read, or
+    // the transcript's own off the UI thread, T-1837) holds the zone rather
+    // than flash the last reply alone where the conversation will stand.
+    let history_pending = record.is_some_and(|r| {
+        r.kind.is_agent()
+            && r.transcript_path.is_some()
+            && !app.page_transcripts.contains_key(&r.id)
+            && (app.crown_acts.first_read_pending() || app.page_transcript_opening(r.id))
+    });
+    // A hand row whose asker's conversation is on its way (T-1837): the
+    // hand draws now, from the board, where the conversation will put it.
+    let due_hand =
+        app.rail_hand().map(|(hand, _)| hand).zip(record.filter(|r| app.page_conversation_due(r)));
     let reply = peek.filter(|p| !p.thought && !history_pending).and_then(|p| p.text.as_deref());
     // A turn whose page holds thoughts and steps and nothing said yet: its
     // conversation is the thinking block alone.
@@ -1949,6 +1956,42 @@ fn draw_preview(
             },
         };
         return ((field_y - area.y) as usize, Some(composer));
+    } else if let Some((hand, rec)) = due_hand {
+        // Laid out as the conversation lays its window, under the same
+        // pager key, so the pin the reveal makes now holds the hand on
+        // this row when the conversation fills in around it.
+        word = Some("PREVIEW");
+        lines.push(Line::default());
+        lines.push(Line::default());
+        let reserve = if working { 2 } else { 1 };
+        let control_row = (area.height as usize).saturating_sub(reserve);
+        let budget = control_row.saturating_sub(lines.len());
+        let width = (area.width as usize).saturating_sub(3);
+        app.answers.room.set(budget);
+        let lead = budget.saturating_sub(1) / 3;
+        let key = conversation_key(rec.id);
+        let rows = due_hand_rows(app, rec.ticket, &hand, rec, width, key, lead);
+        let heading_gap = budget > 0;
+        let viewport = HandViewport {
+            total: rows.len(),
+            height: area.height as usize,
+            bottom_aligned: false,
+            heading_gap,
+        };
+        let run = lead..rows.len();
+        let hand_window =
+            reveal_hand(app, rec.ticket, key, budget, false, Some(viewport), |_| Some(run));
+        let budget = hand_window.map_or(budget, |w| w.budget);
+        let room = TranscriptRoom { budget, heading_gap, tail_row: false };
+        let (shown, _) = transcript_window(app, rec, key, &rows, room, &mut lines);
+        doc_tip_area(app, area, lines.len(), budget, page_keys(app));
+        lines.extend(shown);
+        if working {
+            lines.push(Line::default());
+            let compacting = glyphs::is_compacting(rec);
+            let slot = crate::text::hash64((session, "working"));
+            lines.push(working_row(app, peek, compacting, area.width as usize, slot));
+        }
     } else if history_pending || record.is_some_and(|r| app.live_pending(r)) {
         // The pane's first capture is on its way (T-1156): the zone holds
         // under its heading rather than draw the conversation where the
@@ -3187,7 +3230,7 @@ pub(super) fn conversation(
         crate::frame_clock::after_ms(ms);
     }
     let theme = &app.theme;
-    let key = crate::text::hash64((8u8, rec.id));
+    let key = conversation_key(rec.id);
     let base = body.map(|(_, rows)| rows).unwrap_or_default();
     let whole = crate::text::one_line(&text);
     let words = truncate(&whole, width);
@@ -3278,7 +3321,7 @@ fn conversation_body(
     // back into the conversation is neither thrown to its foot nor
     // restarted (T-1143: a long conversation's earlier pages land one by
     // one for seconds after the page opens).
-    let key = crate::text::hash64((8u8, rec.id));
+    let key = conversation_key(rec.id);
     let owner = app.page_link_owner();
     let selected = app
         .page_link
@@ -3430,10 +3473,11 @@ fn conversation_body(
         let body_width = if persons(m) { prompt_width } else { width };
         let stamp = (size, body_width, flavor);
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
-            let (finished, keys) = finish(m, text, body_width, newline, fold, None);
-            let scoped = crate::transcript::message_scoped_links(t, m);
-            let (found, link_scopes) =
-                app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file);
+            let (((finished, keys), (found, link_scopes)), names) = app.noting_keys(|| {
+                let laid = finish(m, text, body_width, newline, fold, None);
+                let scoped = crate::transcript::message_scoped_links(t, m);
+                (laid, app.resolve_scoped_links(rec.ticket, &scoped, std::path::Path::is_file))
+            });
             let head_target = m.crown.as_ref().and_then(|c| c.target_key.as_deref());
             let link_rows = found
                 .iter()
@@ -3459,6 +3503,7 @@ fn conversation_body(
                     link_rows,
                     link_scopes,
                     keys: Rc::new(keys),
+                    names,
                 },
             );
         }
@@ -3933,12 +3978,23 @@ fn narrow_hand_preview(
             let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
             transcript_window(app, rec, key, &rows, room, &mut out).0
         }
-        None => {
-            let key = crate::text::hash64((ticket, "hand", &hand.id));
-            let rows = alone_rows(app, ticket, hand, asker, width, key);
-            reveal_hand(app, ticket, key, budget, true, None, |_| Some(0..rows.len()));
-            window(app, Some(key), &rows, budget, width + GUTTER.len(), false)
-        }
+        // Its asker's conversation on its way (T-1837): the hand alone
+        // under the conversation's key, so the reveal's pin carries over.
+        None => match asker.filter(|rec| app.page_conversation_due(rec)) {
+            Some(rec) => {
+                let key = conversation_key(rec.id);
+                let lead = if budget >= 4 { 2 } else { 0 };
+                let rows = due_hand_rows(app, ticket, hand, rec, width, key, lead);
+                reveal_hand(app, ticket, key, budget, true, None, |_| Some(lead..rows.len()));
+                window(app, Some(key), &rows, budget, width + GUTTER.len(), false)
+            }
+            None => {
+                let key = crate::text::hash64((ticket, "hand", &hand.id));
+                let rows = alone_rows(app, ticket, hand, asker, width, key);
+                reveal_hand(app, ticket, key, budget, true, None, |_| Some(0..rows.len()));
+                window(app, Some(key), &rows, budget, width + GUTTER.len(), false)
+            }
+        },
     };
     let heading = out.len();
     out.extend(shown);
@@ -4034,6 +4090,31 @@ fn alone_layout(
         ]));
     }
     layout
+}
+
+/// The pager key of `session`'s conversation on the page (`conversation`).
+fn conversation_key(session: uuid::Uuid) -> u64 {
+    crate::text::hash64((8u8, session))
+}
+
+/// A hand whose asker's conversation is still being read (T-1837): its
+/// rows as `alone_rows` lays them, `lead` blank rows over its head, so the
+/// head stands where the conversation's reveal will put it.
+fn due_hand_rows(
+    app: &App,
+    ticket: ulid::Ulid,
+    hand: &crate::app::VisitHand,
+    asker: &mesimon_core::board::SessionRecord,
+    width: usize,
+    key: u64,
+    lead: usize,
+) -> Vec<Line<'static>> {
+    let mut layout = alone_layout(app, ticket, hand, Some(asker), width);
+    for link in &mut layout.links {
+        link.row += lead;
+    }
+    layout.rows.splice(0..0, std::iter::repeat_n(Line::default(), lead));
+    bind_layout(app, key, layout)
 }
 
 /// `alone_layout`'s rows as the document drawn under pager `key`.

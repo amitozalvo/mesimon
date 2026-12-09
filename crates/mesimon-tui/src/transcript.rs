@@ -848,6 +848,16 @@ pub(crate) struct Transcript {
     walked: Instant,
 }
 
+/// A conversation's first read (`Transcript::first_read`): what the disk
+/// gave, before anything on the board is laid over it.
+pub(crate) struct FirstRead {
+    kind: SessionKind,
+    record: PathBuf,
+    path: PathBuf,
+    stat: (u64, u64),
+    page: Page,
+}
+
 /// The file's (len, mtime): what moves when anything is written.
 fn stat_of(path: &Path) -> (u64, u64) {
     std::fs::metadata(path)
@@ -874,21 +884,40 @@ impl Transcript {
 
     /// `open` with the board's hands for the person already among the
     /// messages (phase 1), so one that is the newest is the one on show.
+    /// The page opens off the UI thread (`first_read`, `from_first`).
+    #[cfg(test)]
     pub(crate) fn open_with(
         rec: &SessionRecord,
         hand: Option<Hand>,
         person_hands: impl Into<BoardHands>,
     ) -> Option<Self> {
-        let BoardHands { hands: person_hands, askers, delivered } = person_hands.into();
-        let record = PathBuf::from(rec.transcript_path.as_ref()?);
-        let path = mesimon_daemon::agents::transcript_file(rec.kind, &record);
+        let first = Self::first_read(rec.kind, PathBuf::from(rec.transcript_path.as_ref()?))?;
+        Some(Self::from_first(first, hand, person_hands))
+    }
+
+    /// `open_with`'s disk work, which may run off the UI thread (T-1837):
+    /// the file resolved (a Codex rollout is looked for), stat'ed and its
+    /// newest page read. `None` when there is nothing said in it.
+    pub(crate) fn first_read(kind: SessionKind, record: PathBuf) -> Option<FirstRead> {
+        let path = mesimon_daemon::agents::transcript_file(kind, &record);
         let stat = stat_of(&path);
-        let page = read(rec.kind, &path, Ask::default(), None)?;
+        let page = read(kind, &path, Ask::default(), None)?;
         if page.rows.iter().all(|r| r.kind == RowKind::Tool) {
             return None;
         }
+        Some(FirstRead { kind, record, path, stat, page })
+    }
+
+    /// The conversation from its first read, on the UI thread.
+    pub(crate) fn from_first(
+        first: FirstRead,
+        hand: Option<Hand>,
+        person_hands: impl Into<BoardHands>,
+    ) -> Self {
+        let BoardHands { hands: person_hands, askers, delivered } = person_hands.into();
+        let FirstRead { kind, record, path, stat, page } = first;
         let mut t = Transcript {
-            kind: rec.kind,
+            kind,
             record,
             path,
             conversation: String::new(),
@@ -913,7 +942,7 @@ impl Transcript {
             walked: Instant::now(),
         };
         t.start_over(page);
-        Some(t)
+        t
     }
 
     /// A page as the whole of what is held: the first read, and a new
