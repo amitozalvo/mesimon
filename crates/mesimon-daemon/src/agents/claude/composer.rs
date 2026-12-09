@@ -233,6 +233,45 @@ pub fn compacting(screen: &InputScreen) -> bool {
     })
 }
 
+/// The submitted bash block immediately above Claude's active composer.
+/// The output row can already contain stdout on the very first sample.
+pub(crate) fn live_bash_line(screen: &InputScreen) -> Option<String> {
+    let lines = &screen.lines;
+    const BACKGROUND: &str = "(ctrl+b twice to run in background)";
+    let (block, interrupt) = if let Some(box_at) = locate(lines, CLAUDE) {
+        let footer = &lines[box_at.row + box_at.wrapped.len() + 2..];
+        let interrupt =
+            footer.iter().any(|l| l.split('·').any(|hint| hint.trim() == "esc to interrupt"));
+        (&lines[..box_at.row - 1], interrupt)
+    } else {
+        let end = lines.iter().rposition(|l| !l.trim().is_empty())?;
+        if lines[end].trim() != BACKGROUND {
+            return None;
+        }
+        (&lines[..=end], false)
+    };
+    let start = block.iter().rposition(|l| l.starts_with("! "))?;
+    let tail = &block[start + 1..];
+    let output = tail.iter().position(|l| l.trim_start().starts_with('⎿'))?;
+    let stdout = tail[output].trim_start().strip_prefix('⎿')?.trim();
+    if stdout.starts_with("(Bash completed")
+        || stdout.starts_with("Bash completed")
+        || tail[output + 1..].iter().any(|l| !l.trim().is_empty() && !l.starts_with("    "))
+    {
+        return None;
+    }
+    let active = interrupt || tail[output + 1..].iter().any(|l| l.trim() == BACKGROUND);
+    if !active || tail[..output].iter().any(|row| !row.starts_with("  ")) {
+        return None;
+    }
+    let mut words = block[start][2..].trim().to_string();
+    for row in &tail[..output] {
+        words.push(' ');
+        words.push_str(row.trim());
+    }
+    Some(words)
+}
+
 /// The row of the composer's top rule: the same composer `read` finds.
 fn composer_top(lines: &[String]) -> Option<usize> {
     locate(lines, CLAUDE).map(|b| b.row - 1)

@@ -176,8 +176,9 @@ the file's. Classic-road, native-road and Codex sessions have no such report.
   `UserPromptSubmit`, nothing to the mod, nothing in the transcript until it ends (then
   `<bash-input>` and `<bash-stdout>` land together), and the pane's `#{pane_current_command}`
   keeps naming `claude` because the shell is a detached child with no tty. The pane process's
-  children are the one live fact (`bash_mode_foreground`); only a shell younger than the idle
-  spell is the command, since the MCP servers and a background task's shell are older. **And
+  younger shell children are candidates. The daemon pairs Claude’s snapshot/eval words with a
+  live bash block from the same pane sample or a recent matching board delivery (T-1845).
+  A plugin can start a shell at any time during an idle spell. **And
   the output is then sent to the model**: a short turn follows with no `UserPromptSubmit` and a
   `Stop` at its end.
 - **Claude Code writes no unanswered `ExitPlanMode` or `AskUserQuestion` call to the

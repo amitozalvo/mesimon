@@ -248,7 +248,7 @@ pub fn take(backend: &TmuxBackend, repo: &Path, q: Query, gen: u64, at: u64) -> 
     }
 }
 
-/// The process table, as `bash_mode_foreground` reads it (T-707): whole
+/// The process table for Claude bash-mode candidates (T-707): whole
 /// command lines, since a `!` shell's carries the person's words (T-1106).
 /// Like the hook rows' argv, they stay in memory and never reach the feed.
 pub fn process_rows() -> Vec<ProcRow> {
@@ -257,6 +257,9 @@ pub fn process_rows() -> Vec<ProcRow> {
     else {
         return Vec::new();
     };
+    if !out.status.success() {
+        return Vec::new();
+    }
     mesimon_core::board::parse_ps_rows(&String::from_utf8_lossy(&out.stdout))
 }
 

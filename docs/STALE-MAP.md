@@ -62609,3 +62609,20 @@ In T-1812, auto mode let the same shell make a link at a new name. Whether the r
 the read-only rule or from a protected `.git` name was not separated. Both cases are checkpoints
 now, in `worktree-link` (`20261209T134329Z`) and `worktree-git` (`20261209T134610Z`), and each
 passed in one run.
+## A late Claude helper no longer moves an idle card (T-1845, 2026-12-09)
+
+T-707 assumed every helper shell predated the idle spell. A direct `sh -c`
+running sleep after SessionStart produced a `sleep` foreground and triggered
+T-1100's column rules with no prompt. A young shell now needs Claude's
+snapshot wrapper and matching words in the same pane's live bash block or a
+recent board delivery. The worker resamples facts, rows and screen together.
+The card and both column edges follow the confirmed child PID. An unreadable
+process table holds that observation. A replacement pane or a real turn
+drops the pairing.
+
+Claude Code 2.1.340 showed `⎿ Running…` for `!sleep 6` and `⎿ starting` for
+`!echo starting && sleep 6`. Both typed commands moved TODO → IN PROGRESS →
+REVIEW once on disposable boards. The daemon tests cover Unknown, EndTurn,
+Interrupted and Monitoring, overlapping children and a turn's Stop between
+samples. The hooks and mod e2es replay the helper from TODO and REVIEW and
+then exercise a first shell command, a model turn and a later shell command.

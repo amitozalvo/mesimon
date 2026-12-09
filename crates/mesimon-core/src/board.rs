@@ -394,7 +394,7 @@ pub struct SessionRecord {
     /// On an idle Claude record it is the `!` command the person is running
     /// in Claude's own composer (T-707): bash mode fires no hook and writes
     /// the transcript only when the command ends, so the daemon reads it off
-    /// the pane's child processes (`bash_mode_foreground`). The card spins
+    /// the submitted line paired with its live shell child. The card spins
     /// and the rail row names the command; the state stays `idle`, so no
     /// automove sees a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1322,45 +1322,68 @@ pub fn parse_etime(s: &str) -> Option<u64> {
 pub fn parse_ps_rows(out: &str) -> Vec<ProcRow> {
     out.lines()
         .filter_map(|l| {
-            let mut f = l.split_whitespace();
-            let pid = f.next()?.parse().ok()?;
-            let ppid = f.next()?.parse().ok()?;
-            let age_secs = parse_etime(f.next()?)?;
-            let args = f.collect::<Vec<_>>().join(" ");
-            (!args.is_empty()).then_some(ProcRow { pid, ppid, age_secs, args })
+            let (pid, rest) = l.trim_start().split_once(char::is_whitespace)?;
+            let (parent, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            let (age, args) = rest.trim_start().split_once(char::is_whitespace)?;
+            let args = args.trim_start();
+            if args.is_empty() {
+                return None;
+            }
+            Some(ProcRow {
+                pid: pid.parse().ok()?,
+                ppid: parent.parse().ok()?,
+                age_secs: parse_etime(age)?,
+                args: args.into(),
+            })
         })
         .collect()
 }
 
-/// The `!` command a Claude pane is running (T-707), read off the process
-/// table: Claude Code runs a bash-mode command as a shell it spawns
-/// directly, with no controlling tty — so `#{pane_current_command}` keeps
-/// naming `claude`, no hook fires, and the transcript gets both the command
-/// and its output only when it ends. The one live fact is a shell among the
-/// pane process's children.
-///
-/// Claude's other children are shells too — an MCP server launched through
-/// `sh -c`, a Monitor watch, a background Bash task the last `Stop` reported —
-/// and every one of them is older than the idle spell the record is in,
-/// while a `!` command is typed into it. So only a shell younger than
-/// `spell_secs` counts, the youngest when several.
-///
-/// The foreground is the person's words as typed (T-1106): Claude Code runs
-/// them as `<shell> -c source <snapshot> && … && eval '<words>' …`, so the
-/// shell's own command line carries them (`sleep 30`). A line in any other
-/// shape names the command by the shell's first child (`cargo` for
-/// `! cargo test`), or by the shell while it has none.
-pub fn bash_mode_foreground(pane_pid: i32, spell_secs: u64, rows: &[ProcRow]) -> Option<String> {
-    let shell = rows
-        .iter()
-        .filter(|r| r.ppid == pane_pid && SHELL_NAMES.contains(&r.name()))
-        .filter(|r| r.age_secs < spell_secs)
-        .min_by_key(|r| (r.age_secs, r.pid))?;
-    if let Some(words) = evaluated_words(&shell.args) {
-        return Some(words);
+/// Direct shell children born during this idle spell. A plugin can start a
+/// shell at any time. The daemon corroborates a candidate before showing it.
+pub fn bash_mode_candidates(
+    pane_pid: i32,
+    spell_secs: u64,
+    rows: &[ProcRow],
+) -> impl Iterator<Item = &ProcRow> {
+    rows.iter().filter(move |r| {
+        r.ppid == pane_pid && r.age_secs < spell_secs && SHELL_NAMES.contains(&r.name())
+    })
+}
+
+impl ProcRow {
+    /// A generic `sh -c` helper can be ruled out before capturing the pane.
+    pub fn has_claude_snapshot(&self) -> bool {
+        let Some((_, args)) = self.args.split_once(' ') else { return false };
+        let Some(source) = args.strip_prefix("-c source ") else { return false };
+        let path = source.split_once(" 2>").or_else(|| source.split_once(" && "));
+        path.is_some_and(|(path, _)| path.contains("/shell-snapshots/"))
     }
-    let child = rows.iter().filter(|r| r.ppid == shell.pid).min_by_key(|r| r.pid);
-    Some(child.unwrap_or(shell).name().to_string())
+
+    /// Match the words for a snapshot shell. If ps cut off the quoted eval,
+    /// the direct child's whole command can still corroborate the words.
+    pub fn runs_bash_line(&self, words: &str, rows: &[ProcRow]) -> bool {
+        match evaluated_words(&self.args) {
+            Some(command) => command == words,
+            None => {
+                self.args.contains(" eval ")
+                    && rows.iter().any(|r| r.ppid == self.pid && r.args == words)
+            }
+        }
+    }
+
+    /// Display label for a confirmed command. A truncated wrapper keeps the
+    /// existing child (or shell) basename fallback.
+    pub fn bash_mode_label(&self, rows: &[ProcRow]) -> String {
+        evaluated_words(&self.args).unwrap_or_else(|| {
+            rows.iter()
+                .filter(|r| r.ppid == self.pid)
+                .min_by_key(|r| r.pid)
+                .unwrap_or(self)
+                .name()
+                .to_string()
+        })
+    }
 }
 
 /// The words a Claude Code shell line `eval`s: the shell word after the
@@ -1405,7 +1428,11 @@ fn evaluated_words(args: &str) -> Option<String> {
 
 #[cfg(test)]
 mod bash_mode_tests {
-    use super::{bash_mode_foreground, parse_etime, parse_ps_rows, ProcRow};
+    use super::{bash_mode_candidates, parse_etime, parse_ps_rows, ProcRow};
+
+    fn candidate_label(pid: i32, spell: u64, rows: &[ProcRow]) -> Option<String> {
+        bash_mode_candidates(pid, spell, rows).next().map(|shell| shell.bash_mode_label(rows))
+    }
 
     fn row(pid: i32, ppid: i32, age_secs: u64, args: &str) -> ProcRow {
         ProcRow { pid, ppid, age_secs, args: args.into() }
@@ -1430,7 +1457,7 @@ mod bash_mode_tests {
             " 5279     1 01-08:46:18 /opt/homebrew/bin/tmux
              37473 33759       00:04 /bin/zsh
              37474 37473       00:04 sleep
-             99 1 00:01 /Applications/My App/bin/thing
+             99 1 00:01 /Applications/My  App/bin/thing
              garbage line
 ",
         );
@@ -1440,7 +1467,7 @@ mod bash_mode_tests {
                 row(5279, 1, 86_400 + 8 * 3600 + 46 * 60 + 18, "/opt/homebrew/bin/tmux"),
                 row(37473, 33759, 4, "/bin/zsh"),
                 row(37474, 37473, 4, "sleep"),
-                row(99, 1, 1, "/Applications/My App/bin/thing"),
+                row(99, 1, 1, "/Applications/My  App/bin/thing"),
             ]
         );
     }
@@ -1456,19 +1483,19 @@ mod bash_mode_tests {
             row(37473, 33759, 4, "/bin/zsh"),
             row(37474, 37473, 4, "/usr/bin/sleep"),
         ];
-        assert_eq!(bash_mode_foreground(33759, 60, &rows), Some("sleep".into()));
+        assert_eq!(candidate_label(33759, 60, &rows), Some("sleep".into()));
         // A shell still evaluating builtins, no child yet: the shell's name.
-        assert_eq!(bash_mode_foreground(33759, 60, &rows[..4]), Some("zsh".into()));
+        assert_eq!(candidate_label(33759, 60, &rows[..4]), Some("zsh".into()));
         // Nothing younger than the spell: the MCP server's `sh -c` is not a
         // command the person typed.
-        assert_eq!(bash_mode_foreground(33759, 3, &rows), None);
-        assert_eq!(bash_mode_foreground(33759, 0, &rows), None);
+        assert_eq!(candidate_label(33759, 3, &rows), None);
+        assert_eq!(candidate_label(33759, 0, &rows), None);
         // Another pane's children are not this pane's.
-        assert_eq!(bash_mode_foreground(1, 60, &rows), None);
+        assert_eq!(candidate_label(1, 60, &rows), None);
         // A young child that is not a shell (a hook exec'd straight) is not
         // a command either.
         let hook = [row(33759, 100, 600, "claude"), row(40000, 33759, 1, "mesimon")];
-        assert_eq!(bash_mode_foreground(33759, 60, &hook), None);
+        assert_eq!(candidate_label(33759, 60, &hook), None);
     }
 
     /// Claude Code 2.1.316's shell line, measured off a live session's own
@@ -1490,7 +1517,7 @@ mod bash_mode_tests {
                 row(2, 1, 4, &claude_shell(words)),
                 row(3, 2, 4, "sleep 30"),
             ];
-            bash_mode_foreground(1, 60, &rows)
+            candidate_label(1, 60, &rows)
         };
         assert_eq!(at("'sleep 30'").as_deref(), Some("sleep 30"));
         // A quote in the words: the shell's `'\''` and `"…"` spellings.
@@ -1509,7 +1536,7 @@ mod bash_mode_tests {
         assert_eq!(at("'sleep 3").as_deref(), Some("sleep"));
         assert_eq!(at("''").as_deref(), Some("sleep"));
         let rows = [row(1, 0, 600, "claude"), row(2, 1, 4, "/bin/zsh -c sleep 30")];
-        assert_eq!(bash_mode_foreground(1, 60, &rows).as_deref(), Some("zsh"));
+        assert_eq!(candidate_label(1, 60, &rows).as_deref(), Some("zsh"));
     }
 
     #[test]
@@ -1520,7 +1547,7 @@ mod bash_mode_tests {
     }
 
     #[test]
-    fn the_youngest_shell_wins_when_two_are_young() {
+    fn overlapping_shells_are_both_candidates() {
         // A Monitor watch born 30 s into a 60 s spell, and a `!` typed 2 s ago.
         let rows = [
             row(1, 0, 600, "claude"),
@@ -1529,7 +1556,7 @@ mod bash_mode_tests {
             row(4, 1, 2, "zsh"),
             row(5, 4, 2, "cargo"),
         ];
-        assert_eq!(bash_mode_foreground(1, 60, &rows), Some("cargo".into()));
+        assert_eq!(bash_mode_candidates(1, 60, &rows).map(|r| r.pid).collect::<Vec<_>>(), [2, 4]);
     }
 }
 

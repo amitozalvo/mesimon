@@ -14,10 +14,10 @@ use anyhow::{Context, Result};
 use mesimon_backend_tmux::TmuxBackend;
 use mesimon_core::attention::{self, Change, EndKind, Machine, Signal, StartSource};
 use mesimon_core::board::{
-    agent_fail_word, agent_reason_word, agent_state_word, bash_mode_foreground, foreground_of,
-    sanitize_tag, AgentProvider, AgentTools, Archived, Board, Confidence, CrownMode, ExitReason,
-    MergeInto, PickedUp, Provenance, Reason, SessionKind, SessionRecord, SessionState, StopReason,
-    Tag, TagRef, Ticket, UnknownReason, WorkspaceStrategy, PICKED_AT_DESK, PICKED_BY_AGENT,
+    agent_fail_word, agent_reason_word, agent_state_word, foreground_of, sanitize_tag,
+    AgentProvider, AgentTools, Archived, Board, Confidence, CrownMode, ExitReason, MergeInto,
+    PickedUp, Provenance, Reason, SessionKind, SessionRecord, SessionState, StopReason, Tag,
+    TagRef, Ticket, UnknownReason, WorkspaceStrategy, PICKED_AT_DESK, PICKED_BY_AGENT,
 };
 use mesimon_core::command::{
     AgentAutomoveView, AgentBackgroundView, AgentBoardView, AgentContextView, AgentCostView,
@@ -116,6 +116,7 @@ mod arrival_tests;
 mod artifacts;
 mod asynchooks;
 mod attachments;
+mod bash_mode;
 mod bridge;
 #[cfg(test)]
 mod brief_owed;
@@ -966,6 +967,7 @@ pub struct Daemon {
     /// snapshot's records (`SessionRecord::foreground`) and never into
     /// `sessions.json` — a persisted foreground would outlive the command.
     foregrounds: HashMap<uuid::Uuid, String>,
+    bash_mode: bash_mode::Tracker,
     /// Like foregrounds, pane observations reach the snapshot and stay off disk.
     agy_thoughts: HashMap<uuid::Uuid, (crate::panes::AgyPaneTarget, mesimon_core::board::Said)>,
     /// The `!` terminals alive on the private server, by directory (`None`
@@ -2707,6 +2709,7 @@ impl Daemon {
             rss_by: HashMap::new(),
             pane_pids: HashMap::new(),
             foregrounds: HashMap::new(),
+            bash_mode: Default::default(),
             agy_thoughts: HashMap::new(),
             terminals,
             attached: std::collections::HashSet::new(),
@@ -5839,6 +5842,7 @@ impl Daemon {
         &mut self,
         facts: &[mesimon_backend_tmux::PaneFacts],
         rows: Option<&[mesimon_core::board::ProcRow]>,
+        screens: &HashMap<String, mesimon_backend_tmux::InputScreen>,
         at: u64,
     ) -> Panes {
         let mut changed = false;
@@ -5892,46 +5896,16 @@ impl Daemon {
                 foregrounds.insert(rec.id, cmd);
             }
         }
-        // A `!` command in an idle Claude's composer (T-707): bash mode fires
-        // no hook, keeps `#{pane_current_command}` at `claude` (the shell is a
-        // detached child) and writes the transcript only when the command
-        // ends, so the pane's children are the one live fact. Sampled only
-        // while an idle Claude pane exists, one `ps` for all of them, and
-        // only a shell younger than the idle spell counts — the MCP servers
-        // and a background task's shell are older (`bash_mode_foreground`).
-        // A process table read empty is a `ps` that failed, never a machine
-        // with no processes (`ps` lists itself): the commands seen last stay
-        // while their records stay idle, so a failed read is no edge below.
-        let rows = rows.filter(|r| !r.is_empty());
-        if rows.is_none() {
-            for (id, cmd) in &self.foregrounds {
-                if self.board.session(*id).is_some_and(|r| {
-                    r.kind == SessionKind::Claude && r.state.has_pane() && idle_at_prompt(&r.state)
-                }) {
-                    foregrounds.insert(*id, cmd.clone());
-                }
-            }
-        }
-        if let Some(rows) = rows {
-            let idle_claudes: Vec<(uuid::Uuid, i32, u64)> = self
-                .board
-                .sessions
-                .iter()
-                .filter(|r| {
-                    r.kind == SessionKind::Claude && r.state.has_pane() && idle_at_prompt(&r.state)
-                })
-                .filter_map(|r| {
-                    let sid = r.sid16();
-                    let f = facts.iter().find(|f| f.session_name == sid && !f.pane_dead)?;
-                    let spell = at.saturating_sub(r.state_changed_at.unwrap_or(at)) / 1000;
-                    (f.pane_pid > 0 && spell > 0).then_some((r.id, f.pane_pid, spell))
-                })
-                .collect();
-            for (id, pane_pid, spell) in idle_claudes {
-                if let Some(cmd) = bash_mode_foreground(pane_pid, spell, rows) {
-                    foregrounds.insert(id, cmd);
-                }
-            }
+        let edges = self.bash_mode.sample(
+            &self.board.sessions,
+            facts,
+            rows,
+            screens,
+            at,
+            &mut self.pane_due,
+        );
+        for (id, shell) in &self.bash_mode.active {
+            foregrounds.insert(*id, shell.label.clone());
         }
         let shell = self.shell.clone();
         let terminals: std::collections::BTreeMap<_, _> = facts
@@ -5970,34 +5944,6 @@ impl Daemon {
                 if let Some(e) = self.crown_wake_entering.as_mut() {
                     e.person_came = true;
                 }
-            }
-        }
-        // A `!` command is the agent's session at work (T-1100): its start
-        // is the column's `on_working` edge and its end, while the record is
-        // still idle at its prompt, the `on_done` one, as a turn's would be.
-        // The record's state does not move (T-707): the edges are read off
-        // the foreground alone. A record that left idle meanwhile has a turn
-        // of its own, whose `Stop` is its edge.
-        let bash_mode = |id: &uuid::Uuid| {
-            self.board
-                .session(*id)
-                .is_some_and(|r| r.kind == SessionKind::Claude && r.state.has_pane())
-        };
-        let mut edges: Vec<(ulid::Ulid, uuid::Uuid, SessionState)> = Vec::new();
-        for id in foregrounds.keys().filter(|id| !self.foregrounds.contains_key(id)) {
-            if let Some(r) = self.board.session(*id).filter(|_| bash_mode(id)) {
-                edges.push((r.ticket, *id, SessionState::Running));
-            }
-        }
-        for id in self.foregrounds.keys().filter(|id| !foregrounds.contains_key(id)) {
-            if let Some(r) =
-                self.board.session(*id).filter(|r| bash_mode(id) && idle_at_prompt(&r.state))
-            {
-                edges.push((
-                    r.ticket,
-                    *id,
-                    SessionState::Idle { stop_reason: StopReason::EndTurn },
-                ));
             }
         }
         let repaint = foregrounds != self.foregrounds
@@ -6245,6 +6191,7 @@ impl Daemon {
             Err(e) => self.journal.line(&format!("server restart: kill-server failed: {e}")),
         }
         self.foregrounds.clear();
+        self.bash_mode = Default::default();
         self.notices.retain(|n| n.kind != SERVER_CUT_OFF);
         true
     }
@@ -10609,6 +10556,7 @@ impl Daemon {
                                 awaits_agy = owed.awaits_agy_command();
                             }
                             if pasted {
+                                self.bash_mode.delivered(id, kind, &text, now_ms());
                                 self.track_claude_command(id);
                             }
                             self.feed.board("daemon", sent_word(&text), Some(ticket));
@@ -10665,6 +10613,10 @@ impl Daemon {
         let Some(old) = rec.pane_key.replace(pane.clone()).filter(|old| *old != pane) else {
             return;
         };
+        if rec.kind == SessionKind::Claude {
+            self.bash_mode.forget(id);
+            self.foregrounds.remove(&id);
+        }
         self.agy_thoughts.remove(&id);
         if !self.left_panes.contains_key(&id) {
             let board = &self.board;
@@ -10853,6 +10805,10 @@ impl Daemon {
         rec.confidence = change.confidence;
         let stop_words = detail.is_some();
         if change.from != change.to {
+            if rec.kind == SessionKind::Claude {
+                self.bash_mode.forget(id);
+                self.foregrounds.remove(&id);
+            }
             self.agy_thoughts.remove(&id);
             rec.state_changed_at = Some(now);
             rec.waiting_since = if attention::is_attention(&change.to) { Some(now) } else { None };
@@ -19425,6 +19381,7 @@ impl Daemon {
     ) {
         let command = road::is_command(text);
         let mut owed = Owed::pasted(ticket, ack, now_ms());
+        self.bash_mode.delivered(id, self.session_kind(id), text, now_ms());
         if ack.board_authored
             && expects_turn
             && !(ack.is_crown_wake() && self.session_kind(id) == SessionKind::Agy)
@@ -26130,8 +26087,11 @@ impl Daemon {
         }
         if let Some(facts) = &s.facts {
             self.absorb_pane_pids(facts);
-            let panes =
-                stage!(self, "refresh_panes", self.absorb_panes(facts, s.rows.as_deref(), at));
+            let panes = stage!(
+                self,
+                "refresh_panes",
+                self.absorb_panes(facts, s.rows.as_deref(), &s.screens, at)
+            );
             changed |= panes.changed;
             repaint |= panes.repaint;
             // A refusal at or after this sample began still waits for the next.
@@ -28537,9 +28497,6 @@ fn archive_suggest_ms() -> u64 {
         .unwrap_or(ARCHIVE_SUGGEST_MS)
 }
 
-/// The process table — pid, parent, age and name — for `bash_mode_foreground`
-/// (T-707). `ps axo` is BSD and procps alike; an unreadable table is empty,
-/// never an error: a missing `ps` only means no `!` command is ever seen.
 /// A record of ours with a pane on the private server: what the wholesale
 /// server guard watches. Not `Sleeping` (no pane, no process) and not an
 /// observe-only adopted record (its process lives in the user's own
