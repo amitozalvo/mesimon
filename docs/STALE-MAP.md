@@ -62865,3 +62865,26 @@ The person chose to answer repository trust in the agent's pane. The phone's Now
 At `9425570e` fresh worktrees on hooks and mod showed the same repository warning, complete choices and single pointer as 2.1.340, with no live composer. Only the footer comparison failed. Claude painted `enter to confirm · esc to cancel`. The board eventually reported a generic startup modal and missed the hold that keeps the brief owed.
 
 The reader identifies the active question by Claude's workspace heading, a whole-repository warning, the two complete opposing choices with exactly one pointer, and the complete confirm and cancel hints immediately below them at the bottom of a composer-free screen. Capitalization of the key hints, spacing, blank lines, warning wrapping and choice order are layout details. The measured 80- and 120-column frames now join the 2.1.340 fixtures in reader and delivery tests. Live Claude 2.1.341 on each road reported Trust within a second of paint and submitted the entire brief once after Yes in the pane.
+
+## Claude Code's git watcher holds no Stop (T-1854, 2026-12-10)
+
+On Claude Code 2.1.341 (mod road) finished turns kept the background-parked look for ten
+minutes: T-1044's hold counted one unaccounted child, which was Claude Code's own git watcher,
+a stdin-tied `sh` wrapper running `git <-c pins> fsmonitor--daemon run` as a direct child of
+`claude` and its own process group leader, born inside the seat's first turn and never listed
+in `Stop.background_tasks`. The strings are in every binary from 2.1.335 to 2.1.341; 3 of 5 live
+seats had started it. Delivery, automove, the crown's wake and the merge train each waited out
+the cap, once per seat.
+
+`accounted` in `server/asynchooks.rs` now passes any argv with a `git` word followed, later, by
+the pair `fsmonitor--daemon run`. That is git's own subcommand, so it reads the same on the bare
+git row and on the wrapper (whose argv carries `sh /usr/bin/git … fsmonitor--daemon run`
+after the script), and the `-c` pins between them may change order or number. Refuted: matching
+the wrapper's script (`watcher=$!`, `read -r _ <&3`): Claude's spelling, likely to change, and it
+would miss a bare git child. Refuted: any word `fsmonitor--daemon`: `start` and `status` return
+at once and stay hook work, as do a hook naming the words without a git before them. A hook
+that runs the foreground daemon itself would pass too; none plausibly does, since it never ends.
+Tests: the measured rows (wrapper and git) through `parse_ps_rows`, the near misses, and a
+Stop with the watcher beside an async hook: the watcher alone releases after the scan, the hook
+alone is counted and holds through its grace. The feed's once-per-sample `async_hook_recovery_held`
+line is filed on its own (it is `server.rs`'s), not changed here.

@@ -204,6 +204,13 @@ the file's. Classic-road, native-road and Codex sessions have no such report.
   `Stop` hook fires, so a status probe races the hook on every turn.
 - **Async hooks are absent from `Stop.background_tasks` and the mod lifecycle (2.1.310).**
   Their detached direct children outlive Stop; exit-2 rewakes measured 44–71 ms (T-1044).
+- **Claude Code runs its own git watcher as a direct child of `claude`** (2.1.335–2.1.341, every
+  version read; T-1854): a process group leader, born inside a turn (about 10 s after launch on
+  a seat's first) and living as long as Claude, spelled `/bin/sh -c exec 3<&0; "$@" &
+  watcher=$!; (read -r _ <&3; kill 0) & … sh /usr/bin/git <-c pins> fsmonitor--daemon run`,
+  with the git and a second `sh` (the stdin reader) under it. Not every seat starts it (3 of 5
+  live seats), and `Stop.background_tasks` never lists it, so the async-hook hold read it as
+  hook work and waited out the ten-minute cap. `accounted` passes `git … fsmonitor--daemon run`.
 - **macOS `proc_pidinfo` answers `ESRCH` for a zombie that `kill(pid, 0)` still finds**
   (macOS 27, T-1075): an exited, unreaped child is gone by the first and alive by the second.
 - **A teammate is listed `running` in every later `Stop` payload for its whole life**, idle or

@@ -57,6 +57,15 @@ fn accounted(argv: &str, shells: &[String]) -> bool {
     if name == "caffeinate" || argv.contains("statusline") || argv.contains("status-line") {
         return true;
     }
+    // Claude Code's own git watcher (T-1854), bare or under its stdin-tied
+    // `sh` wrapper: a `git` word, then git's own `fsmonitor--daemon run`
+    // subcommand, whatever `-c` pins sit between them. It lives as long as
+    // Claude does, so a Stop it held waited out the cap.
+    if words.iter().position(|w| w.rsplit('/').next() == Some("git")).is_some_and(|g| {
+        words[g + 1..].windows(2).any(|w| w == ["fsmonitor--daemon", "run"])
+    }) {
+        return true;
+    }
     if words.windows(2).any(|w| {
         w[0].rsplit('/').next() == Some("mesimon")
             && matches!(w[1], "mod-bridge" | "mcp" | "hook" | "approve" | "gate")
@@ -710,6 +719,105 @@ mod tests {
         for argv in ["python3 /plugin/review.py", "/bin/sh -c review", "sleep 30"] {
             assert!(!accounted(argv, &["sleep 600".into()]), "{argv}");
         }
+    }
+
+    /// T-1854: Claude Code's git watcher as `ps` read it on 2.1.341, the
+    /// stdin-tied `sh` wrapper that is the pane process's child and the git
+    /// under it (`-c` pins shortened to a representative run).
+    const GIT_PINS: &str = concat!(
+        "-c protocol.ext.allow=never -c core.alternateRefsCommand=true ",
+        "-c hook.pre-commit.enabled=false -c hook.post-checkout.enabled=false ",
+        "-c hook.fsmonitor-watchman.enabled=false --literal-pathspecs ",
+        "-c core.hooksPath=/dev/null -c core.fsmonitor= -c core.askPass= ",
+        "-c core.quotePath=false -c core.safecrlf=false",
+    );
+    fn watcher_rows() -> [String; 2] {
+        let wrapper = format!(
+            "51234 51200 00:10 /bin/sh -c exec 3<&0; \"$@\" & watcher=$!; \
+             (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper \
+             sh /usr/bin/git {GIT_PINS} fsmonitor--daemon run"
+        );
+        let git = format!("51236 51234 00:10 /usr/bin/git {GIT_PINS} fsmonitor--daemon run");
+        [wrapper, git].map(|line| mesimon_core::board::parse_ps_rows(&line).remove(0).args)
+    }
+
+    #[test]
+    fn claude_codes_git_watcher_is_not_hook_work() {
+        for argv in watcher_rows() {
+            assert!(argv.contains("fsmonitor--daemon run"), "{argv}");
+            assert!(accounted(&argv, &[]), "{argv}");
+        }
+        // Git's subcommand, after a git word, in that order: nothing else.
+        for argv in [
+            "/usr/bin/git -c core.fsmonitor= fsmonitor--daemon start",
+            "/usr/bin/git fsmonitor--daemon status",
+            "/usr/bin/git status --porcelain",
+            "python3 /plugin/review.py fsmonitor--daemon run",
+            "/bin/sh -c fsmonitor--daemon run git",
+        ] {
+            assert!(!accounted(argv, &[]), "{argv}");
+        }
+    }
+
+    /// T-1854: a Stop with the watcher beside an async hook. The watcher,
+    /// born inside the turn as on a seat's first, is never counted; the hook
+    /// is, holds its Stop and releases after its exit and the grace.
+    #[test]
+    fn the_git_watcher_never_holds_a_stop_and_an_async_hook_still_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut d, sid, _rx) = crate::server::queued_person_push_tests::daemon(temp.path());
+        let id = d.board.sessions[0].id;
+        let rec = &mut d.board.sessions[0];
+        rec.state = SessionState::Running;
+        rec.pane_key = Some("1:%0".into());
+        rec.launched_at = Some(0);
+        d.machines.insert(id, Machine::new(SessionState::Running, 0));
+        let mut facts = vec![pane(false)];
+        facts[0].session_name = sid;
+        let row =
+            |pid, born, argv: String| HookProcess { pid, ppid: 10, pgid: pid, born_ms: born, argv };
+        let [wrapper, _] = watcher_rows();
+        let claude =
+            || HookProcess { pid: 10, ppid: 1, pgid: 10, born_ms: 0, argv: "claude".into() };
+        let frame = HookFrame {
+            session: id.to_string(),
+            event: "Stop".into(),
+            reason: None,
+            pane: None,
+            road: Road::Mod,
+            payload: serde_json::json!({ "background_tasks": [] }),
+        };
+        let sig = || Signal::Stop {
+            stop_hook_active: false,
+            has_agent_id: false,
+            blocking_tasks: false,
+            monitoring_tasks: false,
+            teammates: 0,
+        };
+
+        // The watcher alone: released after the scan, nothing known.
+        d.hold_async_stop(id, sig(), &frame, None, 10_000);
+        let watching = || vec![claude(), row(20, 9_000, wrapper.clone())];
+        let rows = watching();
+        d.sample_async_stops(Some(&facts), Ok(&rows), 10_001);
+        assert!(d.async_stop_pending(id), "the scan window first");
+        d.sample_async_stops(Some(&facts), Ok(&rows), 10_000 + SCAN_MS);
+        assert!(!d.async_stop_pending(id), "the watcher holds no Stop");
+        assert!(d.async_hooks.known.get(&id).is_none_or(|k| k.is_empty()));
+
+        // An async hook beside it holds, counted alone.
+        d.hold_async_stop(id, sig(), &frame, None, 20_000);
+        let mut with_hook = watching();
+        with_hook.push(row(30, 20_050, "python3 /plugin/review.py".into()));
+        d.sample_async_stops(Some(&facts), Ok(&with_hook), 20_001);
+        d.sample_async_stops(Some(&facts), Ok(&with_hook), 20_000 + SCAN_MS + 5_000);
+        assert!(d.async_stop_pending(id), "the hook holds its Stop");
+        assert_eq!(d.async_hooks.known[&id].len(), 1, "the hook alone is counted");
+        assert!(d.async_hooks.known[&id].contains_key(&30));
+        d.sample_async_stops(Some(&facts), Ok(&rows), 30_000);
+        assert!(d.async_stop_pending(id), "the rewake grace after it exits");
+        d.sample_async_stops(Some(&facts), Ok(&rows), 30_000 + REWAKE_MS);
+        assert!(!d.async_stop_pending(id), "the watcher still running holds nothing");
     }
 
     /// T-1259: the argv Claude Code 2.1.325 gave a crown's background
