@@ -6990,14 +6990,36 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await page.getByRole("status").filter({ hasText: "agy asks you to sign in" }).waitFor({ state: "visible" });
     assert.equal(await page.locator("#attention button").count(), 0);
+    const repositoryNotice = "trust repository? ∙ open pane to answer";
+    await page.evaluate((notice) => {
+      fixture.tickets[0].agent.startup_notice = notice;
+      fixture.update();
+    }, repositoryNotice);
+    await overview();
+    await fieldsCard.getByText(repositoryNotice, { exact: true }).waitFor();
+    assert.equal(await fieldsCard.locator(".need-actions button").count(), 0);
+    await fieldsCard.locator(".need-open").click();
+    const chatNotice = page.locator(".pane-transcript").getByText(repositoryNotice, { exact: true });
+    await chatNotice.waitFor();
+    assert.equal(await page.locator("#attention button").count(), 0);
+    // The person answered Yes in Claude's pane and the launch brief is running.
     await page.evaluate(() => {
       delete fixture.tickets[0].agent.startup_notice;
+      Object.assign(fixture.tickets[0].agent, { state: "working", doing: "Reading the brief" });
       fixture.update();
     });
+    await chatNotice.waitFor({ state: "detached" });
+    await overview();
+    const workingCard = page.locator('.ticket.card[data-id="m2"]');
+    await workingCard.getByText("› Reading the brief", { exact: true }).waitFor();
+    assert.equal(await workingCard.getByText(repositoryNotice, { exact: true }).count(), 0);
+    await workingCard.click();
     // T-568: words queued for the turn never lock the answer. At the
     // question Steer is off, so the words queue; the receipt says whose
     // words they replaced, and the answer still goes.
     await page.evaluate(() => {
+      fixture.tickets[0].agent.state = "needs attention";
+      delete fixture.tickets[0].agent.doing;
       fixture.tickets[0].agent.dialog = { request: "question-2", kind: "questions", questions: [{ question: "Which shade?", header: "Shade",
         multiSelect: false, options: [{ label: "Light", description: "" }, { label: "Dark", description: "" }] }] };
       fixture.disposition = "queued";

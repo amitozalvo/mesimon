@@ -7430,6 +7430,11 @@ impl Daemon {
         (doing, said, live): AgentWords,
     ) -> api::Agent {
         let hands = phone_hands(t, s);
+        let startup_notice = if s.on_repository_trust() {
+            Some(("trust repository?", "open pane to answer"))
+        } else {
+            s.on_agy_sign_in().then_some((mesimon_core::board::AGY_SIGN_IN, "open its pane"))
+        };
         api::Agent {
             tier: Some(Self::launched_tier(s)),
             since: s.state_changed_at,
@@ -7440,9 +7445,9 @@ impl Daemon {
             dialog_omitted: false,
             pane_review: s.agy_pane_review(),
             trust: self.control_trust_of(s),
-            startup_notice: s
-                .on_agy_sign_in()
-                .then(|| format!("{} ∙ open its pane", mesimon_core::board::AGY_SIGN_IN)),
+            startup_notice: startup_notice.map(|(notice, action)| {
+                mesimon_core::text::scrub_text(&format!("{notice} ∙ {action}"))
+            }),
             permission: self.control_permission_of(s.id).map(phone_permission),
             permission_omitted: false,
             permission_refusal: self
@@ -16622,6 +16627,27 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
 mod board_fit_tests {
     use super::*;
     use mesimon_core::board::Reason;
+
+    #[test]
+    fn repository_trust_names_the_pane_on_the_phone_until_the_agent_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let t = ticket(1, "TODO");
+        d.board.sessions[0].ticket = t.id;
+        d.board.sessions[0].detail = Some(mesimon_core::board::CLAUDE_REPOSITORY_TRUST.into());
+        for (state, notice) in [
+            (
+                SessionState::RequiresAction { reason: Reason::Trust },
+                Some("trust repository? ∙ open pane to answer"),
+            ),
+            (SessionState::Running, None),
+        ] {
+            d.board.sessions[0].state = state;
+            let agent = d.control_ticket_row(&t, &d.tier_book(), &[], false).agent.unwrap();
+            assert_eq!(agent.startup_notice.as_deref(), notice);
+            assert!(agent.trust.is_none() && agent.dialog.is_none() && agent.permission.is_none());
+        }
+    }
 
     /// T-1304: a phone's conversation hears the ticket's raised hand on the
     /// agent that raised it, as the ticket page does (`transcript::hand_of`),
