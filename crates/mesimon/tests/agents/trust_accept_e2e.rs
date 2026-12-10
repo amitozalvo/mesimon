@@ -198,17 +198,37 @@ fn the_board_trusts_the_workspace_with_the_dialog_s_own_keys_and_the_brief_follo
 const REPO_TITLE: &str = "Repository trust fixture";
 const REPO_BRIEF: &str = "First line of the brief.\n\nA second paragraph.";
 
-fn repository_start(bridge: &str, submit: bool) -> Option<(Harness, TestClient, uuid::Uuid)> {
+// One measured frame per release on each road, covering both terminal layouts.
+fn repository_frames() -> [&'static str; 2] {
+    if test_road() == "mod" {
+        [
+            include_str!(
+                "../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/compact-80.txt"
+            ),
+            include_str!(
+                "../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.341/worktree-120.txt"
+            ),
+        ]
+    } else {
+        [
+            include_str!(
+                "../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/worktree-80.txt"
+            ),
+            include_str!(
+                "../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.341/compact-80.txt"
+            ),
+        ]
+    }
+}
+
+fn repository_start(
+    frame: &str,
+    bridge: &str,
+    submit: bool,
+) -> Option<(Harness, TestClient, uuid::Uuid)> {
     let env = [("MESIMON_MOD_BRIDGE_WAIT_MS", "5000")];
     let h = Harness::boot_staged("repotrust", Some(STUB), &env, |owner, repo| {
         init_repo(repo, "file", "fixture");
-        let frame = if test_road() == "mod" {
-            include_str!("../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/compact-80.txt")
-        } else {
-            include_str!(
-                "../../../mesimon-daemon/src/fixtures/trust-dialog-2.1.340/worktree-80.txt"
-            )
-        };
         std::fs::write(owner.dir.join("repository-trust"), frame).unwrap();
         std::fs::write(owner.dir.join("mod-submit-aside"), "").unwrap();
         if !bridge.is_empty() {
@@ -265,25 +285,30 @@ fn aside(h: &Harness) -> String {
 
 #[test]
 fn repository_trust_is_named_within_two_seconds_of_paint() {
-    let Some((h, mut c, id)) = repository_start("", true) else { return };
-    let painted = std::fs::metadata(h.dir.join("painted")).unwrap().modified().unwrap();
-    loop {
-        let rec = c.record(id);
-        assert!(
-            SystemTime::now().duration_since(painted).unwrap() < Duration::from_secs(2),
-            "late trust: {:?}",
-            rec.state
-        );
-        if rec.on_trust_dialog() {
-            assert_eq!(rec.detail.as_deref(), Some("Claude Code asks to trust this repository"));
-            break;
+    for frame in repository_frames() {
+        let Some((h, mut c, id)) = repository_start(frame, "", true) else { return };
+        let painted = std::fs::metadata(h.dir.join("painted")).unwrap().modified().unwrap();
+        loop {
+            let rec = c.record(id);
+            assert!(
+                SystemTime::now().duration_since(painted).unwrap() < Duration::from_secs(2),
+                "late trust: {:?}",
+                rec.state
+            );
+            if rec.on_trust_dialog() {
+                assert_eq!(
+                    rec.detail.as_deref(),
+                    Some("Claude Code asks to trust this repository")
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
-fn repository_delivery(bridge: &str) {
-    let Some((h, mut c, id)) = repository_start(bridge, true) else { return };
+fn repository_delivery(frame: &str, bridge: &str) {
+    let Some((h, mut c, id)) = repository_start(frame, bridge, true) else { return };
     // Wait until the old ten-second generic probe would have fired. This
     // delivery assertion can fail independently of the recognition deadline.
     std::thread::sleep(Duration::from_secs(12));
@@ -328,20 +353,22 @@ fn repository_delivery(bridge: &str) {
 
 #[test]
 fn the_brief_survives_repository_trust_and_a_late_bridge() {
-    repository_delivery("mod-hold-bridge");
+    for frame in repository_frames() {
+        repository_delivery(frame, "mod-hold-bridge");
+    }
 }
 
 #[test]
 fn repository_trust_with_an_early_bridge_sends_once() {
     if test_road() == "mod" {
-        repository_delivery("");
+        repository_delivery(repository_frames()[1], "");
     }
 }
 
 #[test]
 fn repository_trust_with_no_bridge_sends_once_by_paste() {
     if test_road() == "mod" {
-        repository_delivery("mod-silent");
+        repository_delivery(repository_frames()[1], "mod-silent");
     }
 }
 
@@ -350,7 +377,9 @@ fn repository_trust_decline_quit_and_plain_start_submit_nothing() {
     for (submit, keys) in
         [(true, &["Enter"][..]), (true, &["q"][..]), (false, &["Down", "Enter"][..])]
     {
-        let Some((h, mut c, id)) = repository_start("", submit) else { return };
+        let Some((h, mut c, id)) = repository_start(repository_frames()[1], "", submit) else {
+            return;
+        };
         c.await_state(id, "trust", |s| {
             *s == (SessionState::RequiresAction { reason: Reason::Trust })
         });

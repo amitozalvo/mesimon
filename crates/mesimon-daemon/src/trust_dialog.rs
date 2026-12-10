@@ -166,17 +166,18 @@ pub fn claude(lines: &[&str]) -> Option<Dialog> {
     if lines.iter().any(|line| row(line).1 == REPOSITORY_YES) {
         let visible: Vec<_> =
             lines.iter().copied().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let [warning @ .., no, yes, "Enter to confirm · Esc to cancel"] = visible.as_slice()
-        else {
+        let [warning @ .., first, second, footer] = visible.as_slice() else {
             return None;
         };
-        let (on_no, no_label) = row(no);
-        let (on_yes, yes_label) = row(yes);
-        if no_label != "No, exit"
-            || yes_label != REPOSITORY_YES
-            || on_no == on_yes
-            || warning.iter().any(|line| row(line).0)
+        // The completed confirm/cancel hints end the active menu. Their
+        // typography is not part of the grant (2.1.341 lowercased both keys).
+        let hints = footer.split(|c: char| c.is_whitespace() || c == '·').filter(|w| !w.is_empty());
+        if !hints.map(str::to_ascii_lowercase).eq(["enter", "to", "confirm", "esc", "to", "cancel"])
         {
+            return None;
+        }
+        let (yes_first, selected) = rows(&[first, second], REPOSITORY_YES, &["No, exit"])?;
+        if selected == Selected::Unknown || warning.iter().any(|line| row(line).0) {
             return None;
         }
         let warning = warning.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
@@ -185,12 +186,7 @@ pub fn claude(lines: &[&str]) -> Option<Dialog> {
         {
             return None;
         }
-        return Some(Dialog {
-            scope: Scope::Repository,
-            selected: if on_yes { Selected::Yes } else { Selected::No },
-            yes_first: false,
-            folder: None,
-        });
+        return Some(Dialog { scope: Scope::Repository, selected, yes_first, folder: None });
     }
     let (yes_first, selected) = rows(lines, CLAUDE_YES, CLAUDE_NO)?;
     let folder = lines
@@ -290,7 +286,13 @@ mod tests {
         let menu = include_str!("fixtures/trust-dialog-2.1.340/compact-80.txt");
         let full = include_str!("fixtures/trust-dialog-2.1.340/worktree-80.txt");
         let wrapped = full.replace("part of the repository", "part of the\n repository");
-        for screen in [menu, full, &wrapped] {
+        for screen in [
+            menu,
+            full,
+            &wrapped,
+            include_str!("fixtures/trust-dialog-2.1.341/compact-80.txt"),
+            include_str!("fixtures/trust-dialog-2.1.341/worktree-120.txt"),
+        ] {
             assert_eq!(read_text(screen).unwrap().scope, Scope::Repository);
             let selected = screen.replace("❯ No", "  No").replace("   Yes", " ❯ Yes");
             assert_eq!(read_text(&selected).unwrap().selected, Selected::Yes);
@@ -300,6 +302,12 @@ mod tests {
             menu.replace("   Yes", " ❯ Yes"),
             menu.replace("Trust the whole repository:", "Security guide"),
             menu.replace("❯ No, exit", "❯ No, quit"),
+            menu.replace("Enter to confirm · Esc to cancel", ""),
+            menu.replace("Esc to cancel", "esc to"),
+            menu.replace(
+                "Enter to confirm · Esc to cancel",
+                "enter to pick a theme · esc to cancel",
+            ),
             format!("{menu}\n────────────\n❯ draft\n────────────"),
         ] {
             assert!(read_text(&bad).is_none(), "{bad}");

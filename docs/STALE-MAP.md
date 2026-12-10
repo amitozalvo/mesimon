@@ -62859,3 +62859,9 @@ The 1 Hz screen probe already runs on both roads. Changing the ten-second generi
 At 120×30 the session rail has 25 cells for the question. It uses `trust repo? ∙ open pane` there and keeps the longer wording where it fits. The selected card's title scrolls once through its available cells on main as well.
 
 The person chose to answer repository trust in the agent's pane. The phone's Now card and Chat tab use the existing startup notice to say `trust repository? ∙ open pane to answer` while Claude waits. When the session leaves Trust the notice clears. The folder-only confirmation remains scoped to its original dialog.
+
+## Claude Code 2.1.341 lowercased the repository trust key hints (T-1840, 2026-12-10)
+
+At `9425570e` fresh worktrees on hooks and mod showed the same repository warning, complete choices and single pointer as 2.1.340, with no live composer. Only the footer comparison failed. Claude painted `enter to confirm · esc to cancel`. The board eventually reported a generic startup modal and missed the hold that keeps the brief owed.
+
+The reader identifies the active question by Claude's workspace heading, a whole-repository warning, the two complete opposing choices with exactly one pointer, and the complete confirm and cancel hints immediately below them at the bottom of a composer-free screen. Capitalization of the key hints, spacing, blank lines, warning wrapping and choice order are layout details. The measured 80- and 120-column frames now join the 2.1.340 fixtures in reader and delivery tests. Live Claude 2.1.341 on each road reported Trust within a second of paint and submitted the entire brief once after Yes in the pane.
