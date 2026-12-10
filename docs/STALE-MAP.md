@@ -62825,7 +62825,14 @@ between the disk and the page, so what it sees in flight is not the scheduler's 
   conversation's link. `App::page_doc_stale` is set by `land_page_transcript` and
   `forget_conversation` and cleared by `ui::draw`; while it is set on the ticket page,
   `tick_until` returns before reading input, so the run loop draws and the next tick reads the
-  key. The key costs one frame it was going to wait for anyway. Tests:
+  key. **It waits only for a frame that draws something new** (Astra's fourth review): a first
+  read that kept the zone waiting and was then held or found nothing, a read held on a retry,
+  and the shown conversation let go or started over as another. A retry that finds a missing
+  file missing again, a dropped read and another session's change mark nothing: marked on every
+  one-second retry, a missing file held Esc as long as frames came a second apart.
+  `land_page_transcript` says which it was (`Landed`). Tests:
+  `a_missing_transcript_asked_again_keeps_no_key_waiting` (frames 1.05 s apart, Esc read on
+  the first tick), and:
   `hand_at_once::the_first_ctrl_n_after_the_conversation_lands_picks_its_link` and
   `a_key_queued_as_the_conversation_changes_acts_on_the_new_one` (against a control that
   draws B first), both through `tick_until` as the run loop calls it.

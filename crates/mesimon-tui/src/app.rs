@@ -2001,6 +2001,17 @@ pub(crate) struct Composed {
     pub pending: Option<String>,
 }
 
+/// What a conversation's first read came to on the page (T-1837).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Landed {
+    /// Laid out and held.
+    Held,
+    /// Nothing read: asked again after a while.
+    Nothing,
+    /// A read of what the session no longer is.
+    Dropped,
+}
+
 /// The message key a hand drawn alone stands under while its conversation
 /// is read (T-1837). No record offset reaches it.
 pub(crate) fn pending_hand_key(id: &str) -> (u64, usize) {
@@ -2987,7 +2998,7 @@ pub struct App {
     pub page_transcripts: std::collections::HashMap<uuid::Uuid, crate::transcript::Transcript>,
     /// The last session a page transcript was asked of and when: a record
     /// with nothing said yet is asked again only after a while.
-    page_transcript_tried: Option<(uuid::Uuid, std::time::Instant)>,
+    pub(crate) page_transcript_tried: Option<(uuid::Uuid, std::time::Instant)>,
     /// The page's conversations being opened, each read on a thread of its
     /// own (T-1837): a cold multi-MB transcript held the UI thread.
     page_openings: std::collections::HashMap<
@@ -3026,10 +3037,13 @@ pub struct App {
     /// link's place, so a conversation that grows under it keeps it.
     pub page_link: std::cell::RefCell<Option<(uuid::Uuid, LinkAt)>>,
     page_link_restore: std::cell::RefCell<Option<(uuid::Uuid, LinkAt, LinkTarget)>>,
-    /// The page's conversation changed under the document the last frame
-    /// bound (T-1837): a first read landed, or one was let go. The next
+    /// The shown conversation changed under the document the last frame
+    /// bound (T-1837): a read the zone waited on landed or found nothing,
+    /// a held one landed on a retry, or the shown one was let go. The next
     /// input waits for the frame that binds the new one, so a key or a
-    /// click never acts on links that are no longer the page's.
+    /// click never acts on links that are no longer the page's; a change
+    /// that draws nothing new (a retry finding nothing again, another
+    /// session's) asks no wait.
     pub(crate) page_doc_stale: std::cell::Cell<bool>,
     /// When a pick was acted on (T-1192), on the injected clock: Enter or
     /// `c` flashes the link for `theme::LINK_ACK_MS` before it is let go.
@@ -8540,6 +8554,10 @@ impl App {
         for id in replaced {
             self.page_transcripts.remove(&id);
             self.forget_conversation(id);
+            // The zone draws another document, if it shows this one.
+            if shown_id == Some(id) {
+                self.page_doc_stale.set(true);
+            }
             if self.page_transcript_tried.is_some_and(|(of, _)| of == id) {
                 self.page_transcript_tried = None;
             }
@@ -8595,6 +8613,9 @@ impl App {
         }
         for id in started_over {
             self.forget_conversation(id);
+            if shown_id == Some(id) {
+                self.page_doc_stale.set(true);
+            }
         }
         // Openings that finished land, whichever row asked them: a step
         // away and back finds the conversation, not a second read.
@@ -8609,8 +8630,13 @@ impl App {
             .collect();
         for (id, first) in landed {
             self.page_openings.remove(&id);
-            changed |= self.land_page_transcript(ticket, id, first, lines.as_ref(), version)
-                && selected.as_ref().is_some_and(|s| s.id == id);
+            // An opening kept the zone waiting: held or found empty, the
+            // shown one draws differently from here.
+            let landed = self.land_page_transcript(ticket, id, first, lines.as_ref(), version);
+            if landed != Landed::Dropped && selected.as_ref().is_some_and(|s| s.id == id) {
+                self.page_doc_stale.set(true);
+                changed = true;
+            }
         }
         if let Some(rec) = selected.filter(|s| {
             !self.page_transcripts.contains_key(&s.id) && !self.page_openings.contains_key(&s.id)
@@ -8643,9 +8669,17 @@ impl App {
             });
             match rx.recv_timeout(self.page_open_wait) {
                 Ok(first) => {
-                    changed |=
-                        self.land_page_transcript(ticket, rec.id, first, lines.as_ref(), version)
-                            || tried.is_none_or(|(id, _)| id != rec.id);
+                    // The zone was waiting on this read only the first
+                    // time it was asked; a retry that finds nothing again
+                    // leaves the frame as it is, and input waits for none.
+                    let first_try = tried.is_none_or(|(id, _)| id != rec.id);
+                    let landed =
+                        self.land_page_transcript(ticket, rec.id, first, lines.as_ref(), version);
+                    let redrawn = landed == Landed::Held || first_try;
+                    if redrawn && landed != Landed::Dropped {
+                        self.page_doc_stale.set(true);
+                    }
+                    changed |= landed != Landed::Dropped || first_try;
                 }
                 Err(_) => {
                     self.page_openings.insert(rec.id, rx);
@@ -8657,8 +8691,7 @@ impl App {
 
     /// A conversation's first read (`page_openings`) laid under the board's
     /// hands and the crown's acts, and held; nothing said, it is asked
-    /// again after a while. True when it is held, or when an opening that
-    /// kept the zone waiting found nothing (the zone is released).
+    /// again after a while. A read of what the session no longer is, dropped.
     fn land_page_transcript(
         &mut self,
         ticket: ulid::Ulid,
@@ -8666,20 +8699,19 @@ impl App {
         first: Option<crate::transcript::FirstRead>,
         lines: Option<&Vec<crate::transcript::ActLine>>,
         version: u64,
-    ) -> bool {
+    ) -> Landed {
         let rec = self.board.sessions.iter().find(|s| s.id == id).cloned();
         // A read of what the session no longer is (T-1837): dropped
         // unheld and unstamped, so the session's current record is asked.
         if let (Some(f), Some(r)) = (&first, &rec) {
             if !f.still_current(r) {
-                return false;
+                return Landed::Dropped;
             }
         }
-        self.page_doc_stale.set(true);
         let (Some(first), Some(rec)) = (first, rec) else {
             self.page_transcript_tried = Some((id, std::time::Instant::now()));
             self.page_composed.borrow_mut().remove(&id);
-            return true;
+            return Landed::Nothing;
         };
         let hand = crate::transcript::hand_of(&self.board, rec.ticket, rec.id);
         let hands = crate::transcript::hands_for(&self.board, &rec);
@@ -8689,7 +8721,7 @@ impl App {
         t.set_acts(acts, newest == Some(rec.id));
         t.acts_seen = Some(version);
         self.page_transcripts.insert(rec.id, t);
-        true
+        Landed::Held
     }
 
     /// The page will hold `id`'s conversation soon (T-1837): its opening
@@ -11324,7 +11356,6 @@ impl App {
         if self.page_link_restore.borrow().as_ref().is_some_and(|(of, _, _)| *of == session) {
             self.page_link_restore.replace(None);
         }
-        self.page_doc_stale.set(true);
         self.ctx_dirty();
     }
 

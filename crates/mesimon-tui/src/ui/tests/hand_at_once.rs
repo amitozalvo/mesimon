@@ -394,6 +394,49 @@ fn the_first_ctrl_n_after_the_conversation_lands_picks_its_link() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// The fourth review: input waits only for a frame that draws something
+/// new. A hand whose session names a missing file: the first read finding
+/// nothing releases the zone to the hand (a new frame); a retry finding
+/// nothing again changes nothing, so a key queued as it runs is read in
+/// the same tick, however far apart the frames are.
+#[test]
+fn a_missing_transcript_asked_again_keeps_no_key_waiting() {
+    let (mut board, first) = asked_board("t1837-missing");
+    let gone = first.parent().unwrap().join("gone.jsonl");
+    board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+        Some(gone.to_string_lossy().into_owned());
+    let mut app = with_socket(board);
+    hand_rail::open_ticket(&mut app);
+    select_open_hand(&mut app, "h1");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        app.poll_page_transcript();
+        if app.page_transcript_tried.is_some() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the read never came back");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(app.page_doc_stale.get(), "the zone leaves the read for the hand");
+    let shown = zone(&app);
+    assert!(shown.contains(ASK), "the hand alone:\n{shown}");
+    // A frame every 1.05 s: each tick finds the retry due.
+    for _ in 0..3 {
+        let paced = std::time::Duration::from_millis(1050);
+        app.page_transcript_tried = app.page_transcript_tried.map(|(id, at)| (id, at - paced));
+        app.poll_page_transcript();
+        let _ = zone(&app);
+    }
+    let paced = std::time::Duration::from_millis(1050);
+    app.page_transcript_tried = app.page_transcript_tried.map(|(id, at)| (id, at - paced));
+    use ratatui::crossterm::event::{Event, KeyEvent};
+    app.queued_event = Some(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+    app.tick_until(Some(std::time::Instant::now())).unwrap();
+    assert!(app.queued_event.is_none(), "Esc read on the first tick");
+    assert_eq!(app.ticket_page(), None, "Esc left the page");
+    let _ = std::fs::remove_dir_all(first.parent().unwrap());
+}
+
 /// The third review's finding 1: input queued as the board names another
 /// conversation acts on the one the next frame draws, never on the links
 /// the last frame drew. B's link sits elsewhere than A's, so a pick made
