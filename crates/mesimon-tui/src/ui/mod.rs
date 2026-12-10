@@ -108,6 +108,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     app.tip_area.replace(None);
     app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);
+    app.page_doc_stale.set(false);
     // A picked link's look (T-1192), over whichever surface drew it.
     let marks = pick::paint(f, app);
     // The mouse's half (T-716): the hints the frame left whole are what a

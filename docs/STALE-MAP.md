@@ -62816,3 +62816,30 @@ between the disk and the page, so what it sees in flight is not the scheduler's 
   (T-1851) is running when the key comes. `/clear`: the old conversation from 36 ms, the fresh
   one at 4,833 ms; the same `368b2f93` binary gave 6,085 then 7,998 ms, so one walk per build
   does not rank the rounds.
+
+**Third review (Astra's third HOLD).** The person decided each finding:
+- **Input waits for the frame after the page's conversation changes** (finding 3, and finding 1
+  with it). Keys and clicks act on the document and hit map the last frame bound; a first read
+  landing or a conversation let go in a tick's poll changed what that frame should be, and a
+  queued `^n` was spent on the lone hand's empty table, or picked or clicked the old
+  conversation's link. `App::page_doc_stale` is set by `land_page_transcript` and
+  `forget_conversation` and cleared by `ui::draw`; while it is set on the ticket page,
+  `tick_until` returns before reading input, so the run loop draws and the next tick reads the
+  key. The key costs one frame it was going to wait for anyway. Tests:
+  `hand_at_once::the_first_ctrl_n_after_the_conversation_lands_picks_its_link` and
+  `a_key_queued_as_the_conversation_changes_acts_on_the_new_one` (against a control that
+  draws B first), both through `tick_until` as the run loop calls it.
+- **Same-name replacement, answered and unchanged** (finding 2). The page's reader holds a
+  file by path: a shorter file starts over as another conversation, but a different file of
+  equal or greater length under the same name is read as the old one (equal: nothing after
+  its end; longer: what lies past the old end, as an append). No provider writes that way.
+  Claude names a conversation by session id and `/clear` writes a new one. agy names it by
+  conversation id (`<brain>/<id>/.system_generated/logs/transcript_full.jsonl`), and `/clear`
+  and `/resume` switch the id. Codex continues a thread in a new `rollout-…-<id>_<suffix>.jsonl`
+  that `current_rollout` resolves to, so the path differs. On this machine (read-only, 2026-12-10)
+  no file of the 1,121 spanning over two minutes (Claude 230, Codex 704, agy 187) was created
+  more than a minute after its first record, so none was renamed over; all 160 compaction
+  markers (41, 71, 48) follow the history they summarise, so compaction appends; agy's 13
+  irregular step runs are steps written out of order, skipped or repeated, every earlier one
+  still in the file. A same-name rewrite would need the reader to keep the file's inode
+  (`FirstRead` already does for the first read); revisit if a provider is seen doing it.

@@ -3026,6 +3026,11 @@ pub struct App {
     /// link's place, so a conversation that grows under it keeps it.
     pub page_link: std::cell::RefCell<Option<(uuid::Uuid, LinkAt)>>,
     page_link_restore: std::cell::RefCell<Option<(uuid::Uuid, LinkAt, LinkTarget)>>,
+    /// The page's conversation changed under the document the last frame
+    /// bound (T-1837): a first read landed, or one was let go. The next
+    /// input waits for the frame that binds the new one, so a key or a
+    /// click never acts on links that are no longer the page's.
+    pub(crate) page_doc_stale: std::cell::Cell<bool>,
     /// When a pick was acted on (T-1192), on the injected clock: Enter or
     /// `c` flashes the link for `theme::LINK_ACK_MS` before it is let go.
     pub link_ack: Option<u64>,
@@ -3210,7 +3215,7 @@ pub struct App {
     pub hover: Cell<Option<(crate::mouse::Target, Instant)>>,
     /// The event a burst of pointer motion ran into (`next_event`, T-841):
     /// read off the terminal, not yet handled, and the next tick's first.
-    queued_event: Option<TermEvent>,
+    pub(crate) queued_event: Option<TermEvent>,
     /// When the Appearance page's `Crown's actions` row was last turned to
     /// lightning, on `App::now` (T-717): the preview strikes once from then.
     pub preview_strike: Option<u64>,
@@ -3682,6 +3687,7 @@ impl App {
             page_unseen: std::cell::Cell::new(None),
             page_link: std::cell::RefCell::new(None),
             page_link_restore: Default::default(),
+            page_doc_stale: Default::default(),
             link_ack: None,
             page_zone: std::cell::Cell::new(true),
             terminals: Vec::new(),
@@ -6402,6 +6408,11 @@ impl App {
         let arcade = self.arcade.borrow().as_ref().map(|g| g.playing());
         self.drive_arcade(Instant::now());
         dirty |= arcade != self.arcade.borrow().as_ref().map(|g| g.playing());
+        // The page's conversation changed under the drawn document: the
+        // frame comes first, and the input after it (T-1837).
+        if self.page_doc_stale.get() && self.ticket_page().is_some() {
+            return Ok(true);
+        }
         let read = |wait: Duration| -> Result<Option<TermEvent>> {
             Ok(if event::poll(wait)? { Some(event::read()?) } else { None })
         };
@@ -8664,6 +8675,7 @@ impl App {
                 return false;
             }
         }
+        self.page_doc_stale.set(true);
         let (Some(first), Some(rec)) = (first, rec) else {
             self.page_transcript_tried = Some((id, std::time::Instant::now()));
             self.page_composed.borrow_mut().remove(&id);
@@ -11299,10 +11311,6 @@ impl App {
         self.links_dirty();
     }
 
-    /// Forget every surface's resolved links (T-1584): the page's messages
-    /// and their composed conversations and the open reader's. The next
-    /// draw resolves them against the board and the key cache as they are
-    /// now.
     /// Everything the page laid out or picked from `session`'s
     /// conversation (T-1837): its messages' rows and links, its document,
     /// and a link picked or to be picked again in it. A conversation read
@@ -11316,9 +11324,14 @@ impl App {
         if self.page_link_restore.borrow().as_ref().is_some_and(|(of, _, _)| *of == session) {
             self.page_link_restore.replace(None);
         }
+        self.page_doc_stale.set(true);
         self.ctx_dirty();
     }
 
+    /// Forget every surface's resolved links (T-1584): the page's messages
+    /// and their composed conversations and the open reader's. The next
+    /// draw resolves them against the board and the key cache as they are
+    /// now.
     fn links_dirty(&self) {
         self.page_messages.borrow_mut().clear();
         self.links_relaid();

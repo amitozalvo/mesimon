@@ -325,36 +325,143 @@ fn a_pick_made_while_the_conversation_is_read_is_no_other_command() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// An asker's conversation: twelve earlier steps, `extra` user records
+/// after them, the raise of `ASK`, and `said` after it.
+fn conversation_file(name: &str, extra: &[&str], said: &str) -> PathBuf {
+    let mut rows: Vec<_> = (0..12)
+        .map(|n| {
+            json!({
+                "uuid": format!("before-{n}"), "type": "user",
+                "timestamp": format!("2024-11-07T09:50:{n:02}Z"),
+                "message": {"role": "user", "content": format!("Earlier step {n}.")}
+            })
+        })
+        .collect();
+    for (n, words) in extra.iter().enumerate() {
+        rows.push(json!({
+            "uuid": format!("extra-{n}"), "type": "user",
+            "timestamp": format!("2024-11-07T09:55:{n:02}Z"),
+            "message": {"role": "user", "content": words}
+        }));
+    }
+    rows.push(json!({
+        "uuid": "one", "type": "assistant", "timestamp": "2024-11-07T10:00:00Z",
+        "message": {"role": "assistant", "content": [{
+            "type": "tool_use", "id": "one", "name": "mcp__mesimon__raise_hand",
+            "input": {"reason": ASK}
+        }]}
+    }));
+    rows.push(json!({
+        "uuid": "said", "type": "user", "timestamp": "2024-11-07T10:01:00Z",
+        "message": {"role": "user", "content": said}
+    }));
+    let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    write_transcript(name, &text)
+}
+
+/// The run loop's turn, as `lib.rs` takes it: a tick, then a frame, until
+/// the queued input is read.
+fn run_queued(app: &mut App, key: KeyCode, mods: KeyModifiers) {
+    use ratatui::crossterm::event::{Event, KeyEvent};
+    app.queued_event = Some(Event::Key(KeyEvent::new(key, mods)));
+    for _ in 0..4 {
+        app.tick_until(Some(std::time::Instant::now())).unwrap();
+        let _ = zone(app);
+        if app.queued_event.is_none() {
+            return;
+        }
+    }
+    panic!("the queued key was never read");
+}
+
+/// The third review's finding 3: the first `^n` read after the
+/// conversation lands, before any frame shows it, picks among its links;
+/// the lone hand's empty table no longer governs it.
+#[test]
+fn the_first_ctrl_n_after_the_conversation_lands_picks_its_link() {
+    let reason = "Approve the cutover? It follows T-1 and T-2.";
+    let (mut app, path, gate) = cold_open("t1837-first-ctrl-n", 12, reason);
+    let held = gate.write().unwrap();
+    app.poll_page_transcript();
+    let shown = zone(&app);
+    assert!(shown.contains("It follows T-1 and T-2."), "the lone hand:\n{shown}");
+    drop(held);
+    // Landed in a tick's poll, no frame since: the lone hand is drawn.
+    land_held(&mut app);
+    run_queued(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    let picked = app.page_cursor_link().map(|l| l.text);
+    assert!(picked.is_some(), "the first press picks:\n{}", zone(&app));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The third review's finding 1: input queued as the board names another
+/// conversation acts on the one the next frame draws, never on the links
+/// the last frame drew. B's link sits elsewhere than A's, so a pick made
+/// on A's document is not B's first stop.
+#[test]
+fn a_key_queued_as_the_conversation_changes_acts_on_the_new_one() {
+    let a = conversation_file("t1837-queued-a", &[], "See old T-2 now.");
+    let b = conversation_file("t1837-queued-b", &["Before it, T-4."], "See new T-3 now.");
+    let set_path = |app: &mut App, path: &std::path::Path| {
+        let board = std::sync::Arc::make_mut(&mut app.board);
+        board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+            Some(path.to_string_lossy().into_owned());
+    };
+    let settle = |app: &mut App, want: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !zone(app).contains(want) {
+            assert!(std::time::Instant::now() < deadline, "never drew {want}");
+            app.poll_page_transcript();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let opened = |name: &str| {
+        let (mut board, first) = asked_board(name);
+        board.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path =
+            Some(a.to_string_lossy().into_owned());
+        let mut app = with_socket(board);
+        let _ = std::fs::remove_dir_all(first.parent().unwrap());
+        hand_rail::open_ticket(&mut app);
+        select_open_hand(&mut app, "h1");
+        settle(&mut app, "See old T-2 now.");
+        app
+    };
+    // The control: B drawn, then `^n`.
+    let mut drawn = opened("t1837-queued-control");
+    set_path(&mut drawn, &b);
+    settle(&mut drawn, "See new T-3 now.");
+    drawn.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+    let _ = zone(&drawn);
+    let first_stop = drawn.page_cursor_link().map(|l| l.text);
+    assert!(first_stop.is_some(), "B has a stop");
+    // B held in a tick's poll, no frame since; the same `^n` queued.
+    let mut app = opened("t1837-queued");
+    set_path(&mut app, &b);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let holds_b = |app: &App| {
+        let rec = app.board.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
+        app.page_transcripts.get(&rec.id).is_some_and(|t| t.reads(rec) && t.messages().len() > 14)
+    };
+    while !holds_b(&app) {
+        assert!(std::time::Instant::now() < deadline, "B never held");
+        app.poll_page_transcript();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    run_queued(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    let shown = zone(&app);
+    assert!(shown.contains("See new T-3 now."), "B:\n{shown}");
+    assert_eq!(app.page_cursor_link().map(|l| l.text), first_stop, "B's first stop:\n{shown}");
+    let _ = std::fs::remove_dir_all(a.parent().unwrap());
+    let _ = std::fs::remove_dir_all(b.parent().unwrap());
+}
+
 /// The delta review's P1: once the board names another conversation for
 /// the asker, nothing drawn or picked is the last one's. A and B differ at
 /// the same offset by the same length, so a cache keyed by place and size
 /// cannot tell them apart; A's link, picked first, is never Enter's after.
 #[test]
 fn nothing_of_the_last_conversation_is_drawn_or_picked_after_it_changes() {
-    let file = |name: &str, said: &str| {
-        let mut rows: Vec<_> = (0..12)
-            .map(|n| {
-                json!({
-                    "uuid": format!("before-{n}"), "type": "user",
-                    "timestamp": format!("2024-11-07T09:50:{n:02}Z"),
-                    "message": {"role": "user", "content": format!("Earlier step {n}.")}
-                })
-            })
-            .collect();
-        rows.push(json!({
-            "uuid": "one", "type": "assistant", "timestamp": "2024-11-07T10:00:00Z",
-            "message": {"role": "assistant", "content": [{
-                "type": "tool_use", "id": "one", "name": "mcp__mesimon__raise_hand",
-                "input": {"reason": ASK}
-            }]}
-        }));
-        rows.push(json!({
-            "uuid": "said", "type": "user", "timestamp": "2024-11-07T10:01:00Z",
-            "message": {"role": "user", "content": said}
-        }));
-        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
-        write_transcript(name, &text)
-    };
+    let file = |name: &str, said: &str| conversation_file(name, &[], said);
     let a = file("t1837-source-a", "See old T-2 now.");
     let b = file("t1837-source-b", "See new T-3 now.");
     assert_eq!(std::fs::metadata(&a).unwrap().len(), std::fs::metadata(&b).unwrap().len());
