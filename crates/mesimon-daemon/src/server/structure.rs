@@ -159,7 +159,12 @@ impl Daemon {
         }
         let fx = structure::effects(&self.board, &next);
         let merge_moved = self.board.merge_into != next.merge_into;
+        let proposes_changed = self.board.crown_proposes != next.crown_proposes;
         structure::adopt(&mut self.board, next);
+        self.crown_docs.set_proposes(self.board.crown_proposes);
+        if proposes_changed {
+            self.crown_rules.forget(None);
+        }
         if fx.sends_held {
             self.hold_crown_sends();
         }
@@ -205,6 +210,27 @@ fn source_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_proposal_settings_redelivers_the_matching_rules() {
+        use crownrules::DeliveryKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let session = uuid::Uuid::new_v4();
+        let original = d.board.crown_proposes;
+        for on in [!original, original] {
+            let delivery = d.crown_rules.reserve(session, DeliveryKind::OwnRead, false).unwrap();
+            d.crown_rules.acked(delivery, now_ms());
+            let digest = d.crown_docs.view_digest().to_owned();
+            let mut next = d.board.clone();
+            next.crown_proposes = on;
+            assert!(matches!(d.commit_structure(next), Response::Ok));
+            assert_ne!(d.crown_docs.view_digest(), digest);
+            assert_eq!(d.crown_docs.crown_view().contains(mcp::CHANGE_SHAPES), on);
+            assert!(d.crown_rules.reserve(session, DeliveryKind::OwnRead, false).is_some());
+        }
+    }
 
     /// What the connection thread would attach for `src`, and the digest a
     /// preview of every part would have sent.

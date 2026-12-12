@@ -62976,3 +62976,8 @@ with SHA-256 prefixes cf38b63d4d on main and 092cf8aa90 on the candidate. These 
 keeping the shorter starter without claiming an increase in crown pass rates. The named
 reruns, original scorer verdicts, and intermediate binaries are in the ticket's delivery
 note. The pre-merge Walk is note `01M9N79B3YP0M4XR6TZJZAZH3Q`.
+
+Round 1 found two paths around ordinary state changes. Parking, killing and reseating
+clear the old pane's turn clock, and a self-read requires an open turn for the fallback.
+Daemon assembly and structure imports now sync the proposal setting with the rules sampler.
+Changing it through setup or import also invalidates delivered rules.

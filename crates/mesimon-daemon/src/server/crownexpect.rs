@@ -656,6 +656,42 @@ mod tests {
     }
 
     #[test]
+    fn worker_clock_ends_when_the_seat_parks_changes_pane_or_exits() {
+        let mut b = crate::server::crownask::ledger_tests::bed("worker-clock-lifecycle");
+        let seat = b.seat;
+        let assert_no_clock = |d: &mut Daemon| {
+            let Response::AgentTicket { ticket } = d.handle_agent_for_reader(
+                seat,
+                Command::AgentGetTicket { full: false },
+                mesimon_core::command::MCP_PROTOCOL,
+            ) else {
+                panic!("worker self-read")
+            };
+            assert_eq!((ticket.turn_secs, ticket.expected_secs), (None, None));
+        };
+        let began = now_ms() - 60_000;
+        b.d.arm_expect(b.worker, None, 15);
+        b.d.expect_began(b.worker, None, Some(seat), began);
+        b.d.turn_since.insert(seat, began);
+        b.d.park_record(seat, now_ms(), Park::Deliberate);
+        assert!(!b.d.turn_since.contains_key(&seat));
+
+        // Even a stale entry must stay invisible while parked, and must
+        // disappear before Spawning (which already counts as an open turn).
+        b.d.turn_since.insert(seat, began);
+        assert_no_clock(&mut b.d);
+        b.d.reseat_pane(seat, "100:%2".into());
+        b.d.board.sessions[0].set_state(SessionState::Spawning);
+        assert!(!b.d.turn_since.contains_key(&seat));
+        assert_no_clock(&mut b.d);
+
+        b.d.board.sessions[0].set_state(SessionState::Running);
+        b.d.turn_since.insert(seat, now_ms());
+        b.d.kill_session(seat);
+        assert!(!b.d.turn_since.contains_key(&seat));
+    }
+
+    #[test]
     fn worker_clock_tracks_its_own_begun_estimate() {
         let mut b = crate::server::crownask::ledger_tests::bed("worker-clock");
         let read = |d: &mut Daemon| {

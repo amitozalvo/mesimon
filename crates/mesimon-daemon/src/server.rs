@@ -2001,7 +2001,6 @@ pub fn run(paths: Paths) -> Result<()> {
         .map(|p| (p.session_name.clone(), p.pane_pid))
         .collect();
     d.seed_shell_env();
-    d.crown_docs.set_proposes(d.board.crown_proposes);
     d.crown_docs.refresh(&d.paths);
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
@@ -2647,6 +2646,8 @@ impl Daemon {
             self_exe,
         } = seed;
         let crown_acts = crate::crownacts::Log::open(&paths.crown_acts_file());
+        let mut crown_docs = crate::crowndocs::Sampler::default();
+        crown_docs.set_proposes(board.crown_proposes);
         let session_saves =
             session_saves::Saves::start(paths.clone(), sessions_written, tx.clone());
         Daemon {
@@ -2887,7 +2888,7 @@ impl Daemon {
             self_exe,
             git_cache: mesimon_core::command::RepoGit::default(),
             claude_md: crate::claudemd::Sampler::default(),
-            crown_docs: crate::crowndocs::Sampler::default(),
+            crown_docs,
             git_inflight: false,
             git_wanted: false,
             git_fetch_wanted: false,
@@ -10629,6 +10630,7 @@ impl Daemon {
     /// key it replaces a pane the seat left (`left_panes`).
     fn reseat_pane(&mut self, id: uuid::Uuid, pane: String) {
         let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) else { return };
+        self.turn_since.remove(&id);
         let Some(old) = rec.pane_key.replace(pane.clone()).filter(|old| *old != pane) else {
             return;
         };
@@ -11508,10 +11510,15 @@ impl Daemon {
                             self.crown_reads(&mut view, ticket);
                         } else {
                             let estimate = self.worker_expectation(ticket, session);
-                            if let Some(began) = estimate
-                                .map(|(at, _)| at)
-                                .or_else(|| self.turn_since.get(&session).copied())
-                            {
+                            let began = estimate.map(|(at, _)| at).or_else(|| {
+                                let rec = self.board.session(session)?;
+                                if rec.state.has_pane() && crownexpect::turn_open(&rec.state) {
+                                    self.turn_since.get(&session).copied()
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(began) = began {
                                 view.turn_secs = Some(now_ms().saturating_sub(began) / 1000);
                                 view.expected_secs = estimate.map(|(_, secs)| secs);
                             }
@@ -26546,6 +26553,7 @@ impl Daemon {
         let (id, state, ticket) = (rec.id, rec.state.clone(), rec.ticket);
         self.machines.insert(id, Machine::new(state, now_ms()));
         // The ticket's agent seat killed has no turn open (T-936).
+        self.turn_since.remove(&id);
         if seat && self.turns_open.contains(&ticket) {
             self.turns_open.remove(&ticket);
         }
@@ -27563,6 +27571,7 @@ impl Daemon {
             rec.detail = None;
         }
         self.machines.insert(id, Machine::new(SessionState::Sleeping, now));
+        self.turn_since.remove(&id);
         if at_plan {
             self.plan_accept.remove(&id);
             self.plan_accept_tries.remove(&id);
