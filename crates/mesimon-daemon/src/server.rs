@@ -31944,28 +31944,32 @@ mod landing_tests {
 
     #[test]
     fn amend_while_main_advances_counts_one_round() {
-        let mut counts = mesimon_core::board::WorkCounts::default();
-        counts.turn = Some(mesimon_core::board::RoundStart {
-            tips: "C1".into(),
-            base: "M1".into(),
-            ahead: 1,
-            closed: true,
+        let mut counts = mesimon_core::board::WorkCounts {
+            turn: Some(mesimon_core::board::RoundStart {
+                tips: "C1".into(),
+                base: "M1".into(),
+                ahead: 1,
+                closed: true,
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         counts.finish_round("amended", "M2", 1, true, false);
         assert_eq!(counts.rounds, 1);
     }
 
     #[test]
     fn reset_to_base_drops_the_open_round() {
-        let mut counts = mesimon_core::board::WorkCounts::default();
-        counts.turn = Some(mesimon_core::board::RoundStart {
-            tips: "C1".into(),
-            base: "M1".into(),
-            ahead: 1,
-            closed: true,
+        let mut counts = mesimon_core::board::WorkCounts {
+            turn: Some(mesimon_core::board::RoundStart {
+                tips: "C1".into(),
+                base: "M1".into(),
+                ahead: 1,
+                closed: true,
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         counts.finish_round("M1", "M1", 0, false, true);
         assert_eq!(counts.rounds, 0);
         assert!(counts.turn.is_none());

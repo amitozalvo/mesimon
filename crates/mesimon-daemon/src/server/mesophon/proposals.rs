@@ -78,19 +78,20 @@ impl Daemon {
         by: &Principal,
         ticket: &str,
         elsewhere_msg: &str,
-    ) -> Result<(Ulid, PairedHandOrigin), Reply> {
-        let id = self.control_gate(by, ticket, &Action::ApplySetup).map_err(refused)?;
+    ) -> Result<(Ulid, PairedHandOrigin), Box<Reply>> {
+        let id =
+            self.control_gate(by, ticket, &Action::ApplySetup).map_err(|m| Box::new(refused(m)))?;
         let (Principal::Paired { device, grant }, Some(host)) =
             (by, self.control.stored.as_ref().map(|s| s.host.to_hex()))
         else {
-            return Err(Reply::Revoked);
+            return Err(Box::new(Reply::Revoked));
         };
         if !self.holds_hand_ticket(id) {
-            return Err(refused(elsewhere_msg));
+            return Err(Box::new(refused(elsewhere_msg)));
         }
         let origin = PairedHandOrigin { host, device: device.clone(), grant: grant.clone() };
         if self.paired_proposal_authority(id, &origin) != HandAuthority::Allowed {
-            return Err(refused("Apply or reject it on the board"));
+            return Err(Box::new(refused("Apply or reject it on the board")));
         }
         Ok((id, origin))
     }
@@ -157,7 +158,7 @@ impl Daemon {
     /// same gate, so an older page hears why in words.
     pub(super) fn control_proposal_skips(&mut self, by: &Principal, ticket: &str) -> Reply {
         if let Err(reply) = self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
-            return reply;
+            return *reply;
         }
         match self.set_proposal_skips() {
             Response::Err { message } => refused(message),
@@ -180,7 +181,7 @@ impl Daemon {
     ) -> Reply {
         let (id, origin) = match self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
             Ok(ok) => ok,
-            Err(reply) => return reply,
+            Err(reply) => return *reply,
         };
         let resp = self.apply_proposal_as(
             by,
@@ -210,7 +211,7 @@ impl Daemon {
     ) -> Reply {
         let (id, origin) = match self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
             Ok(ok) => ok,
-            Err(reply) => return reply,
+            Err(reply) => return *reply,
         };
         let resp = self.reject_proposal_as(
             by,
@@ -234,7 +235,7 @@ impl Daemon {
     ) -> Reply {
         let (id, origin) = match self.check_paired_proposal_gate(by, ticket, UNDO_ELSEWHERE) {
             Ok(ok) => ok,
-            Err(reply) => return reply,
+            Err(reply) => return *reply,
         };
         let resp = self.undo_proposal_as(by, Some(origin), id, hand, operation);
         self.proposal_decision_reply(id, hand, operation, resp)
@@ -249,7 +250,7 @@ impl Daemon {
     ) -> Reply {
         let (id, _) = match self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
             Ok(ok) => ok,
-            Err(reply) => return reply,
+            Err(reply) => return *reply,
         };
         match self.dismiss_proposal_as(by, id, hand, revision) {
             Response::Ok => {
