@@ -63031,19 +63031,21 @@ then ran into the next hand's head, and the conversation, `.output`'s 160 px min
 clipped strip under the pile.
 
 **What changed.** A closed hand stays out of that box, the board's T-1643 rule: one still waiting
-heads it. A hand the box drew open in this visit stays, receipt and all, until the page is left
-(as the hand bar keeps a lowered stop): a visit-scoped set, cleared where `visitHands` sees a new
-ticket or conversation. The hands left are apart (`gap: 12px`). Daemon unchanged: it still sends the closed hands, and the phone decides what
+heads it. A closed hand never shows there, answered or cancelled from the box included, the same as
+the board's ticket page. The hands left are apart (`gap: 12px`). Daemon unchanged: it still sends the closed hands, and the phone decides what
 to draw.
 
-**Rejected.** Keeping a closed hand that has a draft (round 1, HOLD): `handDrafts` outlive a
-/clear and a visit and are filled by peeking, answering and the lazy receipt read, so every hand
-touched in #chat came back once it was an earlier conversation's. Dropping the exception: a hand
-answered or cancelled from the box would vanish on delivery. Gaps alone: the pile still takes the pane. A height cap with its own scroll would put
+**Cut: keeping the receipt of a hand closed from the box.** Two designs were tried and both were
+HOLD. A draft-based exception brought back every hand touched in #chat once it was an earlier
+conversation's, because `handDrafts` outlive a /clear and a visit. A visit-scoped set was wiped when
+the first transcript landed mid-visit, and it leaked across hosts and in tablet Board mode. A third
+round would have meant the design was wrong, so the crown cut the receipt: a hand answered from the
+box leaves it once closed. **Rejected.** Gaps alone: the pile still takes the pane. A height cap with its own scroll would put
 a second scroller over the conversation's own.
 
 - **Checks:** `earlierHandsWalk` in ux.test.js's `decision` flow (closed hands drawn, no gap, chat
   under 60% of the pane before; green after, reopened and reloaded too, and a same-tab /clear after
-  hands answered, peeked at and read in #chat, red on the draft exception; phone, tablet, desktop);
-  the full `node ux.test.js` matrix (154/154); `node --test state.test.js assets.test.js`. Web
-  only: no cargo.
+  hands answered, peeked at and read in #chat, red on the draft exception; phone, tablet, desktop).
+  `reviewedHandWalk`'s earlier-conversation cancel now asserts the hand leaves the box;
+  the full `node ux.test.js` matrix (154/154, first round), then the `decision` flow on both
+  engines at every size; `node --test state.test.js assets.test.js`. Web only: no cargo.

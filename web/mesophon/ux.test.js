@@ -8807,7 +8807,10 @@ async function reviewedHandWalk(context, size) {
         await shot(mode+"-checking");
         await page.evaluate(()=>fixture.settleForge());
       }
-      await row.getByText(mode === "cancel" ? "Cancelled" : "Queued", {exact:true}).waitFor();
+      // The cancelled hand is an earlier conversation's: closed, it leaves
+      // the box (T-1858, the board's T-1643 rule).
+      if (mode === "cancel") await until(page, () => !document.querySelector('.ticket-hands [data-hand="reviewer"]'));
+      else await row.getByText("Queued", {exact:true}).waitFor();
       const [write] = await page.evaluate(()=>fixture.handWrites);
       assert.equal(write.op, "reply_hand");
       assert.equal(write.input.kind, ({edit:"answer",step:"done",forge:"answer"})[mode] || mode);
