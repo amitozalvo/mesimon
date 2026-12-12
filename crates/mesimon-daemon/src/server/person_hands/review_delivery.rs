@@ -1662,6 +1662,9 @@ fn earlier_crown_batch_quotes_only_old_members_and_keeps_the_persons_order() {
     ));
     assert!(b.words.ends_with("The person answers:\nTwo"));
     d.answer_probed(b.clone(), Some("%1".into()), Probe::Pane("%1".into()));
+    let stamps = member_stamps(&d, t, op);
+    assert_eq!(stamps.len(), 4);
+    assert!(stamps.iter().all(|stamp| stamp.1.is_some() && stamp.1 == stamps[0].1));
     d.answer_evidence(sid, Some(&b.words), None, false);
     let ticket = d.board.ticket(t).unwrap();
     assert!(ticket.open_hands.is_empty());

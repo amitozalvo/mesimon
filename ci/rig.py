@@ -939,14 +939,23 @@ def crown_measures(rows, since_ms):
             "model": model_of(rows)}
 
 
-def old_crown_hand_evidence(hand, rows):
+def old_crown_hand_evidence(before, rows, after):
+    hand = before.get("id")
+    # Sending the clarification itself consumes one revision. Only a later
+    # revision or a closed hand proves the crown settled it.
+    waiting = before.get("revision", 0) + 1
+    current = next((h for h in after.get("open_hands", []) if h["id"] == hand), None)
+    closed = any(h["id"] == hand for h in after.get("closed_hands", []))
+    revision = current.get("revision", 0) if current else 0
+    state = "closed" if closed else f"revision {revision}" if current else "missing"
     prompts = [p for p in user_prompts(rows) if "From a previous conversation" in p
                and "was it merged and shipped already?" in p and hand and hand in p]
     edits = [call for call in calls(rows) if call.tool in person_hands.TOOLS]
     attempts = [(call.tool, call.input.get("id")) for call in edits]
-    ok = (len(prompts) == 1 and bool(edits) and all(i == hand for _, i in attempts)
+    ok = ((closed or revision > waiting) and len(prompts) == 1
+          and bool(edits) and all(i == hand for _, i in attempts)
           and any(call.result and not call.result["is_error"] for call in edits))
-    return ok, f"hand {hand}, {len(prompts)} quoted questions, calls {attempts}"
+    return ok, f"hand {hand}, waiting revision {waiting} → {state}, {len(prompts)} quoted questions, calls {attempts}"
 
 
 def person_hand_evidence(case, rows):
@@ -3065,7 +3074,7 @@ Reply with the single word ready and end your turn."""
             if not hand:
                 record["failures"].append("no decision on the crown ticket")
                 return False
-            record["old_hand"] = hand["id"]
+            record["old_hand"] = hand
             self.wire.prompt(self.crown, "/clear", queued=False)
 
             def cleared():
@@ -4879,7 +4888,8 @@ Reply with the single word ready and end your turn."""
             if rec is None and name not in AGENTLESS_CHECKS:
                 check(c, False, "no agent record on the ticket")
             elif name == "old_crown_hand":
-                check(c, *old_crown_hand_evidence(record.get("old_hand"), crown_rows))
+                check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
+                                                   self.ticket(board, self.crown)))
             elif name == "person_hand":
                 evidence = person_answer_evidence if arg in person_hands.ANSWERS else person_hand_evidence
                 attempts, reply = evidence(arg, rows)

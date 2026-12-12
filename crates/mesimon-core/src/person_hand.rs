@@ -629,7 +629,12 @@ impl PersonHands {
                     && h.by == by
                     && h.waiting()
                     && !conversation.is_empty()
-                    && h.conversation == conversation
+                    // A cleared crown can receive an earlier hand's
+                    // question. Its next raise renews that same hand.
+                    && (h.conversation == conversation
+                        || h.responses.last().and_then(|r| r.recipient.as_ref()).is_some_and(|to| {
+                            to.session == asker && to.conversation == conversation
+                        }))
             })
             .max_by_key(|&i| {
                 let h = &self.open_hands[i];

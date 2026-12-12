@@ -63215,3 +63215,18 @@ stay in force (T-1607, T-1643, T-1858).
 the same hand through MCP. Live PH10 on Claude Opus 5.5 received one quote on the mod road and
 renewed that ID. The first run's judge shadowed its call reader, fixed and checked against
 the saved transcript. The live rerun passed after the crown retried a refused operation ID.
+
+### T-1867 follow-up · plain renewal and PH10 evidence (2026-12-13)
+
+“Ship to the shop?” raised in A, “Which warehouse?” received in B, then “North warehouse.”
+raised without an ID in B used to open a second hand. Matching only the raising conversation
+missed the confirmed recipient. The latest response's session and conversation now also match
+a waiting plain hand. The existing renewal binds the new occurrence to B and keeps A in history.
+
+PH10 requires the same hand to close or advance past the revision consumed by the person's
+question. A tool result can carry a refusal without an error flag. Both saved Claude runs
+still pass against their board records, each from waiting revision 2 to open revision 3.
+
+The mixed-batch test caught a separate ordering failure in the workspace run. Reading the
+clock for each member let the transcript sort a choice before an earlier answer when the
+millisecond changed. All members of one message now share its dispatch time and words key.

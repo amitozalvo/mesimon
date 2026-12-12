@@ -531,6 +531,10 @@ impl Daemon {
         }
         let mut hands =
             self.board.ticket(b.ticket).expect("ready answer has a ticket").person_hands();
+        // One message has one dispatch time. delivered_to sorts by that
+        // time before position, even when the clock ticks between members.
+        let sent_ms = now_ms();
+        let wire_key = mesimon_core::crownact::words_key(&b.words);
         let mut count = 0;
         for h in &mut hands.open_hands {
             if h.status != "queued" {
@@ -541,9 +545,8 @@ impl Daemon {
                 continue;
             };
             r.pane = key.clone();
-            // Stamped on every road at dispatch: the words an agent is sent.
-            r.wire_key = Some(mesimon_core::crownact::words_key(&b.words));
-            r.sent_ms = Some(now_ms());
+            r.wire_key = Some(wire_key);
+            r.sent_ms = Some(sent_ms);
             h.details.status = "sending".into();
             count += 1;
         }
