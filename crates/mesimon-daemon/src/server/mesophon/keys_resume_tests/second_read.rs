@@ -722,7 +722,8 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
 /// T-1859: a proposal the crown renewed (`propose_change` with `id`) is
 /// decided from the phone at its new revision. An Approve still carrying
 /// what revision 1 showed is refused and writes nothing; Reject with a note
-/// on revision 2 reaches the crown with the note; a fresh proposal's
+/// on revision 2 is queued to the proposing crown's session and
+/// conversation with the note; a fresh proposal's
 /// Approve writes its `CROWN.md`.
 #[test]
 fn a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision() {
@@ -802,6 +803,26 @@ fn a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision() {
     assert_eq!(rejected["result"], "hand_decision", "{rejected}");
     assert!(rejected["summary"]["option"].as_str().unwrap().starts_with("Rejected:"), "{rejected}");
     assert_eq!(rejected["summary"]["note"], "Keep the full review rule");
+    assert_eq!(rejected["summary"]["status"], "queued", "{rejected}");
+    // Queued to the proposing crown's own session and conversation, never
+    // `asker_unavailable` with the note kept and no one to hear it.
+    let crown = d.hand_recipient(s).expect("the crown's conversation");
+    let tk = d.board.ticket(t).unwrap();
+    let h = tk
+        .open_hands
+        .iter()
+        .chain(tk.closed_hands.iter().map(|c| &c.hand))
+        .find(|h| h.id == hand)
+        .expect("the proposal's hand");
+    let answer = h.responses.last().expect("the answer");
+    assert_eq!(h.status, "queued");
+    assert_eq!(
+        answer.recipient.as_ref().map(|r| (r.session, r.conversation.as_str())),
+        Some((s, crown.conversation.as_str()))
+    );
+    assert_eq!((answer.kind.as_str(), answer.revision), ("rejected", 2));
+    assert!(answer.text.starts_with("Rejected: CROWN.md: review cuts."), "{}", answer.text);
+    assert_eq!(answer.note.as_deref(), Some("Keep the full review rule"));
     assert_eq!(std::fs::read_to_string(d.paths.board_crown_file()).unwrap(), doc);
 
     // A fresh proposal is approved from the phone and written.

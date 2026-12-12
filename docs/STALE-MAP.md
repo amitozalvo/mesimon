@@ -63012,8 +63012,9 @@ the one line, the optional note, then Approve and Reject at both sizes.
 **Tests pinning what was checked.**
 `a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision` (phone road): an Approve
 carrying revision 1's sheet is refused with nothing written, Reject with a note on revision 2
-reaches the crown with the note (fails with the note dropped), and a fresh proposal's Approve
-writes. Until now no phone-road test rejected. The UX `proposal` flow now uses the host's
+is queued to the proposing crown's own session and conversation with "Rejected: …" and the
+exact note (fails with the note dropped, and when no recipient is found, which records
+`asker_unavailable` and keeps the note), and a fresh proposal's Approve writes. Until now no phone-road test rejected. The UX `proposal` flow now uses the host's
 `kind: "change"` and renews p1 while its sheet is open, and Approve must send revision 2 with
 its digest and stamp (fails when the page keeps its first read).
 
