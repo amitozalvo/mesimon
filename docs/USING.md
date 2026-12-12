@@ -641,6 +641,10 @@ the board and its attention count, not its pane: a step left to you only in its 
 missed. What to raise, and how to word it, is the crown's, or yours to tell it. One hand stands on its card at a time, the latest reason showing, and it comes down when you open
 its ticket or send it a prompt.
 
+After a crown clears its conversation, your reply to an earlier hand goes to the same crown
+session with your words and note, marked “From a previous conversation” and quoting the whole
+hand, its ID, revision and raise time.
+
 **Settings › Crown › Archives tickets** (off by default) lets the crown archive a ticket and
 restore an archived one. While it is off, the crown is refused in words that name this row, and it
 moves a finished ticket to DONE instead; you decide when the card leaves the board and when its

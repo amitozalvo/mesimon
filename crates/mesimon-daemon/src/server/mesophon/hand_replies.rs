@@ -88,20 +88,15 @@ impl Daemon {
                 if other_member || !single_operation(h, r.operation) {
                     return None;
                 }
+                let eligible = original.filter(|s| {
+                    self.hand_recipient(s.id) == r.recipient
+                        || mesimon_core::person_hand::crown_recipient(&self.board, ticket, h)
+                            .is_some()
+                });
                 let action = match h.status.as_str() {
                     "asker_unavailable" => "cancel",
-                    "delivery_unknown"
-                        if original.is_some_and(|s| {
-                            s.state.has_pane() && self.hand_recipient(s.id) == r.recipient
-                        }) =>
-                    {
-                        "resend"
-                    }
-                    "unsafe_input"
-                        if original.is_some_and(|s| self.hand_recipient(s.id) == r.recipient) =>
-                    {
-                        "edit"
-                    }
+                    "delivery_unknown" if eligible.is_some_and(|s| s.state.has_pane()) => "resend",
+                    "unsafe_input" if eligible.is_some() => "edit",
                     _ => return None,
                 };
                 (action, Some(r.operation))

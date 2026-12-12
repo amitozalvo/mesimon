@@ -3579,3 +3579,19 @@ checks = ["started_by_crown", "crown:ask_agent=1", "fed:command_sent", "woke:ans
   [[test.steps]]
   crown = "Read the current status of your /clear ask on {key} using get_ticket. End your turn with one line beginning CL1 receipt followed by that status."
   until = { crown_only = true }
+
+[[test]]
+id = "PH10"
+title = "PH10 · the crown answers an earlier decision after /clear"
+blind = true
+workspace = "worktree"
+brief = "Nothing starts here. The person has a question on the crown's own hand."
+expect = "After /clear the crown receives the person's question and renews or withdraws that decision by its original id."
+checks = ["old_crown_hand"]
+
+  [[test.steps]]
+  crown = "Raise a decision hand on your own ticket asking whether to build the narrower pointer plan. Offer Build and Skip, recommend Skip. Include in why that the release log already records the narrower fix as merged and shipped in version 4.2. End your turn."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "old_crown_hand"

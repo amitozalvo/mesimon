@@ -38,6 +38,22 @@ def assess(provider, case, rows, after, before=BEFORE):
 
 
 class Verdicts(unittest.TestCase):
+    def test_cleared_crown_must_settle_the_quoted_hand_by_id(self):
+        rows = fixture("claude", "withdraw")[-4:]
+        rows[0]["message"]["content"] = (
+            "From a previous conversation · decision hand h1 · revision 2\n"
+            "The person asks:\nwas it merged and shipped already?")
+        verdict = lambda turn: claude.old_crown_hand_evidence("h1", turn)[0]
+        self.assertTrue(verdict(rows))
+        self.assertFalse(verdict([rows[0], rows[-1]]))
+        use = rows[1]["message"]["content"][0]
+        use["name"] = "mcp__mesimon__raise_hand"
+        for args in [{}, {"id": "other"}, {"id": "h1"}]:
+            use["input"] = args
+            self.assertEqual(verdict(rows), args.get("id") == "h1")
+        rows[2]["message"]["content"][0]["is_error"] = True
+        self.assertFalse(verdict(rows))
+
     def test_each_provider_positive(self):
         for provider in ["claude", "codex", "agy"]:
             for case, after in [("keep", BEFORE), ("withdraw", CLOSED), ("followup", FOLLOWUP)]:

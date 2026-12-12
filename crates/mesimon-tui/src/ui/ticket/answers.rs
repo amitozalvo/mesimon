@@ -946,7 +946,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
                 // The question back, apart from the field as from the
                 // choices (T-1633): its key while the field is empty (with
                 // words it is a newline), a click on it everywhere.
-                if crate::app::App::clarifiable(h) && s.revision == h.revision {
+                if app.clarifiable(h) && s.revision == h.revision {
                     let typed = !s.field.as_str().trim().is_empty();
                     let key = match (typed, app.shift_enter_native()) {
                         (true, _) => "",

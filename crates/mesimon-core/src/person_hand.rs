@@ -69,7 +69,25 @@ impl OpenHand {
         }
     }
 
-    /// A hand the person's question back left with its agent (T-1633).
+    /// The saved destination pins the quote across restarts and further clears.
+    pub fn redirected(&self, r: &HandResponse) -> bool {
+        !is_change(self)
+            && !self.conversation.is_empty()
+            && r.recipient.as_ref().is_some_and(|to| to.conversation != self.conversation)
+    }
+
+    /// The last clarification was answered by the person, but its recipient
+    /// has since been cleared. Only a new question can restart that exchange.
+    pub fn can_ask_again(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
+        self.waiting()
+            && self.responses.last().is_some_and(|r| {
+                r.kind == "clarify"
+                    && r.recipient.as_ref().is_some_and(|last| {
+                        crown_recipient(board, ticket, self).is_some_and(|now| now != *last)
+                    })
+            })
+    }
+
     pub fn waiting(&self) -> bool {
         self.status == "waiting"
     }
@@ -293,10 +311,67 @@ fn with_note(r: &HandResponse) -> String {
     }
 }
 
+/// Only the same agent on the currently crowned ticket can take a reply
+/// across conversations. The live seat includes a parked agent.
+pub fn crown_recipient(
+    board: &crate::board::Board,
+    ticket: ulid::Ulid,
+    h: &OpenHand,
+) -> Option<Recipient> {
+    if h.conversation.is_empty() || is_change(h) || !board.is_crowned(ticket) {
+        return None;
+    }
+    let s = board.live_agent(ticket)?;
+    if !is_author(&h.by, s.id) || !s.state.is_live() || s.observe_only() {
+        return None;
+    }
+    let conversation = s.kind.conversation_key(s).filter(|c| !c.is_empty())?;
+    Some(Recipient { session: s.id, conversation })
+}
+
+fn previous_answer(h: &OpenHand, r: &HandResponse) -> String {
+    use std::fmt::Write;
+    let at = crate::usage::utc_of(h.at_ms / 1000);
+    let kind = h.ask.as_ref().map_or("plain", |a| a.kind.as_str());
+    let mut out = format!(
+        "From a previous conversation · {kind} hand {} · revision {}\nRaised {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC\n> {}",
+        h.id, h.revision, at.year + 1900, at.mon + 1, at.mday, at.hour, at.min, at.sec,
+        crate::text::scrub_lines(&h.reason).replace('\n', "\n> ")
+    );
+    if let Some(a) = &h.ask {
+        write!(out, "\n> Why: {}", crate::text::scrub_lines(&a.why).replace('\n', "\n> ")).unwrap();
+        for (i, option) in a.options.iter().enumerate() {
+            write!(out, "\n> {}. {}", i + 1, crate::text::scrub_text(option)).unwrap();
+        }
+        for (label, value) in
+            [("Recommended", &a.recommend), ("Link", &a.url), ("Context", &a.context_url)]
+        {
+            if let Some(words) = value {
+                write!(out, "\n> {label}: {}", crate::text::scrub_text(words)).unwrap();
+            }
+        }
+    }
+    let label = match (r.kind.as_str(), kind) {
+        ("clarify", _) => "The person asks:",
+        (_, "decision") => "The person chose:",
+        (_, "step") => "The person reports:",
+        _ => "The person answers:",
+    };
+    write!(out, "\n\n{label}\n{}", with_note(r)).unwrap();
+    if r.kind == "clarify" {
+        let tail = if h.ask.is_some() { CLARIFY_TAIL } else { HAND_CLARIFY_TAIL };
+        write!(out, "\n\n{tail}").unwrap();
+    }
+    out
+}
+
 /// The bytes the asking agent receives for one response. `text` is the
 /// person's own words; the note and the quoted ask are added here, never by
 /// a client. A clarify quotes the reason of the revision it answers.
 pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
+    if hand.redirected(r) {
+        return previous_answer(hand, r);
+    }
     if r.kind == "clarify" {
         let reason = hand
             .history

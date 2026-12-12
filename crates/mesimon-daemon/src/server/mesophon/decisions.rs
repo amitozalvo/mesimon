@@ -194,7 +194,10 @@ impl Daemon {
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {
         h.ask.as_ref().is_some_and(|ask| ask.kind == "decision")
             && h.status == "open"
-            && self.board.live_agent(ticket).is_some_and(|s| s.state.has_pane())
+            && self.board.live_agent(ticket).is_some_and(|s| {
+                s.state.has_pane()
+                    && self.hand_recipient(s.id).is_some_and(|r| r.conversation == h.conversation)
+            })
             && self.paired_hand_actions(ticket, h).contains(&"answer")
     }
 
@@ -207,7 +210,7 @@ impl Daemon {
             s.state.is_live()
                 && !s.observe_only()
                 && h.by == mesimon_core::person_hand::author(s.id)
-                && self.hand_recipient(s.id).is_some_and(|r| r.conversation == h.conversation)
+                && self.answer_recipient(ticket, h, false).is_some()
         })
     }
 
@@ -219,14 +222,16 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
     ) -> &'static [&'static str] {
-        if !matches!(h.status.as_str(), "" | "open")
-            || is_change(h)
-            || self.team_viewer_refusal().is_some()
-            || !self.holds_hand_ticket(ticket)
-        {
+        if is_change(h) || self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
             return &[];
         }
         if self.paired_hand_asker(ticket, h).is_none() {
+            return &[];
+        }
+        if h.can_ask_again(&self.board, ticket) {
+            return &["clarify"];
+        }
+        if !matches!(h.status.as_str(), "" | "open") {
             return &[];
         }
         let Some(a) = &h.ask else { return &["clarify"] };

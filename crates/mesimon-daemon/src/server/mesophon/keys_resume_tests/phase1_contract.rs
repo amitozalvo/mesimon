@@ -1028,3 +1028,63 @@ fn a_multiline_why_reads_spaced_on_the_phone() {
     let read = phone.send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"typed"}));
     assert_eq!(read["why"], "one two", "{read}");
 }
+
+#[test]
+fn earlier_crown_hand_v2_queues_for_a_sleeping_crown_and_recovers_after_clear() {
+    for action in ["edit", "resend", "clarify"] {
+        let (_dir, mut d, _rx, t, sid) = bed(true);
+        d.board.crown = Some(t);
+        let mut pick = ordinary_hand(&d, sid, "pick", "decision");
+        pick["ask"]["options"] = json!(["QA", "Review"]);
+        let setup = ordinary_hand(&d, sid, "setup", "change");
+        seed(&mut d, t, json!([pick, setup]));
+        let mut phone = Phone::connect(&mut d);
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let v1 = json!({"op":"answer_decision","ticket":t,"hand":"pick","revision":1,
+            "operation":uuid::Uuid::new_v4(),"option":"QA"});
+        assert_eq!(phone.send(&mut d, v1)["result"], "rejected");
+        assert_eq!(
+            phone.send(&mut d, answer_hand(t, "setup", "clarify", "Why?"))["result"],
+            "rejected"
+        );
+        assert!(d.answer_recipient(t, &d.board.ticket(t).unwrap().open_hands[1], false).is_none());
+        let awake = d.board.sessions[0].state.clone();
+        d.board.sessions[0].state = SessionState::Sleeping;
+        let first = answer_hand(t, "pick", "clarify", "Why QA?");
+        let old = first["operation"].clone();
+        let saved = phone.send(&mut d, first);
+        assert_eq!(saved["summary"]["status"], "queued", "{saved}");
+        assert_eq!(saved["summary"]["earlier_conversation"], true);
+        d.drain_hand_answers();
+        assert!(d.hand_workers.is_empty());
+        d.board.sessions[0].state = awake;
+        d.board.ticket_mut(t).unwrap().open_hands[0].details.status = match action {
+            "edit" => "unsafe_input",
+            "resend" => "delivery_unknown",
+            _ => "waiting",
+        }
+        .into();
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let detail = phone.send(&mut d, json!({"op":"review_hand","ticket":t,"hand":"pick"}));
+        let mut req = answer_hand(t, "pick", "clarify", "Why QA again?");
+        req["input"]["revision"] = json!(2);
+        if action == "clarify" {
+            assert_eq!(detail["actions"], json!(["clarify"]));
+        } else {
+            assert_eq!(detail["review"]["action"], action, "{detail}");
+            req["op"] = json!("reply_hand");
+            req["previous"] = old;
+            if action == "resend" {
+                req["input"]["kind"] = json!("resend");
+                req["input"]["text"] = json!("Send again");
+            }
+        }
+        let saved = phone.send(&mut d, req.clone());
+        assert_eq!(saved["summary"]["status"], "queued", "{saved}");
+        assert_eq!(phone.send(&mut d, req), saved);
+        let h = &d.board.ticket(t).unwrap().open_hands[0];
+        assert_eq!(h.responses.len(), 2);
+        assert_ne!(h.responses[0].recipient, h.responses[1].recipient);
+        assert_eq!(h.responses[1].recipient, d.hand_recipient(sid));
+    }
+}

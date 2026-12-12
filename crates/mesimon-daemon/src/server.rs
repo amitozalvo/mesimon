@@ -11446,17 +11446,28 @@ impl Daemon {
                             let own = |h: &&mesimon_core::person_hand::OpenHand| {
                                 h.by == by.note_author()
                                     && (h.ask.is_none()
-                                        || me
-                                            .as_ref()
-                                            .is_some_and(|r| r.conversation == h.conversation))
+                                        || me.as_ref().is_some_and(|r| {
+                                            r.conversation == h.conversation
+                                                || self.received_crown_reply(ticket, h, r)
+                                        }))
                             };
                             let row = |h: &mesimon_core::person_hand::OpenHand| {
                                 let mut v = serde_json::json!({"id":h.id,"reason":h.reason,"age_secs":mesimon_core::person_hand::age_secs(h.at_ms,now_ms())});
+                                let earlier = me
+                                    .as_ref()
+                                    .is_some_and(|r| self.received_crown_reply(ticket, h, r));
+                                if earlier {
+                                    v["origin"] = "from a previous conversation".into();
+                                }
                                 if let Some(a) = &h.ask {
                                     v["ask"] = serde_json::json!(a);
                                     v["revision"] = h.revision.into();
                                     v["status"] = h.status.clone().into();
-                                    v["responses"] = serde_json::json!(h.responses);
+                                    v["responses"] = if earlier {
+                                        serde_json::json!(h.responses.last().as_slice())
+                                    } else {
+                                        serde_json::json!(h.responses)
+                                    };
                                     v["route"] = "person".into();
                                 }
                                 v

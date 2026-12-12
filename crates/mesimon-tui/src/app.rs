@@ -11109,10 +11109,10 @@ impl App {
         }
         // A hand of words alone that cannot be asked about is lowered, `X`
         // says so: Enter would open nothing more.
-        if (Self::answerable(h) || Self::recovery(h)) && (h.ask.is_some() || Self::clarifiable(h)) {
+        if (Self::answerable(h) || Self::recovery(h)) && (h.ask.is_some() || self.clarifiable(h)) {
             keys.push(&ANSWER_ASK);
         }
-        if Self::clarifiable(h) {
+        if self.clarifiable(h) {
             keys.push(if self.shift_enter_native() { &CLARIFY_ASK } else { &CLARIFY_ASK_ALT });
         }
         let in_flight = matches!(h.status.as_str(), "queued" | "sending");

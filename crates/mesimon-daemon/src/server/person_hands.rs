@@ -125,6 +125,15 @@ impl Daemon {
                         } else {
                             "replaced"
                         };
+                        if status == "renewed" {
+                            if let Some(h) = hands.open_hands.iter_mut().find(|h| h.id == id) {
+                                if let Some(dest) =
+                                    person_hand::crown_recipient(&self.board, ticket, h)
+                                {
+                                    h.details.conversation = dest.conversation;
+                                }
+                            }
+                        }
                         let hand = hands.open(id).cloned().unwrap_or_default();
                         let open_count = hands.count_for(asker) as u64;
                         let changed = t.open_hands != hands.open_hands;

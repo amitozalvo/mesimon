@@ -6172,3 +6172,24 @@ fn the_update_notice_returns_on_restart() {
     b.d.team_resume();
     assert!(!b.notified(), "a schema this build reads is read, not asked about");
 }
+
+#[test]
+fn earlier_crown_hand_on_a_sibling_never_resolves_to_a_local_conversation() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let r =
+        b.presence(&studio, &seat, 1, crate::team::seat_plane::now_ms(), vec![held_since(t, 1)]);
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    b.d.board.crown = Some(t);
+    let sid = uuid::Uuid::new_v4();
+    let h: mesimon_core::person_hand::OpenHand = serde_json::from_value(serde_json::json!({
+        "id":"remote","by":format!("agent:{sid}"),"conversation":"original","reason":"Ship?"
+    }))
+    .unwrap();
+    assert!(b.d.answer_recipient(t, &h, false).is_none());
+    let dest = b.d.answer_recipient(t, &h, true).unwrap();
+    assert_eq!(dest.session, sid);
+    assert_eq!(dest.conversation, "original");
+    assert!(mesimon_core::person_hand::crown_recipient(&b.d.board, t, &h).is_none());
+}

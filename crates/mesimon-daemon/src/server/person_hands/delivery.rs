@@ -12,6 +12,7 @@ pub(in crate::server) struct Batch {
     ticket: Ulid,
     operation: Uuid,
     dest: Recipient,
+    redirected: bool,
     words: String,
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
@@ -73,6 +74,7 @@ impl Daemon {
             ticket,
             operation,
             dest: first.recipient.clone()?,
+            redirected: members.iter().any(|(h, r)| h.redirected(r)),
             pane: first.pane.clone(),
             origin: first.paired.clone(),
             // A question back about a proposal quotes it from its file
@@ -298,8 +300,9 @@ impl Daemon {
     }
 
     fn asker_seated(&self, b: &Batch) -> bool {
-        (b.origin.is_none()
-            || self.board.live_agent(b.ticket).is_some_and(|s| s.id == b.dest.session))
+        (!b.redirected || self.board.is_crowned(b.ticket))
+            && (b.origin.is_none() && !b.redirected
+                || self.board.live_agent(b.ticket).is_some_and(|s| s.id == b.dest.session))
             && self
                 .board
                 .session(b.dest.session)
@@ -906,7 +909,28 @@ impl Daemon {
         let remote = origin.is_none()
             && b.origin.is_none()
             && self.seat_remote_recipient(t, b.dest.session, &b.dest.conversation).is_some();
-        if !accept || !(self.asker_available(&b) || remote) {
+        // Only the person's explicit resend can pick a new conversation.
+        // Every member must still address the same live session.
+        let mut resend = b.clone();
+        if accept && !remote {
+            if let Some(now) = self.hand_recipient(b.dest.session).filter(|now| now != &b.dest) {
+                for h in hands
+                    .open_hands
+                    .iter()
+                    .filter(|h| h.responses.last().is_some_and(|r| r.operation == old))
+                {
+                    if mesimon_core::person_hand::crown_recipient(&self.board, t, h).as_ref()
+                        != Some(&now)
+                    {
+                        return super::answers::error(
+                            "resend requires the original asker or the same crown session",
+                        );
+                    }
+                }
+                resend.dest = now;
+            }
+        }
+        if !accept || !(self.asker_available(&resend) || remote) {
             return super::answers::error(
                 "resend requires duplicate confirmation and the original asker",
             );
@@ -923,6 +947,7 @@ impl Daemon {
             if let Some(by) = &origin {
                 r.paired = Some(by.clone());
             }
+            r.recipient = Some(resend.dest.clone());
             r.operation = op;
             r.frame = None;
             r.pane = None;

@@ -8668,6 +8668,26 @@ async function shortDecisionChat(context, size) {
   } finally { await page.close(); }
 }
 
+async function earlierCrownWalk(context) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + "/?answer=plain&earlier-crown");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const row = page.locator('.ticket-hands [data-hand="reviewer"]');
+    await row.getByRole("button",{name:"Clarify…"}).click();
+    const question = "was it merged and shipped already?";
+    await row.getByRole("textbox",{name:"Ask codex"}).fill(question);
+    await row.getByRole("button",{name:"Send question"}).click();
+    await row.getByText("Queued",{exact:true}).waitFor();
+    await row.getByText("Waiting for codex to resume.").waitFor();
+    assert.deepEqual(await page.evaluate(()=>fixture.handWrites.map(w=>w.input.text)), [question]);
+  } finally { await page.close(); }
+}
+
 async function ordinaryHandWalk(context, size) {
   for (const kind of ["question", "plain", "step", "step-reply", "notice"]) {
     const page = await context.newPage();
@@ -9228,6 +9248,10 @@ async function decisionFlow(browser, engine, size, viewport) {
       const [first, target, board] = t.person_hands;
       first.actions = ["answer","clarify"];
       Object.assign(target,{kind,reason,actions:scenario === "step-reply" ? ["done","answer","clarify"] : [...new Set([primary,"clarify"])],action:kind === "plain" ? "lower" : ""});
+      if (new URLSearchParams(location.search).has("earlier-crown")) {
+        Object.assign(target,{earlier_conversation:true, action:""});
+        t.agent.state = "sleeping";
+      }
       if (kind === "plain") delete target.revision; // Native plain hands begin at the omitted zero revision.
       Object.assign(board,{action:"",actions:[]});
       f.handDetails = {reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined}};
@@ -9343,7 +9367,7 @@ async function decisionFlow(browser, engine, size, viewport) {
         options: recovery === "step" ? [] : [grant, "Do not merge"], recommend:"Do not merge" } :
         { original: {id:hand.id,revision:hand.revision,kind:"answer",text:hand.option} };
       f.holdForge = ["forge","step"].includes(recovery);
-      if (recovery === "cancel") hand.earlier_conversation = true;
+      if (["cancel","resend","edit"].includes(recovery)) hand.earlier_conversation = true;
     }
     const snapshot=f.snapshot.bind(f);
     f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
@@ -9373,6 +9397,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
+    await earlierCrownWalk(context);
     await longPathHandWalk(context, size);
     await longOptionReceiptWalk(context, size);
     await revisedHandDraftWalk(context);

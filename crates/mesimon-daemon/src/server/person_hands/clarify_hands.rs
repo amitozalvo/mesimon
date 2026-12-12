@@ -150,3 +150,31 @@ fn a_crown_watching_since_the_raise_never_takes_its_renewal() {
         assert!(!d.crown_wakes.iter().any(|w| w.worker == t), "no crown wake for it");
     });
 }
+
+#[test]
+fn earlier_crown_plain_hand_renews_by_id_in_the_receiving_conversation() {
+    with_hand(|d, t, s| {
+        d.board.crown = Some(t);
+        let id = plain(d, t, s, "Ship to the shop?");
+        let first = hand(d, t, &id).conversation.clone();
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let now = d.hand_recipient(s).unwrap();
+        assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
+        let h = hand(d, t, &id);
+        let words = d.hand_answer_words(h, &h.responses[0]);
+        assert!(words.starts_with("From a previous conversation · plain hand"));
+        assert!(words.contains("> Ship to the shop?\n\nThe person asks:\nWhich warehouse?"));
+        arrived(d, t, &id);
+        let r = d.edit_person_hand(
+            &Principal::Agent { session: s },
+            t,
+            Edit::Raise { reason: "North warehouse.", id: Some(&id) },
+        );
+        assert!(
+            matches!(r,Response::AgentHandReceipt{ref status,..} if status=="renewed"),
+            "{r:?}"
+        );
+        assert_eq!(hand(d, t, &id).conversation, now.conversation);
+        assert_eq!(hand(d, t, &id).history[0].conversation, first);
+    });
+}

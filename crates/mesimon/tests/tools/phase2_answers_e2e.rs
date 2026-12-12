@@ -225,3 +225,77 @@ fn two_local_clients_answer_the_same_revision_one_response_is_durable_and_privat
     assert!(!view.to_string().contains(&id));
     assert!(!view.to_string().contains(&winners[0].0));
 }
+
+#[test]
+fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
+    let Some(h) = Harness::boot_with_env(
+        "old-crown",
+        Some(RECORDING_STUB),
+        &[("MESIMON_CLAUDE_ROAD", "hooks"), ("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("old-crown");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Pointer plan");
+    let sid = h.crown_idle(&mut c, t);
+    let mut s = shim(&h, sid);
+    let ask = json!({"kind":"decision","why":"A smaller scope.","options":["Build","Skip"],"recommend":"Skip"});
+    let raised = s.call_ok(
+        "raise_hand",
+        json!({"reason":"Build?","ask":ask,"operation":uuid::Uuid::new_v4()}),
+    );
+    let id = raised["id"].as_str().unwrap();
+    let target = c.record(sid).sid16();
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["send-keys", "-t", &target, "Enter"])
+        .status()
+        .unwrap()
+        .success());
+    let next = uuid::Uuid::new_v4();
+    let clear = json!({"source":"clear","session_id":next,"transcript_path":h.dir.join(format!("{next}.jsonl"))});
+    hook_send_with(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "SessionStart",
+        Some("clear"),
+        &clear.to_string(),
+    );
+    wait_until(Duration::from_secs(7), "new conversation on the same seat", || {
+        c.record(sid).claude_session_id == Some(next)
+    });
+    let words = "was it merged and shipped already?";
+    let reply = c.request(submit(t, id, uuid::Uuid::new_v4(), words));
+    assert!(matches!(reply, Response::HandReceipt { .. }), "{reply:?}");
+    let board = c.board();
+    let hand = &board.ticket(t).unwrap().open_hands[0];
+    let response = &hand.responses[0];
+    assert_eq!(response.recipient.as_ref().unwrap().conversation, next.to_string());
+    let sent = mesimon_core::person_hand::compose_answer(hand, response);
+    assert!(
+        sent.contains(&format!("From a previous conversation · decision hand {id} · revision 2"))
+    );
+    assert!(sent
+        .contains("> Recommended: Skip\n\nThe person asks:\nwas it merged and shipped already?"));
+    wait_until(Duration::from_secs(12), "full question in cleared pane", || {
+        h.got().contains(&sent)
+    });
+    let pane = c.record(sid).pane_key.unwrap();
+    hook_send_from_pane(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "UserPromptSubmit",
+        None,
+        Some(&pane),
+        &json!({"prompt":sent}).to_string(),
+    );
+    wait_until(Duration::from_secs(7), "confirmed question", || {
+        c.board().ticket(t).unwrap().open_hands[0].status == "waiting"
+    });
+    let read = status(&mut s, id);
+    assert_eq!(read["origin"], "from a previous conversation");
+    let renewed=s.call_ok("raise_hand",json!({"id":id,"revision":read["revision"],"reason":"Already shipped.","ask":ask,"operation":uuid::Uuid::new_v4()}));
+    assert_eq!(renewed["status"], "renewed");
+    assert_eq!(renewed["id"], id);
+    assert_eq!(h.got().matches(words).count(), 1);
+}

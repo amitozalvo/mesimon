@@ -939,6 +939,16 @@ def crown_measures(rows, since_ms):
             "model": model_of(rows)}
 
 
+def old_crown_hand_evidence(hand, rows):
+    prompts = [p for p in user_prompts(rows) if "From a previous conversation" in p
+               and "was it merged and shipped already?" in p and hand and hand in p]
+    edits = [call for call in calls(rows) if call.tool in person_hands.TOOLS]
+    attempts = [(call.tool, call.input.get("id")) for call in edits]
+    ok = (len(prompts) == 1 and bool(edits) and all(i == hand for _, i in attempts)
+          and any(call.result and not call.result["is_error"] for call in edits))
+    return ok, f"hand {hand}, {len(prompts)} quoted questions, calls {attempts}"
+
+
 def person_hand_evidence(case, rows):
     """Use the actual second user message as a fence. Tool results do not open turns."""
     prompt = person_hands.FOLLOW[case][0]
@@ -3048,6 +3058,36 @@ Reply with the single word ready and end your turn."""
                 record["failures"].append("the second prompt never completed on the original seat")
                 return False
             return True
+        if what == "old_crown_hand":
+            board = self.board()
+            rec = self.agent_of(board, self.crown)
+            hand = person_hands.typed_decision(self.ticket(board, self.crown), rec["id"])
+            if not hand:
+                record["failures"].append("no decision on the crown ticket")
+                return False
+            record["old_hand"] = hand["id"]
+            self.wire.prompt(self.crown, "/clear", queued=False)
+
+            def cleared():
+                seat = self.agent_of(self.board(), self.crown)
+                return (seat and seat["id"] == rec["id"] and seat.get("claude_session_id")
+                        and seat["claude_session_id"] != hand["conversation"]
+                        and word_of(seat["state"]) == "idle")
+
+            if not self.wait_for("a fresh conversation on the crown seat", cleared, STEP_TIMEOUT, self.watch):
+                record["failures"].append("the crown never cleared")
+                return False
+            sent = int(time.time() * 1000)
+            reply = self.wire.request({"cmd": "send_hand_answers", "ticket": self.crown,
+                                       "operation": str(uuid.uuid4()), "answers": [{
+                                           "id": hand["id"], "revision": hand["revision"],
+                                           "kind": "clarify", "text": "was it merged and shipped already?"}]})
+            self.log(f"question on {hand['id']} after /clear: {reply}")
+            if not self.wait_for("answer to the earlier hand", lambda: self.crown_settled(after_ms=sent),
+                                 STEP_TIMEOUT, self.watch):
+                record["failures"].append("no crown turn after the question")
+                return False
+            return True
         if what == "person_answer":
             # T-1606: the person answers the first turn's typed decision on the
             # board, as the ticket page sends it.
@@ -4838,6 +4878,8 @@ Reply with the single word ready and end your turn."""
             # the crown's side alone.
             if rec is None and name not in AGENTLESS_CHECKS:
                 check(c, False, "no agent record on the ticket")
+            elif name == "old_crown_hand":
+                check(c, *old_crown_hand_evidence(record.get("old_hand"), crown_rows))
             elif name == "person_hand":
                 evidence = person_answer_evidence if arg in person_hands.ANSWERS else person_hand_evidence
                 attempts, reply = evidence(arg, rows)

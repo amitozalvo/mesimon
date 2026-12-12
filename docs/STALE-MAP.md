@@ -63189,3 +63189,29 @@ after that, Settings offers each release when the page comes back, and a press l
   event, which `keepAtEnd` then pins to the end, is the suspect, unproven. WebKit reports the
   `/version` ask a reload cuts short as a page error; `resumedOn` ignores that one message. Web
   only: no cargo.
+## Earlier crown hands reach the current conversation (T-1867, 2026-12-13)
+
+A person asked “was it merged and shipped already?” on a decision after the crown cleared
+its conversation. The session still held the ticket, but the old conversation check refused
+the question. A fresh send or explicitly confirmed resend now resolves the current conversation
+of that same live crown session. A sleeping seat queues until wake. A worker, a replacement
+agent, a sibling computer, a setup proposal and the phone's v1 decision command get no exception.
+An earlier crown notice can be acknowledged locally. Nothing is sent for that acknowledgement.
+
+The original hand keeps its author and conversation. The saved response names its destination,
+so the writer can reconstruct the full marked quote after restart and check the destination
+again at dispatch. The header gives the revision the agent can edit. A confirmed question
+makes the hand available to that conversation by ID, and a renewal keeps the old occurrence
+in history. A confirmed final answer appears in its recipient's resolved asks. The phone uses
+the holder's v2 actions, including Edit and Resend when offered.
+
+**Rejected.** Changing only admission strands the hand after a second clear. A waiting hand
+can take another question once the last question's recipient has moved on. Automatically
+redirecting queued or uncertain words risks sending twice. Only a new action by the person
+can select another destination. The existing transcript and earlier-hand placement rules
+stay in force (T-1607, T-1643, T-1858).
+
+**Evidence.** A hooks e2e delivers the entire quote through the cleared Claude pane and renews
+the same hand through MCP. Live PH10 on Claude Opus 5.5 received one quote on the mod road and
+renewed that ID. The first run's judge shadowed its call reader, fixed and checked against
+the saved transcript. The live rerun passed after the crown retried a refused operation ID.

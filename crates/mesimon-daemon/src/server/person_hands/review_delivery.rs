@@ -1573,3 +1573,169 @@ fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
         assert!(d.queued.is_empty(), "identical personal prompt on {road}");
     }
 }
+
+#[test]
+fn earlier_crown_hand_can_be_asked_again_after_a_second_clear() {
+    for withdraw in [true, false] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, t, sid, _rx) = codex_seat(dir.path());
+        d.board.crown = Some(t);
+        let spec = json!({"kind":"decision","why":"First line\nSecond line","options":["Build","Skip"],"recommend":"Skip","url":"https://example.org/a","context_url":"https://example.org/b"});
+        let id = open_ask(&mut d, sid, t, "Build?", spec.clone());
+        d.board.ticket_mut(t).unwrap().open_hands[0].at_ms = 1000;
+        let edit = |rev| {
+            serde_json::from_value::<HandEdit>(json!({"operation":Uuid::new_v4(),"revision":rev,"ask": if withdraw {serde_json::Value::Null} else {spec.clone()}})).unwrap()
+        };
+        for (rev, thread) in [(1, "B"), (2, "C")] {
+            d.board.sessions[0].codex_thread_id = Some(thread.into());
+            let refused = d.typed_hand(sid, t, Some(id.clone()), "Shipped.".into(), edit(rev));
+            assert!(
+                matches!(refused,Response::Err{ref message} if message=="this conversation neither raised the ask nor received the person’s question on it"),
+                "{refused:?}"
+            );
+            let op = Uuid::new_v4();
+            let mut input = answer(&id, "clarify", "was it merged and shipped already?", None);
+            input.revision = rev;
+            assert!(matches!(
+                d.send_hand_answers(t, op, vec![input.clone()]),
+                Response::HandReceipt { .. }
+            ));
+            let b = d.batch(t, op).unwrap();
+            assert_eq!(b.dest.conversation, thread);
+            assert_eq!(b.words,format!("From a previous conversation · decision hand {id} · revision {}\nRaised 1970-01-01 00:00:01 UTC\n> Build?\n> Why: First line\n> Second line\n> 1. Build\n> 2. Skip\n> Recommended: Skip\n> Link: https://example.org/a\n> Context: https://example.org/b\n\nThe person asks:\nwas it merged and shipped already?\n\nUpdate this ask or withdraw it if resolved.",rev+1));
+            d.answer_probed(b.clone(), Some("%1".into()), Probe::Pane("%1".into()));
+            d.answer_evidence(sid, Some(&b.words), None, false);
+            d.cancel_codex_answer(&b);
+            let h = &d.board.ticket(t).unwrap().open_hands[0];
+            assert!(h.waiting());
+            assert!(!h.can_ask_again(&d.board, t));
+            input.revision += 1;
+            assert!(matches!(
+                d.send_hand_answers(t, Uuid::new_v4(), vec![input]),
+                Response::Err { .. }
+            ));
+        }
+        let Response::HandReceipt { receipt } =
+            d.typed_hand(sid, t, Some(id.clone()), "Shipped.".into(), edit(3))
+        else {
+            panic!("edit")
+        };
+        assert_eq!(receipt.id, id);
+        assert_eq!(receipt.status, if withdraw { "withdrawn" } else { "renewed" });
+        if !withdraw {
+            let h = &d.board.ticket(t).unwrap().open_hands[0];
+            assert_eq!(h.conversation, "C");
+            assert_eq!(h.history[0].conversation, "original");
+        }
+    }
+}
+
+#[test]
+fn earlier_crown_batch_quotes_only_old_members_and_keeps_the_persons_order() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = codex_seat(dir.path());
+    d.board.crown = Some(t);
+    let stock = open_ask(
+        &mut d,
+        sid,
+        t,
+        "Stock?",
+        json!({"kind":"decision","why":"Print.","options":["Gloss","Matte"]}),
+    );
+    let step = open_ask(&mut d, sid, t, "Sign?", json!({"kind":"step","why":"Press."}));
+    let question = open_ask(&mut d, sid, t, "How many?", json!({"kind":"question","why":"Cost."}));
+    d.board.sessions[0].codex_thread_id = Some("B".into());
+    let current = open_ask(&mut d, sid, t, "Where?", json!({"kind":"question","why":"Delivery."}));
+    let op = Uuid::new_v4();
+    let inputs = vec![
+        answer(&step, "done", "I’ve done it", Some("In blue.")),
+        answer(&current, "answer", "London", None),
+        answer(&stock, "answer", "Gloss", Some("White.")),
+        answer(&question, "answer", "Two", None),
+    ];
+    assert!(matches!(d.send_hand_answers(t, op, inputs), Response::HandReceipt { .. }));
+    let b = d.batch(t, op).unwrap();
+    assert_eq!(b.words.matches("From a previous conversation").count(), 3);
+    assert!(b.words.contains("The person reports:\nI’ve done it\nNote: In blue.\nLondon\nFrom a previous conversation · decision"));
+    assert!(b.words.contains(
+        "The person chose:\nGloss\nNote: White.\nFrom a previous conversation · question"
+    ));
+    assert!(b.words.ends_with("The person answers:\nTwo"));
+    d.answer_probed(b.clone(), Some("%1".into()), Probe::Pane("%1".into()));
+    d.answer_evidence(sid, Some(&b.words), None, false);
+    let ticket = d.board.ticket(t).unwrap();
+    assert!(ticket.open_hands.is_empty());
+    let sent = mesimon_core::person_hand::delivered_to(&[], &ticket.closed_hands, sid);
+    assert_eq!(sent[0].shown, "I’ve done it\nNote: In blue.\nLondon\nGloss\nNote: White.\nTwo");
+}
+
+#[test]
+fn earlier_crown_reply_stays_pinned_across_sleep_clear_and_uncrowning() {
+    for change in ["clear", "uncrown", "wake"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, t, sid, _rx) = codex_seat(dir.path());
+        d.board.crown = Some(t);
+        let id = open_ask(&mut d, sid, t, "Sign?", json!({"kind":"step","why":"Press."}));
+        let awake = d.board.sessions[0].state.clone();
+        d.board.sessions[0].codex_thread_id = Some("B".into());
+        d.board.sessions[0].state = SessionState::Sleeping;
+        let op = Uuid::new_v4();
+        assert!(matches!(
+            d.send_hand_answers(t, op, vec![answer(&id, "answer", "Signed", None)]),
+            Response::HandReceipt { .. }
+        ));
+        d.drain_hand_answers();
+        assert!(d.batch_at(t, op, "queued"));
+        let b = d.batch(t, op).unwrap();
+        assert!(b.words.ends_with("The person reports:\nSigned"));
+        d.board.sessions[0].state = awake;
+        match change {
+            "clear" => d.board.sessions[0].codex_thread_id = Some("C".into()),
+            "uncrown" => d.board.crown = None,
+            _ => {}
+        }
+        d.answer_probed(b, Some("%1".into()), Probe::Pane("%1".into()));
+        if change == "wake" {
+            assert!(d.batch_at(t, op, "sending"));
+        } else {
+            d.drain_hand_answers();
+            assert!(d.batch_at(t, op, "asker_unavailable"));
+            assert_eq!(d.batch(t, op).unwrap().dest.conversation, "B");
+        }
+    }
+}
+
+#[test]
+fn earlier_crown_maximum_step_batch_fits_the_hook_frame_without_clipping() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, t, sid, _rx) = codex_seat(dir.path());
+    d.board.crown = Some(t);
+    let url = format!("https://{}", "x".repeat(2040));
+    let text = "x".repeat(8192);
+    let mut inputs = Vec::new();
+    for i in 0..mesimon_core::person_hand::MAX_OPEN {
+        let id = open_ask(
+            &mut d,
+            sid,
+            t,
+            &format!("{i}{}", "z".repeat(511)),
+            json!({
+                "kind":"step","why":format!("x{}","\n".repeat(1023)),"url":url,"context_url":url
+            }),
+        );
+        inputs.push(answer(&id, "answer", &text, None));
+    }
+    d.board.sessions[0].codex_thread_id = Some("B".into());
+    let mut over = inputs.clone();
+    over[8].text.push('x');
+    assert!(matches!(d.send_hand_answers(t, Uuid::new_v4(), over), Response::Err { .. }));
+    let op = Uuid::new_v4();
+    assert!(matches!(d.send_hand_answers(t, op, inputs), Response::HandReceipt { .. }));
+    let b = d.batch(t, op).unwrap();
+    assert_eq!(b.words.matches(&text).count(), 9);
+    assert_eq!(b.words.matches(&url).count(), 18);
+    assert!(b.words.len() < 9 * 20 * 1024);
+    assert!(
+        json!({"prompt":b.words}).to_string().len() < crate::ingest::HOOK_FRAME_MAX_BYTES as usize
+    );
+}

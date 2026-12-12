@@ -514,3 +514,57 @@ fn a_crown_claimed_decision_reads_its_options_spaced_too() {
         assert_eq!(raised.reason, "Which one? Two ways. · Keep both · Drop one");
     });
 }
+
+#[test]
+fn earlier_crown_hand_requires_a_live_local_author_and_never_redirects_workers() {
+    with_hand(|d, t, s| {
+        let id = raise(d, s, "Where?")["id"].clone();
+        let notice = ask(d, s, "Ready.", json!({"kind":"notice","why":"Finished."}));
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let ack = || {
+            send(t, json!([{"id":notice,"revision":1,"kind":"acknowledge","text":"Acknowledge"}]))
+        };
+        let reply = || send(t, json!([words(&id, 1, "Here")]));
+        failed(call(d, Principal::Local, reply()), "asker unavailable");
+        failed(call(d, Principal::Local, ack()), "asker unavailable");
+        d.board.crown = Some(t);
+        assert_eq!(call(d, Principal::Local, ack())["status"], "acknowledged");
+        assert!(!d.board.ticket(t).unwrap().open_hands.iter().any(|h| h.status == "queued"));
+        let mut seat = d.board.sessions.remove(0);
+        failed(call(d, Principal::Local, reply()), "asker unavailable");
+        seat.id = uuid::Uuid::new_v4();
+        d.board.sessions.push(seat);
+        failed(call(d, Principal::Local, reply()), "asker unavailable");
+        let h = d.board.ticket(t).unwrap().open_hands.iter().find(|h| h.id == id).unwrap();
+        assert!(d.seat_remote_recipient(t, s, &h.conversation).is_none());
+        assert!(h.responses.is_empty());
+    });
+}
+
+#[test]
+fn earlier_crown_hand_agy_conversation_and_resolved_decision() {
+    with_hand(|d, t, s| {
+        d.board.crown = Some(t);
+        d.board.sessions[0].kind = SessionKind::Agy;
+        d.board.sessions[0].agy_conversation_id = Some("A".into());
+        let id =
+            ask(d, s, "Ship?", json!({"kind":"decision","why":"Ready.","options":["Yes","No"]}));
+        d.board.sessions[0].agy_conversation_id = Some("B".into());
+        let req = send(t, json!([words(&id, 1, "Yes")]));
+        assert_eq!(call(d, Principal::Local, req)["status"], "queued");
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
+        assert_eq!(h.responses[0].recipient, d.hand_recipient(s));
+        h.details.status = "delivered".into();
+        assert!(hands.close_answered(now_ms()));
+        d.save_person_hands(t, hands).unwrap();
+        let view = call(
+            d,
+            Principal::Agent { session: s },
+            json!({"cmd":"agent_get_ticket","full":false}),
+        );
+        let resolved = &view["ticket"]["resolved_asks"][0];
+        assert_eq!(resolved["id"], id, "{view}");
+        assert_eq!(resolved["origin"], "from a previous conversation");
+    });
+}

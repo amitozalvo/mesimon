@@ -385,10 +385,11 @@ impl App {
     /// conversation the board knows.
     /// A crown's proposal is never asked back (T-1836): a note on Reject is
     /// the question, and the daemon refuses a clarify on it.
-    pub(crate) fn clarifiable(h: &OpenHand) -> bool {
-        Self::answerable(h)
-            && !mesimon_core::person_hand::is_change(h)
-            && (h.ask.is_some() || !h.conversation.is_empty())
+    pub(crate) fn clarifiable(&self, h: &OpenHand) -> bool {
+        self.ticket_page().is_some_and(|t| h.can_ask_again(&self.board, t))
+            || Self::answerable(h)
+                && !mesimon_core::person_hand::is_change(h)
+                && (h.ask.is_some() || !h.conversation.is_empty())
     }
 
     /// A hand in a state the open hand recovers: delivery unknown, its
@@ -517,7 +518,7 @@ impl App {
     /// The question back as a row of its own (T-1633): under the hand's
     /// choices, a gap between, its key at its right.
     fn clarify_row(&self, h: &OpenHand) -> Option<Row> {
-        Self::clarifiable(h).then(|| {
+        self.clarifiable(h).then(|| {
             let who = self.asker_word(h);
             let key = if self.shift_enter_native() { "shift+enter" } else { "alt+enter" };
             Row::new("Clarify…", Act::Clarify)
@@ -582,7 +583,7 @@ impl App {
         c.shift_enter_native = self.shift_enter_native();
         if let Some(h) = self.lit_ask() {
             c.hand_focused = true;
-            c.answer_clarifiable = Self::clarifiable(h);
+            c.answer_clarifiable = self.clarifiable(h);
         } else if self.rail_hand().is_some() {
             c.hand_focused = true;
         }
@@ -608,7 +609,7 @@ impl App {
         c.answer_on_reply = Self::writing_step_reply(s, h)
             || s.cursor_row(&rows).is_some_and(|r| r.act == Act::Reply);
         c.answer_on_clarify = s.cursor_row(&rows).is_some_and(|r| r.act == Act::Clarify);
-        c.answer_clarifiable = live && Self::clarifiable(h);
+        c.answer_clarifiable = live && self.clarifiable(h);
         c.answer_writing = s.step == Step::Write;
         c.answer_field_empty = s.field.as_str().trim().is_empty();
         c.answer_typing = Self::sheet_typing_live(s, h);
@@ -731,7 +732,7 @@ impl App {
     /// Opens the question back on `h` (T-1633), from `back`: the page (the
     /// hand folded), its choices or its written answer.
     pub(super) fn open_clarify(&mut self, h: &OpenHand, back: Back) {
-        if !Self::clarifiable(h) {
+        if !self.clarifiable(h) {
             return;
         }
         if back == Back::Page {

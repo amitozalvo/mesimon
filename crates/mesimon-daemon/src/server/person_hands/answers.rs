@@ -179,6 +179,42 @@ impl Daemon {
         })
     }
 
+    /// Resolve only at the person's send or confirmed resend. A sibling's
+    /// current conversation is unknown here, so keep its original address.
+    pub(in crate::server) fn answer_recipient(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+        remote: bool,
+    ) -> Option<Recipient> {
+        let sid = h.by.strip_prefix("agent:")?.parse().ok()?;
+        if let Some(dest) = self.hand_recipient(sid) {
+            return if dest.conversation == h.conversation {
+                Some(dest)
+            } else {
+                crown_recipient(&self.board, ticket, h)
+            };
+        }
+        if remote {
+            self.seat_remote_recipient(ticket, sid, &h.conversation)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::server) fn received_crown_reply(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+        me: &Recipient,
+    ) -> bool {
+        matches!(h.status.as_str(), "waiting" | "delivered" | "withdrawn")
+            && h.responses
+                .last()
+                .is_some_and(|r| h.redirected(r) && r.recipient.as_ref() == Some(me))
+            && crown_recipient(&self.board, ticket, h).as_ref() == Some(me)
+    }
+
     pub(in crate::server) fn typed_hand(
         &mut self,
         session: Uuid,
@@ -239,9 +275,10 @@ impl Daemon {
             }
             if (h.ask.is_none() && !upgrade)
                 || h.by != by_name
-                || h.conversation != recipient.conversation
+                || (h.conversation != recipient.conversation
+                    && !(h.waiting() && self.received_crown_reply(ticket, h, &recipient)))
             {
-                return error("not this conversation’s ask");
+                return error("this conversation neither raised the ask nor received the person’s question on it");
             }
             // Its revision is not the asker's to know: `get_ticket` lists the
             // hand by id and status.
@@ -322,7 +359,7 @@ impl Daemon {
                     details: AskState {
                         ask: Some(a),
                         revision: 1,
-                        conversation: recipient.conversation,
+                        conversation: recipient.conversation.clone(),
                         status: "open".into(),
                         ..Default::default()
                     },
@@ -331,6 +368,9 @@ impl Daemon {
             }
         };
         let hand = &mut hands.open_hands[idx];
+        if status == "renewed" {
+            hand.details.conversation = recipient.conversation;
+        }
         let receipt = HandReceipt {
             id: hand.id.clone(),
             revision: hand.revision,
@@ -547,20 +587,13 @@ impl Daemon {
             } else {
                 matches!(h.status.as_str(), "open" | "unsafe_input")
             };
-            if h.revision != a.revision || !open {
+            let repeat = a.kind == "clarify" && h.can_ask_again(&self.board, ticket);
+            if h.revision != a.revision || !(open || repeat) {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
             // An asker on another of the person's computers (T-1612 D2): the
             // answer waits in the hands, and that computer delivers it.
-            let dest = h.by.strip_prefix("agent:").and_then(|s| s.parse().ok()).and_then(|sid| {
-                self.hand_recipient(sid).or_else(|| {
-                    paired
-                        .is_none()
-                        .then(|| self.seat_remote_recipient(ticket, sid, &h.conversation))
-                        .flatten()
-                })
-            });
-            let Some(dest) = dest.filter(|d| d.conversation == h.conversation) else {
+            let Some(dest) = self.answer_recipient(ticket, h, paired.is_none()) else {
                 return error("asker unavailable");
             };
             if recipient.as_ref().is_some_and(|r| r != &dest) {

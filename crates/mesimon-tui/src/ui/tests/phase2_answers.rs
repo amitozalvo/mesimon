@@ -2323,3 +2323,29 @@ fn an_attached_hand_picture_fits_the_existing_wide_and_narrow_note_rows() {
         assert_eq!(note, choice + usize::from(size.0 == 80));
     }
 }
+
+#[test]
+fn earlier_crown_waiting_hand_takes_a_fresh_question_only_after_another_clear() {
+    use crate::app::hand_answers::{Back, Step};
+    let step = |p: &Page| p.app.answers.sheet.as_ref().map(|s| s.step);
+    for (current, crowned) in [("B", true), ("C", false), ("C", true)] {
+        let mut h = paper();
+        h["status"] = json!("waiting");
+        h["responses"] = json!([{"kind":"clarify","text":"Cost?", "recipient":{"session":uuid_n(51),"conversation":"B"}}]);
+        let mut b = snapshot(vec![h]);
+        b.crown = crowned.then(|| ulid_n(5));
+        b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().agy_conversation_id =
+            Some(current.into());
+        let mut p = Page::new(b, (80, 24));
+        p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        if crowned && current == "C" {
+            assert_eq!(step(&p), Some(Step::Clarify(Back::Page)));
+            p.typed("Cost now?");
+            p.enter();
+            p.sent(json!([answer("paper", "clarify", "Cost now?")]));
+        } else {
+            p.untouched();
+            assert!(p.app.answers.sheet.is_none());
+        }
+    }
+}

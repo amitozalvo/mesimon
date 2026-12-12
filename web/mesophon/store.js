@@ -1290,9 +1290,13 @@ export class Store {
     const conn = this.decisionConnection(ticket);
     const review = conn?.features.includes("hand_recovery_v1") && hand.review?.action;
     if (review === "cancel" || review === "inspect") return [review];
+    // V2 actions are the holder's allowlist, including an earlier crown hand.
+    if (conn?.features.includes("hand_answers_v2")) {
+      if (review) return ["answer", "done"].includes(review) ? [review, "clarify"] : [review];
+      return hand.actions || [];
+    }
     if (!ticket.agent || hand.session !== ticket.agent.session || hand.earlier_conversation) return [];
     if (review) return ["answer", "done"].includes(review) ? [review, "clarify"] : [review];
-    if (conn?.features.includes("hand_answers_v2")) return hand.actions || [];
     return this.canAnswerDecision(ticket, hand) ? ["answer"] : [];
   }
   handDraft(ticket, hand, create = false) {
