@@ -4943,6 +4943,84 @@ test("a setup hand keeps its mark and revision through the conversation's rows",
   assert.deepEqual(rows.map((r) => [r.id, r.setup, r.revision]), [["p1", true, 2], ["h2", false, 0]]);
 });
 
+// T-1866: the page's build is the relay's as it opened. A newer one read as
+// it comes back loads at once, unless words are half written; then it waits
+// for the page to be put away, or for Settings. Never by itself as it opens.
+test("a newer build loads on the page's return, not under half-written words", (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+    delete globalThis.history;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.history = { state: null, pushState() {}, replaceState() {}, back() {} };
+  const store = new Store(null);
+  t.mock.method(store, "emit", () => {});
+  let reloads = 0, half = false;
+  store.reload = () => reloads++;
+  store.halfWritten = () => half;
+  const stamp = (sha) => ({ core: { sha, version: "0.1.0-beta.28", dirty: false } });
+  store.tookBuild(stamp("fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b"));
+  assert.deepEqual(store.build, { sha: "fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b", version: "0.1.0-beta.28", dirty: false });
+  store.tookBuild(stamp("fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b"), true);
+  assert.equal(store.buildWaiting, undefined);
+  // Read as a kept page opens: offered, never loaded by itself.
+  store.tookBuild(stamp("1111111111111111111111111111111111111111"));
+  assert.equal(store.buildWaiting?.sha, "1111111111111111111111111111111111111111");
+  assert.equal(reloads, 0);
+  half = true;
+  store.tookBuild(stamp("2222222222222222222222222222222222222222"), true);
+  assert.equal(reloads, 0, "half-written words hold it");
+  store.loadNewer(true);
+  assert.equal(reloads, 1, "asked from Settings, it loads");
+  half = false;
+  store.tookBuild(stamp("2222222222222222222222222222222222222222"), true);
+  assert.equal(reloads, 2, "brought back with nothing written, it loads");
+  // A stamp that names no commit changes nothing.
+  store.tookBuild({ core: { sha: null } }, true);
+  store.tookBuild({ core: { sha: "<b>" } }, true);
+  assert.equal(store.build.sha, "fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b");
+  assert.equal(reloads, 2);
+});
+
+// T-1866, the board's T-1643 rule: a long conversation opens on its tail
+// page, and its closed hands whose calls are on earlier pages stood back to
+// back as the page's head. A closed hand raised more than the match window
+// before the first held row waits for its page; an open one heads the page,
+// to be answered; a closed one inside the window, or the page's own, stays.
+test("closed hands older than the held page wait for their page", () => {
+  const tail = [
+    { at: 900, ms: 100000, kind: "reply", text: "The batch is green." },
+    { at: 910, ms: 160000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+    { at: 910, ms: 160000, kind: "reply", text: "Merge it?" },
+  ];
+  const hands = [
+    { id: "old1", ms: 10000, reason: "Old one", closed_by: "answered", closed_ms: 11000 },
+    { id: "old2", ms: 20000, reason: "Old two", closed_by: "agent", closed_ms: 21000 },
+    { id: "near", ms: 96000, reason: "Just before", closed_by: "person", closed_ms: 97000 },
+    { id: "up", ms: 30000, reason: "Still waiting" },
+    { id: "own", ms: 160000, reason: "Merge it?", closed_by: "answered", closed_ms: 170000 },
+  ];
+  const drawn = withHand(tail, hands).filter((r) => r.kind === "hand").map((r) => r.id);
+  assert.deepEqual(drawn, ["up", "near", "own"]);
+  // Seen up on this page and lowered since: it stays where it stood.
+  assert.deepEqual(withHand(tail, hands, new Set(["old2"])).filter((r) => r.kind === "hand").map((r) => r.id), ["old2", "up", "near", "own"]);
+  // The earlier page lands with their calls: each joins at its own.
+  const earlier = [
+    { at: 100, ms: 10000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+    { at: 100, ms: 10000, kind: "reply", text: "Old one" },
+    { at: 200, ms: 20000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+    { at: 200, ms: 20000, kind: "reply", text: "Old two" },
+  ];
+  const whole = withHand([...earlier, ...tail], hands);
+  assert.deepEqual(whole.filter((r) => r.kind === "hand").map((r) => r.id), ["old1", "old2", "up", "near", "own"]);
+  assert.equal(whole.findIndex((r) => r.id === "old2"), whole.findIndex((r) => r.id === "old1") + 2);
+  // A conversation with no clock places them as before: last.
+  const bare = tail.map(({ ms, ...r }) => r);
+  assert.deepEqual(withHand(bare, hands.slice(0, 2)).filter((r) => r.kind === "hand" && r.id).map((r) => r.id), ["old1", "old2"]);
+});
+
 test("a proposal's sheet is read per hand, again on a new revision, and closes when left", (t) => {
   t.after(() => {
     delete globalThis.document;

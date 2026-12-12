@@ -85,6 +85,9 @@ const withoutPeerHosts = (board) => {
 const awayWords = (verb, route) => `${verb}: ${hostState(route)}. It runs this ticket's agent.`;
 // Words for an agent on a computer the seat removed (T-1628).
 const REMOVED_WORDS = "Not sent: the computer running the agent was removed from your seat. Your words are back in the box.";
+// The build this browser last loaded from the relay (T-1866), for a page
+// the worker's kept copy opens.
+const BUILD_KEPT = "mesophon-build";
 // This browser was told once where words for an away terminal go (T-881).
 const AWAY_EXPLAINED = "mesophon-away-explained";
 function awayExplained() {
@@ -5661,8 +5664,76 @@ export class Store {
   }
 
   // ---- lifecycle -------------------------------------------------------------
+  // The build this page runs (T-1866): the core commit the relay's
+  // `/version` names, read as the page opens, or for a page the worker's
+  // kept copy opened, the one read when that copy was the relay's. A page
+  // held open in the background, an installed app or a tab on a phone, is
+  // never opened again, so it ran a release's old modules for as long as it
+  // lived. Each time it comes back to the screen it asks again: a newer
+  // build loads at once when nothing is half written (`halfWritten`), else
+  // Settings offers it, and it loads the next time the page is put away.
+  // Never by itself as the page opens: a kept page opened on a slow
+  // network would load again and again.
+  readBuild(resumed) {
+    if (typeof fetch !== "function") return Promise.resolve();
+    // One ask at a time; a return while one is out is that ask's.
+    if (this.buildAsk) {
+      this.buildResumed ||= !!resumed;
+      return this.buildAsk;
+    }
+    this.buildResumed = !!resumed;
+    return (this.buildAsk = fetch("./version", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : undefined))
+      .then((stamp) => {
+        this.buildAsk = undefined;
+        this.tookBuild(stamp, this.buildResumed);
+      })
+      .catch(() => {
+        this.buildAsk = undefined;
+      }));
+  }
+  tookBuild(stamp, resumed) {
+    const core = stamp?.core;
+    if (typeof core?.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(core.sha)) return;
+    const build = { sha: core.sha, version: typeof core.version === "string" ? core.version : "", dirty: core.dirty === true };
+    if (!this.build) {
+      this.build = build;
+      try {
+        localStorage.setItem(BUILD_KEPT, JSON.stringify(build));
+      } catch {}
+      this.emit();
+      return;
+    }
+    const newer = build.sha !== this.build.sha ? build : undefined;
+    if (newer?.sha !== this.buildWaiting?.sha) {
+      this.buildWaiting = newer;
+      this.emit();
+    }
+    if (newer && resumed) this.loadNewer();
+  }
+  // The build a kept page was copied from, as this browser last read it.
+  keptBuild() {
+    try {
+      const build = JSON.parse(localStorage.getItem(BUILD_KEPT) || "null");
+      if (typeof build?.sha === "string") this.build = { ...build, kept: true };
+    } catch {}
+  }
+  // Loads the newer build: asked from Settings, or by itself while the page
+  // holds nothing half written.
+  loadNewer(asked) {
+    if (!this.buildWaiting || (!asked && this.halfWritten())) return;
+    this.reload();
+  }
+  halfWritten() {
+    return false;
+  }
+  reload() {
+    location.reload();
+  }
   visibility() {
     this.foreground();
+    if (document.hidden) this.loadNewer();
+    else this.readBuild(true);
     if (!document.hidden && this.connection) {
       this.live = false;
       // A retry loop already says what it is doing (T-639).

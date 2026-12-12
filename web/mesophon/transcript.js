@@ -213,8 +213,8 @@ const words = (s) => (s || "").split(/\s+/).filter(Boolean).join(" ");
 // come) is placed by its time: after the last row dated in or before its
 // second, and that row's record; last in a conversation with no clock, and
 // nowhere when every row is later.
-export function withHand(rows, hand) {
-  if (Array.isArray(hand)) return withHands(rows, hand);
+export function withHand(rows, hand, kept) {
+  if (Array.isArray(hand)) return withHands(rows, hand, kept);
   let newest = -1;
   const out = rows.map((row, i) => {
     if (!isHandReason(rows, i)) return row;
@@ -250,9 +250,17 @@ export function withHand(rows, hand) {
 // board's raise time; a hand with no call is placed by its time, before the
 // first row dated after it (and that row's record), last in a conversation
 // with no clock. A recorded call no board row names is history, down.
+// A closed hand with no call, raised more than the match window before the
+// first held row, is left off (the board's T-1643 rule, T-1866): it is an
+// earlier page's, and joins at its call when that page lands, or an earlier
+// conversation's (a `/clear` keeps the file). Before every row, a day's
+// closed hands stood back to back as the page's head. An open one stays, so
+// it can still be answered or lowered, and so does one `kept` names: seen up
+// while this page showed the ticket, it stays where it stood once lowered,
+// as the board keeps a hand on its visit's list (T-1650).
 const MATCH_BEFORE_MS = 5000;
 const MATCH_AFTER_MS = 120000;
-function withHands(rows, hands) {
+function withHands(rows, hands, kept) {
   const sorted = [...hands].sort((a, b) => a.ms - b.ms || legacyFirst(a.id, b.id));
   const out = rows.map((row, i) =>
     isHandReason(rows, i) ? { ...row, kind: "hand", up: false, call: true } : row,
@@ -273,8 +281,10 @@ function withHands(rows, hands) {
     taken.add(h);
   }
   for (const row of out) delete row.call;
+  const first = out.find((r) => r.ms != null)?.ms;
   sorted.forEach((h, k) => {
     if (taken.has(k)) return;
+    if (h.closed_by && first != null && h.ms + MATCH_BEFORE_MS < first && !kept?.has(h.id)) return;
     let at = out.findIndex((r) => r.ms != null && r.ms > h.ms);
     if (at < 0) at = out.length;
     // Back to its record's first row, never past a board row placed before.
@@ -607,14 +617,18 @@ const handStatus = {
   delivery_unknown:"Delivery unknown", asker_unavailable:"Asker unavailable", stale:"Target changed",
   unsafe_input:"Answer held", not_sent:"Not sent", cancelled:"Cancelled", withdrawn:"Withdrawn",
 };
+const SETTLED = new Set(["delivered", "acknowledged"]);
 export function TicketHands({ store, ticket }) {
   const hands = store.currentHands(ticket) || [];
   const box = useRef();
   // A closed hand has no place here (T-1858, the board's T-1643 rule): a
   // long-lived crown's earlier conversations piled their closed hands over
   // the conversation. It leaves once closed, answered from here included.
+  // So does one whose answer reached its conversation (T-1866): delivered or
+  // acknowledged, it waits on no one, and an earlier conversation never
+  // closes it, so days of them stood over the conversation as "Answered".
   const visible = hands.filter(h => (!ticket?.agent || h.earlier_conversation ||
-    h.session !== ticket.agent.session) && !h.closed_by);
+    h.session !== ticket.agent.session) && !h.closed_by && !SETTLED.has(h.status));
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;
@@ -1160,7 +1174,12 @@ export function Chat({ store, entry, agent, tail }) {
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
   const drawn = projected ? hands : store.live ? withVisit(hands, entry?.handVisit) : null;
-  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null))));
+  // The hands seen up while this page shows the ticket (T-1866): by the
+  // ticket, not its conversation, so the first page landing keeps them.
+  const seenUp = useRef({ key: undefined, ids: new Set() });
+  if (seenUp.current.key !== entry?.key) seenUp.current = { key: entry?.key, ids: new Set() };
+  for (const h of drawn || []) if (!h.closed_by) seenUp.current.ids.add(h.id);
+  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, seenUp.current.ids))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;

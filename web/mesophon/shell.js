@@ -194,6 +194,24 @@ function About({ store }) {
   </section>`;
 }
 
+// The build this page runs (T-1866), as the relay named it when the page
+// opened: its release and core commit. A newer one the relay serves since
+// is offered here when the page could not load it by itself.
+export const buildWords = (build) =>
+  build ? [build.version, build.sha.slice(0, 8), build.dirty && "modified", build.kept && "kept copy"].filter(Boolean).join(" · ") : "Unknown";
+function Build({ store }) {
+  const newer = store.buildWaiting;
+  if (newer)
+    return html`<button id="build" type="button" class="set-row" onClick=${() => store.loadNewer(true)}>
+      <span class="set-icon"><${Icon} name="download" size=${16} /></span>
+      <span class="set-label">Load the new version<small>This page runs ${buildWords(store.build)}</small></span>
+      <span class="set-value">${buildWords(newer)}</span></button>`;
+  return html`<div id="build" class="set-row">
+    <span class="set-icon"><${Icon} name="smartphone" size=${16} /></span>
+    <span class="set-label">Version</span>
+    <span class="set-value">${buildWords(store.build)}</span></div>`;
+}
+
 // The page's theme (T-1208): following the terminal's by default, or one
 // of the terminal's own themes, or the device's appearance. Each tile is
 // drawn in its own theme's colours.
@@ -306,6 +324,7 @@ function Settings({ store }) {
           </div>
           <h3 class="set-head">About</h3>
           <div class="set-list">
+            <${Build} store=${store} />
             <a id="release-notes" class="set-row" href="https://github.com/amitozalvo/mesimon/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
               <span class="set-icon"><${Icon} name="file" size=${16} /></span>
               <span class="set-label">Release notes</span>

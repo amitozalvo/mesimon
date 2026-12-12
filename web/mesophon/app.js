@@ -65,6 +65,14 @@ for (const event of ["focus", "blur"]) addEventListener(event, () => store.foreg
 addEventListener("online", () => store.setOnline(true));
 addEventListener("offline", () => store.setOnline(false));
 document.addEventListener("visibilitychange", () => store.visibility());
+// Which build this page runs (T-1866), and whether the person has words or
+// a choice under way that a reload to a newer one would lose.
+store.halfWritten = () =>
+  [...document.querySelectorAll("textarea, input")].some((el) =>
+    el.type === "file" ? el.files?.length > 0 : !["radio", "checkbox", "hidden", "range"].includes(el.type) && el.value.trim() !== "") ||
+  !!document.querySelector(".hand-editor, dialog[open]:not(#settings-sheet)");
+if (document.documentElement.dataset.page === "kept") store.keptBuild();
+store.readBuild();
 setInterval(() => store.tick(), 2000);
 // A browser that can put the page on the home screen says so once; the
 // Settings button asks for it when the person does.

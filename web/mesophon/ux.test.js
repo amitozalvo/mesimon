@@ -15,8 +15,13 @@ let networkDown = false;
 // A release as the relay serves it (T-1864), while set: every file carries
 // this build's Last-Modified and nothing else about caching, answers a
 // revalidation with 304, and the page and transcript.js say which build
-// they are; `worker`, when given, is the sw.js served.
+// they are; `worker`, when given, is the sw.js served; `noCache` adds the
+// relay's `Cache-Control: no-cache`; `sha` is what `/version` names.
 let served = null;
+// What the relay's `/version` names (T-1866): the core commit its files come
+// from. A release (`served`) names its own.
+let relayBuild = { sha: "f1e2d3c4b5a6978877665544332211aabbccddee", version: "0.1.0-fixture" };
+let versionAsks = 0;
 const types = {
   html: "text/html",
   css: "text/css",
@@ -33,6 +38,13 @@ const server = http.createServer(async (req, res) => {
   }
   try {
     const name = new URL(req.url, "http://fixture").pathname.slice(1) || "index.html";
+    if (name === "version") {
+      versionAsks++;
+      const build = served?.sha ? served : relayBuild;
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ core: { sha: build.sha, version: build.version || "0.1.0-fixture", dirty: false } }));
+      return;
+    }
     const match = /^(?:vendor\/|fonts\/|icons\/|pkg\/)?[a-z0-9._-]+\.(html|css|js|woff2|webmanifest|png|wasm)$/.exec(name);
     if (!match) {
       res.writeHead(404).end();
@@ -46,6 +58,8 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       res.setHeader("Last-Modified", new Date(served.at).toUTCString());
+      // The relay since T-1864's relay half: every file asked again before use.
+      if (served.noCache) res.setHeader("Cache-Control", "no-cache");
       if (name === "sw.js" && served.worker) {
         res.end(served.worker);
         return;
@@ -5818,7 +5832,86 @@ async function keptFlow(browser, engineName) {
 async function releaseFlow(browser, engineName) {
   await releaseOn(browser, engineName, false);
   await releaseOn(browser, engineName, true);
-  console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed`);
+  await resumedOn(browser, engineName);
+  console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed; a page held open loads it on its return`);
+}
+
+// The page put away and brought back, as a phone's app switcher does: no
+// navigation, the same document and modules.
+const putAway = (page, hidden) => page.evaluate((hidden) => {
+  Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+  Object.defineProperty(document, "visibilityState", { value: hidden ? "hidden" : "visible", configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+}, hidden);
+
+// A release reaches a page held open (T-1866). An installed app or a phone's
+// tab is brought back from the background, never opened again, so the
+// worker and the relay's headers never come into it: before this the page
+// ran the build it opened on for as long as it lived. Brought back, it asks
+// the relay's build and loads the newer one; with words half written it
+// waits, and loads when it is put away again. The relay is served as it is
+// since T-1864 (`no-cache`): with Last-Modified alone, Chromium's memory
+// cache hands a reloaded page a module a few seconds old without asking.
+async function resumedOn(browser, engineName) {
+  const profile = await fs.mkdtemp(path.join(output, "resumed-profile-"));
+  const context = await browser.browserType().launchPersistentContext(profile, {
+    viewport: { width: 390, height: 844 }, colorScheme: "dark", reducedMotion: "reduce",
+  });
+  await context.addInitScript(fixture);
+  const errors = [];
+  const page = await context.newPage();
+  // WebKit reports the build ask a reload cuts short as a page error.
+  page.on("pageerror", (error) => /\/version due to access control checks/.test(String(error)) || errors.push(String(error)));
+  const build = () => page.evaluate(() => globalThis.transcriptBuild);
+  // A page has read the relay's build once it asked for it and was
+  // answered (a page that never asks waits 3 s here, and fails below).
+  const opened = async (asks) => {
+    await until(page, () => !!globalThis.transcriptBuild);
+    for (let t = 0; versionAsks === asks && t < 60; t++) await new Promise((r) => setTimeout(r, 50));
+    await page.waitForTimeout(100);
+  };
+  const OLD = "0dd0000000000000000000000000000000000001", NEW = "2e40000000000000000000000000000000000002";
+  try {
+    served = { build: "old", sha: OLD, version: "0.1.0-old", noCache: true, at: Date.now() - 10 * 24 * 60 * 60 * 1000 };
+    let asks = versionAsks;
+    await page.goto(origin);
+    await opened(asks);
+    await until(page, async () => !!navigator.serviceWorker.controller);
+    // The release, while the page is open.
+    served = { build: "new", sha: NEW, version: "0.1.0-new", noCache: true, at: Date.now() - 60 * 1000 };
+    // Words half written: brought back, it stays, and says so nowhere it
+    // would interrupt.
+    await page.getByLabel("Pairing code", { exact: true }).fill("half a code");
+    await putAway(page, true);
+    await putAway(page, false);
+    await page.waitForTimeout(500);
+    assert.equal(await build(), "old", "a page with words half written is not loaded under them");
+    // The words go: put away again, it loads the new build.
+    await page.getByLabel("Pairing code", { exact: true }).fill("");
+    const loaded = page.waitForEvent("load", { timeout: 10000 });
+    await putAway(page, true);
+    asks = versionAsks;
+    await loaded;
+    await opened(asks);
+    assert.equal(await build(), "new", "put away with nothing half written, it loads the newer build");
+    // Brought back with nothing written: loaded at once.
+    served = { build: "newer", sha: OLD.replace("0dd", "3f5"), version: "0.1.0-newer", noCache: true, at: Date.now() - 30 * 1000 };
+    const again = page.waitForEvent("load", { timeout: 10000 });
+    await putAway(page, false);
+    await again;
+    await until(page, () => !!globalThis.transcriptBuild);
+    await page.locator("#fixture-build").waitFor();
+    await page.screenshot({ path: path.join(output, `${engineName}-resumed.png`) });
+    assert.equal(await build(), "newer", "brought back, the page runs the build the relay serves");
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-resumed-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    served = null;
+    await context.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
 }
 
 async function releaseOn(browser, engineName, oldWorker) {
@@ -8805,6 +8898,102 @@ async function earlierHandsWalk(context, size) {
   } finally { await tab.close(); }
 }
 
+// The crown ticket's own hands as the phone received them on 2026-12-13
+// (T-1866, `crown-hands.test.json`): 88 closed and 4 open over two
+// conversations, the earlier one /clear'ed. No closed hand of the earlier
+// conversation is drawn anywhere, closed hands never stand back to back over
+// the conversation, and the conversation keeps the pane.
+async function crownHandsWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + "/?crown-hands");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("Close it fully"));
+    await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-crown-hands.png"), animations: "disabled" });
+    const read = await page.evaluate(() => {
+      const hands = fixture.tickets[0].person_hands;
+      const closed = new Set(hands.filter(h => h.closed_by).map(h => h.id));
+      const earlier = new Set(hands.filter(h => h.earlier_conversation).map(h => h.id));
+      const drawn = [...document.querySelectorAll("[data-hand]")].map(el => el.dataset.hand);
+      // The longest run of closed hands with nothing else between.
+      let run = 0, longest = 0;
+      for (const el of document.querySelectorAll("#chat .chat-row, #chat .chat-fold, #chat .chat-act, .ticket-hands > [data-hand]")) {
+        run = closed.has(el.dataset.hand) ? run + 1 : 0;
+        longest = Math.max(longest, run);
+      }
+      const pane = document.querySelector(".pane-transcript .detail-scroll").getBoundingClientRect();
+      const chat = document.querySelector("#chat").getBoundingClientRect();
+      return {
+        earlierClosed: drawn.filter(id => closed.has(id) && earlier.has(id)),
+        // Closed, or answered and never closed: nothing left to the person.
+        box: [...document.querySelectorAll(".ticket-hands > [data-hand]")].filter(el => closed.has(el.dataset.hand) ||
+          ["delivered", "acknowledged"].includes(hands.find(h => h.id === el.dataset.hand)?.status)).length,
+        piled: longest > 1,
+        chat: chat.height >= (pane.height - 1) * 0.6,
+      };
+    });
+    // The held page's head, where hands with no call among its rows stand.
+    await page.evaluate(() => document.querySelector("#chat [data-hand]")?.scrollIntoView({ block: "start" }));
+    await page.screenshot({ path: path.join(output, size + "-crown-hands-head.png"), animations: "disabled" });
+    assert.deepEqual(read, { earlierClosed: [], box: 0, piled: false, chat: true },
+      "the crown's real hands: no earlier conversation's closed hand, no two closed hands back to back, and the conversation keeps the pane");
+  } finally { await page.close(); }
+}
+
+// Which build the page runs (T-1866): Settings' About names the release and
+// core commit the relay's `/version` gave as the page opened. A newer one
+// read on the page's return, with words half written, is offered there and
+// loads when asked.
+async function buildStampWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const settings = async () => {
+    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    await page.locator("#build").scrollIntoViewIfNeeded();
+  };
+  try {
+    await page.goto(origin);
+    await page.locator('button[data-mode="board"]:visible').first().waitFor();
+    await settings();
+    await until(page, () => document.querySelector("#build")?.textContent.includes("f1e2d3c4"));
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-build.png"), animations: "disabled" });
+    assert.equal((await page.locator("#build .set-value").textContent()).trim(), "0.1.0-fixture · f1e2d3c4");
+    await page.locator("#settings-done").click();
+    // Words half written in a ticket's box, then a release while the page
+    // is away: brought back, it stays and offers the new build.
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await page.locator("#prompt").fill("Half a thought");
+    relayBuild = { sha: "a9b8c7d6e5f40000000000000000000000000000", version: "0.1.0-next" };
+    await putAway(page, true);
+    await putAway(page, false);
+    await leaveTicket(page);
+    await settings();
+    await until(page, () => document.querySelector("#build")?.textContent.includes("Load the new version"));
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-build-newer.png"), animations: "disabled" });
+    assert.equal((await page.locator("#build .set-value").textContent()).trim(), "0.1.0-next · a9b8c7d6");
+    const loaded = page.waitForEvent("load", { timeout: 10000 });
+    await page.locator("#build").click();
+    await loaded;
+    await page.locator('button[data-mode="board"]:visible').first().waitFor();
+    await settings();
+    await until(page, () => document.querySelector("#build .set-value")?.textContent.trim() === "0.1.0-next · a9b8c7d6");
+  } finally {
+    relayBuild = { sha: "f1e2d3c4b5a6978877665544332211aabbccddee", version: "0.1.0-fixture" };
+    await page.close();
+  }
+}
+
 async function revisedHandDraftWalk(context) {
   const page = await context.newPage();
   try {
@@ -8943,6 +9132,8 @@ async function decisionFlow(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, deviceScaleFactor:1, hasTouch:size==="phone",
     timezoneId:"UTC", locale:"en-GB", colorScheme:"dark", reducedMotion:"reduce", serviceWorkers:"block" });
   await context.addInitScript(fixture);
+  const crownHands = JSON.parse(await fs.readFile(path.join(root, "crown-hands.test.json"), "utf8")).hands;
+  await context.addInitScript(hands => { window.crownHandsFixture = hands; }, crownHands);
   await context.addInitScript(() => {
     const f=window.fixture, t=f.tickets[0], ms=Date.UTC(2026,11,2,22,21);
     f.features.push("hand_decision_v1","transcript","lower_hand_by_id","move","tag","rename","notes","pictures","keys","archive","crown");
@@ -9046,6 +9237,36 @@ async function decisionFlow(browser, engine, size, viewport) {
         Object.assign(simbly, { receipt_omitted: true });
       }
     }
+    // The crown ticket's real hands (T-1866): see `crownHandsWalk`.
+    if (new URLSearchParams(location.search).has("crown-hands")) {
+      const real = window.crownHandsFixture;
+      Object.assign(t, { key: "T-1788", title: "crown - claude", hand_board: "board-a" });
+      Object.assign(t.agent, { provider: "claude", state: "idle" });
+      t.person_hands = real.map(({ conversation, ...h }) => ({ ...h, session: t.agent.session, asker: "claude",
+        action: "", waits: !!h.waits, earlier_conversation: conversation === "earlier" }));
+      const waiting = t.person_hands.find(h => h.waits);
+      t.hand = { reason: waiting.reason, more: 0 };
+      // The conversation after the /clear: each of its hands raised by a
+      // call among its rows, then the crown's latest words. Four rows a
+      // hand and four at the end, so the fixture's eight-row pages never
+      // part a call from its words, as the host's pages never part a record.
+      const current = real.filter(h => h.conversation === "current");
+      f.transcript = [];
+      let at = 0;
+      const push = (ms, kind, text) => f.transcript.push({ at: at += 10, ms, kind, text });
+      push(current[0].ms - 120000, "prompt", "Run the queue.");
+      for (const h of current) {
+        push(h.ms - 90000, "reply", "Checked the next ticket.");
+        push(h.ms - 60000, "reply", "The batch is green so far.");
+        f.transcript.push({ at: at += 10, ms: h.ms, kind: "tool", text: "mcp__mesimon__raise_hand" });
+        f.transcript.push({ at, ms: h.ms, kind: "reply", text: h.reason });
+      }
+      const end = current.at(-1).ms;
+      push(end + 30000, "prompt", "Still seeing the bug.");
+      push(end + 40000, "reply", "The relay serves the new build.");
+      push(end + 50000, "reply", "Your page may be the one it opened before.");
+      push(end + 60000, "reply", "Two ways to clear it:\n\n1. Reload the page once.\n2. Close it fully and open it again.");
+    }
     const recovery = new URLSearchParams(location.search).get("review");
     if (recovery) {
       f.features.push("hand_answers_v2", "hand_recovery_v1");
@@ -9091,6 +9312,8 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.getByRole("button",{name:"Connect",exact:true}).click();
     const card=page.locator('.ticket[data-id="ticket-0"]:visible').first();
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await crownHandsWalk(context, size);
+    await buildStampWalk(context, size);
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);

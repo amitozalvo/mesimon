@@ -63098,3 +63098,72 @@ navigation, not a reload, and even the page's HTML came from the cache.
   `web::tests::the_page_is_asked_again_before_it_is_used` (no-cache on `/` and a module, and a
   304 on revalidation) plus `cargo check -p mesimon-relay --tests`. No daemon code changed, so
   no cargo run here.
+
+## The phone names its build, loads a release on return, and stops two hand piles (T-1866, 2026-12-13)
+
+**The person's report** (Android, Remote Control, 00:08, three minutes after the relay went live at
+`fbb3f7a5` with `no-cache`): the crown ticket's Chat still showed a pile of closed hands over the
+conversation, and "How can I tell if I'm at the new version?". **Two causes, both shown with
+T-1788's own hands** (`web/mesophon/crown-hands.test.json`: the ticket's 88 closed and 4 open hands
+as the daemon summarizes them, copied read-only from the live board, reasons replaced except the
+four in the screenshot).
+
+- **The phone ran beta.27's page.** The four hands named in the screenshot (12-10, 13:02 to 15:14)
+  are the *earlier* conversation's: the crown was `/clear`ed at 12-12 14:39 (its transcript says
+  `derived-from … via clear`), and for a Claude seat the conversation key is `claude_session_id`,
+  so the daemon marks them `earlier_conversation`. Main never draws an earlier conversation's
+  closed hand anywhere (the chat drops earlier hands, T-1858's box drops closed ones); only
+  beta.27's box did. What kept the page old despite T-1864: a page held open in the background,
+  an installed app or a phone tab, is brought back, never opened again. Neither the worker nor
+  the relay's headers come into it, and its modules stay those it opened on, as long as it lives.
+- **Hunt case 1 reproduced on main.** The page opens a long conversation on its tail page, and
+  `withHands` placed a hand with no call among the held rows before the first row dated after it.
+  Every closed hand whose call was on an earlier page landed at index 0: seven of T-1788's stood
+  back to back as the page's head (`crownHandsWalk`, red on main on both engines at phone and
+  desktop). T-1643 fixed the same pile on the board and recorded the phone as its open limit.
+
+**What changed.**
+- `withHands` takes the board's T-1643 rule: a closed hand with no call, raised more than the match
+  window (5 s) before the first held row, is left off. It joins at its call when its page lands, or
+  was an earlier conversation's. An open one still heads the page, and one seen up while the page
+  shows the ticket stays where it stood once lowered (the board's T-1650 visit rule; `Chat` keeps
+  those ids by the ticket's entry, not the conversation, so the first page landing keeps them; the
+  `hands` flow went red in all six cells without it). No clock: unchanged.
+- The earlier-hands box (`TicketHands`) also leaves out a hand whose answer reached it (status
+  `delivered` or `acknowledged`) but which was never closed. An earlier conversation never closes
+  it, and T-1788 carried two such from 12-08 as "Answered" over the chat (hunt case 6).
+- **The build.** The page reads `/version` (`no-store`) as it opens and keeps it, plus in
+  localStorage for a page the worker's kept copy opens. Settings → About → Version reads
+  `0.1.0-beta.28 · fbb3f7a5`. Each time the page comes back to the screen it reads it again; a
+  newer build reloads the page at once unless words or a choice are half written (any filled text
+  field, a picked file, an open hand editor or dialog). Then the row turns into "Load the new
+  version", and the page reloads when it is next put away. It never reloads by itself as it opens,
+  so a kept page on a slow network cannot loop. One ask at a time.
+- **Daemon unchanged**, as is the relay: `/version` already ships, same-origin under `connect-src 'self'`.
+
+**Not reproduced on main, by reading.** Hunt case 3 (an unmatched or duplicate raise call): one
+with no board hand is drawn down at its own call, among its own rows, so it never stacks.
+Case 4 (a missing or stale conversation id): such a hand is treated as the current conversation's,
+and the new rule leaves its closed rows off when they predate the page. Case 5 (a receipt
+overriding the earlier flag): a receipt wins only when it is newer than the snapshot, and the
+daemon computed its flag at that newer moment.
+
+**Refuted.** That a reload alone cures a page whatever the relay sends: with Last-Modified alone
+(the relay before T-1865), Chromium's memory cache handed the reloaded page a module a few seconds
+old without asking the worker. `resumedOn` therefore serves the relay as it is now (`no-cache`).
+**Cut.** A height cap on the box (T-1858's reason stands: a second scroller over the conversation's
+own), and a mark telling the person which road drew a hand: the build names the code, and
+the code names the road.
+
+**Reaching the phone** needs the relay ship (`deploy/ship.sh mesimon-relay`). The page already open
+on the phone is beta.27 and has none of this. Closing the app fully, or one reload, brings beta.28
+and then this; after that, every release loads on the page's next return.
+
+- **Checks:** `crownHandsWalk` (`decision` flow; red on main on both engines at phone and desktop:
+  seven closed hands back to back and the chat under 60% of the pane; green after),
+  `buildStampWalk` (`decision`: the stamp, and the offered newer build with words half written,
+  then its load), `resumedOn` (`release`: held by words, loaded when put away, loaded on return;
+  red on main, where the page never loads), `closed hands older than the held page wait for their
+  page` and `a newer build loads on the page's return, not under half-written words` (state);
+  `node --test state.test.js assets.test.js`; full `node ux.test.js` matrix. WebKit reports the
+  `/version` ask a reload cuts short as a page error; `resumedOn` ignores that one message. Web only: no cargo.
