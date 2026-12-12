@@ -7312,7 +7312,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
         const keep = ["tag:2:QA", "col:QA", "set:QA:auto_merge", "set:REVIEW:on_merged", "doc:board", "doc:global"];
         return {
           reason: st.reason, why: st.why, count: 6, digest: st.digest, keep,
-          review_stamp: "stamp-p1", can_decide: true, can_clarify: false, arms: false,
+          review_stamp: `stamp-p1-r${st.revision}`, can_decide: true, can_clarify: false, arms: false,
           counts: { applied: 6, skipped: 0, held: 0, refused: 0 }, impacts: [],
           proposed_docs: ["crown:board", "crown:global"],
           lines: [
@@ -7335,8 +7335,8 @@ async function proposalFlow(browser, engineName, size, viewport) {
       t.crown = true;
       t.hand_board = "board-a";
       t.person_hands = [
-        { id: "p1", ms: fixture.handsAt + 37 * 60000, reason: "Set up a QA lane before DONE", session: t.agent.session, asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [] },
-        { id: "p2", ms: fixture.handsAt + 38 * 60000, reason: "Tighten Board CROWN.md wording", session: t.agent.session, asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [] },
+        { id: "p1", ms: fixture.handsAt + 37 * 60000, reason: "Set up a QA lane before DONE", session: t.agent.session, asker: "claude", kind: "change", setup: true, revision: 1, status: "open", waits: true, actions: [] },
+        { id: "p2", ms: fixture.handsAt + 38 * 60000, reason: "Tighten Board CROWN.md wording", session: t.agent.session, asker: "claude", kind: "change", setup: true, revision: 1, status: "open", waits: true, actions: [] },
       ];
       t.agent.hands = [];
       t.hand = { reason: "Set up a QA lane before DONE", more: 1 };
@@ -7444,6 +7444,13 @@ async function proposalFlow(browser, engineName, size, viewport) {
         }
         return false;
       };
+      // The crown renews p1 (`propose_change` with its id, T-1859): a new
+      // revision, digest and stamp.
+      fixture.renewP1 = () => {
+        Object.assign(stateByHand.p1, { revision: 2, digest: "dig-p1-r2" });
+        t.person_hands.find((h) => h.id === "p1").revision = 2;
+        fixture.update();
+      };
       // Reconnect so Connection learns `proposal_decisions_v1` from `welcome`.
       for (const s of fixture.sockets) if (s.readyState === 1) s.close();
     });
@@ -7550,10 +7557,16 @@ async function proposalFlow(browser, engineName, size, viewport) {
       await until(page, () => !document.documentElement.dataset.keyboard);
     }
 
+    // Renewed while its sheet is open (T-1859): the sheet reads revision 2,
+    // and Approve names what revision 2 shows.
+    const reads = await page.evaluate(() => fixture.proposalReads.length);
+    await page.evaluate(() => fixture.renewP1());
+    await until(page, (n) => fixture.proposalReads.length > n, reads);
     // One press approves the whole proposal.
     await sheet.getByRole("button", { name: "Approve", exact: true }).click();
     await until(page, () => !document.querySelector("#proposal-sheet[open]"));
     const applyReq = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "apply_proposal"));
+    assert.deepEqual([applyReq.revision, applyReq.digest, applyReq.review_stamp], [2, "dig-p1-r2", "stamp-p1-r2"]);
     assert.equal(applyReq.note, "Start with QA today");
     assert.deepEqual(applyReq.keep, ["tag:2:QA", "col:QA", "set:QA:auto_merge", "set:REVIEW:on_merged", "doc:board", "doc:global"]);
 
@@ -7691,6 +7704,8 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await context.close();
   }
 }
+
+
 
 async function handsFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });

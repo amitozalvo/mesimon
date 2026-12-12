@@ -62981,3 +62981,40 @@ Round 1 found two paths around ordinary state changes. Parking, killing and rese
 clear the old pane's turn clock, and a self-read requires an open turn for the fallback.
 Daemon assembly and structure imports now sync the proposal setting with the rules sampler.
 Changing it through setup or import also invalidates delivered rules.
+
+## The phone could not approve a setup proposal: the relay serves beta.27's page (T-1859, 2026-12-12, the person on Remote Control: "I can't accept the changes from remote control...")
+
+**Cause, measured.** `remote.mesimon.dev` serves Mesophon byte for byte as tagged
+`v0.1.0-beta.27` (`transcript.js`, `dialogs.js` and `store.js` fetched and compared). beta.27 was
+cut on 2026-12-07; phone Apply/Undo (T-1755, 12-08) and Approve/Reject whole (T-1836, 12-09)
+merged after it. The live daemon is a dev build of main (`ca7cfc45`) still named beta.27, so it
+offers `proposal_decisions_v1`, but the page the phone runs has no control for it. Its hand says
+"Nothing changes until you apply it on the board", its button is "See the changes", and the sheet
+ends "Apply or reject it on the board." with ✕ the only button. No request is sent and nothing is
+refused. The page moves only when the relay ships, so a page-side feature merged on main reaches
+the phone at the next release.
+
+**Not reproduced on main, at either end.** With the live `CROWN.md` (5,012 B, rev
+`ead74e1db2a7b3a8`) and the live proposed text (5,275 B), renewed with `id` to revision 2, a
+paired phone on the real encrypted road reads `can_decide`, nothing blocked, 14 diff rows in a
+7.7 KB answer, and its Approve writes. The same holds with T-1788's whole hand history laid in
+(221 KB of closed hands, compacted out of the 48 KB detail). The main page, given that exact
+sheet with `kind: "change"`, a renewal after its first read, a second open decision hand and
+the hand bar, approves at phone and desktop, and again after a renewal while the sheet is open
+(it reads the new revision and sends its stamp). Refuted: a stale base rev, the renewal, the
+48 KB caps, the paired authority gate, the hand's newer conversation id and the `change` kind.
+
+**Frames.** The person's sheet: beta.27's own `proposal` flow (`git archive v0.1.0-beta.27
+web/mesophon ci`, then `MESOPHON_UX_FLOW=proposal ... MESOPHON_UX_SIZES=phone,desktop`) draws
+the read-only sheet with "Apply or reject it on the board." at both sizes. Main's flow draws
+the one line, the optional note, then Approve and Reject at both sizes.
+
+**Tests pinning what was checked.**
+`a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision` (phone road): an Approve
+carrying revision 1's sheet is refused with nothing written, Reject with a note on revision 2
+reaches the crown with the note (fails with the note dropped), and a fresh proposal's Approve
+writes. Until now no phone-road test rejected. The UX `proposal` flow now uses the host's
+`kind: "change"` and renews p1 while its sheet is open, and Approve must send revision 2 with
+its digest and stamp (fails when the page keeps its first read).
+
+**Left.** The fix is a ship of the relay's page. Until then, approve on the Mac.

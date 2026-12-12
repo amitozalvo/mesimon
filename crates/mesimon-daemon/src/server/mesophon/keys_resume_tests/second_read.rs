@@ -718,3 +718,99 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
         "on-disk columns.toml preserved without overwrite"
     );
 }
+
+/// T-1859: a proposal the crown renewed (`propose_change` with `id`) is
+/// decided from the phone at its new revision. An Approve still carrying
+/// what revision 1 showed is refused and writes nothing; Reject with a note
+/// on revision 2 reaches the crown with the note; a fresh proposal's
+/// Approve writes its `CROWN.md`.
+#[test]
+fn a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision() {
+    let (dir, mut d, rx, t, s) = bed(true);
+    let send = |phone: &mut Phone, d: &mut Daemon, req: Value| -> Value {
+        let id = phone.submit(d, req.clone());
+        while !d.session_saves.idle() {
+            if let Ok(Msg::SessionsSaved(result)) = rx.recv_timeout(Duration::from_secs(5)) {
+                d.sessions_saved(result);
+            }
+        }
+        phone.receive(id, &req)
+    };
+    d.machine_tiers =
+        crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    d.board.crown = Some(t);
+    store::save_columns(&d.paths, &d.board).unwrap();
+    let mut phone = Phone::connect(&mut d);
+    let doc = "# Playbook\n- review every diff\n";
+    std::fs::write(d.paths.board_crown_file(), doc).unwrap();
+    d.crown_docs.refresh_all(&d.paths);
+    let base = crate::server::proposals::stamp_for_test(doc.as_bytes());
+    let propose = |d: &mut Daemon, text: &str, id: Option<String>| {
+        let seen = d.setup_stamp();
+        let r = d.handle_agent(
+            s,
+            mesimon_core::command::Command::AgentProposeChange {
+                reason: "CROWN.md: review cuts".into(),
+                why: "Shorter review rules.".into(),
+                changes: vec![json!({ "crown_doc": "board", "text": text, "base": base })],
+                seen: Some(seen),
+                id,
+            },
+        );
+        let Response::AgentProposed { id, revision, .. } = r else { panic!("{r:?}") };
+        (id, revision)
+    };
+    let read = |phone: &mut Phone, d: &mut Daemon, hand: &str| {
+        let r = phone.send(d, json!({"op": "proposal", "ticket": t, "hand": hand}));
+        assert_eq!(r["result"], "proposal", "{r}");
+        assert_eq!(r["sheet"]["can_decide"], true, "{r}");
+        r
+    };
+    let apply = |sheet: &Value, hand: &str| {
+        json!({
+            "op": "apply_proposal", "ticket": t, "hand": hand, "revision": sheet["revision"],
+            "digest": sheet["sheet"]["digest"], "review_stamp": sheet["sheet"]["review_stamp"],
+            "keep": sheet["sheet"]["keep"], "operation": uuid::Uuid::new_v4(),
+        })
+    };
+
+    let (hand, first) = propose(&mut d, "# Playbook\n- review most diffs\n", None);
+    let shown = read(&mut phone, &mut d, &hand);
+    let (renewed, second) =
+        propose(&mut d, "# Playbook\n- review risky diffs\n", Some(hand.clone()));
+    assert_eq!((renewed.as_str(), first, second), (hand.as_str(), 1, 2));
+
+    // What revision 1 showed approves nothing.
+    let stale = send(&mut phone, &mut d, apply(&shown, &hand));
+    assert_eq!(stale["result"], "rejected", "{stale}");
+    assert!(stale["message"].as_str().unwrap().contains("changed since"), "{stale}");
+    assert_eq!(std::fs::read_to_string(d.paths.board_crown_file()).unwrap(), doc);
+
+    // Revision 2, read again, is rejected with a note the crown hears.
+    let now = read(&mut phone, &mut d, &hand);
+    assert_eq!(now["revision"], 2);
+    assert_ne!(now["sheet"]["review_stamp"], shown["sheet"]["review_stamp"]);
+    let rejected = send(
+        &mut phone,
+        &mut d,
+        json!({
+            "op": "reject_proposal", "ticket": t, "hand": hand, "revision": now["revision"],
+            "digest": now["sheet"]["digest"], "note": "Keep the full review rule",
+            "operation": uuid::Uuid::new_v4(),
+        }),
+    );
+    assert_eq!(rejected["result"], "hand_decision", "{rejected}");
+    assert!(rejected["summary"]["option"].as_str().unwrap().starts_with("Rejected:"), "{rejected}");
+    assert_eq!(rejected["summary"]["note"], "Keep the full review rule");
+    assert_eq!(std::fs::read_to_string(d.paths.board_crown_file()).unwrap(), doc);
+
+    // A fresh proposal is approved from the phone and written.
+    let (fresh, _) = propose(&mut d, "# Playbook\n- review risky diffs\n", None);
+    let sheet = read(&mut phone, &mut d, &fresh);
+    let approved = send(&mut phone, &mut d, apply(&sheet, &fresh));
+    assert_eq!(approved["result"], "hand_decision", "{approved}");
+    assert_eq!(
+        std::fs::read_to_string(d.paths.board_crown_file()).unwrap(),
+        "# Playbook\n- review risky diffs\n"
+    );
+}

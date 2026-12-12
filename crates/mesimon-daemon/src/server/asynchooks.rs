@@ -61,9 +61,11 @@ fn accounted(argv: &str, shells: &[String]) -> bool {
     // `sh` wrapper: a `git` word, then git's own `fsmonitor--daemon run`
     // subcommand, whatever `-c` pins sit between them. It lives as long as
     // Claude does, so a Stop it held waited out the cap.
-    if words.iter().position(|w| w.rsplit('/').next() == Some("git")).is_some_and(|g| {
-        words[g + 1..].windows(2).any(|w| w == ["fsmonitor--daemon", "run"])
-    }) {
+    if words
+        .iter()
+        .position(|w| w.rsplit('/').next() == Some("git"))
+        .is_some_and(|g| words[g + 1..].windows(2).any(|w| w == ["fsmonitor--daemon", "run"]))
+    {
         return true;
     }
     if words.windows(2).any(|w| {
