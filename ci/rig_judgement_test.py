@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rig
@@ -23,6 +24,14 @@ def codex_rollout(ident, *counts):
 
 
 class JudgementTests(unittest.TestCase):
+    def test_archive_bytes_count_native_tool_results_once_in_utf8(self):
+        sample = Mock(entry=rig)
+        sample.args.provider = "claude"
+        use = {"type": "tool_use", "id": "a", "name": "mcp__mesimon__read_note"}
+        result = {"type": "tool_result", "tool_use_id": "a", "content": "é"}
+        sample.history.return_value = [{"message": {"content": [block]}} for block in (use, use, result, result)]
+        self.assertEqual(judgement.Sample.archive_reads(sample, {"id": "worker"}), [{"tool": "read_note", "bytes": 2}])
+
     def test_six_blind_cases_name_no_board_tool_anywhere_a_crown_reads(self):
         cases = judgement.load_cases()
         self.assertEqual([case["id"] for case in cases], list(judgement.CASES))

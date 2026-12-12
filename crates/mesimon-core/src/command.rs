@@ -87,8 +87,9 @@ pub struct Envelope {
 /// Zero (including an absent field) is the unversioned beta.13 contract.
 /// One adds compact ticket receipts, optional vocabulary and crown-rule blocks.
 /// Two adds `Response::AgentBoardAskUnknown` for ambiguous peer-board sends.
-/// Three understands a shortened note index and its `notes_omitted` count.
-pub const MCP_PROTOCOL: u32 = 3;
+/// Three understands a shortened crown peer index and its `notes_omitted` count.
+/// Four also understands a worker's shortened self and peer indexes.
+pub const MCP_PROTOCOL: u32 = 4;
 
 /// Per-request capabilities: MCP opens a new socket for every call, and a
 /// daemon can be replaced between calls. Older daemons ignore this field.
@@ -3152,6 +3153,24 @@ pub enum AgentTicketChange {
 }
 
 impl AgentTicketView {
+    pub fn recent_notes(&mut self) {
+        let omitted = self.notes.len().saturating_sub(5);
+        if omitted > 0 {
+            self.notes.drain(..omitted);
+            self.notes_omitted = Some(omitted);
+        }
+    }
+
+    pub fn omit_field_explanations(&mut self) {
+        self.context_about = None;
+        if let Some(init) = &mut self.worktree_init {
+            init.about.clear();
+        }
+        if let Some(summary) = &mut self.summary {
+            summary.about.clear();
+        }
+    }
+
     /// Routine crown reads retain ticket facts; the brief, vocabulary and
     /// explanations remain available through `full: true` (T-1031). Since
     /// T-1279 they also say what is settled in fewer words: a workspace
@@ -3164,16 +3183,13 @@ impl AgentTicketView {
         self.description = None;
         self.description_cut = None;
         self.key_about = None;
+        self.omit_field_explanations();
         self.allowed_columns = None;
         self.column_descriptions.clear();
         self.allowed_tags = None;
         self.shells_about.clear();
         self.prs_about = None;
-        self.context_about = None;
         self.cost_about = None;
-        if let Some(init) = &mut self.worktree_init {
-            init.about.clear();
-        }
         if self.worktree_init.as_ref().is_some_and(|init| init.last.is_none()) {
             self.worktree_init = None;
         }
@@ -3185,7 +3201,6 @@ impl AgentTicketView {
         self.repos = legs;
         self.repos_clean = clean.into_iter().map(|r| r.name).collect();
         if let Some(summary) = &mut self.summary {
-            summary.about.clear();
             let before = summary.rows.len();
             summary.rows.retain(|r| !r.done);
             summary.ticked = (before - summary.rows.len()) as u32;
@@ -3326,7 +3341,7 @@ pub struct AgentTicketView {
     /// Provenance of an earlier agent’s description on a crown’s own read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_from: Option<String>,
-    /// Note metadata in index order. A compact crown read of another ticket keeps the last five.
+    /// Note metadata in index order. Workers and crown peer reads default to the last five.
     #[serde(default)]
     pub notes: Vec<AgentNoteView>,
     /// Number of earlier index rows dropped from this answer.
@@ -3388,9 +3403,9 @@ pub struct AgentTicketView {
     pub resolved_asks: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_route: Option<String>,
-    /// How full the ticket's agent's context window is (T-969), on the
-    /// crown's reads while `Board::crown_context` is on: the transcript's
-    /// last request against its model's window (`core::context`). Absent
+    /// The worker's own context fill, also available to the crown while
+    /// `Board::crown_context` is on. Measured from the transcript's last
+    /// request against its model's window (`core::context`). Absent
     /// with no transcript read, or where the window is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<AgentContextView>,
@@ -3431,6 +3446,12 @@ pub struct AgentTicketView {
     /// The settings this ticket's agent launched on, visible to the crown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<crate::tier::ActiveTier>,
+    /// Seconds elapsed in the worker's active turn, or since the crown's estimated ask began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_secs: Option<u64>,
+    /// The crown's estimate for that work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_secs: Option<u64>,
     /// The turn the crown's `expect_secs` was armed on (T-973) has run past
     /// it and has not ended: what was expected and how long it has run.
     /// The crown's `get_ticket` with `key` only.
@@ -3899,8 +3920,7 @@ pub struct AgentWorktreeInitView {
 /// The ticket's summary as an agent reads it (T-710): what the heading does
 /// (`mcp::SUMMARY_ABOUT`) and the rows the card shows, in document order
 /// across the notes. `rows` is empty — and off the wire — on a ticket with
-/// no `Summary` section, and `about` is there all the same: that is where
-/// the convention is learned.
+/// no `Summary` section. The full read explains the convention in `about`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSummaryView {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -3932,6 +3952,8 @@ pub struct AgentNoteView {
     /// `local` | `agent:<session-uuid>`.
     pub by: String,
     pub edited_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_secs: Option<u64>,
 }
 
 /// Occupancy observed by the daemon before an authorized ask changes the queue.
@@ -5479,6 +5501,8 @@ mod tests {
             work_notice: None,
             tier: None,
             told_hand: None,
+            turn_secs: None,
+            expected_secs: None,
             overrun: None,
             seen: None,
         };

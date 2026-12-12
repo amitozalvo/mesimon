@@ -141,7 +141,7 @@ fn the_init_script_runs_before_the_agent_and_never_holds_it_back() {
             assert_eq!(init.script, INIT_SCRIPT);
             assert!(init.present);
             assert_eq!(init.last.as_deref(), Some(success_outcome.as_str()));
-            assert!(init.about.contains("before its agent starts"), "{}", init.about);
+            assert!(init.about.is_empty());
         }
         other => panic!("get_ticket: {other:?}"),
     }

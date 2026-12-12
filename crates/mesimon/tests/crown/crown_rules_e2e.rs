@@ -49,6 +49,12 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert_eq!(listed(&mut c, sa), Some(crown_view()), "the first crown call, whichever tool");
     assert_eq!(listed(&mut c, sa), None, "said once");
     assert_eq!(listed(&mut c, sb), None, "a worker is never told the crown's rules");
+    for on in [false, true] {
+        assert!(matches!(c.request(Command::SetCrownProposes { on }), Response::Ok));
+        let rules = listed(&mut c, sa).expect("a changed setup switch re-delivers the crown rules");
+        assert_eq!(rules.contains(mesimon_core::mcp::CHANGE_SHAPES), on);
+        assert_eq!(listed(&mut c, sa), None);
+    }
     // A refused first call leaves the first successful delivery pending.
     assert!(matches!(c.request(Command::Uncrown), Response::Ok));
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));

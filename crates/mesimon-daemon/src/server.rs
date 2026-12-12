@@ -2001,6 +2001,7 @@ pub fn run(paths: Paths) -> Result<()> {
         .map(|p| (p.session_name.clone(), p.pane_pid))
         .collect();
     d.seed_shell_env();
+    d.crown_docs.set_proposes(d.board.crown_proposes);
     d.crown_docs.refresh(&d.paths);
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
@@ -4923,7 +4924,10 @@ impl Daemon {
             // Judged at each `propose_change`; an off leaves the open
             // proposals for the person to apply or reject.
             Command::SetCrownProposes { on } => {
-                self.set_board_switch(|b| &mut b.crown_proposes, on, |_| {})
+                self.set_board_switch(|b| &mut b.crown_proposes, on, |d| {
+                    d.crown_docs.set_proposes(on);
+                    d.crown_rules.forget(None);
+                })
             }
             Command::SetReviewedPrs { on } => self.set_reviewed_prs(on),
             Command::SetStatusLine { top } => self.set_status_line(top),
@@ -11220,18 +11224,9 @@ impl Daemon {
     /// An agent-authored description can survive a ticket copy or a change of
     /// seat. Attribute the revision actually read, using its immutable creator
     /// for older notes without an editor.
-    fn description_from(
-        &self,
-        view: &AgentTicketView,
-        session: uuid::Uuid,
-        own: ulid::Ulid,
-    ) -> Option<String> {
-        let note = view.notes.first()?;
-        let author = if note.by.is_empty() {
-            &self.board.ticket(own)?.notes.iter().find(|n| n.id == note.id)?.created_by
-        } else {
-            &note.by
-        };
+    fn description_from(&self, session: uuid::Uuid, own: ulid::Ulid) -> Option<String> {
+        let note = self.board.ticket(own)?.description()?;
+        let author = if note.edited_by.is_empty() { &note.created_by } else { &note.edited_by };
         let earlier = uuid::Uuid::parse_str(author.strip_prefix("agent:")?).ok()?;
         if earlier == session {
             return None;
@@ -11294,7 +11289,7 @@ impl Daemon {
             if own_read {
                 let full = ticket_read == Some(true);
                 if ticket.description.is_some() {
-                    ticket.description_from = self.description_from(ticket, session, crown_ticket);
+                    ticket.description_from = self.description_from(session, crown_ticket);
                 }
                 let delivery = self.crown_rules.reserve(session, DeliveryKind::OwnRead, full);
                 if full || delivery.is_some() {
@@ -11430,7 +11425,7 @@ impl Daemon {
         };
         let cmd = keyed_self.map_or(cmd, |(_, full)| Command::AgentGetTicket { full });
         match cmd {
-            Command::AgentGetTicket { .. } => {
+            Command::AgentGetTicket { full } => {
                 let by = Principal::Agent { session };
                 if let Decision::Deny { reason } =
                     authorize(&by, &Action::Read, &Resource::Ticket { id: ticket })
@@ -11485,8 +11480,10 @@ impl Daemon {
                             }
                         }
                         if let Some((plan, _)) = keyed_self {
-                            view.asked = self.crown_asked_view(ticket);
-                            view.told_hand = self.told_hand_view(ticket, ticket);
+                            if self.board.is_crowned(ticket) {
+                                view.asked = self.crown_asked_view(ticket);
+                                view.told_hand = self.told_hand_view(ticket, ticket);
+                            }
                             if plan {
                                 view.needs_you = self.agent_needs_you(ticket, true);
                             }
@@ -11509,6 +11506,26 @@ impl Daemon {
                                 view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
                             }
                             self.crown_reads(&mut view, ticket);
+                        } else {
+                            let estimate = self.worker_expectation(ticket, session);
+                            if let Some(began) = estimate
+                                .map(|(at, _)| at)
+                                .or_else(|| self.turn_since.get(&session).copied())
+                            {
+                                view.turn_secs = Some(now_ms().saturating_sub(began) / 1000);
+                                view.expected_secs = estimate.map(|(_, secs)| secs);
+                            }
+                            view.context =
+                                self.board.session(session).and_then(|s| self.context_view_of(s));
+                            if full && view.context.is_some() {
+                                view.context_about = Some(mesimon_core::mcp::CONTEXT_ABOUT.into());
+                            }
+                            if !full && protocol >= 4 {
+                                view.recent_notes();
+                            }
+                        }
+                        if !full {
+                            view.omit_field_explanations();
                         }
                         // The agent read its ticket: the page stops saying
                         // it has not (T-224). A persisted fact, and a real
@@ -11560,11 +11577,14 @@ impl Daemon {
                             self.crown_reads(&mut view, target);
                             if !full {
                                 view.compact();
-                                if protocol >= 3 && view.notes.len() > 5 {
-                                    let omitted = view.notes.len() - 5;
-                                    view.notes.drain(..omitted);
-                                    view.notes_omitted = Some(omitted);
+                                if protocol >= 3 {
+                                    view.recent_notes();
                                 }
+                            }
+                        } else if !full {
+                            view.omit_field_explanations();
+                            if protocol >= 4 {
+                                view.recent_notes();
                             }
                         }
                         Response::AgentTicket { ticket: view }
@@ -15384,6 +15404,7 @@ impl Daemon {
 
     fn agent_ticket_view(&self, id: ulid::Ulid) -> Option<AgentTicketView> {
         let t = self.board.ticket(id)?;
+        let now = now_secs();
         let workspace = crown::workspace_word(t.workspace_strategy());
         // The description, whole up to `mcp::DESCRIPTION_MAX_BYTES` and past
         // it a head that says so and names the note (T-896): the whole of it
@@ -15518,6 +15539,8 @@ impl Daemon {
                     name: n.name.clone(),
                     by: n.edited_by.clone(),
                     edited_at: n.edited_at.clone(),
+                    age_secs: mesimon_core::board::stamp_secs(&n.edited_at)
+                        .map(|at| now.saturating_sub(at)),
                 })
                 .collect(),
             notes_omitted: None,
@@ -15571,6 +15594,8 @@ impl Daemon {
             work_notice: None,
             tier: None,
             told_hand: None,
+            turn_secs: None,
+            expected_secs: None,
             overrun: None,
             seen: Some(self.seen_token(id)),
         })

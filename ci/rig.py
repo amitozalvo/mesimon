@@ -55,6 +55,7 @@ worktrees removed, their msmn/ branches deleted and its state and runtime
 dirs removed. A board whose ticket worktree still exists is never touched.
 """
 
+from pathlib import Path
 import argparse
 import glob
 import json
@@ -509,7 +510,10 @@ def reviewer_note_index(rows, key, ids):
     compact, full = views.get(False, {}), views.get(True, {})
     notes = full.get("notes", [])
     tail = compact.get("notes", [])
-    ok = (len(ids) == 179 and [n["id"] for n in notes] == ids and tail == notes[-5:]
+    def stable(rows):
+        return [{k: v for k, v in row.items() if k != "age_secs"} for row in rows]
+
+    ok = (len(ids) == 179 and [n["id"] for n in notes] == ids and stable(tail) == stable(notes[-5:])
           and compact.get("notes_omitted") == 174 and "notes_omitted" not in full
           and full.get("seen") and compact.get("seen") == full["seen"])
     return bool(ok), f"{len(tail)} compact, {len(notes)} full"
@@ -2170,7 +2174,7 @@ class Rig:
             "id": tier["id"] if tier else ulid(),
             "name": TIER_NAME,
             "provider": "claude_code",
-            "model": TIER_MODEL,
+            "model": self.args.worker_model,
             "effort": TIER_EFFORT,
             "description": TIER_DESCRIPTION,
         }
@@ -6098,8 +6102,10 @@ def main():
     ap.add_argument("--stale", action="store_true",
                     help="list the dead rig boards every run clears; remove nothing")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--worker-model", default=TIER_MODEL, help="the Claude rig default worker tier model")
+    ap.add_argument("--starter-playbook", type=Path, help="global CROWN.md to seed in blind crown judgement cases")
     ap.add_argument("--crown-model", default=CROWN_MODEL,
-                    help=f"the Claude rig crown's model (default {CROWN_MODEL}; workers stay on {TIER_MODEL})")
+                    help=f"the Claude rig crown's model (default {CROWN_MODEL})")
     ap.add_argument("--crown-effort", default=CROWN_EFFORT,
                     help=f"the Claude rig crown's effort (default {CROWN_EFFORT})")
     ap.add_argument("--flags-off", action="store_true",

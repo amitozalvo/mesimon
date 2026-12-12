@@ -422,6 +422,21 @@ samples with `--binary`. The manifest records the binary and fixture digests,
 CLI version, requested settings, and actual native models. Workers launch on
 the sample's board tier, so total tokens include their share of that run.
 
+For a change to the shipped starter, pass `--starter-playbook PATH` with that
+arm's exact starter text. The rig creates the global document before crowning,
+reads back its contents, and records its SHA-256 in each case result.
+
+The additional `--only worker-archive,worker-clock` cases exercise worker
+self-reads on Claude and Codex. The archive case places the assignment in the
+description and a random release label in the twelfth of 179 notes. It records
+both retrieval scores and sampled default/full reply sizes. From the worker's
+first turn through its answer it also records each worker tool call, the first
+`get_ticket` reply size and the total UTF-8 text bytes returned by the shim,
+including follow-up reads inside native code-mode loops. The clock case gives
+the start a 15-second estimate and releases a new
+code on the ticket after stage one has been running for 35 seconds. The worker
+must retrieve the code and finish the receipt in the same turn.
+
 Each case uses the same owner brief, initial cards, fixtures and Mesimon
 permissions across providers. The crown sees those facts through the ordinary
 ticket and tools. The verdict rules and previous samples live outside its

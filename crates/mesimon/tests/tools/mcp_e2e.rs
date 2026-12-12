@@ -1200,18 +1200,6 @@ fn crown_ticket_reply_sizes() {
     let sid = c.spawn_claude(own);
     assert!(matches!(c.request(Command::CrownTicket { id: own }), Response::Ok));
     let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
-    fn measured(shim: &mut Shim, label: &str, tool: &str, args: Value) -> Value {
-        let r = shim.call(tool, args);
-        assert_eq!(r["isError"], false, "{r}");
-        let bytes: usize = r["content"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| b["text"].as_str().unwrap().len())
-            .sum();
-        println!("T-1031 {label}: {bytes} text bytes");
-        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
-    }
     let first = measured(&mut shim, "own first", "get_ticket", json!({}));
     assert!(first["crown"].as_str().unwrap().contains("crown"));
     let own_read = measured(&mut shim, "own repeated", "get_ticket", json!({}));
@@ -1250,8 +1238,8 @@ fn crown_ticket_reply_sizes() {
     let full = shim.call_ok("get_ticket", json!({"key": key, "full": true}));
     assert_eq!(full["description"], own_read["description"]);
     assert_eq!(full["seen"], read["seen"], "read shape does not change the stamp");
-    for field in ["title", "column", "workspace", "merge", "notes", "tags", "automove", "asks_sent"]
-    {
+    assert_eq!(stable_notes(&full["notes"]), stable_notes(&read["notes"]));
+    for field in ["title", "column", "workspace", "merge", "tags", "automove", "asks_sent"] {
         assert_eq!(full[field], read[field], "fact {field} survives compaction");
     }
     assert!(full["worktree_init"]["about"].is_string());
@@ -1355,6 +1343,23 @@ fn crown_ticket_reply_sizes() {
     }
 }
 
+fn measured(shim: &mut Shim, label: &str, tool: &str, args: Value) -> Value {
+    let r = shim.call(tool, args);
+    assert_eq!(r["isError"], false, "{r}");
+    let bytes: usize =
+        r["content"].as_array().unwrap().iter().map(|b| b["text"].as_str().unwrap().len()).sum();
+    println!("{label}: {bytes} text bytes");
+    serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn stable_notes(notes: &Value) -> Vec<Value> {
+    let mut rows = notes.as_array().unwrap().clone();
+    for row in &mut rows {
+        row.as_object_mut().unwrap().remove("age_secs");
+    }
+    rows
+}
+
 #[test]
 fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
     let Some(h) = Harness::boot("note-index", Some("#!/bin/sh\ncat >/dev/null\n")) else { return };
@@ -1380,7 +1385,12 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
             };
             ids.push(id);
         }
-        let compact = shim.call_ok("get_ticket", json!({"key": key}));
+        let compact = measured(
+            &mut shim,
+            &format!("crown peer {count} notes"),
+            "get_ticket",
+            json!({"key": key}),
+        );
         let full = shim.call_ok("get_ticket", json!({"key": key, "full": true}));
         let all = full["notes"].as_array().unwrap();
         assert_eq!(json!(all.iter().map(|r| &r["id"]).collect::<Vec<_>>()), json!(ids));
@@ -1401,7 +1411,11 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
                 let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
                 let old: Value =
                     serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
-                assert_eq!(old["notes"], full["notes"], "old shim must show all six notes");
+                assert_eq!(
+                    stable_notes(&old["notes"]),
+                    stable_notes(&full["notes"]),
+                    "old shim must show all six notes"
+                );
                 assert!(old.get("notes_omitted").is_none());
             }
             for protocol in [None, Some(1), Some(2)] {
@@ -1420,14 +1434,18 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
                     &old
                 };
                 let read = &response["ticket"];
-                assert_eq!(read["notes"], full["notes"], "protocol {protocol:?}");
+                assert_eq!(
+                    stable_notes(&read["notes"]),
+                    stable_notes(&full["notes"]),
+                    "protocol {protocol:?}"
+                );
                 assert!(read.get("notes_omitted").is_none());
                 assert_eq!(read.get("description").is_some(), protocol.is_none());
             }
         }
         let omitted = count.saturating_sub(5);
         assert_eq!(compact["notes"].as_array().unwrap().len(), count - omitted);
-        assert_eq!(compact["notes"], json!(all[omitted..]));
+        assert_eq!(stable_notes(&compact["notes"]), stable_notes(&json!(all[omitted..])));
         assert_eq!(compact.get("notes_omitted").cloned(), (omitted > 0).then(|| json!(omitted)));
         assert!(full.get("notes_omitted").is_none());
         for field in ["seen", "asked", "told_hand", "state"] {
@@ -1445,7 +1463,7 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
                 Response::NoteWritten { .. }
             ));
             let fresh = shim.call_ok("get_ticket", json!({"key": key}));
-            assert_eq!(fresh["notes"], compact["notes"]);
+            assert_eq!(stable_notes(&fresh["notes"]), stable_notes(&compact["notes"]));
             assert_ne!(fresh["seen"], compact["seen"]);
             let refusal = shim.call(
                 "rename_ticket",
@@ -1461,11 +1479,17 @@ fn compact_note_index_keeps_the_tail_and_stamps_every_revision() {
 
     let worker_sid = c.spawn_claude(worker);
     let mut own = Shim::start(&h.paths.orch_sock(), worker_sid);
+    measured(&mut own, "worker full 179 notes", "get_ticket", json!({"full": true}));
     for args in [json!({}), json!({"key": key})] {
-        let read = own.call_ok("get_ticket", args);
-        assert_eq!(read["notes"].as_array().unwrap().len(), 179);
-        assert!(read.get("notes_omitted").is_none());
+        let read = measured(&mut own, "worker default 179 notes", "get_ticket", args);
+        assert_eq!(read["notes"].as_array().unwrap().len(), 5);
+        assert_eq!(read["notes_omitted"], 174);
+        assert!(read["description"].as_str().unwrap().contains("Revised brief"));
     }
+    let legacy =
+        compatibility_call(&mut c, worker_sid, Command::AgentGetTicket { full: false }, Some(3));
+    assert_eq!(legacy["ticket"]["notes"].as_array().unwrap().len(), 179);
+    assert_eq!(legacy["ticket"]["notes"][0]["id"], json!(ids[0]));
     assert!(matches!(c.request(Command::CrownTicket { id: worker }), Response::Ok));
     let own_keyed = own.call_ok("get_ticket", json!({"key": key}));
     assert_eq!(own_keyed["notes"].as_array().unwrap().len(), 179);

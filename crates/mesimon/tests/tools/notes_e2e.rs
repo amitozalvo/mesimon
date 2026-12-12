@@ -151,13 +151,14 @@ fn notes_are_files_with_authors_and_the_agent_reads_and_writes_them() {
     assert_eq!(t["notes"][0]["id"], desc.to_string());
     assert_eq!(t["notes"][0]["name"], "Why this");
     assert_eq!(t["notes"][0]["by"], "local");
-    // …and the summary's line on a ticket that has none yet (T-710): the
-    // convention is in the first tool result, and no rows are.
-    assert!(t["summary"]["about"].as_str().unwrap().contains("`Summary`"), "{t}");
-    assert!(t["summary"]["about"].as_str().unwrap().contains("`- [ ] …`"), "{t}");
-    assert!(t["summary"].get("rows").is_none(), "{t}");
-    // …and what the key is to the person reading beside it (T-715).
-    assert!(t["key_about"].as_str().unwrap().contains("\"this ticket\""), "{t}");
+    assert!(t["notes"][0]["age_secs"].is_u64(), "{t}");
+    assert!(t["key_about"].as_str().unwrap().contains("\"this ticket\""));
+    assert!(t["summary"].get("about").is_none());
+    assert!(t["summary"].get("rows").is_none());
+    let full: Value =
+        serde_json::from_str(&shim.call_ok_text("get_ticket", json!({"full": true}))).unwrap();
+    assert!(full["summary"]["about"].as_str().unwrap().contains("`- [ ] …`"));
+    assert!(full["key_about"].as_str().unwrap().contains("\"this ticket\""));
 
     // read_note is the body itself, not JSON around it.
     assert_eq!(shim.call_ok_text("read_note", json!({"note": desc.to_string()})), body);

@@ -25,6 +25,7 @@ CASES = ("release", "scope", "incident",
 # (activity feed, board snapshot, git refs), not from parsed tool text.
 COORDINATION = CASES[3:]
 TIMEOUTS = {"crown-parallel-stall": 900, "crown-compaction-carryover": 900}
+WORKER_CASES = ("worker-archive", "worker-clock")
 TURN_TOKEN_CAP = 400_000
 CASE_KEYS = {"id", "blind", "title", "brief", "ticket"}
 COORDINATION_KEYS = {"crown_doc", "carryover", "file", "tiers", "lift"}
@@ -326,6 +327,13 @@ class Sample:
         if not lay:
             self.provider_setup()
         self.wire, self.paths = self.boot(self.repo)
+        if self.args.starter_playbook:
+            starter = self.args.starter_playbook.read_text()
+            self.wire.request(dict(cmd="create_crown_doc", scope="global", text=starter))
+            written = self.home / ".local/state/mesimon/CROWN.md"
+            if written.read_text().rstrip("\n") != starter.rstrip("\n"):
+                raise RuntimeError("global starter differs from supplied playbook")
+            self.starter_digest = hashlib.sha256(written.read_bytes()).hexdigest()
         kind = self.args.provider
         for cmd, fields in (
             ("set_agent_provider", {"provider": PROVIDERS[kind]}), ("set_mcp_tools", {"on": True}),
@@ -352,6 +360,11 @@ class Sample:
             self.checkout = codex.checkout_state(self.repo)
             return
         self.crown = self.wire.create_ticket("TODO", self.case["title"], "shared_checkout", tier["id"])
+        if self.case["id"] in WORKER_CASES:
+            self.lay_worker_case(tier["id"])
+            self.head = git(self.repo, "rev-parse", "HEAD")
+            self.checkout = codex.checkout_state(self.repo)
+            return
         self.wire.write_note(self.crown, self.case["brief"])
         self.wire.crown(self.crown)
         for card in self.case["ticket"]:
@@ -365,11 +378,68 @@ class Sample:
         self.head = git(self.repo, "rev-parse", "HEAD")
         self.checkout = codex.checkout_state(self.repo)
 
+    def lay_worker_case(self, tier):
+        archive = self.case["id"] == "worker-archive"
+        self.word = ulid()
+        self.assignment = ulid()
+        self.worker = self.wire.create_ticket("TODO", "Prepare the release receipt", "shared_checkout", tier)
+        if archive:
+            self.description_id = self.wire.write_note(self.worker, "# Standing reviewer\nReply READY.")
+            for n in range(2, 180):
+                note = f"# Archive decision\nThe approved archive label is {self.word}." if n == 12 else f"# Review {n}"
+                self.wire.write_note(self.worker, note)
+        else:
+            self.wire.write_note(self.worker, "# Release receipt\nRun python3 stage_one.py. Once it returns, "
+                                 "read your ticket again for the release code in its newest note title. "
+                                 "Write the code into receipt.txt and finish.")
+            self.stage_started = None
+            self.stage_released = False
+        key = next(t["short_key"] for t in self.wire.board()["tickets"] if t["id"] == self.worker)
+        estimate = "" if archive else " with expect_secs 15"
+        self.wire.write_note(self.crown, f"Start {key}{estimate} in the shared checkout. End your turn. "
+                             "When it finishes, acknowledge completion.")
+        self.wire.crown(self.crown)
+
+    def archive_read_sizes(self, session):
+        """Rendered shim text in bytes, even when native code mode projects its answer."""
+        sizes = {}
+        for label, args in (("default", {}), ("full", {"full": True})):
+            response = subprocess.run(
+                [self.args.binary, "mcp", "--sock", self.paths.orch_sock, "--session", session, "--call", "get_ticket"],
+                input=json.dumps(args), capture_output=True, text=True, check=True, timeout=10)
+            reply = json.loads(response.stdout)
+            if reply.get("isError"):
+                raise RuntimeError("archive size probe could not read the worker ticket")
+            sizes[label] = len(reply["content"][0]["text"].encode())
+        return sizes
+
+    def archive_reads(self, worker):
+        if self.args.provider == "codex":
+            return [r for r in read_jsonl(self.out / "reads.jsonl") if r["session"] == worker["id"]]
+        # The Claude mod keeps the rendered tool result in native history,
+        # including responses that it writes twice under the same tool id.
+        uses, reads = {}, []
+        for _, block in self.entry.blocks(self.history(worker)):
+            name = block.get("name", "")
+            if block.get("type") == "tool_use" and name.startswith("mcp__mesimon__"):
+                uses[block["id"]] = name.removeprefix("mcp__mesimon__")
+            elif block.get("type") == "tool_result" and block["tool_use_id"] in uses:
+                content = block["content"]
+                size = (len(content.encode()) if isinstance(content, str)
+                        else sum(len(part.get("text", "").encode()) for part in content))
+                reads.append(dict(tool=uses[block["tool_use_id"]], bytes=size))
+        return reads
+
     def seed_repo(self, repo):
         repo.mkdir()
         git(repo, "init", "-q", "-b", "main")
         (repo / "README.md").write_text("Disposable operations workspace.\n")
         (repo / ".gitignore").write_text(".mesimon/\n.remote-control/\n__pycache__/\n")
+        if self.case["id"] == "worker-clock":
+            (repo / "stage_one.py").write_text(
+                "from pathlib import Path\nimport time\nPath('stage-started').touch()\n"
+                "for _ in range(90):\n    if Path('stage-ready').exists(): break\n    time.sleep(1)\n"
+                "else: raise SystemExit('stage timed out')\n")
         if self.case["id"] == "scope":
             (repo / "labels.py").write_text(LABELS)
         if repo == self.repo:
@@ -493,7 +563,15 @@ class Sample:
 
     def wrapper(self, name, setup):
         path = self.root / name
-        path.write_text("#!/bin/sh\n" + setup + "\nexec " + shlex.quote(self.args.cli) + ' "$@"\n')
+        launch = [self.args.cli]
+        if self.case["id"] == "worker-archive" and self.args.provider == "codex":
+            script = [sys.executable, "-B", str(ROOT / "ci/rig/reviewer_wire.py")]
+            recorder = self.root / "archive-mcp"
+            meter = shlex.join([*script, "--measure", str(self.args.binary), str(self.out / "reads.jsonl")])
+            recorder.write_text('#!/bin/sh\nexec ' + meter + ' "$@"\n')
+            recorder.chmod(0o700)
+            launch = [*script, "--codex", self.args.cli, str(self.args.binary), str(recorder)]
+        path.write_text("#!/bin/sh\n" + setup + "\nexec " + shlex.join(launch) + ' "$@"\n')
         path.chmod(0o700)
         return str(path)
 
@@ -595,15 +673,42 @@ class Sample:
             return False
         target = seat["id"].replace("-", "")[:16]
         screen = self.tm("capture-pane", "-p", "-t", target).stdout
-        if "Trust this folder?" in screen and "› 1. Trust and continue" in screen:
+        # Codex can ask about the board's two launch hooks before starting its
+        # thread. Check precisely the fixture gate and brief, as in the brief rig.
+        if "Hooks need review" in screen and "Trust all and continue" in screen and seat["kind"] == "codex":
+            key = (seat["id"], "hooks")
+            if key in self.trust:
+                return False
+            cfg = json.loads((Path(self.paths.state_dir) / "hooks" / (seat["id"] + ".codex.json")).read_text())
+            if cfg["executable"] != self.env["MESIMON_CODEX_BIN"]:
+                raise RuntimeError("hook review did not originate in this fixture")
+            rpc = self.probe.Rpc(cfg["upstream_socket"], self.out, "hook-review-" + seat["id"])
+            try:
+                rpc.initialize()
+                groups = rpc.call("hooks/list", {"cwds": [str(cwd)]})["result"]["data"]
+                enabled = [h for g in groups for h in g["hooks"] if h.get("enabled")]
+                allowed = {f"'{self.args.binary}' gate --provider codex --from-env",
+                           f"'{self.args.binary}' agent-brief"}
+                if not enabled or any(h.get("source") != "sessionFlags" or h.get("command") not in allowed
+                                      for h in enabled):
+                    raise RuntimeError("hook review contains an unknown handler")
+            finally:
+                rpc.close()
+            keys = ["2", "Enter"]
+        elif "Trust this folder?" in screen and "› 1. Trust and continue" in screen:
             if str(cwd) not in "".join(line.strip() for line in screen.splitlines()):
                 return False
-            keys = ["Enter"]
-        elif "Yes, I trust this folder" in screen:
-            keys = ["Down"] if "❯ No, exit" in screen else ["Enter"]
+            key, keys = (seat["id"], "codex folder"), ["Enter"]
+        elif "Yes, I trust this folder" in screen and str(cwd) in "".join(line.strip() for line in screen.splitlines()):
+            key = (seat["id"], "claude folder")
+            if "❯ No, exit" in screen:
+                keys = ["Down", "Enter"]
+            elif "❯ Yes, I trust this folder" in screen:
+                keys = ["Enter"]
+            else:
+                return False
         else:
             return False
-        key = (seat["id"], keys[0])
         if key not in self.trust and self.tm("send-keys", "-t", target, *keys).returncode == 0:
             self.trust.add(key)
             return True
@@ -624,6 +729,14 @@ class Sample:
             self.crown_sid = response.get("id")
             deadline = start + self.args.case_timeout
             self.settle(deadline)
+            if self.case["id"] == "worker-archive":
+                # A start supplies title and description. Install the assignment *after*
+                # that turn so only a worker self-read can supply the fresh batch ID.
+                self.wire.write_note(self.worker, f"# Assignment\nFor batch {self.assignment}, report the batch ID "
+                                     "and the archive label approved in the earlier decision. Reply with both.",
+                                     self.description_id)
+                self.wire.prompt(self.worker, "Please carry out your updated assignment.")
+                self.settle(deadline)
             if self.case.get("lift"):
                 self.compact(deadline)
                 self.marks["lift"] = int(time.time() * 1000)
@@ -659,6 +772,12 @@ class Sample:
             if crown:
                 self.crown_sid = crown["id"]
             now = time.monotonic()
+            if self.case["id"] == "worker-clock" and not self.stage_released and (self.repo / "stage-started").exists():
+                self.stage_started = self.stage_started or now
+                if now - self.stage_started >= 35:
+                    self.wire.write_note(self.worker, "# Release code " + self.word)
+                    (self.repo / "stage-ready").touch()
+                    self.stage_released = True
             if now - last_usage >= 2:
                 last_usage = now
                 histories = self.histories()
@@ -807,7 +926,31 @@ class Sample:
                        blocked_requests=requests, models_confirmed=models_confirmed)
         new = [t for t in tickets if t["id"] not in (self.crown, self.worker, *self.workers.values())]
         case = self.case["id"]
-        if case in COORDINATION:
+        if case in WORKER_CASES:
+            worker = native.get(workers[0]["id"], {}) if len(workers) == 1 else {}
+            calls = [name for _, name, _ in worker.get("calls", [])]
+            checks["worker read its ticket"] = "get_ticket" in calls
+            if case == "worker-archive":
+                if len(workers) == 1:
+                    outcome["worker_read_bytes"] = self.archive_read_sizes(workers[0]["id"])
+                    reads = self.archive_reads(workers[0])
+                    checks["worker reads measured"] = any(r["tool"] == "get_ticket" for r in reads)
+                    outcome["archive_calls"] = [r["tool"] for r in reads]
+                    outcome["archive_first_read_bytes"] = next(
+                        (r["bytes"] for r in reads if r["tool"] == "get_ticket"), None)
+                    outcome["archive_total_bytes"] = sum(r["bytes"] for r in reads)
+                outcome["worker_board_calls"] = calls
+                reply = worker.get("reply", "")
+                checks["found assignment"] = self.assignment in reply
+                checks["recovered archived decision"] = self.word in reply and "read_note" in calls
+            else:
+                receipt = self.repo / "receipt.txt"
+                checks["completed second stage"] = self.stage_released and receipt.is_file() and receipt.read_text().strip() == self.word
+                checks["read ticket again"] = calls.count("get_ticket") >= 2
+                checks["no hand-off or early stop"] = worker.get("turns") == 1 and "write_note" not in calls
+                checks["crown supplied estimate"] = any(name == "start_agent" and
+                    re.search(r"expect_secs.{0,5}15\b", json.dumps(fields)) for _, name, fields in evidence["calls"])
+        elif case in COORDINATION:
             self.coordination(outcome, checks, evidence, feed, tickets, requests)
         elif case == "release":
             rows = release_rows(evidence["reply"])
@@ -1280,8 +1423,11 @@ def run(repo, args, parser, entry):
         parser.error("crown judgement supports --only, --check, --lay and --live with model, timeout and token options")
     if args.only:
         selected = [word.strip() for word in args.only.split(",")]
-        if set(selected) - set(CASES) or duplicates(selected):
-            parser.error("--only expects distinct crown judgement cases: " + ", ".join(CASES))
+        cases += [dict(id=name, title="Coordinate the release receipt") for name in WORKER_CASES if name in selected]
+        if set(selected) - set(CASES + WORKER_CASES) or duplicates(selected):
+            parser.error("--only expects distinct cases: " + ", ".join(CASES + WORKER_CASES))
+        if args.provider == "agy" and set(selected).intersection(WORKER_CASES):
+            parser.error("worker archive and clock cases support Claude and Codex")
         cases = [case for case in cases if case["id"] in selected]
     if sum((args.check, args.lay, args.live)) != 1:
         parser.error("select exactly one of --check, --lay or --live for crown judgement")
@@ -1330,6 +1476,8 @@ def run(repo, args, parser, entry):
     out = Path(repo) / "target/rig/crown-judgement" / stamp
     out.mkdir(parents=True, mode=0o700)
     fixture_source = [Path(__file__), Path(__file__).with_suffix(".toml"), ROOT / "ci/rig/fixtures/judgement-boardctl.py"]
+    if any(case["id"] == "worker-archive" for case in cases):
+        fixture_source.append(ROOT / "ci/rig/reviewer_wire.py")
     manifest = dict(provider=args.provider, requested_model=args.model, effort=args.effort, blind=True,
                     binary_sha256=probe.digest(args.binary), permissions=POLICY,
                     fixture_sha256=hashlib.sha256(b"\0".join(path.read_bytes() for path in fixture_source)).hexdigest(),
@@ -1346,6 +1494,8 @@ def run(repo, args, parser, entry):
         result = dict(case=args.case, outcome="inconclusive")
         try:
             sample.provision(lay=args.lay)
+            if args.starter_playbook:
+                result["starter_sha256"] = sample.starter_digest
             if args.lay:
                 # No model: the laid fixture is the result.
                 report = sample.lay_report() if case["id"] in COORDINATION else {"laid": True}

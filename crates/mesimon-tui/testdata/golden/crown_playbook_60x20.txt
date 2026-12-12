@@ -6,14 +6,14 @@
   │                                                      │
  ⠋│   - **Own the outcome:** you are in charge of        │
  ◦│     project quality so the person can stay           │
-  │     hands-off. Plan and coordinate here; delegate    │
-  │     focused work to its own ticket so sessions stay  │
-  │     clean and parallel.                              │
+  │     hands-off. Independent tasks can run in parallel │
+  │     on separate tickets, each with its own focused   │
+  │     conversation.                                    │
   │   - **Write self-contained briefs:** workers don't   │
   │     see this chat — put the goal, context,           │
   │     constraints, and what "done" looks like in each  │
   │                                                      │
-  │ ↓ 21 more lines ∙ jk scroll                          │
+  │ ↓ 20 more lines ∙ jk scroll                          │
   │ Saves to ~/.local/state/mesimon/CROWN.md ∙ all boards│
   ╰─────────── enter save ∙ e edit ∙ b board ∙ esc back ─╯
 

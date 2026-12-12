@@ -663,7 +663,9 @@ so to you. Turned off, every watch ends.
 crown's `get_ticket` of its ticket: the input of the agent's last request against its
 model's context window, read off the session's transcript every 30 seconds and at each turn's
 end, so it trails a request in flight. After a compaction it says `compacted` until the next
-reply measures the conversation again. **Settings › Crown › Reads cost** (off by default) puts
+reply measures the conversation again. A worker can read its own context fill with either setting.
+Its own ticket also shows elapsed seconds during a turn and the crown’s estimate when the crown
+gave one for that work. **Settings › Crown › Reads cost** (off by default) puts
 the ticket's cost there, the figure its card shows: an estimate at the models' API list
 prices, not a bill. A crown's `ask_agent` text that begins with `/` is typed into the agent's
 box and entered as a command, so `/compact` sent that way compacts a Claude Code or a Codex

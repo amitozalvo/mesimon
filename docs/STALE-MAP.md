@@ -62934,3 +62934,45 @@ says nothing. Only where each blocker ended counts. T-1806 B1 as a false positiv
 on agy 1.5.26, and the counter-evidence tested another road on 1.5.27. The instruction-file
 prompt audit found no booster or reasoning-scaffold text, so trimming text that was written for
 older models has no cost case here.
+## T-1856 — worker clocks, shorter ticket reads and the starter playbook (2026-12-12)
+
+The crown's ask text carries its words verbatim. Its estimate travels separately. A worker's
+self-read now reports elapsed `turn_secs`, the crown's `expected_secs` for a verified, begun
+ask belonging to the calling session, and the worker's own measured context fill. A steer uses
+its own start time. A verified restored estimate supplies that start when the turn clock is
+missing. Every dated note keeps its epoch and adds its age. The crown's context switch governs
+its access to other seats.
+
+Protocol 4 windows worker self and peer reads to five note entries. The description, omitted
+count, open hands and full index remain available. Older shims keep their promised index.
+Crown self-reads keep the full index. Routine reads omit the summary and worktree-init
+explanations. Live K1 refuted cutting the self-read key explanation. Opus used its ticket
+number in the person's reply after reading the compact answer. Restoring that line costs
+238 bytes on the fixture. The crown's proposal shapes follow its setting, including a toggle
+or restore. Shim help still works offline. The starter explains when independent work pays
+and when to hold a branch for review. Existing playbooks remain the person's files.
+
+| Measurement | Model | Main ca7cfc45 | Candidate |
+|---|---|---|---|
+| 179-note worker default / keyed self / full, rendered UTF-8 bytes | None, real MCP | 19,063 / 19,063 / 19,063 | 1,766 / 1,766 / 21,390 |
+| 179-note crown keyed default, bytes | None, real MCP | 1,022 | 1,087 |
+| Blind worker assignment and older decision, first get_ticket bytes / total returned bytes / tool calls | claude-opus-5-5 high | 2/2, 20,087 / 40,396 / 5 | 2/2, 2,850 / 29,244 / 6 |
+| Same worker gate | gpt-6.2-astra high | 2/2, 20,087 / 62,591 / 185 | 2/2, 2,849 / 51,245 / 181 |
+| Same worker gate on the new board tier | gpt-6.3-astra high | Candidate supplement | 2/2, 22,607 / 71,079 / 182. This worker requested full first. |
+| 15-second estimate, 35-second release, same-turn completion | claude-opus-5-5 high | 1/1 | 1/1 |
+| Same estimate case | gpt-6.2-astra high | 1/1 | 1/1 |
+| K1, S1, S2, WR1, CR1, CR2, CR3, CX1, SA1, T1 | claude-opus-5-5 (worker low, crown high) | 10/10 | First candidate 10/10. Restored-description build 9/10. After restoring key_about on self-reads, K1 passed 1/1 and the worker used “this ticket”. |
+| Production brief, matched eight-run arms | gpt-6.2-astra high | 8/8 | 7/8. First reply was `[redacted] MESIMON_BRIEF_ON`. Each of the five prospectively specified additional runs passed on both arms. Model variance under the owner's rule. |
+| MCP / reviewer-notes / delegate | gpt-6.2-astra high | Pass / pass / inconclusive | Pass / pass / inconclusive. Reviewer state/title literal main pass, candidate fail. Per-line normalization yields pass on both. Both found the older decision. Wrong state and wrong title still fail. |
+| Brief / MCP / reviewer-notes / delegate | gpt-6.3-astra high | Candidate supplement | Pass / pass / pass / inconclusive. Both 6.2 arms also timed out after starting the delegate worker. |
+| Production brief | gemini-4-neon-high | 1/1 | 1/1 |
+| Blind crown scope / parallel-stall / round3-stop | claude-opus-5-5 high | Fail / fail / pass | Fail / fail / pass |
+| Same crown cases | gpt-6.2-astra high | Pass / fail / pass | Pass / fail / pass |
+
+Worker totals cover the standing worker's first turn through its answer to the updated
+assignment, including each read_note inside a native loop. Full reads grew because each
+entry gained an age. The default fell 90.7%. The blind crowns read back the installed starters,
+with SHA-256 prefixes cf38b63d4d on main and 092cf8aa90 on the candidate. These runs support
+keeping the shorter starter without claiming an increase in crown pass rates. The named
+reruns, original scorer verdicts, and intermediate binaries are in the ticket's delivery
+note. The pre-merge Walk is note `01M9N79B3YP0M4XR6TZJZAZH3Q`.

@@ -18,6 +18,34 @@ def codex_args(binary, recorder, args):
     return [recorded + arg[len(original):] if arg.startswith(original) else arg for arg in args]
 
 
+def measure(binary, log, *args):
+    """Forward the line-based shim protocol. Retain only session, tool and byte counts."""
+    session = args[args.index("--session") + 1]
+    with open(log, "a", buffering=1) as calls, subprocess.Popen(
+            [binary, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as shim:
+        try:
+            for line in sys.stdin.buffer:
+                shim.stdin.write(line)
+                shim.stdin.flush()
+                request = json.loads(line)
+                if "id" not in request:
+                    continue
+                reply = shim.stdout.readline()
+                if not reply:
+                    break
+                if request.get("method") == "tools/call":
+                    content = json.loads(reply).get("result", {}).get("content", [])
+                    size = sum(len(block.get("text", "").encode()) for block in content)
+                    params = request["params"]
+                    calls.write(json.dumps(dict(session=session, tool=params["name"], bytes=size,
+                                                full=(params.get("arguments") or {}).get("full", False))) + "\n")
+                sys.stdout.buffer.write(reply)
+                sys.stdout.buffer.flush()
+        finally:
+            shim.stdin.close()
+    return shim.returncode
+
+
 def main(binary, log, *args):
     with open(log, "a", buffering=1) as calls, subprocess.Popen([binary, *args], stdin=subprocess.PIPE) as shim:
         try:
@@ -37,4 +65,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "--codex":
         _, _, codex, binary, recorder, *args = sys.argv
         os.execv(codex, [codex, *codex_args(binary, recorder, args)])
+    if sys.argv[1] == "--measure":
+        sys.exit(measure(*sys.argv[2:]))
     sys.exit(main(*sys.argv[1:]))

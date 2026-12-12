@@ -538,6 +538,17 @@ impl Daemon {
         }
     }
 
+    pub(super) fn worker_expectation(
+        &self,
+        ticket: ulid::Ulid,
+        session: uuid::Uuid,
+    ) -> Option<(u64, u64)> {
+        let e = self.crown_expects.get(&ticket)?;
+        let began = e.began_ms?;
+        (!e.unverified && e.session == Some(session) && self.expect_alive(ticket, e))
+            .then_some((began, e.expect_secs))
+    }
+
     /// `get_ticket`'s `overrun` on the crown's read (T-973).
     pub(super) fn overrun_view(
         &self,
@@ -642,6 +653,43 @@ mod tests {
 
     fn begun(secs: u64, at: u64) -> Expect {
         Expect { began_ms: Some(at), ..Expect::armed(None, secs) }
+    }
+
+    #[test]
+    fn worker_clock_tracks_its_own_begun_estimate() {
+        let mut b = crate::server::crownask::ledger_tests::bed("worker-clock");
+        let read = |d: &mut Daemon| {
+            let Response::AgentTicket { ticket } = d.handle_agent_for_reader(
+                b.seat,
+                Command::AgentGetTicket { full: false },
+                mesimon_core::command::MCP_PROTOCOL,
+            ) else {
+                panic!("worker self-read")
+            };
+            (ticket.turn_secs, ticket.expected_secs)
+        };
+        b.d.turn_since.insert(b.seat, now_ms() - 400_000);
+        b.d.arm_expect(b.worker, None, 15);
+        let (elapsed, expected) = read(&mut b.d);
+        assert!(elapsed.unwrap() >= 400);
+        assert_eq!(expected, None, "a queued estimate has not begun");
+        let at = now_ms() - 35_000;
+        b.d.expect_began(b.worker, None, Some(b.seat), at);
+        let (elapsed, expected) = read(&mut b.d);
+        assert!((35..400).contains(&elapsed.unwrap()), "a steer is timed from its own begin");
+        assert_eq!(expected, Some(15));
+        b.d.turn_since.clear();
+        assert_eq!(read(&mut b.d).1, Some(15), "verified restore");
+        b.d.crown_expects.get_mut(&b.worker).unwrap().unverified = true;
+        assert_eq!(read(&mut b.d), (None, None));
+        let e = b.d.crown_expects.get_mut(&b.worker).unwrap();
+        e.unverified = false;
+        e.session = Some(uuid::Uuid::nil());
+        assert_eq!(read(&mut b.d), (None, None));
+        let e = b.d.crown_expects.get_mut(&b.worker).unwrap();
+        e.session = Some(b.seat);
+        e.pane = Some("other pane".into());
+        assert_eq!(read(&mut b.d), (None, None));
     }
 
     #[test]

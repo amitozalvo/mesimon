@@ -148,11 +148,7 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
     assert_eq!((cost.tokens, cost.unpriced), (card.tokens, card.unpriced));
     assert!(v.cost_about.unwrap().contains("not a bill"));
 
-    // Round 1: the reads are the crown's. Over the real MCP shim, with
-    // both switches on and W's reading and cost on hand, W's own reads,
-    // unkeyed and by its own key, carry none of the four fields; the
-    // crown's of its own ticket, unkeyed and keyed, carry its own.
-    let four = ["context", "context_about", "cost", "cost_about"];
+    // A worker sees its own fill. Only a crown reads a peer's context and cost.
     let crown_transcript = h.dir.join("crown.jsonl");
     hook_send_with(
         &hook_sock,
@@ -173,14 +169,16 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
     for args in [json!({}), json!({ "key": kw })] {
         let answer = worker.call_ok("get_ticket", args.clone());
         assert_eq!(answer["key"], json!(kw), "{args}");
-        for f in four {
+        assert_eq!(answer["context"]["tokens"], json!(92_957));
+        for f in ["context_about", "cost", "cost_about"] {
             assert!(answer.get(f).is_none(), "a worker's {args} read carries {f}: {answer}");
         }
     }
     let mut crown = Shim::ready(&h.paths.orch_sock(), sa);
     for args in [json!({}), json!({"key": ka}), json!({ "key": ka, "full": true })] {
         let answer = crown.call_ok("get_ticket", args.clone());
-        for f in four {
+        assert_eq!(answer.get("context_about").is_some(), args["full"] == true);
+        for f in ["context", "cost", "cost_about"] {
             assert!(answer.get(f).is_some(), "the crown's {args} read lacks {f}: {answer}");
         }
         assert_eq!(answer["context"]["tokens"], json!(400_000), "{args}");
@@ -195,6 +193,10 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
     // Context off over the wire: gone with its line; cost stays.
     assert!(matches!(c.request(Command::SetCrownContext { on: false }), Response::Ok));
     assert!(!c.board().crown_context);
+    let own = worker.call_ok("get_ticket", json!({"full": true}));
+    assert_eq!(own["context"]["tokens"], json!(92_957));
+    assert!(own["context_about"].is_string());
+    assert!(worker.call_ok("get_ticket", json!({"key": ka}))["context"].is_null());
     let v = read(&mut c, sa, &kw);
     assert!(v.context.is_none() && v.context_about.is_none());
     assert!(v.cost.is_some());

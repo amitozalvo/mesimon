@@ -88,6 +88,7 @@ pub struct Refresh {
 
 #[derive(Debug, Clone)]
 pub struct Sampler {
+    proposes: bool,
     sampled: bool,
     stamps: [Option<FileStamp>; 2],
     docs: [Option<LoadedDoc>; 2],
@@ -98,6 +99,7 @@ impl Default for Sampler {
     fn default() -> Self {
         let base = mcp::crown_view();
         Self {
+            proposes: true,
             sampled: false,
             stamps: [None, None],
             docs: [None, None],
@@ -315,6 +317,13 @@ fn load_one(scope: CrownScope, path: Option<PathBuf>) -> (Option<FileStamp>, Opt
 }
 
 impl Sampler {
+    pub fn set_proposes(&mut self, on: bool) {
+        if self.proposes != on {
+            self.proposes = on;
+            self.view_digest = digest_view(&self.crown_view(), &self.docs);
+        }
+    }
+
     /// Re-stat both `CROWN.md` paths without following symlinks and re-read
     /// only a regular file whose stamp moved.
     pub fn refresh(&mut self, paths: &Paths) -> Refresh {
@@ -408,6 +417,7 @@ impl Sampler {
             input(0),
             input(1),
             self.docs.each_ref().map(|d| d.as_ref().map(|d| d.disk_bytes)),
+            self.proposes,
         )
     }
 

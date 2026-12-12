@@ -197,6 +197,13 @@ def said(role, text, phase=None):
 
 
 class CrownTests(unittest.TestCase):
+    def test_reviewer_status_ignores_only_line_edge_whitespace(self):
+        reads = ["get_ticket"]
+        self.assertTrue(rig.reviewer_status_correct("idle  \nReview 179", reads))
+        self.assertFalse(rig.reviewer_status_correct("running  \nReview 179", reads))
+        self.assertFalse(rig.reviewer_status_correct("idle  \nReview 178", reads))
+        self.assertFalse(rig.reviewer_status_correct("idle\nReview 179", []))
+
     def test_reviewer_wire_records_only_the_real_board_mcp_server(self):
         wire = rig.module("rig_reviewer_wire", "rig/reviewer_wire.py")
         mcp = 'mcp_servers.mesimon={command="/path/mesimon",args=["mcp","--sock","fixture"]}'

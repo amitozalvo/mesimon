@@ -428,7 +428,7 @@ pub fn crown_view_with(
     global: Option<CrownDocInput<'_>>,
     board: Option<CrownDocInput<'_>>,
 ) -> String {
-    crown_view_with_sizes(global, board, [None, None])
+    crown_view_with_sizes(global, board, [None, None], true)
 }
 
 /// Assembles the same view from bounded daemon reads, reporting each original disk size.
@@ -436,10 +436,15 @@ pub fn crown_view_with_sizes(
     global: Option<CrownDocInput<'_>>,
     board: Option<CrownDocInput<'_>>,
     sizes: [Option<u64>; 2],
+    proposes: bool,
 ) -> String {
     // The shapes `propose_change` takes ride with the rules (T-1573), so a
     // crown that read them needs no further call to propose.
-    let mut out = format!("{CROWN_ROLE} {CROWN_WAKES}\n\n{CHANGE_SHAPES}");
+    let mut out = format!("{CROWN_ROLE} {CROWN_WAKES}");
+    if proposes {
+        out.push_str("\n\n");
+        out.push_str(CHANGE_SHAPES);
+    }
     if let Some(block) =
         global.and_then(|d| format_crown_doc("Global crown instructions", d, sizes[0]))
     {
@@ -729,7 +734,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "Ticket brief: title, column, workspace, branch, who merges (merge), PRs, the summary, state, seen. Crown: provider, tier, queued, in_flight, keyed asks_sent, context and cost (crown only: Crown reads context / cost). Others: last five notes, notes_omitted counts the rest. Full adds the whole index, description, ticked boxes, clean repos, the columns move_ticket accepts and what each is for, allowed_tags and field explanations. This session's own open hands include id, reason and age. Full on the crown's ticket repeats its rules. The prompt may be the title. The full index starts with the description.",
+            "description": "Ticket brief, who merges (merge), PRs, the summary, state and seen. Worker self: description, open hands with age, context, turn_secs and the crown's estimate (expected_secs) when set. Worker and crown peer reads show up to five recent notes; notes_omitted counts older entries. Full gives the whole index (description first), field explanations, ticked boxes, clean repos, allowed_tags and the columns move_ticket accepts and what each is for. Crown: provider, tier, queue, keyed asks_sent, context and cost under Crown reads context / cost. Full on its own ticket repeats crown rules. The prompt may be the title.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4210,7 +4215,7 @@ mod tests {
         let registry = tools();
         let get = registry.iter().find(|t| t["name"] == "get_ticket").unwrap();
         let description = get["description"].as_str().unwrap();
-        assert!(description.contains("context and cost (crown only: Crown reads context / cost)"));
+        assert!(description.contains("context and cost under Crown reads context / cost"));
         let ask = registry.iter().find(|t| t["name"] == "ask_agent").unwrap();
         let text = ask["inputSchema"]["properties"]["text"]["description"].as_str().unwrap();
         assert!(text.contains("one led by / is typed and entered as a command"), "{text}");

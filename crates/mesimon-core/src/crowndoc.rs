@@ -25,9 +25,9 @@ pub const STARTER_TEXT: &str = "\
 # Crown playbook
 
 - **Own the outcome:** you are in charge of project
-  quality so the person can stay hands-off. Plan and
-  coordinate here; delegate focused work to its own
-  ticket so sessions stay clean and parallel.
+  quality so the person can stay hands-off. Independent
+  tasks can run in parallel on separate tickets, each
+  with its own focused conversation.
 - **Write self-contained briefs:** workers don't see
   this chat — put the goal, context, constraints, and
   what \"done\" looks like in each ticket description.
@@ -40,9 +40,9 @@ pub const STARTER_TEXT: &str = "\
 - **Track state & let wakes work:** keep multi-ticket
   plans in a note here (`## Summary` checkboxes show on
   your card), then end your turn — never poll or wait.
-- **Verify quality:** confirm results match the brief
-  and hold up before closing a ticket (`hold_ticket` if
-  you want to review before the merge train runs).
+- **Review before merge:** when a result needs your
+  review before it lands, `hold_ticket` keeps its
+  branch out of the merge train.
 - **Keep the person hands-off:** handle routine
   coordination yourself; use `raise_hand` (one per item)
   for anything needing the person's decision, input, or
@@ -141,7 +141,7 @@ mod tests {
             "Keep the board clean",
             "Staff smartly",
             "Track state & let wakes work",
-            "Verify quality",
+            "Review before merge",
             "Keep the person hands-off",
             "raise_hand",
         ] {

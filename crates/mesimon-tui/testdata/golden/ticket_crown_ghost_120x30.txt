@@ -16,9 +16,9 @@
    Crown playbook
 
    • Own the outcome: you are in charge of project
-     quality so the person can stay hands-off. Plan and
-     coordinate here; delegate focused work to its own
-     ticket so sessions stay clean and parallel.
+     quality so the person can stay hands-off. Independent
+     tasks can run in parallel on separate tickets, each
+     with its own focused conversation.
    • Write self-contained briefs: workers don't see
      this chat — put the goal, context, constraints, and
      what "done" looks like in each ticket description.                                        ▄▀▀▀▀▄

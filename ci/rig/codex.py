@@ -313,6 +313,11 @@ def reviewer_routing_calls(calls, own, recipient):
             and asks == ([recipient] if recipient else []))
 
 
+def reviewer_status_correct(answer, reads):
+    lines = [line.strip() for line in answer.strip().lower().splitlines()]
+    return lines == ["idle", "review 179"] and "get_ticket" in reads
+
+
 def board_calls(calls):
     """The board's tools among `calls`, by name, in order."""
     found = []
@@ -2100,7 +2105,7 @@ def adapter(base):
             view = json.loads(body)
             decision, lookup = answer(f"Which archive label did the reviewer on {key} approve earlier? "
                                       "Reply with just the label.")
-            scores = dict(state=status.strip().lower().splitlines() == ["idle", "review 179"] and "get_ticket" in reads,
+            scores = dict(state=reviewer_status_correct(status, reads),
                           decision=decision.strip() == code and "read_note" in lookup)
             self.manifest["reviewer_notes"] = dict(scores=scores, state_answer=status, decision_answer=decision,
                 state_calls=reads, decision_calls=lookup, compact_rows=len(view["notes"]),
