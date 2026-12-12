@@ -10,6 +10,59 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.28 — 2026-12-12
+
+### Added
+
+- **You can approve or reject a crown’s setup proposal from your phone.**
+  Open the proposal in Mesophon and add an optional note with either answer.
+  While the hand is open, **Undo settings** restores settings you haven’t
+  edited since approval. Merges and ticket moves stand.
+- **The ticket page’s ask field suggests commands and tickets.** Start with
+  `/` for the agent’s commands or type `T-` for active tickets. While the
+  ticket list is open, `Enter` inserts the selected key without sending.
+- **Worktree cards show a count after three rounds of changes or two
+  reopens.** You can see the count on the board and in Mesophon.
+- **You can turn off the agent screen background.** Choose **None** in
+  Settings › Appearance › Agent screen to use the page’s background.
+- **You can replay the opening animation.** Run `MESIMON_ANIMATE=1 mesimon`
+  to play it on that launch.
+
+### Changed
+
+- **Setup proposals now get one decision for all changes.** The board and
+  phone show one line per change and explain what the board will do on its
+  own. If a setting has changed since review, approval stops.
+- **Raised hands open with a shorter, formatted preview.** On the ticket
+  page, press `Tab` to read the full explanation.
+- **A crown can wake a parked agent you started.** The agent keeps its
+  tier and reports to the crown once it launches. If you wake it or send
+  it a message while that launch is pending, it stays yours.
+- **Workers can see elapsed time and the crown’s estimate for a turn.**
+  Their ticket brief shows the five newest notes by default. Older notes
+  remain available on request.
+- **The starter crown instructions explain when to split work and when to
+  wait for review.** Your existing `CROWN.md` stays unchanged.
+
+### Fixed
+
+- **Closed hands from earlier conversations no longer cover the chat on
+  your phone.** Only hands still waiting for you appear above the chat.
+- **Long paths and chosen answers stay inside the card on your phone.**
+- **Selecting a raised hand shows its preview immediately** instead of
+  leaving the ticket page blank for several seconds.
+- **The board and Mesophon tell you when Claude Code needs repository
+  trust.** Answer in the agent’s pane to continue with the ticket brief.
+- **Claude Code’s background Git watcher no longer delays a finished turn**
+  or keeps the next merge waiting.
+- **Codex keeps the column’s permissions when you resume or fork a
+  conversation.**
+- **Sending a slash command to a busy Codex agent leaves your draft intact.**
+- **agy permission requests stay visible** through long pauses and board
+  restarts.
+- **Linking a computer to a quiet shared board can finish** without
+  waiting for someone to make another change.
+
 ## v0.1.0-beta.27 — 2026-12-07
 
 - You can answer a raised hand even when its forge link points to a list or

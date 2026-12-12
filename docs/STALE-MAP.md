@@ -63049,3 +63049,11 @@ a second scroller over the conversation's own.
   `reviewedHandWalk`'s earlier-conversation cancel now asserts the hand leaves the box;
   the full `node ux.test.js` matrix (154/154, first round), then the `decision` flow on both
   engines at every size; `node --test state.test.js assets.test.js`. Web only: no cargo.
+
+## Prepare stable v0.1.0-beta.28 (T-1860, 2026-12-12)
+
+The hosted phone page needs the release to pick up setup decisions and the
+earlier-hand fix. The first preflight at `369b72d5` stopped on three daemon
+lints. T-1861 cleared those and five more through `31f7c702`. Release prep
+checks Clippy and does not run rustfmt. The pinned formatter changed only
+`ui/ticket.rs` before the versioned gate.

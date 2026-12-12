@@ -3701,10 +3701,8 @@ fn conversation_body(
     // The hand drawn alone while this conversation was read (T-1837)
     // stands for its message here: the reader's place in it, a page turn
     // included, is kept on that message.
-    let stood_in = composed
-        .get(&rec.id)
-        .and_then(|old| Some((old, old.pending.as_deref()?)))
-        .map(|(old, hand)| {
+    let stood_in = composed.get(&rec.id).and_then(|old| Some((old, old.pending.as_deref()?))).map(
+        |(old, hand)| {
             let mine = layout.heads.iter().find(|(h, _)| h == hand).map(|(_, run)| run.start);
             let message = mine.and_then(|row| layout.place(row)).map(|(m, _)| m);
             crate::app::Composed {
@@ -3727,7 +3725,8 @@ fn conversation_body(
                 lit_tail: Rc::clone(&old.lit_tail),
                 pending: None,
             }
-        });
+        },
+    );
     if let Some(old) = stood_in.as_ref().or_else(|| composed.get(&rec.id)) {
         // Earlier pages and board actions can land anywhere among messages
         // already drawn. Only growth at the foot uses the arrival animation.
@@ -4049,9 +4048,10 @@ fn narrow_hand_preview(
                     bottom_aligned: false,
                     heading_gap: room >= 6,
                 };
-                let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |_| {
-                    Some(0..rows.len())
-                });
+                let hand_window =
+                    reveal_hand(app, ticket, key, budget, true, Some(viewport), |_| {
+                        Some(0..rows.len())
+                    });
                 let budget = hand_window.map_or(budget, |w| w.budget);
                 out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
                 let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
@@ -4602,9 +4602,8 @@ fn reveal_hand(
         app.hand_reveal.set(false);
         // The hand standing alone for its conversation (T-1837) has nothing
         // over it yet: its row is the reveal's, whatever lands above.
-        let hold = app.page_composed.borrow().values().any(|c| {
-            c.doc.key == key && c.pending.is_some()
-        });
+        let hold =
+            app.page_composed.borrow().values().any(|c| c.doc.key == key && c.pending.is_some());
         let lead = if hold { lead } else { lead.min(head) };
         *app.hand_pin.borrow_mut() =
             Some(HandPin { key, id: id.clone(), lead, placement: None, hold });
