@@ -1,8 +1,8 @@
 // The page's service worker (T-497). It keeps a whole copy of the page's own
 // files, so the page opens with no signal: the remembered board, Sent, and a
 // ticket sealed in this browser until the relay can take it. Whenever the
-// network answers, the page is the relay's own, as fresh as without this
-// worker; the kept copy is only for when it does not. A WebSocket never
+// network answers, the page is the relay's own, never older than what the
+// relay serves; the kept copy is only for when it does not. A WebSocket never
 // passes through a service worker, so the host channel and the mailbox are
 // untouched.
 
@@ -97,6 +97,13 @@ async function current() {
   return names.at(-1);
 }
 
+// The relay's answer for a file, asked past the HTTP cache (T-1864). The
+// relay says only Last-Modified, which lets a browser keep a file for a
+// tenth of its age without asking: a module fetched a week before a release
+// would run for most of a day after it, beside a page of the new build. A
+// revalidation answers 304 when nothing changed.
+const network = (request) => fetch(request, { cache: "no-cache" });
+
 const versionOf = (response) => response.headers.get("last-modified") || response.headers.get("etag") || "";
 
 // A new copy of every file, fetched past the HTTP cache. It is put under a
@@ -104,7 +111,7 @@ const versionOf = (response) => response.headers.get("last-modified") || respons
 async function keep() {
   const responses = await Promise.all(
     PAGE.map(async (url) => {
-      const response = await fetch(url, { cache: "no-cache" });
+      const response = await network(url);
       if (!response.ok) throw new Error(`${url} answered ${response.status}`);
       return response;
     }),
@@ -140,12 +147,12 @@ async function renew(response) {
 // A page load: the relay's page when the network answers in time, else the
 // kept copy, marked so the page knows it was not the relay's this time.
 async function open(event) {
-  const network = fetch(event.request);
+  const relay = network(event.request);
   // A load the kept copy answered may still fail later; nobody waits on it.
-  network.catch(() => {});
+  relay.catch(() => {});
   let response;
   try {
-    response = await Promise.race([network, new Promise((resolve) => setTimeout(resolve, WAIT_MS))]);
+    response = await Promise.race([relay, new Promise((resolve) => setTimeout(resolve, WAIT_MS))]);
   } catch {
     response = undefined;
   }
@@ -157,7 +164,7 @@ async function open(event) {
   }
   const name = await current();
   const kept = name && (await (await caches.open(name)).match("./"));
-  if (!kept) return network;
+  if (!kept) return relay;
   served.set(event.resultingClientId, "kept");
   const headers = new Headers(kept.headers);
   headers.delete("content-length");
@@ -175,7 +182,7 @@ async function file(event) {
     if (kept) return kept;
   }
   try {
-    return await fetch(event.request);
+    return await network(event.request);
   } catch (error) {
     const kept = cache && (await cache.match(event.request, { ignoreSearch: true }));
     if (kept) return kept;

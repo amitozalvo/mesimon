@@ -63057,3 +63057,44 @@ earlier-hand fix. The first preflight at `369b72d5` stopped on three daemon
 lints. T-1861 cleared those and five more through `31f7c702`. Release prep
 checks Clippy and does not run rustfmt. The pinned formatter changed only
 `ui/ticket.rs` before the versioned gate.
+
+## The phone revalidates the page's files after a release (T-1864, 2026-12-12)
+
+After beta.28 shipped, Remote Control on the person's phone still showed the raised-hands pile
+that T-1858 fixed. The relay served the beta.28 files, but with Last-Modified alone: no
+Cache-Control, ETag or Expires. `sw.js`'s `file()` (and `open()` for the page itself) used a
+plain `fetch(event.request)`, which goes through the browser's HTTP cache. With Last-Modified
+alone, a browser may use a file for a tenth of its age without asking (heuristic freshness), so
+modules fetched under beta.27 kept running. sw.js was unchanged between the two releases, so
+no new worker installed to renew anything. Only `keep()` asked with `cache: "no-cache"`.
+
+**Reproduced first.** The new `release` phone flow uses an on-disk profile per engine, because
+WebKit's throwaway Playwright contexts keep no HTTP cache, so that flow passed there before the
+fix. The fixture serves one build with a Last-Modified ten days old (so a day of heuristic
+freshness), then a newer build, and opens a new tab, as from the home screen. Before the fix,
+both engines ran `{ page: "old", transcript: "old" }`, with "transcript.js: build old" drawn on
+the frame.
+
+**What changed.**
+- **Core.** Every page file the worker asks the relay for goes through
+  `network()` = `fetch(request, { cache: "no-cache" })`: the page, each other file, and `keep()`.
+  An unchanged file costs a 304.
+- **Relay.** Branch `msmn/T-1864-mesophon-revalidate` in mesimon-relay, not yet merged: the
+  Mesophon files are served with `Cache-Control: no-cache`, so a first load or a browser
+  without the worker also revalidates. `/version` keeps `no-store`.
+- **A phone on the old worker.** sw.js now differs, and the default `updateViaCache` checks the
+  worker script past the HTTP cache on each opening. So the first opening after the release
+  installs the new worker, which claims the page, and the opening after that runs the new
+  build. The flow's second half proves this with the old worker served before the release.
+- **The kept copy for no signal** is renewed to the new build (asserted), and the `kept` flow
+  is unchanged and green.
+
+**Refuted.** That reload alone would cure it: an opening from the home screen is a fresh
+navigation, not a reload, and even the page's HTML came from the cache.
+
+- **Checks:** `release` flow red on both engines at phone size before the fix (twice: once
+  before writing it, once with the old sw.js put back), green after; `kept` green;
+  `node --test state.test.js assets.test.js` (318/318); full `node ux.test.js` matrix (156/156). Relay:
+  `web::tests::the_page_is_asked_again_before_it_is_used` (no-cache on `/` and a module, and a
+  304 on revalidation) plus `cargo check -p mesimon-relay --tests`. No daemon code changed, so
+  no cargo run here.

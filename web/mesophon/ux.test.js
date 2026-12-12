@@ -12,6 +12,11 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 // No network at all while set: every request's connection is dropped, as a
 // phone with no signal sees it, service worker's requests included.
 let networkDown = false;
+// A release as the relay serves it (T-1864), while set: every file carries
+// this build's Last-Modified and nothing else about caching, answers a
+// revalidation with 304, and the page and transcript.js say which build
+// they are; `worker`, when given, is the sw.js served.
+let served = null;
 const types = {
   html: "text/html",
   css: "text/css",
@@ -34,6 +39,37 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     res.setHeader("Content-Type", types[match[1]]);
+    if (served) {
+      const since = Date.parse(req.headers["if-modified-since"] ?? "");
+      if (since >= Math.floor(served.at / 1000) * 1000) {
+        res.writeHead(304).end();
+        return;
+      }
+      res.setHeader("Last-Modified", new Date(served.at).toUTCString());
+      if (name === "sw.js" && served.worker) {
+        res.end(served.worker);
+        return;
+      }
+      if (name === "index.html") {
+        const page = await fs.readFile(path.join(root, name), "utf8");
+        res.end(page.replace("<head>", `<head>\n    <meta name="fixture-build" content="${served.build}">`));
+        return;
+      }
+      if (name === "transcript.js") {
+        // Shown on the page, so the frame says which module is running.
+        const mark = `globalThis.transcriptBuild = ${JSON.stringify(served.build)};
+addEventListener("DOMContentLoaded", () => {
+  const mark = document.createElement("div");
+  mark.id = "fixture-build";
+  mark.textContent = "transcript.js: build " + globalThis.transcriptBuild;
+  Object.assign(mark.style, { position: "fixed", left: "8px", bottom: "8px", zIndex: 99, padding: "4px 8px", background: "#fff", color: "#000", font: "14px monospace" });
+  document.body.append(mark);
+});
+`;
+        res.end((await fs.readFile(path.join(root, name), "utf8")) + "\n" + mark);
+        return;
+      }
+    }
     // The fixture's crypto stands in for the generated Wasm glue, served as
     // the relay would serve the real one, so a service worker can keep it.
     if (name === "pkg/mesimon_web.js") res.end(fakeCrypto);
@@ -5771,6 +5807,90 @@ async function keptFlow(browser, engineName) {
   }
 }
 
+// A release reaches a phone that already has the page (T-1864). The relay
+// says only Last-Modified, which lets a browser keep a file it fetched for a
+// tenth of that file's age without asking; the old build's files are ten
+// days old here, so a day. The next opening after a release, in a new tab
+// as from the home screen, runs the new page and the new modules, and the
+// copy kept for no signal becomes the new build too. A phone still running
+// the worker from before this fix takes the new worker on that opening and
+// runs the new build from the one after.
+async function releaseFlow(browser, engineName) {
+  await releaseOn(browser, engineName, false);
+  await releaseOn(browser, engineName, true);
+  console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed`);
+}
+
+async function releaseOn(browser, engineName, oldWorker) {
+  const label = oldWorker ? "release-old-worker" : "release";
+  // A profile on disk, as a phone has: WebKit's throwaway contexts keep no
+  // HTTP cache at all.
+  const profile = await fs.mkdtemp(path.join(output, `${label}-profile-`));
+  const context = await browser.browserType().launchPersistentContext(profile, {
+    viewport: { width: 390, height: 844 },
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() =>
+    navigator.serviceWorker?.addEventListener("controllerchange", () => (window.workerChanged = true)),
+  );
+  const errors = [];
+  let page;
+  const open = async () => {
+    await page?.close();
+    page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await page.goto(origin);
+    await until(page, () => !!globalThis.transcriptBuild);
+  };
+  const build = () =>
+    page.evaluate(() => ({ page: document.querySelector('meta[name="fixture-build"]')?.content, transcript: globalThis.transcriptBuild }));
+  try {
+    let worker;
+    if (oldWorker) {
+      // The worker as it was: every file through the HTTP cache.
+      const now = await fs.readFile(path.join(root, "sw.js"), "utf8");
+      worker = now.replace('fetch(request, { cache: "no-cache" })', "fetch(request)");
+      assert.notEqual(worker, now, "the worker asks the relay past the HTTP cache");
+    }
+    served = { build: "old", at: Date.now() - 10 * 24 * 60 * 60 * 1000, worker };
+    await open();
+    await until(page, async () =>
+      !!navigator.serviceWorker.controller && (await caches.keys()).some((name) => name.startsWith("mesophon-page-")),
+    );
+    assert.deepEqual(await build(), { page: "old", transcript: "old" });
+    // Opened again under the worker, still the old build.
+    await open();
+    assert.deepEqual(await build(), { page: "old", transcript: "old" });
+    // The release: every file newer, the relay asked nothing yet.
+    served = { build: "new", at: Date.now() - 60 * 1000 };
+    await open();
+    if (oldWorker) {
+      // This opening was the old worker's; the new one takes the page over.
+      await until(page, () => window.workerChanged === true);
+      await open();
+    }
+    await page.locator("#fixture-build").waitFor();
+    await page.screenshot({ path: path.join(output, `${engineName}-${label}-opened.png`) });
+    assert.deepEqual(await build(), { page: "new", transcript: "new" }, "the opening after a release runs the new build");
+    // The copy kept for no signal is the new build as well.
+    await until(page, async () => {
+      const names = (await caches.keys()).filter((name) => name.startsWith("mesophon-page-")).sort();
+      const kept = names.length && (await (await caches.open(names.at(-1))).match("./transcript.js"));
+      return !!kept && (await kept.text()).includes('transcriptBuild = "new"');
+    });
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await page?.screenshot({ path: path.join(output, `${engineName}-${label}-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    served = null;
+    await context.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+}
+
 // Observe every change of screen through reload, including before the test can query it.
 function watchPairing() {
   window.pairingShown = false;
@@ -9135,7 +9255,7 @@ const flows = {
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow,
 };
 const phoneFlows = {
-  "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow,
+  "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow, release: releaseFlow,
   refused: refusedFlow, "big-board": bigBoardFlow, forget: forgetFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
 };
 const bySize = {
