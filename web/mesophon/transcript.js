@@ -610,8 +610,11 @@ const handStatus = {
 export function TicketHands({ store, ticket }) {
   const hands = store.currentHands(ticket) || [];
   const box = useRef();
-  const visible = hands.filter(h => !ticket?.agent || h.earlier_conversation ||
-    h.session !== ticket.agent.session);
+  // A closed hand has no place here (T-1858, the board's T-1643 rule): a
+  // long-lived crown's earlier conversations piled their closed hands over
+  // the conversation. One answered from this phone keeps its receipt.
+  const visible = hands.filter(h => (!ticket?.agent || h.earlier_conversation ||
+    h.session !== ticket.agent.session) && (!h.closed_by || store.handDraft(ticket, h)));
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;

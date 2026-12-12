@@ -7382,6 +7382,9 @@ a.set-row {
 .output-body:has(.decision-open) { display: flex; flex-direction: column; }
 .output-body:has(.decision-open) #latest { position: static; flex: none; align-self: flex-end; margin: 2px 12px; box-shadow: none; }
 .decision-radios.measure .decision-radio { width: max-content; }
+/* Hands of another session or an earlier conversation (T-1858): each its own
+   entry, apart as the conversation's rows are. */
+.ticket-hands { display: flex; flex-direction: column; gap: 12px; }
 .ticket-hands:empty { display: none; }
 
 /* A setup proposal's plain lines (T-1836): one per change, a new column's

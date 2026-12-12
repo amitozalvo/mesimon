@@ -63019,3 +63019,26 @@ exact note (fails with the note dropped, and when no recipient is found, which r
 its digest and stamp (fails when the page keeps its first read).
 
 **Left.** The fix is a ship of the relay's page. Until then, approve on the Mac.
+## The phone's earlier-conversation hands leave once closed (T-1858, 2026-12-12)
+
+**The person's report** (phone, the crown ticket's Chat): "the raised hand section becomes the whole
+conversation". **Reproduced on main before any change.** The phone's page is the hosted relay's copy
+(`/version`: core `94eb9410`, v0.1.0-beta.27); no Mesophon commit since touched this.
+`TicketHands` (`web/mesophon/transcript.js`) draws every hand of another session or an earlier
+conversation in `.ticket-hands` above the conversation, and that box had no style. A long-lived crown's
+earlier conversations piled every closed hand there, back to back with no gap. Each hand's receipt
+then ran into the next hand's head, and the conversation, `.output`'s 160 px minimum, was left as a
+clipped strip under the pile.
+
+**What changed.** A closed hand stays out of that box, the board's T-1643 rule: one still waiting
+heads it. A hand answered from this phone keeps its receipt (it has a draft). The hands left are
+apart (`gap: 12px`). Daemon unchanged: it still sends the closed hands, and the phone decides what
+to draw.
+
+**Rejected.** Gaps alone: the pile still takes the pane. A height cap with its own scroll would put
+a second scroller over the conversation's own.
+
+- **Checks:** `earlierHandsWalk` in ux.test.js's `decision` flow (closed hands drawn, no gap, chat
+  under 60% of the pane before; green after, reopened and reloaded too, at phone and desktop);
+  the full `node ux.test.js` matrix (154/154); `node --test state.test.js assets.test.js`. Web
+  only: no cargo.

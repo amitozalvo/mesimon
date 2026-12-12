@@ -8578,6 +8578,50 @@ async function longOptionReceiptWalk(context, size) {
   } finally { await page.close(); }
 }
 
+// An earlier conversation's hands (T-1858): the crown's closed hands of its
+// earlier conversation stay off the page (T-1643's rule on the board), so
+// they never pile over the conversation; one still waiting heads it, each
+// hand its own entry, and the conversation keeps the pane.
+async function earlierHandsWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const open = async () => {
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await page.locator('#chat [data-hand="h-last"]').waitFor();
+    await page.locator("#chat .chat-act").waitFor();
+    await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+  };
+  const read = () => page.evaluate(() => {
+    const pane = document.querySelector(".pane-transcript .detail-scroll").getBoundingClientRect();
+    const chat = document.querySelector("#chat").getBoundingClientRect();
+    const hands = [...document.querySelectorAll(".ticket-hands > [data-hand]")];
+    const gaps = hands.slice(1).map((h, i) => Math.round(h.getBoundingClientRect().top - hands[i].getBoundingClientRect().bottom));
+    return { drawn: hands.map(h => h.dataset.hand), separate: gaps.every(g => g >= 8),
+      chat: chat.height >= (pane.height - 1) * 0.6 };
+  });
+  const expected = { drawn: ["h-waiting", "h-waiting-2"], separate: true, chat: true };
+  const why = "an earlier conversation's closed hands stay off the page; its waiting hands head it, apart, under a conversation that keeps the pane";
+  try {
+    await page.goto(origin + "/?swallow");
+    await open();
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-hands-earlier.png"), animations: "disabled" });
+    assert.deepEqual(await read(), expected, why);
+    // Left and opened again, then the page loaded afresh: the same page.
+    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+    else await page.locator("#close-detail").click();
+    await until(page, () => !document.querySelector("#chat")?.getClientRects().length);
+    await open();
+    assert.deepEqual(await read(), expected, why + " (reopened)");
+    await page.reload();
+    await open();
+    assert.deepEqual(await read(), expected, why + " (reloaded)");
+  } finally { await page.close(); }
+}
+
 async function revisedHandDraftWalk(context) {
   const page = await context.newPage();
   try {
@@ -8765,6 +8809,47 @@ async function decisionFlow(browser, engine, size, viewport) {
         t.hand.reason = target.reason + " " + "/Users/person/code/studio/gcp_credentials/backend-monolith.json";
       }
     }
+    // The owner's crown chat (T-1858): closed hands in a row, each with its
+    // receipt, then the crown's act and ordinary rows, two hands still up.
+    if (new URLSearchParams(location.search).has("swallow")) {
+      const at0 = ms - 4 * 3600000, m = n => at0 + n * 60000;
+      const closed = [
+        ["h-merge", "T-1837: merge now with three rare faults left?", "decision", "withdrawn", "agent"],
+        ["h-press", "Press U to load the hand preview and trust dialog fixes", "notice", "acknowledged", "person"],
+        ["h-build", "T-1854: build the fix for the 10-minute \"background\" wait now?", "decision", "delivered", "answered"],
+        ["h-simbly", "Press U on the simbly board only: it loaded before the fix was built", "notice", "acknowledged", "person"],
+      ];
+      const open = [["h-crown", "CROWN.md: the review and doc-rule cuts"], ["h-last", "CROWN.md: the review and doc-rule cuts, second part"]];
+      f.transcript = [];
+      let at = 0;
+      const say = (kind, text, when) => f.transcript.push({ at: at += 10, ms: m(when), kind, text });
+      say("prompt", "Run the queue.", 0);
+      say("reply", "Starting the review batch.", 1);
+      // The closed hands were raised in the crown's earlier conversation:
+      // their calls are in no row of this one.
+      open.forEach(([, reason], i) => {
+        const when = 10 + (closed.length + i) * 20;
+        say("reply", `Pass ${i + 1}: the batch is green so far.`, when - 2);
+        f.transcript.push({ at: at += 10, ms: m(when), kind: "tool", text: "mcp__mesimon__raise_hand" });
+        f.transcript.push({ at, ms: m(when), kind: "reply", text: reason });
+      });
+      say("reply", "T-1857 is finished and its agent is parked; its AGENTS.md change is on main.", 200);
+      say("reply", "T-1856 is still running its extra test runs.", 201);
+      f.acts = [{ ms: m(199), text: "crown parked T-1857 “Apply the review and doc-rule cuts”", cause: "agent" }];
+      t.person_hands = [
+        ...closed.map(([id, reason, kind, status, by], i) => ({ id, reason, kind, status, closed_by: by, closed_ms: m(10 + i * 20 + 5),
+          session: t.agent.session, asker: "claude", ms: m(10 + i * 20), revision: 2, waits: false, action: "", earlier_conversation: true,
+          ...(status === "delivered" && { option: "Build it now (recommended)" }) })),
+        ...open.map(([id, reason], i) => ({ id, reason, kind: "notice", status: "open", waits: true, action: "",
+          session: t.agent.session, asker: "claude", ms: m(10 + (closed.length + i) * 20), revision: 1 })),
+        // Still up from the earlier conversation: answered on the board.
+        ...["h-waiting", "h-waiting-2"].map((id, i) => ({ id, reason: `Earlier ask ${i + 1}: keep the old branch?`, kind: "decision",
+          status: "open", waits: true, action: "", earlier_conversation: true, session: t.agent.session, asker: "claude",
+          ms: m(5 + i), revision: 1 })),
+      ];
+      Object.assign(t.agent, { provider: "claude" });
+      t.hand = { reason: open.at(-1)[1], more: 1 };
+    }
     const recovery = new URLSearchParams(location.search).get("review");
     if (recovery) {
       f.features.push("hand_answers_v2", "hand_recovery_v1");
@@ -8810,6 +8895,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.getByRole("button",{name:"Connect",exact:true}).click();
     const card=page.locator('.ticket[data-id="ticket-0"]:visible').first();
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
     await longPathHandWalk(context, size);
