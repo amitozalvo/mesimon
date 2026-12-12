@@ -63230,3 +63230,14 @@ still pass against their board records, each from waiting revision 2 to open rev
 The mixed-batch test caught a separate ordering failure in the workspace run. Reading the
 clock for each member let the transcript sort a choice before an earlier answer when the
 millisecond changed. All members of one message now share its dispatch time and words key.
+
+### T-1867 follow-up · Mesophon after a clear (2026-12-13)
+
+If the crown seat disappears between opening the editor and sending, the paired writer
+refuses the action before it can record a receipt. The draft survived, but “Answer on the
+board” pointed to a seat that was gone. The connected phone now shows “Asker unavailable”
+on the earlier crown hand when the snapshot has no agent. The write rules stay the same.
+
+The decision fixture follows the question through offline editing, reconnect, wake and
+renewal of the same hand. It also checks the refused send, explicit resend after another
+clear and editing a held answer. A queued receipt alone could not prove any of those paths.

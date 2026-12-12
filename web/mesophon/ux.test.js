@@ -688,7 +688,17 @@ function fixture() {
           if (request.op === "answer_hand") {
             (state.handWrites ||= []).push(request);
             const input = request.input;
-            const hand = state.tickets.find(t => t.id === request.ticket).person_hands.find(h => h.id === input.id);
+            const ticket = state.tickets.find(t => t.id === request.ticket);
+            const hand = ticket.person_hands.find(h => h.id === input.id);
+            // The seat can disappear after hand_detail. The paired writer
+            // refuses an action outside its allowlist before resolving it.
+            if (state.loseCrownSeat) {
+              ticket.agent = null;
+              for (const h of ticket.person_hands) Object.assign(h, {action:"", actions:[]});
+              answer({result:"rejected", message:"Answer on the board"});
+              state.update();
+              return;
+            }
             if (input.text === "/review") {
               answer({result:"rejected", message:"These words would run a provider command. Edit the answer before sending."});
               return;
@@ -8668,24 +8678,133 @@ async function shortDecisionChat(context, size) {
   } finally { await page.close(); }
 }
 
-async function earlierCrownWalk(context) {
-  const page = await context.newPage();
-  page.setDefaultTimeout(6000);
-  try {
-    await page.goto(origin + "/?answer=plain&earlier-crown");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
-    const row = page.locator('.ticket-hands [data-hand="reviewer"]');
-    await row.getByRole("button",{name:"Clarify…"}).click();
-    const question = "was it merged and shipped already?";
-    await row.getByRole("textbox",{name:"Ask codex"}).fill(question);
-    await row.getByRole("button",{name:"Send question"}).click();
-    await row.getByText("Queued",{exact:true}).waitFor();
-    await row.getByText("Waiting for codex to resume.").waitFor();
-    assert.deepEqual(await page.evaluate(()=>fixture.handWrites.map(w=>w.input.text)), [question]);
-  } finally { await page.close(); }
+async function earlierCrownWalk(context, size) {
+  const question = "was it merged and shipped already?";
+  for (const scenario of ["wake", "clear", "no-seat"]) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    try {
+      await page.goto(origin + "/?answer=plain&earlier-crown=" + scenario);
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await column.count()) await column.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      const row = page.locator('.ticket-hands [data-hand="reviewer"]');
+      const button = name => row.getByRole("button", {name, exact:true});
+      const field = row.getByRole("textbox", {name:"Ask codex"});
+      const writes = () => page.evaluate(() => fixture.handWrites || []);
+      const shot = async (name, target = row) => {
+        await target.scrollIntoViewIfNeeded();
+        await page.screenshot({path:path.join(output, size+"-earlier-crown-"+name+".png"), animations:"disabled"});
+      };
+      await button("Clarify…").click();
+      await field.fill(question);
+      if (scenario === "wake") {
+        // Disconnect while editing. A reconnect must never submit the draft.
+        await page.evaluate(() => {
+          fixture.relayDown = true;
+          dispatchEvent(new Event("offline"));
+          for (const socket of fixture.sockets) socket.close();
+        });
+        await page.locator('#shell[data-link="nonet"]').waitFor({state:"attached"});
+        await row.getByText("Your draft", {exact:true}).waitFor();
+        await row.getByText(question, {exact:true}).waitFor();
+        assert.equal(await button("Send question").count(), 0);
+        assert.deepEqual(await writes(), []);
+        await shot("offline");
+        await page.evaluate(() => {
+          fixture.relayDown = false;
+          dispatchEvent(new Event("online"));
+        });
+        await field.waitFor();
+        assert.equal(await field.inputValue(), question);
+        assert.deepEqual(await writes(), []);
+        await shot("reconnected");
+      }
+      await button("Send question").click();
+      if (scenario === "no-seat") {
+        await row.getByText("Your draft", {exact:true}).waitFor();
+        await row.getByText(question, {exact:true}).waitFor();
+        assert.equal(await button("Send question").count(), 0);
+        await row.getByText("Asker unavailable", {exact:true}).waitFor();
+        await shot("no-seat");
+        assert.deepEqual(await page.evaluate(() => {
+          const ticket = fixture.tickets[0], h = ticket.person_hands[1];
+          return [ticket.agent, h.status, h.option, fixture.handWrites.length];
+        }), [null, "open", undefined, 1]);
+        continue;
+      }
+      await row.getByText("Queued", {exact:true}).waitFor();
+      const submitted = await writes();
+      assert.equal(submitted.length, 1);
+      const [initial] = submitted;
+      assert.equal(initial.op, "answer_hand");
+      assert.deepEqual(initial.input, {id:"reviewer", revision:0, kind:"clarify", text:question});
+      if (scenario === "clear") {
+        // The old submission has no receipt. Another clear leaves the
+        // question for review until the person accepts the duplicate risk.
+        await page.evaluate(() => {
+          const h = fixture.tickets[0].person_hands[1];
+          h.status = "sending";
+          fixture.update();
+        });
+        await row.getByText("Sending…", {exact:true}).waitFor();
+        await page.evaluate(() => {
+          const h = fixture.tickets[0].person_hands[1];
+          fixture.conversation = "conversation-c";
+          fixture.transcript = [{at:0, ms:Date.now(), kind:"reply", text:"New conversation."}];
+          h.status = "delivery_unknown";
+          h.review = {action:"resend", previous:fixture.handWrites[0].operation};
+          fixture.reviewDetails = {original:{id:h.id, revision:h.revision, kind:"clarify", text:h.option}};
+          fixture.update();
+        });
+        await page.locator("#chat").getByText("New conversation.", {exact:true}).waitFor();
+        await row.getByText("Delivery unknown", {exact:true}).waitFor();
+        await button("Resend…").click();
+        await row.getByText("These words may reach codex twice.").waitFor();
+        await row.getByText(question, {exact:true}).waitFor();
+        await shot("confirm-resend");
+        await button("Back").click();
+        await button("Resend…").click();
+        assert.deepEqual(await writes(), [initial]);
+        await button("Send again").click();
+        await row.getByText("Queued", {exact:true}).waitFor();
+        await row.getByText(question, {exact:true}).waitFor();
+        const sent = await writes();
+        assert.equal(sent.length, 2);
+        assert.equal(sent[1].op, "reply_hand");
+        assert.equal(sent[1].previous, initial.operation);
+        assert.notEqual(sent[1].operation, initial.operation);
+        assert.deepEqual(sent[1].input, {id:"reviewer", revision:1, kind:"resend", text:"Send again"});
+        await shot("resent");
+        continue;
+      }
+
+      await row.getByText("Waiting for codex to resume.").waitFor();
+      await shot("sleeping");
+      await page.evaluate(() => fixture.wakeCrown());
+      await row.getByText("Waiting for codex", {exact:true}).waitFor();
+      await shot("waiting");
+      await page.evaluate(() => {
+        fixture.wakeCrown(); // Another idle sample must not deliver again.
+        const h = fixture.tickets[0].person_hands[1];
+        Object.assign(h, {reason:"Already shipped in the last release.", status:"open", waits:true,
+          revision:h.revision+1, earlier_conversation:false, actions:["clarify"], option:undefined, ms:Date.now()});
+        fixture.update();
+      });
+      const renewed = page.locator('#chat [data-hand="reviewer"]');
+      await renewed.getByText("Already shipped in the last release.", {exact:true}).waitFor();
+      await renewed.getByRole("button", {name:"Clarify…"}).waitFor();
+      assert.equal(await row.count(), 0);
+      assert.equal(await page.locator('[data-hand="reviewer"]').count(), 1);
+      assert.equal(await page.locator("#chat").getByText(question, {exact:true}).count(), 1);
+      assert.deepEqual(await writes(), [initial]);
+      await shot("renewed", renewed);
+    } catch (error) {
+      await page.screenshot({path:path.join(output, size+"-earlier-crown-"+scenario+"-failure.png")});
+      throw error;
+    } finally { await page.close(); }
+  }
 }
 
 async function ordinaryHandWalk(context, size) {
@@ -9136,6 +9255,10 @@ async function reviewedHandWalk(context, size) {
         await page.screenshot({path:path.join(output,size+"-hand-"+name+".png"), animations:"disabled"});
       };
       const opener = {resend:"Resend…",cancel:"Cancel the undelivered answer",edit:"Edit answer",inspect:"See the target"}[mode] || "Answer";
+      if (mode === "edit") {
+        await page.locator('.ticket-hands [data-hand="reviewer"]').getByText("Answer held", {exact:true}).waitFor();
+        await row.getByText("/review", {exact:true}).waitFor();
+      }
       await button(opener).click();
       if (["forge","step","inspect","clarify-draft"].includes(mode)) {
         await row.locator("code").getByText("71bc".repeat(10), {exact:true}).waitFor();
@@ -9162,9 +9285,11 @@ async function reviewedHandWalk(context, size) {
         continue;
       }
       if (mode === "edit") {
+        await row.getByText("Edit these words before sending.").waitFor();
         const field = row.getByRole("textbox",{name:"Your answer"});
         assert.equal(await field.inputValue(),"/review");
         assert(await button("Send answer").isDisabled());
+        await shot("earlier-crown-held");
         await field.fill("Review the keyboard flow.");
       }
       if (mode === "resend") {
@@ -9198,6 +9323,7 @@ async function reviewedHandWalk(context, size) {
       else await row.getByText("Queued", {exact:true}).waitFor();
       const [write] = await page.evaluate(()=>fixture.handWrites);
       assert.equal(write.op, "reply_hand");
+      if (mode === "edit") assert.equal(write.input.text, "Review the keyboard flow.");
       assert.equal(write.input.kind, ({edit:"answer",step:"done",forge:"answer"})[mode] || mode);
       if (["edit","cancel","resend"].includes(mode)) assert.equal(write.previous,"a376f24d-0617-431d-8ce1-009ba6ee4f4d");
     } finally { await page.close(); }
@@ -9249,8 +9375,20 @@ async function decisionFlow(browser, engine, size, viewport) {
       first.actions = ["answer","clarify"];
       Object.assign(target,{kind,reason,actions:scenario === "step-reply" ? ["done","answer","clarify"] : [...new Set([primary,"clarify"])],action:kind === "plain" ? "lower" : ""});
       if (new URLSearchParams(location.search).has("earlier-crown")) {
-        Object.assign(target,{earlier_conversation:true, action:""});
-        t.agent.state = "sleeping";
+        const road = new URLSearchParams(location.search).get("earlier-crown") || "wake";
+        Object.assign(target,{earlier_conversation:true, action:"", reason:"Build the narrower pointer plan?"});
+        f.features.push("hand_recovery_v1");
+        f.conversation = "conversation-b";
+        f.loseCrownSeat = road === "no-seat";
+        if (road === "wake") t.agent.state = "sleeping";
+        f.wakeCrown = () => {
+          t.agent.state = "idle";
+          if (target.status === "queued") {
+            f.transcript.push({at:f.transcript.at(-1).at+10, ms:Date.now(), kind:"prompt", text:target.option});
+            target.status = "waiting";
+          }
+          f.update();
+        };
       }
       if (kind === "plain") delete target.revision; // Native plain hands begin at the omitted zero revision.
       Object.assign(board,{action:"",actions:[]});
@@ -9397,7 +9535,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await ordinaryHandWalk(context, size);
-    await earlierCrownWalk(context);
+    await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);
     await longOptionReceiptWalk(context, size);
     await revisedHandDraftWalk(context);

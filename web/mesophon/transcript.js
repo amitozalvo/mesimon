@@ -732,6 +732,7 @@ function Decision({ store, ticket, hand }) {
   const urls = current ? [...new Set([detail.context_url, detail.resource_url])].filter(
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
   const held = open && current ? draft.previousDraft : handDraftContent(draft) || draft?.previousDraft;
+  const noAsker = connected && ticket.crown && !ticket.agent && hand.earlier_conversation;
   const reviewLabel = { edit: "Edit answer", resend: "Resend…", cancel: "Cancel the undelivered answer", inspect: "See the target" };
   const proposalControls = !!(hand.setup && !hand.closed_by && store.proposalDecisionConnection(ticket) &&
     store.boardAllows("proposal_decisions_v1") && (hand.can_undo_proposal || hand.undo_busy || hand.can_dismiss_proposal));
@@ -740,7 +741,8 @@ function Decision({ store, ticket, hand }) {
         html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p>${hand.note}</p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
     ${review && !can && !proposalControls && html`<p class="hand-status">Check on the board</p>`}
-    ${!can && !hand.setup && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">Answer on the board</p>`}
+    ${!can && !hand.setup && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">
+      ${noAsker ? handStatus.asker_unavailable : "Answer on the board"}</p>`}
     ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}
     ${draft?.open && held && html`<div class="hand-receipt">
       <span>Your draft</span><p class="hand-words">${held.text}</p>${held.note && html`<p>${held.note}</p>`}${!open && close}</div>`}
