@@ -623,6 +623,7 @@ function fixture() {
             else settle();
           }
           if (request.op === "hand_detail") {
+            (state.detailReads ||= []).push(request.hand);
             const hand=state.tickets.find(t=>t.id===request.ticket)?.person_hands.find(h=>h.id===request.hand);
             if (request.hand_answers_v2 && state.handDetails) {
               const detail = state.handDetails[hand.id];
@@ -8578,6 +8579,21 @@ async function longOptionReceiptWalk(context, size) {
   } finally { await page.close(); }
 }
 
+// Leaving the ticket page: Back or Close where the page has one; beside
+// the list (a tablet), by opening another ticket.
+async function leaveTicket(page) {
+  if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+  else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+  else {
+    const column = page.locator('button.column-tab[data-column="TODO"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="background-0"]:visible').first().click();
+    await until(page, () => document.querySelector("#selection")?.textContent.includes("Recheck the release notes"));
+    return;
+  }
+  await until(page, () => !document.querySelector("#chat")?.getClientRects().length);
+}
+
 // An earlier conversation's hands (T-1858): the crown's closed hands of its
 // earlier conversation stay off the page (T-1643's rule on the board), so
 // they never pile over the conversation; one still waiting heads it, each
@@ -8611,15 +8627,62 @@ async function earlierHandsWalk(context, size) {
     await page.screenshot({ path: path.join(output, size + "-hands-earlier.png"), animations: "disabled" });
     assert.deepEqual(await read(), expected, why);
     // Left and opened again, then the page loaded afresh: the same page.
-    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    else await page.locator("#close-detail").click();
-    await until(page, () => !document.querySelector("#chat")?.getClientRects().length);
+    await leaveTicket(page);
     await open();
     assert.deepEqual(await read(), expected, why + " (reopened)");
     await page.reload();
     await open();
     assert.deepEqual(await read(), expected, why + " (reloaded)");
   } finally { await page.close(); }
+  // The same tab across a /clear: hands answered, peeked at and read in
+  // this conversation never come back once they are an earlier one's.
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(6000);
+  try {
+    await tab.goto(origin + "/?swallow&live");
+    await tab.locator('button[data-mode="board"]:visible').first().click();
+    const column = tab.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    const card = tab.locator('.ticket[data-id="ticket-0"]:visible').first();
+    await card.click();
+    const hand = id => tab.locator(`#chat [data-hand="${id}"]`);
+    // Answered.
+    await hand("h-build").getByRole("button", { name: "Answer", exact: true }).click();
+    await hand("h-build").getByRole("radio", { name: "QA", exact: true }).check();
+    await hand("h-build").getByRole("button", { name: "Send", exact: true }).click();
+    await hand("h-build").getByText("Queued", { exact: true }).waitFor();
+    // Peeked at.
+    await hand("h-merge").getByRole("button", { name: "Answer", exact: true }).click();
+    await hand("h-merge").getByRole("button", { name: "Close", exact: true }).click();
+    // Read as it scrolled into view.
+    await hand("h-simbly").scrollIntoViewIfNeeded();
+    await until(tab, () => fixture.detailReads?.includes("h-simbly"));
+    assert.deepEqual(await tab.evaluate(() => [fixture.decisionWrites.map(w => w.hand), [...new Set(fixture.detailReads)].sort()]),
+      [["h-build"], ["h-build", "h-merge", "h-simbly"]], "the hands were answered, peeked at and read on this tab");
+    // Delivered and withdrawn, then the agent's conversation is cleared.
+    await tab.evaluate(() => {
+      const t = fixture.tickets[0], [merge, , build] = t.person_hands;
+      Object.assign(build, { status: "delivered", closed_by: "answered", closed_ms: Date.now(), revision: build.revision + 1 });
+      Object.assign(merge, { status: "withdrawn", closed_by: "agent", closed_ms: Date.now(), waits: false, action: "", revision: merge.revision + 1 });
+      fixture.update();
+      fixture.conversation = "conversation-b";
+      fixture.transcript = [{ at: 0, ms: Date.now() - 1000, kind: "prompt", text: "Fresh start." },
+        { at: 10, ms: Date.now(), kind: "reply", text: "Cleared and ready." }];
+      for (const h of t.person_hands.slice(0, 4)) h.earlier_conversation = true;
+      fixture.update();
+    });
+    await until(tab, () => document.querySelector("#chat")?.textContent.includes("Cleared and ready."));
+    const drawn = () => tab.evaluate(() => [...document.querySelectorAll(".ticket-hands > [data-hand]")].map(h => h.dataset.hand));
+    assert.deepEqual(await drawn(), ["h-waiting", "h-waiting-2"], "after the /clear, only the earlier hands still up");
+    await leaveTicket(tab);
+    const back = tab.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await back.count()) await back.click();
+    await card.click();
+    await until(tab, () => document.querySelector("#chat")?.textContent.includes("Cleared and ready."));
+    await tab.mouse.move(0, 0);
+    await tab.screenshot({ path: path.join(output, size + "-hands-earlier-cleared.png"), animations: "disabled" });
+    assert.deepEqual(await drawn(), ["h-waiting", "h-waiting-2"], "reopened, none of this tab's hands come back");
+  } finally { await tab.close(); }
 }
 
 async function revisedHandDraftWalk(context) {
@@ -8849,6 +8912,16 @@ async function decisionFlow(browser, engine, size, viewport) {
       ];
       Object.assign(t.agent, { provider: "claude" });
       t.hand = { reason: open.at(-1)[1], more: 1 };
+      // The same hands while this conversation is the current one: two
+      // still up to be answered and peeked at, one closed whose receipt is
+      // read when it scrolls into view.
+      if (new URLSearchParams(location.search).has("live")) {
+        for (const h of t.person_hands.slice(0, closed.length)) h.earlier_conversation = false;
+        const [merge, , build, simbly] = t.person_hands;
+        for (const h of [merge, build]) Object.assign(h, { kind: "decision", status: "open", waits: true,
+          action: "answer_decision", closed_by: undefined, closed_ms: undefined, option: undefined });
+        Object.assign(simbly, { receipt_omitted: true });
+      }
     }
     const recovery = new URLSearchParams(location.search).get("review");
     if (recovery) {

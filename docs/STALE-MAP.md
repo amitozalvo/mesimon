@@ -63031,14 +63031,19 @@ then ran into the next hand's head, and the conversation, `.output`'s 160 px min
 clipped strip under the pile.
 
 **What changed.** A closed hand stays out of that box, the board's T-1643 rule: one still waiting
-heads it. A hand answered from this phone keeps its receipt (it has a draft). The hands left are
-apart (`gap: 12px`). Daemon unchanged: it still sends the closed hands, and the phone decides what
+heads it. A hand the box drew open in this visit stays, receipt and all, until the page is left
+(as the hand bar keeps a lowered stop): a visit-scoped set, cleared where `visitHands` sees a new
+ticket or conversation. The hands left are apart (`gap: 12px`). Daemon unchanged: it still sends the closed hands, and the phone decides what
 to draw.
 
-**Rejected.** Gaps alone: the pile still takes the pane. A height cap with its own scroll would put
+**Rejected.** Keeping a closed hand that has a draft (round 1, HOLD): `handDrafts` outlive a
+/clear and a visit and are filled by peeking, answering and the lazy receipt read, so every hand
+touched in #chat came back once it was an earlier conversation's. Dropping the exception: a hand
+answered or cancelled from the box would vanish on delivery. Gaps alone: the pile still takes the pane. A height cap with its own scroll would put
 a second scroller over the conversation's own.
 
 - **Checks:** `earlierHandsWalk` in ux.test.js's `decision` flow (closed hands drawn, no gap, chat
-  under 60% of the pane before; green after, reopened and reloaded too, at phone and desktop);
+  under 60% of the pane before; green after, reopened and reloaded too, and a same-tab /clear after
+  hands answered, peeked at and read in #chat, red on the draft exception; phone, tablet, desktop);
   the full `node ux.test.js` matrix (154/154); `node --test state.test.js assets.test.js`. Web
   only: no cargo.

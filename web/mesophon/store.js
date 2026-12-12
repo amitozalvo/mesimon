@@ -5018,6 +5018,7 @@ export class Store {
       this.handVisitKey = key;
       this.handVisitEntry = key ? entry : undefined;
       this.handSaid = "";
+      this.ticketHandsSeen = new Set();
     }
     if (!key || !this.live) return;
     const before = entry.handVisit;

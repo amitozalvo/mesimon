@@ -612,9 +612,16 @@ export function TicketHands({ store, ticket }) {
   const box = useRef();
   // A closed hand has no place here (T-1858, the board's T-1643 rule): a
   // long-lived crown's earlier conversations piled their closed hands over
-  // the conversation. One answered from this phone keeps its receipt.
-  const visible = hands.filter(h => (!ticket?.agent || h.earlier_conversation ||
-    h.session !== ticket.agent.session) && (!h.closed_by || store.handDraft(ticket, h)));
+  // the conversation. One drawn here open in this visit stays, receipt and
+  // all, until the page is left, as the hand bar keeps a lowered stop; the
+  // visit's set is cleared where `visitHands` starts a new one.
+  const seen = store.ticketHandsSeen ||= new Set();
+  const visible = hands.filter(h => {
+    if (ticket?.agent && !h.earlier_conversation && h.session === ticket.agent.session) return false;
+    const id = `${ticket.id}/${h.id}`;
+    if (!h.closed_by) seen.add(id);
+    return seen.has(id);
+  });
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;
