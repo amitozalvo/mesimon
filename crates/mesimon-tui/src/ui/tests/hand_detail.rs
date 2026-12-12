@@ -195,8 +195,8 @@ fn reader_words(p: &Page) -> String {
 /// the sheet, its step, the cursor and the words typed.
 #[test]
 fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
-    type Setup = fn(&mut Page);
-    let steps: [(&str, fn() -> Value, Setup); 5] = [
+    type Step = (&'static str, fn() -> Value, fn(&mut Page));
+    let steps: [Step; 5] = [
         ("page", uploaded, |_| {}),
         ("choosing", uploaded, |p| {
             p.enter();

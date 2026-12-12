@@ -692,7 +692,7 @@ mod tests {
         let m = open("/context", CLAUDE).unwrap();
         assert!(!m.tab, "the field holds /context as Tab writes it");
         assert!(!m.keys().contains("tab"), "{}", m.keys());
-        assert_eq!(open("/clear", CLAUDE).unwrap().tab, true, "Tab adds the hint's space");
+        assert!(open("/clear", CLAUDE).unwrap().tab, "Tab adds the hint's space");
         let one = open("/security-review", CLAUDE).unwrap();
         assert_eq!(one.rows.len(), 1);
         assert!(!one.walks && !one.keys().contains('↑'), "{}", one.keys());

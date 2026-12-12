@@ -94,7 +94,7 @@ pub(crate) fn lay(
     let Fold::Open(most) = fold else { return rows };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
-    if total > (most + 1).min(WHY_ROWS).max(1) {
+    if total > (most + 1).clamp(1, WHY_ROWS) {
         why.truncate(most);
         // The cut mark ends words, never a blank between paragraphs.
         while why.last().is_some_and(blank) {

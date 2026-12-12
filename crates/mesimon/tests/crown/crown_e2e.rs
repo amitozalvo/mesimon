@@ -7426,7 +7426,7 @@ fn a_second_fix_forward_names_the_reopens_on_the_train_wake() {
             is_ancestor(&h.repo, &branch, "main")
         });
         wait_until(std::time::Duration::from_secs(10), "the crown hears the landing", || {
-            lines_in(&got, &format!("{key} \"deliver three staged changes\"")).len() >= i + 1
+            lines_in(&got, &format!("{key} \"deliver three staged changes\"")).len() > i
         });
         assert_eq!(c.board().ticket(w).unwrap().work_counts.reopens, i as u32);
         h.one_turn(&mut c, crown);

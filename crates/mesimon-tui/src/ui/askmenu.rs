@@ -26,6 +26,7 @@ type Run = (String, Style);
 /// The list over the field: `x..right` wide, its bottom edge on the row
 /// above `bottom`, no higher than `top`. Nothing when two rows of it do
 /// not fit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     buf: &mut Buffer,
     app: &App,
