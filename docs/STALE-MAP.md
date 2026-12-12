@@ -62888,3 +62888,49 @@ Tests: the measured rows (wrapper and git) through `parse_ps_rows`, the near mis
 Stop with the watcher beside an async hook: the watcher alone releases after the scan, the hook
 alone is counted and holds through its grace. The feed's once-per-sample `async_hook_recovery_held`
 line is filed on its own (it is `server.rs`'s), not changed here.
+
+## Do plan reviews and cold diff reviews earn their cost? (T-1857, 2026-12-12)
+
+Measured on this board's own record, after Anthropic's "Unhobbling agent harnesses" post
+(a reviewer at every step cost 89% more on a toy same-model benchmark with no accuracy gain).
+Every verdict on the three standing seats (Carbon T-1543, Astra T-1493, Fable T-1566) was read
+and each finding traced to main in git. All 208 cited fix commits were split into product source
+and tests/CI/rig/docs by `git show --numstat`. A cross-family stress-test (T-1543 note
+`01M9N70KX681HENBJWXVSXVN06`, TIGHTEN) reshaped the counts. Proposal:
+https://claude.ai/artifact/9re7gMY8abSRKK7CwCkmzc.
+
+**Diff reviews.** 169 seat-ticket chains, 358 numbered blockers. 250 (70%) ended in a
+product-code fix on main, 18 changed only tests, rig, CI or docs, 3 predated the diff, 7 were
+bugs an earlier plan review caused, and 80 were overridden, dropped or refuted (54 on branches
+that never merged, 13 merged over a standing HOLD). By area, the product-fix share was 58%
+(server and state machines), 78% (wire, auth, relay), 76% (TUI) and 20% (mechanical, where 11 of
+15 were test or rig fixes). 100 of 169 chains opened with a HOLD. A HOLD loop added a median of
+about 23 minutes, first HOLD to SHIP.
+
+**Plan reviews.** 40 chains, unshipped ones included, 273 asks. 173 (63%) survive on main after
+subtracting 6 asks that caused a later diff blocker and 2 that deferred scope to a slice never
+built. Of the chains, 29 were net-positive, 5 mixed, 6 shipped nothing (T-1772 S1 took 4 rounds
+and 135 minutes) and none was net-negative. 39 of 40 first verdicts were REVISE or HOLD, so the
+verdict word carries no signal.
+
+**Lanes.** About 59% of chains open with a HOLD whether Planned or Direct. Two or more HOLDs:
+13.5% Planned against 21.5% Direct (stress-test: 11.8% against 20.7%), Fisher p = 0.35.
+Weights: HOLD notes are 50% Carbon, 47% Astra and 3% Fable, 45% fall in the T-1701-and-earlier
+wave, and the top ten chains hold 25%.
+
+**Changed here.** Under a crown, a red test from the batched post-merge suite is rerun alone at
+the batch's merged commit first. The batch is bisected only if it fails alone there. Walking
+every merge first cost up to five recompiles to learn a load flake passes alone, and about half
+of T-1374's measured runs went red on load flakes. The worker gate, the five-merge trigger and
+named reruns stay. CROWN.md's matching edits (one plan-review round, a crown weigh after a second
+HOLD, optional review for mechanical diffs, the resolved T-1760 `/clear` workaround cut) go to
+the person through the crown, since the file is not tracked.
+
+**Refuted.** Dropping plan reviews on internal slices: the joint slice reviews (T-1664 to
+T-1672) are net-positive, with 22 of 24 asks surviving. "Plan review halves HOLD spirals": the
+gap is not significant and rests mostly on Carbon chains. Within Astra it reverses on a small
+sample. "Blockers are 99% real": the crown never downgrades a BLOCKER, so a worker's compliance
+says nothing. Only where each blocker ended counts. T-1806 B1 as a false positive: it was measured
+on agy 1.5.26, and the counter-evidence tested another road on 1.5.27. The instruction-file
+prompt audit found no booster or reasoning-scaffold text, so trimming text that was written for
+older models has no cost case here.

@@ -111,13 +111,14 @@ Choose checks from the behaviour and dependencies changed, and say what each pro
   `core/src/command.rs`, `core/src/mcp.rs`, `core/src/authorize.rs`, a state file's schema,
   `daemon/src/server.rs` outside its tests, the tmux backend or the e2e harness.
   A TUI-, docs- or `ci/`-only diff never needs it.
-  - **With a crown**, merged workers run it only on the crown's ask. When the planned tickets
-    have all landed or five qualifying merges have landed, whichever comes first, the crown
-    asks the last-merged worker to run it once in its own worktree at its merged commit.
-    Rerun each red test alone at each batch ticket's merge commit, in merge order. The first
-    ticket where it fails alone owns it. The crown starts or wakes its worker to fix forward
-    on its own branch and deliver again. Name a test that passes alone throughout as a rerun
-    and leave it.
+  - **With a crown**, merged workers run it only on the crown's ask, never on their merged
+    notice. When the planned tickets have all landed or five qualifying merges have landed,
+    whichever comes first, the crown asks the last-merged worker to run it once
+    (`--no-fail-fast`) in its own worktree at its merged commit. Rerun each red test alone at
+    that commit first. If it passes alone, name the rerun and leave it. If it fails alone,
+    rerun it alone at each batch ticket's merge commit in merge order; the first where it fails
+    alone owns it, and the crown starts or wakes that ticket's worker to fix forward on its own
+    branch and deliver again.
   - **Without a crown**, each qualifying ticket runs it once on its merged notice, in its own
     worktree at its merged commit. Rerun each red test alone. If it fails again, name it, fix
     forward on the same branch and deliver again. If it passes, name the rerun and leave it.
