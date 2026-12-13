@@ -253,11 +253,13 @@ export function withHand(rows, hand, kept) {
 // A closed hand with no call, raised more than the match window before the
 // first held row, is left off (the board's T-1643 rule, T-1866): it is an
 // earlier page's, and joins at its call when that page lands, or an earlier
-// conversation's (a `/clear` keeps the file). Before every row, a day's
-// closed hands stood back to back as the page's head. An open one stays, so
-// it can still be answered or lowered, and so does one `kept` names: seen up
-// while this page showed the ticket, it stays where it stood once lowered,
-// as the board keeps a hand on its visit's list (T-1650).
+// conversation's (a `/clear` keeps the file); with no rows held (reading,
+// away, an error, an empty or thought-only page) every closed one waits.
+// Before every row, a day's closed hands stood back to back as the page's
+// head. An open one stays, so it can still be answered or lowered, and so
+// does one `kept` names: seen up on this visit to the ticket page (the
+// store's `handSeen`), it stays where it stood once lowered, as the board
+// keeps a hand on its visit's list (T-1650).
 const MATCH_BEFORE_MS = 5000;
 const MATCH_AFTER_MS = 120000;
 function withHands(rows, hands, kept) {
@@ -284,7 +286,7 @@ function withHands(rows, hands, kept) {
   const first = out.find((r) => r.ms != null)?.ms;
   sorted.forEach((h, k) => {
     if (taken.has(k)) return;
-    if (h.closed_by && first != null && h.ms + MATCH_BEFORE_MS < first && !kept?.has(h.id)) return;
+    if (h.closed_by && !kept?.has(h.id) && (!rows.length || (first != null && h.ms + MATCH_BEFORE_MS < first))) return;
     let at = out.findIndex((r) => r.ms != null && r.ms > h.ms);
     if (at < 0) at = out.length;
     // Back to its record's first row, never past a board row placed before.
@@ -618,6 +620,13 @@ const handStatus = {
   unsafe_input:"Answer held", not_sent:"Not sent", cancelled:"Cancelled", withdrawn:"Withdrawn",
 };
 const SETTLED = new Set(["delivered", "acknowledged"]);
+// The hands the box over the conversation holds: another session's or an
+// earlier conversation's, still waiting on the person.
+export const boxHands = (hands, ticket) => hands.filter(h => (!ticket?.agent || h.earlier_conversation ||
+  h.session !== ticket.agent.session) && !h.closed_by &&
+  // An applied setup proposal kept open for Undo or Dismiss still waits on
+  // the person, delivered or not.
+  (!SETTLED.has(h.status) || h.can_undo_proposal || h.undo_busy || h.can_dismiss_proposal));
 export function TicketHands({ store, ticket }) {
   const hands = store.currentHands(ticket) || [];
   const box = useRef();
@@ -627,8 +636,7 @@ export function TicketHands({ store, ticket }) {
   // So does one whose answer reached its conversation (T-1866): delivered or
   // acknowledged, it waits on no one, and an earlier conversation never
   // closes it, so days of them stood over the conversation as "Answered".
-  const visible = hands.filter(h => (!ticket?.agent || h.earlier_conversation ||
-    h.session !== ticket.agent.session) && !h.closed_by && !SETTLED.has(h.status));
+  const visible = boxHands(hands, ticket);
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;
@@ -1174,12 +1182,8 @@ export function Chat({ store, entry, agent, tail }) {
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
   const drawn = projected ? hands : store.live ? withVisit(hands, entry?.handVisit) : null;
-  // The hands seen up while this page shows the ticket (T-1866): by the
-  // ticket, not its conversation, so the first page landing keeps them.
-  const seenUp = useRef({ key: undefined, ids: new Set() });
-  if (seenUp.current.key !== entry?.key) seenUp.current = { key: entry?.key, ids: new Set() };
-  for (const h of drawn || []) if (!h.closed_by) seenUp.current.ids.add(h.id);
-  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, seenUp.current.ids))));
+  // The hands seen up on this visit (T-1866, the store's `handSeen`).
+  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, entry?.handSeen))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;

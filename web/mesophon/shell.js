@@ -196,13 +196,13 @@ function About({ store }) {
 
 // The build this page runs (T-1866), as the relay named it when the page
 // opened: its release and core commit. A newer one the relay serves since
-// is offered here when the page could not load it by itself.
-export const buildWords = (build) =>
+// is offered here, and loads only when pressed.
+const buildWords = (build) =>
   build ? [build.version, build.sha.slice(0, 8), build.dirty && "modified", build.kept && "kept copy"].filter(Boolean).join(" · ") : "Unknown";
 function Build({ store }) {
   const newer = store.buildWaiting;
   if (newer)
-    return html`<button id="build" type="button" class="set-row" onClick=${() => store.loadNewer(true)}>
+    return html`<button id="build" type="button" class="set-row" onClick=${() => store.loadNewer()}>
       <span class="set-icon"><${Icon} name="download" size=${16} /></span>
       <span class="set-label">Load the new version<small>This page runs ${buildWords(store.build)}</small></span>
       <span class="set-value">${buildWords(newer)}</span></button>`;

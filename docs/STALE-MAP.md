@@ -63099,7 +63099,7 @@ navigation, not a reload, and even the page's HTML came from the cache.
   304 on revalidation) plus `cargo check -p mesimon-relay --tests`. No daemon code changed, so
   no cargo run here.
 
-## The phone names its build, loads a release on return, and stops two hand piles (T-1866, 2026-12-13)
+## The phone names its build, offers a release, and stops two hand piles (T-1866, 2026-12-13)
 
 **The person's report** (Android, Remote Control, 00:08, three minutes after the relay went live at
 `fbb3f7a5` with `no-cache`): the crown ticket's Chat still showed a pile of closed hands over the
@@ -63125,20 +63125,29 @@ four in the screenshot).
 **What changed.**
 - `withHands` takes the board's T-1643 rule: a closed hand with no call, raised more than the match
   window (5 s) before the first held row, is left off. It joins at its call when its page lands, or
-  was an earlier conversation's. An open one still heads the page, and one seen up while the page
-  shows the ticket stays where it stood once lowered (the board's T-1650 visit rule; `Chat` keeps
-  those ids by the ticket's entry, not the conversation, so the first page landing keeps them; the
-  `hands` flow went red in all six cells without it). No clock: unchanged.
+  was an earlier conversation's. With no rows held at all (reading, away, an error, an empty or
+  thought-only page) every closed one waits. An open one still heads the page, and one seen up on
+  this visit to the ticket page stays where it stood once lowered (the board's T-1650 visit rule;
+  the `hands` flow went red in all six cells without it). That memory is the store's
+  `entry.handSeen`, kept and cleared beside the hand bar's visit in `visitHands`, keyed by the
+  ticket page and not its conversation: a Terminal tab between and the first page landing keep it,
+  and leaving the page (Back, Detail closed, another ticket) forgets it. No clock: unchanged.
 - The earlier-hands box (`TicketHands`) also leaves out a hand whose answer reached it (status
   `delivered` or `acknowledged`) but which was never closed. An earlier conversation never closes
-  it, and T-1788 carried two such from 12-08 as "Answered" over the chat (hunt case 6).
-- **The build.** The page reads `/version` (`no-store`) as it opens and keeps it, plus in
-  localStorage for a page the worker's kept copy opens. Settings → About → Version reads
-  `0.1.0-beta.28 · fbb3f7a5`. Each time the page comes back to the screen it reads it again; a
-  newer build reloads the page at once unless words or a choice are half written (any filled text
-  field, a picked file, an open hand editor or dialog). Then the row turns into "Load the new
-  version", and the page reloads when it is next put away. It never reloads by itself as it opens,
-  so a kept page on a slow network cannot loop. One ask at a time.
+  it, and T-1788 carried two such from 12-08 as "Answered" over the chat (hunt case 6). An applied
+  setup proposal kept open for Undo or Dismiss (`can_undo_proposal`, `undo_busy`,
+  `can_dismiss_proposal`) still waits on the person and stays, delivered or not.
+- **The build.** The page reads `/version` (`no-store`) as it opens and keeps that answer as its
+  build, plus in localStorage for a page the worker's kept copy opens. Settings → About → Version
+  reads `0.1.0-beta.28 · fbb3f7a5`, wrapping at its dots rather than cutting the end at 390 px. Only
+  the opening's answer names the build: when that ask fails, or a kept page has no kept stamp, the
+  row says "Unknown", since any later answer may already be a newer release's. Each time the page
+  comes back to the screen it asks again (a return's ask lets go of one still out from before the
+  phone slept, and none waits past 10 s); a newer build turns the row into "Load the new version",
+  and only a press on it reloads. **The page never reloads by itself** (the person's decision,
+  2026-12-13): fb030821 reloaded on return and when put away, guarded by a `halfWritten` check
+  that Carbon's review showed missed drafts in unmounted tabs, picked pictures and question picks;
+  the check went with the reload.
 - **Daemon unchanged**, as is the relay: `/version` already ships, same-origin under `connect-src 'self'`.
 
 **Not reproduced on main, by reading.** Hunt case 3 (an unmatched or duplicate raise call): one
@@ -63156,14 +63165,27 @@ own), and a mark telling the person which road drew a hand: the build names the 
 the code names the road.
 
 **Reaching the phone** needs the relay ship (`deploy/ship.sh mesimon-relay`). The page already open
-on the phone is beta.27 and has none of this. Closing the app fully, or one reload, brings beta.28
-and then this; after that, every release loads on the page's next return.
+on the phone is beta.27 and has none of this. Closing the app fully, or one reload, brings it;
+after that, Settings offers each release when the page comes back, and a press loads it.
 
 - **Checks:** `crownHandsWalk` (`decision` flow; red on main on both engines at phone and desktop:
-  seven closed hands back to back and the chat under 60% of the pane; green after),
-  `buildStampWalk` (`decision`: the stamp, and the offered newer build with words half written,
-  then its load), `resumedOn` (`release`: held by words, loaded when put away, loaded on return;
-  red on main, where the page never loads), `closed hands older than the held page wait for their
-  page` and `a newer build loads on the page's return, not under half-written words` (state);
-  `node --test state.test.js assets.test.js`; full `node ux.test.js` matrix. WebKit reports the
-  `/version` ask a reload cuts short as a page error; `resumedOn` ignores that one message. Web only: no cargo.
+  seven closed hands back to back and the chat under 60% of the pane; green after; also no closed
+  hand while the conversation is still read, red on fb030821), `buildStampWalk` (`decision`: the
+  stamp, then a release: brought back and put away twice, no load, and the row offers it unclipped),
+  `resumedOn` (`release`, its own profile: the same with no load, then the press loads the new
+  build; red on fb030821, which reloaded on return), `proposal` (an applied proposal turned earlier
+  conversation keeps Undo and Dismiss in the box; red on fb030821), `hands` (a hand lowered on this
+  visit survives Terminal → Chat, and a new visit leaves an earlier page's closed hands to it; red
+  on fb030821); state: `closed hands older than the held page wait for their page`, `the box keeps
+  an applied proposal open for Undo`, `the hands seen up follow the visit to the ticket page`, `a
+  newer build is offered and loads only when asked`, `the build is the opening's or unknown, and a
+  return asks afresh` (each red on fb030821); `node --test state.test.js assets.test.js`; full
+  `node ux.test.js` matrix. The press is `resumedOn`'s alone, in a profile of its own. **Open:** the
+  WebKit phone `scroll` flow's first step (an 80 px scroll just off the end, while the agent writes)
+  read back at the end in one full matrix (the next was green, 156 of 156) and in `scroll,decision` runs at three sizes (that set red
+  3 of 4 with the press in `buildStampWalk`, green 2 of 2 after it moved, and on main 2 of 2). The
+  whole WebKit phone cell passes alone on this branch and on main (33 of 33 each), and `scroll` alone
+  passes, so it shows only under parallel load; an emit landing between the scroll and its scroll
+  event, which `keepAtEnd` then pins to the end, is the suspect, unproven. WebKit reports the
+  `/version` ask a reload cuts short as a page error; `resumedOn` ignores that one message. Web
+  only: no cargo.

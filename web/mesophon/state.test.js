@@ -2256,7 +2256,7 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
 });
 
 // ---- the hand bar (T-1598) ---------------------------------------------------
-import { handSource, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
+import { boxHands, handSource, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
 import { handCounts, needsYou, newHands } from "./board.js";
 import { keepAtEnd } from "./viewport.js";
 
@@ -4943,10 +4943,10 @@ test("a setup hand keeps its mark and revision through the conversation's rows",
   assert.deepEqual(rows.map((r) => [r.id, r.setup, r.revision]), [["p1", true, 2], ["h2", false, 0]]);
 });
 
-// T-1866: the page's build is the relay's as it opened. A newer one read as
-// it comes back loads at once, unless words are half written; then it waits
-// for the page to be put away, or for Settings. Never by itself as it opens.
-test("a newer build loads on the page's return, not under half-written words", (t) => {
+// T-1866: the page's build is the relay's as it opened. A newer one read
+// later is offered, and the page never loads it by itself (the person's
+// decision): only the press in Settings does.
+test("a newer build is offered and loads only when asked", (t) => {
   t.after(() => {
     delete globalThis.document;
     delete globalThis.matchMedia;
@@ -4957,31 +4957,91 @@ test("a newer build loads on the page's return, not under half-written words", (
   globalThis.history = { state: null, pushState() {}, replaceState() {}, back() {} };
   const store = new Store(null);
   t.mock.method(store, "emit", () => {});
-  let reloads = 0, half = false;
+  let reloads = 0;
   store.reload = () => reloads++;
-  store.halfWritten = () => half;
   const stamp = (sha) => ({ core: { sha, version: "0.1.0-beta.28", dirty: false } });
-  store.tookBuild(stamp("fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b"));
-  assert.deepEqual(store.build, { sha: "fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b", version: "0.1.0-beta.28", dirty: false });
+  store.loadNewer();
+  assert.equal(reloads, 0, "nothing newer, nothing to load");
   store.tookBuild(stamp("fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b"), true);
+  assert.deepEqual(store.build, { sha: "fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b", version: "0.1.0-beta.28", dirty: false });
+  store.tookBuild(stamp("fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b"));
   assert.equal(store.buildWaiting, undefined);
-  // Read as a kept page opens: offered, never loaded by itself.
-  store.tookBuild(stamp("1111111111111111111111111111111111111111"));
-  assert.equal(store.buildWaiting?.sha, "1111111111111111111111111111111111111111");
-  assert.equal(reloads, 0);
-  half = true;
-  store.tookBuild(stamp("2222222222222222222222222222222222222222"), true);
-  assert.equal(reloads, 0, "half-written words hold it");
-  store.loadNewer(true);
-  assert.equal(reloads, 1, "asked from Settings, it loads");
-  half = false;
-  store.tookBuild(stamp("2222222222222222222222222222222222222222"), true);
-  assert.equal(reloads, 2, "brought back with nothing written, it loads");
+  store.tookBuild(stamp("2222222222222222222222222222222222222222"));
+  assert.equal(store.buildWaiting?.sha, "2222222222222222222222222222222222222222");
+  // Brought back and put away: the page stays on its build.
+  t.mock.method(store, "foreground", () => {});
+  const asks = t.mock.method(store, "readBuild", () => {});
+  store.visibility();
+  document.hidden = true;
+  store.visibility();
+  assert.equal(asks.mock.callCount(), 1, "asked again on return only");
+  assert.equal(reloads, 0, "the page never loads a newer build by itself");
+  store.loadNewer();
+  assert.equal(reloads, 1, "the press in Settings loads it");
+  // The relay back on the page's own build: nothing offered.
+  store.tookBuild(stamp("fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b"));
+  assert.equal(store.buildWaiting, undefined);
   // A stamp that names no commit changes nothing.
-  store.tookBuild({ core: { sha: null } }, true);
-  store.tookBuild({ core: { sha: "<b>" } }, true);
+  store.tookBuild({ core: { sha: null } });
+  store.tookBuild({ core: { sha: "<b>" } });
   assert.equal(store.build.sha, "fbb3f7a5766d77b7b3b2b320d9bf207bf0eb3c2b");
-  assert.equal(reloads, 2);
+});
+
+// T-1866, Carbon's blocker 4: only the opening's answer names the page's
+// build, and a return's ask is never held behind one still out from before.
+test("the build is the opening's or unknown, and a return asks afresh", async (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+    delete globalThis.history;
+    delete globalThis.fetch;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.history = { state: null, pushState() {}, replaceState() {}, back() {} };
+  const OLD = "0dd0000000000000000000000000000000000001", NEW = "2e40000000000000000000000000000000000002";
+  const asks = [];
+  globalThis.fetch = (url, opts) => new Promise((done, fail) => {
+    asks.push({ done: (sha) => done({ ok: true, json: async () => ({ core: { sha, version: "v", dirty: false } }) }), fail, signal: opts.signal });
+    opts.signal.addEventListener("abort", () => fail(new Error("aborted")));
+  });
+  const store = new Store(null);
+  t.mock.method(store, "emit", () => {});
+  store.reload = () => assert.fail("never by itself");
+  // (ii) The opening's ask fails; a release ships; the return's answer is
+  // not this page's build.
+  let boot = store.readBuild(true);
+  asks[0].fail(new Error("offline"));
+  await boot;
+  let back = store.readBuild();
+  asks[1].done(NEW);
+  await back;
+  assert.equal(store.build, undefined, "a failed opening leaves the build unknown");
+  assert.equal(store.buildWaiting, undefined);
+  // A kept page with no kept stamp: the opening's answer is the relay's,
+  // not the kept copy's.
+  const kept = new Store(null);
+  t.mock.method(kept, "emit", () => {});
+  kept.kept = true;
+  boot = kept.readBuild(true);
+  asks[2].done(NEW);
+  await boot;
+  assert.equal(kept.build, undefined);
+  // (i) An ask still out from before the phone slept: the return asks
+  // afresh, and the dead one's late answer is dropped.
+  const fresh = new Store(null);
+  t.mock.method(fresh, "emit", () => {});
+  boot = fresh.readBuild(true);
+  asks[3].done(OLD);
+  await boot;
+  const asleep = fresh.readBuild();
+  back = fresh.readBuild();
+  assert.equal(asks.length, 6, "the return asked again");
+  assert.equal(asks[4].signal.aborted, true, "the stale ask is let go");
+  asks[5].done(NEW);
+  await Promise.all([asleep, back]);
+  assert.equal(fresh.build.sha, OLD);
+  assert.equal(fresh.buildWaiting?.sha, NEW);
 });
 
 // T-1866, the board's T-1643 rule: a long conversation opens on its tail
@@ -5019,6 +5079,73 @@ test("closed hands older than the held page wait for their page", () => {
   // A conversation with no clock places them as before: last.
   const bare = tail.map(({ ms, ...r }) => r);
   assert.deepEqual(withHand(bare, hands.slice(0, 2)).filter((r) => r.kind === "hand" && r.id).map((r) => r.id), ["old1", "old2"]);
+  // No rows held (reading, away, an error, an empty or thought-only page):
+  // the closed ones wait too, and the open one shows.
+  const none = [
+    { id: "c1", ms: 1000, reason: "Old 1", closed_by: "answered", closed_ms: 2000 },
+    { id: "c2", ms: 3000, reason: "Old 2", closed_by: "agent", closed_ms: 4000 },
+    { id: "up", ms: 5000, reason: "Waiting" },
+  ];
+  assert.deepEqual(withHand([], none).map((r) => r.id), ["up"]);
+  assert.deepEqual(withHand([], none, new Set(["c2"])).map((r) => r.id), ["c2", "up"]);
+});
+
+// T-1866, Carbon's blocker 1: the box drops a delivered or acknowledged hand
+// (an answer that reached its conversation waits on no one), but an applied
+// setup proposal kept open for Undo or Dismiss still waits on the person.
+test("the box keeps an applied proposal open for Undo, and drops other settled hands", () => {
+  const ticket = { agent: { session: "s" } };
+  const hand = (id, more) => ({ id, ms: 1000, reason: id, session: "s", earlier_conversation: true, ...more });
+  const shown = boxHands([
+    hand("01P", { setup: true, kind: "change", status: "delivered", waits: false, can_undo_proposal: true, undo_busy: false, can_dismiss_proposal: true }),
+    hand("busy", { setup: true, status: "delivered", undo_busy: true }),
+    hand("dismiss", { setup: true, status: "delivered", can_dismiss_proposal: true }),
+    hand("told", { status: "delivered" }),
+    hand("seen", { status: "acknowledged" }),
+    hand("open", { status: "waiting", waits: true }),
+    hand("closed", { status: "waiting", closed_by: "agent" }),
+    { id: "mine", ms: 1, reason: "mine", session: "s", status: "waiting" },
+    { id: "other", ms: 1, reason: "other", session: "s2", status: "waiting" },
+  ], ticket).map((h) => h.id);
+  assert.deepEqual(shown, ["01P", "busy", "dismiss", "open", "other"]);
+});
+
+// T-1866, Carbon's blocker 2b: the hands seen up on a visit to the ticket
+// page follow the visit, not the conversation view: a Terminal tab between
+// keeps them, the first page landing (a conversation id) keeps them, and
+// leaving the page (Back, Detail closed) forgets them.
+test("the hands seen up follow the visit to the ticket page", (t) => {
+  const was = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: true });
+  t.after(() => { globalThis.matchMedia = was; });
+  const hands = [{ id: "h1", ms: 1000, reason: "A" }];
+  const card = { id: "t1", key: "T-1", title: "T", agent: { session: "s", state: "idle", hands } };
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true, detailOpen: true, outputView: "chat", active: { pin: { board: "b" } },
+    board: { current: card, mode: "agents" },
+    entry: { key: "k", chat: undefined },
+  });
+  Object.defineProperty(store, "currentTicket", { get: () => card });
+  store.visitHands();
+  assert.deepEqual([...store.entry.handSeen], ["h1"]);
+  // Lowered, on the Terminal tab, then back on Chat with the first page in.
+  hands[0] = { ...hands[0], closed_by: "person", closed_ms: 2000 };
+  store.outputView = "raw";
+  store.visitHands();
+  store.outputView = "chat";
+  store.entry.chat = { conversation: "c1" };
+  store.visitHands();
+  assert.deepEqual([...store.entry.handSeen], ["h1"], "kept across a tab and the first page");
+  // Back to the board while hands come and go, then the ticket again.
+  store.detailOpen = false;
+  store.visitHands();
+  assert.equal(store.entry.handSeen, undefined, "leaving the page forgets them");
+  hands.push({ id: "h2", ms: 3000, reason: "B" });
+  store.visitHands();
+  hands[1] = { ...hands[1], closed_by: "agent", closed_ms: 4000 };
+  store.detailOpen = true;
+  store.visitHands();
+  assert.deepEqual([...store.entry.handSeen], [], "hands up while away from the page are not this visit's");
 });
 
 test("a proposal's sheet is read per hand, again on a new revision, and closes when left", (t) => {

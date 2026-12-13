@@ -42,7 +42,7 @@ const server = http.createServer(async (req, res) => {
       versionAsks++;
       const build = served?.sha ? served : relayBuild;
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify({ core: { sha: build.sha, version: build.version || "0.1.0-fixture", dirty: false } }));
+      res.end(JSON.stringify({ core: { sha: build.sha, version: build.version || "0.1.0-fixture", dirty: build.dirty === true } }));
       return;
     }
     const match = /^(?:vendor\/|fonts\/|icons\/|pkg\/)?[a-z0-9._-]+\.(html|css|js|woff2|webmanifest|png|wasm)$/.exec(name);
@@ -5833,7 +5833,7 @@ async function releaseFlow(browser, engineName) {
   await releaseOn(browser, engineName, false);
   await releaseOn(browser, engineName, true);
   await resumedOn(browser, engineName);
-  console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed; a page held open loads it on its return`);
+  console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed; a page held open offers it and loads it on a press`);
 }
 
 // The page put away and brought back, as a phone's app switcher does: no
@@ -5846,12 +5846,13 @@ const putAway = (page, hidden) => page.evaluate((hidden) => {
 
 // A release reaches a page held open (T-1866). An installed app or a phone's
 // tab is brought back from the background, never opened again, so the
-// worker and the relay's headers never come into it: before this the page
-// ran the build it opened on for as long as it lived. Brought back, it asks
-// the relay's build and loads the newer one; with words half written it
-// waits, and loads when it is put away again. The relay is served as it is
-// since T-1864 (`no-cache`): with Last-Modified alone, Chromium's memory
-// cache hands a reloaded page a module a few seconds old without asking.
+// worker and the relay's headers never come into it: the page runs the
+// build it opened on for as long as it lives. Brought back, it asks the
+// relay's build and offers the newer one in Settings; it never loads it by
+// itself (the person's decision), on return or when put away, and the press
+// on that row does. The relay is served as it is since T-1864 (`no-cache`):
+// with Last-Modified alone, Chromium's memory cache hands a reloaded page a
+// module a few seconds old without asking.
 async function resumedOn(browser, engineName) {
   const profile = await fs.mkdtemp(path.join(output, "resumed-profile-"));
   const context = await browser.browserType().launchPersistentContext(profile, {
@@ -5860,49 +5861,67 @@ async function resumedOn(browser, engineName) {
   await context.addInitScript(fixture);
   const errors = [];
   const page = await context.newPage();
+  page.setDefaultTimeout(8000);
   // WebKit reports the build ask a reload cuts short as a page error.
   page.on("pageerror", (error) => /\/version due to access control checks/.test(String(error)) || errors.push(String(error)));
+  let loads = 0;
+  page.on("load", () => loads++);
   const build = () => page.evaluate(() => globalThis.transcriptBuild);
-  // A page has read the relay's build once it asked for it and was
-  // answered (a page that never asks waits 3 s here, and fails below).
-  const opened = async (asks) => {
-    await until(page, () => !!globalThis.transcriptBuild);
-    for (let t = 0; versionAsks === asks && t < 60; t++) await new Promise((r) => setTimeout(r, 50));
-    await page.waitForTimeout(100);
+  // The relay's build asked and answered since `asks`.
+  const asked = async (asks) => {
+    for (let t = 0; versionAsks === asks && t < 100; t++) await new Promise((r) => setTimeout(r, 50));
+    assert.notEqual(versionAsks, asks, "the page asks the relay's build");
+    await page.waitForTimeout(150);
   };
+  const settings = async () => {
+    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    await page.locator("#build").scrollIntoViewIfNeeded();
+  };
+  const value = () => page.locator("#build .set-value").textContent().then((t) => t.trim());
   const OLD = "0dd0000000000000000000000000000000000001", NEW = "2e40000000000000000000000000000000000002";
   try {
     served = { build: "old", sha: OLD, version: "0.1.0-old", noCache: true, at: Date.now() - 10 * 24 * 60 * 60 * 1000 };
     let asks = versionAsks;
     await page.goto(origin);
-    await opened(asks);
+    await until(page, () => !!globalThis.transcriptBuild);
+    await asked(asks);
     await until(page, async () => !!navigator.serviceWorker.controller);
-    // The release, while the page is open.
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    const opened = loads;
+    // The release, while the page is open; brought back, put away, brought
+    // back again: the page stays on its build.
     served = { build: "new", sha: NEW, version: "0.1.0-new", noCache: true, at: Date.now() - 60 * 1000 };
-    // Words half written: brought back, it stays, and says so nowhere it
-    // would interrupt.
-    await page.getByLabel("Pairing code", { exact: true }).fill("half a code");
-    await putAway(page, true);
-    await putAway(page, false);
-    await page.waitForTimeout(500);
-    assert.equal(await build(), "old", "a page with words half written is not loaded under them");
-    // The words go: put away again, it loads the new build.
-    await page.getByLabel("Pairing code", { exact: true }).fill("");
-    const loaded = page.waitForEvent("load", { timeout: 10000 });
     await putAway(page, true);
     asks = versionAsks;
-    await loaded;
-    await opened(asks);
-    assert.equal(await build(), "new", "put away with nothing half written, it loads the newer build");
-    // Brought back with nothing written: loaded at once.
-    served = { build: "newer", sha: OLD.replace("0dd", "3f5"), version: "0.1.0-newer", noCache: true, at: Date.now() - 30 * 1000 };
-    const again = page.waitForEvent("load", { timeout: 10000 });
     await putAway(page, false);
-    await again;
+    await asked(asks);
+    await putAway(page, true);
+    await page.waitForTimeout(800);
+    await putAway(page, false);
+    await page.waitForTimeout(800);
+    assert.equal(loads, opened, "the page never loads by itself, on return or when put away");
+    assert.equal(await build(), "old");
+    // Settings offers the newer build, and the press loads it.
+    await settings();
+    await until(page, () => document.querySelector("#build")?.textContent.includes("Load the new version"));
+    assert.equal(await value(), "0.1.0-new · 2e400000");
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, `${engineName}-resumed-offered.png`) });
+    const loaded = page.waitForEvent("load", { timeout: 10000 });
+    asks = versionAsks;
+    await page.locator("#build").click();
+    await loaded;
     await until(page, () => !!globalThis.transcriptBuild);
-    await page.locator("#fixture-build").waitFor();
+    await asked(asks);
+    assert.equal(await build(), "new", "the press loads the build the relay serves");
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await settings();
+    await until(page, () => document.querySelector("#build .set-value")?.textContent.trim() === "0.1.0-new · 2e400000");
+    await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, `${engineName}-resumed.png`) });
-    assert.equal(await build(), "newer", "brought back, the page runs the build the relay serves");
     assert.deepEqual(errors, []);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-resumed-failure.png`) }).catch(() => {});
@@ -7789,6 +7808,20 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.match(await row.innerText(), /Dismiss \(ends undo\)/);
     assert.match(await row.innerText(), /Start with QA today/);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-applied.png`) });
+    // After a /clear the applied proposal is an earlier conversation's: the
+    // box over the conversation keeps it while Undo and Dismiss are open,
+    // delivered or not (T-1866).
+    await page.evaluate(() => {
+      fixture.tickets[0].person_hands.find((h) => h.id === "p1").earlier_conversation = true;
+      fixture.update();
+    });
+    await until(page, () => document.querySelector('.ticket-hands [data-hand="p1"]')?.textContent.includes("Undo settings"));
+    assert.match(await page.locator('.ticket-hands [data-hand="p1"]').innerText(), /Dismiss \(ends undo\)/);
+    await page.evaluate(() => {
+      fixture.tickets[0].person_hands.find((h) => h.id === "p1").earlier_conversation = false;
+      fixture.update();
+    });
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Undo settings"));
 
     // Two-proposal Notes union: p1 applied, p2 still live on Board CROWN.md -> Board stays proposed, Global clears!
     await openNotesTab();
@@ -8081,8 +8114,11 @@ async function handsFlow(browser, engineName, size, viewport) {
     await bar.waitFor();
     await page.locator('.ticket-hands [data-hand="former"]').waitFor();
     await page.locator('#chat [data-hand="h4"]').waitFor();
+    // The hand lowered on this visit, raised before the held page, is still
+    // where it stood after the Terminal tab (T-1866).
+    await page.locator('#chat [data-hand="h1"] .chat-hand-closed').waitFor({ timeout: 3000 });
     // Lower the rest, leave and come back: no bar, and every lowered hand
-    // still in the conversation.
+    // whose call is on the held page still in the conversation.
     await page.evaluate(() => {
       for (const h of fixture.tickets[0].agent.hands) if (!h.closed_by) Object.assign(h, { closed_by: "person", closed_ms: Date.now() });
       fixture.tickets[0].hand = undefined;
@@ -8096,6 +8132,9 @@ async function handsFlow(browser, engineName, size, viewport) {
     assert.equal(await bar.count(), 0, "a new visit lists only open hands");
     assert.equal(await composerTop(), baseline, "no hands, no extra height");
     assert(await page.locator('#chat [data-hand="h3"] .chat-hand-closed').count() === 1, "lowered hands stay in the conversation");
+    // A new visit leaves the closed hands raised before the held page to
+    // their own page (T-1866): only the one whose call is here shows.
+    assert.equal(await page.locator('#chat [data-hand="h1"], #chat [data-hand="h2"]').count(), 0, "an earlier page's closed hands wait for it");
     // Two hands, by keyboard: a step that reaches its end hands the focus to
     // the other step, which the same step turned on.
     await page.evaluate(() => {
@@ -8907,11 +8946,26 @@ async function crownHandsWalk(context, size) {
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   try {
+    // While the conversation is still being read, no rows are held: the
+    // closed hands wait for their page, and the waiting one shows (T-1866).
+    await page.addInitScript(() => { window.fixture.transcriptHold = true; });
     await page.goto(origin + "/?crown-hands");
     await page.locator('button[data-mode="board"]:visible').first().click();
     const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await until(page, () => fixture.heldTranscript.length > 0 && !!document.querySelector("#chat"));
+    await page.waitForTimeout(150);
+    const reading = await page.evaluate(() => {
+      const hands = fixture.tickets[0].person_hands;
+      const drawn = [...document.querySelectorAll("#chat [data-hand]")].map((el) => el.dataset.hand);
+      return { closed: drawn.filter((id) => hands.find((h) => h.id === id)?.closed_by).length, open: drawn.length,
+        rows: document.querySelectorAll("#chat .chat-row:not(.chat-hand)").length };
+    });
+    assert.equal(reading.closed, 0, "no closed hands stacked while the conversation is read");
+    assert.equal(reading.rows, 0, "no rows held yet");
+    assert(reading.open > 0, "the waiting hand shows while the conversation is read");
+    await page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Close it fully"));
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
     await page.mouse.move(0, 0);
@@ -8948,15 +9002,18 @@ async function crownHandsWalk(context, size) {
 
 // Which build the page runs (T-1866): Settings' About names the release and
 // core commit the relay's `/version` gave as the page opened. A newer one
-// read on the page's return, with words half written, is offered there and
-// loads when asked.
+// read on the page's return is offered there; the page never loads it by
+// itself (the person's decision), and the row is the press that does (`resumedOn` presses it).
 async function buildStampWalk(context, size) {
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
+  let loads = 0;
+  page.on("load", () => loads++);
   const settings = async () => {
     await page.locator("#settings-mode:visible, #settings:visible").first().click();
     await page.locator("#build").scrollIntoViewIfNeeded();
   };
+  const value = () => page.locator("#build .set-value").textContent().then((t) => t.trim());
   try {
     await page.goto(origin);
     await page.locator('button[data-mode="board"]:visible').first().waitFor();
@@ -8964,30 +9021,29 @@ async function buildStampWalk(context, size) {
     await until(page, () => document.querySelector("#build")?.textContent.includes("f1e2d3c4"));
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, size + "-build.png"), animations: "disabled" });
-    assert.equal((await page.locator("#build .set-value").textContent()).trim(), "0.1.0-fixture · f1e2d3c4");
+    assert.equal(await value(), "0.1.0-fixture · f1e2d3c4");
     await page.locator("#settings-done").click();
-    // Words half written in a ticket's box, then a release while the page
-    // is away: brought back, it stays and offers the new build.
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
-    await page.locator("#prompt").fill("Half a thought");
-    relayBuild = { sha: "a9b8c7d6e5f40000000000000000000000000000", version: "0.1.0-next" };
+    // A release while the page is away: brought back and put away again,
+    // it stays on its build, and Settings offers the new one.
+    const opened = loads;
+    relayBuild = { sha: "a9b8c7d6e5f40000000000000000000000000000", version: "0.1.0-next", dirty: true };
+    const asks = versionAsks;
     await putAway(page, true);
     await putAway(page, false);
-    await leaveTicket(page);
+    for (let t = 0; versionAsks === asks && t < 100; t++) await new Promise((r) => setTimeout(r, 50));
+    await putAway(page, true);
+    await putAway(page, false);
+    await page.waitForTimeout(600);
+    assert.equal(loads, opened, "the page never loads a newer build by itself");
     await settings();
     await until(page, () => document.querySelector("#build")?.textContent.includes("Load the new version"));
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, size + "-build-newer.png"), animations: "disabled" });
-    assert.equal((await page.locator("#build .set-value").textContent()).trim(), "0.1.0-next · a9b8c7d6");
-    const loaded = page.waitForEvent("load", { timeout: 10000 });
-    await page.locator("#build").click();
-    await loaded;
-    await page.locator('button[data-mode="board"]:visible').first().waitFor();
-    await settings();
-    await until(page, () => document.querySelector("#build .set-value")?.textContent.trim() === "0.1.0-next · a9b8c7d6");
+    assert.equal(await value(), "0.1.0-next · a9b8c7d6 · modified");
+    assert(await page.locator("#build").evaluate((n) => n.tagName === "BUTTON"), "the row is the press that loads it");
+    assert(await page.locator("#build .set-value").evaluate((n) => n.scrollWidth <= n.clientWidth), "the build's words are never cut");
+    // The press itself is `resumedOn`'s (the release flow), in a profile of
+    // its own, so this cell's browser loads no page twice.
   } finally {
     relayBuild = { sha: "f1e2d3c4b5a6978877665544332211aabbccddee", version: "0.1.0-fixture" };
     await page.close();

@@ -5022,9 +5022,23 @@ export class Store {
       this.handVisitEntry = key ? entry : undefined;
       this.handSaid = "";
     }
+    // The hands seen up on this visit to the ticket (T-1866), which `Chat`
+    // keeps where they stand once lowered: by the ticket page, not its
+    // conversation, so the first page landing keeps them, and a Terminal
+    // tab between keeps them too. Leaving the page forgets them.
+    const seenKey = open ? entry.key : "";
+    if (seenKey !== this.handSeenKey) {
+      for (const was of [this.handSeenEntry, entry]) if (was) was.handSeen = undefined;
+      this.handSeenKey = seenKey;
+      this.handSeenEntry = seenKey ? entry : undefined;
+    }
+    const projected = open ? this.currentHands(this.currentTicket) : undefined;
+    if (seenKey && this.live) {
+      entry.handSeen ||= new Set();
+      for (const h of projected || handSource(this.currentTicket?.agent)) if (!h.closed_by) entry.handSeen.add(h.id);
+    }
     if (!key || !this.live) return;
     const before = entry.handVisit;
-    const projected = this.currentHands(this.currentTicket);
     entry.handVisit = projected ? projected.filter(h => h.waits) : nextVisit(before, handSource(this.currentTicket?.agent));
     if (entry.handAt && !this.handStops.some(h => h.id === entry.handAt)) {
       const oldIndex = before?.findIndex(h => h.id === entry.handAt) ?? 0;
@@ -5665,38 +5679,41 @@ export class Store {
 
   // ---- lifecycle -------------------------------------------------------------
   // The build this page runs (T-1866): the core commit the relay's
-  // `/version` names, read as the page opens, or for a page the worker's
-  // kept copy opened, the one read when that copy was the relay's. A page
-  // held open in the background, an installed app or a tab on a phone, is
-  // never opened again, so it ran a release's old modules for as long as it
-  // lived. Each time it comes back to the screen it asks again: a newer
-  // build loads at once when nothing is half written (`halfWritten`), else
-  // Settings offers it, and it loads the next time the page is put away.
-  // Never by itself as the page opens: a kept page opened on a slow
-  // network would load again and again.
-  readBuild(resumed) {
+  // `/version` names as the page opens (`boot`), or for a page the worker's
+  // kept copy opened, the one read when that copy was the relay's. A boot
+  // ask that fails leaves it unknown: a later answer may be a newer
+  // release's, so it never names this page's. A page held open in the
+  // background, an installed app or a tab on a phone, is never opened
+  // again, so it runs a release's old modules for as long as it lives. Each
+  // time it comes back to the screen it asks again, and a newer build is
+  // offered in Settings. The page never loads it by itself (the person's
+  // decision): only a press on that row does.
+  readBuild(boot) {
     if (typeof fetch !== "function") return Promise.resolve();
-    // One ask at a time; a return while one is out is that ask's.
-    if (this.buildAsk) {
-      this.buildResumed ||= !!resumed;
-      return this.buildAsk;
+    // A return's ask replaces one still out from before (a phone asleep
+    // mid-ask holds a dead one), and none waits longer than 10 s.
+    const ask = new AbortController();
+    if (!boot) {
+      this.buildAsk?.abort();
+      this.buildAsk = ask;
     }
-    this.buildResumed = !!resumed;
-    return (this.buildAsk = fetch("./version", { cache: "no-store" })
+    const timer = setTimeout(() => ask.abort(), 10000);
+    return fetch("./version", { cache: "no-store", signal: ask.signal })
       .then((r) => (r.ok ? r.json() : undefined))
-      .then((stamp) => {
-        this.buildAsk = undefined;
-        this.tookBuild(stamp, this.buildResumed);
-      })
-      .catch(() => {
-        this.buildAsk = undefined;
-      }));
+      .then((stamp) => (boot || this.buildAsk === ask) && this.tookBuild(stamp, boot))
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        if (this.buildAsk === ask) this.buildAsk = undefined;
+      });
   }
-  tookBuild(stamp, resumed) {
+  tookBuild(stamp, boot) {
     const core = stamp?.core;
     if (typeof core?.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(core.sha)) return;
     const build = { sha: core.sha, version: typeof core.version === "string" ? core.version : "", dirty: core.dirty === true };
     if (!this.build) {
+      // Only the opening's answer names a page the network served.
+      if (!boot || this.kept) return;
       this.build = build;
       try {
         localStorage.setItem(BUILD_KEPT, JSON.stringify(build));
@@ -5705,11 +5722,9 @@ export class Store {
       return;
     }
     const newer = build.sha !== this.build.sha ? build : undefined;
-    if (newer?.sha !== this.buildWaiting?.sha) {
-      this.buildWaiting = newer;
-      this.emit();
-    }
-    if (newer && resumed) this.loadNewer();
+    if (newer?.sha === this.buildWaiting?.sha) return;
+    this.buildWaiting = newer;
+    this.emit();
   }
   // The build a kept page was copied from, as this browser last read it.
   keptBuild() {
@@ -5718,22 +5733,16 @@ export class Store {
       if (typeof build?.sha === "string") this.build = { ...build, kept: true };
     } catch {}
   }
-  // Loads the newer build: asked from Settings, or by itself while the page
-  // holds nothing half written.
-  loadNewer(asked) {
-    if (!this.buildWaiting || (!asked && this.halfWritten())) return;
-    this.reload();
-  }
-  halfWritten() {
-    return false;
+  // The newer build, loaded on the person's press in Settings.
+  loadNewer() {
+    if (this.buildWaiting) this.reload();
   }
   reload() {
     location.reload();
   }
   visibility() {
     this.foreground();
-    if (document.hidden) this.loadNewer();
-    else this.readBuild(true);
+    if (!document.hidden) this.readBuild();
     if (!document.hidden && this.connection) {
       this.live = false;
       // A retry loop already says what it is doing (T-639).

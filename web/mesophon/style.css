@@ -6869,6 +6869,11 @@ button.set-row:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The build's words wrap at their dots rather than lose the end (T-1866). */
+#build .set-value {
+  white-space: normal;
+  text-align: end;
+}
 .set-chev {
   flex: none;
   color: var(--ink4);
