@@ -705,14 +705,12 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
         Change::Raise { asker, conversation, fresh_id, reason } => {
             let reason = words(reason)?;
             let by = author(asker);
-            // Open words still deduplicate. Even identical words cannot
-            // renew a waiting hand from another conversation without its ID.
-            let same = hands.open_hands.iter().position(|h| {
-                h.ask.is_none()
-                    && h.by == by
-                    && h.reason == reason
-                    && (!h.waiting() || h.conversation == conversation)
-            });
+            // The same words open, or a hand waiting on this asker after the
+            // person's question back: that hand, renewed if it waited.
+            let same = hands
+                .open_hands
+                .iter()
+                .position(|h| h.ask.is_none() && h.by == by && h.reason == reason);
             let renew = match same {
                 Some(i) if !hands.open_hands[i].waiting() => None,
                 Some(i) => Some(i),

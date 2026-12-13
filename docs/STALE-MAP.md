@@ -63244,12 +63244,14 @@ clear and editing a held answer. A queued receipt alone could not prove any of t
 
 ### T-1867 · F1 reverted after the no-ID walk (2026-12-13)
 
-Renewing an earlier crown hand requires its ID, which the quoted header carries along
-with the revision. In the receiving conversation a raise without an ID opens a fresh
-hand and leaves the earlier waiting hands alone, even when the plain words match exactly.
+The quoted header carries the hand ID and revision for an explicit renewal. Across a
+clear, the same agent can also renew a waiting plain hand by repeating its exact words
+without an ID. This works on worker and crown tickets. A typed raise without an ID
+cannot take over a waiting plain hand from another conversation.
 
 The walk at b7abc8ea showed why the recipient cannot identify a hand. A decision and a
 plain hand both had questions delivered to the same conversation. Repeating the decision
 without its ID overwrote the plain hand and left the decision waiting. We removed the
-recipient match from `waiting_for` and guarded the separate exact-words match. Renewal
-in the original conversation still works as before.
+recipient match from `waiting_for`. Within the original conversation a typed raise can
+still renew a waiting plain hand. We restored the separate exact-words match after the
+extra guard in 615c151b caused a cleared worker to open a duplicate.

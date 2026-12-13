@@ -184,7 +184,21 @@ fn earlier_crown_plain_hand_renews_by_id_in_the_receiving_conversation() {
 }
 
 #[test]
-fn no_id_raise_in_the_receiving_conversation_leaves_earlier_crown_hands_untouched() {
+fn cleared_worker_raising_identical_plain_words_renews_its_waiting_hand() {
+    with_hand(|d, t, s| {
+        let reason = "Ship to the shop?";
+        let id = plain(d, t, s, reason);
+        assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
+        arrived(d, t, &id);
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        assert_ne!(hand(d, t, &id).conversation, d.hand_recipient(s).unwrap().conversation);
+        assert_eq!(plain(d, t, s, reason), id);
+        assert!(hand(d, t, &id).needs_person());
+    });
+}
+
+#[test]
+fn no_id_raise_can_only_renew_an_earlier_crown_hand_with_identical_plain_words() {
     let decision = || {
         json!({"cmd":"agent_hand","operation":uuid::Uuid::new_v4(),
             "reason":"Rotate the relay key?",
@@ -192,7 +206,14 @@ fn no_id_raise_in_the_receiving_conversation_leaves_earlier_crown_hands_untouche
     };
     let plain = json!({"cmd":"agent_hand","reason":"Plain check: is the tap formula fine?"});
     for earlier in [vec![decision(), plain.clone()], vec![plain.clone()], vec![decision()]] {
-        for raise in [decision(), plain.clone(), json!({"cmd":"agent_hand","reason":"New words"})] {
+        let mut typed_same_words = decision();
+        typed_same_words["reason"] = plain["reason"].clone();
+        for raise in [
+            decision(),
+            typed_same_words,
+            plain.clone(),
+            json!({"cmd":"agent_hand","reason":"New words"}),
+        ] {
             with_hand(|d, t, s| {
                 d.board.crown = Some(t);
                 let mut ids = vec![];
@@ -214,17 +235,24 @@ fn no_id_raise_in_the_receiving_conversation_leaves_earlier_crown_hands_untouche
                     assert_eq!(h.responses.last().unwrap().recipient.as_ref(), Some(&now));
                 }
 
-                let before = d.board.ticket(t).unwrap().person_hands();
+                let mut before = d.board.ticket(t).unwrap().person_hands();
                 let r = call(d, Principal::Agent { session: s }, raise.clone());
-                assert_eq!(r["status"], "opened", "{earlier:?} then {raise}: {r}");
                 let mut after = d.board.ticket(t).unwrap().person_hands();
-                let fresh = after.open_hands.pop().unwrap();
+                let raised = after.open_hands.pop().unwrap();
+                if raise == plain && earlier.contains(&plain) {
+                    assert_eq!(r["status"], "renewed", "{r}");
+                    let i =
+                        before.open_hands.iter().position(|h| plain["reason"] == h.reason).unwrap();
+                    assert_eq!(raised.id, before.open_hands.remove(i).id);
+                } else {
+                    assert_eq!(r["status"], "opened", "{earlier:?} then {raise}: {r}");
+                    assert!(!ids.contains(&raised.id));
+                }
                 assert_eq!(after, before);
-                assert_eq!(r["id"], fresh.id);
-                assert!(!ids.contains(&fresh.id));
-                assert_eq!(fresh.conversation, now.conversation);
-                assert_eq!(fresh.ask.is_some(), raise.get("ask").is_some());
-                assert!(fresh.needs_person());
+                assert_eq!(r["id"], raised.id);
+                assert_eq!(raised.conversation, now.conversation);
+                assert_eq!(raised.ask.is_some(), raise.get("ask").is_some());
+                assert!(raised.needs_person());
             });
         }
     }
