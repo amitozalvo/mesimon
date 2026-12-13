@@ -63241,3 +63241,15 @@ on the earlier crown hand when the snapshot has no agent. The write rules stay t
 The decision fixture follows the question through offline editing, reconnect, wake and
 renewal of the same hand. It also checks the refused send, explicit resend after another
 clear and editing a held answer. A queued receipt alone could not prove any of those paths.
+
+### T-1867 · F1 reverted after the no-ID walk (2026-12-13)
+
+Renewing an earlier crown hand requires its ID, which the quoted header carries along
+with the revision. In the receiving conversation a raise without an ID opens a fresh
+hand and leaves the earlier waiting hands alone, even when the plain words match exactly.
+
+The walk at b7abc8ea showed why the recipient cannot identify a hand. A decision and a
+plain hand both had questions delivered to the same conversation. Repeating the decision
+without its ID overwrote the plain hand and left the decision waiting. We removed the
+recipient match from `waiting_for` and guarded the separate exact-words match. Renewal
+in the original conversation still works as before.

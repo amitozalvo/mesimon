@@ -1,6 +1,6 @@
 //! T-1633: the person's question back about a hand of words alone, at the
 //! writer. It gives the hand to its agent (`waiting`, the card no longer
-//! lit), and the agent's next raise renews it under its id, however made.
+//! lit), and the agent's next raise in that conversation renews it under its id.
 use super::*;
 
 fn clarify(t: ulid::Ulid, id: &str, revision: u64, note: Option<&str>) -> Value {
@@ -152,35 +152,80 @@ fn a_crown_watching_since_the_raise_never_takes_its_renewal() {
 }
 
 #[test]
-fn earlier_crown_plain_hand_renews_with_or_without_id_in_the_receiving_conversation() {
-    for by_id in [true, false] {
-        with_hand(|d, t, s| {
-            d.board.crown = Some(t);
-            let id = plain(d, t, s, "Ship to the shop?");
-            let count = d.board.ticket(t).unwrap().open_hands.len();
-            let first = hand(d, t, &id).conversation.clone();
-            d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
-            let now = d.hand_recipient(s).unwrap();
-            assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
-            let h = hand(d, t, &id);
-            let words = d.hand_answer_words(h, &h.responses[0]);
-            assert!(words.starts_with("From a previous conversation · plain hand"));
-            assert!(words.contains("> Ship to the shop?\n\nThe person asks:\nWhich warehouse?"));
-            arrived(d, t, &id);
-            let r = d.edit_person_hand(
-                &Principal::Agent { session: s },
-                t,
-                Edit::Raise { reason: "North warehouse.", id: by_id.then_some(&id) },
-            );
-            assert!(
-                matches!(&r, Response::AgentHandReceipt { id: renewed, status, .. }
-                if status == "renewed" && renewed == &id),
-                "by_id={by_id}: {r:?}"
-            );
-            assert_eq!(d.board.ticket(t).unwrap().open_hands.len(), count);
-            assert!(hand(d, t, &id).needs_person());
-            assert_eq!(hand(d, t, &id).conversation, now.conversation);
-            assert_eq!(hand(d, t, &id).history[0].conversation, first);
-        });
+fn earlier_crown_plain_hand_renews_by_id_in_the_receiving_conversation() {
+    with_hand(|d, t, s| {
+        d.board.crown = Some(t);
+        let id = plain(d, t, s, "Ship to the shop?");
+        let count = d.board.ticket(t).unwrap().open_hands.len();
+        let first = hand(d, t, &id).conversation.clone();
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let now = d.hand_recipient(s).unwrap();
+        assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
+        let h = hand(d, t, &id);
+        let words = d.hand_answer_words(h, &h.responses[0]);
+        assert!(words.starts_with("From a previous conversation · plain hand"));
+        assert!(words.contains("> Ship to the shop?\n\nThe person asks:\nWhich warehouse?"));
+        arrived(d, t, &id);
+        let r = d.edit_person_hand(
+            &Principal::Agent { session: s },
+            t,
+            Edit::Raise { reason: "North warehouse.", id: Some(&id) },
+        );
+        assert!(
+            matches!(&r, Response::AgentHandReceipt { id: renewed, status, .. }
+            if status == "renewed" && renewed == &id),
+            "{r:?}"
+        );
+        assert_eq!(d.board.ticket(t).unwrap().open_hands.len(), count);
+        assert!(hand(d, t, &id).needs_person());
+        assert_eq!(hand(d, t, &id).conversation, now.conversation);
+        assert_eq!(hand(d, t, &id).history[0].conversation, first);
+    });
+}
+
+#[test]
+fn no_id_raise_in_the_receiving_conversation_leaves_earlier_crown_hands_untouched() {
+    let decision = || {
+        json!({"cmd":"agent_hand","operation":uuid::Uuid::new_v4(),
+            "reason":"Rotate the relay key?",
+            "ask":{"kind":"decision","why":"The key expires soon.","options":["Rotate","Wait"]}})
+    };
+    let plain = json!({"cmd":"agent_hand","reason":"Plain check: is the tap formula fine?"});
+    for earlier in [vec![decision(), plain.clone()], vec![plain.clone()], vec![decision()]] {
+        for raise in [decision(), plain.clone(), json!({"cmd":"agent_hand","reason":"New words"})] {
+            with_hand(|d, t, s| {
+                d.board.crown = Some(t);
+                let mut ids = vec![];
+                for request in &earlier {
+                    let r = call(d, Principal::Agent { session: s }, request.clone());
+                    assert_eq!(r["status"], "opened", "{r}");
+                    ids.push(r["id"].as_str().unwrap().to_owned());
+                }
+                d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+                let now = d.hand_recipient(s).unwrap();
+                for id in &ids {
+                    let h = hand(d, t, id);
+                    assert_ne!(h.conversation, now.conversation);
+                    let question = clarify(t, id, h.revision, None);
+                    let sent = call(d, Principal::Local, question);
+                    assert_eq!(sent["status"], "queued", "{sent}");
+                    arrived(d, t, id);
+                    let h = hand(d, t, id);
+                    assert_eq!(h.responses.last().unwrap().recipient.as_ref(), Some(&now));
+                }
+
+                let before = d.board.ticket(t).unwrap().person_hands();
+                let r = call(d, Principal::Agent { session: s }, raise.clone());
+                assert_eq!(r["status"], "opened", "{earlier:?} then {raise}: {r}");
+                let mut after = d.board.ticket(t).unwrap().person_hands();
+                let fresh = after.open_hands.pop().unwrap();
+                assert_eq!(after, before);
+                assert_eq!(r["id"], fresh.id);
+                assert!(!ids.contains(&fresh.id));
+                assert_eq!(fresh.conversation, now.conversation);
+                assert_eq!(fresh.ask.is_some(), raise.get("ask").is_some());
+                assert!(fresh.needs_person());
+            });
+        }
     }
 }

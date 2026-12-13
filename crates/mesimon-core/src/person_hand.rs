@@ -629,12 +629,7 @@ impl PersonHands {
                     && h.by == by
                     && h.waiting()
                     && !conversation.is_empty()
-                    // A cleared crown can receive an earlier hand's
-                    // question. Its next raise renews that same hand.
-                    && (h.conversation == conversation
-                        || h.responses.last().and_then(|r| r.recipient.as_ref()).is_some_and(|to| {
-                            to.session == asker && to.conversation == conversation
-                        }))
+                    && h.conversation == conversation
             })
             .max_by_key(|&i| {
                 let h = &self.open_hands[i];
@@ -710,12 +705,14 @@ pub fn change(hands: &mut PersonHands, event: Change<'_>, now_ms: u64) -> Result
         Change::Raise { asker, conversation, fresh_id, reason } => {
             let reason = words(reason)?;
             let by = author(asker);
-            // The same words open, or a hand waiting on this asker after the
-            // person's question back: that hand, renewed if it waited.
-            let same = hands
-                .open_hands
-                .iter()
-                .position(|h| h.ask.is_none() && h.by == by && h.reason == reason);
+            // Open words still deduplicate. Even identical words cannot
+            // renew a waiting hand from another conversation without its ID.
+            let same = hands.open_hands.iter().position(|h| {
+                h.ask.is_none()
+                    && h.by == by
+                    && h.reason == reason
+                    && (!h.waiting() || h.conversation == conversation)
+            });
             let renew = match same {
                 Some(i) if !hands.open_hands[i].waiting() => None,
                 Some(i) => Some(i),
