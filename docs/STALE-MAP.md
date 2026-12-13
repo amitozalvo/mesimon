@@ -63289,3 +63289,60 @@ the notice stayed owed and the preview showed the closing tag. Live PH10 on
 Claude Code 2.1.346 with Opus 5.5 on hooks captured one 3,588-byte prompt after
 `/clear`. The board showed `waiting` at revision 2 before the crown renewed the
 same decision at revision 3. Renewal alone could have passed via T-1867.
+## The phone's hands are part of the conversation, as on the ticket page (T-1869, 2026-12-13)
+
+**The person's report** (the crown ticket's Chat at desktop width, beta.28): the hands box over the
+conversation took most of the pane and the conversation started clipped under it — "why is it not
+simply a part of the conversation like in the TUI??". The box (`TicketHands`) held the crown's three
+applied setup proposals still open for Undo (two raised 12-08 in the conversation before the 12-12
+`/clear`, one at 12-12 15:49 in this one) and its open decision (12-09).
+
+**What the ticket page does** (the spec, by reading `transcript::person_hands_of`,
+`place_person_hands` and `ui::ticket`): a conversation shows every hand its *session* raised, from
+every conversation (a `/clear` keeps the session), plus, on the seat holder's, every hand whose asker
+is no longer on the rail. Its own hands pair with their calls; the rest are placed by raise time. A
+closed one older than the first held message is left off (T-1643); an open one older than the page
+heads it. An applied proposal is an open hand: drawn in place with "You approved it · Applied …",
+undone with `u`. With no conversation to hold them, the hands are drawn on their own (T-1650).
+
+**What changed.** No box over the conversation: `Chat` holds every hand of the ticket, placed by
+`withHands` by time; only the conversation's own (`own`: this session, this conversation) pair with
+its calls. Undo, Dismiss, Answer, Clarify and Resend are the same row's controls, now in place.
+`TicketHands` is drawn only with no agent, as the ticket page's hands-only road.
+- T-1858/T-1866 kept: a closed hand older than the held page waits for its page, and so does an
+  answered one that was never closed (`handDone`: delivered or acknowledged, with no Undo or
+  Dismiss open, now read by `withHands` too); with no rows held every such one waits. An earlier
+  conversation's such hand never shows, wherever its clock falls: the host names the conversation,
+  and the walk's fixture dated those hands inside the held page, where time alone placed them.
+- The visit memory (`handSeen`) keeps only the conversation's own once lowered: one answered on this
+  visit and then `/clear`ed came back as a pile with it (`earlierHandsWalk`, red before the `own`
+  guard). It records a hand only while it waits (`handDone`), so an answered earlier hand drawn on
+  the page is never kept by having been drawn.
+- Daemon unchanged: the phone already had every field (`session`, `earlier_conversation`, status,
+  Undo flags).
+
+**Different on purpose.** The phone has no session rail, so another session's hands are the seat's
+conversation's to show (the ticket page shows them in that session's own conversation when it is
+on the rail). With no agent, the phone lists the hands still waiting and no closed ones; the ticket
+page's hands-only road keeps the closed hands of the round still standing (T-1650's `this_round`).
+
+**Open, the crown's to raise.** The crown ticket holds three applied proposals still open for Undo,
+two of them five days old; the ticket page and now the phone both keep them at the conversation's
+head until dismissed.
+
+- **Checks:** state: `the conversation places an earlier conversation's and another session's hands
+  by time`, `with no agent the page lists every hand still waiting`; `decision` flow:
+  `crownHandsWalk` (the real fixture with its three applied proposals open for Undo: the earlier ones
+  and the open decision head the whole conversation, Undo on all three in place, the current one at
+  its call, no box, chat ≥ 85% of the pane), `noAgentHandsWalk` (new), `earlierHandsWalk` and the
+  earlier-conversation proposal now asserting the conversation and no box; TUI:
+  `the_crown_tickets_hands_head_its_conversation` (golden `person_hands/crown_inline_120x40`, the
+  frame the phone was compared with). `node --test state.test.js assets.test.js` (325/325);
+  `cargo ut` (5252 passed). Full `node ux.test.js` matrix twice: the first went red in `decision` at
+  desktop (the earlier-conversation fixture's clocks, above, and a walk that relied on the box making
+  the chat short enough to scroll an earlier page in: it now reads up to the start), then `decision`
+  green on both engines at all three sizes. The second full matrix was green but for the WebKit phone
+  `scroll` S1 step, T-1866's open parallel-load flake. It also failed in the first run. Reruns: `scroll`
+  alone on WebKit phone twice, both green, then the whole WebKit phone cell alone, green. That flow's
+  fixture carries `agent.hands`, a road this change leaves as it was. Web plus one TUI test: no e2e
+  names a changed function.

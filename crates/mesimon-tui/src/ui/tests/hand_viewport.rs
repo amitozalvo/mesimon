@@ -313,6 +313,74 @@ fn closed_asks_older_than_the_conversation_do_not_pile_above_it() {
     }
 }
 
+// T-1869: the crown ticket's shape, the frame the phone's Chat is compared
+// with. Two applied setup proposals still open for Undo and an open
+// decision, raised before the held conversation (an earlier one, before a
+// `/clear`), head it in raise order; the earlier conversation's closed asks
+// stay off; the conversation's own asks stand at their calls.
+#[test]
+fn the_crown_tickets_hands_head_its_conversation() {
+    let mut b = proofs(3);
+    let t = b.ticket_mut(ulid_n(5)).unwrap();
+    let start = t.open_hands[0].at_ms;
+    let by = format!("agent:{}", uuid_n(51));
+    let day = 86_400_000;
+    let applied = |id: &str, reason: &str, at_ms: u64, text: &str| {
+        json!({"id":id,"by":by,"at_ms":at_ms,"reason":reason,"revision":2,"conversation":"earlier",
+            "status":"delivered","ask":{"kind":"change","why":"The crown's setup."},
+            "responses":[{"kind":"applied","revision":1,"operation":uuid_n(9),"position":0,
+                "queued_ms":at_ms + 60_000,"text":text}]})
+    };
+    let earlier: Vec<mesimon_core::person_hand::OpenHand> = serde_json::from_value(json!([
+        applied("p1", "Crown ask 1: notice", start - 3 * day, "Applied 1 of 1.\napplied: board crown instructions"),
+        applied("p2", "Crown ask 2: notice", start - 2 * day, "Applied 4 of 4.\napplied: CROWN WORK agy_mode auto"),
+        {"id":"d3","by":by,"at_ms":start - day,"reason":"Crown ask 3: decision","revision":1,
+            "conversation":"earlier","status":"open",
+            "ask":{"kind":"decision","why":"The pointer plan.","options":["Build it","Wait"]}},
+    ]))
+    .unwrap();
+    for (i, h) in earlier.into_iter().enumerate() {
+        t.open_hands.insert(i, h);
+    }
+    for i in 0..14u64 {
+        let at_ms = start - 3 * day + i * 3_600_000;
+        t.closed_hands.push(mesimon_core::person_hand::ClosedHand {
+            hand: mesimon_core::person_hand::OpenHand {
+                details: Default::default(),
+                id: format!("old-{i}"),
+                reason: format!("Crown ask {}: decision", 10 + i),
+                by: by.clone(),
+                at_ms,
+            },
+            closed_by: mesimon_core::person_hand::ANSWERED.into(),
+            closed_ms: at_ms + 60_000,
+        });
+    }
+    let mut app = app_graphite(b);
+    open_ticket(&mut app);
+    select_open_hand(&mut app, "d3");
+    let held = app.page_transcripts.get(&uuid_n(51)).expect("held");
+    let words: Vec<&str> =
+        held.messages().iter().map(|m| held.text(m).lines().next().unwrap_or("")).collect();
+    assert_eq!(
+        &words[..4],
+        [
+            "Crown ask 1: notice",
+            "Crown ask 2: notice",
+            "Crown ask 3: decision",
+            "Read the accent proof."
+        ],
+        "{words:?}"
+    );
+    assert!(
+        !words.iter().any(|w| w.starts_with("Crown ask 1") && w.ends_with("decision")),
+        "{words:?}"
+    );
+    let frame = lines_of(&cells(&app, 120, 40));
+    assert!(!frame.join("\n").contains("Crown ask 13"), "{}", frame.join("\n"));
+    golden("person_hands/crown_inline_120x40", &frame);
+}
+
 // T-1650: a conversation the page holds is drawn while no reply has been
 // read for it (a handover's first frames, or a trailing thought): the zone
 // does not fall back to the session's hands alone.

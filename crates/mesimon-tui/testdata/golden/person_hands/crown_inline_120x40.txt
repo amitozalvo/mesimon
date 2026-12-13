@@ -1,0 +1,40 @@
+ TICKET (T-5) - Grapheme truncation  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago ∙ description unread
+
+  PREVIEW                                                              { } page preview    NEEDS YOU                 4
+ │ Crown ask 1: notice
+ ╰─▸ You approved it  >1y                                                                  ! Crown ask 1: not~ applied
+     Applied 1 of 1.                                                                       ! Crown ask 2: not~ applied
+     applied: board crown instructions                                                     ! Crown ask 3: decision
+                                                                                           ! Keep the accent?
+ │ ! agy raised a hand  >1y                                                                ! Which width?
+ │ Crown ask 2: notice                                                                     ! Ship the change?
+ ╰─▸ You approved it  >1y
+     Applied 4 of 4.                                                                       SESSIONS                  2
+     applied: CROWN WORK agy_mode auto
+                                                                                          ✓ ᐱ agy                  >1y
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                                    enter answer   ✓ ᐱ agy                  >1y
+ ▎ Crown ask 3: decision                                                                      enter resumes
+ ▎ The pointer plan.
+
+   you  >1y                                                         1 step ∙ raise_hand    NOTES                     1
+ ❯ Read the accent proof.
+                                                                                           ≡ description          you
+   ! agy raised a hand  >1y                                                                N new note
+   Keep the accent?
+
+   agy  >1y
+   Accent proof complete.
+
+   agy  >1y
+   • Accent sample 01
+   • Accent sample 02
+   • Accent sample 03
+   • Accent sample 04                                                                       ▀█ ▄▀▀   █▀
+   • Accent sample 05                                                                       ▄▀▀▀▄▄▄▄▄▀▀▄
+   • Accent sample 06                                                                       ████████████
+   • Accent sample 07                                                                       █▀▀▀█▀▀█▀▀▀█
+   • Accent sample 08                                                                       ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ enter answer ∙ alt+enter ask agent ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                           ? keys

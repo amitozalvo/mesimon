@@ -13,7 +13,7 @@ import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrown
 import { toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
-import { handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
+import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
@@ -5039,7 +5039,9 @@ export class Store {
     const projected = open ? this.currentHands(this.currentTicket) : undefined;
     if (seenKey && this.live) {
       entry.handSeen ||= new Set();
-      for (const h of projected || handSource(this.currentTicket?.agent)) if (!h.closed_by) entry.handSeen.add(h.id);
+      // Seen waiting on the person: an earlier conversation's answered hand
+      // (never closed) is not kept by being drawn (T-1869).
+      for (const h of projected || handSource(this.currentTicket?.agent)) if (!handDone(h)) entry.handSeen.add(h.id);
     }
     if (!key || !this.live) return;
     const before = entry.handVisit;

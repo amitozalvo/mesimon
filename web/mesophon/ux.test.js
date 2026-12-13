@@ -7819,14 +7819,15 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.match(await row.innerText(), /Start with QA today/);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-applied.png`) });
     // After a /clear the applied proposal is an earlier conversation's: the
-    // box over the conversation keeps it while Undo and Dismiss are open,
-    // delivered or not (T-1866).
+    // conversation keeps it while Undo and Dismiss are open, delivered or not
+    // (T-1866), and nothing stands over the conversation (T-1869).
     await page.evaluate(() => {
       fixture.tickets[0].person_hands.find((h) => h.id === "p1").earlier_conversation = true;
       fixture.update();
     });
-    await until(page, () => document.querySelector('.ticket-hands [data-hand="p1"]')?.textContent.includes("Undo settings"));
-    assert.match(await page.locator('.ticket-hands [data-hand="p1"]').innerText(), /Dismiss \(ends undo\)/);
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Undo settings"));
+    assert.match(await page.locator('#chat [data-hand="p1"]').innerText(), /Dismiss \(ends undo\)/);
+    assert.equal(await page.locator(".ticket-hands").count(), 0, "no hands box over the conversation");
     await page.evaluate(() => {
       fixture.tickets[0].person_hands.find((h) => h.id === "p1").earlier_conversation = false;
       fixture.update();
@@ -8122,7 +8123,8 @@ async function handsFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#tab-chat .tab-count-hand").textContent(), "4");
     await page.locator("#tab-chat").click();
     await bar.waitFor();
-    await page.locator('.ticket-hands [data-hand="former"]').waitFor();
+    // Another session's hand is the conversation's to show (T-1869).
+    await page.locator('#chat [data-hand="former"]').waitFor();
     await page.locator('#chat [data-hand="h4"]').waitFor();
     // The hand lowered on this visit, raised before the held page, is still
     // where it stood after the Terminal tab (T-1866).
@@ -8689,7 +8691,9 @@ async function earlierCrownWalk(context, size) {
       const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
       if (await column.count()) await column.click();
       await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
-      const row = page.locator('.ticket-hands [data-hand="reviewer"]');
+      // In the conversation while the seat holds it (T-1869), and on the
+      // page's own list once no agent does.
+      const row = page.locator('[data-hand="reviewer"]');
       const button = name => row.getByRole("button", {name, exact:true});
       const field = row.getByRole("textbox", {name:"Ask codex"});
       const writes = () => page.evaluate(() => fixture.handWrites || []);
@@ -8795,7 +8799,6 @@ async function earlierCrownWalk(context, size) {
       const renewed = page.locator('#chat [data-hand="reviewer"]');
       await renewed.getByText("Already shipped in the last release.", {exact:true}).waitFor();
       await renewed.getByRole("button", {name:"Clarify…"}).waitFor();
-      assert.equal(await row.count(), 0);
       assert.equal(await page.locator('[data-hand="reviewer"]').count(), 1);
       assert.equal(await page.locator("#chat").getByText(question, {exact:true}).count(), 1);
       assert.deepEqual(await writes(), [initial]);
@@ -9001,16 +9004,21 @@ async function earlierHandsWalk(context, size) {
     await page.locator("#chat .chat-act").waitFor();
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
   };
+  // Since T-1869 the earlier conversation's hands are the conversation's:
+  // no box stands over it, and the conversation owns the pane.
   const read = () => page.evaluate(() => {
     const pane = document.querySelector(".pane-transcript .detail-scroll").getBoundingClientRect();
     const chat = document.querySelector("#chat").getBoundingClientRect();
-    const hands = [...document.querySelectorAll(".ticket-hands > [data-hand]")];
+    const earlier = new Set(fixture.tickets[0].person_hands.filter(h => h.earlier_conversation).map(h => h.id));
+    const rows = [...document.querySelectorAll("#chat .chat-rows > [data-row-key]")];
+    const hands = rows.filter(el => earlier.has(el.dataset.hand));
     const gaps = hands.slice(1).map((h, i) => Math.round(h.getBoundingClientRect().top - hands[i].getBoundingClientRect().bottom));
-    return { drawn: hands.map(h => h.dataset.hand), separate: gaps.every(g => g >= 8),
-      chat: chat.height >= (pane.height - 1) * 0.6 };
+    return { drawn: hands.map(h => h.dataset.hand), head: rows.slice(0, hands.length).every(el => earlier.has(el.dataset.hand)),
+      separate: gaps.every(g => g >= 8), box: document.querySelectorAll(".ticket-hands").length,
+      chat: chat.height >= (pane.height - 1) * 0.85 };
   });
-  const expected = { drawn: ["h-waiting", "h-waiting-2"], separate: true, chat: true };
-  const why = "an earlier conversation's closed hands stay off the page; its waiting hands head it, apart, under a conversation that keeps the pane";
+  const expected = { drawn: ["h-waiting", "h-waiting-2"], head: true, separate: true, box: 0, chat: true };
+  const why = "an earlier conversation's closed hands stay off the page; its waiting hands head the conversation, apart, and the conversation owns the pane";
   try {
     await page.goto(origin + "/?swallow");
     await open();
@@ -9046,6 +9054,16 @@ async function earlierHandsWalk(context, size) {
     await hand("h-merge").getByRole("button", { name: "Answer", exact: true }).click();
     await hand("h-merge").getByRole("button", { name: "Close", exact: true }).click();
     // Read as it scrolled into view.
+    // Its page is an earlier one: the conversation owns the pane (T-1869),
+    // so read up to its start first.
+    // A reader's scroll, down then up: the hand the press pinned at the top
+    // lets go, and the top asks for the page before.
+    for (let i = 0; i < 40 && !(await tab.locator("#chat").textContent()).includes("Start of the conversation"); i++) {
+      await tab.locator("#chat").evaluate((n) => { n.scrollTop = 120; });
+      await tab.waitForTimeout(50);
+      await tab.locator("#chat").evaluate((n) => { n.scrollTop = 0; });
+      await tab.waitForTimeout(100);
+    }
     await hand("h-simbly").scrollIntoViewIfNeeded();
     await until(tab, () => fixture.detailReads?.includes("h-simbly"));
     assert.deepEqual(await tab.evaluate(() => [fixture.decisionWrites.map(w => w.hand), [...new Set(fixture.detailReads)].sort()]),
@@ -9063,8 +9081,9 @@ async function earlierHandsWalk(context, size) {
       fixture.update();
     });
     await until(tab, () => document.querySelector("#chat")?.textContent.includes("Cleared and ready."));
-    const drawn = () => tab.evaluate(() => [...document.querySelectorAll(".ticket-hands > [data-hand]")].map(h => h.dataset.hand));
-    assert.deepEqual(await drawn(), ["h-waiting", "h-waiting-2"], "after the /clear, only the earlier hands still up");
+    // Every hand still up heads the new conversation, none of the closed.
+    const drawn = () => tab.evaluate(() => [...document.querySelectorAll("#chat [data-hand], .ticket-hands [data-hand]")].map(h => h.dataset.hand));
+    assert.deepEqual(await drawn(), ["h-waiting", "h-waiting-2", "h-crown", "h-last"], "after the /clear, only the hands still up");
     await leaveTicket(tab);
     const back = tab.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await back.count()) await back.click();
@@ -9072,7 +9091,7 @@ async function earlierHandsWalk(context, size) {
     await until(tab, () => document.querySelector("#chat")?.textContent.includes("Cleared and ready."));
     await tab.mouse.move(0, 0);
     await tab.screenshot({ path: path.join(output, size + "-hands-earlier-cleared.png"), animations: "disabled" });
-    assert.deepEqual(await drawn(), ["h-waiting", "h-waiting-2"], "reopened, none of this tab's hands come back");
+    assert.deepEqual(await drawn(), ["h-waiting", "h-waiting-2", "h-crown", "h-last"], "reopened, none of this tab's hands come back");
   } finally { await tab.close(); }
 }
 
@@ -9109,6 +9128,14 @@ async function crownHandsWalk(context, size) {
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, size + "-crown-hands.png"), animations: "disabled" });
+    // Read up to the start of the conversation: the earlier pages land, and
+    // with them each hand's call.
+    for (let i = 0; i < 40 && !(await page.locator("#chat").textContent()).includes("Start of the conversation"); i++) {
+      await page.locator("#chat").evaluate((n) => { n.scrollTop = 0; n.dispatchEvent(new Event("scroll")); });
+      await page.waitForTimeout(100);
+    }
+    assert((await page.locator("#chat").textContent()).includes("Start of the conversation"), "the whole conversation read");
+    await page.evaluate(async () => { await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
     const read = await page.evaluate(() => {
       const hands = fixture.tickets[0].person_hands;
       const closed = new Set(hands.filter(h => h.closed_by).map(h => h.id));
@@ -9116,26 +9143,75 @@ async function crownHandsWalk(context, size) {
       const drawn = [...document.querySelectorAll("[data-hand]")].map(el => el.dataset.hand);
       // The longest run of closed hands with nothing else between.
       let run = 0, longest = 0;
-      for (const el of document.querySelectorAll("#chat .chat-row, #chat .chat-fold, #chat .chat-act, .ticket-hands > [data-hand]")) {
+      for (const el of document.querySelectorAll("#chat .chat-row, #chat .chat-fold, #chat .chat-act")) {
         run = closed.has(el.dataset.hand) ? run + 1 : 0;
         longest = Math.max(longest, run);
       }
       const pane = document.querySelector(".pane-transcript .detail-scroll").getBoundingClientRect();
       const chat = document.querySelector("#chat").getBoundingClientRect();
+      const rows = [...document.querySelectorAll("#chat .chat-rows > [data-row-key]")];
+      const first = rows.findIndex(el => el.textContent.includes("Run the queue."));
+      const undo = new Set(hands.filter(h => h.can_undo_proposal).map(h => h.id));
       return {
         earlierClosed: drawn.filter(id => closed.has(id) && earlier.has(id)),
-        // Closed, or answered and never closed: nothing left to the person.
-        box: [...document.querySelectorAll(".ticket-hands > [data-hand]")].filter(el => closed.has(el.dataset.hand) ||
-          ["delivered", "acknowledged"].includes(hands.find(h => h.id === el.dataset.hand)?.status)).length,
+        // Answered and never closed, with no Undo: nothing left to the person.
+        settled: drawn.filter(id => !undo.has(id) && ["delivered", "acknowledged"].includes(hands.find(h => h.id === id)?.status) && !closed.has(id)).length,
+        box: document.querySelectorAll(".ticket-hands").length,
+        // The earlier conversation's hands still up head the page, raise
+        // order: two applied proposals and the open decision (T-1869).
+        head: rows.slice(0, first).map(el => hands.find(h => h.id === el.dataset.hand)?.reason || el.className),
+        // Undo stays reachable on every applied proposal, in the conversation.
+        undo: [...undo].filter(id => document.querySelector(`#chat [data-hand="${id}"]`)?.textContent.includes("Undo settings")).length,
         piled: longest > 1,
-        chat: chat.height >= (pane.height - 1) * 0.6,
+        chat: chat.height >= (pane.height - 1) * 0.85,
       };
     });
     // The held page's head, where hands with no call among its rows stand.
     await page.evaluate(() => document.querySelector("#chat [data-hand]")?.scrollIntoView({ block: "start" }));
     await page.screenshot({ path: path.join(output, size + "-crown-hands-head.png"), animations: "disabled" });
-    assert.deepEqual(read, { earlierClosed: [], box: 0, piled: false, chat: true },
-      "the crown's real hands: no earlier conversation's closed hand, no two closed hands back to back, and the conversation keeps the pane");
+    assert.deepEqual(read, { earlierClosed: [], settled: 0, box: 0,
+      head: ["Crown ask 1: notice", "Crown ask 2: notice", "Crown ask 3: decision"], undo: 3, piled: false, chat: true },
+      "the crown's real hands: no earlier conversation's closed hand, its hands still up heading the conversation with Undo, no two closed hands back to back, and the conversation owns the pane");
+    // The open decision and the current conversation's applied proposal at its call.
+    const decision = page.locator('#chat [data-hand="01M9DBHW884WZ0V8MN3VRYAJ5F"]');
+    await decision.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(output, size + "-crown-hands-decision.png"), animations: "disabled" });
+    const call = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#chat .chat-rows > [data-row-key]")];
+      const row = rows.find(el => el.dataset.hand === "01M9N87M7BEKZG91RGR342V5T1");
+      // A hand placed by its time is keyed `…|hand:<id>`; one at its call by its row's place.
+      return !!row && !row.dataset.rowKey.endsWith("|hand:" + row.dataset.hand) && row.textContent.includes("Undo settings");
+    });
+    assert(call, "the current conversation's applied proposal stands at its call");
+  } finally { await page.close(); }
+}
+
+// The crown ticket's hands with no agent seated (T-1869): no conversation
+// holds them, so the page lists them on their own, as the board's ticket page
+// draws a ticket's hands when no conversation on its rail does. Every hand
+// still waiting stands there, Undo kept on each applied proposal, and none
+// that waits on no one.
+async function noAgentHandsWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + "/?crown-hands&no-agent");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await page.locator('.ticket-hands [data-hand="01M9DBHW884WZ0V8MN3VRYAJ5F"]').waitFor();
+    await until(page, () => document.querySelectorAll(".ticket-hands [data-hand]").length === 4 &&
+      [...document.querySelectorAll(".ticket-hands [data-hand]")].filter(el => el.textContent.includes("Undo settings")).length === 3);
+    await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-crown-hands-no-agent.png"), animations: "disabled" });
+    const read = await page.evaluate(() => ({
+      drawn: [...document.querySelectorAll(".ticket-hands [data-hand]")].map(el => fixture.tickets[0].person_hands.find(h => h.id === el.dataset.hand)?.reason),
+      chat: !!document.querySelector("#chat")?.getClientRects().length,
+    }));
+    assert.deepEqual(read, { drawn: ["Crown ask 1: notice", "Crown ask 2: notice", "Crown ask 3: decision", "Crown ask 4: notice"], chat: false },
+      "with no agent, the hands still waiting stand on their own, and nothing closed or answered");
   } finally { await page.close(); }
 }
 
@@ -9256,7 +9332,7 @@ async function reviewedHandWalk(context, size) {
       };
       const opener = {resend:"Resend…",cancel:"Cancel the undelivered answer",edit:"Edit answer",inspect:"See the target"}[mode] || "Answer";
       if (mode === "edit") {
-        await page.locator('.ticket-hands [data-hand="reviewer"]').getByText("Answer held", {exact:true}).waitFor();
+        await page.locator('#chat [data-hand="reviewer"]').getByText("Answer held", {exact:true}).waitFor();
         await row.getByText("/review", {exact:true}).waitFor();
       }
       await button(opener).click();
@@ -9318,8 +9394,8 @@ async function reviewedHandWalk(context, size) {
         await page.evaluate(()=>fixture.settleForge());
       }
       // The cancelled hand is an earlier conversation's: closed, it leaves
-      // the box (T-1858, the board's T-1643 rule).
-      if (mode === "cancel") await until(page, () => !document.querySelector('.ticket-hands [data-hand="reviewer"]'));
+      // the page, raised before its first row (T-1858, the board's T-1643 rule).
+      if (mode === "cancel") await until(page, () => !document.querySelector('[data-hand="reviewer"]'));
       else await row.getByText("Queued", {exact:true}).waitFor();
       const [write] = await page.evaluate(()=>fixture.handWrites);
       assert.equal(write.op, "reply_hand");
@@ -9437,10 +9513,11 @@ async function decisionFlow(browser, engine, size, viewport) {
           ...(status === "delivered" && { option: "Build it now (recommended)" }) })),
         ...open.map(([id, reason], i) => ({ id, reason, kind: "notice", status: "open", waits: true, action: "",
           session: t.agent.session, asker: "claude", ms: m(10 + (closed.length + i) * 20), revision: 1 })),
-        // Still up from the earlier conversation: answered on the board.
+        // Still up from the earlier conversation, raised before this one
+        // began: answered on the board.
         ...["h-waiting", "h-waiting-2"].map((id, i) => ({ id, reason: `Earlier ask ${i + 1}: keep the old branch?`, kind: "decision",
           status: "open", waits: true, action: "", earlier_conversation: true, session: t.agent.session, asker: "claude",
-          ms: m(5 + i), revision: 1 })),
+          ms: m(-3 + i), revision: 1 })),
       ];
       Object.assign(t.agent, { provider: "claude" });
       t.hand = { reason: open.at(-1)[1], more: 1 };
@@ -9462,6 +9539,14 @@ async function decisionFlow(browser, engine, size, viewport) {
       Object.assign(t.agent, { provider: "claude", state: "idle" });
       t.person_hands = real.map(({ conversation, ...h }) => ({ ...h, session: t.agent.session, asker: "claude",
         action: "", waits: !!h.waits, earlier_conversation: conversation === "earlier" }));
+      // Its three open answered hands are applied setup proposals still open
+      // for Undo and Dismiss (the board's `proposals/` holds each one's
+      // applied outcome; the summary copy kept no `setup`), two of them the
+      // earlier conversation's (T-1869).
+      f.features.push("proposal_decisions_v1");
+      for (const h of t.person_hands) if (!h.closed_by && h.status === "delivered")
+        Object.assign(h, { setup: true, kind: "change", can_undo_proposal: true, undo_busy: false, can_dismiss_proposal: true });
+      if (new URLSearchParams(location.search).has("no-agent")) t.agent = null;
       const waiting = t.person_hands.find(h => h.waits);
       t.hand = { reason: waiting.reason, more: 0 };
       // The conversation after the /clear: each of its hands raised by a
@@ -9505,7 +9590,9 @@ async function decisionFlow(browser, engine, size, viewport) {
         options: recovery === "step" ? [] : [grant, "Do not merge"], recommend:"Do not merge" } :
         { original: {id:hand.id,revision:hand.revision,kind:"answer",text:hand.option} };
       f.holdForge = ["forge","step"].includes(recovery);
-      if (["cancel","resend","edit"].includes(recovery)) hand.earlier_conversation = true;
+      // Raised in the conversation before a /clear: before every row of
+      // this one, so the page's head while it waits (T-1869).
+      if (["cancel","resend","edit"].includes(recovery)) Object.assign(hand, { earlier_conversation: true, ms: ms - 120000 });
     }
     const snapshot=f.snapshot.bind(f);
     f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
@@ -9531,6 +9618,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     const card=page.locator('.ticket[data-id="ticket-0"]:visible').first();
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await crownHandsWalk(context, size);
+    await noAgentHandsWalk(context, size);
     await buildStampWalk(context, size);
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);

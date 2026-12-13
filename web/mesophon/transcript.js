@@ -213,8 +213,8 @@ const words = (s) => (s || "").split(/\s+/).filter(Boolean).join(" ");
 // come) is placed by its time: after the last row dated in or before its
 // second, and that row's record; last in a conversation with no clock, and
 // nowhere when every row is later.
-export function withHand(rows, hand, kept) {
-  if (Array.isArray(hand)) return withHands(rows, hand, kept);
+export function withHand(rows, hand, kept, own) {
+  if (Array.isArray(hand)) return withHands(rows, hand, kept, own);
   let newest = -1;
   const out = rows.map((row, i) => {
     if (!isHandReason(rows, i)) return row;
@@ -239,8 +239,20 @@ export function withHand(rows, hand, kept) {
   return out;
 }
 
-// A conversation's own hands from the board (phase 1): `{id, ms, reason}`,
-// with `closed_by` and `closed_ms` once closed. The recorded `raise_hand`
+// A hand that waits on no one: closed, or answered and never closed (status
+// `delivered` or `acknowledged`: an earlier conversation never closes it,
+// T-1866). An applied setup proposal kept open for Undo or Dismiss still
+// waits on the person, delivered or not.
+const SETTLED = new Set(["delivered", "acknowledged"]);
+export const handDone = (h) => !!h.closed_by ||
+  (SETTLED.has(h.status) && !(h.can_undo_proposal || h.undo_busy || h.can_dismiss_proposal));
+
+// A conversation's hands from the board (phase 1): `{id, ms, reason}`,
+// with `closed_by` and `closed_ms` once closed. Its own (`own`, every hand
+// when not given) pair with its calls; the rest (an earlier conversation's,
+// another session's: the ticket page's T-1869 placement, as the board's
+// ticket page draws a session's hands from every conversation and those
+// whose asker is gone) are each placed by its time. The recorded `raise_hand`
 // calls (file order) and the hands (raise order) pair without crossing, by
 // the terminal's rule (`transcript::pair_in_order` and its window): the
 // most pairs, then the least total distance; a board hand from 5 s before
@@ -250,11 +262,12 @@ export function withHand(rows, hand, kept) {
 // board's raise time; a hand with no call is placed by its time, before the
 // first row dated after it (and that row's record), last in a conversation
 // with no clock. A recorded call no board row names is history, down.
-// A closed hand with no call, raised more than the match window before the
-// first held row, is left off (the board's T-1643 rule, T-1866): it is an
-// earlier page's, and joins at its call when that page lands, or an earlier
-// conversation's (a `/clear` keeps the file); with no rows held (reading,
-// away, an error, an empty or thought-only page) every closed one waits.
+// A closed hand with no call (or one `handDone` reads as settled), raised
+// more than the match window before the first held row, is left off (the
+// board's T-1643 rule, T-1866): it is an earlier page's, and joins at its
+// call when that page lands, or an earlier conversation's (a `/clear` keeps
+// the file); with no rows held (reading, away, an error, an empty or
+// thought-only page) every closed one waits.
 // Before every row, a day's closed hands stood back to back as the page's
 // head. An open one stays, so it can still be answered or lowered, and so
 // does one `kept` names: seen up on this visit to the ticket page (the
@@ -262,20 +275,24 @@ export function withHand(rows, hand, kept) {
 // keeps a hand on its visit's list (T-1650).
 const MATCH_BEFORE_MS = 5000;
 const MATCH_AFTER_MS = 120000;
-function withHands(rows, hands, kept) {
+function withHands(rows, hands, kept, own = () => true) {
   const sorted = [...hands].sort((a, b) => a.ms - b.ms || legacyFirst(a.id, b.id));
+  // Only the conversation's own hands are its calls (the board's
+  // `place_person_hands`): another asker's hand never pairs with one.
+  const mine = sorted.flatMap((h, k) => (own(h) ? [k] : []));
   const out = rows.map((row, i) =>
     isHandReason(rows, i) ? { ...row, kind: "hand", up: false, call: true } : row,
   );
   const calls = out.flatMap((row, i) => (row.call ? [i] : []));
-  const near = (c, h) => {
-    const row = out[calls[c]], hand = sorted[h];
+  const near = (c, m) => {
+    const row = out[calls[c]], hand = sorted[mine[m]];
     if (row.ms == null) return words(hand.reason) === words(row.text) ? 0 : null;
     const near = hand.ms + MATCH_BEFORE_MS >= row.ms && hand.ms <= row.ms + MATCH_AFTER_MS;
     return near ? Math.abs(hand.ms - row.ms) : null;
   };
   const taken = new Set();
-  for (const [c, h] of pairInOrder(calls.length, sorted.length, near)) {
+  for (const [c, m] of pairInOrder(calls.length, mine.length, near)) {
+    const h = mine[m];
     out[calls[c]] = handRow(out[calls[c]], sorted[h]);
     // The call's step is the hand's record: it reads the board's time too.
     const step = out[calls[c] - 1];
@@ -286,7 +303,13 @@ function withHands(rows, hands, kept) {
   const first = out.find((r) => r.ms != null)?.ms;
   sorted.forEach((h, k) => {
     if (taken.has(k)) return;
-    if (h.closed_by && !kept?.has(h.id) && (!rows.length || (first != null && h.ms + MATCH_BEFORE_MS < first))) return;
+    // An earlier conversation's hand that waits on no one never shows, where
+    // ever its clock falls (T-1858): the host names the conversation, and a
+    // clock read across a `/clear` may not. The visit's memory keeps the
+    // conversation's own: one answered here and then an earlier
+    // conversation's never comes back.
+    if (handDone(h) && h.earlier_conversation) return;
+    if (handDone(h) && !(kept?.has(h.id) && own(h)) && (!rows.length || (first != null && h.ms + MATCH_BEFORE_MS < first))) return;
     let at = out.findIndex((r) => r.ms != null && r.ms > h.ms);
     if (at < 0) at = out.length;
     // Back to its record's first row, never past a board row placed before.
@@ -619,24 +642,17 @@ const handStatus = {
   delivery_unknown:"Delivery unknown", asker_unavailable:"Asker unavailable", stale:"Target changed",
   unsafe_input:"Answer held", not_sent:"Not sent", cancelled:"Cancelled", withdrawn:"Withdrawn",
 };
-const SETTLED = new Set(["delivered", "acknowledged"]);
-// The hands the box over the conversation holds: another session's or an
-// earlier conversation's, still waiting on the person.
-export const boxHands = (hands, ticket) => hands.filter(h => (!ticket?.agent || h.earlier_conversation ||
-  h.session !== ticket.agent.session) && !h.closed_by &&
-  // An applied setup proposal kept open for Undo or Dismiss still waits on
-  // the person, delivered or not.
-  (!SETTLED.has(h.status) || h.can_undo_proposal || h.undo_busy || h.can_dismiss_proposal));
+// A ticket's hands with no agent to hold them (T-1869): the board's ticket
+// page draws them on their own, as it does where no conversation on the
+// rail holds them. With an agent, every hand is in its conversation
+// (`Chat`), and nothing stands over it.
+// A hand that waits on no one has no place here (T-1858, T-1866): a closed
+// one, answered from here included, or one whose answer reached it.
+export const boxHands = (hands) => hands.filter((h) => !handDone(h));
 export function TicketHands({ store, ticket }) {
   const hands = store.currentHands(ticket) || [];
   const box = useRef();
-  // A closed hand has no place here (T-1858, the board's T-1643 rule): a
-  // long-lived crown's earlier conversations piled their closed hands over
-  // the conversation. It leaves once closed, answered from here included.
-  // So does one whose answer reached its conversation (T-1866): delivered or
-  // acknowledged, it waits on no one, and an earlier conversation never
-  // closes it, so days of them stood over the conversation as "Answered".
-  const visible = boxHands(hands, ticket);
+  const visible = boxHands(hands);
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;
@@ -1059,16 +1075,24 @@ export function Chat({ store, entry, agent, tail }) {
   const busy = ["starting", "working"].includes(agent?.state);
   const ticket = store.currentTicket;
   const projected = store.currentHands(ticket);
-  const hands = projected ? projected.filter(h => !h.earlier_conversation && h.session === agent?.session) : agent?.hands;
+  // The conversation holds every hand of the ticket (T-1869), as the board's
+  // ticket page draws the seat's: its session's from every conversation (a
+  // `/clear` keeps the session), and those of an asker no longer seated (the
+  // phone has no rail, so another session's are the seat's to show too).
+  // Each is placed by its time, and only its own conversation's pair with its
+  // calls; what `withHands` leaves off waits for its page.
+  const own = projected ? (h) => !h.earlier_conversation && h.session === agent?.session : undefined;
+  const hands = projected ? (agent ? projected : []) : agent?.hands;
+  const ownHands = own ? hands.filter(own) : hands;
   // An up proposal's sheet is read as its hand is drawn (T-1573 S4), so the
   // row can say how many changes it holds.
-  const proposals = (hands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
+  const proposals = (ownHands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
   // A computer that comes online later (a seat's other host) reads it too.
   const canRead = !!ticket && store.canReadProposal(ticket);
   const canDecideV1 = !!ticket && !!store.proposalDecisionConnection(ticket);
   useLayoutEffect(() => {
     if (!canRead) return;
-    for (const h of hands || []) if (h.setup && !h.closed_by) store.loadProposal(ticket, h.id);
+    for (const h of ownHands || []) if (h.setup && !h.closed_by) store.loadProposal(ticket, h.id);
   }, [proposals, ticket?.id, canRead, canDecideV1]);
   const ref = useRef();
   const seen = useRef({});
@@ -1185,7 +1209,7 @@ export function Chat({ store, entry, agent, tail }) {
   // Away, the hand the board last said is not known to be up.
   const drawn = projected ? hands : store.live ? withVisit(hands, entry?.handVisit) : null;
   // The hands seen up on this visit (T-1866, the store's `handSeen`).
-  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, entry?.handSeen))));
+  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
@@ -1244,7 +1268,7 @@ export function Chat({ store, entry, agent, tail }) {
       }
       if (item.row?.board) {
         const k = `${chat?.conversation}|hand:${item.row.id || "board"}`;
-        return html`<${Hand} key=${k} rk=${k} row=${item.row} provider=${provider} store=${store} ticket=${ticket} target=${entry?.handTarget} />`;
+        return html`<${Hand} key=${k} rk=${k} row=${item.row} provider=${item.row.summary?.asker || provider} store=${store} ticket=${ticket} target=${entry?.handTarget} />`;
       }
       const key = rowKey(rows, item.i, chat?.conversation);
       if (item.row?.kind === "hand") return html`<${Hand} key=${key} rk=${key} row=${item.row} provider=${provider} store=${store} ticket=${ticket} target=${entry?.handTarget} />`;

@@ -2256,7 +2256,7 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
 });
 
 // ---- the hand bar (T-1598) ---------------------------------------------------
-import { boxHands, handSource, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
+import { boxHands, handDone, handSource, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
 import { handCounts, needsYou, newHands } from "./board.js";
 import { keepAtEnd } from "./viewport.js";
 
@@ -5090,11 +5090,13 @@ test("closed hands older than the held page wait for their page", () => {
   assert.deepEqual(withHand([], none, new Set(["c2"])).map((r) => r.id), ["c2", "up"]);
 });
 
-// T-1866, Carbon's blocker 1: the box drops a delivered or acknowledged hand
+// T-1866, Carbon's blocker 1: the list drops a delivered or acknowledged hand
 // (an answer that reached its conversation waits on no one), but an applied
 // setup proposal kept open for Undo or Dismiss still waits on the person.
+// Since T-1869 the list is the page's with no agent alone: every hand still
+// waiting is drawn there, whoever asked.
 test("the box keeps an applied proposal open for Undo, and drops other settled hands", () => {
-  const ticket = { agent: { session: "s" } };
+  const ticket = {};
   const hand = (id, more) => ({ id, ms: 1000, reason: id, session: "s", earlier_conversation: true, ...more });
   const shown = boxHands([
     hand("01P", { setup: true, kind: "change", status: "delivered", waits: false, can_undo_proposal: true, undo_busy: false, can_dismiss_proposal: true }),
@@ -5107,7 +5109,70 @@ test("the box keeps an applied proposal open for Undo, and drops other settled h
     { id: "mine", ms: 1, reason: "mine", session: "s", status: "waiting" },
     { id: "other", ms: 1, reason: "other", session: "s2", status: "waiting" },
   ], ticket).map((h) => h.id);
-  assert.deepEqual(shown, ["01P", "busy", "dismiss", "open", "other"]);
+  assert.deepEqual(shown, ["01P", "busy", "dismiss", "open", "mine", "other"]);
+});
+
+// T-1869: with an agent, the conversation holds every hand, as the board's
+// ticket page places a session's hands from every conversation by their
+// time (`place_person_hands`). The crown ticket's shape after a /clear: an
+// earlier conversation's applied proposals still open for Undo and its open
+// decision head the page, its closed and answered hands stay off, the
+// current conversation's applied proposal stands at its call, and another
+// session's hand never takes this conversation's call.
+test("the conversation places an earlier conversation's and another session's hands by time", () => {
+  const ms = 10_000_000;
+  const rows = [
+    { at: 10, ms: ms + 1000, kind: "prompt", text: "Run the queue." },
+    { at: 20, ms: ms + 5000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+    { at: 20, ms: ms + 5000, kind: "reply", text: "CROWN.md: review cuts" },
+    { at: 30, ms: ms + 9000, kind: "reply", text: "Two ways to clear it." },
+  ];
+  const undo = { setup: true, status: "delivered", waits: false, can_undo_proposal: true, can_dismiss_proposal: true };
+  const hand = (id, at, more) => ({ id, ms: at, reason: id, session: "crown", ...more });
+  const hands = [
+    hand("closed-earlier", ms - 900_000, { earlier_conversation: true, status: "delivered", closed_by: "answered", closed_ms: ms - 800_000 }),
+    hand("told-earlier", ms - 850_000, { earlier_conversation: true, status: "delivered", waits: false }),
+    hand("undo-earlier", ms - 700_000, { earlier_conversation: true, ...undo }),
+    hand("decide-earlier", ms - 600_000, { earlier_conversation: true, kind: "decision", status: "open", waits: true }),
+    hand("CROWN.md: review cuts", ms + 5000, undo),
+    // Another session's, raised by the same second as the call: placed by
+    // its time, never the call's.
+    hand("other-session", ms + 5000, { session: "worker", status: "open", waits: true }),
+  ];
+  const own = (h) => !h.earlier_conversation && h.session === "crown";
+  const out = withHand(rows, hands, undefined, own);
+  const marks = out.map((r) => (r.kind === "hand" ? `hand:${r.id}${r.board ? "" : "@call"}` : r.text));
+  assert.deepEqual(marks, [
+    "hand:undo-earlier", "hand:decide-earlier",
+    "Run the queue.",
+    "mcp__mesimon__raise_hand", "hand:CROWN.md: review cuts@call",
+    "hand:other-session",
+    "Two ways to clear it.",
+  ]);
+  // Without `own`, the other session's hand would have taken the call.
+  const loose = withHand(rows, hands.filter((h) => h.id !== "CROWN.md: review cuts"));
+  assert.equal(loose.find((r) => r.id === "other-session")?.board, undefined, "the call pairs only with the conversation's own");
+  // A visit's memory keeps the conversation's own hand once lowered, never an
+  // earlier conversation's (answered here, then cleared: T-1858).
+  const lowered = hand("lowered", ms - 60_000, { status: "open", closed_by: "person", closed_ms: ms - 30_000 });
+  const kept = withHand(rows, [...hands, lowered], new Set(["told-earlier", "closed-earlier", "lowered"]), own);
+  assert.deepEqual(kept.filter((r) => r.kind === "hand" && r.board).map((r) => r.id).slice(0, 3), ["undo-earlier", "decide-earlier", "lowered"]);
+  assert.deepEqual([hands.map(handDone)], [[true, true, false, false, false, false]]);
+  // An earlier conversation's closed hand dated inside the held page (a
+  // clock across a /clear) still never shows (T-1858).
+  const inside = hand("inside", ms + 2000, { earlier_conversation: true, status: "delivered", closed_by: "answered", closed_ms: ms + 3000 });
+  assert(!withHand(rows, [inside], new Set(["inside"]), own).some((r) => r.id === "inside"));
+});
+
+// T-1869, no agent: the hands stand on their own, none waiting on no one.
+test("with no agent the page lists every hand still waiting", () => {
+  const shown = boxHands([
+    { id: "earlier", ms: 1, session: "gone", earlier_conversation: true, status: "open", waits: true },
+    { id: "undo", ms: 2, session: "gone", setup: true, status: "delivered", can_undo_proposal: true },
+    { id: "answered", ms: 3, session: "gone", status: "delivered" },
+    { id: "closed", ms: 4, session: "gone", closed_by: "person" },
+  ]).map((h) => h.id);
+  assert.deepEqual(shown, ["earlier", "undo"]);
 });
 
 // T-1866, Carbon's blocker 2b: the hands seen up on a visit to the ticket
