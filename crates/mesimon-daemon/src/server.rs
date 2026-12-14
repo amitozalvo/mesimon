@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use mesimon_backend_tmux::TmuxBackend;
+use mesimon_core::adopt::pasted_content;
 use mesimon_core::attention::{self, Change, EndKind, Machine, Signal, StartSource};
 use mesimon_core::board::{
     agent_fail_word, agent_reason_word, agent_state_word, foreground_of, sanitize_tag,
@@ -3518,15 +3519,6 @@ fn sent_word(text: &str) -> &'static str {
     } else {
         "command_sent"
     }
-}
-
-/// The body of Claude's multiline bracketed-paste envelope. Keep its bytes intact.
-fn pasted_content(text: &str) -> Option<&str> {
-    let (tag, body) = text.split_once('\n')?;
-    if tag == "<pasted_content>" || tag.starts_with("<pasted_content ") {
-        return body.strip_suffix("\n</pasted_content>");
-    }
-    None
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

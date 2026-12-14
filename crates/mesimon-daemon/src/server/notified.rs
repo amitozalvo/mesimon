@@ -237,6 +237,23 @@ fn each_template_follows_its_authors_hand_rule() {
 }
 
 #[test]
+fn long_paste_confirms_the_owed_notice_and_its_board_receipt() {
+    with_seat("paste", SessionState::Running, |d, ticket, sid| {
+        let words = "  The change was merged.\n".repeat(100);
+        let sent = Parked { text: words.clone(), brief: false, title: false };
+        d.paste_entered(sid, ticket, &words, Ack::BACKGROUND_TASK, Some(sent), true);
+        d.owed.get_mut(&sid).unwrap().notice = true;
+        let prompt =
+            format!("\n\n<pasted_content id=\"19e3\">\n{words}\n</pasted_content id=\"19e3\">\n");
+        d.on_hook(prompt_frame(sid, Road::Hooks, &prompt));
+        assert!(!d.owed.contains_key(&sid));
+        assert!(d.notice_turns.contains(&sid));
+        assert!(d.board.session(sid).unwrap().board_prompts.is_empty());
+        assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 0);
+    });
+}
+
+#[test]
 fn a_person_can_answer_before_the_board_prompt_is_heard() {
     with_seat("ahead", SessionState::Running, |d, ticket, sid| {
         d.paste_entered(sid, ticket, "board news", Ack::CROWN_WAKE, None, true);

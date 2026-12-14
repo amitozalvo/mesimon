@@ -63269,3 +63269,23 @@ waiting only while validating and saving that edit. A refusal leaves the saved h
 unchanged. No automatic resend or change to delivery evidence follows from an unknown
 receipt. Tests reload the stored shape and exercise both edits, a later clear, loss of
 the crown, stale revisions, unsent questions and final answers.
+
+## Long Claude pastes confirm delivery (T-1870, 2026-12-14)
+
+Claude Code 2.1.346 sent the prompt hook for the earlier hand 41 ms after dispatch.
+The old matcher missed the blank lines before the paste, the id on the closing tag
+and the final newline. The question arrived once and the board lost its receipt.
+
+Hand answers, board prompts, owed words and transcript previews now share the paste
+reader in `adopt`. It accepts both forms and keeps the body byte for byte. Trimming
+the body would let a different prompt confirm an indented quote. A crown ask has
+its own comparison in `ack_edge`, so fixing board prompt attribution alone still
+left it at `sent`. It now accepts an exact Claude paste too. A held mod submit
+still waits for its frame. The routing and edit rules from T-1867 are unchanged.
+
+Before the fix, the hooks fixture recorded the entire earlier-hand question in
+the pane but timed out waiting for confirmation. The long ask stayed `sent`,
+the notice stayed owed and the preview showed the closing tag. Live PH10 on
+Claude Code 2.1.346 with Opus 5.5 on hooks captured one 3,588-byte prompt after
+`/clear`. The board showed `waiting` at revision 2 before the crown renewed the
+same decision at revision 3. Renewal alone could have passed via T-1867.

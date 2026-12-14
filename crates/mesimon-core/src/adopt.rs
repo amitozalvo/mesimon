@@ -658,9 +658,38 @@ fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     Some(rest.split(&format!("</{tag}>")).next().unwrap_or(rest).trim())
 }
 
-/// `text` without the `<pasted_content id=…>` and `</pasted_content>` lines
-/// Claude Code wraps a pasted block in (2.1.287, T-588), and without the
-/// blank lines it leaves under the opening one. The tags are the harness's,
+const PASTED_TAG: &str = "<pasted_content";
+const PASTED_END: &str = "</pasted_content";
+
+/// Claude Code 2.1.346 puts the paste id on both tags. Older versions
+/// leave the closing tag bare. Each tag occupies a whole line.
+fn paste_tag(line: &str, prefix: &str) -> bool {
+    let Some(attrs) = line.strip_prefix(prefix).and_then(|s| s.strip_suffix('>')) else {
+        return false;
+    };
+    attrs.is_empty() || (attrs.starts_with(' ') && !attrs.contains(['<', '>']))
+}
+
+/// A receipt must cover the whole prompt. Skip only the blank lines before
+/// the opening tag and one optional newline after the close, never body bytes.
+pub fn pasted_content(mut text: &str) -> Option<&str> {
+    loop {
+        let (line, rest) = text.split_once('\n')?;
+        if line.trim().is_empty() {
+            text = rest;
+            continue;
+        }
+        if !paste_tag(line, PASTED_TAG) {
+            return None;
+        }
+        let (body, end) = rest.strip_suffix('\n').unwrap_or(rest).rsplit_once('\n')?;
+        return paste_tag(end, PASTED_END).then_some(body);
+    }
+}
+
+/// `text` without the opening and closing `pasted_content` lines
+/// Claude Code wraps a pasted block in (2.1.287, T-588). A brief under a
+/// title also loses its leading blank lines. The tags are the harness's,
 /// not the person's: a launch's brief is a title over a paste, and on a card
 /// the opening tag took a third of the two rows before a word of the brief
 /// (T-893). Only a tag on a line of its own is the wrapper.
@@ -668,19 +697,24 @@ fn unwrap_pasted(text: &str) -> String {
     if !text.contains(PASTED_TAG) {
         return text.to_string();
     }
-    let is_open = |t: &str| {
-        t.strip_prefix(PASTED_TAG)
-            .is_some_and(|rest| rest.ends_with('>') && rest.starts_with([' ', '>']))
-    };
+    if let Some(body) = pasted_content(text) {
+        // Two separate pastes can also start and end with tags. Leave
+        // those to the line reader so neither inner tag reaches the page.
+        let mut lines = body.lines();
+        if !lines.any(|l| paste_tag(l, PASTED_END)) || !lines.any(|l| paste_tag(l, PASTED_TAG)) {
+            return body.to_string();
+        }
+    }
+    // A typed title can also precede a pasted brief.
     let mut out: Vec<&str> = Vec::new();
     let mut after_open = false;
     for line in text.lines() {
         let t = line.trim();
-        if is_open(t) {
+        if paste_tag(t, PASTED_TAG) {
             after_open = true;
             continue;
         }
-        if t == "</pasted_content>" || (after_open && t.is_empty()) {
+        if paste_tag(t, PASTED_END) || (after_open && t.is_empty()) {
             continue;
         }
         after_open = false;
@@ -688,9 +722,6 @@ fn unwrap_pasted(text: &str) -> String {
     }
     out.join("\n").trim().to_string()
 }
-
-/// The opening of the wrapper Claude Code puts around a pasted block.
-const PASTED_TAG: &str = "<pasted_content";
 
 /// The summary a compaction opens the new context with: a plain `user`
 /// record, `isMeta` false, flagged `isCompactSummary` — the harness's words,
@@ -1031,7 +1062,31 @@ mod tests {
     }
 
     #[test]
+    fn pasted_content_keeps_the_exact_body_of_a_whole_paste() {
+        let body = "\n  quoted é\n\n\tlast line  \n";
+        let current =
+            format!("\n\n<pasted_content id=\"19e3\">\n{body}\n</pasted_content id=\"19e3\">\n");
+        let old = format!("<pasted_content id=x>\n{body}\n</pasted_content>");
+        for prompt in [&current, &old] {
+            assert_eq!(pasted_content(prompt), Some(body));
+            assert_eq!(unwrap_pasted(prompt), body);
+        }
+        assert_eq!(pasted_content(&format!("title{current}")), None);
+        assert_eq!(pasted_content(&format!("{current}\n")), None);
+        assert_eq!(pasted_content(&format!("{old} and more")), None);
+        assert_eq!(pasted_content("<pasted_content>\nx\n</pasted_content_extra>"), None);
+    }
+
+    #[test]
     fn user_prompt_drops_the_pasted_content_wrapper() {
+        // A whole paste as Claude Code 2.1.346 records it.
+        let v = val(
+            r#"{"uuid":"u7","type":"user","message":{"content":"\n\n<pasted_content id=\"19e3\">\nThe question.\n\n  Indented quote.\n</pasted_content id=\"19e3\">\n"}}"#,
+        );
+        assert_eq!(user_prompt(&v).as_deref(), Some("The question.\n\n  Indented quote."));
+        let block = "<pasted_content id=\"19e3\">\nfirst\n</pasted_content id=\"19e3\">";
+        let second = "<pasted_content id=\"2\">\nsecond\n</pasted_content id=\"2\">";
+        assert_eq!(unwrap_pasted(&format!("{block}\nand\n{second}")), "first\nand\nsecond");
         // A launch's brief as Claude Code 2.1.287 records it (T-893).
         let v = val(
             r#"{"uuid":"u8","type":"user","message":{"content":"Fix the card\n\n<pasted_content id=\"19e3\">\n\n\nThe brief.\n\nSecond paragraph.\n</pasted_content>"}}"#,

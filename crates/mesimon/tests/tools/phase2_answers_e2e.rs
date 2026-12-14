@@ -264,8 +264,9 @@ fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
     wait_until(Duration::from_secs(7), "new conversation on the same seat", || {
         c.record(sid).claude_session_id == Some(next)
     });
-    let words = "was it merged and shipped already?";
-    let reply = c.request(submit(t, id, uuid::Uuid::new_v4(), words));
+    let words =
+        format!("was it merged and shipped already?{}", "\n  Check the release log.".repeat(100));
+    let reply = c.request(submit(t, id, uuid::Uuid::new_v4(), &words));
     assert!(matches!(reply, Response::HandReceipt { .. }), "{reply:?}");
     let board = c.board();
     let hand = &board.ticket(t).unwrap().open_hands[0];
@@ -281,13 +282,16 @@ fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
         h.got().contains(&sent)
     });
     let pane = c.record(sid).pane_key.unwrap();
+    // Claude Code 2.1.346. The restart case above covers the older envelope.
+    let prompt =
+        format!("\n\n<pasted_content id=\"19e3\">\n{sent}\n</pasted_content id=\"19e3\">\n");
     hook_send_from_pane(
         &h.paths.hook_sock(),
         &sid.to_string(),
         "UserPromptSubmit",
         None,
         Some(&pane),
-        &json!({"prompt":sent}).to_string(),
+        &json!({"prompt":prompt}).to_string(),
     );
     wait_until(Duration::from_secs(7), "confirmed question", || {
         c.board().ticket(t).unwrap().open_hands[0].status == "waiting"
@@ -297,5 +301,5 @@ fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
     let renewed=s.call_ok("raise_hand",json!({"id":id,"revision":read["revision"],"reason":"Already shipped.","ask":ask,"operation":uuid::Uuid::new_v4()}));
     assert_eq!(renewed["status"], "renewed");
     assert_eq!(renewed["id"], id);
-    assert_eq!(h.got().matches(words).count(), 1);
+    assert_eq!(h.got().matches(&words).count(), 1);
 }

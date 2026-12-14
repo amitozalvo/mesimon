@@ -15,9 +15,8 @@
 //!   these words yet;
 //! - **handed** — a receipt of the agent's that names these words: the
 //!   mod's `entered` for their frame, from the seat and live pane it went
-//!   to, or the Codex steer or launch counted. A Claude prompt hook names no
-//!   words, so a paste is never handed: its ack only marks the turn, and
-//!   the ask stays `sent`;
+//!   to, a counted Codex steer or launch, or a prompt hook with the ask's
+//!   words, including a Claude paste;
 //! - **taken** — the turn these words started, or were handed into, has
 //!   ended (T-1281: a steer handed into a running turn read `handed` for
 //!   good). The wake at that end keeps the turn's own word, `handed` for
@@ -948,7 +947,7 @@ impl Daemon {
             return;
         }
         let crown = a.crown;
-        match ack_edge(a, kind == SessionKind::Codex, words) {
+        match ack_edge(a, kind, words) {
             AckEdge::Hand => {
                 if kind == SessionKind::Agy {
                     // A matching first invocation starts these words' own turn,
@@ -1061,7 +1060,7 @@ impl Daemon {
                 && !a.released
                 && a.session == Some(session)
                 && a.pane.as_deref() == Some(pane)
-                && ack_edge(a, false, Some(words)) == AckEdge::Hand
+                && ack_edge(a, SessionKind::Agy, Some(words)) == AckEdge::Hand
         });
         let ask = matching.next()?.id;
         matching.next().is_none().then_some(ask)
@@ -1572,15 +1571,18 @@ pub(super) enum AckEdge {
     Nothing,
 }
 
-pub(super) fn ack_edge(a: &CrownAsk, codex: bool, words: Option<&str>) -> AckEdge {
+pub(super) fn ack_edge(a: &CrownAsk, kind: SessionKind, words: Option<&str>) -> AckEdge {
     if a.stage != Stage::Sent || a.submit {
         return AckEdge::Nothing;
     }
     let named = match (words, &a.text) {
-        (Some(heard), Some(mine)) => heard.trim() == mine.trim(),
+        (Some(heard), Some(mine)) => {
+            heard.trim() == mine.trim()
+                || (kind == SessionKind::Claude && pasted_content(heard) == Some(mine.as_str()))
+        }
         _ => false,
     };
-    if codex || named {
+    if kind == SessionKind::Codex || named {
         AckEdge::Hand
     } else {
         AckEdge::Mark
@@ -1771,10 +1773,14 @@ mod tests {
     /// spoken for by its own `entered` alone; a Codex steer's tag hands.
     #[test]
     fn only_a_receipt_that_names_the_words_hands_the_ask() {
-        assert_eq!(ack_edge(&out(false), false, None), AckEdge::Mark);
-        assert_eq!(ack_edge(&out(true), false, None), AckEdge::Nothing);
-        assert_eq!(ack_edge(&out(false), true, None), AckEdge::Hand);
-        assert_eq!(ack_edge(&ask(Stage::Handed), true, None), AckEdge::Nothing, "already handed");
+        assert_eq!(ack_edge(&out(false), SessionKind::Claude, None), AckEdge::Mark);
+        assert_eq!(ack_edge(&out(true), SessionKind::Claude, None), AckEdge::Nothing);
+        assert_eq!(ack_edge(&out(false), SessionKind::Codex, None), AckEdge::Hand);
+        assert_eq!(
+            ack_edge(&ask(Stage::Handed), SessionKind::Codex, None),
+            AckEdge::Nothing,
+            "already handed"
+        );
     }
 
     /// T-1025: a prompt hook that carries the ask's own words is the
@@ -1785,15 +1791,25 @@ mod tests {
     fn a_prompt_hook_carrying_the_words_hands_a_paste_or_a_fill() {
         let mut a = out(false);
         a.text = Some("reply with mango".into());
-        assert_eq!(ack_edge(&a, false, Some("reply with mango\n")), AckEdge::Hand);
-        assert_eq!(ack_edge(&a, false, Some("the person's own")), AckEdge::Mark);
-        assert_eq!(ack_edge(&a, false, None), AckEdge::Mark, "a hook with no text");
+        assert_eq!(ack_edge(&a, SessionKind::Claude, Some("reply with mango\n")), AckEdge::Hand);
+        assert_eq!(ack_edge(&a, SessionKind::Claude, Some("the person's own")), AckEdge::Mark);
+        let paste = Some("<pasted_content id=x>\nreply with mango\n</pasted_content>");
+        assert_eq!(ack_edge(&a, SessionKind::Claude, paste), AckEdge::Hand);
+        assert_eq!(ack_edge(&a, SessionKind::Agy, paste), AckEdge::Mark);
+        assert_eq!(ack_edge(&a, SessionKind::Claude, None), AckEdge::Mark, "a hook with no text");
         let mut kept_none = out(false);
         kept_none.text = None;
-        assert_eq!(ack_edge(&kept_none, false, Some("reply with mango")), AckEdge::Mark);
+        assert_eq!(
+            ack_edge(&kept_none, SessionKind::Claude, Some("reply with mango")),
+            AckEdge::Mark
+        );
         let mut held = out(true);
         held.text = Some("reply with mango".into());
-        assert_eq!(ack_edge(&held, false, Some("reply with mango")), AckEdge::Nothing);
+        assert_eq!(ack_edge(&held, SessionKind::Claude, paste), AckEdge::Nothing);
+        assert_eq!(
+            ack_edge(&held, SessionKind::Claude, Some("reply with mango")),
+            AckEdge::Nothing
+        );
     }
 
     /// T-1025: Claude Code's words for a held prompt its queue lost, and
@@ -2104,6 +2120,21 @@ pub(in crate::server) mod ledger_tests {
             let list = &self.d.crown_asks[&self.worker];
             list.iter().find(|a| a.id == ask).unwrap().stage.word()
         }
+    }
+
+    #[test]
+    fn long_paste_hands_only_the_exact_crown_ask() {
+        let mut b = bed("paste");
+        let ask = b.ask(Stage::Sent, true);
+        let words = "  Check the release log.\n".repeat(100);
+        b.d.crown_ask_latest(b.worker).unwrap().text = Some(words.clone());
+        let wrap = |body: &str| {
+            format!("\n\n<pasted_content id=\"19e3\">\n{body}\n</pasted_content id=\"19e3\">\n")
+        };
+        b.d.crown_ask_acked(b.worker, b.seat, ask, Some(&wrap(words.trim())));
+        assert_eq!(b.word_of(ask), "sent");
+        b.d.crown_ask_acked(b.worker, b.seat, ask, Some(&wrap(&words)));
+        assert_eq!(b.word_of(ask), "handed");
     }
 
     /// T-1609: the tick settling an untracked delivery `unknown` wakes the
