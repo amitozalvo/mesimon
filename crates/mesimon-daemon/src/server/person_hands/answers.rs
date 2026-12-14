@@ -263,7 +263,22 @@ impl Daemon {
             let Some(idx) = hands.open_hands.iter().position(|h| h.id == id) else {
                 return error("ask already closed");
             };
-            let h = &hands.open_hands[idx];
+            let h = &mut hands.open_hands[idx];
+            // An edit by the quoted ID and revision can be the first evidence
+            // the crown saw the question. Treat it as waiting only on this
+            // private copy. The recipient, live crown and revision checks below
+            // must all pass before the renewal or withdrawal is saved.
+            if h.status == "delivery_unknown"
+                && h.ask.is_some()
+                && h.conversation != recipient.conversation
+                && h.responses.last().is_some_and(|r| {
+                    r.kind == "clarify"
+                        && r.sent_ms.is_some()
+                        && r.revision.checked_add(1) == Some(h.revision)
+                })
+            {
+                h.details.status = "waiting".into();
+            }
             // A hand of words alone waiting on this asker after the person's
             // question back becomes the ask (T-1633); any other is not one.
             let upgrade = h.ask.is_none() && h.waiting() && edit.ask.is_some();

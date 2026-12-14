@@ -568,3 +568,115 @@ fn earlier_crown_hand_agy_conversation_and_resolved_decision() {
         assert_eq!(resolved["origin"], "from a previous conversation");
     });
 }
+
+// T-1867: the cleared crown saw the quoted question, but the board never
+// saw a matching delivery receipt. Reopen the saved ticket before the edit.
+fn with_unknown_crown_question(f: impl FnOnce(&mut Daemon, ulid::Ulid, uuid::Uuid, Value)) {
+    with_hand(|d, t, s| {
+        d.board.crown = Some(t);
+        d.board.sessions[0].claude_session_id = Some(s);
+        let id =
+            ask(d, s, "Ship?", json!({"kind":"decision","why":"Ready.","options":["Yes","No"]}));
+        let current = uuid::Uuid::new_v4();
+        d.board.sessions[0].claude_session_id = Some(current);
+        let input = json!({"id":id,"revision":1,"kind":"clarify",
+            "text":"let's defer this. make sure the ticket has everything it will need"});
+        assert_eq!(call(d, Principal::Local, send(t, json!([input])))["status"], "queued");
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
+        let key = mesimon_core::crownact::words_key(&d.hand_answer_words(h, &h.responses[0]));
+        let r = &mut h.details.responses[0];
+        r.sent_ms = Some(r.queued_ms + 623);
+        r.pane = Some("3230:%227".into());
+        r.wire_key = Some(key);
+        h.details.status = "delivery_unknown".into();
+        d.save_person_hands(t, hands).unwrap();
+        d.board.tickets = store::load(&d.paths).unwrap().board.tickets;
+        let saved = disk(d, t);
+        let h = row(&saved, &id);
+        assert_eq!(h["conversation"], json!(s));
+        assert_eq!(h["status"], "delivery_unknown");
+        assert_eq!(h["revision"], 2);
+        let r = &h["responses"][0];
+        assert_eq!(r["revision"], 1);
+        assert_eq!(r["kind"], "clarify");
+        assert!(r["sent_ms"].is_u64());
+        assert_eq!(r["recipient"], json!({"session":s,"conversation":current}));
+        f(d, t, s, id);
+    });
+}
+
+#[test]
+fn earlier_crown_unknown_clarification_can_be_renewed_by_its_recipient() {
+    with_unknown_crown_question(|d, t, s, id| {
+        let edit = json!({"cmd":"agent_hand","id":id,"revision":2,"operation":uuid::Uuid::new_v4(),
+            "reason":"Ship tomorrow?","ask":{"kind":"decision","why":"Deferred.","options":["Yes","No"]}});
+        let receipt = call(d, Principal::Agent { session: s }, edit.clone());
+        assert_eq!(receipt["status"], "renewed", "{receipt}");
+        assert_eq!(receipt["id"], id);
+        assert_eq!(receipt["revision"], 3);
+        let saved = disk(d, t);
+        let h = row(&saved, &id);
+        assert_eq!(h["status"], "open");
+        assert_eq!(h["conversation"], d.hand_recipient(s).unwrap().conversation);
+        assert_eq!(h["history"][0]["conversation"], json!(s));
+        assert_eq!(h["history"][0]["revision"], 1);
+        assert_eq!(call(d, Principal::Agent { session: s }, edit), receipt);
+        assert_eq!(disk(d, t), saved);
+    });
+}
+
+#[test]
+fn earlier_crown_unknown_clarification_can_be_withdrawn_by_its_recipient() {
+    with_unknown_crown_question(|d, t, s, id| {
+        let edit = json!({"cmd":"agent_lower_hand","id":id,"revision":2,
+            "operation":uuid::Uuid::new_v4(),"reason":"Deferred."});
+        let receipt = call(d, Principal::Agent { session: s }, edit);
+        assert_eq!(receipt["status"], "withdrawn", "{receipt}");
+        assert_eq!(receipt["id"], id);
+        assert_eq!(receipt["revision"], 3);
+        let saved = disk(d, t);
+        assert!(!saved["open_hands"].as_array().unwrap().iter().any(|h| h["id"] == id));
+        assert_eq!(saved["closed_hands"][0]["id"], id);
+    });
+}
+
+#[test]
+fn earlier_crown_unknown_edit_requires_the_current_recipient_and_a_dispatched_question() {
+    with_unknown_crown_question(|d, t, s, id| {
+        let lower = |d: &mut Daemon, revision| {
+            call(
+                d,
+                Principal::Agent { session: s },
+                json!({"cmd":"agent_lower_hand","id":id,
+                "revision":revision,"operation":uuid::Uuid::new_v4(),"reason":"Deferred."}),
+            )
+        };
+        let saved = disk(d, t);
+        failed(lower(d, 1), "revision");
+        let current = d.board.sessions[0].claude_session_id;
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        failed(lower(d, 2), "neither raised");
+        d.board.sessions[0].claude_session_id = current;
+        d.board.crown = None;
+        failed(lower(d, 2), "neither raised");
+        assert_eq!(disk(d, t), saved);
+
+        d.board.crown = Some(t);
+        let original = d.board.ticket(t).unwrap().person_hands();
+        for case in ["unsent", "final", "older", "queued", "sending"] {
+            let mut hands = original.clone();
+            let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
+            match case {
+                "unsent" => h.details.responses[0].sent_ms = None,
+                "final" => h.details.responses[0].kind = "answer".into(),
+                "older" => h.details.responses[0].revision = 0,
+                _ => h.details.status = case.into(),
+            }
+            d.save_person_hands(t, hands).unwrap();
+            let before = disk(d, t);
+            failed(lower(d, 2), "neither raised");
+            assert_eq!(disk(d, t), before, "{case}");
+        }
+    });
+}

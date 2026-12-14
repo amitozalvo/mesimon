@@ -63255,3 +63255,17 @@ without its ID overwrote the plain hand and left the decision waiting. We remove
 recipient match from `waiting_for`. Within the original conversation a typed raise can
 still renew a waiting plain hand. We restored the separate exact-words match after the
 extra guard in 615c151b caused a cleared worker to open a duplicate.
+
+### T-1867 · The receiving crown can act when delivery is unknown (2026-12-14)
+
+On T-1788 the crown received a quoted question but both edits by ID were refused.
+The response's revision 1 was correct. Sending consumed that revision and the quoted
+header named the resulting hand revision 2. The edit path required `waiting`, while
+the board had recorded dispatch without confirmation as `delivery_unknown`.
+
+The live crown conversation named by the latest dispatched clarification can now renew
+or withdraw the earlier typed ask by ID and current revision. The writer treats it as
+waiting only while validating and saving that edit. A refusal leaves the saved hand
+unchanged. No automatic resend or change to delivery evidence follows from an unknown
+receipt. Tests reload the stored shape and exercise both edits, a later clear, loss of
+the crown, stale revisions, unsent questions and final answers.
