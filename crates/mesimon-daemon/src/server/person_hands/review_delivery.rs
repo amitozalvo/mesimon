@@ -1522,6 +1522,7 @@ fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
         "native entered first",
         "native prompt first",
         "hooks paste",
+        "hooks paste 2.1.346",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, b, _rx) = mod_clarify(dir.path(), false);
@@ -1534,11 +1535,17 @@ fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
         let mut prompt =
             crate::server::queued_person_push_tests::prompt_frame(sid, Road::Mod, &b.words);
         prompt.pane = key.clone();
-        let frame = if road == "hooks paste" {
+        let frame = if road.starts_with("hooks paste") {
             d.board.sessions[0].road = Road::Hooks;
             prompt.road = Road::Hooks;
-            prompt.payload["prompt"] =
-                json!(format!("<pasted_content id=x>\n{}\n</pasted_content>", b.words));
+            prompt.payload["prompt"] = if road == "hooks paste 2.1.346" {
+                json!(format!(
+                    "\n\n<pasted_content id=\"19e3\">\n{}\n</pasted_content id=\"19e3\">\n",
+                    b.words
+                ))
+            } else {
+                json!(format!("<pasted_content id=x>\n{}\n</pasted_content>", b.words))
+            };
             d.answer_probed(b.clone(), key, Probe::Pane("%1".into()));
             None
         } else {
