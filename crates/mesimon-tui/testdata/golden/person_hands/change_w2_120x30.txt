@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- CHANGE  ↑↓ move ∙ n note ∙ esc close                                                                            ? keys
+ CHANGE  ↑↓ move ∙ esc close                                                                                     ? keys

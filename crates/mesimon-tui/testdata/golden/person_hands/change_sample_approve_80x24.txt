@@ -19,6 +19,6 @@
  ▎   After approving, QA merges branches and moves tickets to DONE without
  ▎   asking you.
  ▎
- ▎ ❯ Approve
+ ▎ ❯ Approve                                                            n note
  ▎   Reject
  CHANGE  ↑↓ move ∙ enter approve ∙ n note ∙ esc close                    ? keys

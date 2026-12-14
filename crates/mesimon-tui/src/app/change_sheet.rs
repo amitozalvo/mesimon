@@ -1,7 +1,8 @@
 //! A crown's setup proposal unfolded on its hand (T-1573 S3, T-1836): one
 //! line per change in the Settings dialog's words (`proposal::lines`), one
-//! grey sentence for what the board will do without the person, an
-//! optional note, then Approve and Reject. A proposal is decided whole:
+//! grey sentence for what the board will do without the person, then
+//! Approve and Reject, either with an optional note of its own (T-1871).
+//! A proposal is decided whole:
 //! nothing is skipped, read through first or confirmed twice. A `CROWN.md`
 //! diff of a few lines shows under its line; a longer one opens on Enter.
 use super::hand_answers::Sheet;
@@ -19,8 +20,6 @@ pub(crate) enum Item {
     /// A line of the proposal, by its index in `ChangeSheet::lines`; never
     /// an indented one.
     Line(usize),
-    /// The person's note, once written: its own row above the answers.
-    Note,
     Apply,
     Reject,
 }
@@ -54,14 +53,10 @@ pub(crate) struct ChangeSheet {
 
 impl ChangeSheet {
     /// The rows the cursor stops on: every line not under another (a new
-    /// column's settings go with it), the note while one is written or
-    /// being written, Approve and Reject.
-    pub fn items(&self, noted: bool) -> Vec<Item> {
+    /// column's settings go with it), Approve and Reject.
+    pub fn items(&self) -> Vec<Item> {
         let mut out: Vec<Item> =
             (0..self.lines.len()).filter(|k| !self.lines[*k].indent).map(Item::Line).collect();
-        if noted {
-            out.push(Item::Note);
-        }
         out.extend([Item::Apply, Item::Reject]);
         out
     }
@@ -209,31 +204,21 @@ impl App {
         }
     }
 
-    /// Whether the open proposal has a note row: written, or being written.
-    pub(crate) fn change_noted(s: &Sheet) -> bool {
-        s.note_edit.is_some() || !s.note.is_empty()
+    /// An answer's words: what a note written beside it is bound to
+    /// (`Sheet::note_on`), as an ordinary decision's option's are (T-1871).
+    pub(crate) fn change_label(item: Item) -> Option<&'static str> {
+        match item {
+            Item::Apply => Some("Approve"),
+            Item::Reject => Some("Reject"),
+            Item::Line(_) => None,
+        }
     }
 
     /// The cursor's item on the open proposal.
     pub(crate) fn change_item(s: &Sheet) -> Option<Item> {
         let c = s.change.as_ref()?;
-        let items = c.items(Self::change_noted(s));
+        let items = c.items();
         items.get(s.cursor.min(items.len().saturating_sub(1))).copied()
-    }
-
-    /// Where `item` stands among the open proposal's rows.
-    fn change_at(s: &Sheet, item: Item) -> Option<usize> {
-        s.change.as_ref()?.items(Self::change_noted(s)).iter().position(|it| *it == item)
-    }
-
-    /// The note was written or emptied: the cursor stays on its row, or on
-    /// Approve where the note is gone.
-    pub(crate) fn change_note_done(&mut self) {
-        let Some(sh) = self.answers.sheet.as_mut() else { return };
-        let want = if sh.note.is_empty() { Item::Apply } else { Item::Note };
-        if let Some(at) = Self::change_at(sh, want) {
-            sh.cursor = at;
-        }
     }
 
     /// What Enter on the cursor's row does, for the footer.
@@ -250,7 +235,6 @@ impl App {
                     "show"
                 }
             }
-            Some(Item::Note) => "edit note",
             Some(Item::Apply) if c.blocked.is_some() => "",
             Some(Item::Apply) => "approve",
             Some(Item::Reject) => "reject",
@@ -272,7 +256,6 @@ impl App {
                     }
                 }
             }
-            Some(Item::Note) => self.change_note_edit(),
             Some(Item::Apply) => self.change_apply(s, h)?,
             Some(Item::Reject) => {
                 if self.held_too_soon(s) {
@@ -282,7 +265,7 @@ impl App {
                     ticket: s.ticket,
                     hand: h.id.clone(),
                     revision: h.revision,
-                    note: Self::change_note(s),
+                    note: Self::change_note(s, Item::Reject),
                     operation: s.operation,
                 });
                 if sent {
@@ -294,22 +277,28 @@ impl App {
         Ok(())
     }
 
-    /// `n`: the note's field, on its own row above the answers, holding the
-    /// note written so far.
+    /// `n` on Approve or Reject: the note's field beside that answer, as on
+    /// an ordinary decision's option (T-1633, T-1871). It opens on this
+    /// answer's note, or on one neither answer holds; never on the other's.
     fn change_note_edit(&mut self) {
         let Some(sh) = self.answers.sheet.as_mut() else { return };
-        sh.note_edit = Some(crate::text::EditBuffer::from_text(
-            sh.note.clone(),
-            super::hand_answers::NOTE_MAX,
-        ));
-        if let Some(at) = Self::change_at(sh, Item::Note) {
-            sh.cursor = at;
-        }
+        let Some(here) = Self::change_item(sh).and_then(Self::change_label) else { return };
+        let other = matches!(sh.note_on.as_deref(), Some(w @ ("Approve" | "Reject")) if w != here);
+        let seed = if other { String::new() } else { sh.note.clone() };
+        sh.note_edit =
+            Some(crate::text::EditBuffer::from_text(seed, super::hand_answers::NOTE_MAX));
     }
 
-    /// The person's note, sent with either answer.
-    fn change_note(s: &Sheet) -> Option<String> {
-        Some(s.note.trim().to_string()).filter(|n| !n.is_empty())
+    /// The person's note for `item`'s answer: only the one written beside
+    /// it, so a note meant for Reject never rides an Approve (T-1871).
+    fn change_note(s: &Sheet, item: Item) -> Option<String> {
+        Some(s.note.trim().to_string())
+            .filter(|n| !n.is_empty() && s.note_on.as_deref() == Self::change_label(item))
+    }
+
+    /// Whether `n` writes a note on the cursor's row: Approve or Reject.
+    pub(crate) fn change_notes_here(s: &Sheet) -> bool {
+        Self::change_item(s).and_then(Self::change_label).is_some()
     }
 
     /// Enter on Approve: the plan run again on the board as it is, then the
@@ -350,7 +339,7 @@ impl App {
             digest: c.digest.clone(),
             review_stamp: Some(drawn),
             keep: c.proposal.keys(),
-            note: Self::change_note(s),
+            note: Self::change_note(s, Item::Apply),
             operation: s.operation,
         });
         if sent {
@@ -371,7 +360,7 @@ impl App {
         let esc = matches!(code, KeyCode::Esc)
             || (mods == KeyModifiers::CONTROL && matches!(code, KeyCode::Char(']' | '5')));
         let plain = mods.is_empty() || mods == KeyModifiers::SHIFT;
-        let n = c.items(Self::change_noted(&s)).len().max(1);
+        let n = c.items().len().max(1);
         // How far the cursor's open diff may still scroll, as the last frame
         // drew it.
         let more_down = self.answers.diff_more.get();
@@ -419,7 +408,7 @@ impl App {
     pub(crate) fn change_point(&mut self, idx: usize) -> Result<bool> {
         let Some(s) = self.answers.sheet.as_ref() else { return Ok(false) };
         let Some(c) = s.change.as_ref() else { return Ok(false) };
-        if idx >= c.items(Self::change_noted(s)).len() {
+        if idx >= c.items().len() {
             return Ok(false);
         }
         self.person(|app| {
@@ -443,7 +432,7 @@ impl App {
     /// The footer's keys for the open proposal.
     pub(crate) fn change_ctx(&self, s: &Sheet, _h: &OpenHand, c: &mut Ctx) {
         c.change_enter = self.change_enter_word(s);
-        c.answer_notes = s.note_edit.is_none();
+        c.answer_notes = s.note_edit.is_none() && Self::change_notes_here(s);
         c.answer_clarifiable = false;
         c.answer_choices = 0;
     }

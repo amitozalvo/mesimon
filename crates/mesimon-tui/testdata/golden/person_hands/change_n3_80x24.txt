@@ -9,8 +9,7 @@
   PREVIEW
 
  ▎ ! claude raised a hand  >1y
- ▎   ↑ 16 more rows
- ▎       −   merge when the worker reports green
+ ▎   ↑ 17 more rows
  ▎       +   a ticket leaves REVIEW once the verifier tier read it
  ▎       + • raise a hand before any merge that touches ci/ or a release
  ▎         script
@@ -19,6 +18,7 @@
  ▎   After approving, REVIEW moves tickets to QA and frees merged worktrees
  ▎   without asking you.
  ▎
- ▎   Note ❯ Why not merge from REVIEW?
- ▎   ↓ 3 more rows
+ ▎   Approve
+ ▎ ❯ Reject  Note ❯ Why not merge from REVIEW?
+
  NOTE  enter attach ∙ ^u clear ∙ esc cancel

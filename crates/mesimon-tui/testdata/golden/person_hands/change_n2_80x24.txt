@@ -21,4 +21,4 @@
  ▎       Free worktree: off → on
  ▎
  ▎   ↓ 16 more rows
- CHANGE  ↑↓ move ∙ n note ∙ esc close                                    ? keys
+ CHANGE  ↑↓ move ∙ esc close                                             ? keys

@@ -2,7 +2,8 @@
 //! T-1836): one line per change in the Settings dialog's words, a new
 //! column's settings indented under it, a short `CROWN.md` diff under its
 //! line (a long one behind Enter), one grey sentence for what the board will
-//! do without the person, the note on its own row, then Approve and Reject.
+//! do without the person, then Approve and Reject, a note beside the answer
+//! it was written for (T-1871).
 //! Every row wears the bar, blank ones too, so the lit run is never broken.
 use super::*;
 use crate::app::change_sheet::{ChangeSheet, Item};
@@ -182,47 +183,12 @@ fn diff_rows(app: &App, lit: bool, c: &ChangeSheet, k: usize, width: usize) -> V
     out
 }
 
-/// The note's field on its own row, the cursor's ground behind it: `Note ❯`
-/// and the words, at most five rows, the caret's kept in.
-fn note_field(
-    app: &App,
-    lit: bool,
-    buf: &crate::text::EditBuffer,
-    width: usize,
-) -> (Vec<Built>, (usize, u16)) {
-    let theme = &app.theme;
-    let mark = cursor_mark(theme);
-    let lead = format!("  Note {mark}");
-    let pad = " ".repeat(lead.width());
-    let ground = theme.selected_row();
-    let (rows, cx, cy) =
-        crate::text::edit_rows(buf, width.saturating_sub(lead.width() + 1).max(1), 5);
-    let head = || {
-        vec![
-            Span::raw("  "),
-            Span::styled("Note".to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" {mark}"), theme.dim2()),
-        ]
-    };
-    let mut out = Vec::new();
-    for (i, r) in rows.into_iter().enumerate() {
-        let mut spans = if i == 0 { head() } else { vec![Span::raw(pad.clone())] };
-        spans.push(Span::styled(r, theme.base()));
-        out.push(Built::of(bar_row(theme, lit, spans, width, ground)));
-    }
-    if out.is_empty() {
-        out.push(Built::of(bar_row(theme, lit, head(), width, ground)));
-    }
-    (out, (cy, 2 + lead.width() as u16 + cx))
-}
-
 /// The proposal's rows under the hand's words (T-1836).
 pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: usize) -> Laid {
     let theme = &app.theme;
     let lit = needs(app, h);
     let who = app.asker_word(h);
-    let noted = crate::app::App::change_noted(s);
-    let items = c.items(noted);
+    let items = c.items();
     let cursor = crate::app::App::change_item(s);
     let typing = s.note_edit.is_some();
     let w = app.proposal_world();
@@ -310,48 +276,20 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         out.extend(words_lines(theme, lit, &app.answers.error, width, theme.err_text(), "  "));
         out.push(blank(theme, lit));
     }
-    // The note, on its own row, goes with whichever answer is chosen.
-    if let Some(buf) = &s.note_edit {
-        let from = out.len();
-        let (lines, (y, x)) = note_field(app, lit, buf, width);
-        caret = Some((from + y, x));
-        out.extend(lines);
-        focus = Some((from, out.len() - 1));
-        out.push(blank(theme, lit));
-    } else if !s.note.is_empty() {
-        let selected = cursor == Some(Item::Note);
-        let lead = if selected { cursor_mark(theme) } else { "  " };
-        let from = out.len();
-        let head = format!("Note to {who}: ");
-        let room = width.saturating_sub(lead.width() + head.width() + 1).max(8);
-        let words = mesimon_core::text::scrub_cells(&s.note, false);
-        let ground = if selected { theme.selected_row() } else { Style::default() };
-        for (i, part) in crate::peek::wrap(&words, room, usize::MAX).into_iter().enumerate() {
-            let spans = if i == 0 {
-                vec![
-                    Span::styled(lead.to_string(), label_style(theme, selected)),
-                    Span::styled(head.clone(), theme.dim1()),
-                    Span::styled(part, theme.base()),
-                ]
-            } else {
-                vec![
-                    Span::raw(" ".repeat(lead.width() + head.width())),
-                    Span::styled(part, theme.base()),
-                ]
-            };
-            out.push(Built {
-                row: row_of(Item::Note),
-                ..Built::of(bar_row(theme, lit, spans, width, ground))
-            });
-        }
-        if selected {
-            focus = Some((from, out.len() - 1));
-        }
-        out.push(blank(theme, lit));
-    }
-    for (item, label) in [(Item::Apply, "Approve"), (Item::Reject, "Reject")] {
+    for item in [Item::Apply, Item::Reject] {
         let Some(idx) = items.iter().position(|it| *it == item) else { continue };
-        let selected = !typing && cursor == Some(item);
+        let label = crate::app::App::change_label(item).unwrap_or_default();
+        // The cursor stays on the answer while its note is written.
+        let selected = cursor == Some(item);
+        // The note sits beside the answer it was written for and goes with
+        // it alone, as on an ordinary decision's option (T-1633, T-1871).
+        let noted = s.note_on.as_deref() == Some(label) && !s.note.is_empty();
+        let extra = match &s.note_edit {
+            Some(buf) if selected => Extra::Field(buf),
+            _ if noted => Extra::Note(&s.note),
+            None if selected => Extra::Hint("n note"),
+            _ => Extra::None,
+        };
         let row = Row {
             label: format!("  {label}"),
             detail: String::new(),
@@ -360,7 +298,10 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             digit: None,
         };
         let from = out.len();
-        let (mut lines, _) = row_lines(app, lit, &row, idx, selected, width, Extra::None);
+        let (mut lines, at) = row_lines(app, lit, &row, idx, selected, width, extra);
+        if let Some((y, x)) = at {
+            caret = Some((from + y, x));
+        }
         if typing {
             unclickable(&mut lines);
         }

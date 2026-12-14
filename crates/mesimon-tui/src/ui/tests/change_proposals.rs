@@ -1,6 +1,6 @@
 //! A crown's setup proposal on its hand (T-1573 S3, T-1836): one line per
 //! change, one grey sentence for what the board does without the person,
-//! one note, then Approve and Reject, decided whole. The frames, and the
+//! then Approve and Reject, decided whole, each with its own note (T-1871). The frames, and the
 //! keys behind them, the writes recorded at the transport.
 use super::phase2_answers::{Daemon, Page};
 use super::*;
@@ -171,8 +171,8 @@ fn cursor_row(p: &Page) -> String {
     p.lines().into_iter().find(|l| l.contains('❯')).unwrap_or_default()
 }
 
-/// At 80×24: folded, open on the first change, a note being written, and
-/// the note attached with the cursor kept on it (T-1836).
+/// At 80×24: folded, open on the first change, a note being written beside
+/// Reject, and the note attached with the cursor kept on Reject (T-1871).
 #[test]
 fn the_narrow_frames() {
     let (mut p, _) = qa_page((80, 24));
@@ -181,25 +181,33 @@ fn the_narrow_frames() {
     golden_of("n2", &p);
     assert!(cursor_row(&p).contains("New column QA"), "opens on the first change: {}", p.text());
     let foot = footer(&p);
-    for w in ["↑↓ move", "n note", "esc close"] {
+    for w in ["↑↓ move", "esc close"] {
         assert!(foot.contains(w), "{w}: {foot}");
     }
-    for w in ["enter", "space", "skip", "shift+enter", "alt+enter", "edit"] {
+    // A note is written beside an answer, so a change offers none.
+    for w in ["enter", "space", "skip", "shift+enter", "alt+enter", "edit", "n note"] {
         assert!(!foot.contains(w), "{w}: {foot}");
     }
     // Enter on a change does nothing: a habitual Enter never approves.
     p.enter();
     p.untouched();
+    // A note is an answer's: `n` on a change opens nothing.
+    p.press(KeyCode::Char('n'));
+    assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.note_edit.is_none()), "{}", p.text());
+    cursor_to(&mut p, "Reject");
+    assert!(cursor_row(&p).contains("n note"), "{}", p.text());
     p.press(KeyCode::Char('n'));
     p.typed("Why not merge from REVIEW?");
     golden_of("n3", &p);
+    assert!(cursor_row(&p).contains("Reject"), "the field is Reject's: {}", p.text());
     p.enter();
     golden_of("n4", &p);
-    assert!(cursor_row(&p).contains("Note to claude: Why not merge from REVIEW?"), "{}", p.text());
+    let row = cursor_row(&p);
+    assert!(row.contains("Reject") && row.contains("Why not merge from REVIEW?"), "{}", p.text());
     p.untouched();
     p.press(KeyCode::Down);
-    assert!(cursor_row(&p).contains("Approve"), "{}", p.text());
-    assert!(footer(&p).contains("enter approve"), "{}", footer(&p));
+    assert!(cursor_row(&p).contains("Reject"), "{}", p.text());
+    assert!(footer(&p).contains("enter reject"), "{}", footer(&p));
 }
 
 /// Applied, the hand waits on its delivery: faded, the count down, what the
@@ -418,13 +426,14 @@ fn approve_sends_the_whole_proposal_at_once() {
     assert!(p.app.answers.sheet.is_none(), "approved, the hand folds");
 }
 
-/// One note, written from any row, goes with whichever answer is chosen;
-/// the cursor stays on it once attached, and no row takes a click while it
-/// is written.
+/// A note is written beside Approve or Reject and goes with that answer
+/// alone, as an ordinary decision's does (T-1633, T-1871); the cursor stays
+/// on the answer, and no row takes a click while it is written.
 #[test]
-fn one_note_goes_with_either_answer() {
+fn a_note_goes_with_its_own_answer() {
     let (mut p, _) = qa_page((120, 30));
     p.enter();
+    cursor_to(&mut p, "Reject");
     p.press(KeyCode::Char('n'));
     crate::image_paste::TEST_CLIPBOARD.set(Some(crate::image_paste::Pasted::Image(vec![1])));
     p.key(KeyCode::Char('v'), KeyModifiers::ALT);
@@ -443,30 +452,64 @@ fn one_note_goes_with_either_answer() {
         .map(|d| d.lines.iter().filter(|l| l.row.is_some()).count());
     assert_eq!(hit, Some(0), "no row takes a click while a note is written");
     p.enter();
-    assert!(cursor_row(&p).contains("Note to claude: Not this week"), "{}", p.text());
-    // Enter on the note opens it again, holding its words.
-    p.enter();
+    let row = cursor_row(&p);
+    assert!(row.contains("Reject") && row.contains("Not this week"), "{}", p.text());
+    // `n` again opens it holding its words; Esc keeps them and the cursor.
+    p.press(KeyCode::Char('n'));
     let s = p.app.answers.sheet.as_ref().expect("open");
     assert_eq!(s.note_edit.as_ref().map(|b| b.as_str().to_string()), Some("Not this week".into()));
     p.press(KeyCode::Esc);
-    assert!(cursor_row(&p).contains("Note to claude"), "{}", p.text());
-    cursor_to(&mut p, "Reject");
-    p.enter();
-    let r = sent_of(&p, "reject_proposal");
-    assert_eq!(r.len(), 1, "{}", p.text());
-    assert_eq!(r[0]["note"], json!("Not this week"));
-
-    let (mut p, _) = qa_page((120, 30));
-    p.enter();
-    cursor_to(&mut p, "Reject");
+    assert!(cursor_row(&p).contains("Reject"), "{}", p.text());
+    // Approve, under the cursor, carries none of it.
+    p.press(KeyCode::Up);
+    assert!(cursor_row(&p).contains("Approve"), "{}", p.text());
+    assert!(!cursor_row(&p).contains("Not this week"), "{}", p.text());
+    assert!(row_of(&p, "Reject").contains("Not this week"), "{}", p.text());
+    // `n` on Approve never opens Reject's note.
     p.press(KeyCode::Char('n'));
-    p.typed("QA first");
+    let s = p.app.answers.sheet.as_ref().expect("open");
+    assert_eq!(s.note_edit.as_ref().map(|b| b.as_str().to_string()), Some(String::new()));
+    // Emptied here, Reject's note stays.
     p.enter();
-    cursor_to(&mut p, "Approve");
+    assert!(row_of(&p, "Reject").contains("Not this week"), "{}", p.text());
     p.enter();
     let a = sent_of(&p, "apply_proposal");
     assert_eq!(a.len(), 1, "{}", p.text());
-    assert_eq!(a[0]["note"], json!("QA first"));
+    assert_eq!(a[0].get("note"), None, "Approve never carries Reject's note: {}", a[0]);
+
+    // Written on Approve, it is Approve's, and Reject sends without it.
+    let (mut p, _) = qa_page((120, 30));
+    p.enter();
+    cursor_to(&mut p, "Approve");
+    p.press(KeyCode::Char('n'));
+    p.typed("QA first");
+    p.enter();
+    assert!(cursor_row(&p).contains("Approve"), "{}", p.text());
+    p.press(KeyCode::Down);
+    p.enter();
+    let r = sent_of(&p, "reject_proposal");
+    assert_eq!(r.len(), 1, "{}", p.text());
+    assert_eq!(r[0].get("note"), None, "{}", r[0]);
+}
+
+/// The verifier's walk (T-1871): Reject, `n`, a note, Enter, Down, Enter
+/// once drew the note above Approve, slid onto Approve and applied every
+/// change with the rejection's words. The note stays Reject's and so does
+/// the cursor: the same keys reject.
+#[test]
+fn a_reject_note_never_slides_onto_approve() {
+    let (mut p, _) = qa_page((120, 40));
+    p.enter();
+    cursor_to(&mut p, "Reject");
+    p.press(KeyCode::Char('n'));
+    p.typed("Not this week: QA lane after the release.");
+    p.enter();
+    p.press(KeyCode::Down);
+    p.enter();
+    assert!(sent_of(&p, "apply_proposal").is_empty(), "nothing approves: {:?}", p.writes());
+    let r = sent_of(&p, "reject_proposal");
+    assert_eq!(r.len(), 1, "{:?}", p.writes());
+    assert_eq!(r[0]["note"], json!("Not this week: QA lane after the release."));
 }
 
 /// Space, `e`, Shift+Enter and digits do nothing: nothing is skipped,

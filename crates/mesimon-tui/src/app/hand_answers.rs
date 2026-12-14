@@ -1130,8 +1130,8 @@ impl App {
         }
         // The option under the cursor, by its words: the note's owner.
         let cursor_words = match Self::change_item(&s) {
-            // A proposal's one note goes with either answer (T-1836).
-            Some(_) => Some("proposal".to_string()),
+            // A proposal's note is its answer's, Approve's or Reject's (T-1871).
+            Some(it) => Self::change_label(it).map(str::to_string),
             None => s.cursor_row(&self.sheet_rows(&s, &h)).map(|r| r.label.clone()),
         };
         let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
@@ -1142,9 +1142,6 @@ impl App {
                 _ if esc => {
                     sh.note_edit = None;
                     sh.pictures.editing.clear();
-                    if s.change.is_some() {
-                        self.change_note_done();
-                    }
                 }
                 (KeyCode::Enter, m) if m.is_empty() => {
                     let words = crate::text::one_line(buf.as_str()).trim().to_string();
@@ -1170,10 +1167,6 @@ impl App {
                     sh.pictures.editing.clear();
                     sh.note_edit = None;
                     self.answers.error.clear();
-                    // On a proposal the cursor stays on the note's row.
-                    if s.change.is_some() {
-                        self.change_note_done();
-                    }
                 }
                 _ => reply_edit_key(buf, code, mods),
             }

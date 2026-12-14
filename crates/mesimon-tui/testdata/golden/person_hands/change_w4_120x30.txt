@@ -27,4 +27,4 @@
  ▎       + • raise a hand before any merge that touches ci/ or a release script             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
  ▎         • **Workflow & conventions:**                                                    ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
  ▎   ↓ 9 more rows
- CHANGE  ↑↓ move ∙ n note ∙ esc close                                                                            ? keys
+ CHANGE  ↑↓ move ∙ esc close                                                                                     ? keys

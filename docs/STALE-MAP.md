@@ -63378,3 +63378,38 @@ head until dismissed.
 - **Checks:** state tests for each fix, each red on the code it guards (`visitHands` with
   `!h.closed_by`, the old `first`, the old `handCounts`, reading applied proposals), plus the
   `crownHandsWalk` fixture's multi-day acts asserted on the tail page.
+
+## A setup proposal's note is the answer's it was written beside (T-1871, 2026-12-14, found by the verifier's walk of row 10 on `crown-proposes`)
+
+**The trap.** Since T-1836 (e8ba363c, 2026-12-09) a proposal's note was one row drawn *above*
+Approve, sent with whichever answer was pressed, the cursor parked on it once attached so that
+"Approve is always pressed on purpose". The next `Down` from that row is Approve: Reject, `n`, a
+note, Enter, Down, Enter applied all seven changes with the rejection's words ("Approved … Note:
+Not this week…"). The old `one_note_goes_with_either_answer` test asserted exactly that a note
+written on Reject rode an Approve.
+
+**What changed.** The proposal now does what an ordinary decision's options do (T-1633): `n` on
+Approve or Reject opens the note's field beside that answer; attached, it is drawn beside it
+(`Note “…”`, under it where it does not fit) and bound to its words through `Sheet::note_on`
+(`App::change_label`: `Approve` / `Reject`); the cursor never leaves the answer, so the next
+`Down` from Reject stays on Reject. `ApplyProposal` carries a note only when it is Approve's,
+`RejectProposal` only when it is Reject's. `n` on the other answer opens an empty field, and
+emptying it there leaves the first answer's note alone; a note written there replaces it (one
+note goes with one answer). `Item::Note`, the note's own row and `change_note_done` are gone. `n`
+on a change line opens nothing, so the footer offers `n note` only on Approve and Reject, and
+those rows carry the quiet `n note` hint at their right, as an ordinary option does. The goldens
+moved by those footer and hint words, and n3/n4 by the note now beside Reject.
+
+**Phone.** Not this trap and not this code: Mesophon's sheet (`dialogs.js` `PlainFooter`) has one
+field labelled "sent with your answer" above two buttons, and no cursor slides between them.
+Left as is.
+
+**Refuted.** Keeping the separate row and only moving it under Reject: the shared note would still
+ride whichever answer is pressed, and the ticket asks that Approve never carry Reject's note.
+Keeping `n` on change lines by sending the note to Reject: a key that acts on a row the cursor is
+not on is the same surprise in a new place.
+
+**Checks.** `a_reject_note_never_slides_onto_approve` (the walk's keys; red on HEAD with an
+`apply_proposal` carrying the note), `a_note_goes_with_its_own_answer`, `the_narrow_frames`;
+`cargo ut` green. Walk on `ci/demo/testboard crown-proposes` at 120×40: the note beside Reject, Down
+stays, Enter answers "Rejected: … Nothing changed." with the note.
