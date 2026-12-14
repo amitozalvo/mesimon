@@ -303,8 +303,8 @@ function HandChip({ store }) {
 }
 
 // What needs you elsewhere (T-1598): a mark in the ticket's header while
-// another ticket, or another session's hand on this one, waits on you;
-// a press lists them, and a row opens its ticket.
+// another ticket waits on you, or, from an older host, another session's
+// hand on this one; a press lists them, and a row opens its ticket.
 function NeedsMark({ store }) {
   const rows = store.needsElsewhere;
   if (!rows.length) return null;
@@ -324,11 +324,7 @@ function NeedsSheet({ store }) {
   if (!store.needsOpen || !rows.length) return null;
   return html`<div id="needs-sheet" class="needs-sheet" role="dialog" aria-label="Needs you elsewhere" ref=${ref}>
     <p class="needs-sheet-title">Needs you elsewhere</p>
-    ${rows.map((row) => row.hand
-      ? html`<button type="button" key=${row.hand.id} class="needs-row needs-row-here" onClick=${()=>{
-          store.openNeeds(false); store.showPane(store.currentTicket.id,0); store.setOutputView("chat"); store.showHand(row.hand.id);
-        }}><b>This ticket · another session</b><span class="needs-row-why">${row.hand.reason}</span></button>`
-      : row.here
+    ${rows.map((row) => row.here
       ? html`<p key="here" class="needs-row needs-row-here"><span class="needs-row-name"><b>This ticket</b> · another session</span>
           <span class="needs-row-why"><span class="needs-why">✋ ${row.count}</span> · your terminal shows it</span></p>`
       : html`<button key=${row.ticket.id} type="button" class="needs-row" onClick=${() => store.select(row.ticket.id)}>

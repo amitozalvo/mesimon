@@ -63346,3 +63346,35 @@ head until dismissed.
   alone on WebKit phone twice, both green, then the whole WebKit phone cell alone, green. That flow's
   fixture carries `agent.hands`, a road this change leaves as it was. Web plus one TUI test: no e2e
   names a changed function.
+
+### T-1869 round 2 (2026-12-14): review HOLD and walk fixes
+
+- **A reader's scroll the page has not heard yet is the reader's.** WebKit sends a scroll event at
+  the next frame. A render in between (a busy page) read the box as still following, took it back to
+  the end, and took the late event for its own placement: no Jump to latest, and the tail held. The
+  Chat's layout effect now reads that scroll as the reader's first (`unheardScroll` in
+  `viewport.js`). The rule applies when the box moved off the place the page left it, at the same
+  height, at least 24 px off the end, and either the rows did not change height or the reader's own
+  hand (wheel, touch, press, key) was on the box within the last second. Rows settling under a box
+  opened at its end move it too, as the browser holds its place, and that case is not the reader's.
+  **Refuted:** that round 1's WebKit phone `scroll` S1 red was this change's regression. A loaded
+  A/B (eight CPU hogs, 3 runs each) went red once on main 3028e181 and never on the branch: the race
+  was older. New `scroll` step S0 sets the place and renders before the event. Without the rule it is
+  red on chromium phone and WebKit desktop.
+- **Crown acts:** `withActs` dates the held page from its first message, never a hand the board
+  placed at its head. An old hand there let days-old acts pile at the tail page's head, and an old
+  ask's words take the person's prompt (Carbon, T-1543). With the start held, an ask's words still
+  mark the prompt that holds them however much later (T-1309, as the ticket page's `place_acts`),
+  left as it was.
+- **Nothing on the page is elsewhere:** with `person_hands`, `needsElsewhere` lists no hand of the
+  open ticket and `handCounts` counts all of them as the page's own, so no false `!1` or "another
+  session" toast. The sheet's per-hand row went with it. An older host keeps the `more` count.
+- **Proposal sheets:** every drawn proposal still waiting is read, wherever it stands, in the
+  conversation and in the no-agent list (`proposalsToRead`). An applied one (Undo or Dismiss only)
+  is never asked for: the host refuses it.
+- **Earlier hands reached from the bar** stand whole between the tabs and the bar on both engines
+  (new walk step). The frame the walk flagged was the page as it opens, at the conversation's end,
+  before anything is pressed.
+- **Checks:** state tests for each fix, each red on the code it guards (`visitHands` with
+  `!h.closed_by`, the old `first`, the old `handCounts`, reading applied proposals), plus the
+  `crownHandsWalk` fixture's multi-day acts asserted on the tail page.

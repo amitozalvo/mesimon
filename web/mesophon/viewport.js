@@ -143,6 +143,15 @@ export function keepAtEnd(node, following, hold) {
 // before the resize is seen), or the move the resize made to keep the
 // bottom edge. Neither says where the reader wants to be. The list's own
 // scroll handler runs before `keepAtEnd`'s, which forgets the move.
+// Whether the box was scrolled since anything here last placed it or heard
+// it (T-1869): not by a render, this watcher's own move or a scroll event
+// already heard, and at the height last seen. Only the reader moves it so,
+// and that scroll's event is still to come.
+export function unheardScroll(node) {
+  const end = ends.get(node);
+  return !!end && node.scrollTop !== end.top && node.clientHeight === end.height;
+}
+
 export function resizeScroll(node) {
   const end = ends.get(node);
   if (!end) return false;

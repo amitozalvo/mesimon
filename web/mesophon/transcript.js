@@ -6,7 +6,7 @@ import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
-import { keepAtEnd, resizeScroll } from "./viewport.js";
+import { keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -475,7 +475,10 @@ export function withActs(chat, rows) {
   // its place among the rows and dates nothing.
   let last = -Infinity;
   const times = rows.map((r) => (r.kind === "said" ? last : (last = r.ms ?? last)));
-  const first = times.find((t) => t > -Infinity);
+  // Where the held page starts is its first message's time: a hand placed
+  // by the board (an old one heading the page, T-1869) is not where the
+  // conversation held starts.
+  const first = rows.find((r) => !r.board && r.kind !== "said" && r.ms != null)?.ms;
   const marks = new Map();
   const at = [];
   acts.forEach((act, n) => {
@@ -642,6 +645,23 @@ const handStatus = {
   delivery_unknown:"Delivery unknown", asker_unavailable:"Asker unavailable", stale:"Target changed",
   unsafe_input:"Answer held", not_sent:"Not sent", cancelled:"Cancelled", withdrawn:"Withdrawn",
 };
+// An up proposal's sheet is read as its hand is drawn (T-1573 S4), so the
+// row can say how many changes it holds and whether it is decided here:
+// every one drawn, wherever it stands (T-1869). One applied (it waits on no
+// answer, only Undo or Dismiss) has no sheet to read: the host refuses it.
+// A computer that comes online later (a seat's other host) reads it too.
+export const proposalsToRead = (hands) => (hands || []).filter((h) => h.setup && !h.closed_by && h.waits !== false);
+function useProposals(store, ticket, hands) {
+  const read = proposalsToRead(hands);
+  const ids = read.map((h) => `${h.id}@${h.revision || 0}`).join(",");
+  const canRead = !!ticket && store.canReadProposal(ticket);
+  const canDecideV1 = !!ticket && !!store.proposalDecisionConnection(ticket);
+  useLayoutEffect(() => {
+    if (!canRead) return;
+    for (const h of read) store.loadProposal(ticket, h.id);
+  }, [ids, ticket?.id, canRead, canDecideV1]);
+}
+
 // A ticket's hands with no agent to hold them (T-1869): the board's ticket
 // page draws them on their own, as it does where no conversation on the
 // rail holds them. With an agent, every hand is in its conversation
@@ -653,6 +673,7 @@ export function TicketHands({ store, ticket }) {
   const hands = store.currentHands(ticket) || [];
   const box = useRef();
   const visible = boxHands(hands);
+  useProposals(store, ticket, visible);
   const reveal = store.entry?.handReveal;
   useLayoutEffect(() => {
     if (!reveal || !visible.some(h => h.id === reveal.id)) return;
@@ -1083,17 +1104,7 @@ export function Chat({ store, entry, agent, tail }) {
   // calls; what `withHands` leaves off waits for its page.
   const own = projected ? (h) => !h.earlier_conversation && h.session === agent?.session : undefined;
   const hands = projected ? (agent ? projected : []) : agent?.hands;
-  const ownHands = own ? hands.filter(own) : hands;
-  // An up proposal's sheet is read as its hand is drawn (T-1573 S4), so the
-  // row can say how many changes it holds.
-  const proposals = (ownHands || []).filter((h) => h.setup && !h.closed_by).map((h) => `${h.id}@${h.revision || 0}`).join(",");
-  // A computer that comes online later (a seat's other host) reads it too.
-  const canRead = !!ticket && store.canReadProposal(ticket);
-  const canDecideV1 = !!ticket && !!store.proposalDecisionConnection(ticket);
-  useLayoutEffect(() => {
-    if (!canRead) return;
-    for (const h of ownHands || []) if (h.setup && !h.closed_by) store.loadProposal(ticket, h.id);
-  }, [proposals, ticket?.id, canRead, canDecideV1]);
+  useProposals(store, ticket, hands);
   const ref = useRef();
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.
@@ -1104,6 +1115,11 @@ export function Chat({ store, entry, agent, tail }) {
   // The box's offset as this page last left it: a scroll to anywhere else
   // is the reader's (or the keyboard's), and moves the place kept.
   const left = useRef();
+  // The rows' height as this page last left the box, and when the reader's
+  // own hand (a wheel, a touch, a press, a key) was last on it: what tells
+  // a reader's scroll from the browser holding its place as rows settle.
+  const placed = useRef();
+  const touched = useRef(-Infinity);
   // Where the reader is (`entry.chatPlace`, T-1599): the rows in view as
   // the last placement or the reader's last scroll left them, read once
   // the page is drawn (Preact writes the page as it goes, so a render's own
@@ -1113,6 +1129,7 @@ export function Chat({ store, entry, agent, tail }) {
   const keep = (node, pin) => {
     landArrivals(node);
     left.current = node.scrollTop;
+    placed.current = node.scrollHeight;
     entry.chatPlace = { key, anchors: anchorsOf(node, pin?.id) };
   };
   // The rows each render left (T-1601), by key, and whether words were
@@ -1133,6 +1150,19 @@ export function Chat({ store, entry, agent, tail }) {
     if (decision && !entry.handReveal) {
       decision();
       return;
+    }
+    // A reader's scroll not yet heard (T-1869): the box left the place this
+    // page last gave it, at the same height, and stands off the end, with
+    // the rows as they were or the reader's hand just on it (rows settling
+    // move it too, as the browser holds its place). The scroll event comes
+    // at the next frame, and a render before it (a busy page) read the box
+    // as still following, took it back to the end, and took the late event
+    // for its own placement. It is the reader's.
+    if (entry.chatFollowing !== false && last.key === key && last.visible && node.scrollTop !== left.current &&
+        unheardScroll(node) && node.scrollHeight - node.clientHeight - node.scrollTop >= 24 &&
+        (node.scrollHeight === placed.current || performance.now() - touched.current < 1000)) {
+      keep(node, entry.handPin);
+      store.chatScrolled(node);
     }
     const from = node.scrollTop;
     // What the box shows now: the page as drawn away is shorter than the
@@ -1164,7 +1194,10 @@ export function Chat({ store, entry, agent, tail }) {
     }
     // The place is read again only where it changed: the reader's own row
     // is put back each render, so no rounding adds up across them.
-    if (!moved && (got?.short || (got && got.anchor === saved[0]))) left.current = node.scrollTop;
+    if (!moved && (got?.short || (got && got.anchor === saved[0]))) {
+      left.current = node.scrollTop;
+      placed.current = node.scrollHeight;
+    }
     else keep(node, entry.handPin);
     // A page too short to scroll asks for the one before by itself.
     if (chat?.floor != null && node.scrollHeight <= node.clientHeight) store.olderSoon();
@@ -1190,7 +1223,10 @@ export function Chat({ store, entry, agent, tail }) {
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return undefined;
-    const land = () => landArrivals(node);
+    const land = () => {
+      touched.current = performance.now();
+      landArrivals(node);
+    };
     const events = ["wheel", "touchstart", "pointerdown", "keydown"];
     for (const e of events) node.addEventListener(e, land, { passive: true });
     return () => { for (const e of events) node.removeEventListener(e, land); };

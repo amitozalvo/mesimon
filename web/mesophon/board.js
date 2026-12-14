@@ -414,10 +414,10 @@ export function withTicketDetail(card, detail) {
 export const handCount = (ticket) => ticket?.person_hands?.filter(h => h.waits).length ?? (ticket?.hand ? 1 + (ticket.hand.more || 0) : 0);
 // And how many of them its card's own agent holds open.
 const ownOpen = (agent) => (agent?.hands?.length ? agent.hands.filter((h) => !h.closed_by).length : agent?.hand ? 1 : 0);
-export const handCounts = (tickets) => new Map((tickets || []).map(t => {
-  const own = t.person_hands?.filter(h => h.waits && !h.earlier_conversation && h.session === t.agent?.session);
-  return [t.id, { n: handCount(t), own: own?.length ?? ownOpen(t.agent) }];
-}));
+// A host that lists the ticket's hands has each one on its page (T-1869),
+// so all of them are the page's own; an older host names only the seat's.
+export const handCounts = (tickets) => new Map((tickets || []).map(t =>
+  [t.id, { n: handCount(t), own: t.person_hands ? handCount(t) : ownOpen(t.agent) }]));
 // The hands raised between two boards, by ticket: the card's count rose.
 // The words are the card's only while they are the new hand's (it had
 // none). On the ticket whose conversation is `shown`, a rise its own agent

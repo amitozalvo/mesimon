@@ -2256,7 +2256,7 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
 });
 
 // ---- the hand bar (T-1598) ---------------------------------------------------
-import { boxHands, handDone, handSource, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
+import { boxHands, handDone, handSource, proposalsToRead, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
 import { handCounts, needsYou, newHands } from "./board.js";
 import { keepAtEnd } from "./viewport.js";
 
@@ -5211,6 +5211,106 @@ test("the hands seen up follow the visit to the ticket page", (t) => {
   store.detailOpen = true;
   store.visitHands();
   assert.deepEqual([...store.entry.handSeen], [], "hands up while away from the page are not this visit's");
+});
+
+// T-1869, Carbon's control on `visitHands`: the visit's memory records a
+// hand only while it waits on the person. One answered and never closed
+// (delivered, no Undo) is drawn while it is on the page, but is not kept by
+// having been drawn, or it would stand at the head of a later tail page.
+test("the visit's memory keeps only hands still waiting", (t) => {
+  const was = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: true });
+  t.after(() => { globalThis.matchMedia = was; });
+  const person_hands = [
+    { id: "told", ms: 1000, reason: "Told", session: "s", status: "delivered", waits: false, revision: 2 },
+    { id: "undo", ms: 1500, reason: "Undo", session: "s", setup: true, status: "delivered", waits: false, can_undo_proposal: true },
+    { id: "up", ms: 2000, reason: "Up", session: "s", status: "open", waits: true },
+  ];
+  const card = { id: "t1", key: "T-1", title: "T", agent: { session: "s", state: "idle" }, person_hands };
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true, detailOpen: true, outputView: "chat", active: { pin: { board: "b" } },
+    board: { current: card, mode: "agents" }, entry: { key: "k", chat: undefined }, handDrafts: new Map(),
+  });
+  Object.defineProperty(store, "currentTicket", { get: () => card });
+  store.handDraft = () => undefined;
+  store.visitHands();
+  assert.deepEqual([...store.entry.handSeen].sort(), ["undo", "up"]);
+  // So a tail page starting after it leaves it off.
+  const rows = [{ at: 10, ms: 60_000, kind: "prompt", text: "Later" }];
+  const own = (h) => h.session === "s";
+  assert.deepEqual(withHand(rows, person_hands, store.entry.handSeen, own).filter((r) => r.kind === "hand").map((r) => r.id), ["undo", "up"]);
+});
+
+// T-1869, Carbon's blocker 1: an old hand heading a tail page is not where
+// the page starts. The crown's acts dated before its first held row wait for
+// their page, and an old act's words never take a later prompt.
+test("crown acts wait for their page behind a hand that heads it", () => {
+  const chat = {
+    conversation: "c2",
+    floor: 400,
+    rows: [
+      { at: 400, ms: 100_000, kind: "prompt", text: "rebase" },
+      { at: 410, ms: 101_000, kind: "reply", text: "Rebased." },
+    ],
+    acts: [
+      { ms: 20_000, text: "crown asked this ticket", words: wordsKey("rebase") },
+      { ms: 30_000, text: "crown moved T-1 to REVIEW" },
+      { ms: 40_000, text: "crown merged T-1" },
+    ],
+  };
+  const hands = [{ id: "p1", ms: 10_000, reason: "Crown ask 1", session: "s", earlier_conversation: true, setup: true,
+    status: "delivered", waits: false, can_undo_proposal: true }];
+  const rows = withActs(chat, withHand(chat.rows, hands, undefined, (h) => !h.earlier_conversation && h.session === "s"));
+  assert.deepEqual(rows.map((r) => (r.kind === "act" ? `act:${r.act.text}` : r.kind === "hand" ? `hand:${r.id}` : `${r.kind}:${r.text}${r.crown ? " (crown)" : ""}`)),
+    ["hand:p1", "prompt:rebase", "reply:Rebased."]);
+  // With the whole conversation held, the acts take their places.
+  const whole = withActs({ ...chat, floor: undefined }, withHand(chat.rows, hands, undefined, () => false));
+  assert.equal(whole.filter((r) => r.kind === "act").length, 2);
+});
+
+// T-1869, Carbon's blocker 3: every proposal drawn and still waiting is
+// read, wherever it stands; an applied one (only Undo or Dismiss left) is
+// never asked for, since the host refuses it.
+test("the proposals read are those drawn and still waiting", () => {
+  const ids = proposalsToRead([
+    { id: "own", setup: true, waits: true },
+    { id: "earlier", setup: true, waits: true, earlier_conversation: true },
+    { id: "other", setup: true, waits: true, session: "s2" },
+    { id: "applied", setup: true, waits: false, can_undo_proposal: true },
+    { id: "closed", setup: true, waits: false, closed_by: "person" },
+    { id: "legacy", setup: true },
+    { id: "plain", waits: true },
+  ]).map((h) => h.id);
+  assert.deepEqual(ids, ["own", "earlier", "other", "legacy"]);
+});
+
+// T-1869, Carbon's blocker 2: with a host that lists the ticket's hands,
+// each is on this page, so none needs you elsewhere and none rises as
+// another session's; an older host's count still says how many more.
+test("a ticket's listed hands are never elsewhere", (t) => {
+  const was = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: true });
+  t.after(() => { globalThis.matchMedia = was; });
+  const here = { id: "t0", key: "T-1788", title: "crown", agent: { session: "s", state: "idle" },
+    hand: { reason: "Crown ask 3: decision", more: 0 },
+    person_hands: [{ id: "d3", ms: 15_000, reason: "Crown ask 3: decision", session: "s", earlier_conversation: true, status: "open", waits: true }] };
+  const store = Object.assign(Object.create(Store.prototype), { live: true, board: { tickets: [here], current: here } });
+  const on = (t) => Object.defineProperty(store, "currentTicket", { get: () => t, configurable: true });
+  on(here);
+  store.handDraft = () => undefined;
+  assert.deepEqual(store.needsElsewhere, []);
+  const none = { ...here, agent: null };
+  on(none);
+  store.board = { tickets: [none], current: none };
+  assert.deepEqual(store.needsElsewhere, [], "nor with no agent, where they stand on their own");
+  // An older host: the card counts two, the seat names one.
+  const old = { id: "t0", agent: { session: "s", state: "idle", hands: [{ id: "h1", ms: 1, reason: "A" }] }, hand: { reason: "A", more: 1 } };
+  on(old);
+  store.board = { tickets: [old], current: old };
+  assert.deepEqual(store.needsElsewhere, [{ here: true, count: 1 }]);
+  // A rise of a listed hand on the ticket on screen is the page's own.
+  const before = handCounts([{ ...here, person_hands: [] }]);
+  assert.deepEqual(newHands(before, handCounts([here]), "t0"), []);
 });
 
 test("a proposal's sheet is read per hand, again on a new revision, and closes when left", (t) => {

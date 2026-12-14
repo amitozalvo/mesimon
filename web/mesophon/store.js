@@ -5142,15 +5142,15 @@ export class Store {
     }
   }
   // What needs the person outside the conversation on screen: every other
-  // ticket that needs you, and this ticket's hands the conversation does
-  // not hold (another session's). None away.
+  // ticket that needs you, and, from an older host that names only the
+  // seat's own hands, how many more this ticket holds. None away. A host
+  // that lists the ticket's hands has every one on its page (T-1869: in the
+  // conversation, or on their own with no agent): none is elsewhere.
   get needsElsewhere() {
     if (!this.live || !this.board) return [];
     const here = this.currentTicket;
     const rows = this.board.tickets.filter((t) => t.id !== here?.id && needsYou(t)).map((t) => ({ ticket: t, why: needWhy(t) }));
-    if (here) {
-      const outside = this.currentHands(here)?.filter(h => h.waits && (h.earlier_conversation || h.session !== here.agent?.session));
-      if (outside) return rows.concat(outside.map(hand => ({here:true, hand, count:1})));
+    if (here && !this.currentHands(here)) {
       const more = handCount(here) - handSource(here.agent).filter((h) => !h.closed_by).length;
       if (more > 0) rows.push({ here: true, count: more });
     }

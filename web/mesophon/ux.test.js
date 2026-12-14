@@ -3813,6 +3813,23 @@ async function scrollFlow(browser, engineName, size, viewport) {
     // Every row the reader can be reading carries its key.
     assert.equal(await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-rows > .chat-row:not(.chat-live, .chat-doing, .chat-thought-live)")].filter((el) => !el.dataset.rowKey).length), 0);
 
+    // S0 (T-1869): a render between the reader's scroll and its scroll
+    // event (WebKit hears a scroll at the next frame; a busy page renders
+    // in between) keeps the reader's place. The render read the box as
+    // still following and took it back to the end, then took the late
+    // event for its own placement: no Jump to latest, and the tail held.
+    await chat.evaluate((n) => {
+      n.scrollTop = n.scrollHeight - n.clientHeight - 80;
+      const field = document.querySelector("#prompt");
+      field.value = "s0";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.locator("#latest").waitFor({ timeout: 5000 });
+    assert((await offEnd()) > 24, "the reader's scroll held through a render before its event");
+    await page.locator("#prompt").fill("");
+    await page.locator("#latest").click();
+    await until(page, () => document.querySelector("#latest").hidden);
+
     // S1: the page comes back to the front with the reader just off the end
     // (more than the 24 px that is the end, less than what only a live page
     // shows). The check draws those away and the box clamps the reader to
@@ -8101,17 +8118,21 @@ async function handsFlow(browser, engineName, size, viewport) {
     }, other);
     await until(page, (count) => document.querySelector("#needs-mark")?.textContent === `!${count}`, beforeMark + 1);
     assert.equal(await page.getByText(/Hand raised · .*Keep the Hebrew screenshot/).count(), 0);
-    // A hand on another session of this ticket adds a row to the list.
+    // A hand on another session of this ticket is in this conversation
+    // (T-1869): it needs you here, not elsewhere, and the mark stays.
     await page.evaluate(() => {
       fixture.tickets[0].handElsewhere = 1;
       fixture.tickets[0].hand.more += 1;
       fixture.update();
     });
-    await until(page, (count) => document.querySelector("#needs-mark")?.textContent === `!${count}`, beforeMark + 2);
+    await page.locator('#chat [data-hand="former"]').waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await marked(), beforeMark + 1, "a hand inline on this page is not elsewhere");
     await page.locator("#needs-mark").click();
     await page.locator("#needs-sheet").waitFor();
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-sheet.png`) });
-    assert.match(await page.locator("#needs-sheet .needs-row-here").textContent(), /This ticket · another session/);
+    assert.equal(await page.locator("#needs-sheet .needs-row-here").count(), 0);
+    assert.doesNotMatch(await page.locator("#needs-sheet").textContent(), /Review the previous session/);
     assert.match(await page.locator("#needs-sheet").textContent(), /Keep the Hebrew screenshot\?/);
     await page.keyboard.press("Escape");
     await page.locator("#needs-sheet").waitFor({ state: "detached" });
@@ -9026,6 +9047,22 @@ async function earlierHandsWalk(context, size) {
     await page.screenshot({ path: path.join(output, size + "-hands-earlier.png"), animations: "disabled" });
     assert.deepEqual(await read(), expected, why);
     // Left and opened again, then the page loaded afresh: the same page.
+    // Reached from the hand bar, each earlier hand stands whole between the
+    // tabs and the bar (T-1869): the bar names the hand, the page shows it.
+    for (const id of ["h-waiting-2", "h-waiting"]) {
+      if (id === "h-waiting") await page.locator("#hand-older").click();
+      else await page.locator("#hand-bar-main").click();
+      await until(page, (id) => document.querySelector(`#chat [data-hand="${id}"]`)?.classList.contains("chat-hand-target"), id);
+      await page.waitForTimeout(400);
+      const fit = await page.evaluate((id) => {
+        const row = document.querySelector(`#chat [data-hand="${id}"]`).getBoundingClientRect();
+        const tabs = document.querySelector("#tab-chat").getBoundingClientRect();
+        const bar = document.querySelector("#hand-bar").getBoundingClientRect();
+        return { below: Math.round(row.top - tabs.bottom), above: Math.round(bar.top - row.bottom) };
+      }, id);
+      assert(fit.below >= 0 && fit.above >= 0, `${id} reached from the bar is whole below the tabs: ${JSON.stringify(fit)}`);
+    }
+    await page.screenshot({ path: path.join(output, size + "-hands-earlier-reached.png"), animations: "disabled" });
     await leaveTicket(page);
     await open();
     assert.deepEqual(await read(), expected, why + " (reopened)");
@@ -9128,6 +9165,16 @@ async function crownHandsWalk(context, size) {
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, size + "-crown-hands.png"), animations: "disabled" });
+    // The tail page alone: the hands still up head it, but the acts of days
+    // ago wait for their page, and none takes the person's prompt (T-1869).
+    const tail = await page.evaluate(() => ({
+      acts: [...document.querySelectorAll("#chat .chat-act")].map(el => el.textContent).filter(t => /T-1772|asked this ticket/.test(t)),
+      crowned: document.querySelectorAll("#chat .chat-crowned").length,
+      prompt: [...document.querySelectorAll("#chat .chat-prompt")].some(el => el.textContent.includes("Still seeing the bug.")),
+      mark: document.querySelector("#needs-mark")?.textContent || "",
+    }));
+    assert.deepEqual(tail, { acts: [], crowned: 0, prompt: true, mark: "" },
+      "the tail page: no acts of days ago at its head, the person's prompt their own, nothing needs you elsewhere");
     // Read up to the start of the conversation: the earlier pages land, and
     // with them each hand's call.
     for (let i = 0; i < 40 && !(await page.locator("#chat").textContent()).includes("Start of the conversation"); i++) {
@@ -9159,7 +9206,11 @@ async function crownHandsWalk(context, size) {
         box: document.querySelectorAll(".ticket-hands").length,
         // The earlier conversation's hands still up head the page, raise
         // order: two applied proposals and the open decision (T-1869).
-        head: rows.slice(0, first).map(el => hands.find(h => h.id === el.dataset.hand)?.reason || el.className),
+        head: rows.slice(0, first).filter(el => el.dataset.hand).map(el => hands.find(h => h.id === el.dataset.hand)?.reason),
+        // With the start held, the move and the merge of days ago stand
+        // among them. The ask's words mark the prompt that holds them, as
+        // on the ticket page (T-1309: no bound on how much later).
+        acts: rows.slice(0, first).filter(el => el.classList.contains("chat-act")).length,
         // Undo stays reachable on every applied proposal, in the conversation.
         undo: [...undo].filter(id => document.querySelector(`#chat [data-hand="${id}"]`)?.textContent.includes("Undo settings")).length,
         piled: longest > 1,
@@ -9170,7 +9221,7 @@ async function crownHandsWalk(context, size) {
     await page.evaluate(() => document.querySelector("#chat [data-hand]")?.scrollIntoView({ block: "start" }));
     await page.screenshot({ path: path.join(output, size + "-crown-hands-head.png"), animations: "disabled" });
     assert.deepEqual(read, { earlierClosed: [], settled: 0, box: 0,
-      head: ["Crown ask 1: notice", "Crown ask 2: notice", "Crown ask 3: decision"], undo: 3, piled: false, chat: true },
+      head: ["Crown ask 1: notice", "Crown ask 2: notice", "Crown ask 3: decision"], acts: 2, undo: 3, piled: false, chat: true },
       "the crown's real hands: no earlier conversation's closed hand, its hands still up heading the conversation with Undo, no two closed hands back to back, and the conversation owns the pane");
     // The open decision and the current conversation's applied proposal at its call.
     const decision = page.locator('#chat [data-hand="01M9DBHW884WZ0V8MN3VRYAJ5F"]');
@@ -9569,6 +9620,16 @@ async function decisionFlow(browser, engine, size, viewport) {
       push(end + 40000, "reply", "The relay serves the new build.");
       push(end + 50000, "reply", "Your page may be the one it opened before.");
       push(end + 60000, "reply", "Two ways to clear it:\n\n1. Reload the page once.\n2. Close it fully and open it again.");
+      // The crown's acts on the ticket over the days, as the host sends them
+      // whole with every page (T-1869): an ask days ago whose words are the
+      // tail page's prompt's, moves and a merge, then one in this conversation.
+      const day = 24 * 3600000, from = current[0].ms;
+      f.acts = [
+        { ms: from - 4 * day, text: "crown asked this ticket", prompt: true, words: "aebf7f737cf2246f" },
+        { ms: from - 3 * day, text: "crown moved T-1772 to REVIEW" },
+        { ms: from - 2 * day, text: "crown merged T-1772" },
+        { ms: from + 30000, text: "crown moved T-1857 to REVIEW" },
+      ];
     }
     const recovery = new URLSearchParams(location.search).get("review");
     if (recovery) {
