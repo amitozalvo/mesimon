@@ -227,14 +227,20 @@ pub fn rows(at: u64, v: &Value) -> Vec<mesimon_core::mesophon::TranscriptRow> {
             {
                 return TranscriptRow::hand(at, name, reason, ms);
             }
-            let what = match &args["command"] {
-                Value::Array(argv) => argv.last().and_then(Value::as_str).and_then(first_line),
-                Value::String(c) => first_line(c),
-                _ => args
-                    .as_object()
-                    .and_then(|o| o.values().find_map(Value::as_str))
-                    .and_then(first_line),
+            // A raise with no reason to read: its name alone (T-1884).
+            if mesimon_core::mesophon::is_raise_hand(name) {
+                return tool(name).into_iter().collect();
+            }
+            let raw = match &args["command"] {
+                Value::Array(argv) => argv.last().and_then(Value::as_str),
+                Value::String(c) => Some(c.as_str()),
+                _ => args.as_object().and_then(|o| o.values().find_map(Value::as_str)),
             };
+            // A raise inside a command's words is labelled as one (T-1884).
+            if let Some(row) = raw.and_then(|w| raise_row(at, w, ms)) {
+                return row;
+            }
+            let what = raw.and_then(first_line);
             tool(&what.map_or(name.to_string(), |w| format!("{name} {w}")))
         }
         (Some("response_item"), Some("custom_tool_call")) => {
@@ -242,11 +248,8 @@ pub fn rows(at: u64, v: &Value) -> Vec<mesimon_core::mesophon::TranscriptRow> {
             // A raise made from code (T-1884): the row is the tool's name and
             // its reason, as a `function_call`'s; its arguments, a hand's
             // detail among them, are never copied into the row.
-            if let Some((tool_name, reason)) = p["input"].as_str().and_then(raise_in_code) {
-                return match reason {
-                    Some(reason) => TranscriptRow::hand(at, &tool_name, &reason, ms),
-                    None => TranscriptRow::tool(at, &tool_name, ms).into_iter().collect(),
-                };
+            if let Some(row) = p["input"].as_str().and_then(|w| raise_row(at, w, ms)) {
+                return row;
             }
             let what = p["input"].as_str().and_then(first_line);
             tool(&what.map_or(name.to_string(), |w| format!("{name} {w}")))
@@ -262,34 +265,197 @@ pub fn rows(at: u64, v: &Value) -> Vec<mesimon_core::mesophon::TranscriptRow> {
     one.into_iter().collect()
 }
 
-/// A `raise_hand` called from a code cell's input: the tool's name as the
-/// code spells it, and the reason where a plain string literal gives it.
+/// The row for words that mention `raise_hand` (T-1884): the tool's name
+/// and its reason where the call and its top-level `reason` literal are
+/// read for certain, else the fixed label alone. Never the words.
+fn raise_row(
+    at: u64,
+    input: &str,
+    ms: Option<u64>,
+) -> Option<Vec<mesimon_core::mesophon::TranscriptRow>> {
+    use mesimon_core::mesophon::TranscriptRow;
+    let (name, reason) = raise_in_code(input)?;
+    Some(match reason {
+        Some(reason) => TranscriptRow::hand(at, &name, &reason, ms),
+        None => TranscriptRow::tool(at, &name, ms).into_iter().collect(),
+    })
+}
+
+/// The label a raise falls back to where its call is not read for certain.
+const RAISE_LABEL: &str = "raise_hand";
+
+/// A `raise_hand` in a code cell's input: the tool's name as the code
+/// spells it, and the reason where it is one plain string literal among the
+/// call's top-level keys. `None` where the input never names `raise_hand`;
+/// where it does but the call is not read for certain (no call, two, one
+/// whose argument is no object literal), the fixed label and no reason.
 fn raise_in_code(input: &str) -> Option<(String, Option<String>)> {
-    let at = input.find("raise_hand(")?;
-    let start =
-        input[..at].rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-    let name = input[start..at + "raise_hand".len()].to_string();
-    let call = &input[at..];
-    let reason = call.match_indices("reason").find_map(|(i, _)| {
-        let rest = call[i + "reason".len()..].trim_start_matches(['"', '\'']).trim_start();
-        let rest = rest.strip_prefix(':')?.trim_start();
-        let quote = rest.chars().next().filter(|q| matches!(q, '"' | '\'' | '`'))?;
-        let mut out = String::new();
-        let mut chars = rest[1..].chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => match chars.next()? {
-                    'n' => out.push('\n'),
-                    't' => out.push('\t'),
-                    other => out.push(other),
-                },
-                c if c == quote => return Some(out),
-                c => out.push(c),
+    if !input.contains(RAISE_LABEL) {
+        return None;
+    }
+    let code: Vec<char> = input.chars().collect();
+    let mut calls = Vec::new();
+    let mut i = 0;
+    while i < code.len() {
+        if let Some(end) = skip_quoted(&code, i) {
+            i = end;
+            continue;
+        }
+        if is_ident(code[i]) && (i == 0 || !is_ident(code[i - 1])) {
+            let start = i;
+            while i < code.len() && is_ident(code[i]) {
+                i += 1;
+            }
+            let word: String = code[start..i].iter().collect();
+            let open = skip_blank(&code, i);
+            if word.ends_with(RAISE_LABEL) && code.get(open) == Some(&'(') {
+                calls.push((word, open + 1));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    let [(name, args)] = calls.as_slice() else {
+        return Some((RAISE_LABEL.to_string(), None));
+    };
+    Some((name.clone(), top_level_reason(&code, *args)))
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+}
+
+fn skip_blank(code: &[char], mut i: usize) -> usize {
+    loop {
+        while code.get(i).is_some_and(|c| c.is_whitespace()) {
+            i += 1;
+        }
+        match skip_quoted(code, i) {
+            Some(end) if code[i] == '/' => i = end,
+            _ => return i,
+        }
+    }
+}
+
+/// Past a string literal or a comment starting at `i`, where one does.
+fn skip_quoted(code: &[char], i: usize) -> Option<usize> {
+    match (code.get(i)?, code.get(i + 1)) {
+        ('/', Some('/')) => {
+            Some(code[i..].iter().position(|c| *c == '\n').map_or(code.len(), |n| i + n + 1))
+        }
+        ('/', Some('*')) => Some(
+            (i + 2..code.len().saturating_sub(1))
+                .find(|&j| code[j] == '*' && code[j + 1] == '/')
+                .map_or(code.len(), |j| j + 2),
+        ),
+        (q @ ('"' | '\'' | '`'), _) => {
+            let mut j = i + 1;
+            while j < code.len() {
+                match code[j] {
+                    '\\' => j += 2,
+                    c if c == *q => return Some(j + 1),
+                    _ => j += 1,
+                }
+            }
+            Some(code.len())
+        }
+        _ => None,
+    }
+}
+
+/// A string literal's words at `i`, and where it ends: `None` for a
+/// template with a `${…}` in it, whose words the code builds.
+fn literal(code: &[char], i: usize) -> Option<(String, usize)> {
+    let q = *code.get(i).filter(|q| matches!(q, '"' | '\'' | '`'))?;
+    let mut out = String::new();
+    let mut j = i + 1;
+    while j < code.len() {
+        match code[j] {
+            '\\' => {
+                out.push(match code.get(j + 1)? {
+                    'n' => '\n',
+                    't' => '\t',
+                    c => *c,
+                });
+                j += 2;
+            }
+            '$' if q == '`' && code.get(j + 1) == Some(&'{') => return None,
+            c if c == q => return Some((out, j + 1)),
+            c => {
+                out.push(c);
+                j += 1;
             }
         }
-        None
-    });
-    Some((name, reason))
+    }
+    None
+}
+
+/// The call's `reason`: the object literal its arguments open with, read
+/// key by key at its top level, nested values and strings skipped whole.
+/// `None` unless exactly one `reason` key holds one plain literal.
+fn top_level_reason(code: &[char], args: usize) -> Option<String> {
+    let mut i = skip_blank(code, args);
+    if code.get(i) != Some(&'{') {
+        return None;
+    }
+    i += 1;
+    let mut reason = None;
+    let mut seen = 0;
+    loop {
+        i = skip_blank(code, i);
+        match code.get(i)? {
+            '}' => break,
+            ',' => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        // The key: a name, or a quoted one.
+        let key = if let Some((k, end)) = literal(code, i) {
+            i = end;
+            k
+        } else {
+            let start = i;
+            while code.get(i).is_some_and(|c| is_ident(*c)) {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+            code[start..i].iter().collect()
+        };
+        i = skip_blank(code, i);
+        if code.get(i) != Some(&':') {
+            // A shorthand or a spread: nothing this reads for certain.
+            return None;
+        }
+        i = skip_blank(code, i + 1);
+        let value_start = i;
+        // The value, to the comma or brace that ends it at this depth.
+        let mut depth = 0usize;
+        while let Some(&c) = code.get(i) {
+            if let Some(end) = skip_quoted(code, i) {
+                i = end;
+                continue;
+            }
+            match c {
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' if depth == 0 => break,
+                '}' | ']' | ')' => depth -= 1,
+                ',' if depth == 0 => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        if key == "reason" {
+            seen += 1;
+            reason = literal(code, value_start)
+                .filter(|(_, end)| skip_blank(code, *end) == i)
+                .map(|(words, _)| words);
+        }
+    }
+    reason.filter(|_| seen == 1)
 }
 
 /// Read-only native history preview. No transcript event changes board state.
@@ -1038,6 +1204,60 @@ mod tests {
             "type": "custom_tool_call", "name": "exec", "input": built } });
         let got: Vec<String> = rows(3, &call).into_iter().map(|r| r.text).collect();
         assert_eq!(got, ["mcp__mesimon__raise_hand"]);
+    }
+
+    /// T-1884, Astra round 2: a call the scan cannot read for certain gets
+    /// a fixed label, never its arguments; and a `reason` inside a nested
+    /// value's words is no reason.
+    #[test]
+    fn a_codex_raise_not_read_for_certain_shows_no_argument() {
+        use mesimon_core::mesophon::RowKind;
+        let got = |input: &str| -> Vec<(RowKind, String)> {
+            let call = serde_json::json!({ "type": "response_item", "payload": {
+                "type": "custom_tool_call", "name": "exec", "input": input } });
+            rows(3, &call).into_iter().map(|r| (r.kind, r.text)).collect()
+        };
+        let hand = |reason: &str| {
+            vec![
+                (RowKind::Tool, "mcp__mesimon__raise_hand".to_string()),
+                (RowKind::Reply, reason.to_string()),
+            ]
+        };
+        // A space before the parenthesis is the same call.
+        let spaced = r#"tools.mcp__mesimon__raise_hand ({reason:"Run?",ask:{kind:"step",why:"w",command:"make C7"}})"#;
+        assert_eq!(got(spaced), hand("Run?"));
+        // `reason` in a detail's words is the detail's; the call's is last.
+        let nested = r#"raise_hand({ask:{kind:"step",why:"w",detail:'reason: "E7"'},reason:"Run?"})"#;
+        assert_eq!(
+            got(nested),
+            [(RowKind::Tool, "raise_hand".to_string()), (RowKind::Reply, "Run?".to_string())]
+        );
+        // Not read for certain: two calls, a spread, an argument built
+        // elsewhere, a template's words, a reason added to: the label alone.
+        for input in [
+            r#"await raise_hand({reason:"A"}); await raise_hand({reason:"B", ask:{command:"make C7"}})"#,
+            r#"tools.mcp__mesimon__raise_hand({...base, reason:"Run?", ask:{command:"make C7"}})"#,
+            r#"const a = {reason:"Run?", ask:{command:"make C7"}}; tools.mcp__mesimon__raise_hand(a)"#,
+            r#"tools.mcp__mesimon__raise_hand({reason:`Run ${x}`, ask:{command:"make C7"}})"#,
+            r#"tools.mcp__mesimon__raise_hand({reason:"Run" + "?", ask:{command:"make C7"}})"#,
+            r#"// raise_hand({reason:"E7"})
+print("make C7 raise_hand")"#,
+        ] {
+            let rows = got(input);
+            assert_eq!(rows.len(), 1, "{input}: {rows:?}");
+            assert_eq!(rows[0].0, RowKind::Tool, "{input}");
+            assert!(rows[0].1.ends_with("raise_hand"), "{input}: {rows:?}");
+            for words in ["C7", "E7", "Run", "base"] {
+                assert!(!rows[0].1.contains(words), "{input}: {rows:?}");
+            }
+        }
+        // An exec's command that runs a raise is labelled as one too.
+        let shell = serde_json::json!({ "type": "response_item", "payload": {
+            "type": "function_call", "name": "shell",
+            "arguments": serde_json::json!({"command": ["bash", "-lc",
+                "node -e 'tools.mcp__mesimon__raise_hand ({reason:\"Run?\",ask:{command:\"make C7\"}})'"]}).to_string() } });
+        let got: Vec<String> = rows(3, &shell).into_iter().map(|r| r.text).collect();
+        assert!(got.iter().all(|t| !t.contains("C7")), "{got:?}");
     }
 
     #[test]
