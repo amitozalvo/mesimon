@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub(super) struct CrownRules {
     /// Each told session, with when its reply went (epoch ms), for the
     /// restart's look at its transcript.
-    told: HashMap<uuid::Uuid, u64>,
+    told: HashMap<uuid::Uuid, Receipt>,
     conversations: HashMap<uuid::Uuid, Conversation>,
     pending: HashMap<uuid::Uuid, Weak<()>>,
     codex: HashMap<uuid::Uuid, (Option<String>, u64)>,
@@ -19,6 +19,13 @@ pub(super) struct CrownRules {
     claude_edge: HashMap<uuid::Uuid, CompactEdge>,
     /// `told` moved since the ledger last wrote it.
     dirty: bool,
+}
+
+struct Receipt {
+    told_ms: u64,
+    // A switch could have gone unseen while down. A first name after
+    // handover cannot confirm a delivery made before it had any name.
+    restored_unnamed: bool,
 }
 
 /// The reply owns the reservation, including while the writer's acknowledgement
@@ -78,14 +85,21 @@ pub(super) fn digest(text: &str) -> String {
 }
 
 impl CrownRules {
-    /// A new conversation can make a call before it has a name. Bind the
-    /// first name to that delivery, including one still waiting for its ack.
+    /// A missed or unnamed start can leave the lead ahead of the seat.
+    /// Resuming the seat's UUID then leaves that lead, even though the
+    /// session record itself did not change.
+    pub(super) fn claude_ahead_of_seat(&self, session: uuid::Uuid) -> bool {
+        self.conversations.get(&session).is_some_and(|c| c.claude_seat.is_some())
+    }
+
+    /// The caller must process explicit boundaries first. Only a continuing
+    /// lead can supply a late name for an already written or pending reply.
     pub(super) fn observe(&mut self, session: uuid::Uuid, key: String) {
         let current = self.conversations.get(&session).and_then(|c| c.conversation.as_ref());
         if current == Some(&key) {
             return;
         }
-        if current.is_some() {
+        if current.is_some() || self.told.get(&session).is_some_and(|r| r.restored_unnamed) {
             self.fresh(session);
         }
         self.dirty |= self.told.contains_key(&session);
@@ -151,7 +165,7 @@ impl CrownRules {
         let session = delivery.session;
         if self.pending.get(&session).is_some_and(|p| p.ptr_eq(&Arc::downgrade(&delivery.token))) {
             self.pending.remove(&session);
-            self.told.insert(session, now_ms);
+            self.told.insert(session, Receipt { told_ms: now_ms, restored_unnamed: false });
             self.dirty = true;
         }
     }
@@ -203,10 +217,10 @@ impl CrownRules {
     pub(super) fn kept(&self, digest: &str) -> BTreeMap<uuid::Uuid, Told> {
         self.told
             .iter()
-            .map(|(id, told_ms)| {
+            .map(|(id, receipt)| {
                 let told = Told {
                     digest: digest.to_owned(),
-                    told_ms: *told_ms,
+                    told_ms: receipt.told_ms,
                     context: self.conversations.get(id).cloned().unwrap_or_default(),
                     codex: self.codex.get(id).cloned(),
                     codex_item: self.codex_item.get(id).cloned(),
@@ -231,6 +245,8 @@ impl CrownRules {
             // A compaction or rules edit invalidates delivery, but the
             // next receipt must still follow the same observed transcript.
             let delivered = told.digest == digest && still(&id, &told);
+            let restored_unnamed = told.context.conversation.is_none()
+                && told.codex.as_ref().and_then(|c| c.0.as_ref()).is_none();
             if told.context != Conversation::default() {
                 self.conversations.insert(id, told.context);
             }
@@ -246,7 +262,7 @@ impl CrownRules {
             if let Some(edge) = told.claude_edge {
                 self.claude_edge.insert(id, edge);
             }
-            self.told.insert(id, told.told_ms);
+            self.told.insert(id, Receipt { told_ms: told.told_ms, restored_unnamed });
         }
     }
 
@@ -289,7 +305,7 @@ impl CrownRules {
             Some(item) => self.codex_item.get(&session).map(String::as_str) != Some(item),
             None => completed && previous.is_some_and(|p| count > p.1),
         };
-        if switched || compacted {
+        if switched || compacted || self.told.get(&session).is_some_and(|r| r.restored_unnamed) {
             self.forget(Some(session));
         }
         if self.codex.get(&session) != Some(&next) {

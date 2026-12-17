@@ -63958,9 +63958,18 @@ identity or a changed agy lead invalidates the receipt. Older matching
 receipts count with either value of `own_acked` or none.
 
 **Late names.** A wake without history discards the old identity along with
-its pending and written deliveries. When a fresh wake or an unnamed clear
-or fork gets a written reply before its first named hook, the name binds to
-that delivery. A compaction or rules edit keeps the conversation identity.
+its pending and written deliveries. A later hook can confirm that lead.
+An unnamed clear followed by another clear exposed the limit of this rule.
+The second lead inherited the first one's receipt and never got its rules.
+The daemon now handles a clear, fork or switch before binding a name, even
+when a resume returns to the seat UUID that D24 kept throughout. A resume
+without a destination UUID gets a copy because continuity is uncertain.
+A seat that advances across handover cannot inherit an unnamed receipt.
+With no seat change, the restart alone sends nothing. If the receipt had
+no lead ID before downtime, the first ID afterwards gets a copy. A switch
+while down and a late first name look identical. This can repeat a copy
+on an unchanged lead, but keeps a new one from getting only a pointer.
+Compaction and rule edits keep the conversation identity and rearm delivery.
 The Astra projection check scores the requested column and routing label.
 It records whether the crown read its own full ticket, since code mode can
 also recover the label from a stored board reply.

@@ -176,7 +176,7 @@ pub(super) fn load_or_recover(paths: &Paths) -> (Ledger, Vec<Notice>, bool) {
 macro_rules! ledger_fields {
     ($this:ident; $($saved:ident: $tracked:ident => $value:expr),+ $(,)?) => {
         /// Empty while no crown is worn: nothing past the first empty file.
-        fn ledger(&$this) -> Ledger {
+        pub(super) fn ledger(&$this) -> Ledger {
             if $this.board.crown.is_none() {
                 return Ledger { schema_version: PRE_EXIT_SCHEMA, ..Ledger::default() };
             }
@@ -410,16 +410,27 @@ impl Daemon {
                 return false;
             };
             let context = &mut told.context;
-            if seat.kind == SessionKind::Claude
-                && context.claude_seat == Some(seat.claude_session_id.unwrap_or(*id))
-            {
-                return true;
+            if let Some(baseline) = context.claude_seat {
+                if seat.kind != SessionKind::Claude {
+                    return false;
+                }
+                if baseline == seat.claude_session_id.unwrap_or(*id) {
+                    return true;
+                }
+                // The seat advanced while down. Without an observed UUID
+                // we cannot prove that it caught up to the same lead.
+                if context.conversation.is_none() {
+                    return false;
+                }
+            } else if seat.kind == SessionKind::Claude && context.conversation.is_none() {
+                // Pre-conversation ledgers referred to the seat. A modern
+                // unnamed Claude start always carries a baseline above.
+                context.conversation = seat.kind.conversation_key(seat);
             }
             if context
                 .conversation
                 .as_ref()
                 .is_some_and(|key| seat.kind.conversation_key(seat).as_ref() != Some(key))
-                || (context.claude_seat.is_some() && context.conversation.is_none())
             {
                 return false;
             }

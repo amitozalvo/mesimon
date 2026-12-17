@@ -112,8 +112,13 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert_eq!(listed(&mut c, sa), None, "an abandoned compaction changes no context");
     hook_send(&hook_sock, &sa.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
 
-    // ---- a clear forgets them; a resume keeps them -------------------------
-    hook_send(&hook_sock, &sa.to_string(), "SessionStart", r#"{"source":"resume"}"#);
+    // ---- a clear forgets them; a resume of this UUID keeps them ------------
+    hook_send(
+        &hook_sock,
+        &sa.to_string(),
+        "SessionStart",
+        &serde_json::json!({"source":"resume","session_id":sa}).to_string(),
+    );
     assert_eq!(listed(&mut c, sa), None, "a resume keeps the conversation that read them");
     hook_send(&hook_sock, &sa.to_string(), "SessionStart", r#"{"source":"clear"}"#);
     // The frame rides the hook socket, the call the board's: the first call
@@ -141,8 +146,8 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     h.restart();
     let mut c = h.client("crown-rules-after");
     assert_eq!(listed(&mut c, sa), None, "same crown after handover");
-    // A transcript whose last record predates the telling: the same rules
-    // in the same context, so the new daemon sends nothing.
+    // This resume names a path without a UUID. Nothing ties it to the
+    // unnamed clear above, even though its last line predates the telling.
     let transcript = h.repo.join("crown-transcript.jsonl");
     std::fs::write(
         &transcript,
@@ -158,7 +163,8 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
         c.sessions_of(a).first().and_then(|r| r.transcript_path.clone()).as_deref()
             == transcript.to_str()
     });
-    assert_eq!(listed(&mut c, sa), None, "a resume keeps them");
+    assert_eq!(listed(&mut c, sa), Some(crown_view()), "unproven resume after an unnamed clear");
+    assert_eq!(listed(&mut c, sa), None, "one copy on the resumed lead");
     // Told again, so the record holds a telling after the transcript's line.
     assert!(matches!(c.request(Command::Uncrown), Response::Ok));
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
