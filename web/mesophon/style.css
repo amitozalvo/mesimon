@@ -7307,7 +7307,7 @@ a.set-row {
 .proposal-note-field {
   gap: 4px;
 }
-.proposal-note-field input,
+.proposal-note-field textarea,
 .proposal-clarify textarea {
   width: 100%;
   min-width: 0;
@@ -7379,10 +7379,20 @@ a.set-row {
 .decision-confirm-line span { font-size: .8125rem; color: var(--ink2); }
 .decision-confirm-line strong { min-width: 0; overflow-wrap: anywhere; font-size: .9375rem; color: var(--ink); }
 .decision-confirm-controls { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: stretch; }
-.decision-confirm-controls input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font: inherit; font-size: 1rem; color: var(--ink); border: 1px solid var(--line2); border-radius: 8px; background: var(--s1); }
-.decision-confirm-controls input::placeholder { color: var(--ink3); opacity: 1; }
-.decision-confirm-controls input:focus-visible { outline: 1px solid var(--ink2); outline-offset: 0; }
-.decision-confirm-controls button { min-height: 44px; }
+.decision-confirm-controls .line-field { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font: inherit; font-size: 1rem; color: var(--ink); border: 1px solid var(--line2); border-radius: 8px; background: var(--s1); }
+.decision-confirm-controls .line-field::placeholder { color: var(--ink3); opacity: 1; }
+.decision-confirm-controls .line-field:focus-visible { outline: 1px solid var(--ink2); outline-offset: 0; }
+.decision-confirm-controls button { min-height: 44px; align-self: end; }
+/* A note of one line that wraps and grows with its words (T-1887); the
+   byte count stands under it, beside Send, from four fifths of the limit. */
+.line-field { display: block; line-height: 1.5; resize: none; overflow-wrap: anywhere; field-sizing: content; max-height: 50dvh; }
+.decision-confirm-controls .field-bytes { grid-column: 1 / -1; margin-top: -2px; }
+.decision-confirm-controls:has(.line-field[data-wrapped]) .line-field { grid-column: 1 / -1; }
+.decision-confirm-controls:has(.line-field[data-wrapped]) .field-bytes { grid-column: 1; grid-row: 2; align-self: center; margin-top: 0; }
+.decision-confirm-controls:has(.line-field[data-wrapped]) button { grid-column: 2; grid-row: 2; }
+.field-bytes { display: block; color: var(--ink3); font-family: var(--mono); font-size: .75rem; }
+.field-bytes[data-over="true"] { color: var(--err); font-weight: 600; }
+:is(textarea, input)[aria-invalid="true"], .decision-confirm-controls .line-field[aria-invalid="true"] { border-color: var(--err); }
 .hand-receipt { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line2); color: var(--ink); overflow-wrap: anywhere; }
 .hand-receipt > span { color: var(--ink2); font-size: .8125rem; font-weight: 600; }
 .hand-receipt p { margin-top: 5px; }

@@ -7833,7 +7833,15 @@ async function proposalFlow(browser, engineName, size, viewport) {
 
     // One note, sent with either answer; on a phone it and Approve stay above the keyboard.
     const note = sheet.getByLabel("Note to claude (optional), sent with your answer");
+    // Past its 512 bytes the note holds both answers and says by how much
+    // (T-1887); Hebrew is two bytes a letter.
+    await note.fill("ש".repeat(300));
+    await sheet.locator(".field-bytes").getByText("600 of 512 bytes · 88 over", { exact: true }).waitFor();
+    assert.equal(await note.getAttribute("aria-invalid"), "true");
+    for (const name of ["Approve", "Reject"]) assert(await sheet.getByRole("button", { name, exact: true }).isDisabled(), name);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-note-over.png`) });
     await note.fill("Start with QA today");
+    assert.equal(await sheet.locator(".field-bytes").count(), 0);
     if (size === "phone") {
       await note.focus();
       await page.evaluate((h) => {
@@ -7843,7 +7851,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
       await until(page, () => document.documentElement.dataset.keyboard === "up");
       const reach = await page.evaluate(() => {
         const body = document.querySelector("#proposal-sheet .proposal-body");
-        const noteRect = document.querySelector("#proposal-sheet input").getBoundingClientRect();
+        const noteRect = document.querySelector("#proposal-sheet .proposal-note-field textarea").getBoundingClientRect();
         const approve = [...document.querySelectorAll("#proposal-sheet button")].find((b) => b.textContent.trim() === "Approve").getBoundingClientRect();
         return {
           bodyTall: body.getBoundingClientRect().height >= 80,
@@ -7915,7 +7923,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await clarify.click();
     await sheet.getByLabel("Ask claude").fill("Why this rule?");
     await sheet.getByRole("button", { name: "Back", exact: true }).click();
-    assert.equal(await sheet.locator("input").inputValue(), "Covered by first lane");
+    assert.equal(await sheet.locator(".proposal-note-field textarea").inputValue(), "Covered by first lane");
     await clarify.click();
     await sheet.getByRole("button", { name: "Send question" }).click();
     await until(page, () => !document.querySelector("#proposal-sheet[open]"));
@@ -8813,6 +8821,87 @@ async function shortDecisionChat(context, size) {
       const tall = await read(reviewer);
       assert(!tall.fits && tall.controls, "a tall list keeps the note and Send above the keyboard");
     }
+  } finally { await page.close(); }
+}
+
+// A decision's note is one line of at most 512 bytes (T-1887): the person
+// sees the count near the limit and why Send is off past it, the whole note
+// stays readable, and the draft survives until it fits and goes.
+async function longNoteWalk(context, size) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin);
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const lane = page.locator('#chat [data-hand="lane"]');
+    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    const note = lane.getByRole("textbox", { name: "Optional note" });
+    const send = lane.getByRole("button", { name: "Send", exact: true });
+    const count = lane.locator(".decision-confirm .field-bytes");
+    const shot = async name => {
+      await (await lane.locator(".decision-confirm").count() ? lane.locator(".decision-confirm") : lane)
+        .evaluate(el => el.scrollIntoView({ block: "center" }));
+      await page.screenshot({ path: path.join(output, `${size}-long-note-${name}.png`), animations: "disabled" });
+    };
+    const sentence = "The release waits for the phone layout check, then the store review. ";
+    const words = bytes => (sentence.repeat(10)).slice(0, bytes);
+    await note.fill("Run the smoke test first.");
+    assert.equal(await count.count(), 0, "a short note shows no count");
+    await shot("before");
+    await note.fill(words(430));
+    await count.getByText("430 of 512 bytes", { exact: true }).waitFor();
+    assert(!await send.isDisabled(), "a note under the limit can go");
+    // The whole note is readable in the field, not its first few words.
+    const fits = () => note.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);
+    assert(await fits(), "the field shows the whole note near the limit");
+    await shot("near");
+    const long = words(560);
+    await note.fill(long);
+    await count.getByText("560 of 512 bytes · 48 over", { exact: true }).waitFor();
+    assert.equal(await note.getAttribute("aria-invalid"), "true");
+    assert(await send.isDisabled(), "Send is off while the daemon would refuse the note");
+    const near = await page.evaluate(() => {
+      const row = document.querySelector('#chat [data-hand="lane"] .decision-confirm-controls').getBoundingClientRect();
+      const bytes = document.querySelector('#chat [data-hand="lane"] .decision-confirm .field-bytes').getBoundingClientRect();
+      const tone = getComputedStyle(document.querySelector('#chat [data-hand="lane"] .decision-confirm .field-bytes')).color;
+      const probe = document.createElement("span");
+      probe.style.color = "var(--err)";
+      document.body.append(probe);
+      const err = getComputedStyle(probe).color;
+      probe.remove();
+      return { inside: bytes.top >= row.top - 1 && bytes.bottom <= row.bottom + 1, error: tone === err };
+    });
+    assert.deepEqual(near, { inside: true, error: true }, "the over-limit count stands with the field and Send, in the error tone");
+    // Past the limit it keeps growing to half the screen, then scrolls, as the ask field does.
+    assert(await fits() || await note.evaluate(el => el.clientHeight >= innerHeight / 2 - 4),
+      "the field grows with an over-limit note");
+    await send.click({ force: true });
+    assert.equal(await note.inputValue(), long, "the draft is never lost");
+    assert.equal(await page.evaluate(() => fixture.decisionWrites?.length || 0), 0);
+    await shot("over");
+    // Line breaks cannot reach the daemon's one-line note.
+    await note.fill("");
+    await note.pressSequentially("First line");
+    await note.press("Enter");
+    await note.pressSequentially("still one line");
+    assert.equal(await note.inputValue(), "First linestill one line");
+    // Hebrew is two bytes a letter: 300 letters pass 512 bytes.
+    await note.fill("ש".repeat(300));
+    await count.getByText("600 of 512 bytes · 88 over", { exact: true }).waitFor();
+    assert(await send.isDisabled());
+    const fitting = words(500);
+    await note.fill(fitting);
+    await count.getByText("500 of 512 bytes", { exact: true }).waitFor();
+    assert.equal(await note.getAttribute("aria-invalid"), "false");
+    await shot("shortened");
+    await send.click();
+    await lane.getByText("Queued", { exact: true }).waitFor();
+    const [write] = await page.evaluate(() => fixture.decisionWrites);
+    assert.equal(write.note, fitting);
+    await shot("sent");
   } finally { await page.close(); }
 }
 
@@ -9828,6 +9917,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await buildStampWalk(context, size);
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
+    await longNoteWalk(context, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

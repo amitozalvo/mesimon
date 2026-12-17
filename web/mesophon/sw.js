@@ -21,6 +21,7 @@ const PAGE = [
   "./detail.js",
   "./dialogs.js",
   "./edits.js",
+  "./fields.js",
   "./html.js",
   "./icons.js",
   "./identity.js",

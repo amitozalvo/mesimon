@@ -64016,3 +64016,33 @@ question), the `held:` row of a refused board move, and a merge reply on a ticke
 binding. On a worktree ticket the owed row rides the branch row and moves nothing. An armed
 snooze blinks the title, and `back from snooze` and `description unread` ride the state line,
 so none of the three adds a row.
+### T-1887 · A too-long note on the phone says so before Send (2026-12-17)
+
+On the phone a decision's note past 512 bytes greyed nothing: Send stayed
+lit, a tap set "Shorten the note to 512 bytes." in small text under the
+hand, and the one-line `<input>` showed the note's last few words. The
+person read it as a dead Send. The proposal sheet's notes had
+`maxlength="512"`, which counts UTF-16 units: English stopped silently at
+512 letters and lost a paste's tail, Hebrew passed it at 257 letters and
+was refused.
+
+Every 512-byte note (a decision's or a step report's in the chat, the
+proposal sheet's plain, Apply and Reject notes) is now `fields.js`'s
+`LineField`: a one-line textarea that wraps and grows (`field-sizing:
+content`, measured by hand where absent, to half the screen, then it
+scrolls, as the ask field does). Enter is inert and a pasted break becomes
+a space, the board's own paste rule, because the daemon refuses a note
+with a line break. From four fifths of the limit `ByteCount` shows "430 of
+512 bytes"; past it "560 of 512 bytes · 48 over" in the error tone,
+`aria-invalid` on the field, and the answer the note goes with is off. A
+chat note that wraps takes the whole width, the count and Send on one row
+under it. The draft is never cut. The 8,192-byte answer, the question back
+and the proposal's question carry the same count. The store's refusals
+stay as a backstop. `maxlength` is gone.
+
+Refuted: capping input at the limit, as the board's own sheet does. A
+phone keyboard's paste or dictation would then lose words with no sign,
+and the ticket asked that the draft never be lost. The limit is unchanged;
+it is the person's call (the ticket's report gives where it lives).
+`longNoteWalk` in the decision flow and the proposal flow's over-limit
+step failed before on both engines and pass at phone and desktop.

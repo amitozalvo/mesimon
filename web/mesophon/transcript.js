@@ -8,6 +8,7 @@ import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
 import { keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
+import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, overBytes } from "./fields.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -772,6 +773,8 @@ function Decision({ store, ticket, hand, questionShown }) {
   const report = mode === "done" && draft.report;
   const label = mode === "clarify" ? `Ask ${hand.asker}` : "Your answer";
   const field = draft?.words?.[mode] || "";
+  const wordsOver = overBytes(field, ANSWER_MAX_BYTES);
+  const noteOver = !!draft?.note?.trim() && overBytes(draft.note, LINE_NOTE_MAX_BYTES);
   const button = (name, fn, cls = "btn btn-quiet", disabled = false) =>
     html`<button type="button" class=${cls} disabled=${disabled} onClick=${fn}>${name}</button>`;
   const clarify = actions.includes("clarify") && mode !== "clarify" &&
@@ -819,8 +822,10 @@ function Decision({ store, ticket, hand, questionShown }) {
       ${current && draft.mode === "edit" && html`<p class="hand-status">Edit these words before sending.</p>`}
       ${current && writing && html`<div class="decision-confirm decision-confirm-controls hand-write">
         <label class="field">${label}<textarea rows="2" dir="auto" value=${field} disabled=${draft.pending}
+          aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
           onInput=${e => { draft.words[mode] = e.currentTarget.value; draft.error = ""; store.emit(); }}></textarea></label>
-        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"))}
+        <${ByteCount} id=${"hand-bytes-" + hand.id} text=${field} max=${ANSWER_MAX_BYTES} />
+        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || wordsOver || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"))}
           ${clarify}${close}</div></div>`}
       ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending)}${clarify}${close}</div>`}
       ${current && mode === "done" && !report && html`<div class="hand-actions">${button("I’ve done it", () => {
@@ -835,10 +840,12 @@ function Decision({ store, ticket, hand, questionShown }) {
         </div>`}
       ${current && (decision && draft.choice || report) && html`<section class="decision-confirm" aria-label=${report ? "Confirm your report" : "Confirm your choice"}>
         <div class="decision-confirm-line"><span>${report ? "Your report" : "Your choice"}</span><strong dir="auto">${report ? "I’ve done it" : draft.choice}</strong></div>
-        <div class="decision-confirm-controls"><input aria-label="Optional note" placeholder="Optional note" autocomplete="off"
-          type="text" value=${draft.note} disabled=${draft.pending} onInput=${e=>{draft.note=e.currentTarget.value;draft.operation=undefined;}} />
-          <button class="btn btn-pri" type="button" disabled=${!current||draft.pending}
-            onClick=${()=>store.sendDecision(ticket,hand)}>Send</button></div>
+        <div class="decision-confirm-controls"><${LineField} aria-label="Optional note" placeholder="Optional note"
+          aria-describedby=${"note-bytes-" + hand.id} value=${draft.note || ""} disabled=${draft.pending}
+          onInput=${value => { draft.note = value; draft.operation = undefined; draft.error = ""; store.emit(); }} />
+          <button class="btn btn-pri" type="button" disabled=${!current||draft.pending||noteOver}
+            onClick=${()=>store.sendDecision(ticket,hand)}>Send</button>
+          <${ByteCount} id=${"note-bytes-" + hand.id} text=${draft.note} max=${LINE_NOTE_MAX_BYTES} /></div>
         </section>`}
       ${current && draft.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
       ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
