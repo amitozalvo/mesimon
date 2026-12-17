@@ -63984,3 +63984,35 @@ the old hands no longer belonged to the new conversation.
 The blind CR5 case consumed delivery outside the graded conversation.
 Three fresh Opus 5.5 high crowns per arm recovered the brief, carry-over note,
 board rule and fifth answer with its note in all six runs.
+## The ticket page draws no `idle ∙ N tasks` row (T-1896, 2026-12-17)
+
+The person: "when the ticket has background work it shows as a line under the subtitle
+"idle * task * now" and causes the whole content page to jump. remove it from there". The row
+was T-599's tasks row standing in for the owed row when nothing was owed (`owed_words`'s
+fallback). On a ticket with no branch row it was a header row of its own, and it came and
+went with every turn that ended on running tasks, moving the summary, hands, rail and
+transcript a row. On a worktree ticket it rode the branch row and moved nothing, but said the
+same. `owed_words` now takes `tasks`: the card (`card_owed`) and `pending_row` keep it, and the
+page (`page_owed_row`) passes false and falls through to what it says when nothing is owed
+(nothing, or the manual-merge words). The words were deleted from the page, not moved, dimmed
+or given a reserved blank row. On the page, a background stop still shows in the SESSIONS
+rail glyph (the parked braille) and in the agent's own pane. The card's row is unchanged.
+
+`ticket_page_holds_still_while_background_tasks_come_and_go` steps Running → idle → 1 task →
+3 tasks → idle → Running at 80×24 and 120×40, with and without a branch row. The header height
+and the SESSIONS, PREVIEW and transcript rows stay put. Before the change it failed on the
+row's arrival. T-1589's assertion that the page's last fallback is the tasks row now asserts
+the card's. Golden `ticket_hook_wait_120x30` lost the row.
+
+WALKS row 5's driver read `idle ∙ 1 task` on the page and now asserts it is absent, and the
+card keeps it. Row 12 failed on main's binary at its last assertion ("the tail frame differs
+after the round trip"): the scripted turn's end dropped `idle ∙ tasks ∙ now` and PREVIEW rose
+a row. It passes on this branch.
+
+Other header rows that come and go with agent or board state and still move the content
+were left alone, as the ticket asked: the owed row on a ticket with no branch row (`queued ∙ …`,
+`starts next`, an uncounted `crown wakes ∙ …`, a tier switch, an unsent brief, the trust
+question), the `held:` row of a refused board move, and a merge reply on a ticket with no
+binding. On a worktree ticket the owed row rides the branch row and moves nothing. An armed
+snooze blinks the title, and `back from snooze` and `description unread` ride the state line,
+so none of the three adds a row.

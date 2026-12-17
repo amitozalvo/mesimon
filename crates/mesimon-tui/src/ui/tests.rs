@@ -17360,6 +17360,61 @@ fn ticket_page_leaves_one_blank_row_after_the_subtitles() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
+/// Background tasks never move the ticket page (T-1896): the card's `idle ∙
+/// N tasks` row is not drawn on the page, so as tasks start, change count
+/// and end, and as the turn goes between working and idle, the header keeps
+/// its height and every row under it keeps its place, with or without a
+/// branch row.
+#[test]
+fn ticket_page_holds_still_while_background_tasks_come_and_go() {
+    let (mut app, path) = scroll_transcript("ticket-tasks-still", "Check the tasks row.");
+    app.page_reading.set(Some(uuid_n(31)));
+    let idle = SessionState::Idle { stop_reason: StopReason::Monitoring };
+    let steps = [
+        (SessionState::Running, None),
+        (idle.clone(), None),
+        (idle.clone(), Some(1)),
+        (idle.clone(), Some(3)),
+        (idle.clone(), None),
+        (SessionState::Running, None),
+    ];
+    for workspace in [false, true] {
+        app.worktrees = if workspace { vec![tagged_worktree()] } else { Vec::new() };
+        for (width, height) in [(80, 24), (120, 40)] {
+            let mut first: Option<(usize, Vec<(usize, &str)>)> = None;
+            for (state, tasks) in &steps {
+                let b = std::sync::Arc::make_mut(&mut app.board);
+                let s = b.sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap();
+                s.state = state.clone();
+                s.tasks_running = *tasks;
+                s.tasks_since = tasks.map(|_| 1);
+                let card = app.tasks_row(ulid_n(3));
+                assert_eq!(card.is_some(), tasks.is_some(), "the card keeps its row");
+                let lines = render(&app, width, height);
+                assert!(
+                    !lines.iter().any(|l| l.contains("idle ∙")),
+                    "{width}x{height} {tasks:?}: {lines:#?}"
+                );
+                // The header ends at the first blank row under the title.
+                let header = 1 + lines[1..].iter().position(|l| l.is_empty()).unwrap();
+                let at = ["SESSIONS", "PREVIEW", "Check the tasks row."]
+                    .iter()
+                    .map(|w| (spot_of(&lines, w).1 as usize, *w))
+                    .collect::<Vec<_>>();
+                let shot = (header, at);
+                match &first {
+                    None => first = Some(shot),
+                    Some(was) => assert_eq!(
+                        was, &shot,
+                        "{width}x{height} worktree {workspace} {state:?} {tasks:?}: {lines:#?}"
+                    ),
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn transcript_scroll_edges_follow_the_rows_on_screen() {
     use unicode_width::UnicodeWidthStr;

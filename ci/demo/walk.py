@@ -230,7 +230,10 @@ def background(output):
     page.focus("T-1")
     page.keep("5-card", "Which paper stock?", "idle ∙ 1 task")
     page.keys("Space")
-    page.keep("5-page", "NEEDS YOU", "idle ∙ 1 task")
+    # The card says the background task; the page does not (T-1896): its
+    # row came and went under the subtitle and moved the whole page.
+    shown = SGR.sub("", page.keep("5-page", "NEEDS YOU"))
+    assert "idle ∙" not in shown, "the ticket page draws no tasks row"
     page.keys("Up", "Enter")
     page.see("Your answer ❯")
     page.keys("-l", "Recycled matte")

@@ -10526,7 +10526,7 @@ impl App {
         ticket: ulid::Ulid,
         skip: bool,
     ) -> (Option<String>, Option<String>) {
-        let row = self.owed_words(ticket, true, skip);
+        let row = self.owed_words(ticket, true, skip, true);
         let ships = self.trust_row(ticket).is_none()
             && self.unsent_of(ticket).is_none()
             && self.tier_owed_row(ticket).is_none()
@@ -10553,16 +10553,18 @@ impl App {
     /// reopens, and a closed door with no sign is a ticket that silently
     /// never merges.
     pub(crate) fn pending_row(&self, ticket: ulid::Ulid) -> Option<String> {
-        self.owed_words(ticket, false, false)
+        self.owed_words(ticket, false, false, true)
     }
 
     /// The ticket page's owed row (T-1589): `pending_row`'s words without
-    /// the wakes its top-right corner already counts (`wake_said_elsewhere`),
+    /// the wakes its top-right corner already counts (`wake_said_elsewhere`)
+    /// and without the tasks row (T-1896: the card says it, and the page's
+    /// SESSIONS rail glyph and the agent's own pane),
     /// and whether the queued ask's keys belong beside it: they act on the
     /// ticket's first queued ask, so they ride only that ask's words or a
     /// row that leads (trust, unsent).
     pub(crate) fn page_owed_row(&self, ticket: ulid::Ulid) -> Option<(String, bool)> {
-        let words = self.owed_words(ticket, false, true)?;
+        let words = self.owed_words(ticket, false, true, false)?;
         if self.repository_trust(ticket) {
             return Some((words, false));
         }
@@ -10686,8 +10688,17 @@ impl App {
 
     /// `pending_row`'s words; `split` puts a newline in place of ` ∙ `
     /// between a held ask's or held wake's subject and its reason, where
-    /// `card_owed` lets the card break them.
-    fn owed_words(&self, ticket: ulid::Ulid, split: bool, skip: bool) -> Option<String> {
+    /// `card_owed` lets the card break them. `tasks` lets the tasks row
+    /// (`tasks_row`) stand in when nothing is owed: the card's, never the
+    /// ticket page's (T-1896), where it came and went under the subtitle
+    /// with every turn and moved the whole page a row each time.
+    fn owed_words(
+        &self,
+        ticket: ulid::Ulid,
+        split: bool,
+        skip: bool,
+        tasks: bool,
+    ) -> Option<String> {
         // The agent stands on its folder trust dialog (T-844): nothing
         // starts until the folder is trusted, and the row asks the question
         // the dialog asks, the accept key beside it (`w confirm`). The
@@ -10710,7 +10721,7 @@ impl App {
             return Some(row);
         }
         let Some(p) = self.owed_pending(ticket, skip) else {
-            if let Some(row) = self.tasks_row(ticket) {
+            if let Some(row) = self.tasks_row(ticket).filter(|_| tasks) {
                 return Some(row);
             }
             // A merged branch owes the train nothing (T-956): the card's
@@ -34804,15 +34815,18 @@ mod tests {
         // Never a queued ask behind the first: `^y` would send the other one.
         assert_eq!(words(&mut app, vec![crowns(true), crowns(false)]), None);
         assert_eq!(words(&mut app, vec![crowns(true), mine]), None);
-        // With every row dropped, what is owed without them: the tasks row.
+        // With every row dropped, what is owed without them: the tasks row
+        // on the card, and nothing on the page (T-1896), where it moved the
+        // page a row each time it came and went.
         if let Some(s) =
             std::sync::Arc::make_mut(&mut app.board).sessions.iter_mut().find(|s| s.ticket == t)
         {
             s.state = SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn };
             s.tasks_running = Some(2);
         }
-        let tasks = words(&mut app, vec![news(None)]).unwrap_or_default();
-        assert!(tasks.starts_with("idle ∙ 2 tasks"), "{tasks:?}");
+        assert_eq!(words(&mut app, vec![news(None)]), None);
+        let card = app.card_owed(t, true).0.unwrap_or_default();
+        assert!(card.starts_with("idle ∙ 2 tasks"), "{card:?}");
         assert!(app.pending_row(t).is_some_and(|w| w.starts_with("crown wakes")), "today's words");
     }
 

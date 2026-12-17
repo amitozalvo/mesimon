@@ -99,7 +99,7 @@ walk walk-scroll 12
   fixture’s **Check now** decision on PR #41 and see it delivered (a hand's link is only a link,
   read by no forge: T-1780), then reopen T-1’s draft. The fixture’s `gh` and URL opener run only
   on this board.
-- **5.** Read `idle ∙ 1 task` on the card and the page. Answer the hand, then check its
+- **5.** Read `idle ∙ 1 task` on the card; the page draws no such row (T-1896). Answer the hand, then check its
   delivered receipt, the answer in the recipient pane and the closed hand on the page.
 - **6.** Compare `6-pane.ansi` with `6-final.ansi`. The raw pane has a clipped thought above
   Read and Bash. The page shows the persisted thought once above both tools. The driver
