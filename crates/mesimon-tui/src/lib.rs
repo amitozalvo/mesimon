@@ -7,6 +7,7 @@ mod caffeine;
 mod caffeine_watch;
 mod clipboard;
 mod collect;
+mod cost;
 mod creature;
 mod crownacts;
 mod image_paste;

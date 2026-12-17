@@ -31,6 +31,7 @@ mod tour;
 mod transcript;
 /// A message's time as the page spells it, for a closed hand's clause.
 pub(crate) use transcript::when as transcript_when;
+mod cost;
 pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
@@ -384,6 +385,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     }
     if let Mode::Input { purpose: crate::app::InputPurpose::SetMergeBranch, buffer } = &app.mode {
         menu::draw_merge_branch(f, app, buffer);
+    }
+    if let Mode::Cost(d) = &app.mode {
+        cost::draw(f, app, d);
     }
     if let Mode::Usage { idx } = &app.mode {
         usage::draw(f, app, *idx);

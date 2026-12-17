@@ -628,6 +628,7 @@ const JOIN_CODE_MAX_BYTES: usize = 64;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
+    Cost(Box<crate::cost::Dialog>),
     Normal,
     /// Pending adjacent-column move. The initiating `grab` key confirms on
     /// its second press; every other key cancels. The ghost stays at the
@@ -6603,11 +6604,34 @@ impl App {
         self.on_terminal_key(key)
     }
 
+    fn poll_cost(&mut self) -> bool {
+        let Mode::Cost(d) = &self.mode else { return false };
+        let ticket = d.ticket;
+        if self.ticket_page() != Some(ticket) || self.board.ticket(ticket).is_none() {
+            self.mode = Mode::Normal;
+            return true;
+        }
+        if !d.loading_now() {
+            return false;
+        }
+        let key = ReadKey::Cost(ticket, self.key_epoch, d.opening);
+        let Some(answer) = self.background_read(key, Command::TicketCostHistory { ticket }) else {
+            return false;
+        };
+        let host = self.remote_host(ticket);
+        if let Mode::Cost(d) = &mut self.mode {
+            d.receive(answer, host, self.clock, self.prefs.week_start, (self.now)() / 1000);
+        }
+        self.ctx_dirty();
+        true
+    }
+
     /// Everything a tick does but wait for the terminal: the wire, the
     /// watches, the polls. The tour's practice board (T-763) is pumped by
     /// this alone, since the terminal is its board's and not its own.
     pub(crate) fn pump(&mut self) -> Result<bool> {
         let mut dirty = self.poll_image_paste();
+        dirty |= self.poll_cost();
         dirty |= self.poll_focus();
         dirty |= self.poll_acknowledgements()?;
         dirty |= self.poll_submission()?;
@@ -7533,7 +7557,11 @@ impl App {
         let hit = self.hits.borrow().at(at.0, at.1);
         if self.hits.borrow().dialog() {
             let on_it = matches!(hit, Hit::Spot(_) | Hit::Nothing);
-            return if on_it && self.list_idx().is_some() { self.press(&[key]) } else { Ok(false) };
+            return if on_it && (matches!(self.mode, Mode::Cost(_)) || self.list_idx().is_some()) {
+                self.press(&[key])
+            } else {
+                Ok(false)
+            };
         }
         let target = match hit {
             Hit::Spot(Spot { target, .. }) => Some(target),
@@ -11707,6 +11735,7 @@ impl App {
             Mode::Theme { .. } => Scope::Theme,
             Mode::Settings { .. } => Scope::Settings,
             Mode::Sections => Scope::Sections,
+            Mode::Cost(_) => Scope::Cost,
             Mode::Usage { .. } => Scope::Usage,
             // Editing a template IS a text field, the Name row's rule.
             Mode::Prompts { editing: Some(_), .. } => Scope::Input,
@@ -11784,6 +11813,7 @@ impl App {
                 self.scope(),
                 Scope::Settings
                     | Scope::Sections
+                    | Scope::Cost
                     | Scope::Usage
                     | Scope::Prompts
                     | Scope::Sharing
@@ -12241,6 +12271,10 @@ impl App {
             card_cost: self.prefs.card_corner == crate::prefs::CardCorner::Cost,
             board_table: self.table_view(),
             summary_word: self.prefs.summary.key(),
+            cost_rows: match &self.mode {
+                Mode::Cost(d) => d.len(),
+                _ => 0,
+            },
             usage_tickets: self.costs.iter().any(|c| self.board.ticket(c.ticket).is_some()),
             iterm2: matches!(self.terminal, crate::title::Terminal::ITerm2 { .. }),
             iterm2_status: self.terminal == crate::title::Terminal::ITerm2 { status: true },
@@ -13006,6 +13040,18 @@ impl App {
                 } else {
                     "the machine's settings ∙ b sets one for this board".into()
                 };
+            }
+            Verb::OpenCost => {
+                if let Some(ticket) = self.ticket_page() {
+                    self.let_go_link();
+                    self.mode = Mode::Cost(Box::new(crate::cost::Dialog::loading(ticket, self.input_generation)));
+                    self.poll_cost();
+                }
+            }
+            Verb::CostMove | Verb::CostPeriod => {
+                if let Mode::Cost(dialog) = &mut self.mode {
+                    dialog.navigate(key);
+                }
             }
             // The quota (T-327): the dialog reads again on opening when the
             // reading is older than a turn's worth, and `r` asks outright.
@@ -15697,6 +15743,7 @@ impl App {
                 self.theme_machine = false;
                 self.mode = Mode::Menu { idx: self.menu_row(Verb::Settings) };
             }
+            Scope::Cost => self.mode = Mode::Normal,
             Scope::Usage => self.return_to_settings(Verb::Usage),
             Scope::Prompts => self.return_to_settings(Verb::AgentPrompts),
             Scope::Tiers => self.return_to_settings(Verb::Tiers),
@@ -24828,6 +24875,7 @@ mod tests {
                 !matches!(
                     command,
                     Command::ReadNote { .. }
+                        | Command::TicketCostHistory { .. }
                         | Command::ArchivedTickets
                         | Command::ResolveTicketKeys { .. }
                         | Command::TicketSessions { .. }
@@ -24872,6 +24920,70 @@ mod tests {
             false
         }
     }
+    #[test]
+    fn cost_dialog_owns_the_wheel_and_rejects_old_opens_and_connections() {
+        use mesimon_core::cost::{CostHour, TicketCost};
+        for corner in [crate::prefs::CardCorner::Age, crate::prefs::CardCorner::Cost] {
+            let mut app = app_three_columns();
+            app.prefs.card_corner = corner;
+            let hold = hold_background(&mut app);
+            let ticket = ulid::Ulid(1);
+            let page = Screen::Ticket { ticket, rail_idx: 0 };
+            app.screen = page.clone();
+            let key = |app: &mut App, k| {
+                app.on_key(k, KeyModifiers::NONE).unwrap();
+            };
+            let dollar = KeyCode::Char('$');
+            key(&mut app, dollar);
+            assert!(matches!(app.mode, Mode::Cost(_)));
+            key(&mut app, dollar);
+            key(&mut app, dollar);
+            release(&hold);
+            assert!(!app.poll_cost(), "discard the previous opening");
+            app.forget_key_cache();
+            release(&hold);
+            assert!(!app.poll_cost(), "discard the previous daemon");
+            key(&mut app, KeyCode::Char('q'));
+            app.screen = Screen::Ticket { ticket: ulid::Ulid(2), rail_idx: 0 };
+            key(&mut app, dollar);
+            release(&hold);
+            assert!(!app.poll_cost(), "discard the previous ticket");
+            let ticket = ulid::Ulid(2);
+            let hours = (1000..1003)
+                .map(|hour| CostHour { hour, usd: 1., tokens: 10, unpriced: 0 })
+                .collect();
+            let total = Some(TicketCost { ticket, usd: 3., tokens: 30, ..Default::default() });
+            hold.borrow_mut().replies.front_mut().unwrap().0 =
+                Ok(Response::CostHistory { ticket, total, hours });
+            release(&hold);
+            assert!(app.poll_cost());
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+            let position = |app: &App| {
+                let Mode::Cost(d) = &app.mode else { panic!() };
+                let c = d.chart.as_ref().unwrap();
+                (c.period, c.current().selected)
+            };
+            assert_eq!(position(&app), (0, 0));
+            app.wheel((40, 10), 1).unwrap();
+            assert_eq!(position(&app), (0, 1));
+            key(&mut app, KeyCode::Right);
+            assert_eq!(position(&app), (0, 2));
+            key(&mut app, KeyCode::Left);
+            key(&mut app, KeyCode::Tab);
+            assert_eq!(position(&app), (1, 0));
+            key(&mut app, KeyCode::Tab);
+            key(&mut app, KeyCode::Tab);
+            assert_eq!(position(&app), (0, 1));
+            key(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Normal);
+            assert_eq!(app.ticket_page(), Some(ticket));
+            assert_eq!(app.prefs.card_corner, corner);
+            assert_eq!(hold.borrow().asks, 4);
+        }
+    }
+
     fn hold_background(app: &mut App) -> std::rc::Rc<std::cell::RefCell<Hold>> {
         hold_background_replies(app, false)
     }

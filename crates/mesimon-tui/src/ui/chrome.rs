@@ -1012,6 +1012,7 @@ fn dialog_open(app: &App) -> bool {
             Mode::Menu { .. }
                 | Mode::Settings { .. }
                 | Mode::Sections
+                | Mode::Cost(_)
                 | Mode::Usage { .. }
                 | Mode::Theme { .. }
                 | Mode::Archived { .. }

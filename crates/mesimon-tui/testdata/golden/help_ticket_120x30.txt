@@ -6,19 +6,19 @@
 
     ● working                                                                             ⠋ ✻ claude               >1y
     nothing said yet ∙ the first words land when the turn does                            ◦ $ bash                 >1y
-                 ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────╮
-                 │ MOVE AROUND                   TICKETS                 SESSIONS                    │
-                 │   jk        select session      c         copy id       enter     focus           │
-                 │   q         board               C         collect       !         terminal        │
-                 │                                 ^o        crown         x         sleep           │
-                 │                                 r         rename                                  │
-                 │                                 n         describe    APP                         │
-                 │                                 N         new note      ,         settings        │
-                 │                                 ^t        tags          ?         keys            │
-                 │                                 a         archive       ^L        redraw          │
-                 │                                 z         snooze        ^Z        suspend mesimon │
-                 │                                 d         delete                                  │
-                 ╰───────────────────────────────────────────────────────────────────────────────────╯
+     ╭─ KEYS ∙ ticket ───────────────────────────────────────────────────────────────────────────────────────────╮
+     │ MOVE AROUND                   TICKETS                 SESSIONS                VIEW                        │
+     │   jk        select session      c         copy id       enter     focus         $         cost graph      │
+     │   q         board               C         collect       !         terminal                                │
+     │                                 ^o        crown         x         sleep       APP                         │
+     │                                 r         rename                                ,         settings        │
+     │                                 n         describe                              ?         keys            │
+     │                                 N         new note                              ^L        redraw          │
+     │                                 ^t        tags                                  ^Z        suspend mesimon │
+     │                                 a         archive                                                         │
+     │                                 z         snooze                                                          │
+     │                                 d         delete                                                          │
+     ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
                                                                                              ▀█ ▄▀▀   █▀

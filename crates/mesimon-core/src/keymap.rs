@@ -321,13 +321,14 @@ pub enum Scope {
     /// A crown's setup proposal unfolded on its hand (T-1573 S3): its groups
     /// and changes to keep or skip, then Apply and Reject.
     Change,
+    Cost,
 }
 
 impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 46] = [
+    pub const ALL: [Scope; 47] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -374,6 +375,7 @@ impl Scope {
         Scope::Clarify,
         Scope::AnswerNote,
         Scope::Change,
+        Scope::Cost,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -401,6 +403,7 @@ impl Scope {
             | Scope::TierEdit
             | Scope::Boards
             | Scope::Import
+            | Scope::Cost
             | Scope::Usage
             | Scope::Summary
             | Scope::Reader
@@ -458,6 +461,7 @@ impl Scope {
             Scope::TierEdit => "TIER",
             Scope::Boards => "BOARDS",
             Scope::Import => "IMPORT",
+            Scope::Cost => "COST",
             Scope::Usage => "USAGE",
             Scope::Brief => "AGENT BRIEF",
             Scope::CrownOffer => "CROWN",
@@ -790,6 +794,9 @@ pub enum Verb {
     /// `$` on the board, and the Usage settings' last row: a card's corner
     /// shows the ticket's estimated cost rather than its age.
     CardCorner,
+    OpenCost,
+    CostMove,
+    CostPeriod,
     /// The Appearance row for this board's layout (T-1240): columns side
     /// by side or a table with one row per ticket under its column's header.
     BoardView,
@@ -1954,6 +1961,7 @@ pub struct Ctx {
     pub summary_word: &'static str,
     /// The Usage dialog has ticket rows to select and open.
     pub usage_tickets: bool,
+    pub cost_rows: usize,
     /// The board runs in iTerm2, directly (no outer tmux): the rows that
     /// only iTerm2 answers say so when it is not.
     pub iterm2: bool,
@@ -3535,7 +3543,54 @@ static BOARD: &[Binding] = &[
     },
 ];
 
+static COST: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Right, Key::Char('k'), Key::Up, Key::Left],
+        verb: Verb::CostMove,
+        show: "jk",
+        hint: |_| "scroll",
+        avail: |c| c.cost_rows > 1,
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Tab],
+        verb: Verb::CostPeriod,
+        show: "tab",
+        hint: |_| "period",
+        avail: |c| c.cost_rows > 0,
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc, Key::Char('$')],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "close",
+        avail: always,
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 250,
+    },
+];
+
 static TICKET: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('$')],
+        verb: Verb::OpenCost,
+        show: "$",
+        hint: |_| "cost graph",
+        avail: always,
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 0,
+    },
     Binding {
         // The whole hand in the reader (T-1786); the hand's own row says
         // `tab more` where its words are folded, so the footer keeps its room.
@@ -10068,6 +10123,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::TierEdit => TIER_EDIT,
         Scope::Boards => BOARDS,
         Scope::Import => IMPORT,
+        Scope::Cost => COST,
         Scope::Usage => USAGE,
         Scope::Brief => BRIEF,
         Scope::CrownOffer => CROWN_OFFER,
@@ -10610,6 +10666,7 @@ mod tests {
                 Scope::Clarify => 43,
                 Scope::AnswerNote => 44,
                 Scope::Change => 45,
+                Scope::Cost => 46,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {

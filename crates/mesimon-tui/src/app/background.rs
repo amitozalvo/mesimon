@@ -9,6 +9,7 @@ pub(super) enum ReadKey {
     /// lane of its own, so a summary read on the wire never holds a step
     /// onto a note at `fetching` for a frame wait (T-1837).
     Shown(ulid::Ulid, ulid::Ulid, u64),
+    Cost(ulid::Ulid, u64, u64),
     Archive(u64),
     Held(ulid::Ulid, u64),
     Tail(TailKey),
@@ -32,6 +33,7 @@ impl ReadKey {
             Self::PrPreview(..) => 5,
             Self::Proposal(..) => 6,
             Self::Shown(..) => 7,
+            Self::Cost(..) => 8,
         }
     }
 }
@@ -41,7 +43,7 @@ pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pendin
 
 #[derive(Default)]
 pub(super) struct Reads(
-    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 8],
+    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 9],
     /// When the page's shown note was last asked (`ReadKey::Shown`).
     pub(super) Option<Instant>,
 );
