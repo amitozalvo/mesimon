@@ -3,7 +3,7 @@
 // `process.spawn`). What the live Claude Code does is measured in STALE-MAP
 // (T-573, T-574); these hold the hooks' shapes.
 import { expect, mock, test } from 'claude-code/testing'
-import { joinFlush, rowKilled, rowNotified, toolAnswer } from './register'
+import { joinFlush, rowKilled, rowNotified } from './register'
 
 const ENV = {
   MESIMON_MOD_BIN: '/bin/mesimon',
@@ -584,12 +584,12 @@ const SPECS = [
   { name: 'read_attachment', description: 'Returns an image.', inputSchema: { type: 'object' } },
 ]
 
-/** `mesimon mcp`: `--list` prints SPECS; `--call` prints `answer(argv, stdin)`. */
-function mesimonMcp(on: any, answer: (argv: readonly string[], stdin: string) => unknown) {
+/** `mesimon mcp`: `--list` prints the supplied specs; `--call` prints `answer(argv, stdin)`. */
+function mesimonMcp(on: any, answer: (argv: readonly string[], stdin: string) => unknown, specs: unknown[] = SPECS) {
   const runs: Run[] = []
   on('process.run', ($: any, e: any) => {
     runs.push({ argv: e.argv, stdin: e.init?.stdin ?? '' })
-    if (e.argv[1] === 'mcp' && e.argv.includes('--list')) return { value: { exitCode: 0, stdout: JSON.stringify(SPECS) + '\n', stderr: '' } }
+    if (e.argv[1] === 'mcp' && e.argv.includes('--list')) return { value: { exitCode: 0, stdout: JSON.stringify(specs) + '\n', stderr: '' } }
     if (e.argv[1] === 'mcp') return { value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv, e.init?.stdin ?? '')) + '\n', stderr: '' } }
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
@@ -662,6 +662,28 @@ test('a call goes to the daemon through mesimon mcp --call, and its text comes b
     '--call', 'get_ticket', '--tool-use-id', 'toolu_1',
   ])
   expect(JSON.parse(call.stdin)).toEqual({ key: 'T-1' })
+})
+
+// notes_e2e checks the real shim's block count. Here the bridge has to
+// forward the opt-in flag to --call and preserve the returned text.
+test('read_note forwards with_rev only when supplied', async ($, on) => {
+  mock.env(on, TOOLS_ENV)
+  const note = '00000000000000000000000001'
+  const body = '# Registry\n\n  - [ ] x\n'
+  const guarded = JSON.stringify({ text: body, rev: '7:1234567890abcdef' })
+  const runs = mesimonMcp(on, (_, stdin) => ({
+    content: [{ type: 'text', text: JSON.parse(stdin).with_rev ? guarded : body }],
+    isError: false,
+  }), [{ name: 'read_note', description: 'Reads a note.', inputSchema: { type: 'object' } }])
+  await startWithTools($, on)
+  const tool = 'mcp__mesimon__read_note'
+  const plain: any = await $.tool.call({ tool, tool_use_id: 'toolu_1', note } as any)
+  const versioned: any = await $.tool.call({ tool, tool_use_id: 'toolu_2', note, with_rev: true } as any)
+  expect(plain.result).toBe(body)
+  expect(versioned.result).toBe(guarded)
+  const calls = runs.filter(r => r.argv.includes('--call'))
+  expect(calls.map(r => r.argv[r.argv.indexOf('--call') + 1])).toEqual(['read_note', 'read_note'])
+  expect(calls.map(r => JSON.parse(r.stdin))).toEqual([{ note }, { note, with_rev: true }])
 })
 
 test('a refusal is an error result in the daemon\'s words; an image is an image', async ($, on) => {
@@ -1522,11 +1544,4 @@ test('joinFlush keeps one line break between flushes', () => {
   expect(joinFlush('a\n', 'b')).toBe('a\nb')
   expect(joinFlush('a', 'b')).toBe('a\nb')
   expect(joinFlush('a', '')).toBe('a')
-})
-
-test('note reads keep plain markdown or the single revision object intact', () => {
-  const body = '# Registry\n\n  - [ ] x\n'
-  for (const text of [body, JSON.stringify({ text: body, rev: '7:1234567890abcdef' })]) {
-    expect(toolAnswer({ content: [{ type: 'text', text }], isError: false })).toEqual({ result: text })
-  }
 })

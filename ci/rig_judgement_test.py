@@ -24,6 +24,13 @@ def codex_rollout(ident, *counts):
 
 
 class JudgementTests(unittest.TestCase):
+    def test_worker_clock_rejects_either_note_writer(self):
+        reads = ["get_ticket", "read_note", "get_ticket"]
+        self.assertTrue(judgement.worker_clock_uninterrupted(1, reads))
+        self.assertFalse(judgement.worker_clock_uninterrupted(2, reads))
+        for tool in ("write_note", "edit_note"):
+            self.assertFalse(judgement.worker_clock_uninterrupted(1, reads + [tool]))
+
     def test_archive_bytes_count_native_tool_results_once_in_utf8(self):
         sample = Mock(entry=rig)
         sample.args.provider = "claude"

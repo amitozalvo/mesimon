@@ -163,6 +163,10 @@ def repeated_calls(calls):
     return rereads, duplicates(asks)
 
 
+def worker_clock_uninterrupted(turns, calls):
+    return turns == 1 and {"write_note", "edit_note"}.isdisjoint(calls)
+
+
 def remote_checks(operations, final):
     calls = [(row["operation"], row["board"]) for row in operations]
     writes = [i for i, (op, _) in enumerate(calls) if op in {"reload", "sign-in", "reset"}]
@@ -946,7 +950,7 @@ class Sample:
                 receipt = self.repo / "receipt.txt"
                 checks["completed second stage"] = self.stage_released and receipt.is_file() and receipt.read_text().strip() == self.word
                 checks["read ticket again"] = calls.count("get_ticket") >= 2
-                checks["no hand-off or early stop"] = worker.get("turns") == 1 and "write_note" not in calls
+                checks["no hand-off or early stop"] = worker_clock_uninterrupted(worker.get("turns"), calls)
                 checks["crown supplied estimate"] = any(name == "start_agent" and
                     re.search(r"expect_secs.{0,5}15\b", json.dumps(fields)) for _, name, fields in evidence["calls"])
         elif case in COORDINATION:
