@@ -297,7 +297,7 @@ function NeedCard({ store, ticket, board, live }) {
       onClick=${() => store.select(ticket.id)}>
       <${Face} store=${store} ticket=${ticket} board=${board} column=${true} />
     </button>
-    ${permission && html`<div class="need-body">
+    ${permission && html`<div class="need-body" data-acts-on=${`permission ${ticket.id} ${permission?.request}`}>
       <p class="need-line"><${Icon} name="shield" size=${15} cls="attn-ink" /><span>Wants to use ${permission.tool}</span></p>
       ${whole
         ? html`<${RequestFields} permission=${permission} cls="need-code" />`
@@ -305,11 +305,11 @@ function NeedCard({ store, ticket, board, live }) {
           <button type="button" class="need-more" onClick=${() => store.select(ticket.id)}><${Icon} name="file" size=${14} />
             <span>${asked.command !== undefined ? `${more} more ${more === 1 ? "field" : "fields"}` : `${more} ${more === 1 ? "field" : "fields"}`} · open the ticket to read ${more === 1 ? "it" : "them"}</span></button>`}
     </div>`}
-    ${trust && html`<div class="need-body">
+    ${trust && html`<div class="need-body" data-acts-on=${`trust ${ticket.id} ${trust?.request}`}>
       <p class="need-line"><${Icon} name="shield" size=${15} cls="attn-ink" /><span>Asks to trust this folder before it starts</span></p>
       ${trust.folder && html`<${CodeBox} key=${trust.request} cls="need-code" text=${trust.folder} what="folder" />`}
     </div>`}
-    ${question && html`<div class="need-body">
+    ${question && html`<div class="need-body" data-acts-on=${`dialog ${ticket.id} ${dialog?.request}`}>
       <p class="need-question" dir="auto">${question.question}</p>
       <div class="options">${question.options.map((option, index) =>
         optionButton(entry, dialog, option, index, "need", off,

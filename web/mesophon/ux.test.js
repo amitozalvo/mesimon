@@ -8,6 +8,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
 const root = path.dirname(fileURLToPath(import.meta.url));
 // No network at all while set: every request's connection is dropped, as a
 // phone with no signal sees it, service worker's requests included.
@@ -16,8 +17,17 @@ let networkDown = false;
 // this build's Last-Modified and nothing else about caching, answers a
 // revalidation with 304, and the page and transcript.js say which build
 // they are; `worker`, when given, is the sw.js served; `noCache` adds the
-// relay's `Cache-Control: no-cache`; `sha` is what `/version` names.
+// relay's `Cache-Control: no-cache`; `sha` is what `/version` names;
+// `tree`, when given, is another build's files by name (`oldTree`), served in
+// place of this checkout's.
 let served = null;
+// A file of the build being served: another build's own when `served.tree`
+// holds it, else this checkout's.
+const readServed = (name, encoding) => {
+  const kept = served?.tree?.get(name);
+  if (kept) return Promise.resolve(encoding ? kept.toString(encoding) : kept);
+  return fs.readFile(path.join(root, name), encoding);
+};
 // What the relay's `/version` names (T-1866): the core commit its files come
 // from. A release (`served`) names its own.
 let relayBuild = { sha: "f1e2d3c4b5a6978877665544332211aabbccddee", version: "0.1.0-fixture" };
@@ -65,7 +75,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (name === "index.html") {
-        const page = await fs.readFile(path.join(root, name), "utf8");
+        const page = await readServed(name, "utf8");
         res.end(page.replace("<head>", `<head>\n    <meta name="fixture-build" content="${served.build}">`));
         return;
       }
@@ -80,7 +90,7 @@ addEventListener("DOMContentLoaded", () => {
   document.body.append(mark);
 });
 `;
-        res.end((await fs.readFile(path.join(root, name), "utf8")) + "\n" + mark);
+        res.end((await readServed(name, "utf8")) + "\n" + mark);
         return;
       }
     }
@@ -88,7 +98,7 @@ addEventListener("DOMContentLoaded", () => {
     // the relay would serve the real one, so a service worker can keep it.
     if (name === "pkg/mesimon_web.js") res.end(fakeCrypto);
     else if (name === "pkg/mesimon_web_bg.wasm") res.end("wasm fixture");
-    else res.end(await fs.readFile(path.join(root, name)));
+    else res.end(await readServed(name));
   } catch {
     res.writeHead(404).end();
   }
@@ -5859,6 +5869,7 @@ async function keptFlow(browser, engineName) {
 async function releaseFlow(browser, engineName) {
   await releaseOn(browser, engineName, false);
   await releaseOn(browser, engineName, true);
+  await releaseGraphOn(browser, engineName);
   await resumedOn(browser, engineName);
   console.log(`${engineName}: the opening after a release runs the new page and modules, and keeps them passed; a page held open offers it and loads it on a press`);
 }
@@ -5954,6 +5965,99 @@ async function resumedOn(browser, engineName) {
     await page.screenshot({ path: path.join(output, `${engineName}-resumed-failure.png`) }).catch(() => {});
     throw error;
   } finally {
+    served = null;
+    await context.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+}
+
+// The build a phone's worker came from (T-1900 review): the files of
+// MESOPHON_UX_OLD_BUILD, else of where this branch left main (on main
+// itself, the commit before), by name. Text files only; fonts and icons
+// are this checkout's. Null with no main to find.
+function oldTree() {
+  const git = (...args) => execFileSync("git", args, { cwd: root, maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  let ref = process.env.MESOPHON_UX_OLD_BUILD;
+  try {
+    if (!ref) {
+      const head = git("rev-parse", "HEAD").toString().trim();
+      for (const main of ["main", "origin/main"]) {
+        try { ref = git("merge-base", "HEAD", main).toString().trim(); break; } catch { /* the next name */ }
+      }
+      if (!ref) return null;
+      if (ref === head) ref = git("rev-parse", "HEAD^").toString().trim();
+    }
+    const tree = new Map();
+    for (const name of git("ls-tree", "-r", "--name-only", ref, "--", ".").toString().split("\n"))
+      if (/^(?:vendor\/)?[a-z0-9._-]+\.(?:html|css|js|webmanifest)$/.test(name) && !/\.test\.|ux-matrix|remote-shot/.test(name))
+        tree.set(name, git("show", `${ref}:./${name}`));
+    return { ref, tree };
+  } catch {
+    return null;
+  }
+}
+
+// A release reaches a phone whose worker is the old build's, and the
+// signal goes before the new worker takes over (T-1900 review). The old
+// worker renews the copy kept for no signal from its own file list: every
+// file the new page needs must be on it, or the kept page, opened with no
+// signal, cannot load its modules and draws nothing. The old worker is held
+// through the renewal (the relay serves its very bytes, so no new worker
+// installs), the old build's whole file graph is served first, and the
+// reopened page is the kept copy of the new build.
+async function releaseGraphOn(browser, engineName) {
+  const old = oldTree();
+  if (!old) {
+    console.log(`${engineName}: no older build to upgrade from (no main in this checkout); the kept page's file graph is not checked`);
+    return;
+  }
+  const profile = await fs.mkdtemp(path.join(output, "release-graph-profile-"));
+  const context = await browser.browserType().launchPersistentContext(profile, {
+    viewport: { width: 390, height: 844 }, colorScheme: "dark", reducedMotion: "reduce",
+  });
+  await context.addInitScript(fixture);
+  const errors = [];
+  let page;
+  const open = async () => {
+    await page?.close();
+    page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await page.goto(origin);
+  };
+  const keptHolds = (words) => page.evaluate(async (words) => {
+    const names = (await caches.keys()).filter((name) => name.startsWith("mesophon-page-")).sort();
+    const kept = names.length && (await (await caches.open(names.at(-1))).match("./"));
+    return !!kept && (await kept.text()).includes(words);
+  }, words);
+  try {
+    served = { build: "old", tree: old.tree, at: Date.now() - 10 * 24 * 60 * 60 * 1000 };
+    await open();
+    await until(page, async () =>
+      !!navigator.serviceWorker.controller && (await caches.keys()).some((name) => name.startsWith("mesophon-page-")));
+    for (let t = 0; !(await keptHolds('content="old"')) && t < 100; t++) await page.waitForTimeout(100);
+    assert(await keptHolds('content="old"'), `the old build (${old.ref.slice(0, 8)}) is kept`);
+    // The release, its worker not taken yet: the old one renews the kept
+    // copy from its own list.
+    served = { build: "new", at: Date.now() - 60 * 1000, worker: old.tree.get("sw.js") };
+    await open();
+    for (let t = 0; !(await keptHolds('content="new"')) && t < 100; t++) await page.waitForTimeout(100);
+    assert(await keptHolds('content="new"'), "the old worker renewed the kept copy");
+    // No signal before the new worker takes over; the page opened again.
+    networkDown = true;
+    errors.length = 0;
+    await open();
+    await until(page, () => document.documentElement.dataset.page === "kept");
+    await until(page, () => document.querySelector("#app")?.childElementCount > 0);
+    assert.equal(await page.evaluate(() => globalThis.transcriptBuild), "new", "the kept page is the new build");
+    assert.deepEqual(errors, [], "every module of the kept page loads");
+    await page.screenshot({ path: path.join(output, `${engineName}-release-graph-kept.png`) });
+    console.log(`${engineName}: a release kept by the worker from ${old.ref.slice(0, 8)} opens with no signal`);
+  } catch (error) {
+    await page?.screenshot({ path: path.join(output, `${engineName}-release-graph-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    networkDown = false;
     served = null;
     await context.close();
     await fs.rm(profile, { recursive: true, force: true });
@@ -9729,8 +9833,22 @@ async function splitPressWalk(context, engine, size) {
     { name: "4 check, 393×851", width: 393, height: 851, during: "check" },
     // 5. The hand withdrawn, or reworded, under a press on its Send, which
     // the person had scrolled into the pill's strip.
-    { name: "5 withdrawn, 393×680", width: 393, height: 680, during: "withdraw", onSend: true },
-    { name: "5 reworded, 393×680", width: 393, height: 680, during: "reword", onSend: true },
+    { name: "5 withdrawn, 393×680", width: 393, height: 680, during: "withdraw", onSend: true, strip: true },
+    { name: "5 reworded, 393×680", width: 393, height: 680, during: "reword", onSend: true, strip: true },
+    // Road 3 with another activation between the press and its release (the
+    // review's fourth finding): Enter on a focused tab, or a script's click.
+    // Neither is the press's click, and neither may use the press up.
+    { name: "3 check, Enter between", width: 393, height: 851, shown: 430, during: "check", between: "Enter" },
+    { name: "3 check, a script's click between", width: 393, height: 851, shown: 430, during: "check", between: "script" },
+    // The same Send rebuilt under a still finger (the review's first
+    // finding): a connection check takes the editor away and brings it back
+    // where it was, the same hand, revision and draft, a new node. The press
+    // began on Send and is released on it: it sends, once, the whole note.
+    // Chromium only: WebKit's mouse stand-in sends no click once the node it
+    // went down on is gone, on main too.
+    { name: "rebuilt, 393×851, 430 showing", width: 393, height: 851, shown: 430, during: "hold-check", onSend: true, sends: true },
+    { name: "rebuilt, 393×680", width: 393, height: 680, during: "hold-check", onSend: true, sends: true },
+    { name: "rebuilt, 393×851", width: 393, height: 851, during: "hold-check", onSend: true, sends: true },
   ];
   const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
   const box = (page, what) => page.evaluate(what => {
@@ -9780,7 +9898,12 @@ async function splitPressWalk(context, engine, size) {
     } else await page.evaluate(() => document.activeElement?.blur());
     await settle(page);
     await settle(page);
-    if (road.onSend) {
+    if (road.sends) {
+      // One check first, so the restored layout is the one pressed.
+      await holdCheck(page);
+      assert(await box(page, "Send"), "Send is back after a check");
+    }
+    if (road.strip) {
       // The person scrolls Send down into the pill's strip: the pill hides
       // over it (T-1888), its place still read.
       await page.evaluate(() => {
@@ -9795,7 +9918,18 @@ async function splitPressWalk(context, engine, size) {
     }
     return { page, lane };
   };
+  // A connection check as the review ran it: everything held while the page
+  // is put back, then the live state returns.
+  const holdCheck = async (page) => {
+    await page.evaluate(() => { fixture.holdAll = true; document.dispatchEvent(new Event("visibilitychange")); });
+    await settle(page);
+    await page.evaluate(() => { fixture.holdAll = false; dispatchEvent(new Event("online")); fixture.update(); fixture.update(); });
+    await settle(page);
+    await until(page, () => !!document.querySelector('#chat [data-hand="lane"] .decision-open button'));
+    await settle(page);
+  };
   const change = async (page, road) => {
+    if (road.during === "hold-check") return holdCheck(page);
     if (road.during === "burst") await page.evaluate(() => {
       fixture.transcript.push(...Array.from({ length: 12 }, (_, i) => ({ at: 300 + i * 10, ms: Date.now(), kind: "reply", text: `Burst ${i}` })));
       fixture.update();
@@ -9830,14 +9964,17 @@ async function splitPressWalk(context, engine, size) {
     else await page.mouse.up();
   };
   for (const road of roads) {
+    if (road.sends && engine !== "chromium") continue;
     const where = `road ${road.name} (${engine})`;
+    if (process.env.T1900_DEBUG) console.log("START", where);
     // The dry run: where the change puts Send, or the pill.
     let p, moved = false;
     {
       const { page } = await open(road);
       try {
         const send = await box(page, "Send");
-        if (road.onSend) {
+        if (road.sends) p = centre(send);
+        else if (road.onSend) {
           // On Send, where the pill will stand once Send is gone.
           const pill = await box(page, "latest");
           assert(pill, `${where}: the pill's place is read`);
@@ -9880,16 +10017,37 @@ async function splitPressWalk(context, engine, size) {
         window.activated = [];
         document.addEventListener("click", e => {
           const c = e.target.closest?.("button, a[href], input, label, select");
-          if (c) activated.push(c.closest("#latest") ? "latest" : c.textContent.trim() || c.tagName);
+          // The chat tab is the activation between, not the press's.
+          if (c && c.id !== "tab-chat") activated.push(c.closest("#latest") ? "latest" : c.textContent.trim() || c.tagName);
         }, true);
       });
       const cdp = await cdpOf(page);
       await down(page, cdp, p);
       await change(page, road);
+      if (road.between === "Enter") await page.evaluate(() => {
+        const tab = document.querySelector("#tab-chat");
+        tab.focus({ preventScroll: true });
+        window.betweenTarget = document.activeElement === tab;
+      });
+      if (road.between === "Enter") {
+        assert(await page.evaluate(() => window.betweenTarget), `${where}: the chat tab has the focus`);
+        await page.keyboard.press("Enter");
+      }
+      if (road.between === "script") await page.evaluate(() => document.querySelector("#tab-chat").click());
+      if (road.between) await settle(page);
       const under = await at(page, p);
       await up(page, cdp);
       await settle(page);
       await settle(page);
+      if (road.sends) {
+        assert.equal(under, "Send", `${where}: Send is back under the finger`);
+        await until(page, () => (fixture.handWrites?.length || 0) > 0);
+        await settle(page);
+        assert.equal(await writes(), 1, `${where}: the press on Send sent once`);
+        const sent = await page.evaluate(() => fixture.handWrites[0]);
+        assert.deepEqual([sent.op, sent.input.id, sent.input.text, sent.input.note], ["answer_hand", "lane", "QA", words(512)], `${where}: the lane's answer with the whole note`);
+        continue;
+      }
       if (moved || road.onSend) assert.equal(under, road.onSend ? "latest" : "Send", `${where}: the change put ${road.onSend ? "the pill" : "Send"} under the finger`);
       assert.equal(await writes(), 0, `${where}: the press began on ${began} and wrote nothing (released over ${under})`);
       assert.deepEqual(await page.evaluate(() => activated), [], `${where}: no control was activated (released over ${under})`);
@@ -9928,6 +10086,150 @@ async function splitPressWalk(context, engine, size) {
       assert.equal(await page.evaluate(() => fixture.handWrites[0].input.note), words(512), `${where}: the whole note went`);
     } finally { await page.close(); }
   }
+}
+
+// A request changed under a still press (T-1900 review, on main before this
+// ticket): Approve once on permission A, Accept plan on plan A, the option
+// Blue on question A. While the finger is down the snapshot puts request B
+// behind the same button, the same node. The release answers nothing: the
+// press began on A's control (`data-acts-on` names the request). A plain
+// tap on B's control after it answers B once. Chromium splits a touch;
+// WebKit's mouse goes down and up on the same button, so it reaches it too.
+async function changedRequestWalk(context, engine, size) {
+  if (size !== "phone") return;
+  const cases = [
+    { name: "a permission", control: "Approve once", op: "permission",
+      a: { permission: { request: "perm-a", tool: "Bash", input: { command: "ls src" }, expires_at: Date.now() + 600000 } },
+      b: { permission: { request: "perm-b", tool: "Bash", input: { command: "ls lib" }, expires_at: Date.now() + 600000 } },
+      shows: "ls lib", want: { request: "perm-b", decision: "allow" } },
+    { name: "a plan", control: "Accept plan", op: "dialog",
+      a: { dialog: { request: "plan-a", kind: "plan", markdown: "Plan A: rename the lanes." } },
+      b: { dialog: { request: "plan-b", kind: "plan", markdown: "Plan B: delete the lanes." } },
+      shows: "Plan B", want: { request: "plan-b", response: { answer: "accept" } } },
+    { name: "a question", control: "Blue", op: "dialog",
+      a: { dialog: { request: "q-a", kind: "questions", questions: [{ question: "Which colour?", header: "Colour", multiSelect: false,
+        options: [{ label: "Blue", description: "First" }, { label: "Green", description: "Second" }] }] } },
+      b: { dialog: { request: "q-b", kind: "questions", questions: [{ question: "Which colour now?", header: "Colour", multiSelect: false,
+        options: [{ label: "Pink", description: "First" }, { label: "Green", description: "Second" }] }] } },
+      after: "Pink", shows: "Which colour now?", want: { request: "q-b", response: { answer: "choice", index: 0 } } },
+  ];
+  const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+  for (const c of cases) {
+    const where = `${c.name} changed under a press (${engine})`;
+    if (process.env.T1900_DEBUG) console.log("START", where);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.goto(origin + "/");
+      const set = (agent) => page.evaluate((agent) => {
+        const a = fixture.tickets[0].agent;
+        delete a.permission; delete a.dialog;
+        Object.assign(a, { state: "needs attention" }, agent);
+        fixture.update();
+      }, agent);
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await column.count()) await column.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await set(c.a);
+      const button = (name) => page.locator("#attention").getByRole("button", { name, exact: true });
+      await button(c.control).scrollIntoViewIfNeeded();
+      await settle(page);
+      const sent = () => page.evaluate((op) => fixture.requests.filter((r) => r.op === op).map(({ request, decision, response }) =>
+        op === "permission" ? { request, decision } : { request, response }), c.op);
+      const node = await button(c.control).elementHandle();
+      const b = await button(c.control).boundingBox();
+      const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
+      if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+      else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
+      await set(c.b);
+      await until(page, (words) => document.querySelector("#attention")?.textContent.includes(words), c.shows);
+      await settle(page);
+      // The same node, now B's.
+      assert(await node.evaluate((el, p) => el.isConnected && document.elementFromPoint(p.x, p.y)?.closest("button") === el, p), `${where}: B is behind the same button under the finger`);
+      if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      else await page.mouse.up();
+      await settle(page);
+      await settle(page);
+      assert.deepEqual(await sent(), [], `${where}: the press that began on A answered nothing`);
+      // A tap on B's own control answers B once.
+      await button(c.after || c.control).click();
+      await until(page, (op) => fixture.requests.some((r) => r.op === op), c.op);
+      await settle(page);
+      assert.deepEqual(await sent(), [c.want], `${where}: a tap on B answers B once`);
+    } finally { await page.close(); }
+  }
+}
+
+// Another hand's Send under a press on this one's (T-1900 review): two
+// decision hands alike, "lane" and a second, "lane-2", each answer open; a
+// finger on the lane's Send; while it is down the lane hand goes and the
+// conversation stands lane-2's Send, the same words in the same place,
+// under the finger. The release answers neither: the press began on the
+// lane's Send (`data-acts-on`: ticket, hand, revision), never lane-2's.
+async function alignedSendWalk(context, engine, size) {
+  if (size !== "phone") return;
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+  try {
+    await page.setViewportSize({ width: 393, height: 851 });
+    await page.goto(origin + "/?answer=question&pill");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await page.evaluate(() => {
+      const hands = fixture.tickets[0].person_hands;
+      const lane = hands.find((h) => h.id === "lane");
+      hands.push({ ...lane, id: "lane-2", ms: lane.ms + 1000, reason: "Which lane gets the second review?" });
+      if (fixture.handDetails?.lane) fixture.handDetails["lane-2"] = fixture.handDetails.lane;
+      fixture.update();
+    });
+    const hand = (id) => page.locator(`#chat [data-hand="${id}"]`);
+    for (const id of ["lane-2", "lane"]) {
+      await hand(id).getByRole("button", { name: "Answer", exact: true }).click();
+      await hand(id).getByRole("radio", { name: "QA", exact: true }).check();
+      await hand(id).getByRole("textbox", { name: "Optional note" }).fill(`The note on ${id}.`);
+    }
+    await page.evaluate(() => document.activeElement?.blur());
+    await settle();
+    const send = (id) => hand(id).getByRole("button", { name: "Send", exact: true });
+    assert(await send("lane-2").isEnabled(), "lane-2's Send is ready");
+    await send("lane").scrollIntoViewIfNeeded();
+    await settle();
+    const b = await send("lane").boundingBox();
+    const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    const writes = () => page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
+    const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
+    if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+    else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
+    await page.evaluate(() => {
+      const hands = fixture.tickets[0].person_hands;
+      hands.splice(hands.findIndex((h) => h.id === "lane"), 1);
+      fixture.update();
+    });
+    await until(page, () => !document.querySelector('#chat [data-hand="lane"]'));
+    await settle();
+    await page.evaluate((y) => {
+      const send = [...document.querySelectorAll('#chat [data-hand="lane-2"] button')].find((el) => el.textContent.trim() === "Send").getBoundingClientRect();
+      document.querySelector("#chat").scrollTop += send.top + send.height / 2 - y;
+    }, p.y);
+    await settle();
+    const under = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y)?.closest("button");
+      return el && el.closest("[data-hand]")?.dataset.hand + " " + el.textContent.trim();
+    }, p);
+    assert.equal(under, "lane-2 Send", "lane-2's Send stands under the finger");
+    if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    else await page.mouse.up();
+    await settle();
+    await settle();
+    assert.equal(await writes(), 0, `the press on the lane's Send answered no other hand (${engine})`);
+  } finally { await page.close(); }
 }
 
 async function earlierCrownWalk(context, size) {
@@ -10996,6 +11298,8 @@ async function decisionFlow(browser, engine, size, viewport) {
     await noteCloseWalk(context, size);
     await editorStillWalk(context, engine, size);
     await splitPressWalk(context, engine, size);
+    await changedRequestWalk(context, engine, size);
+    await alignedSendWalk(context, engine, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

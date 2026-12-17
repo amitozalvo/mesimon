@@ -64262,7 +64262,7 @@ down and coming up, the browser's click landed on whatever was under the finger 
 hand's Send a note had grown under, sending a half-written answer the person never pressed, or
 Jump to latest where a withdrawn hand's Send had been. Five roads, each reproduced on fe5ccca7.
 
-**One guard for the page (`press.js`, wired once in `app.js`).** A pointer press records the
+**One guard for the page (`guardPresses` in `app.js`; round 1 had it in `press.js`, see round 2).** A pointer press records the
 controls under it: the one at its point and, for a touch, any within the contact's reported width
 and height (an engine may give a tap near a button to that button). A pointer's click (`detail`
 above 0) on a control not among them is dropped in the window's capture phase
@@ -64311,3 +64311,48 @@ refused.
   click (it goes to what both ends share), so there the walk proves the geometry and zero writes.
   Then Enter and Space on Send, and on Chromium a 10 px touch centred 4 px under Send, each write
   once. The full matrix and `node --test state.test.js assets.test.js` pass.
+
+### T-1900 round 2 (2026-12-18): a control is what it acts on; no new file for an old worker
+
+**Astra's cold review, HOLD.** Two things round 1 broke, two older ones on the same rule.
+
+1. **A valid Send tap was lost.** The press kept DOM nodes. A connection check takes the hand's
+   editor away and brings it back where it was (same hand, revision 1, the same draft), a new
+   node: a press on Send released on Send sent nothing; main sent once. **"The same control" is
+   now its identity** (`identityOf`): a control inside a board object is that object and its
+   action. The objects say what they are with `data-acts-on`: a hand by ticket, id and revision
+   (`Hand`, transcript.js), a permission, a plan or question dialog and a trust request by ticket
+   and request id (`Attention`, the Inbox's need cards), the composer by ticket, a waiting letter
+   by its id. The action is the control's id, else its name, value and label or words, with an
+   ordinal for twins in one object. A press on Send of hand H at revision R acts on Send of H at R
+   wherever its node is, never on another hand's, revision's, request's or action's. A control in
+   no board object keeps node identity.
+2. **A phone could open blank after the update.** A worker from before renews the kept copy from
+   its own file list: the new `app.js` was kept without `press.js`, the previous whole copy was
+   dropped, and a page opened with no signal before the new worker took over could not load its
+   modules. **The guard lives in `app.js`, no new file.** Any module a release adds has the same
+   gap until the new worker installs; T-1887's `fields.js` had it against v0.1.0-beta.28's list.
+3. **A request changed under a still press** (main before this ticket): Approve once on
+   permission A became B's on the same node, the wire allowed B; also Accept plan and an option
+   (Blue becoming Pink). With the request in the identity a press that began on A answers nothing.
+4. **An unrelated activation used the press up**: Enter on a focused tab or a script's click
+   during a held touch cleared it, and the release sent. A click with no pointer (`detail` 0)
+   now passes without touching the press.
+
+**Known limit (not fixed):** a contact wide enough to touch two neighbours begins on both; the
+review showed a 12 px radius 5 px inside A recording B, and B slid under the still finger
+receiving the click. The radius is the engine's; a tighter sample would refuse adjusted taps.
+
+- **Checks:** `decision` flow `splitPressWalk` gains `rebuilt` at 393×851 with 430 showing,
+  393×680 and 393×851 keyboard down (Chromium: a press on Send, a held connection check, the
+  release sends one `answer_hand` with QA and the whole 512-byte note; WebKit's mouse stand-in
+  sends no click once its node is gone, on main too) and road 3 with Enter or a script's click
+  between. `changedRequestWalk` (both engines): permission, plan and question changed under the
+  press answer nothing, a tap on B's control answers B once. `alignedSendWalk` (both engines): a
+  second decision hand's Send scrolled under a press on the lane's, the lane hand removed: zero
+  writes. `release` flow `releaseGraphOn` (both engines): the old build's whole file graph from
+  git (`MESOPHON_UX_OLD_BUILD`, else where the branch left main, on main the commit before), its
+  worker held through the renewal, the signal cut, the page reopened: the kept new build renders
+  with no page error. On 5064cd91 the rebuilt, between, changed-request and release cases were
+  red (the release on both engines: an empty `#app`); `alignedSendWalk` passed there too, as it
+  must (a guard against a label- or place-based identity).
