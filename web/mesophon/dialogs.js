@@ -488,8 +488,34 @@ function PlainProposal({ store, shown, sheet }) {
     ${store.proposalNotes(sheet).map((n, i) => html`<p key=${i} class="proposal-line-note" dir="auto">${n}</p>`)}`;
 }
 
-// A note past its limit holds the answer it goes with (T-1887).
-const noteOver = (note) => !!note?.trim() && overBytes(note.trim(), LINE_NOTE_MAX_BYTES);
+// A note past its limit holds the answer it goes with (T-1887). The store
+// sends it trimmed, so the count, the mark and the buttons read it so.
+const noteOver = (note) => overBytes(note?.trim(), LINE_NOTE_MAX_BYTES);
+
+// What the sheet leaves a note (T-1887 review): the sheet's greatest height
+// (style.css: `dialog.compose`, and under a raised keyboard on a phone
+// `dialog.proposal-sheet`), less its head, a few rows of the changes, and
+// the rest of the footer, so the count and the answers stay on the sheet.
+function sheetRoom(el) {
+  const dialog = el.closest("dialog");
+  const foot = el.closest("footer");
+  if (!dialog || !foot) return;
+  const view = window.visualViewport;
+  const raised = document.documentElement.dataset.keyboard === "up" && matchMedia("(max-width: 700px)").matches;
+  const most = raised ? (view?.height || innerHeight) - 8 : Math.min(820, innerHeight - 48);
+  const head = dialog.querySelector(".proposal-head")?.offsetHeight || 0;
+  return most - head - 96 - (foot.offsetHeight - el.offsetHeight) - 2;
+}
+
+// One note of the sheet: its field and its count, the draft kept whole.
+function ProposalNote({ store, open, which, label, busy }) {
+  const sent = open.notes[which].trim();
+  return html`<label class="field proposal-note-field"><span>${label}</span>
+      <${LineField} value=${open.notes[which]} disabled=${busy} aria-describedby=${`proposal-${which}-bytes`}
+        invalid=${overBytes(sent, LINE_NOTE_MAX_BYTES)} room=${sheetRoom}
+        onInput=${(v) => store.setProposalNote(which, v)} /></label>
+    <${ByteCount} id=${`proposal-${which}-bytes`} text=${sent} max=${LINE_NOTE_MAX_BYTES} />`;
+}
 
 // One optional note, sent with whichever answer is chosen, then Approve and
 // Reject. Approve is off, with one sentence, when the board moved since.
@@ -504,10 +530,8 @@ function PlainFooter({ store, shown, sheet, provider, busy, canClarify }) {
     }}>
     ${open.error && html`<p class="compose-error proposal-error" role="alert">${open.error}</p>`}
     ${blocked && html`<p class="proposal-blocked" role="status" dir="auto">${blocked}</p>`}
-    <label class="field proposal-note-field"><span>Note to ${provider} (optional), sent with your answer</span>
-      <${LineField} value=${open.notes.apply} disabled=${busy} aria-describedby="proposal-apply-bytes"
-        onInput=${(v) => store.setProposalNote("apply", v)} /></label>
-    <${ByteCount} id="proposal-apply-bytes" text=${open.notes.apply} max=${LINE_NOTE_MAX_BYTES} />
+    <${ProposalNote} store=${store} open=${open} which="apply" busy=${busy}
+      label=${`Note to ${provider} (optional), sent with your answer`} />
     <div class="proposal-action-row">
       <button type="button" class="btn btn-pri" disabled=${busy || !!blocked || applyOver}
         onClick=${() => store.submitProposalApply()}>Approve</button>
@@ -614,7 +638,8 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
   const applyWords = `${applied} ${applied === 1 ? "change" : "changes"}`;
   const applyOver = noteOver(open.notes.apply);
   const rejectOver = noteOver(open.notes.reject);
-  const clarifyOver = overBytes(open.clarifyText, ANSWER_MAX_BYTES);
+  const clarifySent = open.clarifyText.trim() ? open.clarifyText : "";
+  const clarifyOver = overBytes(clarifySent, ANSWER_MAX_BYTES);
   return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
       const field = document.activeElement;
       if (e.target.closest("button") && field?.matches("input,textarea") &&
@@ -627,7 +652,7 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
           aria-invalid=${String(clarifyOver)} aria-describedby="proposal-clarify-bytes"
           onInput=${(e) => store.setProposalClarify(e.currentTarget.value)}></textarea>
       </label>
-      <${ByteCount} id="proposal-clarify-bytes" text=${open.clarifyText} max=${ANSWER_MAX_BYTES} />
+      <${ByteCount} id="proposal-clarify-bytes" text=${clarifySent} max=${ANSWER_MAX_BYTES} />
       <div class="proposal-action-row">
         <button type="button" class="btn btn-pri" disabled=${busy || !open.clarifyText.trim() || clarifyOver}
           onClick=${() => store.sendProposalClarify()}>Send question</button>
@@ -643,10 +668,7 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
         <span class="proposal-impact">${imp.word}</span><span dir="auto">${imp.detail}</span>
       </li>`)}</ul>
       ${open.noteOpen === "apply" || applyOver
-        ? html`<label class="field proposal-note-field"><span>Note for Apply</span>
-      <${LineField} value=${open.notes.apply} disabled=${busy} aria-describedby="proposal-apply-bytes"
-        onInput=${(v) => store.setProposalNote("apply", v)} /></label>
-    <${ByteCount} id="proposal-apply-bytes" text=${open.notes.apply} max=${LINE_NOTE_MAX_BYTES} />`
+        ? html`<${ProposalNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`
         : open.notes.apply.trim() && html`<div class="proposal-arm-note">
             <span>Note for Apply: <strong dir="auto">${open.notes.apply.trim()}</strong></span>
             <button type="button" class="btn btn-quiet" disabled=${busy}
@@ -668,23 +690,17 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
         : html`<div class="proposal-action-row">
             <button type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0 || applyOver}
               onClick=${() => store.pressProposalApply()}>Apply ${applyWords}</button>
-            <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "apply")} disabled=${busy}
+            <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "apply" || applyOver)} disabled=${busy || applyOver}
               onClick=${() => store.toggleProposalNote("apply")}>+ Note</button>
           </div>
-          ${(open.noteOpen === "apply" || applyOver) && html`<label class="field proposal-note-field"><span>Note for Apply</span>
-      <${LineField} value=${open.notes.apply} disabled=${busy} aria-describedby="proposal-apply-bytes"
-        onInput=${(v) => store.setProposalNote("apply", v)} /></label>
-    <${ByteCount} id="proposal-apply-bytes" text=${open.notes.apply} max=${LINE_NOTE_MAX_BYTES} />`}`}
+          ${(open.noteOpen === "apply" || applyOver) && html`<${ProposalNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`}`}
       <div class="proposal-action-row">
         <button type="button" class="btn" disabled=${busy || rejectOver}
           onClick=${() => store.submitProposalReject()}>Reject proposal</button>
-        <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "reject")} disabled=${busy}
+        <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "reject" || rejectOver)} disabled=${busy || rejectOver}
           onClick=${() => store.toggleProposalNote("reject")}>+ Note</button>
       </div>
-      ${(open.noteOpen === "reject" || rejectOver) && html`<label class="field proposal-note-field"><span>Note for Reject</span>
-      <${LineField} value=${open.notes.reject} disabled=${busy} aria-describedby="proposal-reject-bytes"
-        onInput=${(v) => store.setProposalNote("reject", v)} /></label>
-    <${ByteCount} id="proposal-reject-bytes" text=${open.notes.reject} max=${LINE_NOTE_MAX_BYTES} />`}
+      ${(open.noteOpen === "reject" || rejectOver) && html`<${ProposalNote} store=${store} open=${open} which="reject" label="Note for Reject" busy=${busy} />`}
       ${canClarify && html`<div class="proposal-action-row">
         <button type="button" class="btn btn-quiet" disabled=${busy}
           onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>

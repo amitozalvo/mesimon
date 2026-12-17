@@ -7509,65 +7509,9 @@ function proposalFixture() {
   };
 }
 
-async function proposalFlow(browser, engineName, size, viewport) {
-  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
-  await context.addInitScript(fixture);
-  await context.addInitScript(handsFixture);
-  await context.addInitScript(proposalFixture);
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
-  try {
-    await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
-    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
-    await page.evaluate(() => {
-      const t = fixture.tickets[0];
-      t.agent.state = "idle";
-      t.agent.hands = [{ id: "p1", ms: fixture.handsAt + 37 * 60000, reason: "Set up a QA lane before DONE", setup: true, revision: 1 }];
-      t.hand = { reason: "Set up a QA lane before DONE", more: 0 };
-      fixture.update();
-    });
-    await page.locator('.ticket[data-id="ticket-0"]').first().click();
-    const row = page.locator('#chat [data-hand="p1"]');
-    await row.waitFor();
-    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("4 changes"));
-    assert.equal(await row.locator(".chat-hand-lower", { hasText: "Lower" }).count(), 0, "a proposal is never lowered here");
-    assert.match(await row.innerText(), /Nothing changes until you approve it on the board\./);
-    const see = row.getByRole("button", { name: "See the changes" });
-    assert((await see.boundingBox()).height >= 44, "a 44 px press");
-    await see.click();
-    const sheet = page.locator("#proposal-sheet[open]");
-    await sheet.waitFor();
-    // Since T-1836 an older host's groups read as the same plain lines.
-    await until(page, () => document.querySelector("#proposal-sheet .proposal-lines"));
-    assert.match(await sheet.locator(".proposal-line-sub", { hasText: "Group 2" }).innerText(), /absent → QA/);
-    await page.screenshot({ path: path.join(output, `${engineName}-${size}-tag-proposal.png`) });
-    const words = await sheet.innerText();
-    for (const w of ["New tag QA ∙ group 2", "New column QA", "acts by itself", "crown rules", "stays → QA",
-      "• a ticket leaves REVIEW", "Approve or reject it on the board."])
-      assert(words.includes(w), `${w}\n${words}`);
-    assert.equal(await sheet.locator("details").count(), 0, "never the old grouped sheet");
-    const buttons = await sheet.locator("button").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") || n.textContent.trim()));
-    assert(buttons.every((b) => b === "Close" || /^(show|hide)$/i.test(b)), buttons.join("|"));
-    assert(!buttons.some((b) => /apply|reject|lower/i.test(b)), "nothing on the sheet answers it (E28)");
-    // The sheet stays inside the screen, its foot reachable.
-    const box = await sheet.boundingBox();
-    assert(box.x >= 0 && box.x + box.width <= viewport.width + 1, "the sheet fits the width");
-    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-sheet.png`) });
-    await sheet.getByRole("button", { name: "Close" }).click();
-    await until(page, () => !document.querySelector("#proposal-sheet[open]"));
-    const asked = await page.evaluate(() => (fixture.proposalReads || []).map((r) => r.op));
-    assert(asked.length >= 2 && asked.every((op) => op === "proposal"), asked.join(","));
-    assert.equal(await page.evaluate(() => fixture.edits.length), 0, "nothing was sent to change the board");
-
-    // ---- Slice 3 (T-1755): decidable proposal_decisions_v1 flow (phone + desktop) ----
-    await page.evaluate(() => {
+// The decidable proposals of T-1755 on a paired page: p1 and p2, both
+// plain unless `fixture.groupedSheet` (run inside the page).
+const decidableProposals = () => {
       fixture.features.push("notes", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1");
       fixture.hasCrownDocs = true;
       fixture.proposalWrites = [];
@@ -7588,7 +7532,13 @@ async function proposalFlow(browser, engineName, size, viewport) {
       const rows = (diff) => diff.filter((d) => d.mark !== "@@").map((d) => ({ mark: d.mark, text: d.text }));
       // A host since T-1836: plain lines, decided whole, groups kept for an
       // older page.
+      // A sheet without lines or groups is decided by its old grouped
+      // footer: Apply and Reject, each with its own note (T-1887 review).
       const buildSheet = (handId) => {
+        const sheet = plainSheet(handId);
+        return sheet && fixture.groupedSheet && handId === "p1" ? { ...sheet, lines: [], groups: [], notes: [] } : sheet;
+      };
+      const plainSheet = (handId) => {
         const st = stateByHand[handId];
         if (!st) return null;
         if (handId === "p2") {
@@ -7756,7 +7706,118 @@ async function proposalFlow(browser, engineName, size, viewport) {
       };
       // Reconnect so Connection learns `proposal_decisions_v1` from `welcome`.
       for (const s of fixture.sockets) if (s.readyState === 1) s.close();
+};
+
+// The grouped footer's two notes (T-1887 review): each over-limit note
+// holds only its own answer, stays open while it is written, and "+ Note"
+// says what is shown.
+async function groupedNoteWalk(context, engineName, size) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin);
+    // The context's first page paired this browser already.
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await page.evaluate(decidableProposals);
+    await page.evaluate(() => { fixture.groupedSheet = true; });
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    const row = page.locator('#chat [data-hand="p1"]');
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Review proposal"));
+    await row.getByRole("button", { name: "Review proposal", exact: true }).click();
+    const sheet = page.locator("#proposal-sheet[open]");
+    const apply = sheet.getByRole("button", { name: "Apply 6 changes", exact: true });
+    const reject = sheet.getByRole("button", { name: "Reject proposal", exact: true });
+    const [applyNote, rejectNote] = [0, 1].map((i) => sheet.getByRole("button", { name: "+ Note", exact: true }).nth(i));
+    await apply.waitFor();
+    await applyNote.click();
+    const applyField = sheet.getByLabel("Note for Apply");
+    await applyField.fill("y".repeat(560));
+    await sheet.locator(".field-bytes").getByText("560 of 512 bytes · 48 over", { exact: true }).waitFor();
+    assert(await apply.isDisabled(), "an over-limit Apply note holds Apply");
+    assert(!await reject.isDisabled(), "and only Apply");
+    assert.deepEqual([await applyNote.getAttribute("aria-expanded"), await applyNote.isDisabled()], ["true", true],
+      "an over-limit note cannot be folded away");
+    for (const control of [sheet.locator(".field-bytes"), apply, reject]) assert(await inView(control, "#proposal-sheet"));
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-grouped-over.png`) });
+    // The Reject note opened beside it; the Apply note, written shorter, stays.
+    await rejectNote.click();
+    await sheet.getByLabel("Note for Reject").waitFor();
+    await applyField.fill("Ship it");
+    assert.equal(await applyField.inputValue(), "Ship it", "the note being written stays open");
+    assert(!await apply.isDisabled());
+    assert.equal(await applyNote.getAttribute("aria-expanded"), "true");
+    await rejectNote.click();
+    const rejectField = sheet.getByLabel("Note for Reject");
+    await rejectField.fill("z".repeat(512) + " ");
+    await sheet.locator(".field-bytes").getByText("512 of 512 bytes", { exact: true }).waitFor();
+    assert(!await reject.isDisabled(), "a trailing space is not sent");
+    await rejectField.fill("z".repeat(513));
+    await sheet.locator(".field-bytes").getByText("513 of 512 bytes · 1 over", { exact: true }).waitFor();
+    assert(await reject.isDisabled(), "an over-limit Reject note holds Reject");
+    assert(!await apply.isDisabled(), "and only Reject");
+    assert(await inView(reject, "#proposal-sheet"));
+  } finally { await page.close(); }
+}
+
+async function proposalFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(handsFixture);
+  await context.addInitScript(proposalFixture);
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    await page.evaluate(() => {
+      const t = fixture.tickets[0];
+      t.agent.state = "idle";
+      t.agent.hands = [{ id: "p1", ms: fixture.handsAt + 37 * 60000, reason: "Set up a QA lane before DONE", setup: true, revision: 1 }];
+      t.hand = { reason: "Set up a QA lane before DONE", more: 0 };
+      fixture.update();
     });
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    const row = page.locator('#chat [data-hand="p1"]');
+    await row.waitFor();
+    await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("4 changes"));
+    assert.equal(await row.locator(".chat-hand-lower", { hasText: "Lower" }).count(), 0, "a proposal is never lowered here");
+    assert.match(await row.innerText(), /Nothing changes until you approve it on the board\./);
+    const see = row.getByRole("button", { name: "See the changes" });
+    assert((await see.boundingBox()).height >= 44, "a 44 px press");
+    await see.click();
+    const sheet = page.locator("#proposal-sheet[open]");
+    await sheet.waitFor();
+    // Since T-1836 an older host's groups read as the same plain lines.
+    await until(page, () => document.querySelector("#proposal-sheet .proposal-lines"));
+    assert.match(await sheet.locator(".proposal-line-sub", { hasText: "Group 2" }).innerText(), /absent → QA/);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-tag-proposal.png`) });
+    const words = await sheet.innerText();
+    for (const w of ["New tag QA ∙ group 2", "New column QA", "acts by itself", "crown rules", "stays → QA",
+      "• a ticket leaves REVIEW", "Approve or reject it on the board."])
+      assert(words.includes(w), `${w}\n${words}`);
+    assert.equal(await sheet.locator("details").count(), 0, "never the old grouped sheet");
+    const buttons = await sheet.locator("button").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label") || n.textContent.trim()));
+    assert(buttons.every((b) => b === "Close" || /^(show|hide)$/i.test(b)), buttons.join("|"));
+    assert(!buttons.some((b) => /apply|reject|lower/i.test(b)), "nothing on the sheet answers it (E28)");
+    // The sheet stays inside the screen, its foot reachable.
+    const box = await sheet.boundingBox();
+    assert(box.x >= 0 && box.x + box.width <= viewport.width + 1, "the sheet fits the width");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-sheet.png`) });
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await until(page, () => !document.querySelector("#proposal-sheet[open]"));
+    const asked = await page.evaluate(() => (fixture.proposalReads || []).map((r) => r.op));
+    assert(asked.length >= 2 && asked.every((op) => op === "proposal"), asked.join(","));
+    assert.equal(await page.evaluate(() => fixture.edits.length), 0, "nothing was sent to change the board");
+
+    // ---- Slice 3 (T-1755): decidable proposal_decisions_v1 flow (phone + desktop) ----
+    await groupedNoteWalk(page.context(), engineName, size);
+    await page.evaluate(decidableProposals);
 
     await until(page, () => {
       const text = document.querySelector('#chat [data-hand="p1"]')?.textContent || "";
@@ -7840,6 +7901,29 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.equal(await note.getAttribute("aria-invalid"), "true");
     for (const name of ["Approve", "Reject"]) assert(await sheet.getByRole("button", { name, exact: true }).isDisabled(), name);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-note-over.png`) });
+    // The store sends the note trimmed, so a trailing space counts for nothing.
+    await note.fill("x".repeat(512) + " ");
+    await sheet.locator(".field-bytes").getByText("512 of 512 bytes", { exact: true }).waitFor();
+    assert.equal(await note.getAttribute("aria-invalid"), "false");
+    for (const name of ["Approve", "Reject"]) assert(!await sheet.getByRole("button", { name, exact: true }).isDisabled(), name);
+    if (size === "phone") {
+      // The keyboard up: the field gives way so the count and the answers
+      // stay on the sheet, seen where the page put them (T-1887 review).
+      await note.focus();
+      const keyboard = (h) => page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+      await keyboard(500);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      for (const [n, said] of [[512, "512 of 512 bytes"], [560, "560 of 512 bytes · 48 over"]]) {
+        await note.fill("W".repeat(n));
+        await sheet.locator(".field-bytes").getByText(said, { exact: true }).waitFor();
+        await page.waitForTimeout(100);
+        for (const control of [sheet.locator(".field-bytes"), sheet.getByRole("button", { name: "Approve", exact: true })])
+          assert(await inView(control, "#proposal-sheet"), `${said}: ${await control.textContent()} on the sheet`);
+      }
+      await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-note-keyboard.png`), clip: { x: 0, y: 0, width: 390, height: 500 } });
+      await keyboard(844);
+      await until(page, () => !document.documentElement.dataset.keyboard);
+    }
     await note.fill("Start with QA today");
     assert.equal(await sheet.locator(".field-bytes").count(), 0);
     if (size === "phone") {
@@ -8824,10 +8908,22 @@ async function shortDecisionChat(context, size) {
   } finally { await page.close(); }
 }
 
+// Whether a control is where the person sees it: inside `box` and the
+// visual viewport, and the topmost thing at its centre (nothing over it).
+async function inView(locator, box) {
+  return locator.evaluate((el, box) => {
+    const r = el.getBoundingClientRect();
+    const b = el.closest(box)?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
+    const bottom = Math.min(b.bottom, visualViewport.height);
+    const top = el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return r.top >= b.top - 1 && r.bottom <= bottom + 1 && !!top && (el === top || el.contains(top));
+  }, box);
+}
+
 // A decision's note is one line of at most 512 bytes (T-1887): the person
 // sees the count near the limit and why Send is off past it, the whole note
 // stays readable, and the draft survives until it fits and goes.
-async function longNoteWalk(context, size) {
+async function longNoteWalk(context, engine, size) {
   const page = await context.newPage();
   try {
     await page.goto(origin);
@@ -8888,10 +8984,64 @@ async function longNoteWalk(context, size) {
     await note.press("Enter");
     await note.pressSequentially("still one line");
     assert.equal(await note.inputValue(), "First linestill one line");
+    // A break inserted or pasted is a space inside the browser's own edit:
+    // the words after it, the caret and Undo all survive (T-1887 review).
+    const state = () => note.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]);
+    await note.fill("old");
+    await note.press("End");
+    await page.keyboard.insertText("A\nB\nC");
+    assert.deepEqual(await state(), ["oldA B C", 8, 8], "an inserted break keeps the rest");
+    // Undo takes the insertion back as main's one-line field did: Chromium
+    // to the draft before it; WebKit to the start of its typing run, the
+    // fill included (main's `<input>` measured the same, T-1887 review).
+    const webkit = engine === "webkit";
+    const undone = async () => { await note.evaluate(() => document.execCommand("undo")); return note.inputValue(); };
+    await note.fill("Keep THIS draft");
+    await note.evaluate(el => el.setSelectionRange(5, 9));
+    await page.keyboard.insertText("A\nB");
+    assert.deepEqual(await state(), ["Keep A B draft", 8, 8]);
+    assert.equal(await undone(), webkit ? "" : "Keep THIS draft", "Undo takes the insertion back");
+    await note.fill("Keep THIS draft");
+    await note.evaluate(el => {
+      el.setSelectionRange(5, 9);
+      const data = new DataTransfer();
+      data.setData("text/plain", "one\r\ntwo\tthree\n");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    assert.deepEqual(await state(), ["Keep one two three  draft", 19, 19], "a pasted break or tab is a space");
+    assert.equal(await undone(), webkit ? "" : "Keep THIS draft", "Undo takes the paste back");
     // Hebrew is two bytes a letter: 300 letters pass 512 bytes.
     await note.fill("ש".repeat(300));
     await count.getByText("600 of 512 bytes · 88 over", { exact: true }).waitFor();
     assert(await send.isDisabled());
+    // What would be sent decides (T-1887 review): a blank note is not sent,
+    // so 513 spaces are no note; the chat sends a note as written.
+    await note.fill(" ".repeat(513));
+    assert.equal(await count.count(), 0);
+    assert.equal(await note.getAttribute("aria-invalid"), "false");
+    assert(!await send.isDisabled(), "a blank note goes as no note");
+    await note.fill("x".repeat(512) + " ");
+    await count.getByText("513 of 512 bytes · 1 over", { exact: true }).waitFor();
+    assert(await send.isDisabled());
+    if (size === "phone") {
+      // The keyboard up: the field gives way, the count and Send stay in the
+      // chat, seen where the page put them, with no scroll of the test's.
+      await note.focus();
+      const keyboard = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+      await keyboard(500);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      for (const [fill, more, said] of [[words(560), "abc", "563 of 512 bytes · 51 over"], [words(440), "abc", "443 of 512 bytes"]]) {
+        await note.fill(fill);
+        await note.press("End");
+        await note.pressSequentially(more);
+        await count.getByText(said, { exact: true }).waitFor();
+        await page.waitForTimeout(100);
+        for (const control of [count, send]) assert(await inView(control, "#chat"), `${said}: ${await control.textContent()} in view`);
+      }
+      await page.screenshot({ path: path.join(output, `${size}-long-note-keyboard.png`), clip: { x: 0, y: 0, width: 390, height: 500 }, animations: "disabled" });
+      await keyboard(844);
+      await until(page, () => !document.documentElement.dataset.keyboard);
+    }
     const fitting = words(500);
     await note.fill(fitting);
     await count.getByText("500 of 512 bytes", { exact: true }).waitFor();
@@ -9057,12 +9207,26 @@ async function ordinaryHandWalk(context, size) {
       };
       const words = kind === "step-reply" ? "Issuer 17\nStill listed" : kind === "plain" ? "Which phone should I check first?" :
         kind === "question" ? "Start with the keyboard flow.\nCheck that Send stays visible." : undefined;
+      // At the limit the words go; one byte past, the count says so and
+      // the action is off (T-1887 review).
+      const atLimit = async (field, max, name) => {
+        const n = v => v.toLocaleString("en-US");
+        await field.fill("x".repeat(max + 1));
+        await row.locator(".field-bytes").getByText(`${n(max + 1)} of ${n(max)} bytes · 1 over`, { exact: true }).waitFor();
+        assert.equal(await field.getAttribute("aria-invalid"), "true");
+        assert(await button(name).isDisabled(), name + " is off one byte over");
+        await field.fill("x".repeat(max));
+        await row.locator(".field-bytes").getByText(`${n(max)} of ${n(max)} bytes`, { exact: true }).waitFor();
+        assert.equal(await field.getAttribute("aria-invalid"), "false");
+        assert(!await button(name).isDisabled(), name + " goes at the limit");
+      };
       const action = kind === "plain" ? "Send question" : (kind === "question" || kind === "step-reply") ? "Send answer" : kind === "notice" ? "Got it" : "Send";
       let field;
       if (kind === "step") {
         assert.equal(await button("Reply…").count(), 0); // Older host advertises only completion and clarification.
         await button("I’ve done it").click();
         field = row.getByRole("textbox",{name:"Optional note"});
+        await atLimit(field, 512, "Send");
         await field.fill("Checked on the small phone.");
       } else if (words) {
         if (kind === "step-reply") await button("Reply…").click();
@@ -9076,6 +9240,7 @@ async function ordinaryHandWalk(context, size) {
           assert(await button(action).isDisabled());
           await row.getByRole("link").waitFor();
         }
+        if (kind === "plain" || kind === "question") await atLimit(field, 8192, action);
         await field.fill(words);
       }
       await button(action).scrollIntoViewIfNeeded();
@@ -9917,7 +10082,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await buildStampWalk(context, size);
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
-    await longNoteWalk(context, size);
+    await longNoteWalk(context, engine, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

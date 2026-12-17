@@ -64029,20 +64029,49 @@ was refused.
 Every 512-byte note (a decision's or a step report's in the chat, the
 proposal sheet's plain, Apply and Reject notes) is now `fields.js`'s
 `LineField`: a one-line textarea that wraps and grows (`field-sizing:
-content`, measured by hand where absent, to half the screen, then it
-scrolls, as the ask field does). Enter is inert and a pasted break becomes
-a space, the board's own paste rule, because the daemon refuses a note
-with a line break. From four fifths of the limit `ByteCount` shows "430 of
-512 bytes"; past it "560 of 512 bytes · 48 over" in the error tone,
-`aria-invalid` on the field, and the answer the note goes with is off. A
-chat note that wraps takes the whole width, the count and Send on one row
-under it. The draft is never cut. The 8,192-byte answer, the question back
-and the proposal's question carry the same count. The store's refusals
-stay as a backstop. `maxlength` is gone.
+content`, measured by hand where absent) up to the room its place leaves
+it, then scrolls inside. Enter is inert, and a break or tab typed,
+inserted or pasted becomes a space, the board's own paste rule, because
+the daemon refuses a note with a line break or a control character. From
+four fifths of the limit `ByteCount` shows "430 of 512 bytes"; past it
+"560 of 512 bytes · 48 over" in the error tone, `aria-invalid` on the
+field, and the answer the note goes with is off. A chat note that wraps
+takes the whole width, the count and Send on one row under it. The
+8,192-byte answer, the question back and the proposal's question carry the
+same count. The store's refusals stay as a backstop. `maxlength` is gone.
+
+The cold review (HOLD, three) found the first cut's own regressions:
+- Breaks were replaced by rewriting the whole value during the browser's
+  edit. WebKit's `insertText("A\nB\nC")` arrives as text, paragraph, text,
+  and lost everything after the first break; Undo broke on both engines.
+  Now a break is caught in `beforeinput` (and `paste`) and the space goes
+  in by `execCommand("insertText")`, the browser's own edit: the words
+  after it, the caret and Undo survive. Undo is the engine's: Chromium
+  takes the insertion back alone; WebKit takes back its whole typing run,
+  as it did for main's `<input>` (measured).
+- The field grew to half the screen whatever the keyboard left, so the
+  count and Send fell under it. Now `room(el)` bounds it: in the chat, the
+  chat's visible height less the rest of the confirmation (`noteRoom`); on
+  the proposal sheet, the sheet's greatest height less its head, 96 px of
+  the changes and the rest of the footer (`sheetRoom`).
+- The count and the mark read the raw draft and the buttons the sent
+  note. Now all three follow what would be sent: the chat sends a non-blank
+  note as written; the sheet trims.
+A screen reader hears the crossings only (near, over). On the grouped
+footer an over-limit note cannot be folded away and the note being written
+stays open while it shrinks back.
+
+What stays true: the draft is never cut by the field. A tab now becomes a
+space too. A zero-width joiner's emoji can still pass the field and be
+refused by the daemon, and nothing bounds the work of a very large paste
+(both follow-ups, as on main).
 
 Refuted: capping input at the limit, as the board's own sheet does. A
 phone keyboard's paste or dictation would then lose words with no sign,
 and the ticket asked that the draft never be lost. The limit is unchanged;
 it is the person's call (the ticket's report gives where it lives).
-`longNoteWalk` in the decision flow and the proposal flow's over-limit
-step failed before on both engines and pass at phone and desktop.
+`longNoteWalk` in the decision flow, the proposal flow's over-limit,
+trailing-space and keyboard steps, `groupedNoteWalk` and `atLimit` (a step
+report's note, a written answer, a question back) pass at phone and
+desktop on both engines. They failed before on main, and the review's
+checks failed on the first cut.

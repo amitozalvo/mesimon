@@ -1962,6 +1962,8 @@ export class Store {
     if (!open || (which !== "apply" && which !== "reject")) return;
     if (open.notes[which] === value) return;
     open.notes[which] = value;
+    // The note being written stays open while it shrinks back (T-1887 review).
+    if (open.noteOpen) open.noteOpen = which;
     open.operation = undefined;
     open.error = "";
     this.emit();

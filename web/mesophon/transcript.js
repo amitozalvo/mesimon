@@ -773,8 +773,11 @@ function Decision({ store, ticket, hand, questionShown }) {
   const report = mode === "done" && draft.report;
   const label = mode === "clarify" ? `Ask ${hand.asker}` : "Your answer";
   const field = draft?.words?.[mode] || "";
-  const wordsOver = overBytes(field, ANSWER_MAX_BYTES);
-  const noteOver = !!draft?.note?.trim() && overBytes(draft.note, LINE_NOTE_MAX_BYTES);
+  const wordsSent = field.trim() ? field : "";
+  const wordsOver = overBytes(wordsSent, ANSWER_MAX_BYTES);
+  // The note as sendDecision sends it: none when blank, else as written.
+  const noteSent = draft?.note?.trim() ? draft.note : "";
+  const noteOver = overBytes(noteSent, LINE_NOTE_MAX_BYTES);
   const button = (name, fn, cls = "btn btn-quiet", disabled = false) =>
     html`<button type="button" class=${cls} disabled=${disabled} onClick=${fn}>${name}</button>`;
   const clarify = actions.includes("clarify") && mode !== "clarify" &&
@@ -824,7 +827,7 @@ function Decision({ store, ticket, hand, questionShown }) {
         <label class="field">${label}<textarea rows="2" dir="auto" value=${field} disabled=${draft.pending}
           aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
           onInput=${e => { draft.words[mode] = e.currentTarget.value; draft.error = ""; store.emit(); }}></textarea></label>
-        <${ByteCount} id=${"hand-bytes-" + hand.id} text=${field} max=${ANSWER_MAX_BYTES} />
+        <${ByteCount} id=${"hand-bytes-" + hand.id} text=${wordsSent} max=${ANSWER_MAX_BYTES} />
         <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || wordsOver || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"))}
           ${clarify}${close}</div></div>`}
       ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending)}${clarify}${close}</div>`}
@@ -842,10 +845,11 @@ function Decision({ store, ticket, hand, questionShown }) {
         <div class="decision-confirm-line"><span>${report ? "Your report" : "Your choice"}</span><strong dir="auto">${report ? "I’ve done it" : draft.choice}</strong></div>
         <div class="decision-confirm-controls"><${LineField} aria-label="Optional note" placeholder="Optional note"
           aria-describedby=${"note-bytes-" + hand.id} value=${draft.note || ""} disabled=${draft.pending}
+          invalid=${noteOver} room=${noteRoom}
           onInput=${value => { draft.note = value; draft.operation = undefined; draft.error = ""; store.emit(); }} />
           <button class="btn btn-pri" type="button" disabled=${!current||draft.pending||noteOver}
             onClick=${()=>store.sendDecision(ticket,hand)}>Send</button>
-          <${ByteCount} id=${"note-bytes-" + hand.id} text=${draft.note} max=${LINE_NOTE_MAX_BYTES} /></div>
+          <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${LINE_NOTE_MAX_BYTES} /></div>
         </section>`}
       ${current && draft.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
       ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
@@ -1061,6 +1065,19 @@ function Thinking({ text, held, scope }) {
   const { was, n } = useSwap(text, scope);
   const cls = `chat-row chat-thought-live${n ? " swapped" : ""}${held ? " chat-thought-held" : ""}`;
   return html`<div key=${`${scope}|${n}`} class=${cls} dir="auto" data-was=${was || undefined}><p>${text}</p></div>`;
+}
+
+// The note's room in the chat (T-1887 review): what the chat shows, the
+// keyboard up included, less the count and Send beside it, so holdDecision
+// can keep the whole confirmation in view.
+function noteRoom(el) {
+  const chat = el.closest("#chat");
+  const controls = el.closest(".decision-confirm-controls");
+  if (!chat || !controls) return;
+  const box = chat.getBoundingClientRect();
+  const view = window.visualViewport;
+  const bottom = Math.min(box.bottom, view ? view.offsetTop + view.height : box.bottom);
+  return bottom - box.top - (controls.getBoundingClientRect().height - el.offsetHeight) - 8;
 }
 
 // While choosing or writing, keep the question through Send in the chat.
