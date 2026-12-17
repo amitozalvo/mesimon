@@ -33,7 +33,9 @@
 # browser on this machine only: a phone needs HTTPS. The relay comes from the
 # mesimon-relay checkout beside the main one (MESIMON_RELAY_DIR overrides).
 # One sandbox per machine: `up` from another checkout or ticket worktree
-# moves it there.
+# moves it there. COMPOSE_PROJECT_NAME runs another beside it, with its own
+# volumes, and MESIMON_SANDBOX_PUBLISH publishes the page on another port
+# of this machine while its address stays MESIMON_SANDBOX_PORT's.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 COMPOSE_FILE=$ROOT/ci/sandbox/compose.yaml
@@ -149,7 +151,7 @@ case "${1:-up}" in
         # cargo's registry and target stay, so the next `up` is no cold build.
         compose down
         for volume in home pgdata pgsocket relaytls; do
-            docker volume rm -f "mesimon-sandbox_$volume" >/dev/null
+            docker volume rm -f "${COMPOSE_PROJECT_NAME:-mesimon-sandbox}_$volume" >/dev/null
         done
         ;;
     compose) shift; compose "$@" ;;

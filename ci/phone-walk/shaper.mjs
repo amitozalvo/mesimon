@@ -1,0 +1,248 @@
+// A TCP shaper in front of the sandbox relay: every byte a browser sends to
+// the page's address or gets back (files, the service worker's fetches, the
+// /control and mailbox sockets) waits as it would on a phone's network. No
+// sudo and no browser interception, so Chromium and WebKit see the same.
+//
+//   node shaper.mjs [--listen 8454] [--upstream 127.0.0.1:18454]
+//                   [--control 18455] [--profile unshaped]
+//
+// Each direction is one link shared by every socket: a piece waits for the
+// link to be free, takes its bytes' time at the profile's rate, then half
+// the round trip. A new connection pays one round trip before its first
+// byte goes up, as a TCP handshake does. The control port (HTTP, loopback):
+//
+//   GET  /state                      profile, sockets, bytes, events
+//   POST /profile?name=3g            switch profile (PROFILES below)
+//   POST /cut?secs=10                reset every socket, refuse new ones
+//   POST /cut?secs=10&on=send&mode=forward|drop
+//        arm a cut for the next browser frame on a WebSocket: `forward`
+//        lets that frame reach the relay first (the ack is lost), `drop`
+//        loses the frame too
+//   POST /stall?secs=30              hold every byte, both ways, then flush
+import net from "node:net";
+import http from "node:http";
+
+export const PROFILES = {
+  unshaped: { rtt: 0, down: Infinity, up: Infinity },
+  "4g": { rtt: 80, down: 12e6, up: 3e6 },
+  "3g": { rtt: 450, down: 0.75e6, up: 0.2e6 },
+};
+const PIECE = 8192;
+
+export class Shaper {
+  constructor({ upstream, profile = "unshaped", log = () => {} }) {
+    this.upstream = upstream;
+    this.log = log;
+    this.events = [];
+    this.set(profile);
+    this.links = { up: { busy: 0, bytes: 0 }, down: { busy: 0, bytes: 0 } };
+    this.conns = new Set();
+    this.stallUntil = 0;
+    this.armed = null;
+    this.refusing = false;
+    this.servers = [];
+    this.seq = 0;
+  }
+
+  set(name) {
+    const p = PROFILES[name];
+    if (!p) throw new Error(`no profile ${name}`);
+    this.profile = name;
+    this.p = p;
+    this.event("profile", { name });
+  }
+
+  event(kind, detail = {}) {
+    const e = { t: Date.now(), kind, ...detail };
+    this.events.push(e);
+    if (this.events.length > 5000) this.events.shift();
+    this.log(e);
+  }
+
+  // When a piece of `bytes` handed over now reaches the far side.
+  schedule(dir, bytes, conn) {
+    const link = this.links[dir];
+    const now = Date.now();
+    const rate = dir === "up" ? this.p.up : this.p.down;
+    const start = Math.max(now, link.busy);
+    link.busy = start + (rate === Infinity ? 0 : (bytes * 8 * 1000) / rate);
+    link.bytes += bytes;
+    let at = link.busy + this.p.rtt / 2;
+    if (dir === "up") at = Math.max(at, conn.openAt);
+    at = Math.max(at, this.stallUntil, conn.last[dir]);
+    conn.last[dir] = at;
+    return at;
+  }
+
+  pipe(conn, dir, chunk) {
+    const to = dir === "up" ? conn.server : conn.client;
+    for (let i = 0; i < chunk.length; i += PIECE) {
+      const piece = chunk.subarray(i, i + PIECE);
+      const at = this.schedule(dir, piece.length, conn);
+      const go = () => {
+        if (Date.now() < this.stallUntil) return void setTimeout(go, this.stallUntil - Date.now());
+        if (!to.destroyed) to.write(piece);
+      };
+      const wait = at - Date.now();
+      if (wait <= 0 && !conn.pending[dir]) go();
+      else {
+        conn.pending[dir]++;
+        setTimeout(() => {
+          conn.pending[dir]--;
+          go();
+        }, Math.max(0, wait));
+      }
+    }
+  }
+
+  accept(client) {
+    if (this.refusing) return void client.resetAndDestroy();
+    const conn = {
+      id: ++this.seq,
+      client,
+      server: net.connect(this.upstream.port, this.upstream.host),
+      // SYN, SYN-ACK, then the first bytes ride the ACK: 1.5 round trips.
+      openAt: Date.now() + this.p.rtt * 1.5,
+      last: { up: 0, down: 0 },
+      pending: { up: 0, down: 0 },
+      head: "",
+      ws: false,
+      path: "",
+    };
+    this.conns.add(conn);
+    const end = () => {
+      if (!this.conns.delete(conn)) return;
+      client.destroy();
+      conn.server.destroy();
+      if (conn.ws) this.event("ws-close", { id: conn.id, path: conn.path });
+    };
+    client.on("data", (chunk) => {
+      if (!conn.head) {
+        conn.head = chunk.subarray(0, 2048).toString("latin1");
+        const line = /^([A-Z]+) (\S+) HTTP/.exec(conn.head);
+        conn.path = line ? line[2] : "?";
+        conn.ws = /\r\nupgrade:\s*websocket/i.test(conn.head);
+        if (conn.ws) this.event("ws-open", { id: conn.id, path: conn.path });
+      } else if (conn.ws && this.armed) {
+        const armed = this.armed;
+        this.armed = null;
+        this.event("cut-on-send", { id: conn.id, path: conn.path, mode: armed.mode, bytes: chunk.length });
+        if (armed.mode === "forward") conn.server.write(chunk);
+        this.cut(armed.secs);
+        return;
+      }
+      this.pipe(conn, "up", chunk);
+    });
+    conn.server.on("data", (chunk) => this.pipe(conn, "down", chunk));
+    // A close follows the bytes already on their way, not ahead of them.
+    const later = (fn) => () => setTimeout(fn, Math.max(0, Math.max(conn.last.up, conn.last.down) - Date.now()));
+    client.on("end", later(() => conn.server.end()));
+    conn.server.on("end", later(() => client.end()));
+    client.on("close", later(end));
+    conn.server.on("close", later(end));
+    client.on("error", end);
+    conn.server.on("error", end);
+  }
+
+  async listen(port, hosts = ["127.0.0.1", "::1"]) {
+    this.port = port;
+    this.hosts = hosts;
+    for (const host of hosts) {
+      const server = net.createServer((c) => this.accept(c));
+      await new Promise((ok, fail) => {
+        server.once("error", fail);
+        server.listen(port, host, ok);
+      }).catch((e) => {
+        if (host === "::1") return; // no IPv6 loopback here
+        throw e;
+      });
+      if (server.listening) this.servers.push(server);
+    }
+    if (!this.port) this.port = this.servers[0].address().port;
+    return this.port;
+  }
+
+  // Every socket reset, and the address refusing connections for `secs`.
+  cut(secs) {
+    this.event("cut", { secs, sockets: this.conns.size });
+    for (const conn of [...this.conns]) {
+      conn.client.resetAndDestroy();
+      conn.server.destroy();
+      this.conns.delete(conn);
+    }
+    this.refusing = true;
+    const servers = this.servers;
+    this.servers = [];
+    for (const s of servers) s.close();
+    setTimeout(async () => {
+      this.refusing = false;
+      await this.listen(this.port, this.hosts);
+      this.event("cut-over");
+    }, secs * 1000);
+  }
+
+  stall(secs) {
+    this.stallUntil = Date.now() + secs * 1000;
+    this.event("stall", { secs });
+  }
+
+  state() {
+    return {
+      profile: this.profile,
+      ...this.p,
+      sockets: [...this.conns].map((c) => ({ id: c.id, path: c.path, ws: c.ws })),
+      bytes: { up: this.links.up.bytes, down: this.links.down.bytes },
+      refusing: this.refusing,
+      stalled: Math.max(0, this.stallUntil - Date.now()),
+      armed: this.armed,
+      events: this.events,
+    };
+  }
+
+  control(port) {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, "http://control");
+      const q = Object.fromEntries(url.searchParams);
+      const reply = (code, body) => {
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      try {
+        if (url.pathname === "/state") return reply(200, this.state());
+        if (req.method !== "POST") return reply(405, { error: "POST" });
+        if (url.pathname === "/profile") this.set(q.name);
+        else if (url.pathname === "/stall") this.stall(Number(q.secs || 30));
+        else if (url.pathname === "/cut") {
+          const secs = Number(q.secs || 10);
+          if (q.on === "send") {
+            this.armed = { secs, mode: q.mode === "drop" ? "drop" : "forward" };
+            this.event("armed", this.armed);
+          } else this.cut(secs);
+        } else return reply(404, { error: "no such control" });
+        reply(200, { ok: true, profile: this.profile });
+      } catch (e) {
+        reply(400, { error: String(e.message || e) });
+      }
+    });
+    return new Promise((ok) => server.listen(port, "127.0.0.1", () => ok(server)));
+  }
+}
+
+function args(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i += 2) out[argv[i].replace(/^--/, "")] = argv[i + 1];
+  return out;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const a = args(process.argv.slice(2));
+  const [host, port] = (a.upstream || "127.0.0.1:18454").split(":");
+  const shaper = new Shaper({
+    upstream: { host, port: Number(port) },
+    profile: a.profile || "unshaped",
+    log: (e) => process.env.SHAPER_QUIET || console.log(JSON.stringify(e)),
+  });
+  await shaper.listen(Number(a.listen || 8454));
+  await shaper.control(Number(a.control || 18455));
+  console.log(`shaper: :${shaper.port} -> ${host}:${port}, control :${a.control || 18455}`);
+}

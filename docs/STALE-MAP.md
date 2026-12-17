@@ -65003,3 +65003,27 @@ and note fields).
   restoration over both plain messages and fenced code blocks once no hand control is in the band,
   and identical row `top`s and `scrollTop` across transitions); `proposal`, `hands`, `hand-keys`,
   `scroll`; and the full 162/162 `ux.test.js` matrix (with the 15-theme sweep on all 6 cells).
+## A phone walk of Remote Control over a shaped network (T-1890, 2026-12-17)
+
+Phase 1 of a redesign: a rig and evidence, no change to the page or the daemon.
+`ci/phone-walk/` runs `ci/sandbox.sh` under its own compose project, with the relay published
+on 18454 (`MESIMON_SANDBOX_PUBLISH`, new) and a Node TCP shaper holding the page's address
+8454, so the relay's origin check still passes and both engines' every byte waits: files, the
+service worker and the control sockets. Each direction is one link shared by all sockets; a
+new connection pays 1.5 round trips. Chosen over browser throttling, which only Chromium
+offers (CDP), so both engines meet the same network. A per-frame probe (init script, read-only)
+records what shows of the words being followed, because the reported bugs are transitions a
+settled screenshot never holds; screenshots lag those frames by up to 0.2 s.
+
+Findings, with frames and steps: https://claude.ai/artifact/HFWNpbJX3kLgribXaFyFTM, plain copy
+`review-artifacts/T-1890/findings.md`. The worst: a draft typed right after Send joins the sent
+words (the box clears only on the host's answer, and only if unchanged); during a dropout
+Send stays live and a second tap queues a duplicate; the phone's own outage is worded as the
+terminal's, and the away sheet outlives it; once in three Chromium returns from a 30 s frozen
+stall ended at "Connection did not verify. Pair again"; 21 s to a usable page on 3G (1.8 MB,
+no compression). The agents were the sandbox's scripted stand-in: "[200~" in a prompt after
+Stop and a Stop that never lands need a real agent before they count.
+
+Not done here and the person's: a sandbox Claude token for the live pass, and five minutes of
+their phone for the keyboard and a real suspend. WebKit cannot be frozen by CDP, so its
+background is a visibility change; mobile WebKit takes no wheel, so its scroll is the page's.

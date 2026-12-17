@@ -62,8 +62,10 @@ services:
     image: mesimon-sandbox-host
     init: true
     # The relay's browser port, published from this network (see `relay`).
+    # MESIMON_SANDBOX_PUBLISH moves only the Mac's side, so something else
+    # can hold the page's address in front of it (ci/phone-walk's shaper).
     ports:
-      - "127.0.0.1:${MESIMON_SANDBOX_PORT:-8454}:${MESIMON_SANDBOX_PORT:-8454}"
+      - "127.0.0.1:${MESIMON_SANDBOX_PUBLISH:-${MESIMON_SANDBOX_PORT:-8454}}:${MESIMON_SANDBOX_PORT:-8454}"
     environment:
       # Set by ci/sandbox.sh to the README clips' scripted stand-in when
       # claude has no sign-in; left unset, the agents are the real claude.
