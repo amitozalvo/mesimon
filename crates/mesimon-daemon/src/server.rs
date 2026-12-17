@@ -210,6 +210,8 @@ fn pending_row(ticket: ulid::Ulid, action: PendingAction) -> Pending {
         person: None,
         from_board: None,
         news_from: Vec::new(),
+        entry: 0,
+        boards: false,
     }
 }
 
@@ -311,6 +313,11 @@ const PANE_IN_MODE: &str = "exit tmux mode in the agent pane and try again";
 /// A `filled` report's Enter not pressed because the agent came to a dialog
 /// while the report was on its way (T-1148): the Enter would answer it.
 const AT_A_DIALOG: &str = "at_a_dialog";
+/// A person's `^y`, `^u` or take-back with nothing of theirs to act on
+/// (T-1872): words that go by themselves are no key's.
+const NOTHING_OF_YOURS_QUEUED: &str = "nothing of yours queued on this ticket";
+/// A person's key on queued words that have since gone or changed (T-1872).
+const QUEUED_WORDS_CHANGED: &str = "the queued words changed ∙ look again";
 /// The same refusal in words, where a receipt or an error says why.
 const PERSON_AT_PANE: &str = "a person has its pane open, so the board typed nothing into it";
 /// The refusal past an idle client (T-966): the box holds words nobody sent.
@@ -1362,6 +1369,10 @@ pub struct Daemon {
     /// the sender's, which a queue road reads (`took_person_refusal`) to
     /// keep its entry. Set and read in one writer turn.
     refused_for_person: Option<uuid::Uuid>,
+    /// Whose words a queued delivery carries while it runs (T-1872): a
+    /// Codex tier switch's wake re-queues them, and they stay the crown's
+    /// or the linked board's, never becoming the person's.
+    relaunch_origin: Option<(Option<ulid::Ulid>, Option<peer::FromBoard>)>,
     /// Why `refuse_before_keys` last refused (its feed outcome): what
     /// `queue_kept` says kept the entry (T-1290), never a person by default.
     refused_why: &'static str,
@@ -2843,6 +2854,7 @@ impl Daemon {
             crown_wake_held: Default::default(),
             wake_watch: Default::default(),
             refused_for_person: None,
+            relaunch_origin: None,
             refused_why: A_PERSON_ATTACHED,
             agy_unready: HashMap::new(),
             agy_survey_pressed: HashMap::new(),
@@ -3657,6 +3669,10 @@ impl Owed {
 /// that replaced them was refused before any key.
 struct Forgotten {
     entries: Vec<QueuedAsk>,
+    /// Where each entry stood in the queue (T-1872), ascending: a refused
+    /// send puts the person's words back ahead of a linked board's, not
+    /// behind them.
+    positions: Vec<usize>,
     ask: Option<crownask::CrownAsk>,
     control: Option<mesophon::Cancelled>,
 }
@@ -3925,6 +3941,13 @@ impl QueuedAsk {
     /// The queue neither delivers it nor lets it take its checkout's turn.
     fn held_for_person(&self) -> bool {
         self.held.is_some() || ((self.by.is_some() || self.from_board.is_some()) && !self.sends)
+    }
+
+    /// The person's own editable words (T-1872): neither the crown's nor a
+    /// linked board's, nor the board's own Codex relaunch. The page's box
+    /// and field hold only these.
+    fn persons(&self) -> bool {
+        self.by.is_none() && self.from_board.is_none() && !self.board_relaunch
     }
 }
 
@@ -4731,11 +4754,11 @@ impl Daemon {
             Command::PromptColumn { column, text, queued, accept_plan, requests } => {
                 self.prompt_column(&column, text, queued, accept_plan, requests)
             }
-            Command::DropQueuedAsk { ticket } => self.drop_queued_ask(ticket),
+            Command::DropQueuedAsk { ticket, entry } => self.drop_queued_ask(ticket, entry),
             Command::ConfirmQueuedAsk { ticket, text, accept_plan, plan, deliver } => {
                 self.confirm_queued_ask(ticket, &text, accept_plan, plan, deliver)
             }
-            Command::SendQueuedAsk { ticket } => self.send_queued_ask(ticket),
+            Command::SendQueuedAsk { ticket, entry } => self.person_send_queued(ticket, entry),
             Command::TakeQueuedAsk { ticket } => self.take_queued_ask(ticket),
             Command::SetAutomation { merge_train, merge_notice } => {
                 self.set_automation(merge_train, merge_notice, stream)
@@ -16600,6 +16623,8 @@ impl Daemon {
                 person: self.queued_person_word(q).map(str::to_string),
                 from_board: q.from_board.as_ref().map(|f| f.name.clone()),
                 news_from: Vec::new(),
+                entry: q.queued_order,
+                boards: q.board_relaunch,
             })
             .collect();
         for o in self.owed.values() {
@@ -16650,6 +16675,8 @@ impl Daemon {
                 }),
                 held,
                 news_from: self.crown_news_from(),
+                entry: 0,
+                boards: false,
                 ..pending_row(crown, PendingAction::CrownWake)
             });
         }
@@ -20647,7 +20674,8 @@ impl Daemon {
             // reads what it did the way `enqueue_ask` does — the in-flight
             // marker for a paste, the record for a wake or a start.
             for (ticket, word) in parked {
-                if self.queued.iter().any(|q| q.ticket == ticket) {
+                // The person's words, not a linked board's behind them (T-1872).
+                if self.queued.iter().any(|q| q.ticket == ticket && q.persons()) {
                     still_queued += 1;
                 } else if self.ask_in_flight(ticket) {
                     sent += 1;
@@ -20929,7 +20957,9 @@ impl Daemon {
     fn drain_ask_and_reply(&mut self, ticket: ulid::Ulid, word: &str, relaunch: bool) -> Response {
         self.drain_queue();
         self.broadcast();
-        if let Some(q) = self.queued.iter().find(|q| q.ticket == ticket) {
+        // The outcome of the words just asked (T-1872): a linked board's
+        // still waiting behind them is not theirs.
+        if let Some(q) = self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()) {
             let held = q.held.map(str::to_string);
             let order = self.queue_order();
             Response::Queued {
@@ -21027,8 +21057,13 @@ impl Daemon {
         // would be refused for resources now may be fine when its turn comes,
         // and `spawn_session` says so at delivery either way.
         if peer.is_none() {
-            if let Some(id) =
-                self.queued.iter().find(|q| q.ticket == ticket).and_then(|q| match q.seat {
+            // The entry these words replace (T-1872): never a linked
+            // board's, which stays queued beside the person's.
+            if let Some(id) = self
+                .queued
+                .iter()
+                .find(|q| q.ticket == ticket && q.from_board.is_none())
+                .and_then(|q| match q.seat {
                     QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => Some(id),
                     _ => None,
                 })
@@ -21085,8 +21120,15 @@ impl Daemon {
             _ => None,
         };
         let before = staged_at.map(|_| self.queued.clone());
-        let existing_pos =
-            peer.is_none().then(|| self.queued.iter().position(|q| q.ticket == ticket)).flatten();
+        // What these words replace (T-1872): the person's own or the
+        // crown's (T-568), never a linked board's, which keeps its place
+        // behind them.
+        let existing_pos = peer
+            .is_none()
+            .then(|| {
+                self.queued.iter().position(|q| q.ticket == ticket && q.from_board.is_none())
+            })
+            .flatten();
         if let Some(pos) = existing_pos {
             let q = &mut self.queued[pos];
             q.text = text;
@@ -21114,9 +21156,11 @@ impl Daemon {
             q.deliver = Deliver::Idle;
             q.from_board = None;
             q.board_relaunch = board_relaunch;
+            // The rest of the ticket's entries go, but a linked board's
+            // (T-1872): the person's words never drop them.
             let mut idx = 0;
             self.queued.retain(|entry| {
-                let keep = entry.ticket != ticket || idx == pos;
+                let keep = entry.ticket != ticket || idx == pos || entry.from_board.is_some();
                 idx += 1;
                 keep
             });
@@ -21124,7 +21168,18 @@ impl Daemon {
                 self.feed.board("local", "queued_ask_replaced", Some(ticket));
             }
         } else {
-            self.queued.push(QueuedAsk {
+            // The person's words go ahead of a linked board's already
+            // queued (T-1872), whose order among themselves is untouched;
+            // a linked board's own words join the end.
+            let at = match peer {
+                None => self
+                    .queued
+                    .iter()
+                    .position(|q| q.ticket == ticket && q.from_board.is_some())
+                    .unwrap_or(self.queued.len()),
+                Some(_) => self.queued.len(),
+            };
+            self.queued.insert(at, QueuedAsk {
                 recipient: None,
                 staged_at,
                 ticket,
@@ -21143,7 +21198,7 @@ impl Daemon {
                 from_board: peer,
                 board_relaunch,
             });
-            if by.is_none() && self.queued.last().is_none_or(|q| q.from_board.is_none()) {
+            if by.is_none() && self.queued[at].from_board.is_none() {
                 self.feed.board("local", &fresh, Some(ticket));
             }
         }
@@ -21840,17 +21895,22 @@ impl Daemon {
     /// (`seat_stands`). The explicit cancels (`kill_session`, `sleep_one`,
     /// `delete_ticket`, a send-now) name their reason; this is the net.
     fn sweep_queue(&mut self) -> bool {
-        let stale: Vec<ulid::Ulid> = self
+        // Entry by entry (T-1872): one stale seat drops the words that
+        // waited at it, never a valid entry beside them on the ticket.
+        let stale: Vec<(ulid::Ulid, u64)> = self
             .queued
             .iter()
             .filter(|q| {
                 let ticket_gone = self.board.ticket(q.ticket).is_none_or(|t| t.is_archived());
                 ticket_gone || (q.staged_at.is_none() && !self.seat_stands(q.ticket, &q.seat))
             })
-            .map(|q| q.ticket)
+            .map(|q| (q.ticket, q.queued_order))
             .collect();
-        for t in &stale {
-            self.forget_queued(*t, "queued_ask_dropped_target_gone", "automation", "board");
+        for &(t, order) in &stale {
+            if self.take_queued_where(t, |q| q.queued_order == order, "board").is_some() {
+                self.feed.board("automation", "queued_ask_dropped_target_gone", Some(t));
+                self.persist_queue();
+            }
         }
         !stale.is_empty()
     }
@@ -21883,15 +21943,19 @@ impl Daemon {
         actor: &str,
         dropped_by: &'static str,
     ) -> bool {
+        // A person's act (replacing, taking back, talking past) never takes
+        // a linked board's words (T-1872), nor does mesimon's own ack
+        // (T-1513); the board's cleanup of a gone seat takes them all.
+        let spare_peers = acked_owed || dropped_by == "person";
         let eligible =
-            |q: &QueuedAsk| q.ticket == ticket && (!acked_owed || q.from_board.is_none());
+            |q: &QueuedAsk| q.ticket == ticket && (!spare_peers || q.from_board.is_none());
         if !self.queued.iter().any(eligible) {
             return false;
         }
         if self.queued.iter().any(|q| eligible(q) && !forgotten_by_ack(q.queued_order, cutoff)) {
             return false;
         }
-        let taken = if acked_owed {
+        let taken = if spare_peers {
             self.take_queued_non_peer(ticket, dropped_by)
         } else {
             self.take_queued(ticket, dropped_by)
@@ -21909,32 +21973,7 @@ impl Daemon {
         ticket: ulid::Ulid,
         dropped_by: &'static str,
     ) -> Option<Forgotten> {
-        let i = self.queued.iter().position(|q| q.ticket == ticket && q.from_board.is_none())?;
-        let ask = self.crown_ask_latest_clone(ticket);
-        if self.queued[i].by.is_some() {
-            let why = match dropped_by {
-                "person" => "a person took them back, or talked to the agent ahead of them",
-                _ => "the board dropped them from its queue",
-            };
-            self.crown_ask_dropped(ticket, None, dropped_by, why);
-        }
-        // Read before the entries leave: a staged entry is the queue's slot
-        // (T-1679, Carbon B1-R2), and a delivery in flight is none of it.
-        let first_seat = match self.queued[i].seat {
-            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) if self.control_owns_queued(id) => Some(id),
-            _ => None,
-        };
-        let mut entries = Vec::new();
-        let mut idx = 0;
-        while idx < self.queued.len() {
-            if self.queued[idx].ticket == ticket && self.queued[idx].from_board.is_none() {
-                entries.push(self.queued.remove(idx));
-            } else {
-                idx += 1;
-            }
-        }
-        let control = first_seat.and_then(|id| self.control_cancel_kept(id));
-        Some(Forgotten { entries, ask, control })
+        self.take_queued_where(ticket, |q| q.from_board.is_none(), dropped_by)
     }
 
     /// Take the ticket's queued ask off the queue, with what goes with it:
@@ -21943,9 +21982,21 @@ impl Daemon {
     /// (`Forgotten`) for `ahead_of_queue` to put back; the feed line and the
     /// save are the caller's.
     fn take_queued(&mut self, ticket: ulid::Ulid, dropped_by: &'static str) -> Option<Forgotten> {
-        let i = self.queued.iter().position(|q| q.ticket == ticket)?;
+        self.take_queued_where(ticket, |_| true, dropped_by)
+    }
+
+    /// `take_queued` for the ticket's entries `which` admits (T-1872), the
+    /// rest left where they stand: a linked board's words survive the
+    /// person's acts, and one stale seat takes only its own entry.
+    fn take_queued_where(
+        &mut self,
+        ticket: ulid::Ulid,
+        which: impl Fn(&QueuedAsk) -> bool,
+        dropped_by: &'static str,
+    ) -> Option<Forgotten> {
+        let i = self.queued.iter().position(|q| q.ticket == ticket && which(q))?;
         let ask = self.crown_ask_latest_clone(ticket);
-        if self.queued[i].by.is_some() {
+        if self.queued.iter().any(|q| q.ticket == ticket && which(q) && q.by.is_some()) {
             let why = match dropped_by {
                 "person" => "a person took them back, or talked to the agent ahead of them",
                 _ => "the board dropped them from its queue",
@@ -21959,16 +22010,18 @@ impl Daemon {
             _ => None,
         };
         let mut entries = Vec::new();
+        let mut positions = Vec::new();
         let mut idx = 0;
         while idx < self.queued.len() {
-            if self.queued[idx].ticket == ticket {
+            if self.queued[idx].ticket == ticket && which(&self.queued[idx]) {
+                positions.push(idx + entries.len());
                 entries.push(self.queued.remove(idx));
             } else {
                 idx += 1;
             }
         }
         let control = first_seat.and_then(|id| self.control_cancel_kept(id));
-        Some(Forgotten { entries, ask, control })
+        Some(Forgotten { entries, positions, ask, control })
     }
 
     /// Send now ahead of the ticket's queued ask: the person talking to the
@@ -22011,20 +22064,22 @@ impl Daemon {
                 return response;
             }
         }
-        let taken = self.take_queued(ticket, "person");
+        // The person talks past their own words and the crown's (T-568),
+        // never a linked board's (T-1872).
+        let taken = self.take_queued_non_peer(ticket, "person");
         self.refused_for_person = None;
         let sent = send(self);
         if let Some(f) = taken {
             if self.refused_for_person.is_some() {
-                let base = self.queued.len();
                 if let Some(ask) = f.ask {
                     self.crown_ask_restore(ticket, ask);
                 }
                 if let Some(c) = f.control {
                     self.control_restore(c);
                 }
-                for (offset, entry) in f.entries.into_iter().enumerate() {
-                    self.queue_kept(base + offset, entry);
+                // Where they stood (T-1872): ahead of a linked board's.
+                for (at, entry) in f.positions.into_iter().zip(f.entries) {
+                    self.queue_kept(at, entry);
                 }
             } else {
                 self.feed.board(actor, why, Some(ticket));
@@ -22292,7 +22347,10 @@ impl Daemon {
                         // none, and the accept was the whole ask.
                         q.send_on_accept = !q.text.is_empty();
                         if q.text.is_empty() {
-                            self.queued.retain(|q| q.ticket != ticket);
+                            // That entry alone (T-1872): a linked board's
+                            // words behind the accept stay queued.
+                            let order = q.queued_order;
+                            self.queued.retain(|q| q.queued_order != order);
                         }
                     }
                     changed = true;
@@ -22306,7 +22364,8 @@ impl Daemon {
                         if let Some(q) = self.queued.iter_mut().find(|q| q.ticket == ticket) {
                             q.accept_plan = false;
                             if q.text.is_empty() {
-                                self.queued.retain(|q| q.ticket != ticket);
+                                let order = q.queued_order;
+                                self.queued.retain(|q| q.queued_order != order);
                             }
                         }
                         eprintln!("mesimon: plan accept on {ticket} gave up: {why}");
@@ -22564,7 +22623,10 @@ impl Daemon {
         let (seat_id, working) = self.ask_seat(&q.seat);
         let went = delivered_word(&q.seat);
         let ack = q.ack(Ack::QUEUED);
+        self.relaunch_origin =
+            (q.by.is_some() || q.from_board.is_some()).then(|| (q.by, q.from_board.clone()));
         let response = self.deliver_queued_ask(ticket, q.seat, q.text, ack, q.plan, immediately);
+        self.relaunch_origin = None;
         // A person at the pane (T-958): no key went in, so the entry goes
         // back as it was, and the crown's record still reads `queued`. The
         // drain sends it once the pane is free and its agent takes words.
@@ -22610,35 +22672,81 @@ impl Daemon {
         response
     }
 
-    /// Remove and return the current words on the single writer.
-    fn take_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
-        let Some(q) = self.queued.iter().find(|q| q.ticket == ticket) else {
-            return Response::Err { message: "nothing queued on this ticket".into() };
-        };
-        let text = q.text.clone();
-        self.drop_queued_ask(ticket);
-        Response::PromptTakenBack { text }
+    /// The entry a person's key acts on (T-1872): the ticket's head, when
+    /// it is the person's own words or words held for their send. Words
+    /// that go by themselves — a linked board's, the crown's the board lets
+    /// it send — wait in the page's corner where no key reaches them, and
+    /// a key never falls through to a later entry behind them.
+    fn actionable_head(&self, ticket: ulid::Ulid) -> Option<usize> {
+        let i = self.queued.iter().position(|q| q.ticket == ticket)?;
+        let q = &self.queued[i];
+        (q.persons() || q.held_for_person()).then_some(i)
     }
 
-    fn drop_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
-        let Some(i) = self.queued.iter().position(|q| q.ticket == ticket) else {
-            return Response::Err { message: "nothing queued on this ticket".into() };
+    /// `actionable_head`, checked against the entry the person's client
+    /// drew (`Pending.entry`): a key pressed on words that have since gone
+    /// or changed acts on nothing, never on the entry now in their place,
+    /// even one with the same author and words. `None` is an older client's
+    /// ticket-only command, which takes the actionable head.
+    fn person_target(&self, ticket: ulid::Ulid, entry: Option<u64>) -> Result<usize, Response> {
+        let Some(i) = self.actionable_head(ticket) else {
+            return Err(self.nothing_of_yours(ticket));
         };
-        if self.queued[i].from_board.is_some()
-            && self.queued.iter().filter(|q| q.ticket == ticket).count() > 1
-        {
-            self.queued.remove(i);
-            self.feed.board("local", "queued_ask_dropped", Some(ticket));
-            self.persist_queue();
-            self.broadcast();
-            return Response::Ok;
+        if entry.is_some_and(|e| e != self.queued[i].queued_order) {
+            return Err(Response::Err { message: QUEUED_WORDS_CHANGED.into() });
         }
-        if self.forget_queued(ticket, "queued_ask_dropped", "local", "person") {
-            self.broadcast();
-            Response::Ok
-        } else {
-            Response::Err { message: "nothing queued on this ticket".into() }
+        Ok(i)
+    }
+
+    /// Nothing the person's key can reach: the old words when nothing at all
+    /// waits, and whose they are not when someone else's do (T-1872).
+    fn nothing_of_yours(&self, ticket: ulid::Ulid) -> Response {
+        let others = self.queued.iter().any(|q| q.ticket == ticket);
+        let message = if others { NOTHING_OF_YOURS_QUEUED } else { "nothing queued on this ticket" };
+        Response::Err { message: message.into() }
+    }
+
+    /// A person's `^y` (T-1872): the entry they saw, sent now.
+    fn person_send_queued(&mut self, ticket: ulid::Ulid, entry: Option<u64>) -> Response {
+        match self.person_target(ticket, entry) {
+            Ok(_) => self.send_queued_ask(ticket),
+            Err(refused) => refused,
         }
+    }
+
+    /// Remove and return the person's own queued words on the single
+    /// writer. Another author's words are never handed to the person's
+    /// field (T-1872).
+    fn take_queued_ask(&mut self, ticket: ulid::Ulid) -> Response {
+        let i = match self.person_target(ticket, None) {
+            Ok(i) if self.queued[i].persons() => i,
+            Ok(_) => return self.nothing_of_yours(ticket),
+            Err(refused) => return refused,
+        };
+        let order = self.queued[i].queued_order;
+        let text = self.queued[i].text.clone();
+        match self.drop_queued_ask(ticket, Some(order)) {
+            Response::Ok => Response::PromptTakenBack { text },
+            refused => refused,
+        }
+    }
+
+    /// A person's `^u` or blank Enter (T-1872): exactly the entry they saw
+    /// comes off, nothing else on the ticket — a linked board's words
+    /// behind it stay, in order.
+    fn drop_queued_ask(&mut self, ticket: ulid::Ulid, entry: Option<u64>) -> Response {
+        let i = match self.person_target(ticket, entry) {
+            Ok(i) => i,
+            Err(refused) => return refused,
+        };
+        let order = self.queued[i].queued_order;
+        if self.take_queued_where(ticket, |q| q.queued_order == order, "person").is_none() {
+            return Response::Err { message: NOTHING_OF_YOURS_QUEUED.into() };
+        }
+        self.feed.board("local", "queued_ask_dropped", Some(ticket));
+        self.persist_queue();
+        self.broadcast();
+        Response::Ok
     }
 
     /// The same key at a SLEEPING claude wakes it and asks (2026-09-04, user:

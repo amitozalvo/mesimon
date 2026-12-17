@@ -1,0 +1,40 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui                                                     ♛ T-5 +1
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  PREVIEW                                                              { } page preview    SESSIONS                  2
+ ❯ Research the hybrid view and write it up.
+                                                                                          ⠋ ✻ claude               >1y
+   claude                                                                                 ◦ $ bash                 >1y
+   Starting from the research note at https://mesimon.dev/research and the layout.         x sleep
+
+   • step 1 of the plan
+   • step 2 of the plan
+   • step 3 of the plan
+   • step 4 of the plan
+   • step 5 of the plan
+   • step 6 of the plan
+   • step 7 of the plan
+   • step 8 of the plan
+   • step 9 of the plan
+   • step 10 of the plan
+   • step 11 of the plan
+   • step 12 of the plan
+
+   you
+ ❯ Go on; measure the pane sizes too.
+
+   claude
+   Research is mostly done, the write-up is at https://mesimon.dev/proposal. Measured
+   facts so far: every agent pane is on tmux's alternate screen, an unattached pane
+   sits at 80×24 while an attached one is 187×52.
+
+
+ ⏺ Checking Codex's composer detection, Mesophon's pane screen, and the L1 law
+   tests · 7s                                                                                ▀█ ▄▀▀   █▀
+   ⎿  $ ls crates/mesimon-daemon/src/agents/                                                ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ · Vibing… (5m 55s · ↓ 22.2k tokens)                                                        ███▀▀████▀▀█ █▀████
+ -- shift+enter  ask agent ------------------------------------------------------           █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+   ~/…/T-1143-ticket-page-rehaul | ⎇ msmn/T-1143-ticket-page-rehaul | Fable 5.1             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+   ⏵⏵ auto mode on
+ jk select session ∙ ^n link ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n describe            ? keys

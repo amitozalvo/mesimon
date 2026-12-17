@@ -347,7 +347,7 @@ fn two_crowns_reach_each_other_through_one_links_file() {
     assert!(!landed(&got_b, "mesimon-probe-735"), "held, not sent");
     let p = pending_of(&mut cb, Some(tb));
     assert_eq!(p.len(), 1, "{p:?}");
-    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb }), Response::Ok));
+    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "the person's send to land", || {
         landed(&got_b, "mesimon-probe-735 held")
     });
@@ -434,7 +434,7 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
         touches_of(&mut cb)
     );
 
-    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb }), Response::Ok));
+    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "first ask to land in B's pane", || {
         landed("mesimon-fifo-1513-first")
     });
@@ -446,7 +446,7 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
     assert_eq!(remaining.len(), 1, "ack of first ask did not drop second ask: {remaining:?}");
     assert!(remaining[0].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-second"));
 
-    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb }), Response::Ok));
+    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "second ask to land in B's pane", || {
         landed("mesimon-fifo-1513-second")
     });

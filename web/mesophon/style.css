@@ -3926,6 +3926,10 @@ select {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.bubble.plain {
+  padding: 0 2px;
+  background: transparent;
+}
 .bubble-meta {
   display: flex;
   align-items: center;

@@ -2928,6 +2928,10 @@ pub struct App {
     /// pictures by ticket, named on the page's closed box (`edit draft`)
     /// and put back in the field by the page's next Shift+Enter. Memory only.
     pub page_drafts: std::collections::HashMap<ulid::Ulid, PageDraft>,
+    /// The person's own queued entry the ask field reopened on (T-1872):
+    /// its ticket and `Pending::entry`. A blank Enter drops exactly that
+    /// entry and nothing that took its place.
+    pub field_entry: Option<(ulid::Ulid, u64)>,
     /// The keyboard's last letter was not a Latin one (T-458): outside a
     /// text field every character but an English letter or a digit is
     /// dropped, and the footer says why, until an English letter or Esc.
@@ -3670,6 +3674,7 @@ impl App {
             refused: None,
             box_refused: None,
             page_drafts: Default::default(),
+            field_entry: None,
             layout_pause: None,
             layout_flash: None,
             status_flash: None,
@@ -10435,8 +10440,18 @@ impl App {
         }
     }
 
+    /// The ticket's first queued entry is the person's own words (T-1872):
+    /// the field reopens on them, Shift+Enter edits them, the box shows
+    /// them. Anyone else's queued words are never the input's.
     pub(crate) fn ticket_queued(&self, ticket: ulid::Ulid) -> bool {
-        self.pending_of(ticket).is_some_and(|p| p.is_queued_ask() && !p.in_flight)
+        self.pending_of(ticket).is_some_and(|p| p.is_persons())
+    }
+
+    /// The entry a `^y` or `^u` acts on (T-1872): the ticket's first row,
+    /// when it is the person's own or held for their send, by its entry.
+    /// `None` for an older daemon's row without one.
+    fn key_entry(&self, ticket: ulid::Ulid) -> Option<u64> {
+        self.pending_of(ticket).map(|p| p.entry).filter(|e| *e != 0)
     }
 
     /// The ticket's queued ask waits on a person's send (`Pending::is_held`,
@@ -10626,7 +10641,9 @@ impl App {
     pub(crate) fn boxed_ask(&self, ticket: ulid::Ulid) -> Option<(&str, String)> {
         let p = self.pending_of(ticket)?;
         let words = p.text.as_deref().filter(|t| !t.trim().is_empty())?;
-        if !p.is_queued_ask()
+        // The box is the person's alone (T-1872): a linked board's or the
+        // crown's queued words wait in the page's corner instead.
+        if !p.is_persons()
             || p.is_held()
             || self.trust_row(ticket).is_some()
             || self.unsent_of(ticket).is_some()
@@ -10696,7 +10713,9 @@ impl App {
             // ticket page before ^y puts them in front of the agent — or a
             // follow-up a question stopped (T-420), `agent asked`. 22 cells
             // with a four-digit key: `T-1544 asks ∙ you send`.
-            let lead = match (p.by.as_deref(), p.held.as_deref()) {
+            // A linked board's words held for the person's send (T-1872)
+            // name the board, as the crown's name its ticket.
+            let lead = match (p.by.as_deref().or(p.from_board.as_deref()), p.held.as_deref()) {
                 (Some(by), _) => format!("{by} asks"),
                 (None, Some(why)) => why.to_string(),
                 (None, None) => "held".into(),
@@ -10705,7 +10724,8 @@ impl App {
             // names the author, not the stop, and `^y` is refused until
             // the answer — so the row says the answer comes first. A
             // person's own held ask already leads with `agent asked`.
-            let asking = p.by.is_some() && p.asking.iter().any(|k| k == own);
+            let asking = (p.by.is_some() || p.from_board.is_some())
+                && p.asking.iter().any(|k| k == own);
             let tail = if asking { "you answer first" } else { "you send" };
             return Some(format!("{lead} ∙ {tail}"));
         }
@@ -13758,7 +13778,8 @@ impl App {
             }
             Verb::SendQueuedAsk => {
                 if let Some(ticket) = self.subject() {
-                    match self.req(Command::SendQueuedAsk { ticket }) {
+                    let entry = self.key_entry(ticket);
+                    match self.req(Command::SendQueuedAsk { ticket, entry }) {
                         Response::Err { message } => self.refuse(ticket, message),
                         _ => self.status = "queued prompt sent now".into(),
                     };
@@ -13770,7 +13791,8 @@ impl App {
                 // ^u drop it immediately"); Shift+Enter is the road to edit
                 // them. It took them back into the editor before.
                 if let Some(ticket) = self.subject() {
-                    match self.req(Command::DropQueuedAsk { ticket }) {
+                    let entry = self.key_entry(ticket);
+                    match self.req(Command::DropQueuedAsk { ticket, entry }) {
                         Response::Err { message } => self.refuse(ticket, message),
                         _ => self.status = "queued ask dropped".into(),
                     };
@@ -14278,7 +14300,10 @@ impl App {
                             request,
                             mode: PlanReviewMode::Accept,
                         }));
+                    // The entry the field opens on, if any (T-1872).
+                    self.field_entry = None;
                     if ctx.ticket_queued && review.is_none() {
+                        self.field_entry = self.pending_of(id).map(|p| (id, p.entry));
                         // An ask is waiting: the field reopens on its words,
                         // at `queued`. Enter re-queues, a blank Enter drops.
                         // Words written in the room (T-380) have lines, and
@@ -21423,8 +21448,12 @@ impl App {
                 // the user changed nothing and meant to drop it; moved to
                 // `now` they mean start it, which is the only way a queued
                 // start — whose field is empty by nature — jumps its queue.
-                if self.ticket_queued(ticket) && !(starts && !queued) {
-                    match self.req(Command::DropQueuedAsk { ticket }) {
+                // Only the entry the field opened on (T-1872): one that took
+                // its place since, a linked board's included, stays.
+                let opened = self.field_entry.take().filter(|(t, _)| *t == ticket);
+                if let Some((_, entry)) = opened.filter(|_| !(starts && !queued)) {
+                    let entry = Some(entry).filter(|e| *e != 0);
+                    match self.req(Command::DropQueuedAsk { ticket, entry }) {
                         Response::Ok => self.status = "queued ask dropped".into(),
                         Response::Err { message } => self.refuse(ticket, message),
                         _ => self.status = String::new(),
@@ -21669,32 +21698,9 @@ impl App {
                 return self.commit_column_prompt(name, text, queued, accept_plan, requests);
             }
         };
-        if uploads.is_empty()
-            && images.is_empty()
-            && tier.is_none()
-            && self.pending_of(ticket).is_some_and(|p| {
-                p.by.is_some()
-                    && !p.in_flight
-                    && p.text.as_deref() == Some(text.as_str())
-                    && !text.is_empty()
-                    && (p.accept_plan, p.plan) == (accept_plan, plan)
-            })
-        {
-            use mesimon_core::command::Deliver;
-            let deliver = if queued {
-                Deliver::Idle
-            } else if immediately {
-                Deliver::Immediately
-            } else {
-                Deliver::Now
-            };
-            match self.req(Command::ConfirmQueuedAsk { ticket, text, accept_plan, plan, deliver }) {
-                Response::Err { message } => self.refuse(ticket, message),
-                Response::Queued { .. } => self.status = "crown ask queued".into(),
-                _ => self.status = "crown ask sent".into(),
-            }
-            return self.refresh_soon();
-        }
+        // The person's field is theirs (T-1872): words that match the
+        // crown's queued words are still the person's, never a confirmation
+        // of the crown's (T-1760's road is `^y` now).
         // An accept (T-420) is always a queued entry on the daemon — the
         // press is its clock's — so the receipt is `Queued`, and the status
         // says what the card will: accepting now, or when the plan comes.
@@ -23673,6 +23679,8 @@ pub(crate) mod test_support {
                             person: None,
                             from_board: None,
                             news_from: Vec::new(),
+                            entry: 0,
+                            boards: false,
                         });
                         return Ok(Response::Queued { behind: waits_on, asking, held });
                     }
@@ -23974,8 +23982,9 @@ pub(crate) mod test_support {
                     self.pending.retain(|p| p.ticket != ticket);
                     Ok(Response::PromptTakenBack { text })
                 }
-                Command::SendQueuedAsk { ticket } | Command::DropQueuedAsk { ticket } => {
-                    self.pending.retain(|p| p.ticket != ticket);
+                Command::SendQueuedAsk { ticket, entry } | Command::DropQueuedAsk { ticket, entry } => {
+                    self.pending
+                        .retain(|p| p.ticket != ticket || entry.is_some_and(|e| p.entry != e));
                     Ok(Response::Ok)
                 }
                 // The daemon's two answers to the agent-brief offer, in the
@@ -32754,7 +32763,9 @@ mod tests {
         assert!(sent_contains(&sent, "immediately: true"), "{:?}", sent.borrow());
         assert_eq!(app.status, "asked immediately");
 
-        // A crown's ask held at `immediately` reopens at it.
+        // A crown's ask held at `immediately`: the field never opens on the
+        // crown's words (T-1872); it opens blank, the person's own, and the
+        // crown's level stays the queued entry's for `^y`.
         app.pending = vec![mesimon_core::command::Pending {
             ticket: app.board.sessions[0].ticket,
             action: mesimon_core::command::PendingAction::Ask,
@@ -32771,9 +32782,11 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
-        assert_eq!(level(&app), (false, true), "reopened as the crown meant it");
+        assert_eq!(field_text(&app), "", "the crown's words are not the field's");
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
 
         // A Codex pane has no send-now: two stops.
@@ -33460,6 +33473,8 @@ mod tests {
                 person: None,
                 from_board: None,
                 news_from: Vec::new(),
+                entry: 0,
+                boards: false,
             }];
             app.pending_row(ulid::Ulid(1))
         };
@@ -34078,6 +34093,8 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         });
 
         // Open review field (does NOT reopen the queued ask), cycle to `send plan back`.
@@ -34284,6 +34301,8 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }];
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("agent asked ∙ you send"));
         assert!(app.ctx().ticket_queued, "a held ask is still edited and sent from the board");
@@ -34313,6 +34332,8 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         let ed = editor(&app);
@@ -34352,6 +34373,8 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }];
         assert!(app.ctx().ticket_queued);
         app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
@@ -34361,60 +34384,70 @@ mod tests {
         assert_eq!(app.status, "queued ask dropped");
     }
 
+    /// The ask field is the person's alone (T-1872, the person: "ticket
+    /// page input is only for user messages to the agent"): the crown's or
+    /// a linked board's queued words never open in it, and the person's
+    /// words that happen to match the crown's are still the person's, never
+    /// a confirmation of the crown's (T-1760's road is `^y`). `^y` and
+    /// `^u` reach held words by the entry the page drew; words that go by
+    /// themselves are no key's.
     #[test]
-    fn confirming_crown_words_preserves_the_ask_and_editing_replaces_it() {
-        for (edit, key, cycles, level) in [
-            (false, KeyCode::Enter, 0, "Idle"),
-            (false, KeyCode::Char('s'), 0, "Idle"),
-            (false, KeyCode::Enter, 1, "Immediately"),
-            (false, KeyCode::Enter, 2, "Now"),
-            (true, KeyCode::Enter, 0, ""),
-        ] {
-            let (mut app, sent, _) = app_with_claude(SessionState::Running, false);
-            app.rich_keys = true;
-            app.client
-                .request(Command::SetFollowUpMode {
-                    mode: mesimon_core::board::FollowUpMode::Steer,
-                })
-                .unwrap();
-            app.refresh().unwrap();
-            app.pending = vec![mesimon_core::command::Pending {
+    fn others_queued_words_never_open_in_the_field_and_keys_name_the_entry() {
+        let queued = |by: Option<&str>, board: Option<&str>, sends: bool| {
+            mesimon_core::command::Pending {
                 ticket: ulid::Ulid(1),
                 action: mesimon_core::command::PendingAction::Ask,
                 waits_on: vec!["T-3".into()],
                 asking: Vec::new(),
                 text: Some("commit it".into()),
                 in_flight: false,
-                by: Some("T-2".into()),
-                sends: false,
+                by: by.map(Into::into),
+                sends,
                 accept_plan: false,
                 plan: false,
                 held: None,
                 deliver: mesimon_core::command::Deliver::Idle,
                 person: None,
-                from_board: None,
+                from_board: board.map(Into::into),
                 news_from: Vec::new(),
-            }];
+                entry: 7,
+                boards: false,
+            }
+        };
+        for (by, board) in [(Some("T-2"), None), (None, Some("simbly"))] {
+            // Held for the person's send: the field opens blank, the same
+            // words typed are the person's own, and `^y` names entry 7.
+            let (mut app, sent, _) = app_with_claude(SessionState::Running, false);
+            app.rich_keys = true;
+            app.pending = vec![queued(by, board, false)];
+            assert!(!app.ctx().ticket_queued && app.ctx().ticket_held);
             app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
-            for _ in 0..cycles {
-                app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT).unwrap();
+            assert_eq!(field_text(&app), "", "{by:?} {board:?}: not the person's words");
+            for c in "commit it".chars() {
+                press(&mut app, c);
             }
-            if key == KeyCode::Char('s') {
-                app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-            }
-            if edit {
-                press(&mut app, '!');
-            }
-            app.handle_key(
-                key,
-                if key == KeyCode::Enter { KeyModifiers::NONE } else { KeyModifiers::CONTROL },
-            )
-            .unwrap();
-            assert_eq!(sent_contains(&sent, "ConfirmQueuedAsk"), !edit, "{:?}", sent.borrow());
-            if !edit {
-                assert!(sent_contains(&sent, &format!("deliver: {level}")), "{:?}", sent.borrow());
-            }
-            assert_eq!(sent_contains(&sent, "PromptSession"), edit, "{:?}", sent.borrow());
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            assert!(!sent_contains(&sent, "ConfirmQueuedAsk"), "{:?}", sent.borrow());
+            assert!(sent_contains(&sent, "PromptSession"), "{:?}", sent.borrow());
+            app.pending = vec![queued(by, board, false)];
+            app.handle_key(KeyCode::Char('y'), KeyModifiers::CONTROL).unwrap();
+            assert!(sent_contains(&sent, "SendQueuedAsk"), "{:?}", sent.borrow());
+            assert!(sent_contains(&sent, "entry: Some(7)"), "{:?}", sent.borrow());
+            // Going by themselves: no key of the person's reaches them.
+            let (mut app, sent, _) = app_with_claude(SessionState::Running, false);
+            app.rich_keys = true;
+            app.pending = vec![queued(by, board, true)];
+            assert!(!app.ctx().ticket_queued && !app.ctx().ticket_held);
+            app.handle_key(KeyCode::Char('y'), KeyModifiers::CONTROL).unwrap();
+            app.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
+            assert!(!sent_contains(&sent, "SendQueuedAsk"), "{:?}", sent.borrow());
+            assert!(!sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
+            // A blank Enter in a field that did not open on them drops
+            // nothing.
+            app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+            assert_eq!(field_text(&app), "");
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            assert!(!sent_contains(&sent, "DropQueuedAsk"), "{:?}", sent.borrow());
         }
     }
 
@@ -34442,6 +34475,8 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }];
         assert!(app.ctx().ticket_queued);
         assert_eq!(
@@ -34585,11 +34620,15 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         };
         let news = |held: Option<&str>| Pending {
             waits_on: vec![own.clone()],
             held: held.map(String::from),
             news_from: vec!["T-12".into()],
+            entry: 0,
+            boards: false,
             ..pend(CrownWake)
         };
         let crowns = |sends: bool| Pending {
@@ -34651,9 +34690,14 @@ mod tests {
         // Held only while a person is at its pane (T-966): goes by itself.
         let person = Pending { person: Some("leave or 10m idle".into()), ..crowns(true) };
         assert_eq!(words(&mut app, vec![person.clone()]), None);
-        // A linked board's words: dropped too.
-        let board = Pending { from_board: Some("relay".into()), ..pend(Ask) };
+        // A linked board's words the board lets go by themselves: dropped
+        // too, the corner says them (T-1872).
+        let board = Pending { from_board: Some("relay".into()), sends: true, ..pend(Ask) };
         assert_eq!(words(&mut app, vec![board.clone()]), None);
+        // Held for the person's send, they keep the held row and its keys,
+        // naming the board as the crown's name its ticket (T-1872).
+        let board_held = Pending { sends: false, ..board.clone() };
+        assert_eq!(page(&mut app, vec![board_held]), Some(("relay asks ∙ you send".into(), true)));
 
         // A person's own words are theirs: no corner, no `↯`, the row kept
         // with its keys, held at their pane or not.
@@ -34716,6 +34760,8 @@ mod tests {
                 person: None,
                 from_board: None,
                 news_from: Vec::new(),
+                entry: 0,
+                boards: false,
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
         };
@@ -34744,6 +34790,8 @@ mod tests {
                 person: None,
                 from_board: None,
                 news_from: Vec::new(),
+                entry: 0,
+                boards: false,
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
         };
@@ -34773,9 +34821,13 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }];
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("T-411 asks ∙ you send"));
-        assert!(app.ticket_queued(ulid::Ulid(1)), "^y and ^u apply to it");
+        // `^y` and `^u` apply to it, held; the field is the person's alone
+        // and never opens on the crown's words (T-1872).
+        assert!(!app.ticket_queued(ulid::Ulid(1)), "not the person's own words");
         assert!(app.ticket_held(ulid::Ulid(1)));
         // Sent and waiting on its ack, it is the queue's again.
         app.pending[0].in_flight = true;
@@ -34790,11 +34842,12 @@ mod tests {
         app.pending[0].by = None;
         assert!(!app.ticket_held(ulid::Ulid(1)));
         // One the board lets the crown send (T-550) is the queue's, and
-        // reads as the queue's; `^y` still hurries it and `^u` takes it back.
+        // reads as the queue's; it goes by itself, so no key of the
+        // person's reaches it (T-1872): the page's corner counts it.
         app.pending[0].by = Some("T-411".into());
         app.pending[0].sends = true;
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ after T-3"));
-        assert!(app.ticket_queued(ulid::Ulid(1)));
+        assert!(!app.ticket_queued(ulid::Ulid(1)));
         assert!(!app.ticket_held(ulid::Ulid(1)));
         // Parked while its agent was on a question (T-565), the same ask
         // is held: the person answers before anything is sent, and the row
@@ -34883,6 +34936,8 @@ mod tests {
                 person: None,
                 from_board: None,
                 news_from: Vec::new(),
+                entry: 0,
+                boards: false,
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
         };

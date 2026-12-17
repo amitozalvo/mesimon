@@ -5316,13 +5316,20 @@ export class Store {
   queueAction(op) {
     const entry = this.entry;
     const current = this.currentTicket;
-    if (!this.hostLive(current) || !current?.agent?.promptable || current.queued == null ||
+    if (!this.hostLive(current) || !current?.agent?.promptable || (current.queued == null && current.queue == null) ||
       (entry.receipt?.waiting && entry.receipt.status !== "queued") ||
       (op === "send_now" && sendRefused(current)))
       return;
     const c = this.via(entry.ticket);
-    const id = c.request({ op, ticket: entry.ticket, session: entry.session }, entry.key);
-    if (id !== undefined) this.sessions.sent(entry, id, c.incarnation, op, current.queued, current.queued, c.entry?.pin);
+    // The entry the page drew, where the host names one (T-1872): a key
+    // pressed on words since gone acts on nothing, never the next words.
+    // An older host names none and is asked as before.
+    const at = current.queue?.entry != null ? { entry: current.queue.entry } : {};
+    const id = c.request({ op, ticket: entry.ticket, session: entry.session, ...at }, entry.key);
+    // Someone else's held words are not the person's: nothing of them is
+    // kept to come back to the composer.
+    const words = current.queued ?? "";
+    if (id !== undefined) this.sessions.sent(entry, id, c.incarnation, op, words, words, c.entry?.pin);
     else return this.refuse(entry, "Delivery unknown. Check the agent before trying again.");
     this.sync();
   }

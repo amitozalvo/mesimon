@@ -320,6 +320,8 @@ mod tests {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         }
     }
 

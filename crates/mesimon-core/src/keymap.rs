@@ -1800,12 +1800,16 @@ pub struct Ctx {
     /// decides whether a field opens, never how the words are delivered.
     /// False on a worktree ticket — its checkout is its own.
     pub checkout_busy: bool,
-    /// The subject ticket has an ask waiting (not yet pasted): Shift+Enter
-    /// reopens the field on it, and a blank Enter there drops it.
+    /// The subject ticket's first waiting ask (not yet pasted) is the
+    /// person's own words (T-1872): Shift+Enter reopens the field on it, a
+    /// blank Enter there drops it, `^y` sends it now and `^u` drops it.
+    /// Anyone else's words that go by themselves are no key's.
     pub ticket_queued: bool,
     /// That ask is HELD (`Pending::is_held`, T-551): it waits on a person's
-    /// send — the crown's words, or a follow-up a question stopped — and
-    /// nothing delivers it otherwise, so `^y` says `send`, not `send now`.
+    /// send — the crown's or a linked board's words, or a follow-up a
+    /// question stopped — and nothing delivers it otherwise, so `^y` says
+    /// `send`, not `send now`. `^y` and `^u` act on it; the field does not
+    /// open on it unless it is the person's own.
     pub ticket_held: bool,
     /// The subject ticket's agent never got its first prompt (T-570,
     /// `SessionRecord::unsent_words`): Shift+Enter resends it, with no
@@ -2686,7 +2690,7 @@ static BOARD: &[Binding] = &[
         verb: Verb::SendQueuedAsk,
         show: "^y",
         hint: send_hint,
-        avail: |c| c.ticket_queued,
+        avail: |c| c.ticket_queued || c.ticket_held,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -2697,7 +2701,7 @@ static BOARD: &[Binding] = &[
         verb: Verb::TakeBackAsk,
         show: "^u",
         hint: |_| "drop",
-        avail: |c| c.ticket_queued,
+        avail: |c| c.ticket_queued || c.ticket_held,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -3572,7 +3576,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::SendQueuedAsk,
         show: "^y",
         hint: send_hint,
-        avail: |c| c.ticket_queued,
+        avail: |c| c.ticket_queued || c.ticket_held,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -3583,7 +3587,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::TakeBackAsk,
         show: "^u",
         hint: |_| "drop",
-        avail: |c| c.ticket_queued,
+        avail: |c| c.ticket_queued || c.ticket_held,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,

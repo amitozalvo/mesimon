@@ -238,8 +238,8 @@ fn a_queued_ask_waits_for_the_checkout_and_is_dropped_when_the_user_talks_first(
         }),
         Response::Queued { .. }
     ));
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b }), Response::Ok));
-    err_containing(c.request(Command::DropQueuedAsk { ticket: b }), "nothing queued");
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), Response::Ok));
+    err_containing(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), "nothing queued");
     assert!(pending_of(&mut c, None).is_empty());
     stop(&mut c, sa);
     std::thread::sleep(Duration::from_millis(2500));
@@ -316,7 +316,7 @@ fn a_queued_ask_waits_for_the_checkout_and_is_dropped_when_the_user_talks_first(
     );
     // Take it back off: the wake's own road is the test below, and this one
     // is about to free the checkout.
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b }), Response::Ok));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), Response::Ok));
     stop(&mut c, sa);
     std::thread::sleep(Duration::from_millis(2500));
     assert!(!text().contains("mesimon-probe-57"), "{:?}", text());
@@ -635,7 +635,7 @@ fn worktree_follow_up_waits_for_idle_with_send_now_and_take_back() {
     assert!(!text().contains("idle-queue-first"));
     let p = pending_of(&mut c, Some(ticket));
     assert!(p.iter().any(|p| !p.in_flight && p.held.is_none()), "{p:?}");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket }), Response::Err { .. }));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket, entry: None }), Response::Err { .. }));
     hook_send(&hooks, &sid.to_string(), "PostToolUse", permission);
     c.await_state(sid, "running again", |s| *s == SessionState::Running);
     // A QUESTION holds them for a person (T-420): the answer may change
@@ -654,7 +654,7 @@ fn worktree_follow_up_waits_for_idle_with_send_now_and_take_back() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!text().contains("idle-queue-first"), "a held ask never goes on its own");
     assert!(pending_of(&mut c, Some(ticket)).iter().any(|p| p.held.is_some()));
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket, entry: None }), Response::Ok));
     wait_until(Duration::from_secs(10), "the held ask, sent by hand", || {
         text().contains("idle-queue-first")
     });
@@ -662,7 +662,7 @@ fn worktree_follow_up_waits_for_idle_with_send_now_and_take_back() {
     hook_send(&hooks, &sid.to_string(), "UserPromptSubmit", "{}");
     c.await_state(sid, "running", |s| *s == SessionState::Running);
     queue(&mut c, "idle-queue-send-now");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket, entry: None }), Response::Ok));
     wait_until(Duration::from_secs(5), "send now during turn", || {
         text().contains("idle-queue-send-now")
     });
@@ -797,7 +797,7 @@ fn an_ask_queued_onto_an_open_question_is_held_at_once() {
     let pb = pending_of(&mut c, Some(b));
     assert!(pb.iter().any(|p| p.asking == vec![a_key.clone()] && !p.is_held()), "{pb:?}");
     // `^y` into the open dialog is refused: a paste there is an answer.
-    match c.request(Command::SendQueuedAsk { ticket: a }) {
+    match c.request(Command::SendQueuedAsk { ticket: a, entry: None }) {
         Response::Err { message } => assert!(message.contains("answer it"), "{message}"),
         other => panic!("a send into the question: {other:?}"),
     }
@@ -820,7 +820,7 @@ fn an_ask_queued_onto_an_open_question_is_held_at_once() {
     assert!(!text().contains("mesimon-probe-72"), "a held ask never goes on its own");
     let pa = pending_of(&mut c, Some(a));
     assert!(pa.iter().any(|p| p.is_held() && p.asking.is_empty()), "{pa:?}");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: a }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: a, entry: None }), Response::Ok));
     wait_until(Duration::from_secs(10), "A's held words, sent by hand", || {
         text().contains("mesimon-probe-72 after your answer")
     });

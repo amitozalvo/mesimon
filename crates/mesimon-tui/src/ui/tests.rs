@@ -5448,6 +5448,8 @@ fn golden_queued_start_open_120() {
         person: None,
         from_board: None,
         news_from: Vec::new(),
+        entry: 0,
+        boards: false,
     }];
     app.cursor_col = 0;
     app.cursor_row = Some(0);
@@ -5473,6 +5475,8 @@ fn pending_ask(ticket: u128, waits_on: &[&str]) -> mesimon_core::command::Pendin
         person: None,
         from_board: None,
         news_from: Vec::new(),
+        entry: 0,
+        boards: false,
     }
 }
 
@@ -5871,6 +5875,8 @@ fn golden_train_120() {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         },
         mesimon_core::command::Pending {
             ticket: ulid_n(6),
@@ -5888,6 +5894,8 @@ fn golden_train_120() {
             person: None,
             from_board: None,
             news_from: Vec::new(),
+            entry: 0,
+            boards: false,
         },
     ];
     app.cursor_col = 2;
@@ -5944,6 +5952,8 @@ fn golden_train_blocked_120() {
         person: None,
         from_board: None,
         news_from: Vec::new(),
+        entry: 0,
+        boards: false,
     }];
     app.cursor_col = 2;
     app.cursor_row = Some(0);
@@ -6470,6 +6480,8 @@ fn golden_train_manual_120() {
         person: None,
         from_board: None,
         news_from: Vec::new(),
+        entry: 0,
+        boards: false,
     };
     app.pending = vec![candidate.clone()];
     app.cursor_col = 2;
@@ -6646,6 +6658,8 @@ fn test_an_emptied_queued_ask_says_enter_drops() {
         person: None,
         from_board: None,
         news_from: Vec::new(),
+        entry: 0,
+        boards: false,
     }];
     ask_field_on(&mut app, ulid_n(3), "", true, false);
     // The narrowest board there is: every column at MIN_COL.
@@ -16531,6 +16545,8 @@ fn the_crown_s_page_counts_what_is_still_to_arrive() {
     let news = |keys: &[&str]| mesimon_core::command::Pending {
         action: mesimon_core::command::PendingAction::CrownWake,
         news_from: keys.iter().map(|k| k.to_string()).collect(),
+        entry: 0,
+        boards: false,
         ..pending_ask(3, &[])
     };
     app.pending = vec![news(&["T-12"])];
@@ -21661,6 +21677,8 @@ fn wake_board(mut b: Board) -> App {
             text: None,
             held: Some("leave or 10m idle".into()),
             news_from: vec!["T-5".into()],
+            entry: 0,
+            boards: false,
             ..pending_ask(3, &[])
         },
     ];
@@ -21808,7 +21826,9 @@ fn golden_search_wake_120() {
 /// The crown's page (T-1589): its wake carrying T-5's news is the top-right
 /// corner's `↯ T-5 +1`, and the row under the title no longer says it. The
 /// worker's page counts the crown's words there (`♛ T-3 +1`) and does not
-/// say them either; `^y send now` stays in the footer, the keys' place.
+/// say them either. Words that go by themselves are no key's (T-1872, the
+/// person: a send or a drop of words they cannot read would be blind): the
+/// footer offers no `^y` or `^u` for them.
 #[test]
 fn golden_ticket_crown_wake() {
     let mut app = wake_board(fixture(false));
@@ -21823,7 +21843,7 @@ fn golden_ticket_crown_wake() {
     let rows = render(&app, 120, 30);
     assert!(rows[0].trim_end().ends_with("♛ T-3 +1"), "{:?}", rows[0]);
     assert!(!rows[..rows.len() - 1].iter().any(|l| l.contains("queued")), "{rows:#?}");
-    assert!(rows.last().is_some_and(|l| l.contains("^y send now")), "{:?}", rows.last());
+    assert!(rows.last().is_some_and(|l| !l.contains("^y") && !l.contains("^u")), "{:?}", rows.last());
     // Behind the wake, the train's row is still said, without ask keys.
     app.pending.push(mesimon_core::command::Pending {
         action: mesimon_core::command::PendingAction::Merge,
@@ -21961,4 +21981,84 @@ fn agy_thought_row_clipped_over_running_tools_is_read_once() {
     let lines = lines_of(&cells(&app, 120, 30));
     assert!(lines.iter().any(|l| l.contains("Tracing where the hand")), "{lines:#?}");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Queued words that are not the person's (T-1872, the person: "ticket page
+/// input is only for user messages to the agent", then "shouldn't the queued
+/// board to board communication be on the top right corner until it actually
+/// reaches the agent?"): a linked board's words, or the crown's on a worker,
+/// that go by themselves are the corner's count alone — no words anywhere,
+/// nothing in the box, no `^y` or `^u` in the footer. The person's own words
+/// beside them keep the box (120) or the owed row (80) and its keys; a
+/// board's words held for the person's send keep the held row, naming the
+/// board, with that row's keys.
+#[test]
+fn golden_ticket_others_queued_words() {
+    use mesimon_core::command::Pending;
+    const SECRET: &str = "Does your relay already accept token v2";
+    let board = |entry| Pending {
+        from_board: Some("simbly".into()),
+        sends: true,
+        text: Some(SECRET.into()),
+        entry,
+        ..pending_ask(3, &["T-3"])
+    };
+    let mine = Pending {
+        text: Some("and tell simbly the cutover date".into()),
+        entry: 1,
+        ..pending_ask(3, &["T-3"])
+    };
+    let crown = Pending { by: Some("T-5".into()), sends: true, entry: 9, ..board(9) };
+    let held = Pending { sends: false, ..board(4) };
+    let cases = [
+        ("board_queued", vec![board(2)], "↯ simbly +1"),
+        ("both_queued", vec![mine, board(2)], "↯ simbly +1"),
+        ("crown_queued", vec![crown], "♛ T-5 +1"),
+        ("board_held", vec![held], "↯ simbly +1"),
+    ];
+    for (name, pending, corner) in cases {
+        for (w, h) in [(120u16, 40u16), (80, 24)] {
+            let (mut app, path) = app_live(&format!("t1872-{name}-{w}"), false);
+            app.rich_keys = true;
+            app.pending = pending.clone();
+            let rows = render(&app, w, h);
+            let at = format!("{name} {w}x{h}");
+            assert!(rows[0].trim_end().ends_with(corner), "{at}: {:?}", rows[0]);
+            assert!(!rows.iter().any(|l| l.contains("token v2")), "{at}: {rows:#?}");
+            let foot = rows.last().cloned().unwrap_or_default();
+            let mine_at = rows.iter().position(|l| l.contains("tell simbly the cutover"));
+            match name {
+                "board_queued" | "crown_queued" => {
+                    assert!(!foot.contains("^y") && !foot.contains("^u"), "{at}: {foot}");
+                    assert!(!rows.iter().any(|l| l.contains("queued ∙")), "{at}: {rows:#?}");
+                }
+                "both_queued" => {
+                    assert!(foot.contains("^y send now"), "{at}: {foot}");
+                    if w == 120 {
+                        let y = mine_at.unwrap_or_else(|| panic!("{at}: the box: {rows:#?}"));
+                        assert!(rows[y].starts_with(" ❯  and tell simbly"), "{at}: {rows:#?}");
+                        assert!(rows[y + 1].contains("queued ∙ after its turn ∙ ^y send now"));
+                    } else {
+                        assert!(mine_at.is_none(), "{at}: no box at one zone");
+                        assert!(
+                            rows.iter().any(|l| l.contains("queued ∙ after its turn ∙ ^y send now")),
+                            "{at}: the person's row: {rows:#?}"
+                        );
+                    }
+                }
+                _ => {
+                    assert!(foot.contains("^y send ∙ ^u drop"), "{at}: {foot}");
+                    assert!(
+                        rows.iter().any(|l| l.contains("simbly asks ∙ you send ∙ ^y send ∙ ^u drop")),
+                        "{at}: the held row: {rows:#?}"
+                    );
+                }
+            }
+            if name != "both_queued" {
+                assert!(mine_at.is_none(), "{at}: {rows:#?}");
+            }
+            golden(&format!("ticket_others_{name}_{w}x{h}"), &rows);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }

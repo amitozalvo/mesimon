@@ -2190,14 +2190,14 @@ fn codex_thread_command(command: &str, road: ClearRoad) {
         });
         assert!(matches!(reply, Response::Queued { .. }), "{reply:?}");
         assert!(matches!(
-            c.request(Command::SendQueuedAsk { ticket: worker }),
+            c.request(Command::SendQueuedAsk { ticket: worker, entry: None }),
             Response::Err { .. }
         ));
         assert!(pending_of(&mut c, Some(worker))
             .iter()
             .any(|q| q.by.is_none() && q.text.as_deref() == Some(command)));
         assert_eq!(input(&h, id).len(), before);
-        assert!(matches!(c.request(Command::DropQueuedAsk { ticket: worker }), Response::Ok));
+        assert!(matches!(c.request(Command::DropQueuedAsk { ticket: worker, entry: None }), Response::Ok));
         let receipt = c.crown_ask(crown_id, "T-2", command, Deliver::Now, None);
         assert!(matches!(receipt, Response::AgentAsked { .. }), "{receipt:?}");
         assert_eq!(c.agent_read(crown_id, "T-2").unwrap().asked.unwrap().status, "queued");

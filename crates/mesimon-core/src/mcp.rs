@@ -5120,7 +5120,7 @@ mod tests {
                 queued: true,
                 accept_plan: false,
             },
-            Command::DropQueuedAsk { ticket: t },
+            Command::DropQueuedAsk { ticket: t, entry: None },
             Command::TakeQueuedAsk { ticket: t },
             Command::ConfirmQueuedAsk {
                 ticket: t,
@@ -5129,7 +5129,7 @@ mod tests {
                 plan: false,
                 deliver: Deliver::Idle,
             },
-            Command::SendQueuedAsk { ticket: t },
+            Command::SendQueuedAsk { ticket: t, entry: None },
             Command::SetFollowUpMode { mode: crate::board::FollowUpMode::Steer },
             Command::SetAutomation { merge_train: true, merge_notice: true },
             Command::NoteToAgent { ticket: t, note: t },

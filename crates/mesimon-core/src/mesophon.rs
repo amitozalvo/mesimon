@@ -293,10 +293,18 @@ pub enum Request {
     SendNow {
         ticket: String,
         session: String,
+        /// The queued row's entry the page drew (`Queue::entry`, T-1872):
+        /// the host acts on that entry or on nothing. Sent only to a host
+        /// whose row carries one: an older one refuses the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<u64>,
     },
     TakeBack {
         ticket: String,
         session: String,
+        /// As `SendNow`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<u64>,
     },
     Status {
         command: u64,
@@ -746,6 +754,13 @@ pub struct Ticket {
     /// never in its place: an older page reads `queued` as the words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<Queue>,
+    /// Who else's words wait to land in this ticket's agent and go by
+    /// themselves (T-1872): a linked board's crown's, or this board's
+    /// crown's. Named, never their words, which are not the person's; the
+    /// page's `queued` row is the person's own (or words held for their
+    /// send). An older page reads nothing here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
     pub id: String,
     pub key: String,
     pub title: String,
@@ -1213,6 +1228,25 @@ pub struct Queue {
     /// (`Pending::asking`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asking: Vec<String>,
+    /// The linked board whose crown's words these are (T-733, T-1872),
+    /// held for a person's send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    /// The queue entry this row is (T-1872): a page's Send now and Take
+    /// back name it, and the host acts on that entry or on nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<u64>,
+}
+
+/// Words waiting to land in a ticket's agent that are not the person's
+/// and go by themselves (T-1872): whose, never what they say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// The linked board's name, or the crown ticket's key.
+    pub from: String,
+    /// `from` names a linked board, not this board's crown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub board: bool,
 }
 
 /// Whose queued words a phone's prompt took the place of (T-568): `by` is
@@ -2414,6 +2448,7 @@ mod tests {
             crown_wake_notice: None,
             queued: None,
             queue: None,
+            waiting: Vec::new(),
             id: "01J".into(),
             key: "T-1".into(),
             title: "t".into(),
@@ -2765,6 +2800,7 @@ mod tests {
             crown_wake_notice: None,
             queued: Some("next".into()),
             queue,
+            waiting: Vec::new(),
             id: "01J".into(),
             key: "T-3".into(),
             title: "t".into(),
@@ -2792,6 +2828,8 @@ mod tests {
             held: Some("agent asked".into()),
             waits: vec![],
             asking: vec!["T-3".into()],
+            board: None,
+            entry: None,
         };
         let json = serde_json::to_value(ticket(Some(held.clone()))).unwrap();
         assert_eq!(

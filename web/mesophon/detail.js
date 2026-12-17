@@ -10,7 +10,7 @@ import { CrownMark, StartButton, StartReceipt, WorktreeMark, agoWords, crownTouc
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
 import { receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
-import { modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
+import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { TicketHands, Chat } from "./transcript.js";
 import { DetailsPane, ShellNote } from "./compose.js";
 import { letterWords } from "./letters.js";
@@ -350,7 +350,12 @@ function Composer({ store, ticket, entry, live }) {
   const mails = !starts && store.mailsPrompt(ticket);
   const letter = store.letterOf(ticket);
   const acting = entry?.receipt?.waiting && entry.receipt.status !== "queued";
-  const queueOff = !live || !agent?.promptable || ticket?.queued == null || !!acting;
+  // The queued row is the person's own words, or words held for their
+  // send that someone else wrote: those say who, never the words (T-1872).
+  const queuedRow = ticket?.queued != null || ticket?.queue != null;
+  const othersHeld = ticket?.queued == null && ticket?.queue != null;
+  const waiting = ticket?.waiting || [];
+  const queueOff = !live || !agent?.promptable || !queuedRow || !!acting;
   // At a dialog a steer would be its answer (T-568): Steer is off, and the
   // words queue, until the agent no longer waits on you. A tier switch
   // (T-643) restarts the agent at its turn's end, so its words queue too.
@@ -449,9 +454,12 @@ function Composer({ store, ticket, entry, live }) {
         <button id="letter-back" type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(letter.id)}>${letter?.status === "unknown" ? "Dismiss" : "Take back"}</button>
       </div>
     </section>
-    <section id="queued-row" class="bubble-row" aria-label="Queued prompt" hidden=${ticket?.queued == null}>
-      <div class="bubble">
-        <pre id="queued-text" dir="auto">${ticket?.queued || ""}</pre>
+    <section id="waiting-row" class="bubble-row" aria-label="Queued by others" hidden=${!waiting.length}>
+      ${waiting.map((w) => html`<p class="bubble-meta waiting-line"><${Icon} name="hourglass" size=${13} /><span>${waitingWords(w)}</span></p>`)}
+    </section>
+    <section id="queued-row" class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
+      <div class=${othersHeld ? "bubble plain" : "bubble"}>
+        <pre id="queued-text" dir="auto" hidden=${othersHeld}>${ticket?.queued || ""}</pre>
         <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(ticket)}</span><${Tick} state="one" /></p>
       </div>
       <div class="bubble-actions">

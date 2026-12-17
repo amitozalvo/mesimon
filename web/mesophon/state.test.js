@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, receiptTick, reasonText } from "./sessions.js";
-import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitsOnYou } from "./queue.js";
+import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
 import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
@@ -469,6 +469,70 @@ test("the queued row names whose words wait and on what (T-568)", () => {
   assert.equal(row({ by: "T-411", sends: true, waits: ["T-5"] }), "T-411's agent · queued · after T-5");
   assert.equal(afterWords(["T-3"], ["T-3"], "T-3"), "after your answer");
   assert.equal(afterWords([], [], "T-3"), undefined);
+});
+
+test("someone else's queued words say who, never the words; Send now and Take back name the entry seen (T-1872)", (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  const row = (queue) => queueWords({ key: "T-1", queued: null, queue, agent: { state: "working" } });
+  // A linked board's words held for the person's send name the board.
+  assert.equal(row({ board: "simbly", entry: 4 }), "simbly's crown · you send");
+  assert.equal(row({ board: "simbly", sends: true, waits: ["T-1"] }), "simbly's crown · queued · after its turn");
+  // Words that go by themselves are a line of who alone.
+  assert.equal(waitingWords({ from: "simbly", board: true }), "simbly's crown · queued");
+  assert.equal(waitingWords({ from: "T-1" }), "T-1's agent · queued");
+
+  const send = (ticket) => {
+    const store = new Store(null);
+    const asked = [];
+    const sent = [];
+    const entry = { board: "b", ticket: ticket.id, session: "s-1", key: "k" };
+    store.entry = entry;
+    Object.defineProperty(store, "currentTicket", { get: () => ticket });
+    store.hostLive = () => true;
+    store.via = () => ({ request: (body) => (asked.push(body), 7), incarnation: "i" });
+    store.sessions.sent = (...args) => sent.push(args);
+    store.sync = () => {};
+    return { store, asked, sent };
+  };
+  const agent = { promptable: true, state: "working" };
+  // The person's own: the entry rides along, their words are the receipt's.
+  const mine = send({ id: "t", queued: "mine", queue: { entry: 3 }, agent });
+  mine.store.queueAction("send_now");
+  assert.deepEqual(mine.asked, [{ op: "send_now", ticket: "t", session: "s-1", entry: 3 }]);
+  assert.equal(mine.sent[0][4], "mine");
+  // A board's held words: sent by entry, and nothing of them is kept for
+  // the composer, so a take back or a lost connection returns nothing.
+  const theirs = send({ id: "t", queued: null, queue: { board: "simbly", entry: 4 }, agent });
+  theirs.store.queueAction("take_back");
+  assert.deepEqual(theirs.asked, [{ op: "take_back", ticket: "t", session: "s-1", entry: 4 }]);
+  assert.equal(theirs.sent[0][4], "");
+  const s = new Sessions();
+  const e = s.get("b", ticket("t", "s-1"));
+  e.draft = "my draft";
+  s.sent(e, 9, "i", "take_back", "");
+  s.reply(e, { result: "taken_back", text: "" });
+  assert.equal(e.draft, "my draft");
+  assert.equal(e.returned, undefined);
+  // Refused, or the connection lost: still nothing comes back.
+  s.sent(e, 10, "i", "take_back", "");
+  s.reply(e, { result: "rejected", message: "the queued words changed ∙ look again" });
+  s.sent(e, 11, "i", "send_now", "");
+  s.lost();
+  assert.equal(e.draft, "my draft");
+  assert.equal(e.returned, undefined);
+  // An older host names no entry: asked as before, never with one made up.
+  const old = send({ id: "t", queued: "mine", queue: {}, agent });
+  old.store.queueAction("take_back");
+  assert.deepEqual(old.asked, [{ op: "take_back", ticket: "t", session: "s-1" }]);
+  // Nothing of the person's and nothing held: no action at all.
+  const none = send({ id: "t", queued: null, agent, waiting: [{ from: "simbly", board: true }] });
+  none.store.queueAction("send_now");
+  assert.deepEqual(none.asked, []);
 });
 
 test("the help line says when each delivery reaches the agent, Codex's steer at its next step (T-845)", () => {

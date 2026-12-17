@@ -1040,11 +1040,17 @@ fn the_crown_lets_one_agent_edit_the_others() {
         }
         other => panic!("the second ask: {other:?}"),
     }
-    // Take-back hands the crown's words to the person, like any queued ask.
-    match c.request(Command::TakeQueuedAsk { ticket: b }) {
-        Response::PromptTakenBack { text } => assert_eq!(text, "mesimon-probe-63 then push"),
-        other => panic!("take-back: {other:?}"),
-    }
+    // The ask field is the person's alone (T-1872): take-back never hands
+    // the crown's words to it; `^u` drops them, by the entry drawn.
+    common::err_containing(
+        c.request(Command::TakeQueuedAsk { ticket: b }),
+        "nothing of yours queued",
+    );
+    let entry = pending_of(&mut c, Some(b))[0].entry;
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: b, entry: Some(entry) }),
+        Response::Ok
+    ));
     assert!(pending_of(&mut c, Some(b)).is_empty());
     // T-568: the crown reads that its words were dropped, and by whom; the
     // worker reading its own ticket reads nothing of the crown's.
@@ -1091,7 +1097,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
             ),
             other => panic!("the crown over a person's ask: {other:?}"),
         }
-        assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b }), Response::Ok));
+        assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), Response::Ok));
     }
     wait_until(std::time::Duration::from_secs(5), "B's queue to clear", || {
         pending_of(&mut c, Some(b)).is_empty()
@@ -1104,7 +1110,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
     }
     assert_eq!(dropped(&mut c).map(|d| d.0), Some("queued".into()), "the third ask's record");
     assert!(!landed("mesimon-probe-66"));
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: b }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: b, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "the sent words to land", || {
         landed("mesimon-probe-66 now go")
     });
@@ -3884,7 +3890,7 @@ fn one_landing_wakes_the_crown_for_the_delivery_and_its_own_ask() {
         Response::AgentAsked { .. } => {}
         other => panic!("ask_agent: {other:?}"),
     }
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "the ask to reach the worker", || {
         lines_with("mesimon-probe-82").len() == 1
     });
@@ -5301,9 +5307,15 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert!(!r.sends && r.by.is_some() && r.waits_on.is_empty(), "{r:?}");
     settle();
     assert!(!landed("mesimon-probe-92"), "held words do not go on their own");
-    assert!(matches!(
+    // `^u` drops the crown's held words; take-back never returns them to
+    // the person's field (T-1872).
+    common::err_containing(
         c.request(Command::TakeQueuedAsk { ticket: w }),
-        Response::PromptTakenBack { .. }
+        "nothing of yours queued",
+    );
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
+        Response::Ok
     ));
 
     // ---- autonomous: refused to an agent, persisted, printed ----------------
@@ -5328,7 +5340,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert!(held && why.contains("a person started"), "{why}");
     settle();
     assert!(!landed("mesimon-probe-93"));
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: p }), Response::Ok));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: p, entry: None }), Response::Ok));
 
     // ---- a working worker takes the crown's words when its turn ends --------
     start(&mut c, ws);
@@ -5405,7 +5417,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert!(!landed("mesimon-probe-90"), "held words do not go on the turn's end");
     let r = row(&mut c, w).expect("still held");
     assert!(r.is_held() && r.asking.is_empty(), "{r:?}");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "the held words, sent by hand", || {
         landed("mesimon-probe-90 after the answer")
     });
@@ -5444,9 +5456,15 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     assert_eq!(wake, Some(AskWake::WhenSent));
     settle();
     assert_eq!(c.board().live_agent(w).unwrap().state, SessionState::Sleeping, "nobody woke it");
-    assert!(matches!(
+    // `^u` drops the crown's held words; take-back never returns them to
+    // the person's field (T-1872).
+    common::err_containing(
         c.request(Command::TakeQueuedAsk { ticket: w }),
-        Response::PromptTakenBack { .. }
+        "nothing of yours queued",
+    );
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
+        Response::Ok
     ));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
     // Words that would wake W onto a checkout another ticket's agent holds
@@ -5457,9 +5475,15 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     let (held, why) = ask(&mut c, &kw, "mesimon-probe-96b wake onto a held checkout");
     assert!(held && why.contains("parked on the shared checkout"), "{why}");
     assert!(why.contains(&format!("{kq} (")) && why.contains("works on this checkout"), "{why}");
-    assert!(matches!(
+    // `^u` drops the crown's held words; take-back never returns them to
+    // the person's field (T-1872).
+    common::err_containing(
         c.request(Command::TakeQueuedAsk { ticket: w }),
-        Response::PromptTakenBack { .. }
+        "nothing of yours queued",
+    );
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
+        Response::Ok
     ));
     let _ = c.request(Command::KillSession { id: sq });
     assert!(c.board().live_agent(q).is_none(), "Q's agent gone, the checkout is free");
@@ -5537,7 +5561,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     stop(&mut c, ws);
     settle();
     assert!(!landed("mesimon-probe-98"), "supervised, nothing more goes");
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: w }), Response::Ok));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: w, entry: None }), Response::Ok));
     assert!(matches!(
         c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
         Response::Ok
@@ -5805,7 +5829,7 @@ fn the_crown_sends_now_into_a_working_turn() {
     settle();
     assert!(!landed("mesimon-probe-86"), "held words do not go on their own");
     // The person's `^y` sends them at once, into the running turn.
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(5), "the held words, sent by hand", || {
         landed("mesimon-probe-86 held now")
     });
@@ -11811,9 +11835,15 @@ fn the_crown_watches_a_ticket_a_person_started() {
     c.await_state(ws, "idle", |s| matches!(s, SessionState::Idle { .. }));
     settle();
     assert!(!landed("mesimon-probe-96"), "held words do not go on their own");
-    assert!(matches!(
+    // `^u` drops the crown's held words; take-back never returns them to
+    // the person's field (T-1872).
+    common::err_containing(
         c.request(Command::TakeQueuedAsk { ticket: w }),
-        Response::PromptTakenBack { .. }
+        "nothing of yours queued",
+    );
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
+        Response::Ok
     ));
     // Watched again, an idle agent takes words sent now, and the turn that
     // answers wakes the crown as a started worker's does.
@@ -12189,7 +12219,7 @@ fn a_usage_limit_needs_you_and_wakes_the_crown_that_started_the_worker() {
     let held_count = || std::fs::read_to_string(&got).unwrap_or_default().matches(held).count();
     absence_window(1500);
     assert_eq!(held_count(), 0, "held words wait for the person");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "the person's send to reach W", || {
         held_count() > 0
     });

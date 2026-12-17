@@ -615,8 +615,12 @@ force-pushing, publishing, sending to people), a preference its brief leaves ope
 beyond the brief is yours, and that one such question in a batch makes the whole batch yours.
 If you answer first, the crown's answer is refused.
 Switching to supervised, or taking the crown back, holds whatever words had not gone yet on their
-card. Where its words are held for you, the ask opens at the level the crown chose when you edit
-it, and `^y` sends it at that level.
+card. Where its words are held for you, `^y` sends them at the level the crown chose and `^u`
+drops them; the ticket page's ask field is yours alone and never opens on them, and words you type
+there are yours, sent as yours even when they match the crown's. Words the board sends by itself,
+the crown's to an agent or a linked board's to the crown, show only as the count in the ticket
+page's corner (`♛ T-411 +1`, `↯ relay +1`) until they reach the agent; no key sends or drops them,
+and words you queue go ahead of a linked board's without replacing them.
 
 A plan an agent the crown started stops on wakes the crown too, a Codex agent's as a Claude
 agent's. The crown reads the plan on that agent's ticket and may accept it the way the board's

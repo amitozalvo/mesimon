@@ -829,7 +829,7 @@ PATH="$REAL_GIT_PATH" exec git "$@"
         matches!(c.prompt(id, "review the delivered files"), Response::Queued { .. }),
         "board words must wait for the orphan"
     );
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: id }), Response::Ok));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: id, entry: None }), Response::Ok));
     std::fs::write(h.dir.join("release"), "").unwrap();
     wait_until(Duration::from_secs(20), "orphan tip reconciled", || {
         assert!(!wt_of(&mut c, id).unwrap().merged);

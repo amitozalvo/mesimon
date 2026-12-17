@@ -653,19 +653,32 @@ impl Daemon {
                 rec.tier_wake = true;
             }
             if let Some(text) = words.map(|w| w.text).filter(|t| !t.is_empty()) {
-                if let Err(message) = self.park_ask(
-                    ticket,
-                    QueuedSeat::Wake(id),
-                    text,
-                    if ack.board_authored {
-                        super::Asker::BoardRelaunch
-                    } else {
-                        super::Asker::Person
-                    },
-                    false,
-                    plan,
-                ) {
-                    eprintln!("mesimon: the words for the switched codex were lost: {message}");
+                // Whose words they were (T-1872): the crown's or a linked
+                // board's stay theirs across the wake, never the person's.
+                let origin = self.relaunch_origin.take();
+                let asker = if ack.board_authored || origin.is_some() {
+                    super::Asker::BoardRelaunch
+                } else {
+                    super::Asker::Person
+                };
+                match self.park_ask(ticket, QueuedSeat::Wake(id), text.clone(), asker, false, plan)
+                {
+                    Err(message) => {
+                        eprintln!("mesimon: the words for the switched codex were lost: {message}");
+                    }
+                    Ok(()) => {
+                        if let Some((by, from_board)) = origin {
+                            if let Some(q) = self.queued.iter_mut().find(|q| {
+                                q.ticket == ticket && q.board_relaunch && q.text == text
+                            }) {
+                                q.by = by;
+                                q.from_board = from_board;
+                                // They were on their way: the wake carries
+                                // them as the queue would have.
+                                q.sends = true;
+                            }
+                        }
+                    }
                 }
                 self.persist_queue();
             }

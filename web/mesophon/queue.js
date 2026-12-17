@@ -51,18 +51,31 @@ export function afterWords(waits = [], asking = [], own = "") {
   return others.length === 1 ? `after ${name(others[0])}` : `after ${name(others[0])} +${others.length - 1}`;
 }
 
+// Whose words: a linked board's crown, or this board's crown by its ticket.
+function author(from, board) {
+  return board ? `${from}'s crown` : `${from}'s agent`;
+}
+
 // The queued row's words. Held words wait on your send: a crown's, named
-// by its ticket, or a person's the host held on a question. The rest go by
-// themselves once what they wait on is done.
+// by its ticket, a linked board's, named by the board (T-1872), or a
+// person's the host held on a question. The rest go by themselves once
+// what they wait on is done.
 export function queueWords(ticket) {
   const queue = ticket?.queue;
   if (!queue) return "Queued · waits for idle";
-  if (queue.held != null || (queue.by != null && !queue.sends)) {
-    const lead = queue.by != null ? `${queue.by}'s agent` : `held · ${queue.held}`;
+  const from = queue.board != null ? author(queue.board, true) : queue.by != null ? author(queue.by) : undefined;
+  if (queue.held != null || (from && !queue.sends)) {
+    const lead = from ?? `held · ${queue.held}`;
     return `${lead} · ${sendRefused(ticket) ? "you answer first" : "you send"}`;
   }
-  const lead = queue.by != null ? `${queue.by}'s agent · queued` : "queued";
+  const lead = from ? `${from} · queued` : "queued";
   return `${lead} · ${afterWords(queue.waits, queue.asking, ticket.key) || "sends next"}`;
+}
+
+// Words someone other than the person queued that go by themselves
+// (T-1872): who, never the words, as the board's corner counts them.
+export function waitingWords(waiting) {
+  return `${author(waiting.from, waiting.board)} · queued`;
 }
 
 // Whose queued words a prompt took the place of, from its receipt.

@@ -185,7 +185,7 @@ fn the_crown_holds_a_ticket_out_of_the_train_for_review() {
         other => panic!("ask_agent: {other:?}"),
     }
     // Autonomous sends it on its own; a person's send is the same road.
-    let _ = c.request(Command::SendQueuedAsk { ticket: w });
+    let _ = c.request(Command::SendQueuedAsk { ticket: w, entry: None });
     wait_until(std::time::Duration::from_secs(10), "the correction to reach the worker", || {
         lines_with("mesimon-probe-919 rebase and fix").len() == 1
     });

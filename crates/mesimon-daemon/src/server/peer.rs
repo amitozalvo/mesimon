@@ -1238,4 +1238,223 @@ mod tests {
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "held first");
         assert_eq!(d.queued[1].from_board.as_ref().unwrap().words, "auto second");
     }
+
+    // ---- T-1872: the person's words beside a linked board's ----------
+
+    /// Alpha in flight, beta and gamma queued behind it (autonomous): the
+    /// trace's start, an earlier owed send and two board entries.
+    fn two_boards_behind_a_send(tag: &str) -> (tempfile::TempDir, Daemon, ulid::Ulid, uuid::Uuid) {
+        let (dir, mut d, crown, sid) = setup_crowned_daemon(tag);
+        let peer = link_with(&mut d, &dir.path().join("spoke-a"));
+        d.board.crown_mode = CrownMode::Autonomous;
+        for w in ["alpha", "beta", "gamma"] {
+            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), w.into());
+            assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+        }
+        assert!(d.owed_on(crown), "alpha is in flight");
+        (dir, d, crown, sid)
+    }
+
+    /// The ticket's queue, in order, by author: `board:` a linked board's
+    /// words, `you:` the person's, `crown:` the crown's.
+    fn survivors(d: &Daemon, t: ulid::Ulid) -> Vec<String> {
+        d.queued
+            .iter()
+            .filter(|q| q.ticket == t)
+            .map(|q| match (&q.from_board, q.by) {
+                (Some(fb), _) => format!("board:{}", fb.words),
+                (None, Some(_)) => format!("crown:{}", q.text),
+                (None, None) => format!("you:{}", q.text),
+            })
+            .collect()
+    }
+
+    fn person_queues(d: &mut Daemon, t: ulid::Ulid, sid: uuid::Uuid, words: &str) -> u64 {
+        d.park_ask(t, QueuedSeat::Pane(sid), words.into(), Asker::Person, false, false).unwrap();
+        d.queued.iter().find(|q| q.ticket == t && q.persons()).unwrap().queued_order
+    }
+
+    fn ack(d: &mut Daemon, sid: uuid::Uuid, words: &str) {
+        let road = d.board.session(sid).unwrap().road;
+        bridge_polls(d, sid);
+        d.on_hook(prompt_frame(sid, road, words));
+    }
+
+    fn sent_words(d: &Daemon, sid: uuid::Uuid) -> String {
+        d.owed.get(&sid).and_then(|o| o.sent.as_ref()).map(|p| p.text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_person_s_words_go_first_and_survive_an_ack_and_a_refused_send() {
+        let (_dir, mut d, crown, sid) = two_boards_behind_a_send("t1872-trace");
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+        // Queued: ahead of the boards', whose order is untouched.
+        let first = person_queues(&mut d, crown, sid, "mine");
+        assert_eq!(survivors(&d, crown), ["you:mine", "board:beta", "board:gamma"]);
+        // Edited: the same place, a new entry.
+        let edited = person_queues(&mut d, crown, sid, "mine, edited");
+        assert_ne!(first, edited, "an edit is a new entry");
+        assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
+        // The earlier send acknowledged: queued after it, all three stand.
+        ack(&mut d, sid, "alpha");
+        assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
+        // A direct send refused before any key: the person's words come
+        // back where they stood, ahead of the boards'.
+        let refused = d.ahead_of_queue(crown, "queued_ask_dropped", "local", |d| {
+            d.refused_for_person = Some(sid);
+            Response::Err { message: "a person has its pane open".into() }
+        });
+        assert!(matches!(refused, Response::Err { .. }));
+        assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
+        // A direct send that went: the person's words retire, the boards'
+        // stay in order.
+        let went = d.ahead_of_queue(crown, "queued_ask_dropped", "local", |_| Response::Ok);
+        assert!(matches!(went, Response::Ok));
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+    }
+
+    #[test]
+    fn y_sends_the_entry_the_person_saw_and_a_stale_y_sends_nothing() {
+        let (_dir, mut d, crown, sid) = two_boards_behind_a_send("t1872-send");
+        ack(&mut d, sid, "alpha");
+        let mine = person_queues(&mut d, crown, sid, "mine");
+        assert_eq!(survivors(&d, crown), ["you:mine", "board:beta", "board:gamma"]);
+        assert!(matches!(d.person_send_queued(crown, Some(mine)), Response::Ok));
+        assert_eq!(sent_words(&d, sid), "mine", "the person's words were typed");
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+        // The same key again, from a client that has not caught up, and an
+        // older client's ticket-only one: beta goes by itself, no key's.
+        for entry in [Some(mine), None] {
+            let r = d.person_send_queued(crown, entry);
+            assert!(
+                matches!(&r, Response::Err { message } if message == NOTHING_OF_YOURS_QUEUED),
+                "{r:?}"
+            );
+        }
+        assert_eq!(sent_words(&d, sid), "mine", "nothing else was typed");
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+    }
+
+    #[test]
+    fn u_drops_exactly_the_entry_seen_and_never_a_board_s() {
+        let (_dir, mut d, crown, sid) = two_boards_behind_a_send("t1872-drop");
+        let first = person_queues(&mut d, crown, sid, "mine");
+        let edited = person_queues(&mut d, crown, sid, "mine, edited");
+        // A `^u` drawn before the edit: those words are gone, so nothing.
+        let r = d.drop_queued_ask(crown, Some(first));
+        assert!(matches!(&r, Response::Err { message } if message == QUEUED_WORDS_CHANGED), "{r:?}");
+        assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
+        assert!(matches!(d.drop_queued_ask(crown, Some(edited)), Response::Ok));
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+        // A second client's `^u` on the words already gone, and an older
+        // client's: the boards' stay, in order.
+        for entry in [Some(edited), None] {
+            assert!(matches!(d.drop_queued_ask(crown, entry), Response::Err { .. }));
+        }
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+        // Take-back never hands another author's words to the person.
+        assert!(matches!(d.take_queued_ask(crown), Response::Err { .. }));
+        assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
+    }
+
+    /// Held for the person's send, two asks with the same board and the
+    /// same words: `^y` sends the one the person saw, and the same key
+    /// pressed again does not send the next (T-1872).
+    #[test]
+    fn a_repeated_y_never_sends_the_next_entry_with_the_same_words() {
+        let (dir, mut d, crown, sid) = setup_crowned_daemon("t1872-twin");
+        let peer = link_with(&mut d, &dir.path().join("spoke-a"));
+        d.board.crown_mode = CrownMode::Supervised;
+        for _ in 0..2 {
+            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), "same".into());
+            assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+        }
+        let seen = d.queued[0].queued_order;
+        assert!(d.queued.iter().all(|q| q.held_for_person()));
+        assert!(matches!(d.person_send_queued(crown, Some(seen)), Response::Ok));
+        assert_eq!(survivors(&d, crown), ["board:same"]);
+        let r = d.person_send_queued(crown, Some(seen));
+        assert!(matches!(&r, Response::Err { message } if message == QUEUED_WORDS_CHANGED), "{r:?}");
+        assert_eq!(survivors(&d, crown), ["board:same"], "the twin still waits");
+        assert!(sent_words(&d, sid).contains("same"));
+        // Take-back of a board's held words returns none of them.
+        assert!(matches!(d.take_queued_ask(crown), Response::Err { .. }));
+    }
+
+    /// A blank accept of the plan ahead of a board's words takes only
+    /// itself off the queue, pressed or given up (T-1872).
+    #[test]
+    fn a_blank_plan_accept_leaves_a_board_s_words_behind_it() {
+        let (dir, mut d, crown, sid) = setup_crowned_daemon("t1872-accept");
+        let peer = link_with(&mut d, &dir.path().join("spoke-a"));
+        // Held, so the board's words stand while the crown comes to its plan.
+        d.board.crown_mode = CrownMode::Supervised;
+        let r = d.peer_ask(peer, "T-1".into(), "Spoke A".into(), "beta".into());
+        assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+        assert_eq!(survivors(&d, crown), ["board:beta"]);
+        let plan = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan };
+        d.board.sessions[0].state = plan.clone();
+        d.machines.insert(sid, Machine::new(plan, 1_000));
+        d.park_ask(crown, QueuedSeat::Pane(sid), String::new(), Asker::Person, true, false)
+            .unwrap();
+        assert_eq!(survivors(&d, crown), ["you:", "board:beta"]);
+        for _ in 0..=PLAN_ACCEPT_TRIES {
+            d.service_plan_accepts(0);
+        }
+        assert_eq!(survivors(&d, crown), ["board:beta"]);
+    }
+
+    /// Across a daemon restart (out of this ticket's scope, T-1872): the
+    /// queue file keeps neither a board's nor the crown's words, nor an
+    /// ordinary pane ask, exactly as before; the person's wake words stay.
+    /// A client reconnecting to a running daemon reads the person's row,
+    /// by its entry, and the board's beside it.
+    #[test]
+    fn a_restart_keeps_what_it_kept_and_a_reconnect_reads_both_authors() {
+        let (_dir, mut d, crown, sid) = two_boards_behind_a_send("t1872-restart");
+        let mine = person_queues(&mut d, crown, sid, "mine");
+        let pending: Vec<_> = d.pending_items().into_iter().filter(|p| p.ticket == crown).collect();
+        let rows: Vec<_> =
+            pending.iter().filter(|p| p.is_queued_ask() && !p.in_flight).collect();
+        assert_eq!(rows.len(), 3, "{pending:?}");
+        assert!(rows[0].is_persons() && rows[0].entry == mine, "{:?}", rows[0]);
+        assert!(rows[1..].iter().all(|p| p.from_board.is_some()));
+        assert!(rows[1..].iter().all(|p| !p.is_persons() && !p.is_held()));
+        // The person's words at a parked seat are the file's; the rest not.
+        let mut wake = d.queued[0].clone();
+        wake.seat = QueuedSeat::Wake(sid);
+        wake.text = "mine at wake".into();
+        d.queued.insert(0, wake);
+        d.save_queue().unwrap();
+        let (on_disk, _, _) = crate::askqueue::load_or_recover(&d.paths);
+        let words: Vec<_> = on_disk.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(words, ["mine at wake"]);
+    }
+
+    /// A Codex tier switch carrying a linked board's words keeps them the
+    /// board's across the wake (T-1872): never the person's, so no key and
+    /// no field of theirs reaches them.
+    #[test]
+    fn a_tier_switch_wake_keeps_the_board_s_words_the_board_s() {
+        let (_dir, mut d, crown, sid) = setup_crowned_daemon("t1872-wake");
+        d.board.sessions[0].kind = SessionKind::Codex;
+        d.relaunch_origin = Some((
+            None,
+            Some(FromBoard {
+                name: "simbly".into(),
+                path: "/x/simbly".into(),
+                words: "beta".into(),
+                reply: false,
+            }),
+        ));
+        let words = super::super::Parked { text: "[simbly] beta".into(), brief: false, title: false };
+        let r = d.relaunch_with(crown, sid, Some(words), false, "local", super::super::Ack::PROMPT);
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        let q = d.queued.iter().find(|q| q.ticket == crown).expect("the words wait for the wake");
+        assert_eq!(q.from_board.as_ref().map(|f| f.name.as_str()), Some("simbly"));
+        assert!(!q.persons() && !q.held_for_person());
+        assert!(matches!(d.person_send_queued(crown, None), Response::Err { .. }));
+        assert!(matches!(d.drop_queued_ask(crown, None), Response::Err { .. }));
+        assert!(d.relaunch_origin.is_none());
+    }
 }

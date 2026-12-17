@@ -1,0 +1,24 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui          ↯ simbly +1
+
+ IN PROGRESS for >1y ∙ created >1y ago
+ simbly asks ∙ you send ∙ ^y send ∙ ^u drop
+
+  SESSIONS                                                                   2
+
+ ⠋ ✻ claude                                                                >1y
+ ◦ $ bash                                                                  >1y
+  x sleep
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ^y send ∙ ^u drop ∙ jk select session ∙ enter focus                     ? keys

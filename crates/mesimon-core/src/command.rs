@@ -493,10 +493,18 @@ pub enum Command {
     /// Deliver the waiting words now, bypassing idle and checkout waits.
     SendQueuedAsk {
         ticket: ulid::Ulid,
+        /// The entry the client drew (`Pending::entry`, T-1872): the daemon
+        /// sends that entry or nothing, never the one now in its place.
+        /// Absent from an older client: the ticket's actionable head.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<u64>,
     },
     /// Discard a waiting prompt without delivering it.
     DropQueuedAsk {
         ticket: ulid::Ulid,
+        /// As `SendQueuedAsk`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<u64>,
     },
     /// The board's Shift+Enter on a COLUMN HEADER (T-378): the user's words,
     /// once, in front of every SEAT in that column — a pane is pasted into,
@@ -2098,8 +2106,8 @@ impl Command {
             PromptSession { ticket, .. }
             | TakeQueuedAsk { ticket }
             | ConfirmQueuedAsk { ticket, .. }
-            | SendQueuedAsk { ticket }
-            | DropQueuedAsk { ticket }
+            | SendQueuedAsk { ticket, .. }
+            | DropQueuedAsk { ticket, .. }
             | SpawnSession { ticket, .. }
             | AdoptTerminal { ticket, .. }
             | SaveNoteWithAttachments { ticket, .. }
@@ -4347,6 +4355,20 @@ pub struct Pending {
     /// crown's page counts them (T-1486). Empty on every other row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub news_from: Vec<String>,
+    /// The queue entry this row is (T-1872): a client's `^y`, `^u` and
+    /// blank Enter name it, so a key pressed on words that have since gone
+    /// acts on nothing. Zero on rows that are not a queued entry, and from
+    /// an older daemon.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub entry: u64,
+    /// The board's own words (T-1872): a Codex seat's relaunch carrying
+    /// words that were not the person's. Never the person's to edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub boards: bool,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Pending {
@@ -4368,10 +4390,28 @@ impl Pending {
     /// predicate for it: an ask the daemon delivers by itself, attributed or
     /// not, must answer false here — the crown's ask the board lets it send
     /// (T-550, `sends`) among them.
+    ///
+    /// A linked board's words (T-733, `from_board`) the board does not let
+    /// go by themselves (supervised) wait on the person's send too (T-1872),
+    /// the daemon's `held_for_person` read the same way.
     pub fn is_held(&self) -> bool {
         self.is_queued_ask()
             && !self.in_flight
-            && ((self.by.is_some() && !self.sends) || self.held.is_some())
+            && (((self.by.is_some() || self.from_board.is_some()) && !self.sends)
+                || self.held.is_some())
+    }
+
+    /// Are these the person's own queued words (T-1872)? Neither the
+    /// crown's (`by`) nor a linked board's (`from_board`). The ticket page's
+    /// box and field hold only these, the person's rule: "ticket page input
+    /// is only for user messages to the agent". Anyone else's queued words
+    /// wait in the page's corner (T-1486), or on the owed row when held.
+    pub fn is_persons(&self) -> bool {
+        self.is_queued_ask()
+            && !self.in_flight
+            && self.by.is_none()
+            && self.from_board.is_none()
+            && !self.boards
     }
 }
 
@@ -5149,6 +5189,27 @@ mod tests {
         assert!(super::Pending { by: Some("T-9".into()), sends: true, ..parked }.is_held());
         assert!(p.asking.is_empty(), "a daemon from before T-565 names no question");
         assert!(!super::Pending { action: Merge, ..crown }.is_held());
+        // T-1872: a linked board's words held for the person's send
+        // (supervised) are held; ones the board lets go by themselves not.
+        let board = super::Pending { from_board: Some("simbly".into()), ..p.clone() };
+        assert!(board.is_held(), "supervised: the person sends them");
+        assert!(!super::Pending { sends: true, ..board.clone() }.is_held());
+    }
+
+    /// The person's own queued words, never the crown's or a linked
+    /// board's (T-1872): only these sit in the ticket page's box.
+    #[test]
+    fn persons_words_are_neither_the_crown_s_nor_a_board_s() {
+        let p: super::Pending =
+            serde_json::from_str(r#"{"ticket":"01ARZ3NDEKTSV4RRFFQ69G5FAV","action":"ask"}"#)
+                .unwrap();
+        assert!(p.is_persons());
+        assert!(!super::Pending { by: Some("T-9".into()), sends: true, ..p.clone() }.is_persons());
+        assert!(!super::Pending { from_board: Some("simbly".into()), ..p.clone() }.is_persons());
+        assert!(!super::Pending { boards: true, ..p.clone() }.is_persons(), "the board's relaunch");
+        assert!(!super::Pending { in_flight: true, ..p.clone() }.is_persons(), "already going in");
+        let wake = super::Pending { action: super::PendingAction::CrownWake, ..p };
+        assert!(!wake.is_persons(), "not an ask at all");
     }
     use super::*;
 

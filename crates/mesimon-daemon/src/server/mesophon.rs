@@ -2332,11 +2332,15 @@ impl Daemon {
                 };
                 self.control_pictured(grant, &ticket, text, &uploads, send)
             }
-            api::Request::SendNow { ticket, session } => {
-                self.control_queue_action(&by, &ticket, &session, Some((grant, device, command.id)))
-            }
-            api::Request::TakeBack { ticket, session } => {
-                self.control_queue_action(&by, &ticket, &session, None)
+            api::Request::SendNow { ticket, session, entry } => self.control_queue_action(
+                &by,
+                &ticket,
+                &session,
+                Some((grant, device, command.id)),
+                entry,
+            ),
+            api::Request::TakeBack { ticket, session, entry } => {
+                self.control_queue_action(&by, &ticket, &session, None, entry)
             }
             api::Request::Status { command } => self
                 .control
@@ -6528,7 +6532,9 @@ impl Daemon {
     /// Whose queued ask a new prompt for `ticket` replaces, for its receipt
     /// (T-568): the asking crown's key, `held`, or `you`.
     fn queued_replaced(&self, ticket: ulid::Ulid) -> Option<api::Replaced> {
-        self.queued.iter().find(|q| q.ticket == ticket).map(|q| api::Replaced {
+        // Only the person's own or the crown's words are replaced, never a
+        // linked board's (T-1872).
+        self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()).map(|q| api::Replaced {
             by: q
                 .by
                 .and_then(|c| self.board.ticket(c))
@@ -7365,9 +7371,29 @@ impl Daemon {
         if !row.person_hands.is_empty() {
             row.hand_board = self.control.stored.as_ref().map(|s| s.board.to_hex());
         }
-        let queued = self.queued.iter().find(|q| q.ticket == t.id);
-        row.queued = queued.map(|q| q.text.clone());
-        row.queue = queued.map(|q| self.control_queue(q, order));
+        // The queued row is the person's own words, or words held for their
+        // send (T-1872): what a Send now or Take back acts on. Anyone else's
+        // that go by themselves are named in `waiting`, never drawn as the
+        // person's, so an older page sees no words of theirs at all.
+        let head = self.actionable_head(t.id).map(|i| &self.queued[i]);
+        // Only the person's own words are drawn: an older page then shows
+        // theirs, or nothing when only someone else's wait.
+        row.queued = head.filter(|q| q.persons()).map(|q| q.text.clone());
+        row.queue = head.map(|q| self.control_queue(q, order));
+        row.waiting = self
+            .queued
+            .iter()
+            .filter(|q| q.ticket == t.id && !q.persons())
+            .filter(|q| head.is_none_or(|h| h.queued_order != q.queued_order))
+            .filter_map(|q| match (&q.from_board, q.by) {
+                (Some(fb), _) => Some(api::Waiting { from: fb.name.clone(), board: true }),
+                (None, Some(c)) => self
+                    .board
+                    .ticket(c)
+                    .map(|c| api::Waiting { from: c.short_key.clone(), board: false }),
+                (None, None) => None,
+            })
+            .collect();
         let agent = |s| self.control_agent(t, s, self.control_words(s));
         row.agent = self.board.live_agent(t.id).map(agent);
         // An older page sees an empty seat while a newer one offers Resume.
@@ -7399,6 +7425,7 @@ impl Daemon {
             id: t.id.to_string(),
             queued: None,
             queue: None,
+            waiting: Vec::new(),
             key: t.short_key.clone(),
             title: t.title.clone(),
             column: t.column.clone(),
@@ -7686,6 +7713,8 @@ impl Daemon {
             held: q.held.map(str::to_string),
             waits: self.ask_waits_on(q.ticket, order),
             asking: self.ask_asking(q.ticket, order),
+            board: q.from_board.as_ref().map(|f| f.name.clone()),
+            entry: Some(q.queued_order),
         }
     }
 
@@ -7941,7 +7970,8 @@ impl Daemon {
         }
         self.drain_queue();
         self.broadcast();
-        if self.queued.iter().any(|q| q.ticket == ticket) {
+        // The phone's words, not a linked board's behind them (T-1872).
+        if self.queued.iter().any(|q| q.ticket == ticket && q.persons()) {
             Reply::delivery("queued")
         } else if self.control_input_waits(id) {
             // Drained at once down the mod, its bridge yet to take it
@@ -8050,6 +8080,7 @@ impl Daemon {
         ticket: &str,
         session: &str,
         send_now: Option<(BoardId, DeviceId, u64)>,
+        entry: Option<u64>,
     ) -> Reply {
         let Some(id) = self.control_target(ticket, session) else {
             return Reply::Rejected {
@@ -8059,16 +8090,31 @@ impl Daemon {
         if authorize(by, &Action::PromptExisting, &Resource::Session { id }).denied() {
             return Reply::Revoked;
         }
-        // A send-now answers a pane's queued ask alone: a Codex tier switch's
-        // wake waits for its runtime's stop. A take-back takes either.
-        let Some(q) = self.queued.iter().find(|q| match q.seat {
+        // The entry the page drew (T-1872): the ticket's actionable head —
+        // the person's own words or words held for their send — at this
+        // session, and the very entry the page named. Words that go by
+        // themselves are no button's. A send-now answers a pane's queued
+        // ask alone: a Codex tier switch's wake waits for its runtime's
+        // stop. A take-back takes either.
+        let ticket = match self.board.session(id).map(|s| s.ticket) {
+            Some(t) => t,
+            None => return Reply::Rejected { message: "nothing queued on this session".into() },
+        };
+        let i = match self.person_target(ticket, entry) {
+            Ok(i) => i,
+            Err(Response::Err { message }) => return Reply::Rejected { message },
+            Err(_) => return Reply::Rejected { message: "nothing queued on this session".into() },
+        };
+        let q = &self.queued[i];
+        let at_session = match q.seat {
             QueuedSeat::Pane(s) => s == id,
             QueuedSeat::Wake(s) => s == id && send_now.is_none(),
             _ => false,
-        }) else {
-            return Reply::Rejected { message: "nothing queued on this session".into() };
         };
-        let ticket = q.ticket;
+        if !at_session {
+            return Reply::Rejected { message: "nothing queued on this session".into() };
+        }
+        let order = q.queued_order;
         if let Some((grant, device, command)) = send_now {
             // `send_queued_ask` refuses it too; this says where to answer.
             if self.pane_waits_on_you(id)
@@ -8095,7 +8141,7 @@ impl Daemon {
                 );
                 None
             };
-            match self.send_queued_ask(ticket) {
+            match self.person_send_queued(ticket, Some(order)) {
                 Response::Err { message } => {
                     // Refused before any key (T-1672, Carbon B2): the reply
                     // is its answer, and the delivery is as it was.
@@ -8132,9 +8178,14 @@ impl Daemon {
                 }
             }
         } else {
-            let text = q.text.clone();
-            self.drop_queued_ask(ticket);
-            Reply::TakenBack { text }
+            // Only the person's own words come back to their composer
+            // (T-1872); another author's held words are dropped, and the
+            // reply carries none of them.
+            let text = if q.persons() { q.text.clone() } else { String::new() };
+            match self.drop_queued_ask(ticket, Some(order)) {
+                Response::Err { message } => Reply::Rejected { message },
+                _ => Reply::TakenBack { text },
+            }
         }
     }
 
@@ -8434,10 +8485,13 @@ impl Daemon {
                 r.prompt_receipt = None;
                 r.prompt.take()
             });
+        // The phone's words are the person's (T-1872): a linked board's or
+        // the crown's queued at the same seat are not this delivery's.
         if queued_owned {
             self.queued.retain(|q| {
                 !matches!(q.seat, QueuedSeat::Pane(s) | QueuedSeat::Wake(s) if s == id)
                     || q.recipient.as_ref().is_some_and(|r| r.dispatch.is_some())
+                    || !q.persons()
             });
         }
         if self.queued.len() != queued {
@@ -13807,6 +13861,7 @@ mod tests {
                 crown_wake_notice: None,
                 queued: None,
                 queue: None,
+                waiting: Vec::new(),
                 id: format!("01J{n}"),
                 key: format!("T-{n}"),
                 title: "a long plan".into(),
@@ -23778,7 +23833,7 @@ exit 1
         assert!(b.d.resume_prompt_receipt(id).is_none());
         assert_eq!(b.d.queued[0].text, "other ask");
         b.d.control_restore(cancelled);
-        assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok));
+        assert!(matches!(b.d.drop_queued_ask(ticket, None), Response::Ok));
         assert!(b.d.queued.is_empty());
         assert!(b.d.control_rides(id, receipt));
         assert_eq!(b.d.resume_prompt_receipt(id), Some(receipt));
@@ -24990,7 +25045,7 @@ exit 1
             if codex && end == "take back" {
                 b.d.drain_queue();
                 assert!(matches!(b.d.queued[0].seat, QueuedSeat::Wake(w) if w == id));
-                let taken = b.d.drop_queued_ask(ticket);
+                let taken = b.d.drop_queued_ask(ticket, None);
                 assert!(matches!(taken, Response::Ok), "{case}: {taken:?}");
                 assert!(b.d.queued.is_empty(), "{case}");
                 assert!(!b.d.control.pending.contains_key(&id), "{case}: delivery gone");
@@ -25071,7 +25126,7 @@ exit 1
                 assert!(p.owed.is_none(), "{end}: waiting in the queue again");
                 assert_eq!(b.d.queued.len(), 1, "{end}");
             } else {
-                assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok), "{end}");
+                assert!(matches!(b.d.drop_queued_ask(ticket, None), Response::Ok), "{end}");
                 assert!(!b.d.control.pending.contains_key(&id), "{end}: taken back");
                 assert!(!b.d.owed.contains_key(&id), "{end}: its entry with it");
             }
@@ -25171,7 +25226,7 @@ exit 1
                     assert!(b.d.forget_queued(ticket, "queued_ask_replaced", "board", "person"));
                 }
                 "take back" => {
-                    assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok), "{drop}");
+                    assert!(matches!(b.d.drop_queued_ask(ticket, None), Response::Ok), "{drop}");
                 }
                 _ => assert_eq!(park(&mut b, "other desk words"), Ok(()), "{drop}"),
             }
@@ -25862,7 +25917,7 @@ exit 1
     fn send_now(b: &mut Bed, ticket: ulid::Ulid, id: uuid::Uuid, command: u64) -> Reply {
         let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
         let send = Some((b.grant, b.phone.id(), command));
-        b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), send)
+        b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), send, None)
     }
 
     const PERSON_X: &str = "first line β\n  keep these two spaces";
@@ -26309,16 +26364,75 @@ exit 1
         for kind in [SessionKind::Claude, SessionKind::Codex] {
             let (mut b, id, ticket, _) = with_refused_x(kind);
             park_manual_ask(&mut b, id, ticket, CROWN_Y);
-            assert!(matches!(b.d.drop_queued_ask(ticket), Response::Ok));
+            assert!(matches!(b.d.drop_queued_ask(ticket, None), Response::Ok));
             assert!(b.d.queued.is_empty());
             park_manual_ask(&mut b, id, ticket, CROWN_Y);
             let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+            // The crown's words are dropped and never handed to the
+            // person's composer (T-1872).
             assert!(
-                matches!(b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), None), Reply::TakenBack { text } if text == CROWN_Y)
+                matches!(b.d.control_queue_action(&by, &ticket.to_string(), &id.to_string(), None, None), Reply::TakenBack { text } if text.is_empty())
             );
             assert!(b.d.queued.is_empty());
             assert_eq!(b.d.board.sessions[0].unsent.as_ref().unwrap().text, PERSON_X);
         }
+    }
+
+    /// T-1872: the phone's row draws only the person's words; a linked
+    /// board's that go by themselves are named in `waiting`, never their
+    /// words. Two clients on P+B1+B2, the board dropping P and the phone
+    /// acting on the P it drew: nothing of the board's is sent, dropped,
+    /// returned to the composer or credited to the phone.
+    #[test]
+    fn a_phone_draws_only_the_persons_words_and_a_stale_button_touches_no_board_s() {
+        use super::super::{Asker, QueuedSeat};
+        let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
+        b.d.park_ask(ticket, QueuedSeat::Pane(id), "mine".into(), Asker::Person, false, false)
+            .unwrap();
+        let p = b.d.queued[0].queued_order;
+        for (n, words) in [(1, "board words one"), (2, "board words two")] {
+            let mut q = b.d.queued[0].clone();
+            q.text = format!("[simbly] {words}");
+            q.queued_order = p + 1000 * n;
+            q.sends = true;
+            q.from_board = Some(super::super::peer::FromBoard {
+                name: "simbly".into(),
+                path: "/x/simbly".into(),
+                words: words.into(),
+                reply: false,
+            });
+            b.d.queued.push(q);
+        }
+        let row = |d: &Daemon| {
+            let t = d.board.ticket(ticket).unwrap().clone();
+            d.control_ticket_row(&t, &d.tier_book(), &[], false)
+        };
+        let r = row(&b.d);
+        assert_eq!(r.queued.as_deref(), Some("mine"));
+        assert_eq!(r.queue.as_ref().and_then(|q| q.entry), Some(p));
+        let names: Vec<_> = r.waiting.iter().map(|w| (w.from.as_str(), w.board)).collect();
+        assert_eq!(names, [("simbly", true), ("simbly", true)]);
+        assert!(!serde_json::to_string(&r).unwrap().contains("board words"));
+
+        // The board's `^u` on P; the phone then presses the P it drew.
+        assert!(matches!(b.d.drop_queued_ask(ticket, Some(p)), Response::Ok));
+        let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
+        let (t, s) = (ticket.to_string(), id.to_string());
+        let back = b.d.control_queue_action(&by, &t, &s, None, Some(p));
+        assert!(matches!(back, Reply::Rejected { .. }), "{back:?}");
+        let send = Some((b.grant, b.phone.id(), 51));
+        let now = b.d.control_queue_action(&by, &t, &s, send, Some(p));
+        assert!(matches!(now, Reply::Rejected { .. }), "{now:?}");
+        // An older page, naming no entry: refused too.
+        let old = b.d.control_queue_action(&by, &t, &s, None, None);
+        assert!(matches!(old, Reply::Rejected { .. }), "{old:?}");
+        let left: Vec<_> = b.d.queued.iter().map(|q| q.text.as_str()).collect();
+        assert_eq!(left, ["[simbly] board words one", "[simbly] board words two"]);
+        assert!(b.d.owed.get(&id).and_then(|o| o.sent.as_ref()).is_none(), "nothing typed");
+        assert!(!b.d.control.pending.contains_key(&id), "nothing credited to the phone");
+        let r = row(&b.d);
+        assert!(r.queued.is_none() && r.queue.is_none(), "{r:?}");
+        assert_eq!(r.waiting.len(), 2);
     }
 
     #[test]

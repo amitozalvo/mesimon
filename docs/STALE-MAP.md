@@ -63655,3 +63655,71 @@ In PC7 on hooks, Opus received “Why put QA after REVIEW?” with no
 instruction from the person about how to answer. It renewed the same ID
 at revision 3, explaining the order in the rationale while keeping both
 changes. No setup file changed.
+## The ticket page's ask field is the person's alone; others' queued words are the corner's (T-1872, 2026-12-17)
+
+**The bug.** A linked board's words queued for this board's busy crown sat in the crown ticket
+page's closed box, and Shift+Enter opened the ask field on them as if the person had typed them.
+`App::boxed_ask` and `ctx.ticket_queued` read the ticket's first queued ask whoever wrote it. The
+crown's own `ask_agent` words that go by themselves leaked into a worker's box the same way. The
+daemon was worse: the person's queued words *overwrote* a board's entry (`park_ask`'s
+`existing_pos` was the ticket's first entry, then a ticket-wide `retain`), a send-now or a direct
+prompt cleared them, and a blank Enter or `^u` dropped them. The phone drew them in the "Queued
+prompt" bubble as the person's and a phone prompt replaced them. The person's rule: "ticket page
+input is only for user messages to the agent".
+
+**What changed** (the person's placement, overruling rev 1's conversation head: "shouldn't the queued
+board to board communication be on the top right corner until it actually reaches the agent?").
+- Words that go by themselves, a linked board's or the crown's on a worker, are the corner's count
+  alone (`↯ simbly +1`, `♛ T-1 +1`, T-1486) until they land. Nothing draws their words, and no key
+  sends or drops them (the person: no `^y`/`^u` for words they cannot read). `Pending::is_persons`
+  gates the box, the field, and `^y`/`^u` with `ticket_held`.
+- Held words, the crown's or a board's under supervised (`Pending::is_held` now counts a board's
+  `!sends` entry), keep the existing held row and its keys, naming who asks (`simbly asks ∙ you
+  send`). The field never opens on them: T-413/T-600's "edit the queued ask" for the crown's held
+  words is retired, and T-1760's text-equality shortcut (the person typing the crown's words read as
+  confirming them) is removed: words typed are the person's. `ConfirmQueuedAsk` stays on the wire.
+  Supervised itself is unchanged (T-1875 removes it).
+- Queue by entry, never by ticket (Astra, T-1493 note): `queued_order` is the entry's id.
+  - The person's words go in before the ticket's first board entry and never replace one. T-568 (the
+    crown's words replaced, the crown told) is unchanged.
+  - A refused direct send restores the person's words at their original position.
+  - `sweep_queue`, `drop_queued_ask` and both plan-accept retains remove one entry.
+  - `forget_queued_before` spares board entries for a person's send.
+  - `control_cancel_kept` and `queued_replaced` skip others' words.
+- Each key and button carries the entry the client drew. `SendQueuedAsk`/`DropQueuedAsk` gained
+  `entry`, the phone's `send_now`/`take_back` too, sent only when the host named one (old hosts
+  deny unknown fields). The daemon acts only on the ticket's actionable head (the person's words,
+  else held words) and only on that entry. A stale or repeated key answers "the queued words
+  changed ∙ look again" or "nothing of yours queued on this ticket", and never sends or drops the
+  next entry, even one with the same words.
+- Take back never returns another author's words to a composer, on success, error or disconnect.
+- A Codex tier switch keeps the words' author across the wake (`relaunch_origin`).
+- Phone: `Ticket.queued` is the person's words only. A held head of someone else's has `queue`
+  with no words (meta line and buttons on a plain row). Others' words that go by themselves are
+  `Ticket.waiting` (`simbly's crown · queued`), drawn as a meta line with no words and no buttons.
+  An older page sees the person's words, or nothing.
+
+**Restart** is out of this ticket's scope and unchanged: `save_queue` never kept the crown's or a
+board's words, nor an ordinary pane ask; a parked seat's person words survive.
+`a_restart_keeps_what_it_kept_and_a_reconnect_reads_both_authors` pins exactly that, and what a
+client reconnecting to a running daemon reads.
+
+**Refuted.** A conversation head for a board's queued words (rev 1): a new place, when the corner
+already counts them. "After your words" rows and a phone supervised line: nothing new for
+supervised. Letting `^y` hurry the crown's words that go by themselves (T-550's old line): a send
+of words the person never read.
+
+**Checks.** `cargo ut` green. Daemon traces in `peer.rs` (P before B1/B2, edit, ack, refused send
+restoring P's place, `^y`/`^u` by entry, a repeated `^y` on twin words, blank plan accept, restart,
+tier-switch origin) and `a_phone_draws_only_the_persons_words_and_a_stale_button_touches_no_board_s`.
+TUI: `others_queued_words_never_open_in_the_field_and_keys_name_the_entry`, the T-1589 corner test,
+`golden_ticket_others_queued_words` (8 new goldens, 120×40 and 80×24). Phone: state test and the
+navigation flow's two screenshots. E2e: the eight files naming the changed commands (`crown`,
+`crown_hold`, `crown_checkout`, `boardlink`, `agy`, `provider`, `ask_queue`, `worktree`) on the hooks
+road, `boardlink` again on mod. Four reds on the first run were this ticket's decisions, not flakes:
+three `crown_e2e` tests took the crown's held words back into the field (now refused; `^u` drops
+them) and `ask_queue_e2e` read "nothing queued" (kept when nothing at all waits). All four passed
+alone after the change. Walk: a testboard crown mid-turn, a linked `simbly` board's ping going in
+(T-1305) and two asks behind it, at 120×40 and 80×24. The full workspace suite is owed after merge (`command.rs`,
+`server.rs`). CHANGELOG line owed at release: "The ticket page's ask field holds only your words;
+words queued by a linked board or the crown show as the corner's count until they arrive."

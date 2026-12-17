@@ -629,7 +629,7 @@ fn agy_takes_prompts_over_timers_and_refuses_to_type_into_open_menus() {
         Response::Queued { .. }
     ));
     assert_eq!(bed.prompts().len(), 6, "queued ask stays held behind pane-only review");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: t }), Response::Ok));
+    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: t, entry: None }), Response::Ok));
     bed.await_prompt(6, "turn", "go");
     c.await_state(id, "running after explicit prompt on pane-only review", |s| {
         *s == SessionState::Running

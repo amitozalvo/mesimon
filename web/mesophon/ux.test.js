@@ -7317,6 +7317,40 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await meta("T-411's agent · you send");
     await queuedMeta({ waits: ["T-3"], asking: ["T-3"] }, {});
     await meta("queued · after T-3's answer");
+    // T-1872: someone else's words are never drawn as the person's. Words
+    // that go by themselves are a line of who; a board's held words show
+    // who and their keys, never the words.
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0], {
+        queued: "and tell simbly the cutover date",
+        queue: { waits: ["T-M2"], entry: 3 },
+        waiting: [{ from: "simbly", board: true }],
+      });
+      Object.assign(fixture.tickets[0].agent, { state: "working" });
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#waiting-row")?.textContent.includes("simbly's crown · queued"));
+    assert.equal(await page.locator("#queued-text").textContent(), "and tell simbly the cutover date");
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-queued-beside-a-board.png`) });
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0], { queued: null, queue: undefined });
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#queued-row").hidden);
+    assert(await page.locator("#waiting-row").isVisible());
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-queued-by-a-board.png`) });
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0], { queued: null, queue: { board: "simbly", entry: 4 }, waiting: [] });
+      fixture.update();
+    });
+    await meta("simbly's crown · you send");
+    assert(await page.locator("#queued-text").isHidden(), "the words are not drawn");
+    assert(await page.locator("#waiting-row").isHidden());
+    assert(await page.locator("#take-back").isEnabled());
+    await page.evaluate(() => {
+      fixture.tickets[0].waiting = undefined;
+      fixture.update();
+    });
     await page.evaluate(() => {
       fixture.dialogReply = undefined;
       fixture.replaced = undefined;

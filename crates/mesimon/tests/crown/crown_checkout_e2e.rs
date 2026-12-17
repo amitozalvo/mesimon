@@ -75,7 +75,7 @@ fn a_parked_done_worker_releases_a_non_git_checkout_without_archive() {
         }
         other => panic!("ask must not resume over the new owner: {other:?}"),
     }
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: first }), Response::Ok));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: first, entry: None }), Response::Ok));
     assert_eq!(c.board().live_agent(first).unwrap().state, SessionState::Sleeping);
     park(&mut c, crown, &next_key);
     wait_until(Duration::from_secs(10), "next worker's safe parking", || {
