@@ -2125,10 +2125,15 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             if reason.is_empty() {
                 return Err("reason is empty".into());
             }
-            if ["ask", "revision", "operation", "detail", "command"]
-                .iter()
-                .any(|key| args.get(key).is_some())
-            {
+            // Detail and command are the ask's (T-1884): beside it, where
+            // the schema has neither, nothing is raised.
+            if let Some(key) = ["detail", "command"].into_iter().find(|k| args.get(*k).is_some()) {
+                return Err(format!(
+                    "{key} goes inside ask, beside its why; no hand was raised. Send the same \
+                     call with ask.{key}"
+                ));
+            }
+            if ["ask", "revision", "operation"].iter().any(|key| args.get(key).is_some()) {
                 // An older agent's `forge_target` (T-1780) is dropped here, in
                 // whatever shape it came: the old schema said only "object", so
                 // the strict `ForgeTarget` (kept for saved tickets) must not
@@ -3517,6 +3522,20 @@ mod tests {
             ask.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             let call = parse_tool_call("raise_hand", &json!({"reason": "Run?", "ask": ask}));
             assert!(call.as_ref().is_err_and(|e| e.contains("must be a string")), "{call:?}");
+        }
+        // Beside the ask, where the schema has neither: refused, and the
+        // words say nothing was raised, so the agent sends it again.
+        for (key, words) in [("command", "make C7"), ("detail", "E7")] {
+            let mut args = json!({"reason": "Run?", "ask": {"kind": "step", "why": "w"}});
+            args[key] = json!(words);
+            let call = parse_tool_call("raise_hand", &args);
+            assert!(
+                call.as_ref().is_err_and(|e| e.contains("inside ask") && e.contains("no hand")),
+                "{call:?}"
+            );
+            let alone = json!({"reason": "Run?", key: words});
+            let call = parse_tool_call("raise_hand", &alone);
+            assert!(call.as_ref().is_err_and(|e| e.contains("no hand")), "{call:?}");
         }
     }
 

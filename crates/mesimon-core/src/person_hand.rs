@@ -175,6 +175,13 @@ pub struct AskState {
     /// without the bodies knows of them, so it can say the hand has detail.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub detail_bytes: u64,
+    /// Which ask the bodies belong to (T-1884): a digest of the hand's
+    /// reason, ask, detail and command, set when they are laid. It travels
+    /// where the bodies do not, and a body is given back only to a copy of
+    /// the same hand with the same one, so a reply's revision keeps it and a
+    /// reworded ask never wears another's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail_id: String,
 }
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -543,6 +550,32 @@ impl AskState {
     }
 }
 
+/// The order closed hands are kept in: by when, then by id.
+fn closed_order(c: &ClosedHand) -> (u64, &str) {
+    (c.closed_ms, c.hand.id.as_str())
+}
+
+/// An operation's saved request without the digests of a detail and a
+/// command (T-1884): `["ask", recipient, id, reason, edit]` with `edit`'s
+/// `sha256:` values taken out. Any other request is as it was.
+pub fn request_without_digests(request: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(request) else {
+        return request.to_string();
+    };
+    let Some(edit) = v.get_mut(4).and_then(serde_json::Value::as_object_mut) else {
+        return request.to_string();
+    };
+    let before = edit.len();
+    edit.retain(|k, v| {
+        !(matches!(k.as_str(), "detail" | "command")
+            && v.as_str().is_some_and(|d| d.starts_with("sha256:")))
+    });
+    if edit.len() == before {
+        return request.to_string();
+    }
+    v.to_string()
+}
+
 pub enum Change<'a> {
     /// `conversation` is the raising conversation, empty where unknown: a
     /// hand of its waiting on the person's question back is the one a new
@@ -699,17 +732,39 @@ impl PersonHands {
     pub fn close(&mut self, index: usize, closed_by: String, now_ms: u64) {
         let hand = self.open_hands.remove(index);
         self.closed_hands.push(ClosedHand { hand, closed_by, closed_ms: now_ms });
+        // Which is oldest goes by when, then by id, as a merge of two
+        // computers' copies orders them (T-1884), so both keep the same.
+        let oldest_plain = self
+            .closed_hands
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.hand.ask.is_none())
+            .min_by(|(_, a), (_, b)| closed_order(a).cmp(&closed_order(b)))
+            .map(|(i, _)| i);
         if self.closed_hands.iter().filter(|h| h.hand.ask.is_none()).count() > MAX_CLOSED {
-            if let Some(i) = self.closed_hands.iter().position(|h| h.hand.ask.is_none()) {
+            if let Some(i) = oldest_plain {
                 self.closed_hands.remove(i);
             }
         }
         // Detail is kept on the newest closed hands alone (T-1884): an older
         // one keeps its words, answers and receipts.
-        let keep = self.closed_hands.len().saturating_sub(MAX_CLOSED);
-        for old in &mut self.closed_hands[..keep] {
-            old.hand.details.drop_detail();
+        let newest = self.newest_closed();
+        for (i, old) in self.closed_hands.iter_mut().enumerate() {
+            if !newest.contains(&i) {
+                old.hand.details.drop_detail();
+            }
         }
+    }
+
+    /// The places of the newest `MAX_CLOSED` closed hands, newest by
+    /// `(closed_ms, id)`: the ones that keep their detail.
+    fn newest_closed(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.closed_hands.len()).collect();
+        order.sort_by(|&a, &b| {
+            closed_order(&self.closed_hands[b]).cmp(&closed_order(&self.closed_hands[a]))
+        });
+        order.truncate(MAX_CLOSED);
+        order
     }
 
     /// These hands without any detail or command body (T-1884): what leaves
@@ -717,6 +772,13 @@ impl PersonHands {
     pub fn without_detail(&self) -> PersonHands {
         let mut out = self.clone();
         out.drop_detail();
+        // The digests a request holds of a body are this computer's, for
+        // its own replays: nothing a sibling compares (T-1884).
+        for h in out.open_hands.iter_mut().chain(out.closed_hands.iter_mut().map(|c| &mut c.hand)) {
+            for op in &mut h.details.operations {
+                op.request = request_without_digests(&op.request);
+            }
+        }
         out
     }
 
@@ -727,30 +789,54 @@ impl PersonHands {
         }
     }
 
-    /// A merged copy given back the bodies this computer holds (T-1884): a
-    /// hand of the same id at the same revision, whose copy came without.
+    /// A merged copy given back the bodies this computer holds (T-1884): to
+    /// a hand of the same id whose copy came without them and names the
+    /// same ask (`detail_id`), whatever its revision. A copy that cannot
+    /// show it is the same ask gets none, and reads as detail this computer
+    /// does not hold.
     pub fn restore_detail(&mut self, from: &PersonHands) {
         let mine: Vec<&OpenHand> = from
             .open_hands
             .iter()
             .chain(from.closed_hands.iter().map(|c| &c.hand))
-            .filter(|h| h.has_detail())
+            .flat_map(|h| std::iter::once(h).chain(h.history.iter()))
+            .filter(|h| h.has_detail() && !h.detail_id.is_empty())
             .collect();
-        let restore = |h: &mut OpenHand| {
-            if h.has_detail() {
+        let give = |h: &mut OpenHand| {
+            if h.has_detail() || h.detail_id.is_empty() {
                 return;
             }
-            if let Some(m) = mine.iter().find(|m| m.id == h.id && m.revision == h.revision) {
+            if let Some(m) = mine.iter().find(|m| m.id == h.id && m.detail_id == h.detail_id) {
                 h.details.detail.clone_from(&m.detail);
                 h.details.command.clone_from(&m.command);
+            }
+        };
+        // This computer's requests, digests and all, by operation.
+        let requests: std::collections::HashMap<Uuid, &str> = from
+            .open_hands
+            .iter()
+            .chain(from.closed_hands.iter().map(|c| &c.hand))
+            .flat_map(|h| h.operations.iter())
+            .map(|op| (op.operation, op.request.as_str()))
+            .collect();
+        let restore = |h: &mut OpenHand| {
+            give(h);
+            for old in &mut h.details.history {
+                give(old);
+            }
+            for op in &mut h.details.operations {
+                if let Some(mine) = requests.get(&op.operation) {
+                    if request_without_digests(mine) == op.request {
+                        op.request = (*mine).to_string();
+                    }
+                }
             }
         };
         for h in &mut self.open_hands {
             restore(h);
         }
-        let keep = self.closed_hands.len().saturating_sub(MAX_CLOSED);
-        for c in &mut self.closed_hands[keep..] {
-            restore(&mut c.hand);
+        for i in self.newest_closed() {
+            restore(&mut self.closed_hands[i].hand);
         }
     }
 
@@ -1248,6 +1334,7 @@ mod detail_tests {
                 detail: BODY.into(),
                 command: "make".into(),
                 detail_bytes: (BODY.len() + 4) as u64,
+                detail_id: format!("{id}-ask"),
                 conversation: "old".into(),
                 ..Default::default()
             },
@@ -1288,7 +1375,7 @@ mod detail_tests {
     }
 
     #[test]
-    fn a_copy_without_detail_keeps_the_size_and_gets_its_own_bodies_back_by_revision() {
+    fn a_copy_without_detail_keeps_the_size_and_gets_its_own_bodies_back_by_its_ask() {
         let mut hands = PersonHands {
             open_hands: vec![detailed("a", 1), detailed("b", 2)],
             closed_hands: vec![],
@@ -1298,12 +1385,25 @@ mod detail_tests {
         let json = serde_json::to_string(&stripped).unwrap();
         assert!(!json.contains(BODY) && !json.contains("\"make\""), "{json}");
         assert!(stripped.open_hands.iter().all(|h| h.detail_bytes == 17 && !h.has_detail()));
-        // Merged from another computer: b moved on to revision 3 there.
+        assert!(stripped.open_hands.iter().all(|h| !h.detail_id.is_empty()), "which ask goes");
+        // Merged from another computer: a answered there (revision 2, the
+        // same ask); b reworded there (another ask); c from an older copy
+        // that cannot say which ask it is.
         let mut merged = stripped;
-        merged.open_hands[1].details.revision = 3;
-        merged.restore_detail(&hands);
-        assert_eq!(merged.open_hands[0].detail, BODY, "same id, same revision");
-        assert!(!merged.open_hands[1].has_detail(), "never another revision's detail");
+        merged.open_hands[0].details.revision = 2;
+        merged.open_hands[1].details.detail_id = "b-reworded".into();
+        merged.open_hands[1].details.history[0].details.detail_id = "b-ask".into();
+        let mut c = detailed("c", 1);
+        c.details.drop_detail();
+        c.details.detail_id.clear();
+        merged.open_hands.push(c);
+        let mut mine = hands.clone();
+        mine.open_hands.push(detailed("c", 1));
+        merged.restore_detail(&mine);
+        assert_eq!(merged.open_hands[0].detail, BODY, "a reply's revision keeps it");
+        assert!(!merged.open_hands[1].has_detail(), "never another ask's detail");
+        assert_eq!(merged.open_hands[1].history[0].command, "make", "its earlier ask's, kept");
+        assert!(!merged.open_hands[2].has_detail(), "none where the ask cannot be shown");
     }
 
     #[test]
@@ -1317,6 +1417,28 @@ mod detail_tests {
         assert_eq!(had.iter().filter(|k| !**k).count(), 2, "{had:?}");
         assert!(!had[0] && !had[1] && had[2..].iter().all(|k| *k), "{had:?}");
         assert!(hands.closed_hands.iter().all(|c| c.hand.detail_bytes == 17));
+    }
+
+    /// Closed hands keep their detail by the merge's order, `(closed_ms, id)`,
+    /// not by arrival: two closed in one millisecond, `b` then `a`, and the
+    /// one past sixteen is `a`'s on this computer as on a merged copy.
+    #[test]
+    fn closed_detail_is_kept_in_the_order_a_merge_keeps() {
+        let mut hands = PersonHands::default();
+        for (id, ms) in [("b", 1), ("a", 1)] {
+            hands.open_hands.push(detailed(id, 1));
+            hands.close(0, "person".into(), ms);
+        }
+        for i in 0..(MAX_CLOSED - 1) {
+            hands.open_hands.push(detailed(&format!("h{i:02}"), 1));
+            hands.close(0, "person".into(), 2 + i as u64);
+        }
+        let order: Vec<_> =
+            hands.closed_hands.iter().map(|c| (c.closed_ms, c.hand.id.clone())).collect();
+        assert_eq!(order[..2], [(1, "b".into()), (1, "a".into())], "listed as they closed");
+        let has =
+            |id: &str| hands.closed_hands.iter().any(|c| c.hand.id == id && c.hand.has_detail());
+        assert!(!has("a") && has("b"), "{order:?}");
     }
 
     /// An older build reads a hand of this one: its fields are optional and

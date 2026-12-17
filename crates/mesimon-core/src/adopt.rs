@@ -405,6 +405,13 @@ pub fn tool_step(v: &Value) -> Option<crate::step::StepKind> {
 /// row per call).
 pub fn tool_label(b: &Value) -> String {
     let input = b.get("input");
+    let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
+    // A raise is its tool's name (T-1884): its reason is a row of its own,
+    // and no argument of a hand, a misplaced detail or command included,
+    // becomes a label a card, a phone or a crown's sample reads.
+    if crate::mesophon::is_raise_hand(name) {
+        return name.to_string();
+    }
     let field = |key: &str| {
         input
             .and_then(|i| i.get(key))
@@ -416,7 +423,6 @@ pub fn tool_label(b: &Value) -> String {
     if let Some(d) = field("description") {
         return d.to_string();
     }
-    let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
     // A path shows its last component only: the card has ~40 cells and the
     // directory is the least distinguishing part of a repo-relative path.
     if let Some(p) = field("file_path").or_else(|| field("notebook_path")) {
@@ -871,6 +877,20 @@ pub fn is_interrupt(v: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-1884: a raise's label is its tool, never an argument: a command or
+    /// detail sent beside the ask (refused, but still in the transcript)
+    /// reaches no card, phone or crown sample.
+    #[test]
+    fn a_raise_is_labelled_by_its_tool_alone() {
+        let b = serde_json::json!({"type": "tool_use", "name": "mcp__mesimon__raise_hand",
+            "input": {"reason": "Run?", "ask": {"kind": "step", "why": "w"},
+                      "command": "make C7", "description": "E7"}});
+        assert_eq!(tool_label(&b), "mcp__mesimon__raise_hand");
+        let bash = serde_json::json!({"type": "tool_use", "name": "Bash",
+            "input": {"command": "make C7"}});
+        assert_eq!(tool_label(&bash), "Bash make C7", "every other tool as before");
+    }
 
     const SID: &str = "3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b";
 

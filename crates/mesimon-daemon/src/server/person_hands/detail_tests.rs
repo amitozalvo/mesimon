@@ -197,9 +197,21 @@ fn a_withdrawn_hand_keeps_its_detail_and_the_person_alone_reads_it() {
         );
         assert_eq!(local["kept"], true);
         failed(&text(d, Principal::Local, t, &id, 7), "hand changed");
-        // No agent reads a detail back, its own asker included.
-        let agent = text(d, Principal::Agent { session: s }, t, &id, 1);
-        assert_eq!(agent["resp"], "err", "{agent}");
+        // No one but the person reads a detail back: the asking agent, a
+        // rule, a teammate or a linked board. Each refusal beside the
+        // person's read of the same hand, which still answers.
+        let others = [
+            Principal::Agent { session: s },
+            Principal::Automation { rule: "r".into() },
+            Principal::Remote { member: "m".into() },
+            Principal::Peer { board: "b".into() },
+        ];
+        for other in others {
+            let refused = text(d, other.clone(), t, &id, 1);
+            assert_eq!(refused["resp"], "err", "{other:?}: {refused}");
+            assert!(!refused.to_string().contains(SECRET), "{other:?}: {refused}");
+            assert_eq!(text(d, Principal::Local, t, &id, 1)["detail"], SECRET, "{other:?}");
+        }
         let paired = Principal::Paired { device: "d".into(), grant: "g".into() };
         assert_eq!(
             d.hand_text(&paired, t, id.as_str().unwrap(), 1).map(|t| t.detail),
@@ -225,14 +237,16 @@ fn a_question_back_keeps_the_earlier_version_without_its_detail() {
         let r = raise(d, s, "Ship?", kinds()[0].1.clone(), json!({"detail":SECRET}));
         let id = r["id"].clone();
         let clarify = json!({"id":id,"revision":1,"kind":"clarify","text":"Which gate?"});
+        let op = uuid::Uuid::new_v4();
         let sent = call(
             d,
             Principal::Local,
-            json!({"cmd":"send_hand_answers","ticket":t,"operation":uuid::Uuid::new_v4(),"answers":[clarify]}),
+            json!({"cmd":"send_hand_answers","ticket":t,"operation":op,"answers":[clarify]}),
         );
         assert_eq!(sent["status"], "queued", "{sent}");
         // The question back quotes the ask, never its detail.
-        let words = d.queued.iter().map(|q| q.text.clone()).collect::<String>();
+        let words = d.batch(t, op).expect("the question's batch").words;
+        assert!(words.contains("Which gate?") && words.contains("Ship?"), "{words}");
         assert!(!words.contains(SECRET), "{words}");
         // The question has reached the agent.
         let mut hands = d.board.ticket(t).unwrap().person_hands();
@@ -278,6 +292,8 @@ fn an_answer_and_every_reader_but_the_person_go_without_the_detail() {
                 Principal::Agent { session: s },
                 json!({"cmd":"agent_get_ticket","full":full}),
             );
+            assert_ne!(read["resp"], "err", "get_ticket full={full}: {read}");
+            assert!(read.to_string().contains("Ship?"), "the hand is read: {read}");
             assert!(!read.to_string().contains(SECRET), "get_ticket full={full}: {read}");
         }
         // The seat's synced copy.
@@ -345,5 +361,41 @@ fn closed_hands_keep_detail_only_among_the_sixteen_newest() {
         assert_eq!(detail(&ids[1]), (false, true));
         assert_eq!(detail(&ids[2]), (true, true));
         assert_eq!(detail(&ids[17]), (true, true));
+    });
+}
+
+/// The archive's list is sent as the snapshot is: an archived ticket's hand
+/// says it has detail, and holds none (T-1884).
+#[test]
+fn the_archive_list_sends_no_detail() {
+    with_hand(|d, t, s| {
+        let r = raise(
+            d,
+            s,
+            "Run it?",
+            kinds()[3].1.clone(),
+            json!({"detail":"E7","command":"make C7"}),
+        );
+        let w = hand_call(
+            d,
+            s,
+            uuid::Uuid::new_v4(),
+            json!({"reason":"Not needed","id":r["id"],"revision":1}),
+        );
+        assert_eq!(w["status"], "withdrawn", "{w}");
+        d.board.sessions.clear();
+        let archived = call(d, Principal::Local, json!({"cmd":"archive_ticket","id":t}));
+        assert_eq!(archived["resp"], "ok", "{archived}");
+        let list = call(d, Principal::Local, json!({"cmd":"archived_tickets"}));
+        let hand = &list["tickets"][0]["closed_hands"][0];
+        assert_eq!(
+            (hand["reason"].clone(), hand["detail_bytes"].clone()),
+            (json!("Run it?"), json!(9)),
+            "{list}"
+        );
+        let words = list.to_string();
+        assert!(!words.contains("E7") && !words.contains("make C7"), "{words}");
+        // The person still reads it on the hand itself.
+        assert_eq!(text(d, Principal::Local, t, &r["id"], 2)["command"], "make C7");
     });
 }

@@ -239,6 +239,15 @@ pub fn rows(at: u64, v: &Value) -> Vec<mesimon_core::mesophon::TranscriptRow> {
         }
         (Some("response_item"), Some("custom_tool_call")) => {
             let name = p["name"].as_str().unwrap_or("tool");
+            // A raise made from code (T-1884): the row is the tool's name and
+            // its reason, as a `function_call`'s; its arguments, a hand's
+            // detail among them, are never copied into the row.
+            if let Some((tool_name, reason)) = p["input"].as_str().and_then(raise_in_code) {
+                return match reason {
+                    Some(reason) => TranscriptRow::hand(at, &tool_name, &reason, ms),
+                    None => TranscriptRow::tool(at, &tool_name, ms).into_iter().collect(),
+                };
+            }
             let what = p["input"].as_str().and_then(first_line);
             tool(&what.map_or(name.to_string(), |w| format!("{name} {w}")))
         }
@@ -251,6 +260,36 @@ pub fn rows(at: u64, v: &Value) -> Vec<mesimon_core::mesophon::TranscriptRow> {
         _ => None,
     };
     one.into_iter().collect()
+}
+
+/// A `raise_hand` called from a code cell's input: the tool's name as the
+/// code spells it, and the reason where a plain string literal gives it.
+fn raise_in_code(input: &str) -> Option<(String, Option<String>)> {
+    let at = input.find("raise_hand(")?;
+    let start =
+        input[..at].rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+    let name = input[start..at + "raise_hand".len()].to_string();
+    let call = &input[at..];
+    let reason = call.match_indices("reason").find_map(|(i, _)| {
+        let rest = call[i + "reason".len()..].trim_start_matches(['"', '\'']).trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start();
+        let quote = rest.chars().next().filter(|q| matches!(q, '"' | '\'' | '`'))?;
+        let mut out = String::new();
+        let mut chars = rest[1..].chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.next()? {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    other => out.push(other),
+                },
+                c if c == quote => return Some(out),
+                c => out.push(c),
+            }
+        }
+        None
+    });
+    Some((name, reason))
 }
 
 /// Read-only native history preview. No transcript event changes board state.
@@ -973,6 +1012,32 @@ mod tests {
                 (RowKind::Reply, "Auth0 or cookie?\nThe tenant costs a plan.".to_string()),
             ]
         );
+    }
+
+    /// T-1884: a raise made from a code cell is the tool and its reason,
+    /// never its arguments: a hand's detail and command stay out of the row.
+    #[test]
+    fn a_codex_raise_from_code_shows_its_reason_and_never_its_arguments() {
+        use mesimon_core::mesophon::RowKind;
+        let input = r#"text(await tools.mcp__mesimon__raise_hand({reason:"Run?",ask:{kind:"step",why:"w",detail:"E7",command:"make C7"}}));"#;
+        let call = serde_json::json!({ "type": "response_item", "payload": {
+            "type": "custom_tool_call", "name": "exec", "input": input } });
+        let got: Vec<(RowKind, String)> =
+            rows(3, &call).into_iter().map(|r| (r.kind, r.text)).collect();
+        assert_eq!(
+            got,
+            [
+                (RowKind::Tool, "mcp__mesimon__raise_hand".to_string()),
+                (RowKind::Reply, "Run?".to_string()),
+            ]
+        );
+        // A reason the code builds is no literal: the tool's name alone.
+        let built =
+            r#"await tools.mcp__mesimon__raise_hand({ "reason": why, ask: { detail: "E7" } })"#;
+        let call = serde_json::json!({ "type": "response_item", "payload": {
+            "type": "custom_tool_call", "name": "exec", "input": built } });
+        let got: Vec<String> = rows(3, &call).into_iter().map(|r| r.text).collect();
+        assert_eq!(got, ["mcp__mesimon__raise_hand"]);
     }
 
     #[test]

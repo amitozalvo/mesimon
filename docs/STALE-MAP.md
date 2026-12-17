@@ -64571,3 +64571,34 @@ carries `has_detail`, never a body.
 
 Rig PH12 (a long finding: the evidence goes in the detail, the why stays short) and PH13 (a
 step hand's command) brief the material without naming either field.
+
+## A hand's detail: review round 1 (T-1884, 2026-12-17)
+
+Astra's cold read of the backend (HOLD, seven findings) fixed at the writer and the wire, each by
+a test that failed first:
+
+- **A ticket whose hand quotes a merge loads.** `load_ticket` parsed only after a column-zero
+  scan for `<<<<<<< `/`>>>>>>> `, and a detail (or a why, or an answer) quoting a conflict is
+  written as a multi-line TOML string at column zero: the whole ticket was quarantined on
+  restart. The file is parsed first now and named a conflict only when it fails to parse; a
+  conflict git leaves in it never parses. Refusing such text was rejected: agents quote merges.
+- **A body goes back to its own ask only.** `restore_detail` matched id and revision, but a
+  sibling's reply bumps the revision (the only body was lost), and a local reword racing a
+  sibling's answer at the same revision put the new command on the old ask. Each hand now
+  carries `detail_id` (12 bytes of SHA-256 over id, reason, ask, detail and command, laid with
+  the bodies, synced with the stripped copy); a body is restored by id and `detail_id`, and a
+  copy that cannot show one reads as detail not on this computer.
+- **`detail` or `command` beside `ask` is refused** ("goes inside ask …; no hand was raised").
+  It used to pass and reach Claude's tool label.
+- **A raise's label is its tool's name** on Claude (`adopt::tool_label`), agy and a Codex code
+  cell (`custom_tool_call`, whose reason is read from a string literal when there is one): no
+  argument reaches a card, the phone's shelf or a crown's sample.
+- **`archived_tickets` shares the snapshot's projection** (`Ticket::for_client`).
+- **A phone's `hand_text` keeps no receipt**, as a transcript page keeps none.
+- **The synced copy holds no digests:** `without_detail` takes the `sha256:` values out of each
+  operation's request, and a merge gives this computer's request back by operation id, so a
+  local retry still replays.
+- **Closed hands are kept in the merge's order** `(closed_ms, id)` at close too.
+
+Left for a follow-up by decision: an older binary rewriting a ticket drops the new fields (the
+standing rule for every `serde(default)` field; the question is the future-version barrier).

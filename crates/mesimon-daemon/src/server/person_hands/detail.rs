@@ -75,6 +75,20 @@ pub(in crate::server) fn lay(hand: &mut OpenHand, edit: &HandEdit) {
     d.detail = edit.detail.clone().unwrap_or_default();
     d.command = edit.command.clone().unwrap_or_default();
     d.detail_bytes = (d.detail.len() + d.command.len()) as u64;
+    hand.details.detail_id = identity(hand);
+}
+
+/// The ask a hand's bodies belong to (T-1884): its id, reason, ask, detail
+/// and command, digested; none without a body. What a copy synced without
+/// the bodies is matched by before this computer gives them back.
+pub(in crate::server) fn identity(hand: &OpenHand) -> String {
+    if !hand.has_detail() {
+        return String::new();
+    }
+    let ask = serde_json::to_string(&hand.ask).unwrap_or_default();
+    let whole = serde_json::json!([hand.id, hand.reason, ask, hand.detail, hand.command]);
+    let digest = Sha256::digest(whole.to_string().as_bytes());
+    digest.iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether an open hand holds this edit's detail and command already.

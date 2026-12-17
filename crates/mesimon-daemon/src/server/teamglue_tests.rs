@@ -3453,46 +3453,126 @@ fn a_hand_answered_on_a_sibling_is_queued_here_for_the_asker() {
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
 }
 
-/// T-1884: a hand's detail never goes to the seat, and a sibling's copy,
-/// which came without it, leaves this computer's body in place.
+/// T-1884: a hand's detail never goes to the seat. A sibling's copy, which
+/// came without it, gets this computer's body back only where it names the
+/// same ask: a reply's revision keeps it; a copy of the ask before this
+/// computer reworded it gets none, and reads as detail not held here.
 #[test]
 fn a_hand_s_detail_stays_on_this_computer_through_the_seat() {
+    use mesimon_core::person_hand::{AskSpec, AskState, HandResponse, OpenHand};
     let (mut b, studio, seat) = Bed::seat_pair();
     let t = ulid::Ulid::new();
     b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
-    let hand = |status: &str, detail: &str| mesimon_core::person_hand::OpenHand {
-        id: "01J0000000000000000000000A".into(),
-        by: format!("agent:{}", uuid::Uuid::nil()),
-        at_ms: 5,
-        reason: "which provider?".into(),
-        details: mesimon_core::person_hand::AskState {
-            revision: 1,
-            status: status.into(),
-            detail: detail.into(),
-            detail_bytes: 13,
-            ..Default::default()
-        },
+    let step = |revision: u64, command: &str| {
+        let mut h = OpenHand {
+            id: "01J0000000000000000000000A".into(),
+            by: format!("agent:{}", uuid::Uuid::nil()),
+            at_ms: 5,
+            reason: "Run it?".into(),
+            details: AskState {
+                ask: Some(AskSpec {
+                    kind: "step".into(),
+                    why: format!("Runs {command}."),
+                    options: Vec::new(),
+                    url: None,
+                    context_url: None,
+                    recommend: None,
+                    forge_target: None,
+                }),
+                revision,
+                status: "open".into(),
+                detail: "EVIDENCE-7f3a".into(),
+                command: command.into(),
+                ..Default::default()
+            },
+        };
+        h.details.detail_bytes = (h.detail.len() + h.command.len()) as u64;
+        h.details.detail_id = super::person_hands::detail::identity(&h);
+        h
     };
-    b.d.save_ticket_change(t, |t| t.open_hands = vec![hand("open", "EVIDENCE-7f3a")]).unwrap();
+    // What a sibling sends back: the hand as it reads it there, no body,
+    // the person's question back on it.
+    let replied = |mut h: OpenHand, revision: u64| {
+        h.details.drop_detail();
+        h.details.revision = revision;
+        h.details.status = "queued".into();
+        h.details.responses = vec![HandResponse {
+            kind: "clarify".into(),
+            text: "Which target?".into(),
+            revision,
+            queued_ms: 9,
+            ..serde_json::from_str("{}").unwrap()
+        }];
+        h
+    };
+    let mut mine = step(1, "make qa");
+    // Its raise's request, as the writer saves it: the bodies by digest.
+    let op = uuid::Uuid::new_v4();
+    let request = serde_json::json!(["ask", {}, null, "Run it?",
+        {"ask": mine.ask, "detail": "sha256:d1", "command": "sha256:c1", "operation": op}])
+    .to_string();
+    mine.details.operations = vec![mesimon_core::person_hand::HandOperation {
+        operation: op,
+        request: request.clone(),
+        receipt: Default::default(),
+    }];
+    b.d.save_ticket_change(t, |t| t.open_hands = vec![mine.clone()]).unwrap();
     b.d.team_seat_outgoing();
     let id = b.d.seat_hands_object(t).unwrap();
     let Some(RecordBody { object: SharedObject::SeatHands(sent), .. }) = b.outbound(id) else {
         panic!("the raise goes to the seat")
     };
-    assert_eq!(sent.hands.open_hands[0].detail, "", "no body leaves");
-    assert_eq!(sent.hands.open_hands[0].detail_bytes, 13, "its size does");
-    let answered = SharedSeatHands {
+    let out = &sent.hands.open_hands[0];
+    assert_eq!((out.detail.as_str(), out.command.as_str()), ("", ""), "no body leaves");
+    assert_eq!(out.detail_bytes, mine.detail_bytes, "its size does");
+    assert_eq!(out.detail_id, mine.detail_id, "and which ask it is");
+    let synced = &out.operations[0].request;
+    assert!(!synced.contains("sha256:") && synced.contains("Run it?"), "{synced}");
+    // What a sibling sends back is the hand it was sent, moved on.
+    let replied = |h: OpenHand, revision: u64| {
+        let mut h = replied(h, revision);
+        h.details.operations.clone_from(&out.operations);
+        h
+    };
+    let theirs = |h: OpenHand| SharedSeatHands {
         ticket: t,
-        hands: mesimon_core::person_hand::PersonHands {
-            open_hands: vec![hand("queued", "")],
-            closed_hands: vec![],
-        },
+        hands: mesimon_core::person_hand::PersonHands { open_hands: vec![h], closed_hands: vec![] },
         raised: None,
     };
-    let r = b.seat_record(&studio, &seat, id, 1, SharedObject::SeatHands(answered));
+    let read =
+        |b: &Bed, revision: u64| match b.d.read_hand_text(&Principal::Local, t, &mine.id, revision)
+        {
+            Response::HandText { revision: r, command, detail, kept, .. } => {
+                (r, command, detail, kept)
+            }
+            other => panic!("{other:?}"),
+        };
+    // A question back from the sibling, at revision 2: the body stays.
+    let r = b.seat_record(
+        &studio,
+        &seat,
+        id,
+        1,
+        SharedObject::SeatHands(theirs(replied(mine.clone(), 2))),
+    );
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
     let kept = &b.d.board.ticket(t).unwrap().open_hands[0];
-    assert_eq!((kept.status.as_str(), kept.detail.as_str()), ("queued", "EVIDENCE-7f3a"));
+    assert_eq!((kept.revision, kept.status.as_str()), (2, "queued"));
+    assert_eq!(read(&b, 2), (2, "make qa".into(), "EVIDENCE-7f3a".into(), true));
+    assert_eq!(kept.operations[0].request, request, "this computer's request, digests and all");
+    // This computer rewords the command at revision 2 while the sibling's
+    // copy of the old ask, answered, goes further: the merged hand is the
+    // old ask, and `make prod` is never put on it.
+    let reworded = step(2, "make prod");
+    b.d.save_ticket_change(t, |t| t.open_hands = vec![reworded.clone()]).unwrap();
+    b.d.team_seat_outgoing();
+    let mut old = replied(mine.clone(), 2);
+    old.details.responses.push(old.responses[0].clone());
+    let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(theirs(old)));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let merged = &b.d.board.ticket(t).unwrap().open_hands[0];
+    assert_eq!(merged.ask.as_ref().unwrap().why, "Runs make qa.", "the sibling's copy won");
+    assert_eq!(read(&b, 2), (2, String::new(), String::new(), false), "no guess shown");
 }
 
 /// Presence: none while this computer holds nothing; on what it holds

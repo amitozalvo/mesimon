@@ -3,11 +3,12 @@
 use super::*;
 
 fn detailed(by: &str, i: usize) -> Value {
+    let detail = format!("{i}:{}", "d".repeat(4000));
+    let bytes = detail.len() + "make trial".len();
     json!({"id":format!("h{i}"),"by":by,"at_ms":1000 + i,"reason":format!("Step {i}?"),
            "revision":1,"conversation":by,"status":"open",
            "ask":{"kind":"step","why":"Run it and say."},
-           "detail":format!("{i}:{}", "d".repeat(4000)),"command":"make trial",
-           "detail_bytes":4013})
+           "detail":detail,"command":"make trial","detail_bytes":bytes})
 }
 
 #[test]
@@ -22,6 +23,7 @@ fn nine_detailed_hands_keep_the_board_answer_under_its_cap_and_carry_no_body() {
     let bytes = serde_json::to_string(&snapshot).unwrap().len();
     assert!(bytes <= 48 * 1024, "the board answer: {bytes} bytes");
     assert!(!snapshot.to_string().contains("dddd"), "no body on the board");
+    assert!(!snapshot.to_string().contains("make trial"), "no command on the board");
     let rows = snapshot["tickets"][0]["person_hands"].as_array().unwrap();
     assert_eq!(rows.len(), 9, "{snapshot}");
     assert!(rows.iter().all(|r| r["has_detail"] == true), "{rows:?}");
@@ -54,4 +56,23 @@ fn an_older_phone_reads_a_detailed_hand_as_any_other() {
     assert!(!snapshot.to_string().contains("dddd"), "{snapshot}");
     let detail = phone.send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"h1"}));
     assert!(!detail.to_string().contains("dddd"), "{detail}");
+    assert!(!detail.to_string().contains("make trial"), "{detail}");
+}
+
+/// A read's words are no receipt (T-1884): what a status ask on the read's
+/// command, or the same command sent again, answers from holds no body, so
+/// a hand replaced without its detail never brings the old one back. A read
+/// is asked again instead.
+#[test]
+fn a_hand_text_read_keeps_no_receipt() {
+    let (_dir, mut d, _rx, t, s) = bed(true);
+    seed(&mut d, t, json!([detailed(&format!("agent:{s}"), 1)]));
+    let mut phone = Phone::connect(&mut d);
+    let read = phone.send(&mut d, json!({"op":"hand_text","ticket":t,"hand":"h1","revision":1}));
+    assert_eq!(read["command"], "make trial", "{read}");
+    let detail = phone.send(&mut d, json!({"op":"hand_detail","ticket":t,"hand":"h1"}));
+    assert_eq!(detail["result"], "hand_state", "{detail}");
+    let receipts = format!("{:?}", d.control.receipts);
+    assert!(receipts.contains("Step 1?"), "other reads are kept as before: {receipts}");
+    assert!(!receipts.contains("dddd") && !receipts.contains("make trial"), "{receipts}");
 }

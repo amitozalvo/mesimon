@@ -752,11 +752,15 @@ fn load_columns(
 /// `board.tickets` is never passed to `save_ticket`, so it is self-barring.
 fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
     let text = std::fs::read_to_string(tp).ok()?;
-    let fault = if let Some(line) = conflict_marker_line(&text) {
-        format!("unresolved merge conflict at line {line}")
-    } else {
+    // The file is parsed before it is scanned (T-1884): a hand's words may
+    // quote a merge, written inside a multi-line string at column zero, and
+    // a conflict git left in the file never parses.
+    let fault = {
         match toml::from_str::<toml::Value>(&text) {
-            Err(e) => e.to_string(),
+            Err(e) => match conflict_marker_line(&text) {
+                Some(line) => format!("unresolved merge conflict at line {line}"),
+                None => e.to_string(),
+            },
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
                 match verdict(found as u32, TICKET_SCHEMA_ANSWERS) {
@@ -3147,6 +3151,67 @@ order = "a0"
         assert_eq!(std::fs::read_to_string(&columns).unwrap(), column_text);
         assert_eq!(std::fs::read_to_string(paths.sessions_file()).unwrap(), session_text);
         assert!(quarantined(&paths.state_dir, "sessions.json").is_empty());
+        cleanup(&dir, &paths);
+    }
+
+    /// A hand's words that quote a merge (T-1884): a detail holding a git
+    /// conflict excerpt at column zero is written as a multi-line string, and
+    /// the ticket, its hand and the answer queued on it all load back.
+    #[test]
+    fn a_hand_quoting_a_merge_conflict_loads_back() {
+        use mesimon_core::person_hand::{AskSpec, AskState, HandResponse, OpenHand};
+        let (dir, paths) = scratch("conflict-words");
+        let excerpt = "Diff\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic";
+        let mut t: Ticket = toml::from_str(
+            "id = \"01J8ZQ7VJ00000000000000000\"\nshort_key = \"T-1\"\ntitle = \"t\"\n\
+             column = \"TODO\"\norder = \"a0\"\ncreated_at = \"@1788046350\"\n",
+        )
+        .unwrap();
+        t.open_hands = vec![OpenHand {
+            id: "h1".into(),
+            by: "agent:00000000-0000-0000-0000-000000000000".into(),
+            at_ms: 1_788_046_500_000,
+            reason: "Resolve conflict?".into(),
+            details: AskState {
+                ask: Some(AskSpec {
+                    kind: "question".into(),
+                    why: excerpt.into(),
+                    options: Vec::new(),
+                    url: None,
+                    context_url: None,
+                    recommend: None,
+                    forge_target: None,
+                }),
+                revision: 1,
+                status: "queued".into(),
+                responses: vec![HandResponse {
+                    kind: "answer".into(),
+                    text: "<<<<<<< keep ours\n>>>>>>> then theirs".into(),
+                    revision: 1,
+                    queued_ms: 1_788_046_600_000,
+                    ..serde_json::from_str("{}").unwrap()
+                }],
+                detail: excerpt.into(),
+                detail_bytes: excerpt.len() as u64,
+                ..Default::default()
+            },
+        }];
+        save_ticket(&paths, &t).unwrap();
+        let loaded = load(&paths).unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        let back = loaded.board.tickets.iter().find(|b| b.id == t.id).expect("the ticket loads");
+        assert_eq!(back.open_hands, t.open_hands, "its hand, detail and queued answer");
+        assert!(std::fs::read_to_string(ticket_path(&paths, "T-1"))
+            .unwrap()
+            .contains("\n<<<<<<< HEAD"));
+        // A conflict git left in the file is still named one.
+        let tp = ticket_path(&paths, "T-1");
+        let text = std::fs::read_to_string(&tp).unwrap();
+        write(&tp, &format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> topic\n"));
+        let again = load(&paths).unwrap();
+        assert!(again.board.tickets.is_empty());
+        let said = again.notices.iter().filter_map(|n| n.detail.clone()).collect::<String>();
+        assert!(said.contains("unresolved merge conflict at line 1"), "{said}");
         cleanup(&dir, &paths);
     }
 

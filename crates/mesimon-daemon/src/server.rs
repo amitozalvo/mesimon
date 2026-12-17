@@ -20057,7 +20057,7 @@ impl Daemon {
     fn archived_tickets(&self) -> Response {
         let tickets = self.board.archived_tickets();
         let prs = self.forge_items(tickets.iter().copied());
-        Response::Tickets { tickets: tickets.into_iter().cloned().collect(), prs }
+        Response::Tickets { tickets: tickets.into_iter().map(Ticket::for_client).collect(), prs }
     }
 
     /// `Command::ResolveTicketKeys` (T-1584): the archived tickets wearing

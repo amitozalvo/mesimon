@@ -358,6 +358,12 @@ fn mcp_call(call: &Value) -> Option<(&str, &Value)> {
 pub(super) fn tool_label(call: &Value) -> String {
     let args = &call["args"];
     let field = |k: &str| args[k].as_str().and_then(first_line);
+    // A raise is its tool's name (T-1884), never a summary of its arguments.
+    if let Some((tool, _)) =
+        mcp_call(call).filter(|(t, _)| mesimon_core::mesophon::is_raise_hand(t))
+    {
+        return tool.to_string();
+    }
     if let Some(summary) = field("toolSummary") {
         return summary.to_string();
     }

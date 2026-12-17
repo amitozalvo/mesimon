@@ -3207,6 +3207,18 @@ impl WorkCounts {
 }
 
 impl Ticket {
+    /// This ticket as a client is sent it, in the snapshot or the archive's
+    /// list: its hands without their detail (T-1884), which stays with the
+    /// daemon; the open hand reads it by `ReadHandText`, and `detail_bytes`
+    /// says there is one.
+    pub fn for_client(&self) -> Ticket {
+        let mut t = self.clone();
+        for h in t.open_hands.iter_mut().chain(t.closed_hands.iter_mut().map(|c| &mut c.hand)) {
+            h.details.drop_detail();
+        }
+        t
+    }
+
     pub fn work_notice(&self) -> Option<String> {
         if self.is_archived() {
             return None;
@@ -5256,18 +5268,7 @@ impl Board {
             .tickets
             .iter()
             .filter(|t| !t.is_archived() || archived[&t.id])
-            .map(|t| {
-                let mut t = t.clone();
-                // A hand's detail stays with the daemon (T-1884): the open
-                // hand reads it by `ReadHandText`, and `detail_bytes` says
-                // there is one.
-                for h in
-                    t.open_hands.iter_mut().chain(t.closed_hands.iter_mut().map(|c| &mut c.hand))
-                {
-                    h.details.drop_detail();
-                }
-                t
-            })
+            .map(Ticket::for_client)
             .collect();
         let board = Board {
             columns: self.columns.clone(),

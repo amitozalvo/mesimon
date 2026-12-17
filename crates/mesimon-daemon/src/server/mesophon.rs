@@ -879,6 +879,12 @@ impl Control {
         }
     }
     fn remember(&mut self, grant: BoardId, id: u64, reply: Reply) {
+        // A hand's words are no receipt (T-1884), as a transcript page is
+        // not: a read is asked again, and a body kept here would outlive
+        // the hand's next revision.
+        if matches!(reply, Reply::HandText { .. }) {
+            return;
+        }
         // A receipt whose outcome is still owed is kept (T-498, T-1315): a
         // start on its way, a prompt queued for the turn's end or waiting
         // for the pane, its send-now, a dialog's answer in flight. It is the
