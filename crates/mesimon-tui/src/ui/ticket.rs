@@ -1942,12 +1942,14 @@ fn draw_preview(
                     match beside.filter(|_| art_shift > 0) {
                         Some(cols) => {
                             let (own, _) = live::split_row(&shot.rows[i], cols);
-                            let art = shot
-                                .rows
-                                .get(i + art_shift)
-                                .map(|r| live::split_row(r, cols).1)
-                                .unwrap_or_default();
-                            let row = live::beside_row(own, art, cols);
+                            let (at, art) = shot.rows.get(i + art_shift).map_or_else(
+                                || (cols, live::Row::default()),
+                                |r| {
+                                    let (head, art) = live::split_row(r, cols);
+                                    (live::cells(&head.text), art)
+                                },
+                            );
+                            let row = live::beside_row(own, art, at);
                             raw.push(pane_line(theme, &ground, shot, &row, 1.0));
                         }
                         None => raw.push(pane_line(theme, &ground, shot, &shot.rows[i], 1.0)),

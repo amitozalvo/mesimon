@@ -39,8 +39,8 @@ use std::time::{Duration, Instant};
 
 use mesimon_daemon::agents::agy::spinner::{self, is_spinner as is_agy_spinner};
 use mesimon_daemon::agents::claude::composer::{
-    agy_active_items_end, agy_fullscreen_view, agy_panel_under, companion_box,
-    has_agy_composer_ending_at, is_agy_active_row, is_agy_placeholder, is_rule,
+    agy_active_items_end, agy_fullscreen_view, agy_panel_under, has_agy_composer_ending_at,
+    is_agy_active_row, is_agy_placeholder, is_rule, RULE_MIN,
 };
 use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
@@ -111,6 +111,9 @@ pub(crate) struct Shot {
     pub cursor: Option<(u16, u16)>,
     pub fg: Color,
     pub bg: Color,
+    /// A Claude Code session's pane (`Live::start`): the only screen read
+    /// for a companion beside its box (T-1874). False draws as before it.
+    pub claude: bool,
 }
 
 /// A visible cell background, including the default foreground exposed by
@@ -325,33 +328,51 @@ impl Shot {
         self.companion().map(|(.., cols)| cols)
     }
 
-    /// Claude Code's box beside its companion (`composer::companion_box`):
-    /// top rule, prompt row, bottom rule and the box's columns. Only where
-    /// the screen has no box by its rules alone (`ruled_prompt`), so a pane
-    /// with no companion reads as it always has.
+    /// Claude Code's box beside its companion (T-1874), as the crown's pane
+    /// drew it on 2.1.347: the cursor on a `❯` (or `!`) row at the edge,
+    /// over it and under it a `companion_rule` of one width. Its top rule,
+    /// prompt row, bottom rule and the box's columns. Only on a Claude pane
+    /// (`claude`) and only where its rules alone find no box
+    /// (`ruled_prompt`); any other screen reads as it always has.
     fn companion(&self) -> Option<(usize, usize, usize, usize)> {
-        if self.ruled_prompt().is_some() {
+        if !self.claude || self.ruled_prompt().is_some() {
             return None;
         }
-        companion_box(&self.rows)
+        let p = usize::from(self.cursor?.1);
+        let text = &self.rows.get(p)?.text;
+        if p == 0 || !text.starts_with(['❯', '!']) {
+            return None;
+        }
+        let cols = companion_rule(&self.rows[p - 1].text)?;
+        let bottom = (p + 1..(p + BOX_REACH).min(self.rows.len())).find(|&j| {
+            let t = &self.rows[j].text;
+            is_rule(t) || companion_rule(t).is_some()
+        })?;
+        (companion_rule(&self.rows[bottom].text) == Some(cols)).then_some((p - 1, p, bottom, cols))
     }
 
-    /// The column the companion's art ends at, beside a box of `cols`
-    /// columns: the widest row from the one over the box down, of those
-    /// wider than the box.
+    /// The column the companion's art ends at on the box's own rows,
+    /// beside a box of `cols` columns. The rows over and under the box are
+    /// drawn as the pane has them whatever stands there.
     pub(crate) fn art_edge(&self, cols: usize) -> usize {
-        let from = self.companion().map_or(0, |(top, ..)| top.saturating_sub(1));
-        self.rows[from..].iter().map(|r| r.text.width()).filter(|&w| w > cols).max().unwrap_or(0)
+        let Some((top, _, bottom, _)) = self.companion() else { return 0 };
+        self.rows[top..=bottom]
+            .iter()
+            .map(|r| cells(&r.text))
+            .filter(|&w| w > cols)
+            .max()
+            .unwrap_or(0)
     }
 
-    /// The screen without the companion's art (`art_edge`): from the row
-    /// over the box down, each row cut to the box's `cols` columns. Its box
-    /// is then read by its rules (`ruled_prompt`), as one with no companion.
+    /// The screen without the companion's art on the box's own rows, cut
+    /// to its `cols` columns: its box is then read by its rules
+    /// (`ruled_prompt`), as one with no companion.
     pub(crate) fn without_art(&self, cols: usize) -> Shot {
-        let from = self.companion().map_or(0, |(top, ..)| top.saturating_sub(1));
         let mut shot = self.clone();
-        for row in &mut shot.rows[from..] {
-            *row = split_row(row, cols).0;
+        if let Some((top, _, bottom, _)) = self.companion() {
+            for row in &mut shot.rows[top..=bottom] {
+                *row = split_row(row, cols).0;
+            }
         }
         shot
     }
@@ -450,7 +471,8 @@ impl Shot {
         let own = |row: &Row, f: &dyn Fn(&Row) -> Row| match beside {
             Some(cols) => {
                 let (own, art) = split_row(row, cols);
-                beside_row(f(&own), art, cols)
+                let at = cells(&own.text);
+                beside_row(f(&own), art, at)
             }
             None => f(row),
         };
@@ -1016,7 +1038,13 @@ fn nameless(row: &Row) -> Row {
     Row { runs, text }
 }
 
-/// `text` cut to its first `cols` columns.
+/// The cells `text` takes, one scalar at a time: the one measure the
+/// companion's split uses on both sides (T-1874).
+pub(crate) fn cells(text: &str) -> usize {
+    text.chars().map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)).sum()
+}
+
+/// `text` cut to its first `cols` cells (`cells`).
 pub(crate) fn within(text: &str, cols: usize) -> &str {
     let mut used = 0;
     for (i, c) in text.char_indices() {
@@ -1028,16 +1056,32 @@ pub(crate) fn within(text: &str, cols: usize) -> &str {
     text
 }
 
-/// `row` split at column `cols`: its first `cols` columns and the rest,
-/// each run in its own style.
+/// A box rule with Claude Code's companion past it (T-1874), as 2.1.347
+/// draws it: from the row's first column `RULE_MIN` or more `─` and nothing
+/// else of the rule, two spaces or more, then art with no `─` and no gap of
+/// two spaces in it. The rule's cells; `None` for any other row.
+fn companion_rule(text: &str) -> Option<usize> {
+    let text = text.trim_end();
+    let run = text.chars().take_while(|&c| c == '─').count();
+    let rest = &text[run * '─'.len_utf8()..];
+    let art = rest.trim_start_matches(' ');
+    let ok = run >= RULE_MIN
+        && rest.len() - art.len() >= 2
+        && !art.is_empty()
+        && !art.contains('─')
+        && !art.contains("  ");
+    ok.then_some(run)
+}
+
+/// `row` split at cell `cols` (`cells`): its first `cols` cells and the
+/// rest, each run in its own style, in order. A run cut short ends the
+/// head, even where a two-cell glyph leaves a cell of it unused.
 pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
     let (mut head, mut tail) = (Row::default(), Row::default());
     let mut left = cols;
     for (text, style) in &row.runs {
         let cut = within(text, left);
-        // A run cut short ends the head, even where a two-cell glyph leaves
-        // a column of it unused: the rest is the tail, in order.
-        left = if cut.len() < text.len() { 0 } else { left - cut.width() };
+        left = if cut.len() < text.len() { 0 } else { left.saturating_sub(cells(cut)) };
         for (part, out) in [(cut, &mut head), (&text[cut.len()..], &mut tail)] {
             if !part.is_empty() {
                 out.text.push_str(part);
@@ -1048,20 +1092,19 @@ pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
     (head, tail)
 }
 
-/// `own` to `cols` columns, padded with spaces in its last style, then
-/// `art`: a row with a companion's cells set back at the column they
-/// stood at (T-1874).
-pub(crate) fn beside_row(own: Row, art: Row, cols: usize) -> Row {
+/// `own` padded with spaces in its last style to cell `at`, then `art`: a
+/// row with a companion's cells set back at the cell they stood at
+/// (T-1874), the width of the head `split_row` cut them from.
+pub(crate) fn beside_row(own: Row, art: Row, at: usize) -> Row {
     if art.text.is_empty() {
         return own;
     }
     let mut out = own;
-    let used = out.text.width();
-    if used < cols {
+    let pad = at.saturating_sub(cells(&out.text));
+    if pad > 0 {
         let style = out.runs.last().map_or_else(Style::default, |r| r.1);
-        let pad = " ".repeat(cols - used);
-        out.text.push_str(&pad);
-        out.runs.push((pad, style));
+        out.text.push_str(&" ".repeat(pad));
+        out.runs.push((" ".repeat(pad), style));
     }
     out.text.push_str(&art.text);
     out.runs.extend(art.runs);
@@ -1399,6 +1442,8 @@ pub(crate) struct Live {
     wished: Cell<Option<(u16, u16)>>,
     reader: Option<std::thread::JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
+    /// A Claude Code session's pane: each capture says so (`Shot::claude`).
+    claude: bool,
 }
 
 impl Live {
@@ -1414,6 +1459,7 @@ impl Live {
         sid16: String,
         size: Option<(u16, u16)>,
         seed: Option<Rc<Shot>>,
+        claude: bool,
     ) -> Self {
         let (tx, rx) = channel();
         let (ask_tx, ask_rx) = channel::<Ask>();
@@ -1431,6 +1477,7 @@ impl Live {
             wished: Cell::new(size),
             reader: Some(reader),
             cancelled,
+            claude,
         }
     }
 
@@ -1469,6 +1516,7 @@ impl Live {
             wished: Cell::new(None),
             reader: None,
             cancelled: Arc::new(AtomicBool::new(false)),
+            claude: false,
         }
     }
 
@@ -1494,7 +1542,8 @@ impl Live {
         changed
     }
 
-    pub(crate) fn update_shot(&mut self, shot: Shot) {
+    pub(crate) fn update_shot(&mut self, mut shot: Shot) {
+        shot.claude |= self.claude;
         let previous =
             self.redrawing.take().or_else(|| self.shot.take().map(|s| (s, Instant::now())));
         self.redrawing = previous.filter(|(old, _)| shot.agy_redraw_of(old));
@@ -1784,7 +1833,7 @@ fn parse_capture(out: &str) -> Option<Shot> {
     if rows.len() < lines {
         rows.resize(lines, Row::default());
     }
-    Some(Shot { rows, cols, cursor, fg: pane_colour(fg), bg: pane_colour(bg) })
+    Some(Shot { rows, cols, cursor, fg: pane_colour(fg), bg: pane_colour(bg), claude: false })
 }
 
 /// Size the pane's window to the zone — never while a client is attached
@@ -1829,6 +1878,24 @@ mod tests {
         assert_eq!(head.text, "─────────");
         assert_eq!(tail.text, "🐉   art");
         assert_eq!(format!("{}{}", head.text, tail.text), row.text);
+        // Round 2, Astra's third input: glyphs whose cells their scalars
+        // count differently from the string (`❤` and its presentation
+        // selector; a joined emoji), on the split column, in a row built
+        // as it stands (`parse` scrubs the selector). One measure on both
+        // sides: no overflow, order kept.
+        for glyph in ["❤\u{fe0f}", "\u{1F469}\u{200D}\u{1F4BB}"] {
+            let first = format!("{}{glyph}", "a".repeat(40));
+            let red = Style::default().fg(Color::Red);
+            let row = Row {
+                runs: vec![(first.clone(), red), ("   art".into(), Style::default())],
+                text: format!("{first}   art"),
+            };
+            let (head, tail) = split_row(&row, 41);
+            assert_eq!(format!("{}{}", head.text, tail.text), row.text, "{glyph:?}");
+            assert!(tail.text.ends_with("   art"), "{glyph:?}: {head:?} {tail:?}");
+            let at = cells(&head.text);
+            assert_eq!(beside_row(head, tail, at).text, row.text, "{glyph:?}");
+        }
     }
     use super::*;
 
@@ -2473,8 +2540,14 @@ mod tests {
         assert!(tmux(&sock, &["new-session", "-d", "-s", "keep", "sleep 30"]).is_some());
         assert!(up(script).is_some(), "tmux starts");
         std::thread::sleep(Duration::from_millis(300));
-        let mut live =
-            Live::start(sock.clone(), uuid::Uuid::nil(), "wakeprobe".into(), Some((60, 20)), None);
+        let mut live = Live::start(
+            sock.clone(),
+            uuid::Uuid::nil(),
+            "wakeprobe".into(),
+            Some((60, 20)),
+            None,
+            false,
+        );
         let at = |live: &mut Live, cols: u16, secs: u64| {
             let deadline = Instant::now() + Duration::from_secs(secs);
             while Instant::now() < deadline {
@@ -2519,8 +2592,14 @@ mod tests {
             tmux(&sock, &["new-session", "-d", "-s", "fitprobe", "-x", "140", "-y", "41", script]);
         assert!(up.is_some(), "tmux starts");
         std::thread::sleep(Duration::from_millis(300));
-        let mut live =
-            Live::start(sock.clone(), uuid::Uuid::nil(), "fitprobe".into(), Some((60, 20)), None);
+        let mut live = Live::start(
+            sock.clone(),
+            uuid::Uuid::nil(),
+            "fitprobe".into(),
+            Some((60, 20)),
+            None,
+            false,
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         while live.shot.is_none() && Instant::now() < deadline {
             live.poll();

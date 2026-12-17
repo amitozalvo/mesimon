@@ -246,7 +246,8 @@ fn the_pane_fallback_fills_painted_and_empty_rows() {
         " ".repeat(88),
     );
     for bg in [Color::Rgb(39, 56, 73), Color::Indexed(31), Color::Reset] {
-        let shot = Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None };
+        let shot =
+            Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None, claude: false };
         app.live = Some(Live::fixed(uuid_n(31), shot));
         for style in SCENES {
             app.seed_pref(|p| p.agent_screen = style);
@@ -479,7 +480,14 @@ fn typed_ask_uses_the_live_pane_colour_pair() {
         app.theme = Theme::new(flavor, Profile::TrueColor);
         app.live = Some(Live::fixed(
             uuid_n(31),
-            Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg },
+            Shot {
+                rows: crate::live::parse(&raw),
+                cols: 78,
+                cursor: Some((2, 1)),
+                fg,
+                bg,
+                claude: false,
+            },
         ));
         for style in SCENES {
             app.seed_pref(|p| p.agent_screen = style);
@@ -523,7 +531,14 @@ fn typed_ask_uses_the_sampled_background_over_a_painted_placeholder() {
     let dark = Color::Rgb(39, 56, 73);
     let words = "Winter proof";
     for (fg, bg) in [(white, dark), (Color::Reset, Color::Reset)] {
-        let shot = Shot { rows: crate::live::parse(&raw), cols: 78, cursor: Some((2, 1)), fg, bg };
+        let shot = Shot {
+            rows: crate::live::parse(&raw),
+            cols: 78,
+            cursor: Some((2, 1)),
+            fg,
+            bg,
+            claude: false,
+        };
         app.live = Some(Live::fixed(uuid_n(31), shot.clone()));
         for style in SCENES {
             app.seed_pref(|p| p.agent_screen = style);
@@ -598,6 +613,7 @@ fn pane_default_and_draft_are_visible_on_the_same_ansi_black_ground() {
             cursor: Some((2, 1)),
             fg: Color::Black,
             bg: Color::Rgb(255, 255, 255),
+            claude: false,
         },
     ));
     ask_field_on(&mut app, ulid_n(3), "Local draft", false, false);
@@ -646,6 +662,7 @@ fn pane_default_and_draft_ink_follow_the_sample_across_theme_polarities() {
                 cols: 78,
                 fg,
                 bg: Color::Reset,
+                claude: false,
             },
         ));
         ask_field_on(&mut app, ulid_n(3), "Local draft", false, false);
@@ -694,6 +711,7 @@ fn reverse_input_keeps_the_controls_chips_and_whole_draft_on_their_grounds() {
                 cols: 78,
                 fg,
                 bg: Color::Reset,
+                claude: false,
             },
         ));
         let closed = cells(&app, 120, 30);
@@ -852,7 +870,14 @@ fn none_puts_the_pane_on_the_page_ground_and_ink() {
         for (fg, bg) in
             [(Color::Rgb(238, 238, 238), Color::Rgb(72, 39, 24)), (Color::Reset, Color::Reset)]
         {
-            let shot = Shot { rows: crate::live::parse(&raw), cols: 88, fg, bg, cursor: None };
+            let shot = Shot {
+                rows: crate::live::parse(&raw),
+                cols: 88,
+                fg,
+                bg,
+                cursor: None,
+                claude: false,
+            };
             app.live = Some(Live::fixed(uuid_n(31), shot));
             app.seed_pref(|p| p.agent_screen = AgentScreen::Horizon);
             let _ = cells(&app, 120, 30);
@@ -941,7 +966,14 @@ fn none_keeps_authored_pane_ink_readable_on_every_page() {
             let shot = {
                 // The live window starts under the pane's first row.
                 let text = format!("pane top\n{}", raw.join("\n"));
-                Shot { rows: crate::live::parse(&text), cols: 88, fg, bg, cursor: None }
+                Shot {
+                    rows: crate::live::parse(&text),
+                    cols: 88,
+                    fg,
+                    bg,
+                    cursor: None,
+                    claude: false,
+                }
             };
             app.live = Some(Live::fixed(uuid_n(31), shot));
             // Ansi8 and Mono paint no page: the pane stays on the terminal's.

@@ -14,6 +14,7 @@ fn buddy_shot() -> crate::live::Shot {
         rows: crate::live::parse(PANE.trim_end_matches('\n')),
         cols: 151,
         cursor: Some((2, PROMPT)),
+        claude: true,
         ..Default::default()
     }
 }
@@ -141,8 +142,10 @@ fn a_growing_field_or_a_tall_queue_leaves_the_duck_whole() {
 }
 
 /// Round 1, blocker 2: a zone wider than the box but narrower than the art
-/// (177 and 181 columns: 140 and 144 for the pane) draws no art and closes
-/// the box to one rule across the pane, as with no room at all.
+/// (177 and 181 columns: 140 and 144 for the pane) closes the box to one
+/// rule across the pane, as with no room at all: the art of the box's own
+/// rows goes with them. The rows over and under the box are drawn as the
+/// pane has them, as before the companion (round 2).
 #[test]
 fn a_zone_narrower_than_the_art_closes_the_box_to_one_rule() {
     let (mut app, path) = app_live("tlive-buddy-tight", false);
@@ -153,7 +156,8 @@ fn a_zone_narrower_than_the_art_closes_the_box_to_one_rule() {
             lines.iter().filter(|l| l.trim_start().starts_with("--")).collect();
         assert_eq!(rules.len(), 1, "{w}: {lines:#?}");
         assert!(rules[0].trim().width() > 137, "{w}: across the pane: {lines:#?}");
-        for part in ["[__", "<(◉", "._>", "`--", "duc"] {
+        assert!(!rules[0].contains('_'), "{w}: {lines:#?}");
+        for part in ["<(◉", "._>"] {
             assert!(!lines.iter().any(|l| l.contains(part)), "{w}: {part}: {lines:#?}");
         }
         let at = lines.iter().position(|l| l.trim_start().starts_with("--")).unwrap();
@@ -181,6 +185,7 @@ fn duck_pane(cols: usize, mode: &str) -> crate::live::Shot {
         rows: crate::live::parse(&rows.join("\n")),
         cols: (cols + 14) as u16,
         cursor: Some((2, 4)),
+        claude: true,
         ..Default::default()
     }
 }
@@ -212,6 +217,7 @@ fn a_pane_without_a_companion_reads_its_box_as_before() {
         rows: crate::live::parse(&text),
         cols: 80,
         cursor: Some(cursor),
+        claude: true,
         ..Default::default()
     };
     let s = shot(format!("⏺ Done.\n{named}\n❯ held seat\n{rule}\n  ? for shortcuts"), (11, 2));
@@ -222,4 +228,54 @@ fn a_pane_without_a_companion_reads_its_box_as_before() {
     assert_eq!((s.box_rows(), s.beside_box()), (Some((1, 4)), None));
     let words = format!("Explain this header: {} Total: 42", "─".repeat(10));
     assert_eq!(s.box_text(), Some(words));
+}
+
+/// Round 2: only a Claude pane is read for a companion. The captured duck
+/// on a pane of another provider reads as it always has.
+#[test]
+fn only_a_claude_pane_is_read_for_a_companion() {
+    let shot = crate::live::Shot { claude: false, ..buddy_shot() };
+    assert_eq!((shot.beside_box(), shot.box_rows()), (None, Some((5, 5))));
+}
+
+/// Round 2, Astra's first input: a pasted table whose separators are
+/// labelled rules round a `!` row is no box beside a companion. On Codex
+/// the prompt the cursor is on is still the box; on Claude, with the
+/// cursor hidden or on that prompt, the box is what it always was.
+#[test]
+fn a_pasted_table_is_no_companions_box() {
+    let sep = "─".repeat(12);
+    let table = format!("{sep} Q1  Q2 ──  Before\n!\n{sep} Q1  Q2 ──  After");
+    let shot = |text: String, cursor, claude| crate::live::Shot {
+        rows: crate::live::parse(&text),
+        cols: 80,
+        cursor,
+        claude,
+        ..Default::default()
+    };
+    let codex = shot(format!("{table}\n\n› my real draft"), Some((2, 4)), false);
+    assert_eq!(codex.box_rows(), Some((4, 4)));
+    for cursor in [None, Some((1, 1))] {
+        let claude = shot(table.clone(), cursor, true);
+        let main = shot(table.clone(), cursor, false);
+        assert_eq!(claude.beside_box(), None, "{cursor:?}");
+        assert_eq!(claude.box_rows(), main.box_rows(), "{cursor:?}");
+    }
+}
+
+/// Round 2, Astra's fourth input: a status row with words past the box's
+/// columns (141 spaces, `BUILD OK!!`) under the captured duck, in a zone of
+/// 150 cells. The duck fits and is drawn whole; the row is drawn as the
+/// pane has it, to the zone's edge.
+#[test]
+fn a_status_row_past_the_box_keeps_its_words_and_the_duck() {
+    let (mut app, path) = app_live("tlive-buddy-status", false);
+    let mut shot = buddy_shot();
+    shot.rows.push(crate::live::parse(&format!("{}BUILD OK!!", " ".repeat(141))).remove(0));
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+    let lines = render(&app, 187, 40);
+    assert_whole_duck(&lines, "a status row past the box");
+    let row = lines.iter().find(|l| l.contains("BUILD OK")).unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(column(row, "BUILD OK!"), Some(142), "{row:?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }

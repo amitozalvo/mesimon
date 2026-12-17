@@ -63485,62 +63485,59 @@ at 151 columns: the duck stands at the composer's right, so **both box rules sto
 footer, its name (` duck `) on the mode row, its inner spaces no-break ones.
 
 **Cause.** `composer::is_rule` takes a rule to be `─` to the line's end (or a name and `─`). With the
-duck past them neither rule was a rule. The page then took the `❯` row for Codex's lone prompt and
-framed it with page rules: three rules stacked where the closed box is one, the duck's middle rows
-gone. The daemon read the same box as `Composer::Absent` (BOX_UNKNOWN refusals, COMPOSER_UNREAD,
-the crown wake's box read, Mesophon's plan-outcome `composer_drawn`).
+duck past them neither rule is a rule. The page took the `❯` row for Codex's lone prompt and framed it
+with page rules: three rules stacked where the closed box is one, the duck's middle rows gone. The
+daemon reads the same box as `Composer::Absent`: on a pane with a companion the board cannot type
+into it or settle its words (BOX_UNKNOWN refusals, COMPOSER_UNREAD, the crown wake's box read).
 
-**What changed.** A pane with no companion reads and draws exactly as before: `is_rule`, `cut_hints`
-and `nameless` are untouched, and the companion is read only where the rules alone find no box.
-- `composer::companion_rule` / `companion_box`: a `❯`/`!` row under a rule and over another, both
-  starting at the row's first column, both ending at one column with art past them (two spaces on,
-  art neither starting nor ending in `─`). A draft is never wider than the box and a session's name
-  ends in `─`, so neither can make that pair. `locate` and the TUI's `Shot` try their own rules first
-  and this only after (Claude's shape only, never agy's); the box's rows are then cut at the box's
-  columns, `within` by cells.
-- Ticket page, closed: with all the art within the zone (`Shot::art_edge`) the box keeps its rows,
-  its rule at the box's width and each row's art after it (`companion_rows`). A queue taller than the
-  box takes the art of the rows under it, and the rows under the box are drawn lower with the art of
-  their new place, so the duck stays anchored to the top rule. With art past the zone (a capture
-  before a fit, 177 or 181 columns on the 151 capture) its cells go (`without_art`) and the box is
-  read by its rules: one rule across the pane.
-- Open: a field that grows moves only the box's columns down; the art stays. The field ends at the
-  box's right edge.
-- Under the box, `for_page` cuts hints from the box's own columns only and sets the art back at its
-  column (`beside_row`): the name stays under the duck with any gap before it.
-- `split_row`: a run cut short ends the head, so a two-cell glyph on the split column keeps order.
-- The scripted agent draws the duck with `companion = true` (`walk-buddy`), and clears its old foot
-  on a resize (its composer used to stay in the log after a fit).
+**The daemon's read was cut from this ticket.** Two review rounds (T-1543, T-1493) each found a way
+for a companion read in `composer.rs` to call a person's draft empty or certify a cut draft: the
+daemon types into panes, settles deliveries and clears drafts on that read. On the second HOLD the
+crown cut scope to the drawing: `composer.rs` is main's, byte for byte, and the daemon half is its
+own planned ticket with both reviews. Until it lands a pane showing a companion reads as having no
+box; the walk's scripted pane shows its duck only once its part has played for that reason.
 
-**Round 1 (review HOLD).** The first cut widened `is_rule` (two-space names and `──────────  Total:
-42` draft lines broke), shifted right-hand columns in every provider's footers in `cut_hints` (Codex's
-warning count, agy's mode), gated the page on the rule's width instead of the art's, and cut the duck
-with blank rows under a growing field or a tall queue. All four are reverted or fixed above, each
-pinned by a test that failed at 332fc1ac.
+**What changed, the TUI only.** A pane that is not Claude's, and a Claude pane with no companion,
+read and draw exactly as before: `is_rule`, `cut_hints` and `nameless` are untouched.
+- `Shot::claude` (stamped by `Live::start` from the session's kind, false by default) gates every
+  companion path. `Shot::companion` reads only the captured layout: the cursor on a `❯`/`!` row at
+  the edge, the row over it and a row under it within reach each a plain run of `─` from the first
+  column (no name), the same width, two spaces or more, then art with no `─` and no two-space gap
+  (`companion_rule`); and only where the rules alone find no box. A labelled table rule, a draft, a
+  footer, a hidden or elsewhere cursor: no companion, read as main.
+- Closed, with the art of the box's own rows within the zone (`art_edge`), the box keeps its rows,
+  its rule at the box's width and the art after each row (`companion_rows`). A queue taller than the
+  box takes the art of the rows under it and those rows draw lower with the art of their new place.
+  Where the box rows' art is past the zone, only those rows lose it (`without_art`) and the box is
+  one rule across the pane; rows over and under the box are always drawn as the pane has them, so a
+  status row past the box keeps its words and does not remove the duck.
+- Open: a growing field moves only the box's columns down; the art stays. The field ends at the box.
+- Under the box hints are cut from the box's own columns, the art set back at its cell
+  (`beside_row`). Every split is measured one way, scalar cells on both sides (`cells`), and every
+  subtraction saturates: a selector or joined emoji on the split column neither traps nor shifts.
+- The scripted agent draws the duck after its part (`walk-buddy`) and clears its old foot on resize.
 
-**Still wrong, as on main.** These read or draw no worse than before the change: a companion whose
-art leaves either rule bare (a draft of six rows, art only on the prompt row, a one-space margin, a
-bubble over the top rule alone or led by `─`, wide art with one space) reads by the rules alone, so
-the box is `Absent` or its art leaks into the words; a pane under 22 columns has rules under
-`RULE_MIN`; a one-row draft with the cursor at Home reads as a placeholder; a bubble two rows over
-the box falls in the fade. New and only beside a companion: in the moment after a widen, before
-Claude Code redraws, a draft past the old box's columns is read cut.
+**Rounds.** Round 1 widened `is_rule`, shifted every provider's footers in `cut_hints`, gated the
+page on the rule instead of the art, and cut the duck with blank rows. Round 2's read accepted a
+labelled table round `!` (also on Codex, ahead of the cursor's prompt), cut drafts and certified
+them in the daemon, overflowed on a selector glyph, and removed the duck and a status row's words
+for one wide footer row. Each TUI input has a test that fails at the revision it was found on.
 
-**Not changed.** Mesophon's terminal tab draws the screen as text at the pane's width (`detail.js`;
-`RULE` takes whole-line rules only), so it draws the duck as the pane does. No new glyph is drawn by
-the page: the duck's `◉ ´` are the pane's own cells, so no own-terminal screenshot is owed.
-Unverified: whether Claude Code keeps the companion on a narrow pane; no fresh session hatched one.
+**Still wrong, as on main.** A companion the captured layout does not describe (a named session, a
+bubble on a rule row, art leaving a rule bare, a one-space margin, the cursor off the prompt, under
+22 columns) draws as before the change: three rules or art in the box. Mesophon's terminal tab draws
+the screen as text at the pane's width (`detail.js`), so it draws the duck as the pane does. No new
+glyph is drawn by the page, so no own-terminal screenshot is owed. Unverified: whether Claude Code
+keeps the companion on a narrow pane.
 
-**Refuted.** Dropping the companion from the page as agent chrome: the brief asks it drawn as the
-pane has it. Collapsing the closed box to one rule with the art beside it: three of the duck's rows
-are on the box's rows. Widening `is_rule` itself (the first cut): every other reader of rules
-changes with it.
+**Refuted.** Dropping the companion from the page as chrome: the brief asks it drawn. Collapsing the
+closed box to one rule beside the art: three of the duck's rows are box rows. Widening `is_rule`
+(round 0) or any shared rule reader: every other reader changes with it.
 
-**Checks.** `ui::tests::companion` (the capture, `testdata/panes/claude_buddy_151.ansi`, and
-`duck_pane`): the closed and open box at 188×40, one rule at 120, 177 and 181, the duck whole under a
-two-line field and a three-row queue, the name's column at 55 columns, a no-companion box with a
-two-space name and a `─` draft line; `live::tests` (Codex's and agy's footers as on main, the
-wide-glyph split); composer `a_box_beside_the_companion_is_read_without_it`,
-`a_pane_without_a_companion_reads_as_before`. `cargo ut` green;
-`crown_e2e::the_crown_wake_waits_for_a_person_at_the_crown_s_box` green; `testboard_test.py` green.
+**Checks.** `ui::tests::companion` (the capture `testdata/panes/claude_buddy_151.ansi` and
+`duck_pane`): closed and open at 188×40; one rule at 120, 177 and 181; the duck whole under a
+two-line field and a three-row queue; the name's column at 55; a no-companion Claude box with a
+two-space name and a `─` draft line; the duck on a non-Claude pane; the labelled table on Claude and
+Codex; a status row past the box. `live::tests`: Codex's and agy's footers as on main, the split on
+a wide, a selector and a joined glyph. `cargo ut` green with no reruns; `testboard_test.py` green.
 Walk on `ci/demo/testboard walk-buddy` at 120×40, 177×40, 188×40 and 80×24.

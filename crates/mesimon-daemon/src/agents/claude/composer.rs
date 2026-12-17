@@ -36,7 +36,6 @@
 
 use mesimon_backend_tmux::InputScreen;
 use mesimon_core::text::squeeze;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// What the screen shows of the composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,9 +70,6 @@ const RULE: char = '─';
 /// The shortest run of `─` read as a rule. Claude draws it across the pane,
 /// so anything this short is something else.
 pub const RULE_MIN: usize = 8;
-/// How far below a box's prompt row its bottom rule is looked for beside a
-/// companion (T-1874): the typed words wrap inside the box.
-const BOX_REACH: usize = 12;
 
 /// agy 1.5.17's empty-composer mode placeholders (`PromptModel.View`),
 /// which `truncateToWidth` clips on narrow panes.
@@ -300,7 +296,7 @@ fn composer_top(lines: &[String]) -> Option<usize> {
 struct Located<'a> {
     row: usize,
     rest: &'a str,
-    wrapped: Vec<&'a str>,
+    wrapped: &'a [String],
     indent: usize,
 }
 
@@ -327,7 +323,7 @@ pub fn has_agy_composer_ending_at<S: AsRef<str>>(lines: &[S], rule_row: usize) -
 /// The bottom-most `❯` (or, in bash mode, `!`) row with a rule directly
 /// above it and a rule somewhere below it; for an exact shape, a bottom rule
 /// as long as the top one.
-fn locate<'a>(lines: &'a [String], shape: Shape) -> Option<Located<'a>> {
+fn locate(lines: &[String], shape: Shape) -> Option<Located<'_>> {
     for (row, line) in lines.iter().enumerate().rev() {
         let body = line.trim_start();
         let Some(rest) = body.strip_prefix(shape.prompts) else {
@@ -348,22 +344,9 @@ fn locate<'a>(lines: &'a [String], shape: Shape) -> Option<Located<'a>> {
                 continue;
             }
         }
-        let wrapped = wrapped.iter().map(String::as_str).collect();
         return Some(Located { row, rest, wrapped, indent: line.len() - body.len() });
     }
-    // No box as above: Claude Code's beside its companion, the art no
-    // input (T-1874).
-    if shape.exact {
-        return None;
-    }
-    let (_, row, bottom, cols) = companion_box(lines)?;
-    let line = &lines[row];
-    let body = line.trim_start();
-    let indent = line.len() - body.len();
-    let rest = body.strip_prefix(shape.prompts)?;
-    let rest = within(rest, cols.saturating_sub(line[..indent].width() + 1));
-    let wrapped = lines[row + 1..bottom].iter().map(|l| within(l, cols)).collect();
-    Some(Located { row, rest, wrapped, indent })
+    None
 }
 
 /// A composer rule: a run of at least `RULE_MIN` `─`, spaces trimmed. The
@@ -387,59 +370,6 @@ pub fn is_rule(line: &str) -> bool {
         && name.starts_with(' ')
         && name.ends_with(' ')
         && !name.trim().is_empty()
-}
-
-/// A box rule with Claude Code's companion past it (`/buddy`, T-1874,
-/// 2.1.347): from the row's first column a rule (`is_rule`, a name and
-/// all), then two spaces or more, then art that neither starts nor ends
-/// with `─`. The columns the rule spans; `None` for any other row,
-/// a rule to the edge included.
-pub fn companion_rule(line: &str) -> Option<usize> {
-    let line = line.trim_end();
-    if !line.starts_with(RULE) {
-        return None;
-    }
-    // The art is what follows the row's last gap of two spaces or more.
-    let gap = line.rfind("  ")?;
-    let own = line[..gap].trim_end_matches(' ');
-    let art = &line[gap + 2..];
-    if art.is_empty() || art.starts_with([RULE, ' ']) || art.ends_with(RULE) || !is_rule(own) {
-        return None;
-    }
-    // A name set off by one space, so a rule ending in `─` alone.
-    own.ends_with(RULE).then(|| own.width())
-}
-
-/// Claude Code's box beside its companion (T-1874): a `❯` (or `!`) row
-/// under a `companion_rule` and over another of the same width within
-/// `BOX_REACH`, the art past both. Its top rule, prompt row, bottom rule
-/// and the box's columns. Only both rules ending at one column with art
-/// past them is read as a companion: a draft is never wider than the box
-/// and a session's name ends in `─`.
-pub fn companion_box<S: AsRef<str>>(lines: &[S]) -> Option<(usize, usize, usize, usize)> {
-    (1..lines.len()).rev().find_map(|p| {
-        let row = lines[p].as_ref().trim_start();
-        if !row.starts_with([PROMPT, SHELL]) {
-            return None;
-        }
-        let cols = companion_rule(lines[p - 1].as_ref())?;
-        let bottom = (p + 1..(p + BOX_REACH).min(lines.len()))
-            .find(|&j| companion_rule(lines[j].as_ref()) == Some(cols))?;
-        Some((p - 1, p, bottom, cols))
-    })
-}
-
-/// `line` cut to its first `cols` columns: a box row without the companion
-/// beside the box (`companion_box`).
-fn within(line: &str, cols: usize) -> &str {
-    let mut used = 0;
-    for (i, c) in line.char_indices() {
-        used += c.width().unwrap_or(0);
-        if used > cols {
-            return &line[..i];
-        }
-    }
-    line
 }
 
 /// Read the composer off a captured screen: the bottom-most `❯` (or, in
@@ -594,7 +524,7 @@ fn held_as(shape: Shape, screen: &InputScreen) -> Option<String> {
     if classify_as(shape, screen, &b) != Composer::Holding {
         return None;
     }
-    Some(std::iter::once(b.rest).chain(b.wrapped.iter().copied()).map(squeeze).collect())
+    Some(std::iter::once(b.rest).chain(b.wrapped.iter().map(String::as_str)).map(squeeze).collect())
 }
 
 #[cfg(test)]
@@ -784,71 +714,6 @@ mod tests {
         ] {
             assert!(!is_rule(&not), "{not}");
         }
-    }
-
-    /// T-1874: Claude Code's companion (`/buddy`, 2.1.347, the crown's pane
-    /// at 151 columns) stands at the box's right, the rules stopping short
-    /// with its art past them, its inner spaces no-break ones. The box is
-    /// read as any other's, the duck no words in it.
-    fn buddy_pane(input: &str) -> String {
-        let rule = "─".repeat(137);
-        let prompt = format!("❯\u{a0}{input}");
-        let pad = " ".repeat(140usize.saturating_sub(prompt.chars().count()));
-        format!(
-            "{}[___]\n{rule}     __\n{prompt}{pad}<(◉\u{a0})___\n{rule}    (\u{a0}\u{a0}._>\n  ⏵⏵ auto mode on{}\u{a0}duck\u{a0}",
-            " ".repeat(145),
-            " ".repeat(120),
-        )
-    }
-
-    #[test]
-    fn a_box_beside_the_companion_is_read_without_it() {
-        let rule = "─".repeat(137);
-        assert_eq!(companion_rule(&format!("{rule}     __")), Some(137));
-        assert_eq!(companion_rule(&format!("{rule} foo  bar ──   __")), Some(149));
-        assert_eq!(read(&screen(&buddy_pane(""), Some((2, 2)))), Composer::Empty);
-        let placeholder = screen(&buddy_pane("Summarise what changed today"), Some((2, 2)));
-        assert_eq!(read(&placeholder), Composer::Empty);
-        let typed = screen(&buddy_pane("held seat"), Some((11, 2)));
-        assert_eq!(read(&typed), Composer::Holding);
-        assert!(holds_only(&typed, "held seat"));
-        // No companion rule: a rule to the edge, art starting or ending in
-        // `─`, a name that does not end in `─`, a row not at the edge.
-        for not in [
-            rule.clone(),
-            format!("{rule}  ─"),
-            format!("{rule}  ──── x"),
-            format!("{rule}  x ─"),
-            format!("{rule} x   __"),
-            format!("  {rule}   __"),
-        ] {
-            assert_eq!(companion_rule(&not), None, "{not}");
-        }
-    }
-
-    /// T-1874 round 1: a pane with no companion reads as before the
-    /// companion read. A session named with two spaces is still a named
-    /// session's box (`claude -n 'foo  bar'`), and a draft line of `─`, two
-    /// spaces and words neither closes the box nor cuts the draft.
-    #[test]
-    fn a_pane_without_a_companion_reads_as_before() {
-        let named = format!("{} foo  bar ─", "─".repeat(70));
-        let box_of = |top: &str, input: &str| format!("{top}\n❯ {input}\n{RULE_ROW}");
-        assert_eq!(read(&screen(&box_of(&named, ""), None)), Composer::Empty);
-        let typed = screen(&box_of(&named, "held seat"), Some((11, 1)));
-        assert!(holds_only(&typed, "held seat"));
-        let rule = "─".repeat(80);
-        let total = format!("{}  Total: 42", "─".repeat(10));
-        let draft =
-            screen(&format!("{rule}\n❯ Explain this header:\n{total}\n{rule}"), Some((22, 2)));
-        assert_eq!(read(&draft), Composer::Holding);
-        assert!(holds_only(&draft, &format!("Explain this header: {total}")));
-        // Beside a companion, a draft line like it is no bottom rule either.
-        let pane = buddy_pane("Explain this header:");
-        let mut lines: Vec<String> = pane.lines().map(str::to_string).collect();
-        lines.insert(3, total.clone());
-        let held = InputScreen { lines, cursor: Some((5, 3)) };
-        assert!(holds_only(&held, &format!("Explain this header: {total}")));
     }
 
     #[test]

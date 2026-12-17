@@ -121,8 +121,8 @@ def with_read(args, read):
 
 
 class Pane:
-    """The pane: a scrolling log above, Claude Code's composer below; with
-    `companion`, Claude Code's `/buddy` duck beside it (T-1874), as the
+    """The pane: a scrolling log above, Claude Code's composer below; once
+    `show_companion`, Claude Code's `/buddy` duck beside it (T-1874), as the
     crown's pane drew it on 2.1.347: the rules stop 14 columns short of the
     edge, the art past them from the row over the box to its name under the
     footer, its inner spaces no-break ones."""
@@ -155,6 +155,16 @@ class Pane:
         # log's scroll region above the four composer rows; bracketed paste
         # on, as Claude Code asks.
         self.out("\x1b]0;✳ Claude Code\x07\x1b[?2004h\x1b[2J")
+        self.frame()
+
+    def show_companion(self):
+        """The duck comes to an idle pane, as Claude Code's does once a turn
+        has ended: drawn from the start, the board would not read the box
+        its launch words go into (the daemon's read is main's, T-1874)."""
+        with self.lock:
+            old = self.rows - self.foot()
+            self.companion = True
+            self.out(f"\x1b[r\x1b[{old + 1};1H\x1b[J")
         self.frame()
 
     def foot(self):
@@ -219,7 +229,8 @@ class Agent:
         self.typed_in_turn = 0
         self.prompts = 0
         self.state = threading.Lock()
-        self.pane = Pane(bool(self.part.get("companion")))
+        self.pane = Pane()
+        self.companion = bool(self.part.get("companion"))
 
     # ---- marks, for --check
 
@@ -356,6 +367,8 @@ class Agent:
                 self.turn_end()
             if not self.steps:
                 self.mark("steps-done")
+        if self.companion:
+            self.pane.show_companion()
 
     def play(self):
         while self.steps:

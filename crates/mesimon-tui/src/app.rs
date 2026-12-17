@@ -8401,15 +8401,15 @@ impl App {
         if !self.live_stopped() || self.focus_ask.is_some() || self.pending_attach.is_some() {
             return false;
         }
-        let want = self.live_row().map(|s| (s.id, s.sid16()));
+        let want = self.live_row().map(|s| (s.id, s.sid16(), s.kind == SessionKind::Claude));
         match (want, &mut self.live) {
             (None, None) => false,
             (None, Some(_)) => {
                 self.park_live();
                 true
             }
-            (Some((id, _)), Some(live)) if live.session == id => live.poll(),
-            (Some((id, sid16)), _) => {
+            (Some((id, ..)), Some(live)) if live.session == id => live.poll(),
+            (Some((id, sid16, claude)), _) => {
                 self.park_live();
                 if !self.live_stopped() {
                     return true;
@@ -8417,7 +8417,7 @@ impl App {
                 let sock = self.tmux_sock.clone().expect("the socket gates the want");
                 let seed = self.live_last.get(&id).map(std::rc::Rc::clone);
                 let size = self.live_size.get();
-                self.live = Some(crate::live::Live::start(sock, id, sid16, size, seed));
+                self.live = Some(crate::live::Live::start(sock, id, sid16, size, seed, claude));
                 true
             }
         }
