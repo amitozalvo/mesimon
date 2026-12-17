@@ -34702,7 +34702,7 @@ mod tests {
         let spoof = Pending { from_board: Some("re\u{202e}lay\x1b[31m".into()), sends: false, ..board.clone() };
         let (row, _) = page(&mut app, vec![spoof.clone()]).unwrap();
         assert_eq!(row, "relay[31m asks ∙ you send", "{row:?}");
-        let corner = crate::strike::page_label(&app, t, 0).unwrap_or_default();
+        let corner = crate::strike::page_label(&app, t, 0).expect("the corner counts the board's words");
         assert!(!corner.contains('\u{202e}') && !corner.contains('\x1b'), "{corner:?}");
 
         // A person's own words are theirs: no corner, no `↯`, the row kept

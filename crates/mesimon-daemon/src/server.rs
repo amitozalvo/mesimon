@@ -1369,12 +1369,6 @@ pub struct Daemon {
     /// the sender's, which a queue road reads (`took_person_refusal`) to
     /// keep its entry. Set and read in one writer turn.
     refused_for_person: Option<uuid::Uuid>,
-    /// The queued delivery running now carries another author's words,
-    /// the crown's or a linked board's (T-1872): a Codex tier switch's
-    /// wake re-queues them as the board's relaunch, never as the person's
-    /// own (no box, no field, no phone Take back). Set on both roads that
-    /// deliver a queued entry, the drain and `dispatch_queued_ask`.
-    relaunch_others: bool,
     /// Why `refuse_before_keys` last refused (its feed outcome): what
     /// `queue_kept` says kept the entry (T-1290), never a person by default.
     refused_why: &'static str,
@@ -2856,7 +2850,6 @@ impl Daemon {
             crown_wake_held: Default::default(),
             wake_watch: Default::default(),
             refused_for_person: None,
-            relaunch_others: false,
             refused_why: A_PERSON_ATTACHED,
             agy_unready: HashMap::new(),
             agy_survey_pressed: HashMap::new(),
@@ -3951,15 +3944,6 @@ impl QueuedAsk {
     fn persons(&self) -> bool {
         self.by.is_none() && self.from_board.is_none() && !self.board_relaunch
     }
-}
-
-/// Who is queueing, for which entries their words replace (T-1872).
-#[derive(Clone, Copy)]
-enum AskerKind {
-    Person,
-    Relaunch,
-    Crown,
-    Board,
 }
 
 /// Where a prompt's claude is (`Daemon::seat_of`), and therefore how it is
@@ -21019,12 +21003,6 @@ impl Daemon {
     ) -> Result<(), String> {
         let person = matches!(asker, Asker::Person);
         let board_relaunch = matches!(asker, Asker::BoardRelaunch);
-        let asker_kind = match asker {
-            Asker::Person => AskerKind::Person,
-            Asker::BoardRelaunch => AskerKind::Relaunch,
-            Asker::Agent(_) => AskerKind::Crown,
-            Asker::Board(_) => AskerKind::Board,
-        };
         let (by, peer) = match asker {
             Asker::Person | Asker::BoardRelaunch => (None, None),
             Asker::Agent(crown) => (Some(crown), None),
@@ -21073,23 +21051,13 @@ impl Daemon {
         // The PTY budget is deliberately NOT consulted here: a start that
         // would be refused for resources now may be fine when its turn comes,
         // and `spawn_session` says so at delivery either way.
-        // The entry these words replace (T-1872): the crown's earlier ask
-        // for the crown, the person's own for the person; never another
-        // author's, which stays queued beside them.
-        // A person's act takes or replaces only `persons()` entries: the
-        // crown's, a linked board's and the board's own relaunch (which may
-        // carry either's words across a tier switch) stand, in order.
-        let own = |q: &QueuedAsk| match asker_kind {
-            AskerKind::Crown => q.by.is_some(),
-            AskerKind::Person => q.persons(),
-            AskerKind::Relaunch => q.board_relaunch && q.by.is_none() && q.from_board.is_none(),
-            AskerKind::Board => false,
-        };
         if peer.is_none() {
+            // The entry these words replace (T-1872): never a linked
+            // board's, which stays queued beside the person's.
             if let Some(id) = self
                 .queued
                 .iter()
-                .find(|q| q.ticket == ticket && own(q))
+                .find(|q| q.ticket == ticket && q.from_board.is_none())
                 .and_then(|q| match q.seat {
                     QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => Some(id),
                     _ => None,
@@ -21121,12 +21089,22 @@ impl Daemon {
             _ => None,
         };
         let fresh = format!("queued_{word}");
-        // The crown's own new ask supersedes whatever became of its last.
-        // A person's words no longer replace the crown's (T-1872, which
-        // took the crown's words out of the person's field: a replacement
-        // there would be blind): they go first, and the crown's after.
-        if let Some(crown) = by {
-            self.crown_ask_queued(ticket, crown);
+        // A person's words over the crown's (T-568): the crown's are dropped,
+        // and its `get_ticket` says so. The crown's own new ask supersedes
+        // whatever became of its last.
+        match by {
+            Some(crown) => self.crown_ask_queued(ticket, crown),
+            None if peer.is_none()
+                && self.queued.iter().any(|q| q.ticket == ticket && q.by.is_some()) =>
+            {
+                self.crown_ask_dropped(
+                    ticket,
+                    None,
+                    "person",
+                    "a person's words replaced them on the board",
+                );
+            }
+            None => {}
         }
         let staged_at = match seat {
             QueuedSeat::Pane(id) if by.is_none() && peer.is_none() => self
@@ -21137,11 +21115,14 @@ impl Daemon {
             _ => None,
         };
         let before = staged_at.map(|_| self.queued.clone());
-        // What these words replace (T-1872): their author's own earlier
-        // words alone, never another author's, which keeps its place.
+        // What these words replace (T-1872): the person's own or the
+        // crown's (T-568), never a linked board's, which keeps its place
+        // behind them.
         let existing_pos = peer
             .is_none()
-            .then(|| self.queued.iter().position(|q| q.ticket == ticket && own(q)))
+            .then(|| {
+                self.queued.iter().position(|q| q.ticket == ticket && q.from_board.is_none())
+            })
             .flatten();
         if let Some(pos) = existing_pos {
             let q = &mut self.queued[pos];
@@ -21170,12 +21151,11 @@ impl Daemon {
             q.deliver = Deliver::Idle;
             q.from_board = None;
             q.board_relaunch = board_relaunch;
-            // Any other entry of the same author's goes; another author's
-            // stays (T-1872): the person's words never drop the crown's or
-            // a linked board's.
+            // The rest of the ticket's entries go, but a linked board's
+            // (T-1872): the person's words never drop them.
             let mut idx = 0;
             self.queued.retain(|entry| {
-                let keep = entry.ticket != ticket || idx == pos || !own(entry);
+                let keep = entry.ticket != ticket || idx == pos || entry.from_board.is_some();
                 idx += 1;
                 keep
             });
@@ -21183,16 +21163,16 @@ impl Daemon {
                 self.feed.board("local", "queued_ask_replaced", Some(ticket));
             }
         } else {
-            // The person's words go ahead of the crown's and a linked
-            // board's already queued (T-1872), whose order among themselves
-            // is untouched; another author's words join the end.
-            let at = match asker_kind {
-                AskerKind::Person => self
+            // The person's words go ahead of a linked board's already
+            // queued (T-1872), whose order among themselves is untouched;
+            // a linked board's own words join the end.
+            let at = match peer {
+                None => self
                     .queued
                     .iter()
-                    .position(|q| q.ticket == ticket && !q.persons())
+                    .position(|q| q.ticket == ticket && q.from_board.is_some())
                     .unwrap_or(self.queued.len()),
-                _ => self.queued.len(),
+                Some(_) => self.queued.len(),
             };
             self.queued.insert(at, QueuedAsk {
                 recipient: None,
@@ -21815,14 +21795,7 @@ impl Daemon {
                 // A relaunch carries a phone's words too (T-1679, Carbon
                 // B1-R2a): `deliver_queued_ask` binds them to its entry.
                 seat => {
-                    // A tier switch's wake keeps another author's words
-                    // theirs (T-1872, Carbon B1-A): the drain is the road
-                    // that delivers self-sending words across one.
-                    self.relaunch_others = kept.by.is_some() || kept.from_board.is_some();
-                    let response =
-                        self.deliver_queued_ask(ticket, seat, text, launch_ack, plan, false);
-                    self.relaunch_others = false;
-                    match response {
+                    match self.deliver_queued_ask(ticket, seat, text, launch_ack, plan, false) {
                         _ if self.took_person_refusal(seat_id) => {
                             self.queue_kept(i, kept);
                             false
@@ -21965,29 +21938,19 @@ impl Daemon {
         actor: &str,
         dropped_by: &'static str,
     ) -> bool {
-        // A person's act (replacing, talking past, typing at the pane)
-        // takes only the person's own words (T-1872): the crown's and a
-        // linked board's go after. Mesimon's own ack spares a linked
-        // board's (T-1513); the board's cleanup of a gone seat takes all.
-        let persons = dropped_by == "person";
-        let spare_peers = acked_owed;
-        let eligible = |q: &QueuedAsk| {
-            q.ticket == ticket
-                && if persons {
-                    q.persons()
-                } else {
-                    !spare_peers || q.from_board.is_none()
-                }
-        };
+        // A person's act (replacing, taking back, talking past) never takes
+        // a linked board's words (T-1872), nor does mesimon's own ack
+        // (T-1513); the board's cleanup of a gone seat takes them all.
+        let spare_peers = acked_owed || dropped_by == "person";
+        let eligible =
+            |q: &QueuedAsk| q.ticket == ticket && (!spare_peers || q.from_board.is_none());
         if !self.queued.iter().any(eligible) {
             return false;
         }
         if self.queued.iter().any(|q| eligible(q) && !forgotten_by_ack(q.queued_order, cutoff)) {
             return false;
         }
-        let taken = if persons {
-            self.take_queued_persons(ticket, dropped_by)
-        } else if spare_peers {
+        let taken = if spare_peers {
             self.take_queued_non_peer(ticket, dropped_by)
         } else {
             self.take_queued(ticket, dropped_by)
@@ -22006,16 +21969,6 @@ impl Daemon {
         dropped_by: &'static str,
     ) -> Option<Forgotten> {
         self.take_queued_where(ticket, |q| q.from_board.is_none(), dropped_by)
-    }
-
-    /// The person's own words alone (T-1872): what a person's send or
-    /// replacement takes, every other author's left standing.
-    fn take_queued_persons(
-        &mut self,
-        ticket: ulid::Ulid,
-        dropped_by: &'static str,
-    ) -> Option<Forgotten> {
-        self.take_queued_where(ticket, QueuedAsk::persons, dropped_by)
     }
 
     /// Take the ticket's queued ask off the queue, with what goes with it:
@@ -22106,9 +22059,9 @@ impl Daemon {
                 return response;
             }
         }
-        // The person talks past their own words only (T-1872): the
-        // crown's and a linked board's go after theirs.
-        let taken = self.take_queued_persons(ticket, "person");
+        // The person talks past their own words and the crown's (T-568),
+        // never a linked board's (T-1872).
+        let taken = self.take_queued_non_peer(ticket, "person");
         self.refused_for_person = None;
         let sent = send(self);
         if let Some(f) = taken {
@@ -22665,9 +22618,7 @@ impl Daemon {
         let (seat_id, working) = self.ask_seat(&q.seat);
         let went = delivered_word(&q.seat);
         let ack = q.ack(Ack::QUEUED);
-        self.relaunch_others = q.by.is_some() || q.from_board.is_some();
         let response = self.deliver_queued_ask(ticket, q.seat, q.text, ack, q.plan, immediately);
-        self.relaunch_others = false;
         // A person at the pane (T-958): no key went in, so the entry goes
         // back as it was, and the crown's record still reads `queued`. The
         // drain sends it once the pane is free and its agent takes words.

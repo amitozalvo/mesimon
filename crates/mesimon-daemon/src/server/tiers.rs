@@ -653,22 +653,19 @@ impl Daemon {
                 rec.tier_wake = true;
             }
             if let Some(text) = words.map(|w| w.text).filter(|t| !t.is_empty()) {
-                // Whose words they were (T-1872): the crown's or a linked
-                // board's re-queue as the board's relaunch, never as the
-                // person's own. The send was already counted once, as it
-                // was before; the wake delivers them as the board's words.
-                let others = std::mem::take(&mut self.relaunch_others);
-                let asker = if ack.board_authored || others {
-                    super::Asker::BoardRelaunch
-                } else {
-                    super::Asker::Person
-                };
-                match self.park_ask(ticket, QueuedSeat::Wake(id), text.clone(), asker, false, plan)
-                {
-                    Err(message) => {
-                        eprintln!("mesimon: the words for the switched codex were lost: {message}");
-                    }
-                    Ok(()) => {}
+                if let Err(message) = self.park_ask(
+                    ticket,
+                    QueuedSeat::Wake(id),
+                    text,
+                    if ack.board_authored {
+                        super::Asker::BoardRelaunch
+                    } else {
+                        super::Asker::Person
+                    },
+                    false,
+                    plan,
+                ) {
+                    eprintln!("mesimon: the words for the switched codex were lost: {message}");
                 }
                 self.persist_queue();
             }

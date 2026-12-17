@@ -718,18 +718,13 @@ fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_o
     let held = c.agent_read(crown, &key).unwrap().asked.unwrap();
     assert_eq!(held.ask, original.ask);
     assert_eq!((held.status.as_str(), held.by.as_str()), ("queued", ""));
-    // The same words typed again are the person's own prompt, and a
-    // person's prompt never drops the crown's words (T-1872 round 2): its
-    // held ask stays queued for the person's `^y`.
     prompt();
-    // The daemon hears it within a tick; a drop would show by then.
-    std::thread::sleep(Duration::from_millis(1500));
-    let pending = pending_of(&mut c, Some(ticket));
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].text.as_deref(), Some("/clear"));
-    let held = c.agent_read(crown, &key).unwrap().asked.unwrap();
-    assert_eq!(held.ask, original.ask);
-    assert_eq!(held.status, "queued");
+    wait_until(Duration::from_secs(8), "same words typed by hand drop the ask", || {
+        pending_of(&mut c, Some(ticket)).is_empty()
+    });
+    let dropped = c.agent_read(crown, &key).unwrap().asked.unwrap();
+    assert_eq!(dropped.ask, original.ask);
+    assert_eq!((dropped.status.as_str(), dropped.by.as_str()), ("dropped", "person"));
     let view = shim.call_ok("get_ticket", json!({}));
     let active: Vec<_> = view["open_hands"]
         .as_array()

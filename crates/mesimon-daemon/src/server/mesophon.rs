@@ -6530,12 +6530,16 @@ impl Daemon {
     }
 
     /// Whose queued ask a new prompt for `ticket` replaces, for its receipt
-    /// (T-568): the asking crown's key, `held`, or `you`.
+    /// (T-568): the asking crown's key, `held`, or `you`. A linked board's
+    /// words are never replaced, and so never named (T-1872).
     fn queued_replaced(&self, ticket: ulid::Ulid) -> Option<api::Replaced> {
-        // Only the person's own words are replaced (T-1872): the crown's
-        // and a linked board's stay queued behind them.
-        self.queued.iter().find(|q| q.ticket == ticket && q.persons()).map(|q| api::Replaced {
-            by: if q.held.is_some() { "held".into() } else { "you".into() },
+        self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()).map(|q| api::Replaced {
+            by: q
+                .by
+                .and_then(|c| self.board.ticket(c))
+                .map(|c| c.short_key.clone())
+                .or_else(|| q.held.map(|_| "held".into()))
+                .unwrap_or_else(|| "you".into()),
         })
     }
 
@@ -7924,9 +7928,10 @@ impl Daemon {
                 message: api::answer_first(self.control_answers_here(id)).into(),
             };
         }
-        // The ticket has one queued ask, and this prompt takes its place:
-        // whose it was is said on the receipt (T-568), never dropped
-        // silently. The crown's own `get_ticket` says so too.
+        // This prompt takes the place of the person's or the crown's queued
+        // ask: whose it was is said on the receipt (T-568), never dropped
+        // silently, and the crown's own `get_ticket` says so too. A linked
+        // board's queued words stay behind it (T-1872).
         let replaced = self.queued_replaced(ticket);
         let pending = Pending::new(grant, device, command, ticket);
         let reply = if queued {
@@ -26370,40 +26375,6 @@ exit 1
             );
             assert!(b.d.queued.is_empty());
             assert_eq!(b.d.board.sessions[0].unsent.as_ref().unwrap().text, PERSON_X);
-        }
-    }
-
-    /// T-1872 round 2: a phone's queued prompt beside the crown's queued
-    /// words, held or going by themselves, replaces nothing of the crown's.
-    /// The person's go first, the receipt names no replacement, and a
-    /// second phone prompt replaces only the first (its receipt says
-    /// `you`).
-    #[test]
-    fn a_phone_prompt_leaves_the_crown_s_queued_words_behind_it() {
-        for sends in [false, true] {
-            let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
-            park_manual_ask(&mut b, id, ticket, CROWN_Y);
-            b.d.queued[0].sends = sends;
-            // A busy seat: the words wait for its turn.
-            b.d.board.sessions[0].state = SessionState::Running;
-            b.d.machines.insert(id, mesimon_core::attention::Machine::new(SessionState::Running, 1_000));
-            let by = Principal::Paired { device: b.phone.id().to_hex(), grant: b.grant.to_hex() };
-            let target = (ticket.to_string(), id.to_string());
-            let prompt = |b: &mut Bed, n: u64, words: &str| {
-                b.d.control_prompt(&by, (b.grant, b.phone.id(), n), (&target.0, &target.1), words.into(), true, None)
-            };
-            let first = prompt(&mut b, 61, "phone one");
-            assert!(matches!(&first, Reply::Delivery { replaced: None, .. }), "sends={sends}: {first:?}");
-            let words: Vec<_> = b.d.queued.iter().map(|q| (q.text.as_str(), q.by.is_some())).collect();
-            assert_eq!(words, [("phone one", false), (CROWN_Y, true)], "sends={sends}");
-            let second = prompt(&mut b, 62, "phone two");
-            assert!(
-                matches!(&second, Reply::Delivery { replaced: Some(r), .. } if r.by == "you"),
-                "sends={sends}: {second:?}"
-            );
-            let words: Vec<_> = b.d.queued.iter().map(|q| (q.text.as_str(), q.by.is_some())).collect();
-            assert_eq!(words, [("phone two", false), (CROWN_Y, true)], "sends={sends}");
-            assert_eq!(b.d.crown_asks[&ticket].last().unwrap().stage.word(), "queued");
         }
     }
 
