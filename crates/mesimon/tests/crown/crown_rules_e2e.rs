@@ -121,16 +121,13 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     wait_until(secs, "a clear to forget them", || listed(&mut c, sa).is_some());
     assert_eq!(listed(&mut c, sa), None);
 
-    // ---- a repeated own read omits them; an explicit full read restores them ----
-    match c.send_raw(Principal::Agent { session: sa }, Command::AgentGetTicket { full: false }) {
-        Response::AgentTicket { ticket } => {
-            assert_eq!(ticket.crown, Some(crown_view()), "a list cannot acknowledge the own read")
-        }
-        other => panic!("own read: {other:?}"),
-    }
-    match c.send_raw(Principal::Agent { session: sa }, Command::AgentGetTicket { full: false }) {
-        Response::AgentTicket { ticket } => assert_eq!(ticket.crown, None),
-        other => panic!("the crown's own read: {other:?}"),
+    // The list already delivered the rules. Every routine read points back.
+    for _ in 0..2 {
+        let response =
+            c.send_raw(Principal::Agent { session: sa }, Command::AgentGetTicket { full: false });
+        let Response::CrownRules { rules, inner, .. } = response else { panic!("missing pointer") };
+        assert_eq!(rules, CROWN_RULES_AT);
+        assert!(matches!(*inner, Response::AgentTicket {ticket} if ticket.crown.is_none()));
     }
 
     match c.send_raw(Principal::Agent { session: sa }, Command::AgentGetTicket { full: true }) {
@@ -170,33 +167,31 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     h.restart();
     let mut c = h.client("crown-rules-kept");
     assert_eq!(listed(&mut c, sa), None, "a restart that changed nothing tells nothing");
-    // Missing own_acked in a pre-change ledger means the same as a
-    // piggyback-only write. Both survive handover without another full list.
-    for legacy in [false, true] {
+    // All legacy receipts prove one automatic delivery.
+    for legacy in [Some(false), None, Some(true)] {
         drop(c);
         h.restart_after(|| {
             let path = h.paths.crown_file();
             let mut ledger: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             let receipt = &mut ledger["rules"][sa.to_string()];
-            assert_eq!(receipt["own_acked"], false);
-            if legacy {
+            receipt.as_object_mut().unwrap().remove("conversation");
+            if let Some(acked) = legacy {
+                receipt["own_acked"] = acked.into();
+            } else {
                 receipt.as_object_mut().unwrap().remove("own_acked");
-                std::fs::write(path, serde_json::to_vec(&ledger).unwrap()).unwrap();
             }
+            std::fs::write(path, serde_json::to_vec(&ledger).unwrap()).unwrap();
         });
         c = h.client("crown-rules-upgrade");
         let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
-        let list = shim.call_ok("list_board", serde_json::json!({}));
-        assert!(list.get("crown_rules").is_none());
-        assert_eq!(list["crown_rules_at"], CROWN_RULES_AT);
-        if legacy {
-            let own = shim.call_ok("get_ticket", serde_json::json!({}));
-            assert_eq!(own["crown"], crown_view());
-            assert!(shim
-                .call_ok("list_board", serde_json::json!({}))
-                .get("crown_rules_at")
-                .is_none());
+        for tool in ["list_board", "get_ticket", "list_board"] {
+            let body = shim.call_ok(tool, serde_json::json!({}));
+            assert!(body.get("crown_rules").is_none());
+            assert_eq!(body["crown_rules_at"], CROWN_RULES_AT);
+            if tool == "get_ticket" {
+                assert!(body.get("crown").is_none());
+            }
         }
     }
     // A compaction while no daemon listened: told again.
@@ -214,6 +209,22 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     let mut c = h.client("crown-rules-compacted");
     assert_eq!(listed(&mut c, sa), Some(crown_view()), "compacted while down: told again");
     assert_eq!(listed(&mut c, sa), None);
+
+    // The clear's SessionStart never reached either daemon. The new
+    // conversation first names itself on a prompt, then a tool hook.
+    drop(c);
+    h.restart();
+    let mut c = h.client("crown-rules-missed-clear");
+    assert_eq!(listed(&mut c, sa), None);
+    let next = uuid::Uuid::new_v4();
+    let payload = serde_json::json!({
+        "transcript_path": h.dir.join(format!("{next}.jsonl")), "prompt": "next"
+    });
+    hook_send(&hook_sock, &sa.to_string(), "UserPromptSubmit", &payload.to_string());
+    wait_until(secs, "the new conversation's rules", || listed(&mut c, sa) == Some(crown_view()));
+    hook_send(&hook_sock, &sa.to_string(), "PreToolUse", &payload.to_string());
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
+    assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
 }
 
 /// Exercise both wakes on the same seat, with the same crown tenure.
@@ -266,12 +277,11 @@ fn claude_crown_wakes_with_rules_only_when_history_is_missing() {
     });
 }
 
-#[test]
-fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
+fn live_agy_seat() -> Option<(Harness, TestClient, uuid::Uuid)> {
     use mesimon_core::board::{AgentProvider, SessionKind, WorkspaceStrategy};
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(h) = Harness::boot_staged("crown-wake-agy", None, &[], |owner, repo| {
+    let h = Harness::boot_staged("crown-wake-agy", None, &[], |owner, repo| {
         let fake = owner.dir.join("fake_agy.py");
         std::fs::write(&fake, include_str!("../common/fake_agy.py")).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -284,9 +294,7 @@ fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
         .unwrap();
         owner.set_env("MESIMON_AGY_HOME", home);
         owner.set_env("MESIMON_AGY_BIN", fake);
-    }) else {
-        return;
-    };
+    })?;
     let mut c = h.client("crown-wake-agy");
     assert!(matches!(
         c.request(Command::SetAgentProvider { provider: AgentProvider::Agy }),
@@ -311,6 +319,12 @@ fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
     wait_until(std::time::Duration::from_secs(15), "agy's first conversation", || {
         c.record(id).agy_conversation_id.is_some()
     });
+    Some((h, c, id))
+}
+
+#[test]
+fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
+    let Some((h, mut c, id)) = live_agy_seat() else { return };
     let conversation = c.record(id).agy_conversation_id.unwrap();
     let history = h.dir.join("agy-home/conversations").join(format!("{conversation}.pb"));
     std::fs::write(&history, "saved conversation").unwrap();
@@ -319,6 +333,33 @@ fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
     crown_wakes(&mut c, id, &history, |_| {
         std::fs::write(cues.join("stop"), "").unwrap();
     });
+}
+
+#[test]
+fn agy_lead_change_after_handover_receives_one_copy_and_keeps_the_pointer() {
+    let Some((h, mut c, id)) = live_agy_seat() else { return };
+    let ticket = c.record(id).ticket;
+    assert!(matches!(c.request(Command::CrownTicket { id: ticket }), Response::Ok));
+    // agy emits no compaction hook. An own full read cannot use up the
+    // recovery pointer, even across handover.
+    let mut shim = Shim::ready(&h.paths.orch_sock(), id);
+    assert_eq!(shim.call_ok("get_ticket", serde_json::json!({"full":true}))["crown"], crown_view());
+    drop(c);
+    h.restart();
+    let mut c = h.client("crown-rules-missed-agy");
+    assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
+    let next = uuid::Uuid::new_v4().to_string();
+    hook_send(
+        &h.paths.hook_sock(),
+        &id.to_string(),
+        "AgyTitle",
+        &serde_json::json!({"conversation_id":next,"agent_state":"working"}).to_string(),
+    );
+    wait_until(std::time::Duration::from_secs(5), "new lead after restart", || {
+        c.record(id).agy_conversation_id.as_ref() == Some(&next)
+    });
+    assert_eq!(listed(&mut c, id), Some(crown_view()));
+    assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
 }
 
 /// The worker the crown started on `w`, idle on a worktree of its own, and
@@ -626,17 +667,36 @@ fn crown_rules_and_note_index_ride_content_zero_json() {
     assert_eq!(worker["crown_rules_at"], CROWN_RULES_AT);
     assert!(worker.get("description_from").is_none());
     let own_key = c.key_of(crown_t);
-    let keyed = mcp.call_ok("get_ticket", json!({ "key": own_key }));
-    assert_eq!(keyed["crown"], crown_view());
-    assert_eq!(keyed["description"], "# Crown brief\n\nCoordinate the batch.");
-    assert!(keyed["open_hands"].is_array());
-    let next = mcp.call_ok("get_ticket", json!({}));
-    assert!(next.get("crown").is_none());
-    assert!(mcp.call_ok("list_board", json!({})).get("crown_rules_at").is_none());
+    for args in [json!({}), json!({"key":own_key,"plan":false}), json!({"key":own_key,"plan":true})]
+    {
+        let own = mcp.call_ok("get_ticket", args.clone());
+        assert_eq!(own["crown_rules_at"], CROWN_RULES_AT);
+        assert!(own["key_about"].is_string() && own["open_hands"].is_array());
+        assert_eq!(own["notes"][0]["id"], desc_id.to_string());
+        assert_eq!(own["notes"][1]["id"], ledger_id.to_string());
+        assert_eq!(own["asks_sent"].is_number(), args.get("key").is_some());
+        for field in [
+            "crown",
+            "description",
+            "description_cut",
+            "description_from",
+            "allowed_columns",
+            "column_descriptions",
+            "allowed_tags",
+            "cost_about",
+            "context_about",
+        ] {
+            assert!(own.get(field).is_none(), "{field}: {own}");
+        }
+    }
+    assert_eq!(mcp.call_ok("list_board", json!({}))["crown_rules_at"], CROWN_RULES_AT);
     for args in [json!({"full":true}), json!({"key":own_key, "full":true})] {
         let own = mcp.call_ok("get_ticket", args);
         assert_eq!(own["crown"], crown_view());
         assert!(own["crown_docs"].is_array());
+        assert_eq!(own["description"], "# Crown brief\n\nCoordinate the batch.");
+        assert!(own["allowed_tags"].is_array() && own["allowed_columns"].is_array());
+        assert!(own.get("crown_rules_at").is_none());
         assert!(own["ask_route"].is_string());
     }
 
@@ -936,4 +996,107 @@ fn user_authored_global_and_board_crown_md_ride_the_crown_brief_and_refresh_live
         }),
     );
     assert_eq!(mcp.call_ok("list_board", json!({}))["crown_rules"], expected_starter);
+}
+
+#[test]
+fn crown_ticket_bytes_across_context_boundaries() {
+    use serde_json::json;
+    let Some(h) = Harness::boot("crown-bytes", Some(STUB)) else { return };
+    let mut c = h.client("crown-bytes");
+    let a = c.create_ticket("Coordinator");
+    let b = c.create_ticket("Worker");
+    let key = c.key_of(b);
+    let sa = c.spawn_claude(a);
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    assert!(matches!(
+        c.request(Command::WriteNote {
+            ticket: a,
+            note: None,
+            text: format!("# Brief\n{}", "abc".repeat(1000)),
+            rev: None,
+        }),
+        Response::NoteWritten { .. }
+    ));
+    let mut ticket = c.board().ticket(a).unwrap().clone();
+    for i in 0..17 {
+        let hand = serde_json::from_value(json!({
+            "id":format!("ask-{i}"), "by": format!("agent:{sa}"), "conversation":sa,
+            "reason":"Which stock?", "revision":1, "ask":{"kind":"decision","why":"New labels","options":["Matte","Gloss"]},
+            "status":if i==16 {"open"} else {"delivered"},
+            "responses": if i==16 {json!([])} else {json!([{"kind":"answer","text":"Gloss","note":"For this run","pane":"%42","wire_key":"777","frame":"f"}])}
+        })).unwrap();
+        if i == 16 {
+            ticket.open_hands.push(hand);
+        } else {
+            ticket
+                .closed_hands
+                .push(mesimon_core::person_hand::ClosedHand { hand, ..Default::default() });
+        }
+    }
+    drop(c);
+    h.restart_after(|| mesimon_daemon::store::save_ticket(&h.paths, &ticket).unwrap());
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
+    let peer = json!({"key":key});
+    assert!(shim.call_ok("get_ticket", peer.clone())["crown_rules"].is_string());
+    h.restart();
+    let mut c = h.client("crown-bytes");
+    let hooks = h.paths.hook_sock();
+    let secs = std::time::Duration::from_secs(5);
+    for edge in ["restart", "compact", "clear"] {
+        for first in [true, false] {
+            match edge {
+                "compact" => {
+                    hook_send(&hooks, &sa.to_string(), "PreCompact", r#"{"trigger":"manual"}"#);
+                    wait_until(secs, "compacting", || c.sessions_of(a)[0].compacting);
+                    hook_send(&hooks, &sa.to_string(), "PostCompact", r#"{"trigger":"manual"}"#);
+                    wait_until(secs, "compacted", || !c.sessions_of(a)[0].compacting);
+                }
+                "clear" => {
+                    let id = uuid::Uuid::new_v4();
+                    hook_send(
+                        &hooks,
+                        &sa.to_string(),
+                        "SessionStart",
+                        &json!({"source":"clear","session_id":id}).to_string(),
+                    );
+                    wait_until(secs, "cleared", || {
+                        c.sessions_of(a)[0].claude_session_id == Some(id)
+                    });
+                }
+                _ if !first => {
+                    crown_again(&mut c, sa);
+                    assert!(shim.call_ok("get_ticket", peer.clone())["crown_rules"].is_string());
+                    drop(c);
+                    h.restart();
+                    c = h.client("crown-bytes");
+                }
+                _ => {}
+            }
+            if !first {
+                let worker = shim.call_ok("get_ticket", peer.clone());
+                let bytes = serde_json::to_vec(&worker).unwrap().len();
+                println!("{edge} peer {bytes}");
+                assert!(bytes <= if edge == "restart" { 2100 } else { 25000 });
+                assert_eq!(worker["crown_rules"].is_string(), edge != "restart");
+            }
+            let own = shim.call_ok("get_ticket", json!({}));
+            let bytes = serde_json::to_vec(&own).unwrap().len();
+            println!("{edge} own first={first} {bytes}");
+            assert_eq!(own["open_hands"].as_array().unwrap().len(), usize::from(edge != "clear"));
+            let due = first && edge != "restart";
+            assert_eq!(own["crown"].is_string(), due);
+            assert_eq!(own["crown_rules_at"].is_string(), !due);
+            assert!(bytes <= if due { 27000 } else { 4000 });
+            if edge == "clear" {
+                assert!(
+                    own.get("resolved_asks").is_none()
+                        && own.get("resolved_asks_omitted").is_none()
+                );
+            } else {
+                assert_eq!(own["resolved_asks"].as_array().unwrap().len(), 3);
+                assert_eq!(own["resolved_asks_omitted"], 13);
+                assert_eq!(own["open_hands"][0]["revision"], 1);
+            }
+        }
+    }
 }

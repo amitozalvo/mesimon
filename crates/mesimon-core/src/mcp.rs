@@ -732,7 +732,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "Ticket brief, who merges (merge), PRs, the summary, state and seen. Worker self: description, open hands with age, context, turn_secs and the crown's estimate (expected_secs) when set. Worker and crown peer reads show up to five recent notes; notes_omitted counts older entries. Full gives the whole index (description first), field explanations, ticked boxes, clean repos, allowed_tags and the columns move_ticket accepts and what each is for. Crown: provider, tier, queue, keyed asks_sent, context and cost under Crown reads context / cost. Full on its own ticket repeats crown rules. The prompt may be the title.",
+            "description": "State, seen, who merges (merge), the summary, PRs. Worker self: description, open hands, context, turn_secs, expected_secs. Workers and crown peers: five notes, notes_omitted. Crown: tier, provider, queue, keyed asks_sent, context and cost under Crown reads context / cost. Crown self: all notes (description first for read_note), open hands, 3 resolved_asks, resolved_asks_omitted. Full adds allowed_tags and the columns move_ticket accepts and what each is for. Crown self full adds description, up to 16 resolved_asks, crown_docs, rules, playbooks and proposal formats. Rules also arrive on context or rule changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

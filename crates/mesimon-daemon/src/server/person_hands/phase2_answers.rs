@@ -532,6 +532,63 @@ fn earlier_crown_hand_requires_a_live_local_author_and_never_redirects_workers()
 }
 
 #[test]
+fn crown_resolution_window_counts_only_the_full_reads_visible_asks() {
+    with_hand(|d, t, s| {
+        d.board.crown = Some(t);
+        let conversation = d.hand_recipient(s).unwrap().conversation;
+        for n in [0usize, 3, 4, 16, 20] {
+            let hands = &mut d.board.ticket_mut(t).unwrap().closed_hands;
+            hands.clear();
+            for i in 0..n {
+                hands.push(serde_json::from_value(json!({
+                    "id":i.to_string(),"by":format!("agent:{s}"),"conversation":conversation,
+                    "ask":{"kind":"question"},"reason":"Stock?",
+                    "status":if i%2==0 {"withdrawn"} else {"delivered"},
+                    "responses":[{"kind":"clarify","text":"Size?"},{"kind":"answer","text":"A4","note":"Matte","pane":"%3"}]
+                })).unwrap());
+            }
+            for extra in [
+                json!({"by":format!("agent:{s}")}),
+                json!({"by":"agent:other","conversation":conversation,"ask":{"kind":"question"}}),
+                json!({"by":format!("agent:{s}"),"conversation":"other","ask":{"kind":"question"}}),
+            ] {
+                hands.push(serde_json::from_value(extra).unwrap());
+            }
+            let read = |d: &mut Daemon, full, protocol| {
+                let Response::AgentTicket { ticket } =
+                    d.handle_agent_for_reader(s, Command::AgentGetTicket { full }, protocol)
+                else {
+                    panic!()
+                };
+                ticket
+            };
+            let brief = read(d, false, 6);
+            assert_eq!(brief.resolved_asks.len(), n.min(3));
+            assert_eq!(brief.resolved_asks_omitted, (n > 3).then(|| n.min(16) - 3));
+            let full = read(d, true, 6);
+            assert_eq!(full.resolved_asks.len(), n.min(16));
+            assert_eq!(full.resolved_asks_omitted, None);
+            let legacy = read(d, false, 5);
+            assert_eq!(legacy.resolved_asks.len(), full.resolved_asks.len());
+            assert_eq!(legacy.resolved_asks_omitted, None);
+            for (i, row) in brief.resolved_asks.iter().enumerate() {
+                let index = n - 1 - i;
+                assert_eq!(
+                    row,
+                    &json!({"id":index.to_string(),"reason":"Stock?",
+                    "status":if index%2==0 {"withdrawn"} else {"delivered"},
+                    "responses":[{"kind":"clarify","text":"Size?"},{"kind":"answer","text":"A4","note":"Matte"}]})
+                );
+                for rich in [&legacy, &full] {
+                    assert_eq!(rich.resolved_asks[i]["responses"][1]["pane"], "%3");
+                    assert_eq!(rich.resolved_asks[i]["ask"]["kind"], "question");
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn earlier_crown_hand_agy_conversation_and_resolved_decision() {
     with_hand(|d, t, s| {
         d.board.crown = Some(t);
@@ -545,6 +602,10 @@ fn earlier_crown_hand_agy_conversation_and_resolved_decision() {
         let mut hands = d.board.ticket(t).unwrap().person_hands();
         let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
         assert_eq!(h.responses[0].recipient, d.hand_recipient(s));
+        let mut prior = h.responses[0].clone();
+        prior.text = "private earlier answer".into();
+        prior.recipient = None;
+        h.details.responses.insert(0, prior);
         h.details.status = "delivered".into();
         assert!(hands.close_answered(now_ms()));
         d.save_person_hands(t, hands).unwrap();
@@ -556,6 +617,14 @@ fn earlier_crown_hand_agy_conversation_and_resolved_decision() {
         let resolved = &view["ticket"]["resolved_asks"][0];
         assert_eq!(resolved["id"], id, "{view}");
         assert_eq!(resolved["origin"], "from a previous conversation");
+        let Response::AgentTicket { ticket } =
+            d.handle_agent_for_reader(s, Command::AgentGetTicket { full: false }, 6)
+        else {
+            panic!()
+        };
+        let compact = &ticket.resolved_asks[0];
+        assert_eq!(compact["origin"], resolved["origin"]);
+        assert_eq!(compact["responses"], json!([{"kind":"answer","text":"Yes"}]));
     });
 }
 

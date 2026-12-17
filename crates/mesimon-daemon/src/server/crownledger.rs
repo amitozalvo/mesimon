@@ -408,7 +408,12 @@ impl Daemon {
             let Some(seat) = self.board.sessions.iter().find(|s| s.id == *id) else {
                 return false;
             };
-            if seat.ticket != crown {
+            if seat.ticket != crown
+                || told
+                    .conversation
+                    .as_ref()
+                    .is_some_and(|key| seat.kind.conversation_key(seat).as_ref() != Some(key))
+            {
                 return false;
             }
             match seat.kind {

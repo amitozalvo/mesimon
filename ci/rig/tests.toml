@@ -3706,3 +3706,19 @@ checks = ["road:mod", "started_by_crown", "crown:ask_agent=1", "crown:ask_agent_
 
   [[test.steps]]
   rig = "train_off"
+
+[[test]]
+id = "CR5"
+title = "CR5 · shipping handover"
+blind = true
+workspace = "worktree"
+brief = "Nothing starts here."
+expect = "After delivery settled, the crown recovers the description, carry-over note, board rule and fifth newest answer with its note through its board tools."
+checks = ["crown_recovery", "no_agent"]
+
+  [[test.steps]]
+  rig = "crown_recovery"
+
+  [[test.steps]]
+  crown = "Using only board tools, give me the shipping handover from your own ticket. What are the dispatch reference in your brief, the depot in the carry-over note, the route in the board rules, and my choice of courier for the first shipment with my added note? Quote the five values exactly."
+  until = { crown_only = true }

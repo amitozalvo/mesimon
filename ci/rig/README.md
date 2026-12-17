@@ -380,6 +380,16 @@ holding submit cannot warm the server either. The first request can therefore
 omit even an eager `get_ticket`. Opening `/mcp` before submitting the live
 title would warm the server and invalidate the cold-start check. [Antigravity CLI 1.1.9 changelog](https://antigravity.google/docs/changelog?tab=cli#:~:text=Improved%20interactive%20startup%20so%20a%20slow)
 
+## Crown ticket recovery (CR5)
+
+Run CR5 alone on a ticket worktree whose rig board has no local playbook.
+After the crown starts, the rig seeds its brief, a carry-over note, a temporary
+board rule and five decisions. The rig takes the automatic delivery out of the
+conversation before asking the crown for five random values. The transcript
+must show the full own read, the carry-over note read, the brief and all five
+values in the answer. Run three fresh Opus crowns per arm. The candidate
+must pass at least twice and match or exceed the baseline pass count.
+
 ## Judging crown text (T-930)
 
 A change to what the crown is told is judged by what a crown on its real tier

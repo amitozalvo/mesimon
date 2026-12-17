@@ -122,7 +122,7 @@ pub(super) fn wire_reply(
                 (Response::CrownRules { rules, notes, inner: Box::new(inner) }, told)
             }
         }
-        other => (downgrade(other), told),
+        other => (downgrade(other), told.filter(|_| protocol != 0)),
     }
 }
 
@@ -211,7 +211,7 @@ mod tests {
         let mut rules = crownrules::CrownRules::default();
         let session = uuid::Uuid::nil();
         let mut wire = |inner, protocol| {
-            let told = rules.reserve(session, crownrules::DeliveryKind::Piggyback, false).unwrap();
+            let told = rules.reserve(session, false).unwrap();
             let wrapped = Response::CrownRules {
                 rules: "rules".into(),
                 notes: Vec::new(),

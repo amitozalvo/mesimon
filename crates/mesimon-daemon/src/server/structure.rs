@@ -209,14 +209,12 @@ mod tests {
 
     #[test]
     fn importing_proposal_settings_redelivers_the_matching_rules() {
-        use crownrules::DeliveryKind;
-
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
         let session = uuid::Uuid::new_v4();
         let original = d.board.crown_proposes;
         for on in [!original, original] {
-            let delivery = d.crown_rules.reserve(session, DeliveryKind::OwnRead, false).unwrap();
+            let delivery = d.crown_rules.reserve(session, false).unwrap();
             d.crown_rules.acked(delivery, now_ms());
             let digest = d.crown_docs.view_digest().to_owned();
             let mut next = d.board.clone();
@@ -224,7 +222,7 @@ mod tests {
             assert!(matches!(d.commit_structure(next), Response::Ok));
             assert_ne!(d.crown_docs.view_digest(), digest);
             assert_eq!(d.crown_docs.crown_view().contains(mcp::CHANGE_SHAPES), on);
-            assert!(d.crown_rules.reserve(session, DeliveryKind::OwnRead, false).is_some());
+            assert!(d.crown_rules.reserve(session, false).is_some());
         }
     }
 

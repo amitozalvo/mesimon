@@ -63926,3 +63926,40 @@ already gives. The two pages agree: the "$60" on the model page is the long-cont
 not a conflict. Not priced, because the page lists no standard row: `gpt-6.3-sol` (no such
 model on the page), `gpt-6.2-terra`, `gpt-6.2-luna`; the `-healthcare` and `-law` ids are
 specialised configurations and stay unpriced. Refuted: copying 6.2's row without reading the page.
+## T-1880 — The crown’s ordinary ticket read (2026-12-17)
+
+MCP protocol 6 keeps the full note index, open hands and active seat facts on
+the crown’s own ticket. The first note is the description. A plain read shows
+the three newest visible resolved asks with the person’s words and notes.
+`resolved_asks_omitted` counts only the others in the full read’s sixteen.
+The person accepted the extra `full: true` lookup for `allowed_tags` and the
+column lists. Full also carries the description and its provenance, detailed
+answers, rules, playbooks and proposal formats. Older readers keep their
+ticket fields. Worker and crown peer projections retain T-1856’s note windows.
+
+**What repeated.** The December 17 restart at 18:44 kept the receipt. The
+18:47 rebuild changed the crown-mode text. The reported hand, sleep and
+T-1543 replies each followed a real compaction. T-1702’s automatic refresh
+stands. The duplicate was the 15:20 own read after the 15:19 peer delivery.
+T-1766’s independent own-read reservation is retired. The first successful
+write settles either route. Other eligible structured replies always carry
+`crown_rules_at`, including after an own read. A projected Codex result or
+an agy compaction with no hook can lose the first copy.
+
+**Missed starts.** Contrary to the review’s premise, Claude’s
+`transcript_of` accepts only a lead SessionStart. A different UUID on a later
+lead hook invalidates the rules receipt without changing transcript ownership
+(D24). Handover compares the saved Claude or agy conversation key, when
+present, with the restored seat. It accepts older matching receipts with
+either value of `own_acked` or none. Delivery still waits for a written reply.
+
+Replaying the recorded 44,550-byte answer with these field cuts gives 3,331
+bytes. On the controlled fixture, the first own read after an unchanged
+restart went from 23,885 to 1,981 bytes. The peer read stayed at 446 bytes.
+After compaction the first own read took 14,593 bytes with rules, or 1,981
+after a peer read. After a clear those figures were 13,963 and 1,351 because
+the old hands no longer belonged to the new conversation.
+
+The blind CR5 case consumed delivery outside the graded conversation.
+Three fresh Opus 5.5 high crowns per arm recovered the brief, carry-over note,
+board rule and fifth answer with its note in all six runs.

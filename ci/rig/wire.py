@@ -126,11 +126,13 @@ class Wire:
         `WireError` on `Response::Err`."""
         return self.request_as(LOCAL, command, timeout)
 
-    def request_as(self, principal, command, timeout=None):
+    def request_as(self, principal, command, timeout=None, *, protocol=None):
         """`request`, as `principal` (`{"kind": "agent", "session": <uuid>}` is
         a session's own tool call, T-733)."""
         self.sock.settimeout(timeout or self.timeout)
         envelope = {"principal": principal, "command": command}
+        if protocol is not None:
+            envelope["mcp_protocol"] = protocol
         self.sock.sendall((json.dumps(envelope) + "\n").encode())
         try:
             while True:

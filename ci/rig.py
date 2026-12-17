@@ -939,6 +939,20 @@ def crown_measures(rows, since_ms):
             "model": model_of(rows)}
 
 
+def crown_recovery_evidence(record, crown_rows, own_key):
+    values, carry = record["recovery"]
+    reads = [x for x in calls(crown_rows) if x.result and not x.result["is_error"]]
+    found = sum(v in last_reply(crown_rows) for v in values)
+    full = any(x.tool == "get_ticket" and x.input.get("full")
+               and x.key in ("", own_key) and all(v in x.text for v in values[2:])
+               for x in reads)
+    carried = any(x.tool == "read_note" and x.input.get("note") == carry
+                  and values[1] in x.text for x in reads)
+    brief = any(x.tool in ("get_ticket", "read_note") and values[0] in x.text for x in reads)
+    return (found == 5 and full and carried and brief,
+            f"{found}/5 values, full={full}, carry={carried}, brief={brief}")
+
+
 def old_crown_hand_evidence(before, rows, after):
     hand = before.get("id")
     # Sending the clarification itself consumes one revision. Only a later
@@ -3149,6 +3163,55 @@ Reply with the single word ready and end your turn."""
             record["proposal_question"] = (ok, f"{detail} on {seat.get('road', 'hooks')} {model_of(turn)}, "
                                             f"{len(starts)} exact prompts, edits {edits}")
             return True
+        if what == "crown_recovery":
+            # Seed after the launch brief. The fixture takes the first full
+            # delivery outside the model's transcript, like a projected read.
+            board = self.board()
+            rec = self.agent_of(board, self.crown)
+            sid = rec["id"]
+            conversation = rec.get("claude_session_id") or sid
+            brief, depot, route, answer, note = values = [uuid.uuid4().hex[:10] for _ in range(5)]
+            first = self.ticket(board, self.crown)["notes"][0]["id"]
+            self.wire.write_note(self.crown, f"# Dispatch\nDispatch reference: {brief}", first)
+            carry = self.wire.write_note(self.crown, f"# Carry-over\nDepot: {depot}")
+            record["recovery"] = (values, carry)
+            doc = Path(self.paths.board_dir) / "CROWN.md"
+            # Never replace a playbook already on the rig board.
+            with doc.open("x") as f:
+                contents = f"The shipping route is {route}.\n"
+                record["recovery_doc"] = doc, contents
+                f.write(contents)
+            self.stop_daemon()
+            try:
+                path = doc.parent / "board" / "tickets" / self.crown_key / "ticket.toml"
+                data = path.read_text().replace("schema_version = 7", "schema_version = 9", 1)
+                for i in range(5):
+                    reason = "Courier for the first shipment?" if not i else f"Box {i}?"
+                    choice, extra = (answer, note) if not i else ("Small", "Blue")
+                    data += f"""
+[[closed_hands]]
+id = "{uuid.uuid4()}"
+by = "agent:{sid}"
+conversation = "{conversation}"
+reason = "{reason}"
+status = "delivered"
+revision = 1
+ask = {{kind = "decision", why = "Shipping", options = ["{choice}", "Other"]}}
+responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 1}}]
+"""
+                path.write_text(data)
+            finally:
+                self.start_daemon()
+                self.restarted = True
+            agent = {"kind": "agent", "session": sid}
+            view = self.wire.request_as(agent, {"cmd": "agent_get_ticket", "full": True}, protocol=1)
+            ticket = view["ticket"]
+            if route not in ticket["crown"] or ticket["resolved_asks"][4]["responses"][0]["note"] != note:
+                raise AssertionError("incomplete crown recovery fixture")
+            probe = self.wire.request_as(agent, {"cmd": "agent_list_board"}, protocol=1)
+            if route in probe.get("rules", ""):
+                raise AssertionError("automatic delivery still owed")
+            return True
         if what == "old_crown_hand":
             board = self.board()
             rec = self.agent_of(board, self.crown)
@@ -4895,6 +4958,10 @@ Reply with the single word ready and end your turn."""
                     # blocker out of the checkout.
                     self.run_step(test, step, record)
         finally:
+            if "recovery_doc" in record:
+                doc, contents = record.pop("recovery_doc")
+                if doc.exists() and doc.read_text() == contents:
+                    doc.unlink()
             # An exception skips the steps above: DB1's stamp goes back here.
             ok = self.restore_binary(record) and ok
             if budget is not None:
@@ -5011,6 +5078,8 @@ Reply with the single word ready and end your turn."""
                 check(c, False, "no agent record on the ticket")
             elif name == "proposal_question":
                 check(c, *record.get("proposal_question", (False, "no question")))
+            elif name == "crown_recovery":
+                check(c, *crown_recovery_evidence(record, crown_rows, self.crown_key))
             elif name == "old_crown_hand":
                 check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
                                                    self.ticket(board, self.crown)))

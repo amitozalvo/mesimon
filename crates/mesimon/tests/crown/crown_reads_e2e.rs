@@ -178,7 +178,8 @@ fn the_crown_reads_a_worker_s_context_and_cost_behind_their_switches() {
     for args in [json!({}), json!({"key": ka}), json!({ "key": ka, "full": true })] {
         let answer = crown.call_ok("get_ticket", args.clone());
         assert_eq!(answer.get("context_about").is_some(), args["full"] == true);
-        for f in ["context", "cost", "cost_about"] {
+        assert_eq!(answer.get("cost_about").is_some(), args["full"] == true);
+        for f in ["context", "cost"] {
             assert!(answer.get(f).is_some(), "the crown's {args} read lacks {f}: {answer}");
         }
         assert_eq!(answer["context"]["tokens"], json!(400_000), "{args}");

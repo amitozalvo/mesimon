@@ -817,20 +817,30 @@ a merged, clean worktree after its panes close while keeping the card, branch an
 It is on for DONE on new kanban boards; existing boards opt in through the column dialog.
 Uncommitted changes and untracked files keep the tree, with the reason on its card. Waking
 the agent rebuilds the directory on the retained branch before resuming it.
-Crowning types nothing into the agent's conversation: the crowned agent learns
-it through its tools. Reading its own ticket, it is told first what the crown is for: your words
-in its session are its brief, even on a ticket with no description; it can file a ticket for
-work you ask for and start an agent there, which does that ticket's work; and the board's own
-work (reading it, answering you, moving, tagging, merging and closing tickets) is the crown's.
+Crowning types nothing into the agent's conversation. The first successful structured
+board tool reply carries the crown rules and playbooks. The board sends them again when
+the rules change or it detects a new conversation or completed compaction. A restart alone
+keeps the delivery receipt. Later replies point to `get_ticket` with `full: true` on the
+crown's own ticket.
+
+An ordinary read of that ticket includes all open hands visible to the crown, the three
+most recent resolved asks and the full note index. The first note is the description.
+The crown can read any note with `read_note`. A full read includes the description,
+up to sixteen resolved asks with their details, the tag and column lists and the rules.
+
+Your words in the crown's session are its brief, even on a ticket with no description.
+It can file a ticket for work you ask for and start an agent there to do that work.
+The board's own work (reading it, answering you, moving, tagging, merging and closing
+tickets) is the crown's.
 Which requests become tickets is the crown's judgement. When an agent it started delivers, answers what it asked, or raises its
 hand, one sentence saying so is sent into the crown's session, and so is a question, where the
 crown may answer it; the sentence never carries the question's words. So is the merge of that agent's
 worktree branch, whether `m`, the merge train or your own `git merge` made it. So is a turn that
 agent finishes with nothing new to merge, such as research written into notes, a review or an
 answer in words, once nothing is left pending on its ticket: no words queued for it, no raised
-hand, and no merge the merge train is about to make (the crown hears that one at the merge). The
-crown is told this when it reads its own ticket and in every `start_agent` and `ask_agent` receipt, so it has
-nothing to poll: a background monitor it runs makes its session read as busy, and the wake waits
+hand, and no merge the merge train is about to make (the crown hears that one at the merge).
+Every `start_agent` and `ask_agent` receipt points back to these wake rules. The crown has
+nothing to poll. A background monitor it runs makes its session read as busy, and the wake waits
 until the monitor ends. When an agent stops on a question, the crown reads the question and its
 options on that agent's ticket, and its words for that agent are refused until the question is
 answered: by you, in the pane or from Remote Control, or by the crown where the setting above lets

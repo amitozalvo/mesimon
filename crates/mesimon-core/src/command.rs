@@ -95,7 +95,8 @@ pub struct Envelope {
 /// Three understands a shortened crown peer index and its `notes_omitted` count.
 /// Four also understands a worker's shortened self and peer indexes.
 /// Five understands AgentNoteWritten on own-ticket writes, with no seen stamp.
-pub const MCP_PROTOCOL: u32 = 5;
+/// Six understands the compact crown self-read and its resolved ask count.
+pub const MCP_PROTOCOL: u32 = 6;
 
 /// Per-request capabilities: MCP opens a new socket for every call, and a
 /// daemon can be replaced between calls. Older daemons ignore this field.
@@ -3134,8 +3135,7 @@ pub enum Response {
     },
     /// On the first structured piggyback, the composed rules and crown note
     /// index accompany the call's answer in content[0]. Subsequent replies
-    /// carry CROWN_RULES_AT in the same wire slot, with an empty index,
-    /// until the crown has received its own ticket (T-930, T-1511, T-1766).
+    /// carry CROWN_RULES_AT in the same wire slot with an empty index.
     CrownRules {
         rules: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3431,6 +3431,9 @@ pub struct AgentTicketView {
     pub open_hands: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolved_asks: Vec<serde_json::Value>,
+    /// Additional visible answers in the full read's sixteen-entry window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_asks_omitted: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_route: Option<String>,
     /// The worker's own context fill, also available to the crown while
@@ -5568,6 +5571,7 @@ mod tests {
             open_hands: None,
             ask_route: None,
             resolved_asks: Vec::new(),
+            resolved_asks_omitted: None,
             context: None,
             context_about: None,
             cost: None,

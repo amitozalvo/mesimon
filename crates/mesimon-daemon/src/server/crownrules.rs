@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 pub(super) struct CrownRules {
     /// Each told session, with when its reply went (epoch ms), for the
     /// restart's look at its transcript.
-    told: HashMap<uuid::Uuid, (u64, DeliveryKind)>,
-    pending: HashMap<(uuid::Uuid, DeliveryKind), Weak<()>>,
+    told: HashMap<uuid::Uuid, u64>,
+    conversations: HashMap<uuid::Uuid, String>,
+    pending: HashMap<uuid::Uuid, Weak<()>>,
     codex: HashMap<uuid::Uuid, (Option<String>, u64)>,
     codex_item: HashMap<uuid::Uuid, String>,
     claude_edge: HashMap<uuid::Uuid, CompactEdge>,
@@ -20,18 +21,11 @@ pub(super) struct CrownRules {
     dirty: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum DeliveryKind {
-    Piggyback,
-    OwnRead,
-}
-
 /// The reply owns the reservation, including while the writer's acknowledgement
 /// waits in the daemon queue. Dropping an unwritten reply releases it.
 #[derive(Debug)]
 pub(super) struct Delivery {
     session: uuid::Uuid,
-    kind: DeliveryKind,
     token: Arc<()>,
 }
 
@@ -49,9 +43,9 @@ pub(super) struct Told {
     /// `digest(crown_view())` when the reply went.
     pub digest: String,
     pub told_ms: u64,
-    /// Older ledgers prove only that some reply carried the rules.
-    #[serde(default)]
-    pub own_acked: bool,
+    /// Old receipts (with or without own_acked) count as one delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     /// A Codex seat's thread and compaction count as they stood.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<(Option<String>, u64)>,
@@ -70,40 +64,38 @@ pub(super) fn digest(text: &str) -> String {
 }
 
 impl CrownRules {
-    /// Each kind reserves independently. Explicit full reads may share a
-    /// pending own delivery; either successful write can settle it.
-    pub(super) fn reserve(
-        &mut self,
-        session: uuid::Uuid,
-        kind: DeliveryKind,
-        explicit: bool,
-    ) -> Option<Delivery> {
-        if let Some((_, written)) = self.told.get(&session) {
-            if kind == DeliveryKind::Piggyback || *written == DeliveryKind::OwnRead {
-                return None;
-            }
+    /// A non-start hook may be the first evidence of a new conversation.
+    /// This key only controls rule delivery, never transcript ownership.
+    pub(super) fn observe(&mut self, session: uuid::Uuid, key: String) {
+        if self.conversations.get(&session) != Some(&key) {
+            self.clear_compact_edge(session);
+            self.forget(Some(session));
+            self.conversations.insert(session, key);
         }
-        let slot = (session, kind);
-        if let Some(token) = self.pending.get(&slot).and_then(Weak::upgrade) {
-            return explicit.then_some(Delivery { session, kind, token });
-        }
-        let token = Arc::new(());
-        self.pending.insert(slot, Arc::downgrade(&token));
-        Some(Delivery { session, kind, token })
     }
 
-    pub(super) fn pointer_due(&self, session: uuid::Uuid) -> bool {
-        matches!(self.told.get(&session), Some((_, DeliveryKind::Piggyback)))
+    pub(super) fn seed(&mut self, session: uuid::Uuid, key: String) {
+        self.conversations.entry(session).or_insert(key);
+    }
+
+    /// An explicit full read can still settle an outstanding automatic copy.
+    pub(super) fn reserve(&mut self, session: uuid::Uuid, explicit: bool) -> Option<Delivery> {
+        if self.told.contains_key(&session) {
+            return None;
+        }
+        if let Some(token) = self.pending.get(&session).and_then(Weak::upgrade) {
+            return explicit.then_some(Delivery { session, token });
+        }
+        let token = Arc::new(());
+        self.pending.insert(session, Arc::downgrade(&token));
+        Some(Delivery { session, token })
     }
 
     pub(super) fn acked(&mut self, delivery: Delivery, now_ms: u64) {
-        let slot = (delivery.session, delivery.kind);
-        if self.pending.get(&slot).is_some_and(|p| p.ptr_eq(&Arc::downgrade(&delivery.token))) {
-            self.pending.remove(&slot);
-            if delivery.kind == DeliveryKind::OwnRead {
-                self.pending.remove(&(delivery.session, DeliveryKind::Piggyback));
-            }
-            self.told.insert(delivery.session, (now_ms, delivery.kind));
+        let session = delivery.session;
+        if self.pending.get(&session).is_some_and(|p| p.ptr_eq(&Arc::downgrade(&delivery.token))) {
+            self.pending.remove(&session);
+            self.told.insert(session, now_ms);
             self.dirty = true;
         }
     }
@@ -111,8 +103,7 @@ impl CrownRules {
     pub(super) fn forget(&mut self, session: Option<uuid::Uuid>) {
         match session {
             Some(id) => {
-                self.pending.remove(&(id, DeliveryKind::Piggyback));
-                self.pending.remove(&(id, DeliveryKind::OwnRead));
+                self.pending.remove(&id);
                 self.dirty |= self.told.remove(&id).is_some();
             }
             None => {
@@ -156,11 +147,11 @@ impl CrownRules {
     pub(super) fn kept(&self, digest: &str) -> BTreeMap<uuid::Uuid, Told> {
         self.told
             .iter()
-            .map(|(id, (told_ms, kind))| {
+            .map(|(id, told_ms)| {
                 let told = Told {
                     digest: digest.to_owned(),
                     told_ms: *told_ms,
-                    own_acked: *kind == DeliveryKind::OwnRead,
+                    conversation: self.conversations.get(id).cloned(),
                     codex: self.codex.get(id).cloned(),
                     codex_item: self.codex_item.get(id).cloned(),
                     claude_edge: self.claude_edge.get(id).copied(),
@@ -193,8 +184,10 @@ impl CrownRules {
             if let Some(edge) = told.claude_edge {
                 self.claude_edge.insert(id, edge);
             }
-            let kind = if told.own_acked { DeliveryKind::OwnRead } else { DeliveryKind::Piggyback };
-            self.told.insert(id, (told.told_ms, kind));
+            if let Some(key) = told.conversation {
+                self.seed(id, key);
+            }
+            self.told.insert(id, told.told_ms);
         }
     }
 
@@ -255,7 +248,7 @@ mod tests {
     use super::*;
 
     fn told(r: &mut CrownRules, session: uuid::Uuid) {
-        let delivery = r.reserve(session, DeliveryKind::OwnRead, false).expect("owed");
+        let delivery = r.reserve(session, false).expect("owed");
         r.acked(delivery, 1);
     }
 
@@ -263,63 +256,42 @@ mod tests {
     fn concurrent_replies_share_one_delivery_and_abandoned_writes_release_it() {
         let mut rules = CrownRules::default();
         let crown = uuid::Uuid::new_v4();
-        let first = rules.reserve(crown, DeliveryKind::OwnRead, false).unwrap();
-        assert!(rules.reserve(crown, DeliveryKind::OwnRead, false).is_none());
+        let first = rules.reserve(crown, false).unwrap();
+        assert!(rules.reserve(crown, false).is_none());
         drop(first);
-        let retry = rules.reserve(crown, DeliveryKind::OwnRead, false).unwrap();
-        let explicit = rules.reserve(crown, DeliveryKind::OwnRead, true).unwrap();
+        let retry = rules.reserve(crown, false).unwrap();
+        let explicit = rules.reserve(crown, true).unwrap();
         drop(retry);
-        assert!(
-            rules.reserve(crown, DeliveryKind::OwnRead, false).is_none(),
-            "the explicit full read still carries it"
-        );
+        assert!(rules.reserve(crown, false).is_none(), "the explicit full read still carries it");
         rules.forget(Some(uuid::Uuid::new_v4()));
         rules.acked(explicit, 1);
-        assert!(
-            rules.reserve(crown, DeliveryKind::OwnRead, false).is_none(),
-            "another seat cannot void a delivery"
-        );
+        assert!(rules.reserve(crown, false).is_none(), "another seat cannot void a delivery");
 
         rules.forget(Some(crown));
-        let old = rules.reserve(crown, DeliveryKind::OwnRead, false).unwrap();
-        let abandoned = rules.reserve(crown, DeliveryKind::OwnRead, true).unwrap();
+        let old = rules.reserve(crown, false).unwrap();
+        let abandoned = rules.reserve(crown, true).unwrap();
         rules.forget(None); // Apply while the old delivery is in flight.
-        let current = rules.reserve(crown, DeliveryKind::OwnRead, false).unwrap();
+        let current = rules.reserve(crown, false).unwrap();
         drop(abandoned);
         rules.acked(old, 2);
         assert!(rules.kept("v2").is_empty());
-        assert!(
-            rules.reserve(crown, DeliveryKind::OwnRead, false).is_none(),
-            "the new reservation still stands"
-        );
+        assert!(rules.reserve(crown, false).is_none(), "the new reservation still stands");
         rules.acked(current, 3);
         assert_eq!(rules.kept("v2")[&crown].told_ms, 3);
     }
 
     #[test]
-    fn own_and_piggyback_writes_settle_independently_in_either_order() {
-        use DeliveryKind::{OwnRead, Piggyback};
+    fn a_conversation_change_cancels_an_in_flight_delivery() {
         let session = uuid::Uuid::new_v4();
-        for own_first in [false, true] {
-            let mut r = CrownRules::default();
-            let piggy = r.reserve(session, Piggyback, false).unwrap();
-            let own = r.reserve(session, OwnRead, false).unwrap();
-            if own_first {
-                r.acked(own, 1);
-                r.acked(piggy, 2);
-            } else {
-                r.acked(piggy, 1);
-                assert!(r.pointer_due(session));
-                assert!(!r.kept("rules")[&session].own_acked);
-                drop(own);
-                let retry = r.reserve(session, OwnRead, false).unwrap();
-                r.acked(retry, 2);
-            }
-            assert!(!r.pointer_due(session));
-            assert!(r.kept("rules")[&session].own_acked);
-            assert!(r.reserve(session, OwnRead, false).is_none());
-            assert!(r.reserve(session, Piggyback, false).is_none());
-        }
+        let mut r = CrownRules::default();
+        r.seed(session, "first".into());
+        let old = r.reserve(session, false).unwrap();
+        r.observe(session, "second".into());
+        r.acked(old, 1);
+        told(&mut r, session);
+        r.observe(session, "second".into());
+        assert!(r.reserve(session, false).is_none());
+        assert_eq!(r.kept("rules")[&session].conversation.as_deref(), Some("second"));
     }
 
     #[test]
@@ -327,21 +299,21 @@ mod tests {
         let session = uuid::Uuid::new_v4();
         let mut r = CrownRules::default();
         r.claude_compacted(session, CompactEdge::SessionStart(1));
-        let piggy = r.reserve(session, DeliveryKind::Piggyback, false).unwrap();
+        let piggy = r.reserve(session, false).unwrap();
         r.acked(piggy, 2);
         r.mark_clean();
         r.claude_compacted(session, CompactEdge::PostCompact(3));
-        assert!(r.is_dirty() && r.pointer_due(session));
+        assert!(r.is_dirty() && r.reserve(session, false).is_none());
         r.mark_clean();
         r.codex_context(session, Some("thread".into()), 0, None, false);
-        assert!(r.is_dirty() && r.pointer_due(session));
+        assert!(r.is_dirty() && r.reserve(session, false).is_none());
         assert_eq!(r.kept("rules")[&session].codex, Some((Some("thread".into()), 0)));
         r.claude_compacted(session, CompactEdge::SessionStart(4));
-        let piggy = r.reserve(session, DeliveryKind::Piggyback, false).unwrap();
+        let piggy = r.reserve(session, false).unwrap();
         r.acked(piggy, 5);
         r.mark_clean();
         r.clear_compact_edge(session);
-        assert!(r.is_dirty() && r.pointer_due(session));
+        assert!(r.is_dirty() && r.reserve(session, false).is_none());
     }
 
     #[test]
@@ -351,18 +323,18 @@ mod tests {
         r.codex_context(s, Some("t1".into()), 0, None, false);
         told(&mut r, s);
         r.codex_context(s, Some("t1".into()), 1, None, false);
-        assert!(r.reserve(s, DeliveryKind::OwnRead, false).is_none(), "start only");
+        assert!(r.reserve(s, false).is_none(), "start only");
         r.codex_context(s, Some("t1".into()), 2, Some("item"), false);
         told(&mut r, s);
         r.codex_context(s, Some("t1".into()), 3, Some("item"), true);
-        assert!(r.reserve(s, DeliveryKind::OwnRead, false).is_none(), "same completion");
+        assert!(r.reserve(s, false).is_none(), "same completion");
         r.codex_context(s, None, 0, None, false);
         r.codex_context(s, Some("t1".into()), 0, None, false);
-        assert!(r.reserve(s, DeliveryKind::OwnRead, false).is_none(), "resume of the same thread");
+        assert!(r.reserve(s, false).is_none(), "resume of the same thread");
         r.codex_context(s, Some("t2".into()), 0, None, false);
         told(&mut r, s);
         r.codex_context(s, Some("t2".into()), 2, None, false);
-        assert!(r.reserve(s, DeliveryKind::OwnRead, false).is_none(), "legacy counter only");
+        assert!(r.reserve(s, false).is_none(), "legacy counter only");
         r.codex_context(s, Some("t2".into()), 2, None, true);
         told(&mut r, s); // Older runtime reporting a completed maintenance turn.
     }
@@ -381,7 +353,7 @@ mod tests {
             let mut next = CrownRules::default();
             next.restore(r.kept("v1"), "v1", |_, _| true);
             next.claude_compacted(s, second);
-            assert!(next.reserve(s, DeliveryKind::OwnRead, false).is_none());
+            assert!(next.reserve(s, false).is_none());
             next.clear_compact_edge(s);
             next.claude_compacted(s, first);
             told(&mut next, s);
@@ -397,7 +369,7 @@ mod tests {
         let (a, b, c) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         r.codex_context(c, Some("t1".into()), 2, Some("item1"), false);
         for s in [a, b, c] {
-            let delivery = r.reserve(s, DeliveryKind::OwnRead, false).unwrap();
+            let delivery = r.reserve(s, false).unwrap();
             r.acked(delivery, 500);
         }
         assert!(r.is_dirty());
@@ -407,32 +379,20 @@ mod tests {
 
         let mut same = CrownRules::default();
         same.restore(kept.clone(), &digest("rules v1"), |id, _| *id != b);
-        assert!(
-            same.reserve(a, DeliveryKind::OwnRead, false).is_none(),
-            "unchanged rules and context: told"
-        );
-        assert!(
-            same.reserve(b, DeliveryKind::OwnRead, false).is_some(),
-            "a context that moved is owed"
-        );
-        assert!(same.reserve(c, DeliveryKind::OwnRead, false).is_none());
+        assert!(same.reserve(a, false).is_none(), "unchanged rules and context: told");
+        assert!(same.reserve(b, false).is_some(), "a context that moved is owed");
+        assert!(same.reserve(c, false).is_none());
         same.codex_context(c, Some("t1".into()), 2, Some("item1"), false);
-        assert!(
-            same.reserve(c, DeliveryKind::OwnRead, false).is_none(),
-            "the snapshot that matches keeps it"
-        );
+        assert!(same.reserve(c, false).is_none(), "the snapshot that matches keeps it");
         same.codex_context(c, Some("t1".into()), 3, Some("item2"), false);
         assert!(
-            same.reserve(c, DeliveryKind::OwnRead, false).is_some(),
+            same.reserve(c, false).is_some(),
             "a compaction while no daemon listened forgets it"
         );
 
         let mut rebuilt = CrownRules::default();
         rebuilt.restore(kept, &digest("rules v2"), |_, _| true);
-        assert!(
-            rebuilt.reserve(a, DeliveryKind::OwnRead, false).is_some(),
-            "new rules text tells every crown again"
-        );
+        assert!(rebuilt.reserve(a, false).is_some(), "new rules text tells every crown again");
     }
 
     #[test]
@@ -446,9 +406,9 @@ mod tests {
             &digest(&mesimon_core::mcp::crown_view()),
             |_, _| true,
         );
-        let delivery = next.reserve(session, DeliveryKind::Piggyback, false).unwrap();
+        let delivery = next.reserve(session, false).unwrap();
         next.acked(delivery, 1000);
-        assert!(next.reserve(session, DeliveryKind::Piggyback, false).is_none());
+        assert!(next.reserve(session, false).is_none());
     }
 
     #[test]

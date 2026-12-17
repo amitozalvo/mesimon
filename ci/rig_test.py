@@ -622,6 +622,31 @@ class ReviewerSeatTests(unittest.TestCase):
 
 
 class ReviewerNoteIndexTests(unittest.TestCase):
+    def test_cr5_requires_each_source_even_with_a_correct_final_answer(self):
+        values = ["brief", "depot", "route", "choice", "extra"]
+        record = {"recovery": (values, "carry")}
+        full = plan_call("f", "get_ticket")
+        full["input"]["full"] = True
+        note = plan_call("n", "read_note")
+        note["input"]["note"] = "carry"
+        rows = [assistant(full), plan_result("f", "brief route choice extra"),
+                assistant(note), plan_result("n", "depot"),
+                assistant({"type": "text", "text": " ".join(values)})]
+
+        def passed(turn):
+            return rig.crown_recovery_evidence(record, turn, "T-1")[0]
+
+        self.assertTrue(passed(rows))
+        for value in values:
+            turn = copy.deepcopy(rows)
+            for i in (1, 3):
+                result = turn[i]["message"]["content"][0]
+                result["content"] = result["content"].replace(value, "")
+            self.assertFalse(passed(turn), value)
+        self.assertFalse(passed(rows[:-1]))
+        full["input"]["full"] = False
+        self.assertFalse(passed(rows))
+
     def test_cr3_scores_the_two_wire_replies_in_the_agentless_crown_case(self):
         notes = [{"id": str(n)} for n in range(179)]
         subject = object.__new__(rig.Rig)

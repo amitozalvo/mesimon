@@ -7880,10 +7880,32 @@ impl Daemon {
             && agy_now != agy_lead.as_deref()
             && frame.payload["agent_state"].as_str() == Some("idle");
         if let Some(seat) = self.board.session(id).filter(|s| self.board.is_crowned(s.ticket)) {
-            if agy_switched {
-                self.crown_rules.forget(Some(id));
+            if seat.kind == SessionKind::Agy {
+                if let Some(previous) = agy_lead.clone() {
+                    self.crown_rules.seed(id, previous);
+                }
+                if let Some(key) = agy_now {
+                    self.crown_rules.observe(id, key.to_owned());
+                } else if agy_switched {
+                    self.crown_rules.forget(Some(id));
+                }
             }
             if seat.kind == SessionKind::Claude && !child {
+                // D24: only SessionStart can select the transcript. An id
+                // observed on another lead hook can invalidate a rules receipt
+                // without changing which conversation owns the seat.
+                self.crown_rules.seed(id, claude_before.unwrap_or(id).to_string());
+                let observed = frame.payload["transcript_path"]
+                    .as_str()
+                    .and_then(|path| {
+                        std::path::Path::new(path).file_stem()?.to_str()?.parse::<uuid::Uuid>().ok()
+                    })
+                    .or_else(|| frame.payload["session_id"].as_str()?.parse().ok());
+                if claude_before != seat.claude_session_id {
+                    self.crown_rules.observe(id, seat.claude_session_id.unwrap_or(id).to_string());
+                } else if let Some(key) = observed {
+                    self.crown_rules.observe(id, key.to_string());
+                }
                 use crownrules::CompactEdge;
                 use mesimon_core::attention::StartSource;
                 match observation.signal.as_ref() {
@@ -7895,9 +7917,8 @@ impl Daemon {
                         self.crown_rules.claude_compacted(id, CompactEdge::SessionStart(now))
                     }
                     Some(Signal::SessionStart { source })
-                        if claude_before != seat.claude_session_id
-                            || (matches!(source, StartSource::Clear | StartSource::Fork)
-                                && crate::agents::claude::hooks::identity_of(&frame).is_none()) =>
+                        if matches!(source, StartSource::Clear | StartSource::Fork)
+                            && observed.is_none() =>
                     {
                         self.crown_rules.clear_compact_edge(id);
                         self.crown_rules.forget(Some(id));
@@ -11281,7 +11302,6 @@ impl Daemon {
         mut resp: Response,
         ticket_read: Option<bool>,
     ) -> (Response, Option<crownrules::Delivery>) {
-        use crownrules::DeliveryKind;
         let caller = self.board.session(session);
         let crown = self.board.crown_holder().map(|t| t.id);
         let mut own_read = false;
@@ -11312,27 +11332,29 @@ impl Daemon {
         {
             return (resp, None);
         }
+        if let Some(seat) = self.board.session(session) {
+            if matches!(seat.kind, SessionKind::Claude | SessionKind::Agy) {
+                if let Some(key) = seat.kind.conversation_key(seat) {
+                    self.crown_rules.seed(session, key);
+                }
+            }
+        }
+        let full = own_read && ticket_read == Some(true);
+        let delivery = self.crown_rules.reserve(session, full);
         if let Response::AgentTicket { ticket } = &mut resp {
             if own_read {
-                let full = ticket_read == Some(true);
                 if ticket.description.is_some() {
                     ticket.description_from = self.description_from(session, crown_ticket);
-                }
-                let delivery = self.crown_rules.reserve(session, DeliveryKind::OwnRead, full);
-                if full || delivery.is_some() {
-                    ticket.crown = Some(self.crown_docs.crown_view());
                 }
                 if full {
                     ticket.crown_docs = self.proposal_doc_views();
                 }
-                if ticket.crown.is_some() || !self.crown_rules.pointer_due(session) {
+                if full || delivery.is_some() {
+                    ticket.crown = Some(self.crown_docs.crown_view());
                     return (resp, delivery);
                 }
-                // Another own write is in flight and the full piggyback has
-                // landed. This compact reply still carries the pointer.
             }
         }
-        let delivery = self.crown_rules.reserve(session, DeliveryKind::Piggyback, false);
         let (rules, notes) = if delivery.is_some() {
             let notes = self
                 .board
@@ -11342,10 +11364,8 @@ impl Daemon {
                 .map(|n| mesimon_core::command::CrownNoteView { id: n.id, name: n.name.clone() })
                 .collect();
             (self.crown_docs.crown_view(), notes)
-        } else if self.crown_rules.pointer_due(session) {
-            (mcp::CROWN_RULES_AT.into(), Vec::new())
         } else {
-            return (resp, None);
+            (mcp::CROWN_RULES_AT.into(), Vec::new())
         };
         (Response::CrownRules { rules, notes, inner: Box::new(resp) }, delivery)
     }
@@ -11464,6 +11484,7 @@ impl Daemon {
                         // Its own ticket: the person reads it beside the
                         // ticket, where the key is a lookup (T-715).
                         view.key_about = Some(mesimon_core::mcp::KEY_ABOUT.to_string());
+                        let compact_crown = !full && protocol >= 6 && self.board.is_crowned(ticket);
                         // This session's own open hands, oldest first, an
                         // empty list when none (phase 1).
                         if let Some(t) = self.board.ticket(ticket) {
@@ -11476,30 +11497,52 @@ impl Daemon {
                                                 || self.received_crown_reply(ticket, h, r)
                                         }))
                             };
-                            let row = |h: &mesimon_core::person_hand::OpenHand| {
-                                let mut v = serde_json::json!({"id":h.id,"reason":h.reason,"age_secs":mesimon_core::person_hand::age_secs(h.at_ms,now_ms())});
+                            let row = |h: &mesimon_core::person_hand::OpenHand, brief: bool| {
+                                use serde_json::json;
+                                let mut v = json!({"id":h.id,"reason":h.reason});
                                 let earlier = me
                                     .as_ref()
                                     .is_some_and(|r| self.received_crown_reply(ticket, h, r));
+                                if !brief {
+                                    v["age_secs"] =
+                                        mesimon_core::person_hand::age_secs(h.at_ms, now_ms())
+                                            .into();
+                                }
                                 if earlier {
                                     v["origin"] = "from a previous conversation".into();
                                 }
+                                let responses = if earlier {
+                                    &h.responses[h.responses.len().saturating_sub(1)..]
+                                } else {
+                                    &h.responses[..]
+                                };
+                                if brief {
+                                    v["status"] = h.status.clone().into();
+                                    v["responses"] = responses
+                                        .iter()
+                                        .map(|r| {
+                                            let mut answer = json!({"kind":r.kind,"text":r.text});
+                                            if let Some(note) = &r.note {
+                                                answer["note"] = json!(note);
+                                            }
+                                            answer
+                                        })
+                                        .collect();
+                                    return v;
+                                }
                                 if let Some(a) = &h.ask {
-                                    v["ask"] = serde_json::json!(a);
+                                    v["ask"] = json!(a);
                                     v["revision"] = h.revision.into();
                                     v["status"] = h.status.clone().into();
-                                    v["responses"] = if earlier {
-                                        serde_json::json!(h.responses.last().as_slice())
-                                    } else {
-                                        serde_json::json!(h.responses)
-                                    };
+                                    v["responses"] = json!(responses);
                                     v["route"] = "person".into();
                                 }
                                 v
                             };
-                            view.open_hands =
-                                Some(t.open_hands.iter().filter(own).map(row).collect());
-                            view.resolved_asks = t
+                            view.open_hands = Some(
+                                t.open_hands.iter().filter(own).map(|h| row(h, false)).collect(),
+                            );
+                            let mut eligible: Vec<_> = t
                                 .closed_hands
                                 .iter()
                                 .map(|c| &c.hand)
@@ -11507,8 +11550,13 @@ impl Daemon {
                                 .filter(|h| h.ask.is_some())
                                 .rev()
                                 .take(16)
-                                .map(row)
                                 .collect();
+                            if compact_crown && eligible.len() > 3 {
+                                view.resolved_asks_omitted = Some(eligible.len() - 3);
+                                eligible.truncate(3);
+                            }
+                            view.resolved_asks =
+                                eligible.into_iter().map(|h| row(h, compact_crown)).collect();
                             if matches!(tier, AgentTools::Full | AgentTools::Annotate) {
                                 view.ask_route = Some(if self.hand_is_the_crowns(ticket) {
                                     "For a choice or step that still needs the crown, raise_hand on this ticket wakes the crown with the ask. An ordinary finished turn already reads as done."
@@ -11544,6 +11592,11 @@ impl Daemon {
                                 view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
                             }
                             self.crown_reads(&mut view, ticket);
+                            if compact_crown {
+                                view.compact();
+                                view.description_from = None;
+                                view.key_about = Some(mesimon_core::mcp::KEY_ABOUT.into());
+                            }
                         } else {
                             let estimate = self.worker_expectation(ticket, session);
                             let began = estimate.map(|(at, _)| at).or_else(|| {
@@ -15596,6 +15649,7 @@ impl Daemon {
             open_hands: None,
             ask_route: None,
             resolved_asks: Vec::new(),
+            resolved_asks_omitted: None,
             context: None,
             context_about: None,
             cost: None,
@@ -30703,6 +30757,13 @@ mod crown_rules_write_tests {
         let read = |d: &mut Daemon, session, full| {
             let response = d.handle_agent(session, Command::AgentGetTicket { full });
             let (response, delivery) = d.with_crown_rules(session, response, Some(full));
+            let response = match response {
+                Response::CrownRules { rules, inner, .. } => {
+                    assert_eq!(rules, mcp::CROWN_RULES_AT);
+                    *inner
+                }
+                other => other,
+            };
             let Response::AgentTicket { ticket } = response else { panic!("{response:?}") };
             (ticket, delivery)
         };
@@ -30722,17 +30783,21 @@ mod crown_rules_write_tests {
         // A legacy mutation can also return the caller's ticket.
         let (receipt, ack) =
             d.with_crown_rules(session, Response::AgentTicket { ticket: worker.clone() }, None);
+        let Response::CrownRules { rules, inner, .. } = receipt else { panic!("missing pointer") };
+        assert_eq!(rules, mcp::CROWN_RULES_AT);
         assert!(
-            matches!(receipt, Response::AgentTicket { ticket } if ticket.crown.is_none() && ticket.description_from.is_none())
+            matches!(*inner, Response::AgentTicket { ticket } if ticket.crown.is_none() && ticket.description_from.is_none())
         );
         assert!(ack.is_none());
         let (fresh, own) =
             d.with_crown_rules(session, Response::AgentTicket { ticket: worker }, Some(false));
-        let Response::AgentTicket { ticket: fresh } = fresh else { panic!("{fresh:?}") };
+        assert!(own.is_none());
+        let Response::CrownRules { rules, inner, .. } = fresh else { panic!("{fresh:?}") };
+        assert_eq!(rules, mcp::CROWN_RULES_AT);
+        let Response::AgentTicket { ticket: fresh } = *inner else { panic!() };
         assert_eq!(fresh.crowned, Some(true));
-        assert!(fresh.crown.is_some());
+        assert!(fresh.crown.is_none());
         assert_eq!(fresh.description_from.as_deref(), Some("An earlier agent session on T-900."));
-        d.crown_rules.acked(own.unwrap(), 1);
         d.crown_rules.acked(piggy.unwrap(), 2);
         assert!(read(&mut d, session, false).0.crown.is_none());
         assert_eq!(d.launch_words(ticket, &launch), format!("Coordinate\n\n{brief}"));
@@ -30774,6 +30839,89 @@ mod crown_rules_write_tests {
             read(&mut d, session, true).0.description_from.as_deref(),
             Some("An earlier agent session.")
         );
+    }
+
+    #[test]
+    fn a_missed_start_rearms_the_first_observed_crown_conversation_once() {
+        for kind in [SessionKind::Claude, SessionKind::Agy] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+            let seat = &mut d.board.sessions[0];
+            seat.kind = kind;
+            let id = seat.id;
+            let own = seat.ticket;
+            if kind == SessionKind::Agy {
+                seat.agy_conversation_id = Some(uuid::Uuid::new_v4().to_string());
+            }
+            d.board.crown = Some(own);
+            d.board.tickets.push(queued_person_push_tests::worker_ticket(own, "IN PROGRESS", "a"));
+            let read = |d: &mut Daemon, due: bool| {
+                let (response, delivery) =
+                    d.with_crown_rules(id, Response::NoteWritten { note: None }, None);
+                let Response::CrownRules { rules, .. } = response else {
+                    panic!("missing crown wrapper")
+                };
+                assert_eq!(rules == mcp::CROWN_RULES_AT, !due);
+                assert_eq!(delivery.is_some(), due);
+                if let Some(delivery) = delivery {
+                    d.crown_rules.acked(delivery, now_ms());
+                }
+            };
+            let restart = |d: &mut Daemon| {
+                d.persist_crown();
+                let (ledger, _, _) = crownledger::load_or_recover(&d.paths);
+                d.crown_rules = Default::default();
+                d.restore_crown(ledger);
+            };
+            read(&mut d, true);
+            restart(&mut d);
+            read(&mut d, false);
+            let next = uuid::Uuid::new_v4();
+            let hook = |d: &mut Daemon, event: &str, payload| {
+                d.on_hook(HookFrame {
+                    session: id.to_string(),
+                    event: event.into(),
+                    reason: None,
+                    pane: None,
+                    road: Road::Hooks,
+                    payload,
+                })
+            };
+            if kind == SessionKind::Claude {
+                hook(
+                    &mut d,
+                    "UserPromptSubmit",
+                    serde_json::json!({"agent_id":"child","transcript_path":format!("/tmp/{next}.jsonl")}),
+                );
+                read(&mut d, false);
+            }
+            for due in [true, false] {
+                if kind == SessionKind::Claude {
+                    hook(
+                        &mut d,
+                        "UserPromptSubmit",
+                        serde_json::json!({"prompt":"go","transcript_path":format!("/tmp/{next}.jsonl")}),
+                    );
+                    assert_eq!(d.board.sessions[0].claude_session_id, None);
+                } else {
+                    hook(
+                        &mut d,
+                        crate::agents::agy::TITLE,
+                        serde_json::json!({"conversation_id":next,"agent_state":"working"}),
+                    );
+                }
+                read(&mut d, due);
+            }
+            // A sessions checkpoint newer than the rules ledger.
+            if kind == SessionKind::Claude {
+                d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+            } else {
+                d.board.sessions[0].agy_conversation_id = Some(uuid::Uuid::new_v4().to_string());
+            }
+            restart(&mut d);
+            read(&mut d, true);
+            read(&mut d, false);
+        }
     }
 
     /// Replay the six ordinary replies on the T-1695 transcript, including
@@ -30896,26 +31044,13 @@ mod crown_rules_write_tests {
         let (ours, _theirs) = UnixStream::pair().unwrap();
         ours.shutdown(std::net::Shutdown::Write).unwrap();
         assert!(
-            !write_reply(
-                &Mutex::new(ours),
-                "{}",
-                Some(rules.reserve(s, crownrules::DeliveryKind::Piggyback, false).unwrap()),
-                &tx
-            ),
+            !write_reply(&Mutex::new(ours), "{}", Some(rules.reserve(s, false).unwrap()), &tx),
             "a failed write"
         );
         assert!(rx.try_recv().is_err(), "nothing acknowledged");
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        assert!(write_reply(
-            &Mutex::new(ours),
-            "{}",
-            Some(rules.reserve(s, crownrules::DeliveryKind::Piggyback, false).unwrap()),
-            &tx
-        ));
-        assert!(
-            rules.reserve(s, crownrules::DeliveryKind::Piggyback, false).is_none(),
-            "ack in the queue still owns the reservation"
-        );
+        assert!(write_reply(&Mutex::new(ours), "{}", Some(rules.reserve(s, false).unwrap()), &tx));
+        assert!(rules.reserve(s, false).is_none(), "ack in the queue still owns the reservation");
         let Msg::CrownTold(written) = rx.try_recv().unwrap() else { panic!("missing ack") };
         rules.acked(written, 7);
         assert_eq!(rules.kept("rules")[&s].told_ms, 7);
@@ -31194,8 +31329,7 @@ mod claude_child_hook_tests {
                 json!({"source":"startup", "session_id":lead, "transcript_path":lead_path,
                     "permission_mode":"default", "prompt_id":"lead-prompt"}),
             ));
-            let delivery =
-                daemon.crown_rules.reserve(id, crownrules::DeliveryKind::Piggyback, false).unwrap();
+            let delivery = daemon.crown_rules.reserve(id, false).unwrap();
             daemon.crown_rules.acked(delivery, now_ms());
 
             daemon.on_hook(frame(
@@ -31217,17 +31351,11 @@ mod claude_child_hook_tests {
             assert!(!record.compacting);
             assert_eq!(record.state, before_failure);
             assert_eq!(daemon.prompt_ids.get(&id).map(String::as_str), Some("lead-prompt"));
-            assert!(daemon
-                .crown_rules
-                .reserve(id, crownrules::DeliveryKind::Piggyback, false)
-                .is_none());
+            assert!(daemon.crown_rules.reserve(id, false).is_none());
 
             daemon.on_hook(frame("SessionStart", json!({"source":"compact", "session_id":lead})));
             assert!(daemon.board.session(id).unwrap().compacting);
-            assert!(daemon
-                .crown_rules
-                .reserve(id, crownrules::DeliveryKind::Piggyback, false)
-                .is_some());
+            assert!(daemon.crown_rules.reserve(id, false).is_some());
             daemon.on_hook(frame("PostCompact", json!({"trigger":"manual"})));
             assert!(!daemon.board.session(id).unwrap().compacting);
         }
@@ -32637,10 +32765,7 @@ mod crown_checkout_tests {
         );
         assert!(note_told.is_none());
         assert!(matches!(note_resp, Response::Note { ref text, .. } if text == "# Verbatim\n"));
-        assert!(d
-            .crown_rules
-            .reserve(crown_session, crownrules::DeliveryKind::Piggyback, false)
-            .is_some());
+        assert!(d.crown_rules.reserve(crown_session, false).is_some());
 
         let (err_resp, err_told) =
             d.with_crown_rules(crown_session, Response::Err { message: "denied".into() }, None);
@@ -32690,9 +32815,7 @@ mod crown_checkout_tests {
         });
         d.crown_rules.acked(gen_in_flight, now_ms());
         assert!(
-            d.crown_rules
-                .reserve(crown_session, crownrules::DeliveryKind::Piggyback, false)
-                .is_none(),
+            d.crown_rules.reserve(crown_session, false).is_none(),
             "uncrowned agy worker hooks must not void an in-flight crown ack"
         );
 
@@ -32716,9 +32839,7 @@ mod crown_checkout_tests {
         });
         d.crown_rules.acked(crown_gen, now_ms());
         assert!(
-            d.crown_rules
-                .reserve(crown_session, crownrules::DeliveryKind::Piggyback, false)
-                .is_some(),
+            d.crown_rules.reserve(crown_session, false).is_some(),
             "crowned agy lead conversation switch voids in-flight ack"
         );
 

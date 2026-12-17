@@ -51,6 +51,15 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
     };
     let mut c = h.client("mcp-compat");
     let own = c.create_ticket("coordinate");
+    assert!(matches!(
+        c.request(Command::WriteNote {
+            ticket: own,
+            note: None,
+            text: "crown brief".into(),
+            rev: None,
+        }),
+        Response::NoteWritten { .. }
+    ));
     let other = c.create_ticket("original title");
     let key = c.board().ticket(other).unwrap().short_key.clone();
     let sid = c.spawn_claude(own);
@@ -135,6 +144,23 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
     // Protocol 1 shims remain supported alongside protocol 0 and current MCP_PROTOCOL.
     let p1_read = compatibility_call(&mut c, sid, Command::AgentGetTicket { full: false }, Some(1));
     assert_eq!(p1_read["resp"], "agent_ticket", "{p1_read}");
+    assert!(p1_read["ticket"]["crown"].is_string(), "protocol zero cannot settle delivery");
+    for protocol in 1..=6 {
+        let read = compatibility_call(
+            &mut c,
+            sid,
+            Command::AgentGetTicket { full: false },
+            Some(protocol),
+        );
+        assert_eq!(read["rules"], mesimon_core::mcp::CROWN_RULES_AT);
+        let ticket = &read["inner"]["ticket"];
+        assert!(ticket["key_about"].is_string());
+        for field in ["description", "allowed_columns", "allowed_tags"] {
+            assert_eq!(ticket.get(field).is_some(), protocol < 6, "protocol {protocol} {field}");
+        }
+    }
+    let future = compatibility_call(&mut c, sid, Command::AgentGetTicket { full: false }, Some(7));
+    assert_eq!(future["resp"], "err");
 
     // Own-ticket writes from an older shim still get the plain receipt.
     let p4 = compatibility_call(
@@ -143,7 +169,17 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
         Command::AgentWriteNote { key: None, note: None, text: "legacy own note".into() },
         Some(4),
     );
-    assert!(matches!(legacy(&p4), LegacyResponse::NoteWritten { note: Some(_) }));
+    assert_eq!(p4["rules"], mesimon_core::mcp::CROWN_RULES_AT);
+    assert!(matches!(legacy(&p4["inner"]), LegacyResponse::NoteWritten { note: Some(_) }));
+    let p5 = compatibility_call(
+        &mut c,
+        sid,
+        Command::AgentWriteNote { key: None, note: None, text: "revision receipt".into() },
+        Some(5),
+    );
+    assert_eq!(p5["rules"], mesimon_core::mcp::CROWN_RULES_AT);
+    assert_eq!(p5["inner"]["resp"], "agent_note_written");
+    assert!(p5["inner"]["rev"].is_string() && p5["inner"].get("seen").is_none());
 
     // With a contract the daemon cannot speak, the same authorized write
     // is refused before dispatch, not after its result becomes unreadable.
@@ -194,6 +230,15 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
             Command::AgentHand { reason: reason.into(), id: None, edit: Default::default() },
             protocol,
         );
+        let receipt = |reply: &Value| {
+            if protocol.is_some() {
+                assert_eq!(reply["rules"], mesimon_core::mcp::CROWN_RULES_AT);
+                reply["inner"].clone()
+            } else {
+                reply.clone()
+            }
+        };
+        let hand = receipt(&hand);
         assert_eq!(hand["resp"], "agent_hand_receipt", "{hand}");
         assert_eq!(hand["status"], "opened");
         assert_eq!(hand["reason"], reason);
@@ -204,7 +249,7 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
             protocol,
         );
         assert!(
-            matches!(legacy(&raised), LegacyResponse::AgentRaised { reason: kept, .. } if kept == reason)
+            matches!(legacy(&receipt(&raised)), LegacyResponse::AgentRaised { reason: kept, .. } if kept == reason)
         );
     }
 }
@@ -1223,9 +1268,11 @@ fn crown_ticket_reply_sizes() {
     assert_eq!(row["provider"], own_read["provider"]);
     assert_eq!(row["tier"], own_read["tier"]["name"]);
     assert!(row.get("queued").is_none() && row.get("in_flight").is_none());
-    assert_eq!(own_read["description"], "A worker's brief.\n".repeat(240));
+    assert!(own_read.get("description").is_none());
+    assert_eq!(own_read["crown_rules_at"], mesimon_core::mcp::CROWN_RULES_AT);
     let explicit = shim.call_ok("get_ticket", json!({"full": true}));
     assert_eq!(explicit["crown"], first["crown"]);
+    assert_eq!(explicit["description"], "A worker's brief.\n".repeat(240));
     let read = measured(&mut shim, "keyed read", "get_ticket", json!({"key": key}));
     assert_eq!(read["asks_sent"], 0);
     assert!(read.get("tier").is_none());
@@ -1246,7 +1293,7 @@ fn crown_ticket_reply_sizes() {
     assert!(read["worktree_init"].get("about").is_none());
     assert!(read["summary"].get("about").is_none());
     let full = shim.call_ok("get_ticket", json!({"key": key, "full": true}));
-    assert_eq!(full["description"], own_read["description"]);
+    assert_eq!(full["description"], explicit["description"]);
     assert_eq!(full["seen"], read["seen"], "read shape does not change the stamp");
     assert_eq!(stable_notes(&full["notes"]), stable_notes(&read["notes"]));
     for field in ["title", "column", "workspace", "merge", "tags", "automove", "asks_sent"] {
@@ -1262,7 +1309,8 @@ fn crown_ticket_reply_sizes() {
         "rename_ticket",
         json!({"key": key, "title": "renamed", "seen": read["seen"]}),
     );
-    assert_eq!(renamed.as_object().unwrap().len(), 3, "only key, seen, title");
+    assert_eq!(renamed["crown_rules_at"], mesimon_core::mcp::CROWN_RULES_AT);
+    assert_eq!(renamed.as_object().unwrap().len(), 4, "only key, seen, title and rules pointer");
     assert_eq!(renamed["title"], "renamed");
     assert_ne!(renamed["seen"], read["seen"]);
 
