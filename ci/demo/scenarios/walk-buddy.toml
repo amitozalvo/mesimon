@@ -1,0 +1,17 @@
+title = "Companion beside the box walk"
+start_here = ["Open Duck proof with Space at 120x40: the duck stands beside the closed box as the pane draws it. Alt+Enter opens the field in the box's columns; Esc closes it."]
+
+# T-1874: Claude Code's `/buddy` companion beside the composer. The scripted
+# pane draws the duck the crown's pane drew on 2.1.347, the rules stopping
+# short of the edge with its art past them.
+[[ticket]]
+name = "duck"
+title = "Duck proof"
+companion = true
+steps = [
+    { reply = "The proof is ready; the duck stands beside the box." },
+    { turn = "end", mark = "ready" },
+]
+
+[[check]]
+until = "duck:ready"

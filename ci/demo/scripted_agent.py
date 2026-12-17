@@ -121,13 +121,22 @@ def with_read(args, read):
 
 
 class Pane:
-    """The pane: a scrolling log above, Claude Code's composer below."""
+    """The pane: a scrolling log above, Claude Code's composer below; with
+    `companion`, Claude Code's `/buddy` duck beside it (T-1874), as the
+    crown's pane drew it on 2.1.347: the rules stop 14 columns short of the
+    edge, the art past them from the row over the box to its name under the
+    footer, its inner spaces no-break ones."""
 
     RULE = "─" * 24
+    # The duck, by row from the one over the box: the column past the box's
+    # own width it starts at, and its cells.
+    DUCK = [(5, "[___]"), (5, "__"), (3, "<(◉\u00a0)___"), (4, "(\u00a0\u00a0._>"),
+            (4, "`--´"), (3, "\u00a0duck\u00a0")]
 
-    def __init__(self):
+    def __init__(self, companion=False):
         self.lock = threading.Lock()
         self.box = ""
+        self.companion = companion
         self.size()
 
     def size(self):
@@ -148,15 +157,29 @@ class Pane:
         self.out("\x1b]0;✳ Claude Code\x07\x1b[?2004h\x1b[2J")
         self.frame()
 
+    def foot(self):
+        """The rows under the log: four, six with the duck."""
+        return 6 if self.companion else 4
+
     def frame(self):
         with self.lock:
-            top = self.rows - 4
-            self.out(f"\x1b[1;{top}r\x1b[{top + 1};1H\x1b[J{self.RULE}\r\n❯ {self.box}\r\n"
-                     f"{self.RULE}\r\n  ? for shortcuts\x1b[{top + 2};{3 + len(self.box)}H")
+            top = self.rows - self.foot()
+            if not self.companion:
+                self.out(f"\x1b[1;{top}r\x1b[{top + 1};1H\x1b[J{self.RULE}\r\n❯ {self.box}\r\n"
+                         f"{self.RULE}\r\n  ? for shortcuts\x1b[{top + 2};{3 + len(self.box)}H")
+                return
+            width = self.cols - 14
+            rule = "─" * width
+            rows = ["", rule, f"❯ {self.box}", rule, "  ? for shortcuts", ""]
+            drawn = "".join(
+                f"{row}\x1b[{top + 1 + i};{width + at + 1}H\x1b[38;5;147m{art}\x1b[39m\r\n"
+                for i, (row, (at, art)) in enumerate(zip(rows, self.DUCK)))
+            self.out(f"\x1b[1;{top}r\x1b[{top + 1};1H\x1b[J{drawn.rstrip()}"
+                     f"\x1b[{top + 3};{3 + len(self.box)}H")
 
     def say(self, text):
         with self.lock:
-            top = self.rows - 4
+            top = self.rows - self.foot()
             lines = []
             for line in str(text).splitlines() or [""]:
                 while len(line) > self.cols:
@@ -196,7 +219,7 @@ class Agent:
         self.typed_in_turn = 0
         self.prompts = 0
         self.state = threading.Lock()
-        self.pane = Pane()
+        self.pane = Pane(bool(self.part.get("companion")))
 
     # ---- marks, for --check
 
@@ -419,7 +442,10 @@ class Agent:
         tty.setraw(fd, termios.TCSANOW)
 
         def resized(*_):
+            # The foot drawn for the old size goes, or it stays in the log.
+            old = self.pane.rows - self.pane.foot()
             self.pane.size()
+            self.pane.out(f"\x1b[r\x1b[{old + 1};1H\x1b[J")
             self.pane.frame()
 
         signal.signal(signal.SIGWINCH, resized)

@@ -36,6 +36,7 @@
 
 use mesimon_backend_tmux::InputScreen;
 use mesimon_core::text::squeeze;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// What the screen shows of the composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,7 +297,7 @@ fn composer_top(lines: &[String]) -> Option<usize> {
 struct Located<'a> {
     row: usize,
     rest: &'a str,
-    wrapped: &'a [String],
+    wrapped: Vec<&'a str>,
     indent: usize,
 }
 
@@ -323,13 +324,16 @@ pub fn has_agy_composer_ending_at<S: AsRef<str>>(lines: &[S], rule_row: usize) -
 /// The bottom-most `❯` (or, in bash mode, `!`) row with a rule directly
 /// above it and a rule somewhere below it; for an exact shape, a bottom rule
 /// as long as the top one.
-fn locate(lines: &[String], shape: Shape) -> Option<Located<'_>> {
+fn locate<'a>(lines: &'a [String], shape: Shape) -> Option<Located<'a>> {
     for (row, line) in lines.iter().enumerate().rev() {
         let body = line.trim_start();
         let Some(rest) = body.strip_prefix(shape.prompts) else {
             continue;
         };
-        if row == 0 || !is_rule(&lines[row - 1]) {
+        if row == 0 {
+            continue;
+        }
+        if !is_rule(&lines[row - 1]) {
             continue;
         }
         let Some(bottom) = lines[row + 1..].iter().position(|l| is_rule(l)) else { continue };
@@ -344,7 +348,13 @@ fn locate(lines: &[String], shape: Shape) -> Option<Located<'_>> {
                 continue;
             }
         }
-        return Some(Located { row, rest, wrapped, indent: line.len() - body.len() });
+        // A companion beside the box (`beside`) is no input.
+        let indent = line.len() - body.len();
+        let cols = beside(&lines[row - 1]).or_else(|| beside(&lines[row + 1 + bottom]));
+        let cut = |l: &'a str, lead: usize| cols.map_or(l, |c| within(l, c.saturating_sub(lead)));
+        let rest = cut(rest, indent + 1);
+        let wrapped = wrapped.iter().map(|l| cut(l, 0)).collect();
+        return Some(Located { row, rest, wrapped, indent });
     }
     None
 }
@@ -355,21 +365,59 @@ fn locate(lines: &[String], shape: Shape) -> Option<Located<'_>> {
 /// A named session's top rule carries its name at the right (T-1187,
 /// `claude -n 'hello world'` on 2.1.322): the run, a space, the name, a
 /// space, and `─` to the edge.
+///
+/// Claude Code's companion (`/buddy`, T-1874, 2.1.347) stands at the box's
+/// right: the rules stop short of the edge and its art is drawn past them,
+/// two spaces or more on, never starting with `─`.
 pub fn is_rule(line: &str) -> bool {
-    let line = line.trim();
-    let run = line.chars().take_while(|&c| c == RULE).count();
+    rule_width(line).is_some()
+}
+
+/// The columns a composer rule (`is_rule`) spans from the line's start: its
+/// `─` and any name, without a companion's art beside it. `None` for a line
+/// that is no rule.
+pub fn rule_width(line: &str) -> Option<usize> {
+    let body = line.trim_start();
+    let lead = line.len() - body.len();
+    let body = body.trim_end();
+    let run = body.chars().take_while(|&c| c == RULE).count();
     if run < RULE_MIN {
-        return false;
+        return None;
     }
-    let rest = &line[run * RULE.len_utf8()..];
-    if rest.is_empty() {
-        return true;
-    }
-    let name = rest.trim_end_matches(RULE);
-    name.len() < rest.len()
+    let rest = &body[run * RULE.len_utf8()..];
+    // The rule's own part ends where a gap of two spaces starts: a name is
+    // set off by one.
+    let own = match rest.find("  ") {
+        Some(gap) if !rest[gap..].trim_start().starts_with(RULE) => &rest[..gap],
+        Some(_) => return None,
+        None => rest,
+    };
+    let name = own.trim_end_matches(RULE);
+    let named = name.len() < own.len()
         && name.starts_with(' ')
         && name.ends_with(' ')
-        && !name.trim().is_empty()
+        && !name.trim().is_empty();
+    (own.is_empty() || named).then(|| lead + run + own.width())
+}
+
+/// The box's columns when a companion stands beside it (`rule_width`):
+/// the width of a rule `line` with art past it. A rule across the pane has
+/// none, and its box's rows are read whole.
+pub fn beside(line: &str) -> Option<usize> {
+    rule_width(line).filter(|&cols| cols < line.trim_end().width())
+}
+
+/// `line` cut to its first `cols` columns: a box row without the companion
+/// beside the box (`rule_width`).
+fn within(line: &str, cols: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in line.char_indices() {
+        used += c.width().unwrap_or(0);
+        if used > cols {
+            return &line[..i];
+        }
+    }
+    line
 }
 
 /// Read the composer off a captured screen: the bottom-most `❯` (or, in
@@ -524,7 +572,7 @@ fn held_as(shape: Shape, screen: &InputScreen) -> Option<String> {
     if classify_as(shape, screen, &b) != Composer::Holding {
         return None;
     }
-    Some(std::iter::once(b.rest).chain(b.wrapped.iter().map(String::as_str)).map(squeeze).collect())
+    Some(std::iter::once(b.rest).chain(b.wrapped.iter().copied()).map(squeeze).collect())
 }
 
 #[cfg(test)]
@@ -714,6 +762,40 @@ mod tests {
         ] {
             assert!(!is_rule(&not), "{not}");
         }
+    }
+
+    /// T-1874: Claude Code's companion (`/buddy`, 2.1.347, the crown's pane
+    /// at 151 columns) stands at the box's right, the rules stopping short
+    /// with its art past them, its inner spaces no-break ones. The box is
+    /// read as any other's, the duck no words in it.
+    #[test]
+    fn a_box_beside_the_companion_is_read_without_it() {
+        let rule = "─".repeat(137);
+        let pane = |input: &str| {
+            let prompt = format!("❯\u{a0}{input}");
+            let pad = " ".repeat(140usize.saturating_sub(prompt.chars().count()));
+            format!(
+                "{}[___]\n{rule}     __\n{prompt}{pad}<(◉\u{a0})___\n{rule}    (\u{a0}\u{a0}._>\n  ⏵⏵ auto mode on{}\u{a0}duck\u{a0}",
+                " ".repeat(145),
+                " ".repeat(120),
+            )
+        };
+        assert_eq!(rule_width(&format!("{rule}     __")), Some(137));
+        assert_eq!(rule_width(&format!("  {rule}    (\u{a0}\u{a0}._>")), Some(139));
+        assert_eq!(read(&screen(&pane(""), Some((2, 2)))), Composer::Empty);
+        let placeholder = screen(&pane("Summarise what changed today"), Some((2, 2)));
+        assert_eq!(read(&placeholder), Composer::Empty);
+        let typed = screen(&pane("held seat"), Some((11, 2)));
+        assert_eq!(read(&typed), Composer::Holding);
+        assert!(holds_only(&typed, "held seat"));
+        // Two spaces part the art from the rule; a rule carrying on past
+        // them is no rule, nor one name and the art (a name is set off by
+        // one space).
+        for not in [format!("{rule}  ─"), format!("{rule}  ──── x"), format!("{rule} x")]
+        {
+            assert!(!is_rule(&not), "{not}");
+        }
+        assert_eq!(rule_width(&format!("{rule} name ──   __")), Some(145));
     }
 
     #[test]

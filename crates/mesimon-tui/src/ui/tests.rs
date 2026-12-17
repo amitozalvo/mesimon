@@ -20,6 +20,8 @@ use crate::theme::{Flavor, Profile, Theme};
 mod arrive;
 #[path = "tests/ask_menu.rs"]
 mod ask_menu;
+#[path = "tests/companion.rs"]
+mod companion;
 mod phase1_contract;
 #[path = "tests/rail_shin.rs"]
 mod rail_shin;

@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use mesimon_daemon::agents::agy::spinner::{self, is_spinner as is_agy_spinner};
 use mesimon_daemon::agents::claude::composer::{
-    agy_active_items_end, agy_fullscreen_view, agy_panel_under, has_agy_composer_ending_at,
+    agy_active_items_end, agy_fullscreen_view, agy_panel_under, beside, has_agy_composer_ending_at,
     is_agy_active_row, is_agy_placeholder, is_rule,
 };
 use ratatui::style::{Color, Modifier, Style};
@@ -299,10 +299,10 @@ impl Shot {
         let (top, bottom) = self.box_rows()?;
         // Claude Code's prompt row is under its top rule; Codex's is the box.
         let p = top + usize::from(top != bottom);
-        let row = &self.rows[p].text;
+        let row = self.box_part(top, p);
         let col = words_col(row);
         let first = row.chars().skip(col).collect::<String>();
-        let wrapped = (p + 1..bottom).any(|i| !self.rows[i].blank());
+        let wrapped = (p + 1..bottom).any(|i| !self.box_part(top, i).trim().is_empty());
         if first.trim_matches([' ', '\u{a0}']).is_empty() && !wrapped {
             return Some((p, bottom, col, false));
         }
@@ -316,13 +316,33 @@ impl Shot {
         Some((p, bottom, col, !parked))
     }
 
+    /// The columns of Claude Code's box when its companion (`/buddy`,
+    /// T-1874) stands beside it: the top rule's width, with art past it on
+    /// one of the box's rows. `None` with no companion or no such box.
+    pub(crate) fn beside_box(&self) -> Option<usize> {
+        let (top, bottom) = self.box_rows().filter(|(t, b)| t != b)?;
+        beside(&self.rows[top].text).or_else(|| beside(&self.rows[bottom].text))
+    }
+
+    /// Row `i` of the box whose top rule is row `top`, without the
+    /// companion Claude Code draws beside the box (`/buddy`, T-1874): the
+    /// box's own columns (`beside_box`). With no companion, the row.
+    fn box_part(&self, top: usize, i: usize) -> &str {
+        let text = &self.rows[i].text;
+        match self.beside_box() {
+            Some(cols) if top != i => within(text, cols),
+            _ => text,
+        }
+    }
+
     /// The words in the box (T-1156): the prompt row's past its mark, and
     /// the rows its words wrapped onto, joined by a space. `None` with no
     /// box, or with nothing typed (`box_holds`).
     pub(crate) fn box_text(&self) -> Option<String> {
         let (p, bottom, col, true) = self.box_words()? else { return None };
-        let first: String = self.rows[p].text.chars().skip(col).collect();
-        let rest = (p + 1..bottom).map(|i| self.rows[i].text.as_str());
+        let top = p.saturating_sub(1);
+        let first: String = self.box_part(top, p).chars().skip(col).collect();
+        let rest = (p + 1..bottom).map(|i| self.box_part(top, i));
         let words: Vec<&str> =
             std::iter::once(first.as_str()).chain(rest).flat_map(str::split_whitespace).collect();
         Some(words.join(" "))
@@ -834,17 +854,37 @@ fn cut_hints(row: &Row, bare: bool) -> Row {
         return row.clone();
     }
     let keep = |c: usize| !cut.iter().any(|r| r.contains(&c));
+    // A column past a gap of two spaces keeps the column it stood at, so
+    // what the agent drew at the right (the companion's name, T-1874)
+    // stays under what it belongs to when a hint before it goes.
+    let column = |c: usize| chars[c] != ' ' && c >= 2 && chars[c - 2..c] == [' ', ' '];
     let mut out = Row::default();
-    let mut at = 0;
+    let (mut at, mut was, mut now) = (0, 0, 0);
+    let mut gap = Style::default();
     for (text, style) in &row.runs {
-        let kept: String =
-            text.chars().enumerate().filter(|(k, _)| keep(at + k)).map(|(_, c)| c).collect();
-        at += text.chars().count();
+        let mut kept = String::new();
+        for c in text.chars() {
+            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if keep(at) {
+                if column(at) && now < was {
+                    if !kept.is_empty() {
+                        out.runs.push((std::mem::take(&mut kept), *style));
+                    }
+                    out.runs.push((" ".repeat(was - now), gap));
+                    now = was;
+                }
+                kept.push(c);
+                now += w;
+            }
+            gap = *style;
+            was += w;
+            at += 1;
+        }
         if !kept.is_empty() {
-            out.text.push_str(&kept);
             out.runs.push((kept, *style));
         }
     }
+    out.text = out.runs.iter().map(|(t, _)| t.as_str()).collect();
     out
 }
 
@@ -931,6 +971,14 @@ fn is_dialog_keys(t: &str) -> bool {
 /// A composer rule without a session's name (T-1187): `─` across the
 /// name's cells too, in the rule's own ink. A rule with no name is itself.
 fn nameless(row: &Row) -> Row {
+    // A companion beside the box (T-1874) keeps its cells.
+    if let Some(cols) = beside(&row.text) {
+        let (own, beside) = split_row(row, cols);
+        let mut out = nameless(&own);
+        out.text.push_str(&beside.text);
+        out.runs.extend(beside.runs);
+        return out;
+    }
     let text = row.text.trim_end();
     let lead = text.len() - text.trim_start().len();
     if text[lead..].chars().all(|c| c == '─') {
@@ -945,6 +993,36 @@ fn nameless(row: &Row) -> Row {
     }
     runs.push((rule, ink));
     Row { runs, text }
+}
+
+/// `text` cut to its first `cols` columns.
+pub(crate) fn within(text: &str, cols: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        used += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used > cols {
+            return &text[..i];
+        }
+    }
+    text
+}
+
+/// `row` split at column `cols`: its first `cols` columns and the rest,
+/// each run in its own style.
+pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
+    let (mut head, mut tail) = (Row::default(), Row::default());
+    let mut left = cols;
+    for (text, style) in &row.runs {
+        let cut = within(text, left);
+        left -= cut.width();
+        for (part, out) in [(cut, &mut head), (&text[cut.len()..], &mut tail)] {
+            if !part.is_empty() {
+                out.text.push_str(part);
+                out.runs.push((part.to_string(), *style));
+            }
+        }
+    }
+    (head, tail)
 }
 
 /// The page's own rule across a screen `cols` wide: words and no runs,

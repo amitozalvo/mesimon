@@ -1645,9 +1645,15 @@ fn draw_preview(
         // takes.
         let boxed = shot.page_box();
         let (view, at) = shot.page_view(anchor, boxed);
+        // Claude Code's companion beside the box (`/buddy`, T-1874): the
+        // closed box keeps its rows, the companion drawn past its columns
+        // as the pane has it, and the box is those columns.
+        // Only where its art is within the zone: a capture from before a fit
+        // can be wider.
+        let beside = shot.beside_box().filter(|&cols| cols < usize::from(pane_width));
         // The rule at the rows' drawn width: a capture from before a
         // resize is wider or narrower than the zone until the next.
-        let box_w = shot.cols.min(pane_width) as usize;
+        let box_w = beside.unwrap_or(usize::from(shot.cols)).min(usize::from(pane_width));
         let rule_ink = page_rule_ink(theme);
         // The conversation's rows carry their gutter; a bare reply's get it
         // here. `tail` says which, as only the conversation follows its foot.
@@ -1684,7 +1690,8 @@ fn draw_preview(
             let fit = |box_rows: usize| {
                 let collapse = match boxed {
                     Some((top, _, bottom)) if closed => {
-                        (bottom + 1 - top) as isize - box_rows as isize
+                        let held = if beside.is_some() { bottom + 1 - top } else { 0 };
+                        (bottom + 1 - top) as isize - box_rows.max(held) as isize
                     }
                     _ => 0,
                 };
@@ -1897,11 +1904,25 @@ fn draw_preview(
                 } else if let Some((_, row)) = spinner.as_ref().filter(|(rows, _)| rows.start == i)
                 {
                     raw.push(pane_line(theme, &ground, shot, row, 1.0));
-                } else if closed && boxed.is_some_and(|(top, ..)| i == top) {
-                    if let Some(queued) = &layout.queued {
-                        raw.extend(queued.iter().cloned().map(|line| ground.control_line(line)));
-                    } else {
-                        raw.push(ground.control_line(closed_rule(app, 0, box_w, rule_ink)));
+                } else if let Some((top, _, bottom)) = boxed.filter(|(top, ..)| closed && i == *top)
+                {
+                    let rows = match &layout.queued {
+                        Some(queued) => queued.clone(),
+                        None => vec![closed_rule(app, 0, box_w, rule_ink)],
+                    };
+                    let rows: Vec<_> =
+                        rows.into_iter().map(|line| ground.control_line(line)).collect();
+                    match beside {
+                        Some(cols) => raw.extend(companion_rows(
+                            theme,
+                            &ground,
+                            shot,
+                            rows,
+                            top..bottom + 1,
+                            cols,
+                            box_w,
+                        )),
+                        None => raw.extend(rows),
                     }
                 } else if !closed
                     || boxed.is_none_or(|(top, _, bottom)| !(top..=bottom).contains(&i))
@@ -1935,7 +1956,7 @@ fn draw_preview(
             let up = boxed.filter(|_| closed).map_or(0, |(top, ..)| p.saturating_sub(top));
             foot_y + r.saturating_sub(up) as u16
         });
-        let right = area.x + shot.cols.min(pane_width);
+        let right = area.x + box_w as u16;
         let composer = match prompt {
             Some((p, _)) => {
                 let words_x = area.x + live::words_col(&shot.rows[p].text) as u16;
@@ -4991,6 +5012,43 @@ fn row_of(rows: &[Line<'static>], text: &str) -> usize {
         })
     };
     find(&text).or_else(|| find(&needle)).unwrap_or(0)
+}
+
+/// The closed box's rows beside Claude Code's companion (T-1874): the box's
+/// own `rows`, `box_w` columns each, over the screen rows `box`, the
+/// companion's cells past `cols` of each drawn after them as the pane has
+/// them.
+#[allow(clippy::too_many_arguments)]
+fn companion_rows(
+    theme: &crate::theme::Theme,
+    ground: &ScreenGround,
+    shot: &live::Shot,
+    rows: Vec<Line<'static>>,
+    screen: std::ops::Range<usize>,
+    cols: usize,
+    box_w: usize,
+) -> Vec<Line<'static>> {
+    let n = rows.len().max(screen.len());
+    let mut rows = rows.into_iter();
+    (0..n)
+        .map(|k| {
+            let mut line = rows
+                .next()
+                .unwrap_or_else(|| ground.control_line(Line::from(Span::raw(String::new()))));
+            let used = super::spans_width(&line.spans);
+            if used < box_w {
+                line.spans.push(Span::styled(
+                    " ".repeat(box_w - used),
+                    ground.body_style(Style::default()),
+                ));
+            }
+            if let Some(row) = shot.rows.get(screen.start + k).filter(|_| k < screen.len()) {
+                let (_, companion) = live::split_row(row, cols);
+                line.spans.extend(pane_line(theme, ground, shot, &companion, 1.0).spans);
+            }
+            line
+        })
+        .collect()
 }
 
 /// Use the sampled ground under the pane's ink. Reverse-video selections

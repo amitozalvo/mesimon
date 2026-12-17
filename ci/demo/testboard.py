@@ -630,7 +630,8 @@ class TestBoard:
         # The parts, by ticket key: what each pane's scripted agent plays.
         with open(os.path.join(self.tmp, "agents.json"), "w") as f:
             json.dump({"agents": {self.keys[t["name"]]: {"name": t["name"],
-                                                         "steps": t.get("steps") or []}
+                                                         "steps": t.get("steps") or [],
+                                                         "companion": bool(t.get("companion"))}
                                   for t in tickets}}, f, indent=1)
         for t in tickets:
             if t.get("crown"):

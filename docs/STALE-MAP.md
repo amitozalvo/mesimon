@@ -63476,3 +63476,53 @@ Opus PH11 and Astra hand-shared both created only Maya's marker and then
 Elad's, with three and then two hands still open. Astra's second turn needs
 a fresh native turn ID and the selected hand ID in its preview. The previous
 turn's identical completion word can still be visible when the answer queues.
+## Claude Code's companion beside the box (T-1874, 2026-12-17)
+
+The person: "claude code buddy is not rendered correctly on the ticket page tmux peak". The crown's
+pane on this board runs Claude Code 2.1.347 with `/buddy` (a duck). Captured with `capture-pane -e`
+at 151 columns: the duck stands at the composer's right, so **both box rules stop 14 columns short**
+(`────…137…     __`, `────…    (  ._>`), its art on the five rows from the one over the box to the
+footer, its name (` duck `) on the mode row, its inner spaces no-break ones.
+
+**Cause, general.** `composer::is_rule` took a rule to be `─` to the line's end (or a name and `─`).
+With the duck past it, neither rule was a rule. The page's live window then found no Claude box,
+took the `❯` row under the cursor for Codex's lone prompt and framed it with page rules of its own:
+the first wrong row is the bottom rule's, where the page inserted a `---` rule between the pane's
+two `───` rules, three rules stacked where the closed box is one. The daemon reads the same box the
+same way (`composer::read`): **every box read on a pane with a companion was `Composer::Absent`**
+(BOX_UNKNOWN refusals, COMPOSER_UNREAD, the crown wake's box read, Mesophon's plan-outcome
+`composer_drawn`).
+
+**What changed.**
+- `composer::rule_width`: a rule may have art beside it, two spaces or more on and not starting with
+  `─` (a name is set off by one space, so `──── name ──   __` is a named rule with art). `beside`
+  says a rule has art past it and gives the box's columns. Box rows are cut there (`locate`, the
+  TUI's `box_part`) only when a rule carries art: a box under full-width rules is read whole (agy
+  fixtures type words longer than their 40-column rules).
+- Ticket page: with a companion within the zone (`Shot::beside_box`), the closed box keeps its three
+  rows, its rule at the box's width and the companion's cells after each row as the pane has them
+  (`companion_rows`), so opening the field moves no row. The field ends at the box's right edge.
+  `nameless` keeps the art. A capture wider than the zone (before a fit) with the art past it closes
+  the box to one rule, as before.
+- `cut_hints`: a column past a two-space gap keeps the column it stood at when a hint before it goes
+  (`⏵⏵ auto mode on (shift+tab to cycle)   duck` kept the name under the duck; it had moved 20
+  columns left). No golden moved.
+- The scripted agent draws the duck with `companion = true` (`walk-buddy`), and clears its old foot
+  on a resize (its composer used to stay in the log after a fit).
+
+**Not changed.** Mesophon's terminal tab draws the screen as text at the pane's width (`detail.js`;
+`RULE` takes whole-line rules only), so it draws the duck as the pane does. Its plan-outcome read is
+the shared `composer::read`, fixed here. No new glyph is drawn by the page: the duck's `◉ ´` are the
+pane's own cells (the window's position-scoped exception), so no own-terminal screenshot is owed.
+Unverified: whether Claude Code keeps the companion on a narrow pane. No fresh session hatched a
+buddy to measure (2.1.351).
+
+**Refuted.** Dropping the companion from the page as agent chrome: the brief asks it drawn as the
+pane has it. Collapsing the closed box to one rule with the art beside it: three of the duck's rows
+are on the box's rows, and it would lose its middle.
+
+**Checks.** `ui::tests::companion` (the capture, `testdata/panes/claude_buddy_151.ansi`: two page
+tests red before the fix, one at 188×40 asserting each duck row's column, one at 120×40 asserting one
+rule), `a_box_beside_the_companion_is_read_without_it` (daemon); `cargo ut` green;
+`crown_e2e::the_crown_wake_waits_for_a_person_at_the_crown_s_box` green. Walk on
+`ci/demo/testboard walk-buddy` at 120×40, 188×40 and 80×24 (no preview at 80×24, as before).
