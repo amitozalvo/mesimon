@@ -63615,3 +63615,43 @@ conversation.
 The Opus PC5 run renewed the original ID at revision 3, changing QA to
 VERIFY in both the proposed column and the rule without writing setup.
 The hooks end-to-end test withdraws after a clear with the delivered revision.
+
+## One copy of a clarification in Mesophon Chat (T-1863, 2026-12-17)
+
+The cold walk caught a proposal question under “Waiting for claude” and
+again as a sent bubble. An ordinary decision on the paired `daf5f30d` page
+already did this, including after a prose reply and reopening the ticket.
+The first proposal fixture only advanced the hand. It omitted the transcript
+prompt and delivered-answer key that produce the second copy.
+
+The receipt shows the question until Chat has its sent bubble. T-1610’s
+delivery match, T-1868’s hand ID and typed revision, and the same question
+identify that bubble. Two different hands can have identical questions.
+The waiting status remains on the hand. Renewal removes the receipt and
+leaves the bubble in the conversation. The proposal UX flow now counts
+copies across Chat while waiting, after prose, on return and after renewal.
+
+## Recover a proposal after the crown clears or leaves (T-1863, 2026-12-17)
+
+At `a49ef56e` a prose answer followed by `/clear` stranded a waiting
+proposal. Only the conversation that raised it or got the question could
+answer by ID, yet the person had no way to reach the new conversation.
+The old refusal test mistook a permanent dead end for protection.
+
+As for ordinary hands (T-1867, T-1868, T-1873), the person can ask again
+when the same crown seat has a new conversation. That explicit question
+carries the “From a previous conversation” quote. Only its recipient can
+then renew or withdraw by ID. A clear alone sends nothing. Without a live
+author seat, revision-checked Lower retires the stranded hand and applies
+nothing. Taking off the crown still normally withdraws its proposals.
+
+The hold survives restart, prose, and cancellation of a follow-up or a
+resend. Cancel restores the previous question or unknown delivery. Only
+cancelling the first undelivered question returns to review without renewal.
+The read-only reason is a sentence. The tool names all four typed
+`lower_hand` arguments and again promises an approved or rejected reply.
+
+In PC7 on hooks, Opus received “Why put QA after REVIEW?” with no
+instruction from the person about how to answer. It renewed the same ID
+at revision 3, explaining the order in the rationale while keeping both
+changes. No setup file changed.

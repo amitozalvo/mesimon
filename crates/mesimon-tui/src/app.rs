@@ -11101,6 +11101,9 @@ impl App {
             }
             if proposals::live(h) {
                 keys.push(&REVIEW_CHANGE);
+                if self.can_lower_hand(ticket, h) && self.hand_visible(ticket) {
+                    keys.push(&LOWER_HAND);
+                }
                 return keys;
             }
         }

@@ -392,7 +392,7 @@ export function ProposalSheet({ store }) {
   const count = sheet?.count;
   const waiting = row.status === "waiting";
   const canDecide = !waiting && store.canDecideProposal(ticket, sheet);
-  const canClarify = !waiting && store.canClarifyProposal(ticket, sheet);
+  const canClarify = store.canClarifyProposal(ticket, sheet, row);
   const plainReview = canDecide && !(canClarify && open.mode === "clarify");
   const counts = sheet?.counts;
   // A sheet of plain lines (T-1836) is decided whole: no counts to keep.

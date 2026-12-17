@@ -215,9 +215,7 @@ impl Daemon {
                 let Some(i) = hands.open_hands.iter().position(|h| h.id == w.input.id) else {
                     return refused("Hand unavailable");
                 };
-                // On an undecided setup proposal, "Cancel the undelivered answer"
-                // cancels only the undelivered Clarify question and reopens the
-                // proposal for review rather than closing the whole proposal hand.
+                // Cancel only the last question, preserving any earlier hold.
                 let live_proposal = is_change(&hands.open_hands[i])
                     && crate::server::proposals::live(&hands.open_hands[i]);
                 let rev_now = hands.open_hands[i].revision;
@@ -235,7 +233,7 @@ impl Daemon {
                 });
                 if live_proposal {
                     hands.open_hands[i].details.revision = next_rev;
-                    hands.open_hands[i].details.status = "open".into();
+                    crate::server::proposals::cancel_question(&mut hands.open_hands[i]);
                 } else {
                     hands.open_hands[i].details.status = "cancelled".into();
                     let by = Principal::Paired {

@@ -239,21 +239,23 @@ impl Daemon {
             op.receipt.status = "not_sent".into();
             op.receipt.revision = rev_now;
         }
-        let committed_proposal =
-            mesimon_core::person_hand::is_change(h) && !crate::server::proposals::live(h);
-        h.details.status = if resend {
-            // Keep the revoked operation's terminal receipt. The previous
-            // response is again the one whose delivery needs confirmation.
-            h.details.responses.pop();
-            "delivery_unknown"
-        } else if committed_proposal {
-            // A proposal whose setup writes or rejection already committed on
-            // the writer never reopens when a browser grant is later revoked.
-            "not_sent"
+        if crate::server::proposals::live(h) {
+            crate::server::proposals::cancel_question(h);
         } else {
-            "open"
+            h.details.status = if resend {
+                // Keep the revoked operation's terminal receipt. The previous
+                // response is again the one whose delivery needs confirmation.
+                h.details.responses.pop();
+                "delivery_unknown"
+            } else if mesimon_core::person_hand::is_change(h) {
+                // A proposal whose setup writes or rejection already committed on
+                // the writer never reopens when a browser grant is later revoked.
+                "not_sent"
+            } else {
+                "open"
+            }
+            .into();
         }
-        .into();
         h.details.revision += 1;
         if self.save_person_hands(b.ticket, hands).is_ok() {
             self.awaiting_hand_input.remove(&b.operation);
@@ -851,7 +853,11 @@ impl Daemon {
             .map(|(i, _)| i)
             .collect();
         if members.is_empty() {
-            return if hands.closed_hands.iter().any(|c| {
+            return if hands.open_hands.iter().any(|h| {
+                h.operations
+                    .iter()
+                    .any(|op| op.operation == operation && op.receipt.status == "cancelled")
+            }) || hands.closed_hands.iter().any(|c| {
                 c.hand.status == "cancelled"
                     && c.hand.responses.last().is_some_and(|r| r.operation == operation)
             }) {
@@ -872,9 +878,9 @@ impl Daemon {
                     }
                     if h.details.status == "asker_unavailable" {
                         h.details.revision += 1;
-                        h.details.status = "open".into();
                         op.receipt.status = "cancelled".into();
                         op.receipt.revision = h.details.revision;
+                        crate::server::proposals::cancel_question(h);
                         return match self.save_person_hands(ticket, hands) {
                             Ok(()) => Response::Ok,
                             Err(e) => super::answers::error(e),

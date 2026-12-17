@@ -1373,10 +1373,10 @@ pub fn tools() -> Vec<Value> {
         // `get_ticket full` and in `help` (`CHANGE_SHAPES`), not here.
         json!({
             "name": "propose_change",
-            "description": "Proposes setup (crown only, if the board lets it: Crown proposes setup): \
-                            crown rules, tiers, columns, settings or a new tag. Opens a hand and writes nothing. \
-                            The person approves or rejects it whole, with an optional note; only approval changes the board. \
-                            Changed targets block approval. A question waits for replacement by id (even unchanged) or withdrawal with lower_hand.",
+            "description": "Propose rules, tiers, columns, settings or a tag (crown only, if the board lets it: Crown proposes setup). \
+                            Opens a hand, writes nothing. The person approves or rejects it whole, with an optional note. \
+                            Only approval changes the board. Changed targets block approval. The reply says approved or rejected. \
+                            After a question the proposal waits for renewal by id (even unchanged) or lower_hand(id, revision, reason, operation).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1385,10 +1385,10 @@ pub fn tools() -> Vec<Value> {
                     "changes": {
                         "type": "array",
                         "items": { "type": "object" },
-                        "description": "Shapes: crown rules, or help.",
+                        "description": "Shapes in help.",
                     },
                     "seen": { "type": "string", "description": "list_board's setup." },
-                    "id": { "type": "string", "description": "An open proposal to replace." },
+                    "id": { "type": "string", "description": "Proposal to replace." },
                 },
                 "required": ["reason", "changes", "seen"],
                 "additionalProperties": false,
@@ -4147,8 +4147,10 @@ mod tests {
             "crown only, if the board lets it: Crown proposes setup",
             "writes nothing",
             "approves or rejects it whole, with an optional note",
-            "only approval changes the board",
-            "A question waits for replacement by id (even unchanged) or withdrawal with lower_hand",
+            "Only approval changes the board",
+            "Changed targets block approval",
+            "approved or rejected",
+            "the proposal waits for renewal by id (even unchanged) or lower_hand(id, revision, reason, operation)",
         ] {
             assert!(description.contains(words), "propose_change says {words:?}");
         }

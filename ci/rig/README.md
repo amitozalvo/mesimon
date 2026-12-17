@@ -34,16 +34,19 @@ changes to agent behavior.
 
 ## Questions on setup proposals
 
-Run PC5 and PC6 separately so each has its own crown with one open proposal.
-Both check the exact question in the native transcript, the ID, revision,
+Run PC5, PC6 and PC7 separately so each has its own crown with one open proposal.
+All three check the exact question in the native transcript, the ID, revision,
 QA column, board rule and unchanged setup files. PC5 requires the crown to
 renew both changes with VERIFY. PC6 asks for an explanation in prose and
-requires the proposal to stay waiting. The Codex case runs both questions
-in sequence on its disposable board.
+requires the proposal to stay waiting. PC7 asks just “Why put QA after
+REVIEW?” and records the actual answer. Only a same-ID renewal or withdrawal
+passes PC7. The Codex case runs the PC5 and PC6 questions in sequence on
+its disposable board.
 
 ```sh
 MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC5 --crown-model claude-opus-5-5
 MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC6 --crown-model claude-opus-5-5
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC7 --crown-model claude-opus-5-5
 python3 -B ci/rig.py --provider codex --live --only crown-question --model gpt-6.2-astra --effort high
 ```
 

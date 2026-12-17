@@ -109,13 +109,31 @@ fn read_body(paths: &Paths, hand: &str, elsewhere: &str) -> Result<ProposalFile,
     })
 }
 
+/// Cancel only this attempt. The first undelivered question returns to
+/// review, a retry returns to its unknown delivery, and an undelivered
+/// follow-up leaves the earlier question with the crown.
+pub(in crate::server) fn cancel_question(h: &mut OpenHand) {
+    if matches!(h.responses.as_slice(), [.., prev, last] if prev.revision == last.revision) {
+        // Only a resend shares a revision. Restore its original operation
+        // for another explicit resend and keep the cancellation receipt.
+        h.details.responses.pop();
+        h.details.status = "delivery_unknown".into();
+        return;
+    }
+    // Keep every question for open_proposal's revision check. A refusal
+    // before dispatch may come after the send timestamp was reserved.
+    if let Some(r) = h.details.responses.last_mut() {
+        r.sent_ms = None;
+    }
+    h.details.status = if h.dispatched_question().is_some() { "waiting" } else { "open" }.into();
+}
+
 /// A question gives the proposal back to the crown until renewal or withdrawal.
-/// A cancelled or revoked question returns it to open.
 fn decision_blocked(h: &OpenHand) -> Result<(), &'static str> {
     match h.status.as_str() {
         "queued" | "sending" => Err("a question about this proposal is on its way to the crown"),
         _ if h.status != "open" && h.responses.last().is_some_and(|r| r.kind == "clarify") => {
-            Err("waiting")
+            Err("Still waiting for the crown to renew or withdraw the proposal.")
         }
         _ => Ok(()),
     }
@@ -508,7 +526,9 @@ impl Daemon {
         if !self.board.is_crowned(ticket) || self.paired_hand_asker(ticket, h).is_none() {
             return Err("asker unavailable".into());
         }
-        if !matches!(h.status.as_str(), "open" | "unsafe_input") {
+        if !matches!(h.status.as_str(), "open" | "unsafe_input")
+            && !h.can_ask_again(&self.board, ticket)
+        {
             return Err(CHANGED.into());
         }
         self.question_body(ticket, h).map(|_| ())
@@ -1696,7 +1716,7 @@ impl Daemon {
                 keep: p.keys(),
                 review_stamp,
                 can_decide,
-                can_clarify: h.status == "open" && self.check_proposal_question(ticket, h).is_ok(),
+                can_clarify: self.paired_hand_actions(ticket, h).contains(&"clarify"),
                 read_only_reason: read_only_reason.map(|r| scrub_text(&r)),
                 counts: Some(counts),
                 arms: false,

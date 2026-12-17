@@ -3078,7 +3078,7 @@ Reply with the single word ready and end your turn."""
             read = {"cmd": "read_proposal", "ticket": self.crown, "hand": h["id"]}
             before = self.wire.request(read)["proposal"]
             prose = step.get("prose", False)
-            question = person_hands.EXPLAIN if prose else person_hands.RENAME
+            question = step.get("question", person_hands.EXPLAIN if prose else person_hands.RENAME)
             expected = person_hands.proposal_words(h, before, "QA", question)
             sent = int(time.time() * 1000)
             reply = self.wire.request({"cmd": "send_hand_answers", "ticket": self.crown,
@@ -3100,18 +3100,36 @@ Reply with the single word ready and end your turn."""
                      if (name or "").endswith("__propose_change")]
             after = self.wire.request(read).get("proposal")
             board = self.board()
-            current = person_hands.proposal_hand(self.ticket(board, self.crown))
+            ticket = self.ticket(board, self.crown)
+            open_proposals = [x for x in ticket.get("open_hands", [])
+                              if (x.get("ask") or {}).get("kind") == "change"]
+            closed = next((x for x in ticket.get("closed_hands", []) if x["id"] == h["id"]), None)
+            current = open_proposals[0] if len(open_proposals) == 1 else closed
             reply_text = last_reply(turn)
             with open(os.path.join(self.out, test["id"] + "-question.json"), "w") as evidence:
                 json.dump(dict(prompt=expected, receipt=reply, before=before, after=after,
                                model=model_of(turn), calls=list(tool_inputs(turn)), reply=reply_text,
                                current=current), evidence, indent=2)
-            try:
-                detail = person_hands.proposal_result(h, current, before, after, prose, reply_text)
-            except AssertionError as error:
-                record["failures"].append(str(error))
-                return False
-            ok = (edits == ([] if prose else [h["id"]]) and len(starts) == 1 and not user_prompts(turn)
+            if "question" in step:
+                lowers = [inp.get("id") for name, inp in tool_inputs(turn)
+                          if (name or "").endswith("__lower_hand")]
+                state = (current or {}).get("status")
+                revision = (current or {}).get("revision", 0)
+                same = current and current["id"] == h["id"] and revision > h["revision"] + 1
+                renewed = (state == "open" and edits == [h["id"]] and not lowers and after)
+                withdrawn = (state == "withdrawn" and not open_proposals and not edits
+                             and lowers == [h["id"]])
+                settled = bool(same and (renewed or withdrawn))
+                detail = f"{h['id']} {state} revision {revision}, lower {lowers}, reply {reply_text[:300]!r}"
+            else:
+                try:
+                    detail = person_hands.proposal_result(
+                        h, person_hands.proposal_hand(ticket), before, after, prose, reply_text)
+                except AssertionError as error:
+                    record["failures"].append(str(error))
+                    return False
+                settled = edits == ([] if prose else [h["id"]])
+            ok = (settled and len(starts) == 1 and not user_prompts(turn)
                   and not any(c["name"] in ("QA", "VERIFY") for c in board["columns"])
                   and seat["id"] == rec["id"] and (model_of(turn) or "").startswith("claude-opus")
                   and (seat.get("road", "hooks") == "hooks" or "MESIMON_CLAUDE_ROAD" not in self.seams))

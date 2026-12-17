@@ -1487,7 +1487,8 @@ export class Store {
   canDecideProposal(ticket, sheet) {
     return !!this.proposalDecisionConnection(ticket) && this.boardAllows("proposal_decisions_v1") && !!sheet?.can_decide;
   }
-  canClarifyProposal(ticket, sheet) {
+  canClarifyProposal(ticket, sheet, row) {
+    if (row?.status === "waiting" && !row.actions?.includes("clarify")) return false;
     return !!this.proposalDecisionConnection(ticket)?.features?.includes("hand_answers_v2") &&
       this.boardAllows("answer_decision") && !!sheet?.can_clarify;
   }
@@ -2147,7 +2148,7 @@ export class Store {
     const sheet = shown?.read?.sheet;
     const conn = shown && this.proposalDecisionConnection(shown.ticket);
     const board = this.active?.pin.board;
-    if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canClarifyProposal(shown.ticket, sheet)) return;
+    if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canClarifyProposal(shown.ticket, sheet, shown.row)) return;
     if (!conn.features?.includes("hand_answers_v2")) return;
     const open = shown.open;
     const text = open.clarifyText || "";
@@ -2158,7 +2159,7 @@ export class Store {
       return;
     }
     const revision = shown.read.revision ?? shown.row.revision ?? 0;
-    if (shown.row.status === "waiting" || (open.clarifyRevision != null && open.clarifyRevision !== revision) ||
+    if ((open.clarifyRevision != null && open.clarifyRevision !== revision) ||
         (shown.row.revision != null && shown.row.revision !== revision)) {
       open.error = "The hand changed. Open it again.";
       this.emit();

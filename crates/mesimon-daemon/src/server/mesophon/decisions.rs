@@ -223,7 +223,8 @@ impl Daemon {
         h: &OpenHand,
     ) -> &'static [&'static str] {
         if is_change(h) {
-            return if h.status == "open" && self.check_proposal_question(ticket, h).is_ok() {
+            return if h.status != "unsafe_input" && self.check_proposal_question(ticket, h).is_ok()
+            {
                 &["clarify"]
             } else {
                 &[]
@@ -267,7 +268,7 @@ impl Daemon {
             });
         let setup = is_change(h);
         let setup_decided = setup && !crate::server::proposals::live(h);
-        let response = h.responses.last();
+        let response = h.current_response();
         let declined = response.is_some_and(|r| {
             h.revision == r.revision.saturating_add(2)
                 && h.operations
@@ -301,9 +302,8 @@ impl Daemon {
             ""
         } else if self.paired_decision_eligible(ticket, h) {
             "answer_decision"
-        } else if !setup
-            && self.holds_hand_ticket(ticket)
-            && (h.ask.is_none() && matches!(status, "open" | "waiting")
+        } else if self.holds_hand_ticket(ticket)
+            && (!setup && h.ask.is_none() && matches!(status, "open" | "waiting")
                 || v2 && review.is_none() && h.lower_without_asker(&self.board, ticket))
         {
             "lower"

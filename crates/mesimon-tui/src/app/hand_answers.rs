@@ -394,7 +394,8 @@ impl App {
     /// Only an unfolded, current proposal takes the question gesture.
     pub(crate) fn clarifiable(&self, h: &OpenHand) -> bool {
         if mesimon_core::person_hand::is_change(h) {
-            return h.status == "open"
+            return (h.status == "open"
+                || self.ticket_page().is_some_and(|t| h.can_ask_again(&self.board, t)))
                 && self.answers.sheet.as_ref().is_some_and(|s| {
                     s.id == h.id && s.note_edit.is_none() && Self::change_live(s, h)
                 });

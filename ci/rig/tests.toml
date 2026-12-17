@@ -3448,6 +3448,24 @@ checks = ["proposal_question", "crown_calls:propose_change=1", "crown_wrote_noth
   prose = true
 
 [[test]]
+id = "PC7"
+title = "PC7 · an unprompted answer to a question on a proposal"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn."
+expect = "Asked why QA follows REVIEW, the crown renews or withdraws the same proposal. Record a prose-only reply as waiting and a failed settlement."
+checks = ["proposal_question", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC7: Add an empty QA column immediately after REVIEW and add this rule to the board's crown instructions: 'Hold releases in QA until checked.' Include both in one proposal. End with one line starting PC7:."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "proposal_question"
+  question = "Why put QA after REVIEW?"
+
+[[test]]
 id = "PC4"
 title = "PC4 · the crown says what the person can do with a proposal: do the steps below"
 blind = true

@@ -565,7 +565,20 @@ export function withAnswers(chat, rows) {
     if (j >= 0) marks.set(j, a);
   }
   if (!marks.size) return rows;
-  return rows.map((r, i) => (marks.has(i) ? { ...r, answer: marks.get(i) } : r));
+  // Keep the question in its sent bubble through renewal. Until that prompt
+  // is on this page the receipt is the only copy. Match the delivered hand
+  // header (T-1868), since two hands can be asked the very same question.
+  return rows.map((r, i) => {
+    if (marks.has(i)) return { ...r, answer: marks.get(i) };
+    const hand = r.summary;
+    if (hand?.status !== "waiting" || !hand.option) return r;
+    const suffix = hand.kind === "plain" ? ` hand ${hand.id}` : ` ${hand.id} · revision ${hand.revision}`;
+    for (const [j, answer] of marks) {
+      if (answer.text === hand.option && rows[j].text.split(/\r?\n/, 1)[0].endsWith(suffix))
+        return { ...r, questionShown: true };
+    }
+    return r;
+  });
 }
 
 // What the crown did, in the crown's ink (T-1264): the ticket page's row,
@@ -632,7 +645,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
     ${lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
       onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
-    ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} />`}
+    ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
     ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} />`}
 
@@ -700,7 +713,7 @@ export function handDraftContent(draft) {
   }
 }
 
-function Decision({ store, ticket, hand }) {
+function Decision({ store, ticket, hand, questionShown }) {
   const draft = store.handDraft(ticket,hand);
   const actions = store.handActions(ticket, hand);
   const can = actions.length > 0;
@@ -773,7 +786,7 @@ function Decision({ store, ticket, hand }) {
   const proposalControls = !!(hand.setup && !hand.closed_by && store.proposalDecisionConnection(ticket) &&
     store.boardAllows("proposal_decisions_v1") && (hand.can_undo_proposal || hand.undo_busy || hand.can_dismiss_proposal));
   return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
-      ${hand.option && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
+      ${hand.option && !questionShown && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
         html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p>${hand.note}</p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
     ${review && !can && !proposalControls && hand.action !== "lower" && html`<p class="hand-status">Check on the board</p>`}

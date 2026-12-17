@@ -367,3 +367,82 @@ fn a_cleared_crown_can_withdraw_the_proposal_at_the_revision_in_the_question() {
     assert!(!h.repo.join(".mesimon/CROWN.md").exists());
     assert_eq!(h.got().matches(&sent).count(), 1);
 }
+
+#[test]
+fn a_prose_reply_then_clear_allows_a_fresh_proposal_question_and_renewal() {
+    let Some(h) = Harness::boot_with_env(
+        "proposal-reask",
+        Some(RECORDING_STUB),
+        &[("MESIMON_CLAUDE_ROAD", "hooks"), ("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("proposal-reask");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Revisit QA");
+    let sid = h.crown_idle(&mut c, t);
+    h.submit_stub_line(sid);
+    let mut s = shim(&h, sid);
+    let seen = s.call_ok("list_board", json!({}))["setup"].clone();
+    let proposal = s.call_ok(
+        "propose_change",
+        json!({
+            "reason":"Add QA", "why":"Check releases.", "seen":seen,
+            "changes":[{"column":"QA","add":{"after":"REVIEW"}}]
+        }),
+    );
+    let id = proposal["id"].as_str().unwrap();
+    let at = mesimon_core::usage::utc_of(c.board().ticket(t).unwrap().open_hands[0].at_ms / 1000);
+    // Keep the fixture's painted composer on screen across both submissions.
+    for (revision, words) in [(1, "Why QA?"), (2, "Could we call it VERIFY?")] {
+        let answer = serde_json::from_value(json!({"cmd":"send_hand_answers","ticket":t,
+            "operation":uuid::Uuid::new_v4(),"answers":[{"id":id,"revision":revision,"kind":"clarify","text":words}]})).unwrap();
+        let reply = c.request(answer);
+        assert!(matches!(reply, Response::HandReceipt { .. }), "{reply:?}");
+        let head = if revision == 1 {
+            format!("setup proposal {id} · revision 2\n> Add QA")
+        } else {
+            format!("From a previous conversation · setup proposal {id} · revision 3\nRaised {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC\n> Add QA\n> Why: Check releases.",
+                at.year+1900, at.mon+1, at.mday, at.hour, at.min, at.sec)
+        };
+        let sent = format!("{head}\n> 1. column QA after REVIEW\n\nThe person asks:\n{words}\n\nUpdate this proposal or withdraw it if resolved.");
+        wait_until(Duration::from_secs(12), "quoted question reaches the seated crown", || {
+            h.got().contains(&sent)
+        });
+        let pane = c.record(sid).pane_key.unwrap();
+        hook_send_from_pane(
+            &h.paths.hook_sock(),
+            &sid.to_string(),
+            "UserPromptSubmit",
+            None,
+            Some(&pane),
+            &json!({"prompt":sent}).to_string(),
+        );
+        wait_until(Duration::from_secs(7), "question delivered", || {
+            c.board().ticket(t).unwrap().open_hands[0].status == "waiting"
+        });
+        if revision == 1 {
+            hook_send(
+                &h.paths.hook_sock(),
+                &sid.to_string(),
+                "Stop",
+                r#"{"stop_hook_active":false,"last_assistant_message":"It gives releases a second read."}"#,
+            );
+            c.await_state(sid, "idle after prose", |s| {
+                matches!(s, mesimon_core::board::SessionState::Idle { .. })
+            });
+            assert_eq!(c.board().ticket(t).unwrap().open_hands[0].status, "waiting");
+            clear_crown(&h, &mut c, sid);
+        }
+    }
+    let seen = s.call_ok("list_board", json!({}))["setup"].clone();
+    let renewed = s.call_ok("propose_change", json!({"id":id,"reason":"Add VERIFY",
+        "why":"Check releases.", "seen":seen, "changes":[{"column":"VERIFY","add":{"after":"REVIEW"}}]}));
+    assert_eq!(renewed["status"], "renewed");
+    assert_eq!(renewed["id"], id);
+    assert_eq!(renewed["revision"], 4);
+    assert_eq!(c.board().ticket(t).unwrap().open_hands[0].status, "open");
+    assert_eq!(h.got().matches("Why QA?").count(), 1);
+    assert_eq!(h.got().matches("Could we call it VERIFY?").count(), 1);
+    assert!(c.board().column("VERIFY").is_none());
+}

@@ -853,3 +853,58 @@ fn a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision() {
         "# Playbook\n- review risky diffs\n"
     );
 }
+
+#[test]
+fn paired_phone_can_reask_a_cleared_proposal_and_lower_a_stranded_one() {
+    let (dir, mut d, _rx, t, s) = bed(true);
+    d.machine_tiers =
+        crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    d.board.crown = Some(t);
+    store::save_columns(&d.paths, &d.board).unwrap();
+    let mut phone = Phone::connect(&mut d);
+    let seen = d.setup_stamp();
+    let Response::AgentProposed { id, .. } = d.handle_agent(
+        s,
+        mesimon_core::command::Command::AgentProposeChange {
+            reason: "Check QA".into(),
+            why: "Second read".into(),
+            changes: vec![json!({"column":"QA","add":{"after":"REVIEW"}})],
+            seen: Some(seen),
+            id: None,
+        },
+    ) else {
+        panic!("proposal refused")
+    };
+    let ask = |revision| {
+        json!({"op":"answer_hand","ticket":t,"operation":uuid::Uuid::new_v4(),
+        "input":{"id":id,"revision":revision,"kind":"clarify","text":"Why QA?"}})
+    };
+    let lower =
+        |revision| json!({"op":"lower_hand_by_id","ticket":t,"hand":id,"revision":revision});
+    let read = json!({"op":"proposal","ticket":t,"hand":id});
+    for revision in [1, 2] {
+        let r = phone.send(&mut d, ask(revision));
+        assert_eq!(r["result"], "hand_decision", "{r}");
+        let mut hands = d.board.ticket(t).unwrap().person_hands();
+        let h = &mut hands.open_hands[0];
+        assert_eq!(h.responses.last().unwrap().recipient, d.hand_recipient(s));
+        h.details.status = "waiting".into();
+        h.details.responses.last_mut().unwrap().sent_ms = Some(1);
+        d.save_person_hands(t, hands).unwrap();
+        assert_eq!(phone.send(&mut d, ask(revision + 1))["result"], "rejected");
+        assert_eq!(phone.send(&mut d, lower(revision + 1))["result"], "rejected");
+        d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+        let r = phone.send(&mut d, read.clone());
+        assert_eq!(r["sheet"]["can_clarify"], true, "{r}");
+        assert!(!r["sheet"]["can_decide"].as_bool().unwrap_or(false));
+    }
+    d.board.sessions.clear();
+    let snap = phone
+        .send(&mut d, json!({"op":"snapshot","hand_answers_v2":true,"proposal_decisions_v1":true}));
+    assert_eq!(snap["tickets"][0]["person_hands"][0]["action"], "lower", "{snap}");
+    assert_eq!(phone.send(&mut d, lower(2))["result"], "rejected");
+    let r = phone.send(&mut d, lower(3));
+    assert_eq!(r["result"], "edited", "{r}");
+    assert!(d.board.ticket(t).unwrap().open_hands.is_empty());
+    assert!(d.board.column("QA").is_none());
+}

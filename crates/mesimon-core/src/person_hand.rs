@@ -59,7 +59,14 @@ impl OpenHand {
     /// can still receive the answer, including a crown after a clear.
     pub fn lower_without_asker(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
         if is_change(self) {
-            return false;
+            // Open proposals have Reject, undelivered questions have Cancel,
+            // and completed proposals have their own receipt controls.
+            return matches!(self.status.as_str(), "waiting" | "delivery_unknown" | "unsafe_input")
+                && self.responses.last().is_some_and(|r| r.kind == "clarify")
+                && !(board.is_crowned(ticket)
+                    && board.live_agent(ticket).is_some_and(|s| {
+                        is_author(&self.by, s.id) && s.state.is_live() && !s.observe_only()
+                    }));
         }
         if self.status == "asker_unavailable" {
             return true;
@@ -100,14 +107,31 @@ impl OpenHand {
     /// The last clarification was answered by the person, but its recipient
     /// has since been cleared. Only a new question can restart that exchange.
     pub fn can_ask_again(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
-        !is_change(self)
-            && self.waiting()
-            && self.responses.last().is_some_and(|r| {
+        self.waiting()
+            && self.current_response().is_some_and(|r| {
                 r.kind == "clarify"
                     && r.recipient.as_ref().is_some_and(|last| {
                         crown_recipient(board, ticket, self).is_some_and(|now| now != *last)
                     })
             })
+    }
+
+    /// The last dispatch since this proposal was raised or renewed. An
+    /// unsent follow-up still counts for revision checks, but its recipient
+    /// never got the question and gains no right to answer it.
+    pub fn dispatched_question(&self) -> Option<&HandResponse> {
+        self.responses.iter().rev().find(|r| {
+            r.kind == "clarify"
+                && r.sent_ms.is_some()
+                && self.history.last().is_none_or(|old| old.revision < r.revision)
+        })
+    }
+
+    pub fn current_response(&self) -> Option<&HandResponse> {
+        if is_change(self) && self.waiting() {
+            return self.dispatched_question().or_else(|| self.responses.last());
+        }
+        self.responses.last()
     }
 
     pub fn waiting(&self) -> bool {

@@ -717,12 +717,14 @@ you once approved (merging, moving tickets), then Approve and Reject. The cursor
 first change, where Enter does nothing, so Approve is always pressed on purpose. On Approve or
 Reject, `n` attaches a note to that answer. To discuss the proposal, press Shift+Enter
 (Alt+Enter where shown) on the open sheet or tap Clarify… in Mesophon. The crown receives
-your question with the proposal quoted. You can still read it. Decisions and further questions
-wait until the crown proposes the same changes again or revises them. The crown can also
-withdraw the proposal. A line whose target changed since
-says what is there now, and Approve says why it is off. A proposal whose body is on another of
-your computers is drawn faded, counts in no needs-you there, and says to answer it where it was
-proposed.
+your question with the proposal quoted. You can still read it. Approve and Reject wait until
+the crown proposes the same changes again or revises them. The crown can also withdraw the
+proposal. If the crown clears its conversation, you can ask again on the same sheet. The
+new conversation gets the earlier proposal with your question. If that crown session is
+gone, press X on the folded hand or tap Lower in Mesophon to close it without applying
+anything. When a target has changed, its line shows what is there now and Approve says
+why it is off. A proposal whose body is on another of your computers is drawn faded,
+counts in no needs-you there, and says to answer it where it was proposed.
 
 Once approved, the hand says `u undo settings`: the first `u` asks, the second puts back each
 setting from what it replaced and tells the crown. It cannot undo what the board did since (a

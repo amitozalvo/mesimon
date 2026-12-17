@@ -1529,6 +1529,29 @@ test("a delivered answer's prompt shows the person's words on every provider", (
   }
 });
 
+test("only the waiting hand whose question is in Chat can omit the receipt text", () => {
+  const option = "Can we wait?";
+  for (const [kind, header] of [
+    ["decision", "decision hand h1 · revision 2"],
+    ["change", "From a previous conversation · setup proposal h1 · revision 2"],
+    ["plain", "plain hand h1"],
+  ]) {
+    const hand = { kind, id: "h1", revision: 2, status: "waiting", option };
+    const row = summary => ({ kind: "hand", summary });
+    const prompt = { kind: "prompt", ms: 10, text: header + "\n> Release today?\n\nThe person asks:\n" + option };
+    const chat = { answers: [{ ms: 10, words: wordsKey(prompt.text), text: option }] };
+    const rows = [row(hand), row({ ...hand, id: "h2" }), row({ ...hand, status: "queued" }),
+      row({ ...hand, option: "Another question" }), { ...prompt, text: option }];
+    assert(!withAnswers(chat, rows)[0].questionShown, "an ordinary prompt is no receipt");
+    if (kind !== "plain") rows.push(row({ ...hand, revision: 4 }));
+    const out = withAnswers(chat, [...rows, prompt]);
+    assert.equal(out[0].questionShown, true, kind);
+    assert(!out.slice(1).some(r => r.questionShown), "other hands and revisions keep their words");
+    assert.equal(out.at(-1).answer.text, option);
+    assert.equal(hand.option, option, "the stored receipt remains intact");
+  }
+});
+
 test("a delivered answer claims one prompt, near its dispatch, never the crown's", () => {
   const words = "Silk, 300 gsm\nNote: Heavier stock please.";
   const prompt = (at, ms) => ({ at, ms, kind: "prompt", text: words });

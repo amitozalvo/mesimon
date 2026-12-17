@@ -7609,10 +7609,12 @@ async function proposalFlow(browser, engineName, size, viewport) {
       t.notes = (fixture.notes[t.id] || []).length + fixture.crownDocs[t.id].length;
       t.noted = `crown-${Date.now()}`;
 
-      fixture.questionState = (status, revision) => {
+      fixture.questionState = (status, revision, recovery) => {
         stateByHand.p2.revision = revision;
         Object.assign(t.person_hands.find(h => h.id === "p2"), {
-          status, revision, waits:status === "open", option:status === "waiting" ? "Why this rule?" : undefined,
+          status, revision, waits:status === "open",
+          option:status === "waiting" ? fixture.handWrites.at(-1).input.text : undefined,
+          actions:recovery === "clear" ? ["clarify"] : [], action:recovery === "gone" ? "lower" : "",
         });
         fixture.update();
       };
@@ -7888,11 +7890,63 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => fixture.questionState("waiting", 2));
     await row2.getByText("Waiting for claude", {exact:true}).waitFor();
     assert.match(await row2.innerText(), /Why this rule/);
+    // The board receipt can arrive first. The next transcript page carries
+    // both the quoted prompt and the host's delivered-answer key (T-1610).
+    await page.evaluate(async () => {
+      const { wordsKey } = await import("./transcript.js");
+      const ms = Date.now();
+      const question = fixture.handWrites.at(-1).input.text;
+      const text = "setup proposal p2 · revision 2\n> Tighten Board CROWN.md wording\n> 1. board crown instructions" +
+        "\n\nThe person asks:\n" + question + "\n\nUpdate this proposal or withdraw it if resolved.";
+      fixture.transcript.push({ at: 400, ms, kind: "prompt", text });
+      fixture.handAnswers = [{ ms, words: wordsKey(text), text: question }];
+      fixture.update();
+    });
+    const chat = page.locator("#chat");
+    const once = async (stage) => {
+      await chat.locator(".chat-prompt").getByText("Why this rule?", {exact:true}).waitFor();
+      assert.equal((await chat.innerText()).split("Why this rule?").length - 1, 1, stage);
+    };
+    await once("one question while waiting");
+    const prose = "I recommend a second read.";
+    await page.evaluate(text => {
+      fixture.transcript.push({ at: 410, ms: Date.now(), kind: "reply", text });
+      fixture.update();
+    }, prose);
+    await chat.getByText(prose, {exact:true}).waitFor();
+    await once("one question after prose");
+    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+    else await page.locator('.ticket:visible:not([data-id="ticket-0"])').first().click();
+    await row2.waitFor({state:"hidden"});
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await chat.getByText(prose, {exact:true}).waitFor();
+    await row2.getByText("Waiting for claude", {exact:true}).waitFor();
+    await once("one question after reopening");
     await row2.getByRole("button", {name:"See the changes"}).click();
     await sheet.waitFor();
     assert.equal(await sheet.getByRole("button", {name:/Approve|Reject|Clarify/}).count(), 0);
     await page.keyboard.press("Escape");
-    await page.evaluate(() => fixture.questionState("open", 3));
+    // A clear on the same seat allows one new question. If that seat
+    // disappears, only Lower remains. Neither case enables a decision.
+    await page.evaluate(() => fixture.questionState("waiting", 2, "clear"));
+    await row2.getByRole("button", {name:"See the changes"}).click();
+    await clarify.waitFor();
+    assert.equal(await sheet.getByRole("button", {name:/Approve|Reject/}).count(), 0);
+    await clarify.click();
+    await sheet.getByLabel("Ask claude").fill("Why here?");
+    await sheet.getByRole("button", {name:"Send question"}).click();
+    await sheet.waitFor({state:"hidden"});
+    assert.deepEqual(await page.evaluate(() => fixture.handWrites.at(-1).input),
+      {id:"p2",revision:2,kind:"clarify",text:"Why here?"});
+    await page.evaluate(() => fixture.questionState("waiting", 3, "gone"));
+    await row2.getByRole("button", {name:"Lower", exact:true}).waitFor();
+    await row2.getByRole("button", {name:"See the changes"}).click();
+    await sheet.waitFor();
+    assert.equal(await sheet.getByRole("button", {name:/Approve|Reject|Clarify/}).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => fixture.questionState("open", 4));
+    await row2.getByRole("button", {name:"Review proposal"}).waitFor();
+    await once("one question after renewal");
     await row2.getByRole("button", {name:"Review proposal"}).click();
     await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
     await sheet.getByRole("button", { name: "Reject", exact: true }).click();

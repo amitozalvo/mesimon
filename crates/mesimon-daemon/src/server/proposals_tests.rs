@@ -605,7 +605,13 @@ impl Bed {
     /// The question reached the crown: the hand waits on it, as delivery
     /// leaves it.
     fn delivered(&mut self, id: &str) {
-        self.set_status(id, "waiting");
+        self.d
+            .save_ticket_change(self.crown, |t| {
+                let h = &mut t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details;
+                h.responses.last_mut().unwrap().sent_ms = Some(1);
+                h.status = "waiting".into();
+            })
+            .unwrap();
     }
 
     /// The hand `id` saved at `status`.
@@ -727,14 +733,6 @@ fn only_the_crown_receiving_a_proposal_question_can_renew_or_withdraw_it() {
                     })
                     .unwrap();
                 }
-                let dest = b.d.board.sessions[0].claude_session_id;
-                b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
-                assert_eq!(
-                    b.propose_seen(qa(), Some(seen.clone()), Some(id.clone()))["resp"],
-                    "err"
-                );
-                assert_eq!(b.question(&id)["resp"], "err");
-                b.d.board.sessions[0].claude_session_id = dest;
                 if withdraw {
                     let r = val(b.d.handle_agent(
                         b.session,
@@ -761,6 +759,179 @@ fn only_the_crown_receiving_a_proposal_question_can_renew_or_withdraw_it() {
                     assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
                 }
             }
+        }
+    }
+}
+
+impl Bed {
+    fn lower(&mut self, id: &str, revision: u64) -> Value {
+        self.local(Command::LowerHandById {
+            ticket: self.crown,
+            hand: id.into(),
+            revision: Some(revision),
+        })
+    }
+
+    fn reload_hands(&mut self) {
+        let sessions = std::mem::take(&mut self.d.board.sessions);
+        let crown = self.d.board.crown;
+        self.d.board = store::load(&self.d.paths).unwrap().board;
+        self.d.board.sessions = sessions;
+        self.d.board.crown = crown;
+        self.d.columns_written.clear();
+        self.d.recover_answers();
+    }
+
+    fn locked(&mut self, id: &str) {
+        let rev = self.hand(id).revision;
+        assert_eq!(self.apply(id, None)["resp"], "err");
+        assert_eq!(self.reject(id, rev, None)["resp"], "err");
+        assert!(!sheet_of(self, id).1.can_decide);
+        assert!(self.d.board.column("QA").is_none());
+    }
+}
+
+#[test]
+fn a_proposal_question_always_has_an_exit_without_unlocking_a_decision() {
+    for state in ["waiting", "sending", "queued", "cancelled"] {
+        for loss in ["clear", "second clear", "closed", "replaced", "uncrowned"] {
+            let mut b = bed();
+            let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+            b.clarify(&id);
+            let op = b.hand(&id).responses[0].operation;
+            if matches!(state, "waiting" | "sending") {
+                b.d.save_ticket_change(b.crown, |t| {
+                    let h = &mut t.open_hands[0].details;
+                    h.status = state.into();
+                    h.responses[0].sent_ms = Some(1);
+                })
+                .unwrap();
+            }
+            if state == "cancelled" {
+                b.set_status(&id, "asker_unavailable");
+                assert!(matches!(b.d.cancel_undelivered_answers(b.crown, op), Response::Ok));
+            }
+            match loss {
+                "clear" | "second clear" => {
+                    b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+                    if loss == "second clear" {
+                        b.reload_hands();
+                        b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+                    }
+                }
+                "closed" => b.d.board.sessions.clear(),
+                "replaced" => b.d.board.sessions[0].id = Uuid::new_v4(),
+                _ => {
+                    // Normal uncrowning withdraws open proposals before
+                    // releasing the seat. Also exercise a surviving hold
+                    // (e.g. withdrawal failed to save before restart).
+                    if matches!(state, "queued" | "cancelled") {
+                        b.d.withdraw_crown_proposals();
+                        b.d.board.crown = None;
+                        b.reload_hands();
+                        assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+                        assert!(b.d.board.column("QA").is_none());
+                        continue;
+                    }
+                    b.d.board.crown = None;
+                }
+            }
+            b.reload_hands();
+            if state == "cancelled" {
+                // No question was delivered. The first Cancel restored review.
+                assert_eq!(b.hand(&id).revision, 3);
+                assert_eq!(b.reject(&id, 3, None)["resp"], "hand_receipt");
+                continue;
+            }
+            b.locked(&id);
+            if state == "queued" {
+                b.d.drain_hand_answers();
+                assert_eq!(b.hand(&id).status, "asker_unavailable", "{loss}");
+                assert!(matches!(b.d.cancel_undelivered_answers(b.crown, op), Response::Ok));
+                assert_eq!(b.hand(&id).status, "open");
+                continue;
+            }
+            assert_eq!(
+                b.hand(&id).status,
+                if state == "sending" { "delivery_unknown" } else { "waiting" }
+            );
+            let seen = b.d.setup_stamp();
+            assert_eq!(b.propose_seen(qa(), Some(seen), Some(id.clone()))["resp"], "err");
+            if matches!(loss, "clear" | "second clear") {
+                assert_eq!(b.lower(&id, 2)["resp"], "err");
+                if state == "waiting" {
+                    assert!(sheet_of(&mut b, &id).1.can_clarify);
+                    b.clarify(&id);
+                } else {
+                    assert!(matches!(
+                        b.d.resend_answers(b.crown, op, Uuid::new_v4(), true),
+                        Response::HandReceipt { .. }
+                    ));
+                }
+                let h = b.hand(&id);
+                let last = h.responses.last().unwrap();
+                assert_eq!(last.recipient, b.d.hand_recipient(b.session));
+                assert!(b
+                    .d
+                    .batch(b.crown, last.operation)
+                    .unwrap()
+                    .words
+                    .starts_with("From a previous conversation · setup proposal "));
+                b.delivered(&id);
+                b.locked(&id);
+                assert_eq!(b.question(&id)["resp"], "err");
+                let seen = b.d.setup_stamp();
+                let renewed = b.propose_seen(qa(), Some(seen), Some(id.clone()));
+                assert_eq!(renewed["status"], "renewed", "{renewed}");
+                let result = b.apply(&id, None);
+                assert_eq!(result["resp"], "hand_receipt", "{state} {loss} {result}");
+            } else {
+                assert_eq!(b.question(&id)["resp"], "err");
+                assert_eq!(b.lower(&id, 1)["resp"], "err");
+                assert_eq!(b.lower(&id, 2)["resp"], "ok", "{loss} {state}");
+                assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+                assert!(b.d.board.column("QA").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn cancelling_a_followup_or_resend_preserves_the_outstanding_question() {
+    for unknown in [false, true] {
+        let mut b = bed();
+        let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+        b.clarify(&id);
+        b.delivered(&id);
+        let original = b.hand(&id).responses[0].clone();
+        b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+        if unknown {
+            b.set_status(&id, "delivery_unknown");
+            assert!(matches!(
+                b.d.resend_answers(b.crown, original.operation, Uuid::new_v4(), true),
+                Response::HandReceipt { .. }
+            ));
+        } else {
+            b.clarify(&id);
+        }
+        let op = b.hand(&id).responses.last().unwrap().operation;
+        b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+        b.d.drain_hand_answers();
+        for _ in 0..2 {
+            assert!(matches!(b.d.cancel_undelivered_answers(b.crown, op), Response::Ok));
+        }
+        b.reload_hands();
+        b.locked(&id);
+        assert_eq!(b.hand(&id).current_response(), Some(&original));
+        if unknown {
+            assert_eq!(b.hand(&id).status, "delivery_unknown");
+            assert!(matches!(
+                b.d.resend_answers(b.crown, original.operation, Uuid::new_v4(), true),
+                Response::HandReceipt { .. }
+            ));
+        } else {
+            b.clarify(&id);
+            assert_eq!(b.hand(&id).revision, 5);
         }
     }
 }

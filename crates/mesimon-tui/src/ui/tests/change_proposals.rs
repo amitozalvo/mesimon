@@ -569,6 +569,36 @@ fn waiting_proposal_is_readable_without_decision_or_repeat_question() {
 }
 
 #[test]
+fn a_cleared_proposal_can_be_asked_again_and_a_lost_one_lowered() {
+    for lost in [false, true] {
+        let (mut page, _) = qa_page((80, 24));
+        let mut b = (*page.app.board).clone();
+        let mut h = change_hand(HAND, REASON, 1);
+        h["status"] = json!("waiting");
+        h["responses"] = json!([{"kind":"clarify","text":"Why QA?", "sent_ms":1,
+            "recipient":{"session":uuid_n(51),"conversation":"crown-51"}}]);
+        b.sessions[0].claude_session_id = Some(uuid_n(72));
+        if lost {
+            b.sessions.clear();
+        }
+        page.refresh(with_hands(b, vec![h]));
+        if lost {
+            assert!(page.text().contains("X lower hand"), "{}", page.text());
+            page.typed("X");
+            assert_eq!(sent_of(&page, "lower_hand_by_id")[0]["revision"], 1);
+        } else {
+            page.enter();
+            assert!(!page.text().contains("Reject"), "{}", page.text());
+            page.key(KeyCode::Enter, KeyModifiers::SHIFT);
+            page.typed("Why here?");
+            page.enter();
+            let sent = sent_of(&page, "send_hand_answers");
+            assert_eq!(sent[0]["answers"][0]["text"], "Why here?");
+        }
+    }
+}
+
+#[test]
 fn nothing_skips_or_edits() {
     let (mut p, _) = qa_page((80, 24));
     p.enter();

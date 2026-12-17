@@ -5940,9 +5940,9 @@ impl Daemon {
         else {
             return reject("hand is not open on this ticket");
         };
-        // A crown's setup proposal is the board's to apply or reject (D4):
-        // lowered here it would close with its body unanswered.
-        if mesimon_core::person_hand::is_change(&open) {
+        // Only a stranded proposal question can take a revisioned Lower.
+        // edit_person_hand checks its holder, revision and live seat.
+        if mesimon_core::person_hand::is_change(&open) && revision.is_none() {
             return reject(PROPOSAL_ON_THE_BOARD);
         }
         if legacy

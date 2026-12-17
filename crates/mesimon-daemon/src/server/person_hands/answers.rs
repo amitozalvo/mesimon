@@ -213,8 +213,7 @@ impl Daemon {
         me: &Recipient,
     ) -> bool {
         matches!(h.status.as_str(), "waiting" | "delivered" | "withdrawn")
-            && h.responses
-                .last()
+            && h.current_response()
                 .is_some_and(|r| h.redirected(r) && r.recipient.as_ref() == Some(me))
             && crown_recipient(&self.board, ticket, h).as_ref() == Some(me)
     }
