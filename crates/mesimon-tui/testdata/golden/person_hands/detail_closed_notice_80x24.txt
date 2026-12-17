@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! One test failed once in the full suite and passed alone
+
+  SESSIONS                                                                   1
+
+ ✓ ᐱ agy                                                                   >1y
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y ∙ a notice                             enter answer
+ ▎ One test failed once in the full suite and passed alone
+ ▎ Nothing to do; this is for your record. The rerun is named in the delivery.
+ ▎ + detail ∙ tab more
+
+
+
+
+
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys

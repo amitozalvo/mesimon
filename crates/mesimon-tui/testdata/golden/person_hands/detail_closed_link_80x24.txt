@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Build the simpler proposal sheet?
+
+  SESSIONS                                                                   1
+
+ ✓ ᐱ agy                                                                   >1y
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                            enter answer
+ ▎ Build the simpler proposal sheet?
+ ▎ One plain line per change, then Approve or Reject with an optional note. The
+ ▎ closed sheet is below; all six frames are behind the link.
+ ▎ https://claude.ai/artifact/Pq7sample
+ ▎ + detail ∙ tab more
+
+
+
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ ^n link          ? keys

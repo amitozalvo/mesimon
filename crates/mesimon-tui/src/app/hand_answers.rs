@@ -201,6 +201,9 @@ impl Sheet {
 pub(crate) struct DrawnLine {
     pub row: Option<usize>,
     pub clarify: Option<(u16, u16)>,
+    /// A detail row (T-1884): drawn with no bar, and what a drag copies.
+    pub bare: bool,
+    pub copy: Option<super::hand_open::CopyRow>,
 }
 
 /// The open hand's rows as the frame's splice laid them (T-1633).
@@ -248,6 +251,8 @@ pub(crate) struct Answers {
     pub hands_only: std::cell::Cell<bool>,
     /// The cursor's diff runs on below the window the last frame drew.
     pub diff_more: std::cell::Cell<bool>,
+    /// The open hand's detail: its motion, scroll and drawn rows (T-1884).
+    pub open: super::hand_open::Open,
     /// Rows a page of the cursor's diff moves.
     pub diff_page: std::cell::Cell<usize>,
     /// The cursor's group head among the proposal's lines (the block's).
@@ -630,9 +635,17 @@ impl App {
         c.answer_typing = Self::sheet_typing_live(s, h);
         c.answer_lowers = live && h.ask.is_none() && Self::answerable(h);
         c.answer_stale = Self::sheet_stale(s, h);
-        // A link picked in the open hand holds the pick's keys.
+        c.answer_scrolls = self.answers.open.windowed.get() && !c.answer_typing;
+        // A link picked in the open hand holds the pick's keys; a command
+        // is the person's to run, so Enter is not offered (T-1884).
         if s.link.is_some() {
             c.link_picked = true;
+            c.link_command = matches!(
+                s.link.and_then(|i| self.sheet_stops(h).get(i).cloned()),
+                Some(super::hand_open::Stop::Command(_))
+            );
+            c.link_askable = false;
+            c.link_unresolved = false;
         }
     }
 
@@ -757,6 +770,9 @@ impl App {
         }
         if back == Back::Page {
             self.open_sheet(h);
+            if let Some(ticket) = self.ticket_page() {
+                self.move_hand(ticket, h, true);
+            }
         }
         if let Some(sh) = self.answers.sheet.as_mut() {
             sh.note_edit = None;
@@ -840,6 +856,9 @@ impl App {
     /// Fold the editor and keep the cursor on the hand. Its rail row stays
     /// for this visit, including after delivery closes the hand.
     pub(super) fn after_send(&mut self, ticket: Ulid, id: &str) {
+        if self.answers.sheet.as_ref().is_some_and(|s| s.ticket == ticket && s.id == id) {
+            self.fold_in_place(true);
+        }
         self.answers.sheet = None;
         self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == id));
         self.ctx_dirty();
@@ -891,7 +910,10 @@ impl App {
             }
             Act::Clarify => self.open_clarify(&h, Back::Choose),
             // A hand closed under the person's words folds away whole.
-            Act::Close => self.fold_sheet(),
+            Act::Close => {
+                self.fold_in_place(false);
+                self.fold_sheet();
+            }
             Act::Review => {
                 self.fold_sheet();
                 self.open_sheet(&h);
@@ -962,10 +984,14 @@ impl App {
             Step::Clarify(Back::Write) => sh.step = Step::Write,
             Step::Clarify(Back::Page) => {
                 // Folded: the next Enter opens it at its first step anyway.
+                self.fold_in_place(false);
                 self.fold_sheet();
             }
             // A hand closed under the person's words folds away whole.
-            Step::Choose | Step::Write => self.fold_sheet(),
+            Step::Choose | Step::Write => {
+                self.fold_in_place(false);
+                self.fold_sheet();
+            }
         }
     }
 
@@ -1044,14 +1070,26 @@ impl App {
         if self.answers.sheet.as_ref().is_some_and(|s| s.ticket != ticket) {
             self.fold_sheet();
         }
-        // `tab` reads the whole hand (T-1786): the open sheet's, whatever
-        // its step or field, else the NEEDS YOU row's, open or closed.
+        // `tab` opens the hand where it is, as Enter does (T-1884): the open
+        // hand is the whole hand. A setup proposal's sheet and a hand that
+        // opens nothing here keep the reader on its whole words (T-1786).
         if code == KeyCode::Tab && mods.is_empty() {
             let id = match self.sheet_hand() {
+                Some((s, h)) if !Self::change_live(s, h) => return Ok(true),
                 Some((s, _)) => Some(s.id.clone()),
-                None => self.reading_hand(ticket),
+                None => self
+                    .selected_hand(ticket)
+                    .map(str::to_string)
+                    .or_else(|| self.reading_hand(ticket)),
             };
             if let Some(id) = id {
+                let opens = self.sheet_hand().is_none()
+                    && self.open_hand(&id).is_some_and(|h| self.opens_in_place(ticket, h));
+                if opens {
+                    let h = self.open_hand(&id).cloned().expect("checked above");
+                    self.open_in_place(&h);
+                    return Ok(true);
+                }
                 if self.open_hand_reader(ticket, id) {
                     return Ok(true);
                 }
@@ -1081,21 +1119,20 @@ impl App {
         let Some(h) = self.open_hand(&id).cloned() else { return Ok(false) };
         match code {
             KeyCode::Enter if mods.is_empty() => {
-                if !(Self::answerable(&h)
+                let opens = Self::answerable(&h)
                     || Self::recovery(&h)
-                    || (h.waiting() && super::proposals::live(&h)))
+                    || (h.waiting() && super::proposals::live(&h));
+                // A plain hand the page does not show lets Enter through.
+                if opens
+                    && !self.proposal_elsewhere(&h.id)
+                    && h.ask.is_none()
+                    && !self.hand_visible(ticket)
                 {
-                    return Ok(true);
-                }
-                // Another computer's proposal opens nothing here (N9).
-                if self.proposal_elsewhere(&h.id) {
-                    return Ok(true);
-                }
-                if h.ask.is_none() && !self.hand_visible(ticket) {
                     return Ok(false);
                 }
-                self.open_sheet(&h);
-                self.ctx_dirty();
+                if self.opens_in_place(ticket, &h) {
+                    self.open_in_place(&h);
+                }
                 Ok(true)
             }
             KeyCode::Enter if shift_enter => {
@@ -1111,6 +1148,24 @@ impl App {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Whether Enter on hand `h` opens it where it is: a hand waiting on
+    /// the person or holding their words, never another computer's
+    /// proposal (N9), nor a plain hand the page does not show.
+    fn opens_in_place(&self, ticket: Ulid, h: &OpenHand) -> bool {
+        (Self::answerable(h) || Self::recovery(h) || (h.waiting() && super::proposals::live(h)))
+            && !self.proposal_elsewhere(&h.id)
+            && !(h.ask.is_none() && !self.hand_visible(ticket))
+    }
+
+    /// Hand `h` opened where it is, its detail unfolding (T-1884).
+    fn open_in_place(&mut self, h: &OpenHand) {
+        self.open_sheet(h);
+        if let Some(ticket) = self.ticket_page() {
+            self.move_hand(ticket, h, true);
+        }
+        self.ctx_dirty();
     }
 
     fn sheet_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
@@ -1242,19 +1297,44 @@ impl App {
         // The rows.
         let rows = self.sheet_rows(&s, &h);
         let n = rows.len().max(1);
-        let links = Self::sheet_links(&h);
+        // Its stops: the links, then a step's command (T-1884).
+        let stops = self.sheet_stops(&h);
+        let links: Vec<String> = stops
+            .iter()
+            .map(|s| match s {
+                super::hand_open::Stop::Link(url) => url.clone(),
+                super::hand_open::Stop::Command(_) => String::new(),
+            })
+            .collect();
+        let picked = s.link.and_then(|i| stops.get(i)).cloned();
         let plain = mods.is_empty() || mods == KeyModifiers::SHIFT;
         let live = s.closed.is_none() && s.revision == h.revision;
+        // `j`/`k` scroll a detail longer than the room; the arrows choose.
+        if mods.is_empty()
+            && matches!(code, KeyCode::Char('j' | 'k'))
+            && self.scroll_detail(code == KeyCode::Char('j'))
+        {
+            self.ctx_dirty();
+            return Ok(());
+        }
         let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
         match code {
-            KeyCode::Char('n' | 'p') if mods == KeyModifiers::CONTROL && !links.is_empty() => {
+            KeyCode::Char('n' | 'p') if mods == KeyModifiers::CONTROL && !stops.is_empty() => {
                 let up = code == KeyCode::Char('p');
-                sh.link = walk_stop(sh.link, links.len(), up);
+                sh.link = walk_stop(sh.link, stops.len(), up);
             }
-            // The picked link's `c` copies it, as a pick's does anywhere;
-            // with none picked, the person's words that outlived the hand.
+            // The picked link's `c` copies it, as a pick's does anywhere, and
+            // a picked command comes whole, drawn cut or not: its row flashes
+            // and the pick lets go, so Enter answers the step again, as the
+            // approved motion has it (T-1884). With none picked, the
+            // person's words that outlived the hand.
             KeyCode::Char('c') if mods.is_empty() => {
-                if let Some(url) = s.link.and_then(|i| links.get(i)) {
+                if let Some(super::hand_open::Stop::Command(command)) = &picked {
+                    sh.link = None;
+                    self.status = self.copy("command", command);
+                    self.answers.open.copied = Some((self.now)());
+                    self.ctx_dirty();
+                } else if let Some(super::hand_open::Stop::Link(url)) = &picked {
                     self.status = self.copy("link", url);
                 } else if Self::sheet_stale(&s, &h) {
                     let mut words = s.words();
@@ -1265,6 +1345,10 @@ impl App {
                     self.status = self.copy("your words", &words.join("\n"));
                 }
             }
+            // A picked command is the person's to run: Enter does nothing.
+            KeyCode::Enter
+                if mods.is_empty()
+                    && matches!(picked, Some(super::hand_open::Stop::Command(_))) => {}
             KeyCode::Enter if s.link.is_some() && mods.is_empty() => {
                 if let Some(url) = s.link.and_then(|i| links.get(i)) {
                     self.open_outside(url.clone());

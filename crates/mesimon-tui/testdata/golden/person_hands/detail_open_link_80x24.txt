@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Build the simpler proposal sheet?
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y
+ ▎ Build the simpler proposal sheet?
+ ▎ One plain line per change, then Approve or Reject with an optional note. The
+ ▎ closed sheet is below; all six frames are behind the link.
+ ▎ https://claude.ai/artifact/Pq7sample
+ ▎ ─ detail ──────────────────────────────────────────────────────────────────
+ Frame 1 of 6, the sheet at 80×24 with three changes:
+ ↓ 10 more rows ∙ jk scroll
+ ▎
+ ▎ ❯ 1  Build it  recommended                                           n note
+ ▎   2  Keep today’s sheet
+ ▎
+ ▎   Clarify…  ask agy a question first                            shift+enter
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note ∙ jk scroll     ? keys

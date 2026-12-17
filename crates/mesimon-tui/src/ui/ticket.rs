@@ -1,6 +1,7 @@
 //! Ticket title and facts, with a selection rail beside the preview on wide terminals.
 
 pub(crate) mod answers;
+mod detail_rows;
 mod ground;
 pub(crate) mod hand_words;
 use ground::ScreenGround;
@@ -1159,7 +1160,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             .map_or(0, |s| s.len() as u16 + 1);
         let open_here =
             asked.as_ref().is_some_and(|h| app.sheet_hand().is_some_and(|(s, _)| s.id == h.id));
-        app.answers.hands_only.set(open_here);
+        // A hand opening or folding with its detail (T-1884): SESSIONS steps
+        // aside as far as it has opened.
+        let moving = asked.as_ref().and_then(|h| app.hand_open_fraction(&h.id));
+        app.answers.hands_only.set(open_here && moving.is_none());
+        let open_here = open_here || moving.is_some();
         // A hand open under the rail (T-1633): SESSIONS steps aside, its
         // heading and rows with it, and NEEDS YOU keeps its own.
         let step_aside = {
@@ -1173,12 +1178,21 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             // rail scrolls to keep the cursor's row).
             (rail_h / 2).max(NARROW_PREVIEW_ROWS).min(rail_h.saturating_sub(RAIL_HAND_MIN))
         } else if open_here {
-            step_aside
+            // Moving, the rail is drawn as it stood closed and the hand
+            // rises over SESSIONS' rows as it opens (below).
+            match moving {
+                Some(_) => app.answers.open.closed_reserve.get().unwrap_or(step_aside),
+                None => step_aside,
+            }
         } else if asked.is_some() {
             NARROW_PREVIEW_ROWS.min(rail_h / 2).min(rail_h.saturating_sub(RAIL_HAND_MIN))
         } else {
             rail_h.saturating_sub(rail_h.saturating_sub(need).max(rail_h.min(3)))
         };
+        if !open_here {
+            app.answers.open.closed_reserve.set(Some(reserve));
+            app.answers.open.room_gain.set(0);
+        }
         let rail = |reserve: u16| Rect {
             x: area.x + 1,
             y: rail_y,
@@ -1190,7 +1204,23 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let answered =
             asked.as_ref().filter(|h| !open_here && answered_hand(app, ticket_id, &h.id).is_some());
         let before = answered.map(|_| (f.buffer_mut().clone(), app.hits.borrow().mark()));
+        // Opening or folding (T-1884): the hand's head stands as far between
+        // its closed and open rows as it has opened, over SESSIONS' rows,
+        // from the bottom up, as the approved motion steps them aside.
+        let open_used = moving.filter(|_| open_here && reserve < step_aside).map(|_| {
+            let buf = f.buffer_mut().clone();
+            let mark = app.hits.borrow().mark();
+            let used = draw_rail(f, rail(step_aside), &[], app, ticket_id, rail_idx, now) as u16;
+            *f.buffer_mut() = buf;
+            app.hits.borrow_mut().rewind(mark);
+            used
+        });
         let mut rail_used = draw_rail(f, rail(reserve), &[], app, ticket_id, rail_idx, now) as u16;
+        if let (Some(open), Some(k)) = (open_used, moving) {
+            let gap = (rail_used.saturating_sub(open) as f32 * (1.0 - k)).round() as u16;
+            app.answers.open.room_gain.set(gap as usize);
+            rail_used = open + gap;
+        }
         if let (Some(hand), Some((buf, mark))) = (answered, before) {
             // SESSIONS gives the hand more room when its head, words and reply
             // would overflow PREVIEW, as it does for an open hand.
@@ -1240,6 +1270,11 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                     width: area.width.saturating_sub(2),
                     height: room as u16,
                 };
+                // Rising over the rail drawn closed (T-1884), the hand's rows
+                // hide what it drew there.
+                if open_used.is_some() {
+                    f.render_widget(ratatui::widgets::Clear, rect);
+                }
                 preview_ground(f, rect, theme);
                 f.render_widget(Paragraph::new(rows), rect);
                 preview_area = Some(rect);
@@ -4328,6 +4363,13 @@ fn hand_fold(
             || app.reading_hand(ticket).as_deref() == Some(h.id.as_str()));
     if !on {
         return Some(hand_words::Fold::Reason);
+    }
+    // Open with its detail, or folding back (T-1884): the why whole, its
+    // detail scrolling under the head where the room is short.
+    if answers::opens_whole(app, &h.id, width)
+        || app.hand_folding().is_some_and(|(id, _)| id == h.id)
+    {
+        return Some(hand_words::Fold::Whole);
     }
     let fixed = hand_words::fixed_rows(parts, main);
     let below = answers::sheet_lines(app, &h.id, width);

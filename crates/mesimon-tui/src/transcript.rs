@@ -184,6 +184,9 @@ pub(crate) struct AskParts {
     pub reason: String,
     pub why: String,
     pub url: Option<String>,
+    /// The bytes of the hand's detail and command (T-1884): the closed hand
+    /// says it has one, the open one draws it under a rule.
+    pub detail: u64,
 }
 
 impl AskParts {
@@ -193,6 +196,7 @@ impl AskParts {
             reason: h.reason.clone(),
             why: spec.why.clone(),
             url: spec.url.clone().or_else(|| spec.context_url.clone()),
+            detail: h.detail_bytes,
         })
     }
 

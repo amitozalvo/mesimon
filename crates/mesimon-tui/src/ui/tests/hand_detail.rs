@@ -1,6 +1,8 @@
 //! A typed ask's words on the ticket page (T-1786): the reason in the
-//! needs-you ink, the `why` as Markdown folded to the room, and the whole of
-//! it in the reader on Tab, the open sheet and its draft kept.
+//! needs-you ink, the `why` as Markdown folded to the room. Since T-1884
+//! Enter or Tab opens the hand where it is, whole: its `why` scrolls under
+//! its head where the room is short, and its links and commands are the
+//! open hand's stops. The reader reads only a hand that opens nothing.
 use super::phase2_answers::*;
 use super::*;
 use ratatui::style::Modifier;
@@ -97,14 +99,23 @@ fn the_owners_hand_is_its_reason_and_the_why_the_room_takes() {
             lines.join("\n")
         );
         assert!(!p.text().contains("Not verified"), "the tail folded away");
+        // Open, it is whole (T-1884): the tail is on screen, or `j` scrolls
+        // the words under the head to it, the answer rows docked.
         p.enter();
+        let _ = open;
+        let mut seen = p.text();
+        for _ in 0..40 {
+            p.press(KeyCode::Char('j'));
+            seen.push_str(&p.text());
+        }
+        assert!(seen.contains("Not verified"), "{size:?}: the whole why");
+        assert!(!seen.contains("tab more"), "{size:?}: nothing folded");
         let lines = p.lines();
-        assert_eq!(why_rows(&lines, reason_end), open, "{size:?}\n{}", lines.join("\n"));
-        let hint = &lines[row(&lines, "tab more")];
-        assert!(hint.contains(" more rows ∙ tab more"), "counted: {hint}");
+        row(&lines, "raised a hand");
         for kept in ["I’ve done it", "Clarify…"] {
             row(&lines, kept);
         }
+        p.untouched();
     }
 }
 
@@ -119,11 +130,22 @@ fn the_why_gives_way_to_the_answer_rows_never_the_hint() {
         let mut p = Page::new(snapshot(hands), (80, 24));
         select_open_hand(&mut p.app, "vendor");
         p.enter();
+        let _ = rows;
         let lines = p.lines();
-        assert_eq!(why_rows(&lines, "needs now"), rows, "{}", lines.join("\n"));
+        let cue = &lines[row(&lines, "more rows ∙ jk scroll")];
+        assert!(!cue.contains('▎'), "the cue has no bar: {cue}");
         for kept in ["I’ve done it", "Reply…", "Clarify…"] {
             row(&lines, kept);
         }
+        // `j` scrolls the words to their end; the answer rows stay put.
+        let dock = row(&lines, "Clarify…");
+        for _ in 0..40 {
+            p.press(KeyCode::Char('j'));
+        }
+        let lines = p.lines();
+        row(&lines, "the portal said.");
+        assert_eq!(row(&lines, "Clarify…"), dock, "{}", lines.join("\n"));
+        row(&lines, "raised a hand");
     }
 }
 
@@ -190,14 +212,23 @@ fn reader_words(p: &Page) -> String {
     ed.body.as_str().to_string()
 }
 
-/// R5 (E11): `tab` reads the whole hand from the page and from every step
-/// of its open sheet, and Esc or `tab` comes back to the page as it was:
-/// the sheet, its step, the cursor and the words typed.
+/// R5 (E11), since T-1884: `tab` on the page opens the hand where it is,
+/// as Enter does; in every step of its open sheet it changes nothing: the
+/// sheet, its step, the cursor and the words typed stay as they were.
 #[test]
-fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
+fn tab_opens_the_hand_in_place_and_inside_it_changes_nothing() {
+    let mut by_tab = Page::new(snapshot(vec![uploaded()]), (80, 24));
+    let mut by_enter = Page::new(snapshot(vec![uploaded()]), (80, 24));
+    by_tab.press(KeyCode::Tab);
+    by_enter.enter();
+    assert!(by_tab.app.answers.sheet.is_some(), "open in place");
+    assert!(matches!(by_tab.app.mode, crate::app::Mode::Normal), "no reader");
+    let mut a = by_tab.app.answers.sheet.clone().unwrap();
+    a.operation = by_enter.app.answers.sheet.as_ref().unwrap().operation;
+    assert_eq!(format!("{a:?}"), format!("{:?}", by_enter.app.answers.sheet.as_ref().unwrap()));
+    assert_eq!(by_tab.text(), by_enter.text());
     type Step = (&'static str, fn() -> Value, fn(&mut Page));
-    let steps: [Step; 5] = [
-        ("page", uploaded, |_| {}),
+    let steps: [Step; 4] = [
         ("choosing", uploaded, |p| {
             p.enter();
             p.press(KeyCode::Down);
@@ -219,22 +250,15 @@ fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
         }),
     ];
     for (what, raised, setup) in steps {
-        for back in [KeyCode::Esc, KeyCode::Tab] {
-            let mut p = Page::new(snapshot(vec![raised()]), (80, 24));
-            setup(&mut p);
-            let before = p.text();
-            let sheet = format!("{:?}", p.app.answers.sheet);
-            p.press(KeyCode::Tab);
-            let words = reader_words(&p);
-            let h = p.app.board.ticket(ulid_n(5)).unwrap().open_hands[0].clone();
-            assert!(words.starts_with(&h.reason), "{what}: {words}");
-            assert!(words.contains(&h.ask.as_ref().unwrap().why), "{what}: the whole why: {words}");
-            p.press(back);
-            assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{what}: {back:?} closes");
-            assert_eq!(format!("{:?}", p.app.answers.sheet), sheet, "{what}: the sheet as it was");
-            assert_eq!(p.text(), before, "{what}: the page as it was");
-            p.untouched();
-        }
+        let mut p = Page::new(snapshot(vec![raised()]), (80, 24));
+        setup(&mut p);
+        let before = p.text();
+        let sheet = format!("{:?}", p.app.answers.sheet);
+        p.press(KeyCode::Tab);
+        assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{what}: no reader");
+        assert_eq!(format!("{:?}", p.app.answers.sheet), sheet, "{what}: the sheet as it was");
+        assert_eq!(p.text(), before, "{what}: the page as it was");
+        p.untouched();
     }
 }
 
@@ -262,22 +286,35 @@ fn tail_links() -> Value {
     hand("tail", "Check the export", json!({"kind":"step","why":TAIL_WHY}), 1730973780000)
 }
 
-/// R6 (E13): a link or command folded away is not on the page's walk,
-/// and is on the reader's.
+/// R6 (E13), since T-1884: a link or command folded away is not on the
+/// page's walk, and is on the open hand's, where `c` copies it.
 #[test]
-fn a_folded_link_is_walked_in_the_reader_never_on_the_page() {
+fn a_folded_link_is_walked_in_the_open_hand_never_on_the_page() {
     for size in SIZES {
         let mut p = Page::new(snapshot(vec![tail_links()]), size);
         assert!(!p.text().contains("example.com/hidden"));
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(p.app.picked_link(), None, "{size:?}: nothing on the page to walk");
         p.press(KeyCode::Tab);
-        let crate::app::Mode::Editor(ed) = &p.app.mode else { panic!("reader") };
-        let walked: Vec<String> =
-            p.app.reader_links(ed).iter().map(|(_, l)| l.text.clone()).collect();
-        assert!(walked.iter().any(|t| t.contains("example.com/hidden")), "{walked:?}");
-        assert!(walked.iter().any(|t| t.contains("cargo xtask export")), "{walked:?}");
+        assert_eq!(sheet_walk(&mut p), ["https://example.com/hidden", "cargo xtask export"]);
     }
+}
+
+/// What `c` copies at each of the open hand's stops, `^n` to its end.
+pub(super) fn sheet_walk(p: &mut Page) -> Vec<String> {
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        let before = crate::clipboard::COPIED.with(|c| c.borrow().len());
+        p.press(KeyCode::Char('c'));
+        let copied = crate::clipboard::COPIED.with(|c| c.borrow().get(before).cloned());
+        match copied {
+            Some(c) if !seen.contains(&c) => seen.push(c),
+            _ => break,
+        }
+    }
+    p.untouched();
+    seen
 }
 
 /// R6 (E14): a link picked on the page is let go when the reader opens,
@@ -296,7 +333,7 @@ fn golden_at(name: &str, p: &Page) {
     golden(&format!("person_hands/{name}_{}x{}", p.size.0, p.size.1), &p.lines());
 }
 
-/// The owner's hand's frames: selected, answering, and its reader.
+/// The owner's hand's frames: selected, and open in place, whole.
 #[test]
 fn owners_hand_frames() {
     for size in SIZES {
@@ -305,8 +342,6 @@ fn owners_hand_frames() {
         golden_at("folded_selected", &p);
         p.enter();
         golden_at("folded_answer", &p);
-        p.press(KeyCode::Tab);
-        golden_at("folded_reader", &p);
     }
 }
 
@@ -337,16 +372,22 @@ fn an_unbroken_step_folds_and_the_reader_wraps_it_whole() {
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(p.app.picked_link(), None, "{size:?}: the hidden link is not walked");
         golden_at("unbroken_step", &p);
+        // Open, the paragraph is whole, wrapped to the measure, scrolled
+        // with `j` where the room is short; its link is a stop.
         p.press(KeyCode::Tab);
-        assert_eq!(reader_words(&p), format!("{VENDOR}\n\n{VENDOR_UNBROKEN}"));
-        let lines = p.lines();
-        assert!(lines.iter().all(|l| l.chars().count() <= size.0 as usize));
-        let at = row(&lines, "The finance seat is still");
-        let end = row(&lines, "the portal said.");
-        assert!(end > at + 3, "{size:?}: wrapped to the measure, one paragraph");
-        golden_at("unbroken_reader", &p);
+        golden_at("unbroken_open", &p);
+        let mut seen = p.lines();
+        for _ in 0..40 {
+            p.press(KeyCode::Char('j'));
+            seen.extend(p.lines());
+        }
+        assert!(seen.iter().all(|l| l.chars().count() <= size.0 as usize));
+        row(&seen, "The finance seat is still");
+        row(&seen, "portal said.");
+        assert_eq!(sheet_walk(&mut p), ["https://portal.example.com/vendors/forms"], "{size:?}");
         p.press(KeyCode::Esc);
-        assert!(matches!(p.app.mode, crate::app::Mode::Normal));
+        p.press(KeyCode::Esc);
+        assert!(p.app.answers.sheet.is_none(), "{size:?}: Esc folds it");
     }
 }
 
@@ -362,11 +403,16 @@ fn a_listed_step_reads_its_first_words_and_its_steps_on_their_rows() {
         row(&lines, "tab more");
         golden_at("listed_step", &p);
         p.press(KeyCode::Tab);
-        let lines = p.lines();
-        for step in ["1. Settings › Vendors", "2. Quarterly terms", "3. Check that build"] {
-            assert!(lines[row(&lines, step)].trim_start().starts_with(step), "{size:?} {step}");
+        golden_at("listed_open", &p);
+        let mut lines = p.lines();
+        for _ in 0..40 {
+            p.press(KeyCode::Char('j'));
+            lines.extend(p.lines());
         }
-        golden_at("listed_reader", &p);
+        for step in ["1. Settings › Vendors", "2. Quarterly terms", "3. Check that build"] {
+            let at = row(&lines, step);
+            assert!(lines[at].trim_start_matches([' ', '▎']).starts_with(step), "{size:?} {step}");
+        }
     }
 }
 
@@ -422,19 +468,18 @@ fn the_hint_takes_a_row_only_where_rows_are_cut() {
     assert!(!text.contains("more row"), "{text}");
 }
 
-/// Blocker 5: the reader's link and the reader leave on Esc, one each; a
-/// pick in the open sheet does not outlive a trip to the reader.
+/// Blocker 5, since T-1884: the open hand's pick and the open hand leave
+/// on Esc, one each; Tab inside it moves no pick.
 #[test]
-fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
+fn the_open_hands_pick_and_the_hand_go_on_esc_and_tab_moves_no_pick() {
     let mut p = Page::new(snapshot(vec![tail_links()]), (120, 30));
     p.press(KeyCode::Tab);
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    assert!(p.app.picked_link().is_some(), "a link picked in the reader");
+    assert!(p.app.answers.sheet.as_ref().unwrap().link.is_some(), "a link picked in the hand");
     p.press(KeyCode::Esc);
-    assert_eq!(p.app.picked_link(), None, "the first Esc lets the link go");
-    reader_words(&p);
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, None, "the first Esc lets it go");
     p.press(KeyCode::Esc);
-    assert!(matches!(p.app.mode, crate::app::Mode::Normal), "the second leaves");
+    assert!(p.app.answers.sheet.is_none(), "the second folds the hand");
 
     // A decision of before the target was its own: two addresses, the
     // second never drawn, both walked in the sheet.
@@ -445,10 +490,12 @@ fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     p.enter();
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
-    assert!(p.app.answers.sheet.as_ref().unwrap().link.is_some());
+    let held = p.app.answers.sheet.as_ref().unwrap().link;
+    assert!(held.is_some());
     p.press(KeyCode::Tab);
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, held, "Tab moves no pick");
     p.press(KeyCode::Esc);
-    assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, None, "no pick survives the trip");
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, None, "Esc lets it go");
     p.enter();
     assert!(!p.app.status.contains("hidden-proof"), "{}", p.app.status);
 }
@@ -467,16 +514,9 @@ fn a_kept_row_with_no_record_reads_its_words() {
 
 // ---- round 3 (T-1786): the page's stops, the sheet's window, the reason ---
 
-/// The Reader's walk, from the page: Tab, then `^n` to its end.
-fn reader_walk(p: &mut Page) -> Vec<String> {
-    p.press(KeyCode::Tab);
-    reader_words(p);
-    walked(p)
-}
-
 /// Review round 2, 1: a link inside the `why` is never a page stop, drawn
 /// or folded, so an address cut off a long fenced line is never Enter's;
-/// the Reader walks it.
+/// the open hand walks it (T-1884; the Reader did before).
 #[test]
 fn a_why_link_is_the_readers_never_a_page_stop() {
     let fenced = format!("```text\n{} https://hidden.example/report\n```", "x".repeat(100));
@@ -487,8 +527,9 @@ fn a_why_link_is_the_readers_never_a_page_stop() {
         let h = hand("why", "Read the report", json!({"kind":"step","why":why}), 1);
         let mut p = Page::new(snapshot(vec![h]), size);
         assert_eq!(walked(&mut p), Vec::<String>::new(), "{why}");
-        let read = reader_walk(&mut p);
-        assert_eq!(read.len(), 1, "the Reader walks it: {read:?}");
+        p.press(KeyCode::Tab);
+        let read = sheet_walk(&mut p);
+        assert_eq!(read.len(), 1, "the open hand walks it: {read:?}");
     }
 }
 
@@ -650,18 +691,17 @@ fn a_reasons_links_are_stops() {
 }
 
 /// The verifier's row 6: a reason the renderer leaves no words of is its
-/// text, on the page and as the Reader's first line.
+/// text, on the page and in the open hand, under its head.
 #[test]
-fn a_reason_of_a_rule_is_its_text_on_the_page_and_in_the_reader() {
+fn a_reason_of_a_rule_is_its_text_on_the_page_and_in_the_open_hand() {
     let h = hand("rule", "---", json!({"kind":"step","why":"---\n\nA body under a rule."}), 1);
     let mut p = Page::new(snapshot(vec![h]), (120, 30));
     assert!(p.lines().iter().any(|l| l.contains("▎ ---")), "{}", p.text());
     p.press(KeyCode::Tab);
-    reader_words(&p);
     let lines = p.lines();
-    let first = lines.iter().position(|l| l.contains("RAISED HAND")).unwrap();
-    let body = lines[first + 1..].iter().find(|l| !l.trim().is_empty()).unwrap();
-    assert_eq!(body.trim(), "---", "{}", lines.join("\n"));
+    let head = row(&lines, "raised a hand");
+    assert_eq!(lines[head + 1].trim(), "▎ ---", "{}", lines.join("\n"));
+    row(&lines, "A body under a rule.");
 }
 
 /// Round 5, Astra's blocker 1: a held pick keeps the identity main gives it.

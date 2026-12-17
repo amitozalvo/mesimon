@@ -21,6 +21,9 @@ pub(super) enum ReadKey {
     /// A crown's setup proposal's body (T-1573 S3): its ticket, its hand and
     /// the hand's revision.
     Proposal(ulid::Ulid, String, u64),
+    /// A hand's detail and command (T-1884): its ticket, its hand and the
+    /// hand's revision.
+    HandText(ulid::Ulid, String, u64),
 }
 impl ReadKey {
     fn slot(&self) -> usize {
@@ -34,6 +37,7 @@ impl ReadKey {
             Self::Proposal(..) => 6,
             Self::Shown(..) => 7,
             Self::Cost(..) => 8,
+            Self::HandText(..) => 9,
         }
     }
 }
@@ -43,7 +47,7 @@ pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pendin
 
 #[derive(Default)]
 pub(super) struct Reads(
-    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 9],
+    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 10],
     /// When the page's shown note was last asked (`ReadKey::Shown`).
     pub(super) Option<Instant>,
 );
@@ -381,7 +385,15 @@ impl App {
             // note could keep discarding each other's completed reads.
             // A proposal read for a hand still live is that hand's body
             // (T-1573 S3), whichever read is asked next.
-            if let ReadKey::Proposal(ticket, hand, rev) = &prior {
+            if let ReadKey::HandText(ticket, hand, rev) = &prior {
+                let still = self.board.ticket(*ticket).is_some_and(|t| {
+                    t.open_hands.iter().any(|h| h.id == *hand && h.revision == *rev)
+                });
+                if still {
+                    let response = self.answer(result);
+                    self.remember_hand_text(*ticket, hand, *rev, response);
+                }
+            } else if let ReadKey::Proposal(ticket, hand, rev) = &prior {
                 let still = self.board.ticket(*ticket).is_some_and(|t| {
                     t.open_hands.iter().any(|h| h.id == *hand && h.revision == *rev)
                 });

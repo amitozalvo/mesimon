@@ -8,6 +8,8 @@ mod background;
 pub(crate) mod boards;
 pub(crate) mod change_sheet;
 pub(crate) mod hand_answers;
+pub(crate) mod hand_open;
+pub(crate) mod hand_texts;
 mod images;
 mod import;
 mod pr_preview;
@@ -3158,6 +3160,8 @@ pub struct App {
     /// The crown's setup proposals' bodies as this computer holds them
     /// (T-1573 S3).
     pub(crate) proposals: proposals::Proposals,
+    /// Every open hand's detail as read here (T-1884).
+    pub(crate) hand_texts: hand_texts::Texts,
     /// The screen row under NEEDS YOU's last drawn row, this frame.
     pub(crate) needs_you_bottom: std::cell::Cell<Option<u16>>,
     /// The archived tickets while something shows them (T-842): the
@@ -3786,6 +3790,7 @@ impl App {
             hand_reveal: std::cell::Cell::new(false),
             answers: hand_answers::Answers::default(),
             proposals: proposals::Proposals::default(),
+            hand_texts: hand_texts::Texts::default(),
             needs_you_bottom: std::cell::Cell::new(None),
             archive: None,
             archived: snap.archived,
@@ -3929,6 +3934,7 @@ impl App {
         // A proposal up when the board opens is read before the first frame
         // asks whether it is this computer's (T-1573 S3).
         app.poll_proposals();
+        app.poll_hand_texts();
         // The first frame resolves its links against this board: the keys
         // it carries are the ones a later snapshot is compared with.
         app.settle_key_cache();
@@ -4250,6 +4256,7 @@ impl App {
             || self.link_striking()
             || self.shin_jolting()
             || self.link_ack_ms().is_some()
+            || self.hand_moving()
             || self.tip_rising()
             || self.gliding()
             || self.view_shifting()
@@ -6743,6 +6750,7 @@ impl App {
             dirty |= self.poll_page_transcript();
             dirty |= self.poll_notes();
             dirty |= self.poll_proposals();
+            dirty |= self.poll_hand_texts();
             dirty |= self.poll_summaries();
             dirty |= self.poll_archive();
             dirty |= self.poll_key_resolve();
@@ -7617,6 +7625,18 @@ impl App {
                     app.read_from_ask(was);
                     Ok(())
                 })
+            }
+            // An open hand's words longer than the room scroll under its
+            // head (T-1884), its field or not taking the keys.
+            Screen::Ticket { .. }
+                if self.sheet_hand().is_some()
+                    && self.answers.open.windowed.get()
+                    && !matches!(target, Some(Target::Rail(_))) =>
+            {
+                for _ in 0..WHEEL_ROWS {
+                    self.scroll_detail(dir > 0);
+                }
+                Ok(true)
             }
             Screen::Ticket { .. } if self.scope() != Scope::Ticket => Ok(false),
             Screen::Ticket { .. } if matches!(target, Some(Target::Rail(_))) => self.press(&[key]),
@@ -12177,6 +12197,7 @@ impl App {
             answer_on_clarify: false,
             answer_on_reply: false,
             answer_stale: false,
+            answer_scrolls: false,
             hand_focused: false,
             change_enter: "",
             shift_enter_native: false,

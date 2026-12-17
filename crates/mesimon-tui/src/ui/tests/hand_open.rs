@@ -1,0 +1,435 @@
+//! A hand opened in place with its detail (T-1884), the approved preview's
+//! take 3: it unfolds under its own bar on the frame clock, never holding a
+//! key back; its answer is the same wire answer and folds it back by
+//! itself; a drag begun in its detail copies the detail's words alone. The
+//! fixtures are the preview's hands and its six clipboards the expected
+//! values (`review-artifacts/T-1884/motion/INDEX.md`).
+use super::hand_detail::{ink_of, row, sheet_walk};
+use super::phase2_answers::*;
+use super::*;
+use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use serde_json::Value;
+
+const BIG: (u16, u16) = (120, 40);
+const SMALL: (u16, u16) = (80, 24);
+const T0: u64 = 1_800_000_000_000;
+
+thread_local! {
+    static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(T0) };
+}
+
+fn now() -> u64 {
+    CLOCK.with(std::cell::Cell::get)
+}
+
+fn set_clock(ms: u64) {
+    CLOCK.with(|c| c.set(T0 + ms));
+}
+
+const SHIP: &str = "Ship unstable from 5f92faf2 now, or fix one hint first?";
+const SHIP_DETAIL: &str = "**Gate at 5f92faf2**, stamped in target/suite-passed.json:
+- hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns
+- Mesophon 266 of 266 ∙ clippy clean
+- Remote round 2: relay, Postgres and Chromium all passed
+
+**The hint**, on a remote-held ticket opened fresh:
+- now: the footer says enter start agent, and Enter refuses safely
+- fixed: the footer says open it there or via Remote Control
+
+Ship now: I cut the release from this stamp and file the hint.
+Fix first: I fix it and re-stamp both roads, about 20 minutes, then ship.";
+
+const TRIAL: &str = "python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticket-page-layout-and-style/target/approval/0d670902/trial.py";
+const TRY_DETAIL: &str = "Run in any terminal:
+Then:
+1. Space opens T-1.
+2. Look at the ticket header and the pane edges, at 80×24 and full screen.
+3. Esc twice quits. Nothing is saved.";
+
+const REPLY_DETAIL: &str = "The reply as it stands:
+
+  Hi Dana,
+
+  The Q4 export lands tomorrow morning. Please hold
+  the vendor form until then; I will send the file
+  as soon as it is ready.
+
+  Thanks";
+
+const SUITE_DETAIL: &str = "Full suite at 656bd8ba, hooks road: 5,611 passed, 1 failed.
+- hook_e2e::interrupt_settles failed at 41 s, waiting for Stop
+- rerun alone: passed in 6 s
+- it is on the known list of e2es that flake under parallel load";
+
+const SHEET_DETAIL: &str = "Frame 1 of 6, the sheet at 80×24 with three changes:
+
+   SETUP PROPOSAL ∙ 3 changes
+   Column REVIEW     on done   stays  -> MERGED
+   Tag QA            group 2   absent -> QA
+   Tier fast         model     sonnet -> haiku
+
+   enter approve ∙ r reject with a note ∙ esc close
+
+Frames 2 to 6 (a note added, refused, undone, 120×30, the phone) and the plan are on the linked page.";
+
+/// The preview's hands (`captures/hands.toml`): id, its raise, its detail
+/// and command.
+fn kinds() -> Vec<(&'static str, Value, &'static str, &'static str)> {
+    vec![
+        (
+            "decision",
+            json!({"kind":"decision","why":"The release gate is green and stamped. One cosmetic hint is wrong on a remote-held ticket; fixing it first costs a re-stamp.","options":["Ship now, track the hint","Fix the hint, re-stamp first"],"recommend":"Ship now, track the hint"}),
+            SHIP_DETAIL,
+            "",
+        ),
+        (
+            "step",
+            json!({"kind":"step","why":"It opens a practice board on the held build; your real board is untouched. The layout decision comes after."}),
+            TRY_DETAIL,
+            TRIAL,
+        ),
+        (
+            "question",
+            json!({"kind":"question","why":"She asked when the Q4 export lands. I send it as written unless you change it."}),
+            REPLY_DETAIL,
+            "",
+        ),
+        (
+            "notice",
+            json!({"kind":"notice","why":"Nothing to do; this is for your record. The rerun is named in the delivery."}),
+            SUITE_DETAIL,
+            "",
+        ),
+        (
+            "link",
+            json!({"kind":"decision","why":"One plain line per change, then Approve or Reject with an optional note. The closed sheet is below; all six frames are behind the link.","options":["Build it","Keep today’s sheet"],"recommend":"Build it","url":"https://claude.ai/artifact/Pq7sample"}),
+            SHEET_DETAIL,
+            "",
+        ),
+    ]
+}
+
+fn reason(kind: &str) -> &'static str {
+    match kind {
+        "decision" => SHIP,
+        "step" => "Try the held ticket-page build, then mark it done",
+        "question" => "Anything to change before I send Dana this reply?",
+        "notice" => "One test failed once in the full suite and passed alone",
+        _ => "Build the simpler proposal sheet?",
+    }
+}
+
+/// A page on the preview's `kind` hand, its detail served as kept (or not),
+/// on the test's clock.
+fn hand_of(kind: &str) -> Value {
+    let (_, ask, detail, command) = kinds().into_iter().find(|k| k.0 == kind).unwrap();
+    let mut h = hand(kind, reason(kind), ask, 1730973600000);
+    h["detail_bytes"] = json!(detail.len() + command.len());
+    h
+}
+
+fn page_kept(kind: &str, size: (u16, u16), kept: bool) -> Page {
+    let (_, _, detail, command) = kinds().into_iter().find(|k| k.0 == kind).unwrap();
+    let h = hand_of(kind);
+    let daemon = Daemon::default();
+    daemon.texts.borrow_mut().push((kind.into(), detail.into(), command.into(), kept));
+    set_clock(0);
+    let mut p = Page::served(snapshot(vec![h]), size, Profile::TrueColor, daemon);
+    p.app.now = now;
+    p.frame();
+    p
+}
+
+fn page(kind: &str, size: (u16, u16)) -> Page {
+    page_kept(kind, size, true)
+}
+
+/// The page's lines at `ms` on the clock.
+fn at(p: &Page, ms: u64) -> Vec<String> {
+    set_clock(ms);
+    p.lines()
+}
+
+fn holds(lines: &[String], words: &str) -> bool {
+    lines.iter().any(|l| l.contains(words))
+}
+
+/// Takes the clock past any motion and draws a frame.
+fn settle(p: &Page, ms: u64) -> Vec<String> {
+    at(p, ms + crate::app::hand_open::HAND_GROW_MS)
+}
+
+#[test]
+fn the_hand_unfolds_in_place_and_esc_folds_it_back_as_it_was() {
+    for size in [BIG, SMALL] {
+        let mut p = page("decision", size);
+        let closed = at(&p, 0);
+        let anchor = row(&closed, "+ detail ∙ tab more");
+        let head = row(&closed, "raised a hand");
+        assert!(!holds(&closed, "Gate at"), "{size:?}: the detail is folded");
+        p.enter();
+        // The keys are the hand's at once: the footer reads ANSWER.
+        let first = at(&p, 0);
+        assert!(first.last().unwrap().contains("ANSWER"), "{size:?}");
+        assert!(p.app.animating(), "{size:?}: it moves");
+        let rule = row(&first, "─ detail");
+        assert!(!holds(&first, "Gate at"), "{size:?}: frame zero holds no detail yet");
+        if size == BIG {
+            // Nothing above the rule moves: the head and the why stay put,
+            // and the rule stands where `+ detail` stood.
+            assert_eq!(row(&first, "raised a hand"), head);
+            assert_eq!(rule, anchor);
+        }
+        let mid = at(&p, 90);
+        assert!(holds(&mid, "Ship now, track the hint"), "{size:?}: the answer rows come first");
+        let open = settle(&p, 0);
+        assert!(!p.app.animating(), "{size:?}");
+        assert!(holds(&open, "Gate at 5f92faf2"), "{size:?}\n{}", open.join("\n"));
+        if size == SMALL {
+            assert!(holds(&open, "more rows ∙ jk scroll"), "the detail windows");
+            assert!(!holds(&open, "SESSIONS"), "SESSIONS steps aside");
+        } else {
+            assert_eq!(row(&open, "raised a hand"), head);
+            assert!(holds(&open, "Fix first: I fix it"), "the whole detail");
+        }
+        // The bar keeps the needs-you ink in every frame.
+        for ms in [0, 60, 120, 180] {
+            set_clock(ms);
+            let buf = p.frame();
+            assert_eq!(ink_of(&buf, SHIP).fg, p.app.theme.attn_text().fg, "{size:?} {ms}");
+        }
+        set_clock(1000);
+        p.press(KeyCode::Esc);
+        assert!(p.app.answers.sheet.is_none(), "{size:?}: Esc folds it");
+        assert!(p.app.animating(), "{size:?}: the fold moves");
+        assert!(holds(&at(&p, 1000), "─ detail"), "{size:?}: it folds from open");
+        assert_eq!(settle(&p, 1000), closed, "{size:?}: closed, exactly as it was");
+        p.untouched();
+    }
+}
+
+#[test]
+fn an_answer_key_mid_unfold_answers_and_the_hand_folds_by_itself() {
+    for size in [BIG, SMALL] {
+        let mut p = page("decision", size);
+        // The kitty tier reports held keys: no guard holds a fast answer.
+        p.app.rich_keys = true;
+        p.enter();
+        set_clock(60);
+        let reached = p.app.hand_open_fraction("decision").unwrap();
+        assert!(reached > 0.0 && reached < 1.0, "{size:?}: mid-unfold");
+        p.press(KeyCode::Char('1'));
+        p.sent(json!([{"id":"decision","revision":1,"kind":"answer","text":"Ship now, track the hint"}]));
+        assert!(p.app.answers.sheet.is_none(), "{size:?}: answered, it folds by itself");
+        let m = p.app.answers.open.motion.clone().unwrap();
+        assert!(!m.opening && (m.from - reached).abs() < 1e-6, "{size:?}: from where it was");
+        let done = settle(&p, 60);
+        assert!(!holds(&done, "─ detail") && holds(&done, "+ detail ∙ tab more"), "{size:?}");
+    }
+}
+
+#[test]
+fn with_card_moves_off_or_unfocused_it_opens_and_folds_in_one_frame() {
+    for still in ["card moves off", "unfocused"] {
+        for size in [BIG, SMALL] {
+            let mut p = page("decision", size);
+            if still == "unfocused" {
+                p.app.focused = false;
+            } else {
+                p.app.seed_pref(|prefs| prefs.card_moves = false);
+            }
+            p.enter();
+            assert!(!p.app.animating(), "{still} {size:?}");
+            assert!(holds(&at(&p, 0), "Gate at 5f92faf2"), "{still} {size:?}: open at once");
+            p.press(KeyCode::Esc);
+            assert!(!p.app.animating(), "{still} {size:?}");
+            assert!(holds(&at(&p, 0), "+ detail ∙ tab more"), "{still} {size:?}: closed at once");
+        }
+    }
+}
+
+#[test]
+fn a_resize_mid_motion_lands_where_an_open_at_the_new_size_does() {
+    let mut p = page("decision", BIG);
+    p.enter();
+    at(&p, 90);
+    p.size = SMALL;
+    at(&p, 120);
+    let landed = settle(&p, 90);
+    let mut q = page("decision", SMALL);
+    q.app.seed_pref(|prefs| prefs.card_moves = false);
+    q.enter();
+    assert_eq!(landed, at(&q, 0));
+}
+
+fn mouse(p: &mut Page, kind: MouseEventKind, at: (u16, u16)) {
+    let ev = MouseEvent { kind, column: at.0, row: at.1, modifiers: KeyModifiers::NONE };
+    p.app.on_mouse(ev).expect("mouse");
+}
+
+/// The cells of `lines` from the first non-blank cell after the bar on the
+/// row holding `first` to the last drawn cell on the row holding `last`.
+fn span(lines: &[String], first: &str, last: &str) -> ((u16, u16), (u16, u16)) {
+    let (y0, y1) = (row(lines, first), row(lines, last));
+    let cells = |y: usize| lines[y].chars().collect::<Vec<_>>();
+    let a =
+        cells(y0).iter().enumerate().position(|(x, c)| x > 0 && !c.is_whitespace() && *c != '▎');
+    let b = cells(y1).iter().rposition(|c| !c.is_whitespace());
+    ((a.unwrap() as u16, y0 as u16), (b.unwrap() as u16, y1 as u16))
+}
+
+/// What a drag from the row holding `first` to the end of the row holding
+/// `last` copies, the wheel turned over the hand until both rows are on
+/// screen (a question's field takes `j`).
+fn dragged(p: &mut Page, first: &str, last: &str) -> String {
+    for _ in 0..30 {
+        let lines = p.lines();
+        if holds(&lines, first) && holds(&lines, last) {
+            break;
+        }
+        let over = (10, row(&lines, "─ detail").min(lines.len() - 6) as u16 + 2);
+        mouse(p, MouseEventKind::ScrollDown, over);
+    }
+    let (a, b) = span(&p.lines(), first, last);
+    mouse(p, MouseEventKind::Down(MouseButton::Left), a);
+    p.frame();
+    mouse(p, MouseEventKind::Drag(MouseButton::Left), b);
+    p.frame();
+    mouse(p, MouseEventKind::Up(MouseButton::Left), b);
+    assert_eq!(p.app.status, "selection copied");
+    crate::clipboard::COPIED.with(|c| c.borrow().last().cloned()).unwrap()
+}
+
+/// The preview's six clipboards: three rows of evidence, the line above the
+/// command and the command whole, and a sentence the board wrapped (120×40)
+/// or three rows the agent quotes (80×24). No bar, rule, answer row or rail.
+#[test]
+fn a_drag_in_the_detail_copies_the_previews_clipboards() {
+    let evidence = "• hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns\n• Mesophon 266 of 266 ∙ clippy clean\n• Remote round 2: relay, Postgres and Chromium all passed";
+    let command = format!("Run in any terminal:\n{TRIAL}");
+    let cases = [
+        (BIG, "decision", "• hooks", "• Remote", evidence.to_string()),
+        (BIG, "step", "Run in any", "python3", command.clone()),
+        (BIG, "link", "Frames 2 to 6", "the linked page", "Frames 2 to 6 (a note added, refused, undone, 120×30, the phone) and the plan are on the linked page.".into()),
+        (SMALL, "decision", "• hooks", "• Remote", evidence.to_string()),
+        (SMALL, "step", "Run in any", "python3", command),
+        (SMALL, "question", "The Q4 export", "as soon as", "The Q4 export lands tomorrow morning. Please hold\nthe vendor form until then; I will send the file\nas soon as it is ready.".into()),
+    ];
+    for (size, kind, first, last, want) in cases {
+        let mut p = page(kind, size);
+        p.enter();
+        settle(&p, 0);
+        assert_eq!(dragged(&mut p, first, last), want, "{kind} {size:?}");
+        p.untouched();
+    }
+}
+
+/// A drag begun outside the detail, and a double-click, copy as before.
+#[test]
+fn a_drag_begun_outside_the_detail_copies_as_before() {
+    let mut p = page("decision", BIG);
+    p.enter();
+    let lines = settle(&p, 0);
+    let (a, _) = span(&lines, SHIP, SHIP);
+    let (_, b) = span(&lines, "• hooks", "• hooks");
+    mouse(&mut p, MouseEventKind::Down(MouseButton::Left), a);
+    p.frame();
+    mouse(&mut p, MouseEventKind::Drag(MouseButton::Left), b);
+    p.frame();
+    let text = p.app.selected_text.borrow().clone();
+    assert!(text.contains(SHIP) && text.contains("▎"), "row-wise, as today: {text}");
+}
+
+/// A step's command is a stop: `^n` picks it, Enter leaves it, Esc lets it
+/// go; `c` copies it whole though it is drawn cut, its row flashes and the
+/// pick lets go, so the next Enter answers the step.
+#[test]
+fn a_steps_command_is_a_stop_copied_whole_that_enter_leaves() {
+    for size in [BIG, SMALL] {
+        let mut p = page("step", size);
+        p.enter();
+        let open = settle(&p, 0);
+        let drawn = &open[row(&open, "python3 -B")];
+        assert!(drawn.trim_end().ends_with('~'), "{size:?}: cut, never wrapped: {drawn}");
+        assert_eq!(sheet_walk(&mut p), [TRIAL], "{size:?}");
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        p.app.status.clear();
+        let foot = p.lines().last().unwrap().clone();
+        assert!(foot.contains("LINK") && foot.contains("c copy"), "{size:?}: the pick's keys");
+        assert!(!foot.contains("enter"), "{size:?}: Enter is not offered: {foot}");
+        p.enter();
+        p.untouched();
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.link.is_some()), "{size:?}");
+        p.press(KeyCode::Esc);
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.link.is_none()), "{size:?}");
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        p.press(KeyCode::Char('c'));
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.link.is_none()), "{size:?}");
+        assert!(p.app.command_ack_ms().is_some(), "{size:?}: its row flashes");
+        p.enter();
+        p.sent(json!([{"id":"step","revision":1,"kind":"done","text":"I’ve done it"}]));
+        assert!(p.app.answers.sheet.is_none(), "{size:?}: answered, it folds by itself");
+    }
+}
+
+/// Esc lets the picked command go, then folds the hand.
+#[test]
+fn esc_lets_the_command_go_then_folds_the_hand() {
+    let mut p = page("step", BIG);
+    p.enter();
+    settle(&p, 0);
+    p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+    p.press(KeyCode::Esc);
+    assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.link.is_none()));
+    p.press(KeyCode::Esc);
+    assert!(p.app.answers.sheet.is_none());
+    p.untouched();
+}
+
+/// `j`/`k` scroll a detail longer than the room; the arrows choose.
+#[test]
+fn jk_scroll_the_words_and_the_arrows_choose() {
+    let mut p = page("decision", SMALL);
+    p.enter();
+    let open = settle(&p, 0);
+    assert!(open.last().unwrap().contains("jk scroll"), "{}", open.last().unwrap());
+    let dock = row(&open, "Ship now, track the hint");
+    p.press(KeyCode::Char('j'));
+    let scrolled = p.lines();
+    assert_ne!(scrolled, open, "j scrolls");
+    assert_eq!(row(&scrolled, "Ship now, track the hint"), dock, "the answer stays docked");
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().cursor, 0, "j moved no choice");
+    p.press(KeyCode::Down);
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().cursor, 1, "the arrows choose");
+    let under = |lines: &[String]| lines[row(lines, "raised a hand") + 1].clone();
+    assert!(under(&open).contains(SHIP));
+    assert!(!under(&scrolled).contains(SHIP), "the question scrolled under the head");
+    p.press(KeyCode::Char('k'));
+    assert!(under(&p.lines()).contains(SHIP), "k brings it back");
+}
+
+/// A detail this computer does not hold says so where the detail would be.
+#[test]
+fn a_detail_not_kept_here_says_so() {
+    for size in [BIG, SMALL] {
+        let mut p = page_kept("decision", size, false);
+        p.enter();
+        let open = settle(&p, 0);
+        assert!(holds(&open, "This computer no longer keeps this detail."), "{size:?}");
+        assert!(!holds(&open, "Gate at"), "{size:?}");
+    }
+}
+
+/// Every kind open, at both sizes: minted deliberately and read.
+#[test]
+fn open_hand_frames() {
+    for size in [BIG, SMALL] {
+        for (kind, ..) in kinds() {
+            let mut p = page(kind, size);
+            golden(&format!("person_hands/detail_closed_{kind}_{}x{}", size.0, size.1), &p.lines());
+            p.enter();
+            settle(&p, 0);
+            golden(&format!("person_hands/detail_open_{kind}_{}x{}", size.0, size.1), &p.lines());
+        }
+    }
+}

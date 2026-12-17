@@ -14,11 +14,11 @@
  ▎ Desk and add your tester
  ▎ The store accepted the corrected upload at 12:56 UTC. The CI job is red only
  ▎ because the upload tool misread a harmless log line after the receipt — do
- ▎ not retry it.~
- ▎ + 13 more rows ∙ tab more
+ ▎ not retry it.
+ ↓ 13 more rows ∙ jk scroll
  ▎
  ▎ ❯ I’ve done it                                                       n note
  ▎   Reply…  write agy an answer
  ▎
  ▎   Clarify…  ask agy a question first                            shift+enter
- ANSWER  ↑↓ choose ∙ enter send ∙ n note ∙ shift+enter ask agent         ? keys
+ ANSWER  ↑↓ choose ∙ enter send ∙ n note ∙ jk scroll                     ? keys

@@ -64602,3 +64602,40 @@ a test that failed first:
 
 Left for a follow-up by decision: an older binary rewriting a ticket drops the new fields (the
 standing rule for every `serde(default)` field; the question is the future-version barrier).
+
+## A hand's detail on the board: it opens in place (T-1884, 2026-12-17)
+
+The ticket page's typed hand opens where it is (Enter or Tab), its why whole, a `─ detail ───`
+rule taking the place of `+ detail ∙ tab more`, the detail under the rule with no bar beside it,
+the answer rows under that; Esc folds it, and an answer folds it by itself. It replaced the
+full-screen reader for hands; a hand that cannot open (a setup proposal, an answered hand)
+keeps the reader. Built to the approved take 3 of the motion
+(`review-artifacts/T-1884/motion/`) and compared with it frame by frame at 120×40 and 80×24
+(`review-artifacts/T-1884/compare/`).
+
+- **Motion.** 180 ms eased (1−(1−t)²) on the frame clock: the rule draws out with a `╌` tip,
+  the answer rows come first and the detail from its top, the closed head's tail fades as it
+  opens and back as it folds. A key is never held for it: an answer key mid-unfold answers, and
+  the fold starts from where it had reached. Card moves off, or the terminal unfocused: one
+  frame. At 80×24 SESSIONS steps aside as it opens: the rail is drawn as it stood closed and the
+  hand rises over its rows from the bottom up (`round(shift·(1−e))`), not by shrinking the
+  rail's rect, whose packing moved its rows unevenly.
+- **Room.** Whole when the hand fits; at 80×24 the head stays, the why, rule and detail scroll
+  under it with `j`/`k` (the wheel too, which a hand whose field takes the keys needs: its cue
+  then says `↓ N more rows` without `jk`), and the answer rows stay docked. When the answer
+  rows alone fill the room, the old windowing holds them with the detail above.
+- **A step's command** is never wrapped (cut with `~`) and is the last stop: `^n` picks it,
+  `c` copies it whole, its row flashes and the pick lets go, so Enter answers the step; Enter
+  on a picked command does nothing. Placed after the detail's first line when that line ends
+  with `:`.
+- **Copying.** A drag that starts in the detail copies only its words: a row the board wrapped
+  joins the one above with a space, a cut row comes whole when the drag reaches its end. A drag
+  anywhere else and a double-click copy as before.
+- **Not here.** `kept: false` says "This computer no longer keeps this detail."; a hand whose
+  detail is another computer's names it ("The detail is on <host>: read it there.").
+- **Refuted.** Easing the answered inks over the fold (the preview's): the board's answered
+  inks switch at the answer, as everywhere. A blank under the rule only while scrolled (the
+  preview's scrolled frames had it, its open frame not): the build keeps the open layout.
+
+A flaky test from round 1 fixed on the way: `the_archive_list_sends_no_detail` searched the
+list for "E7", which a ULID can hold.

@@ -9,6 +9,7 @@
 //! the conversation's cache.
 use super::*;
 use crate::app::hand_answers::{Act, Drawn, DrawnLine, Row, Sheet, Spliced, Step};
+use crate::app::hand_open::{CopyRow, Folding, ScreenRow};
 use mesimon_core::person_hand::OpenHand;
 
 #[path = "change.rs"]
@@ -59,7 +60,7 @@ fn label_style(theme: &crate::theme::Theme, selected: bool) -> Style {
 }
 
 /// The bar span that takes a lit row's gutter.
-fn bar(theme: &crate::theme::Theme, needs: bool) -> Span<'static> {
+pub(super) fn bar(theme: &crate::theme::Theme, needs: bool) -> Span<'static> {
     Span::styled(format!("{} ", bar_char(theme)), bar_style(theme, needs))
 }
 
@@ -223,7 +224,14 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     let open = app.sheet_hand().filter(|(s, _)| s.id == h.id);
     // An answered ask lit this visit keeps its closed head (T-1661).
     let answered = app.lit_answered().filter(|c| open.is_none() && c.hand.id == h.id);
+    // While it opens or folds (T-1884), the closed head's tail fades out
+    // or back in with it, as the approved motion has it.
+    let moving = app.hand_open_fraction(&h.id).filter(|f| *f < 1.0);
     let (what, right) = match (open, answered) {
+        (Some((s, o)), _) if moving.is_some() && open_words(s, o).is_empty() => {
+            let (what, key) = head_words(app, h);
+            (what, key.to_string())
+        }
         (Some((s, o)), _) => {
             let at = app.hand_place(o).map(|(i, n)| format!("{i} of {n}")).unwrap_or_default();
             (open_words(s, o), at)
@@ -248,14 +256,24 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
         Span::styled(format!("{mark} {} raised a hand", app.asker_word(h)), ink),
         Span::styled(format!("  {time}"), theme.dim2()),
     ];
-    if !what.is_empty() {
-        spans.push(Span::styled(format!(" ∙ {what}"), ink));
+    let fade = |st: Style| -> Option<Style> {
+        let Some(f) = moving else { return Some(st) };
+        match (st.fg, theme.bg) {
+            (Some(fg @ Color::Rgb(..)), Some(bg @ Color::Rgb(..))) => {
+                Some(st.fg(crate::theme::mix(fg, bg, 1.0 - f)))
+            }
+            _ => (f <= 0.5).then_some(st),
+        }
+    };
+    if let Some(st) = fade(ink).filter(|_| !what.is_empty()) {
+        spans.push(Span::styled(format!(" ∙ {what}"), st));
     }
     let used = super::super::spans_width(&spans);
-    if !right.is_empty() && used + right.width() + 2 <= width {
+    let style = if open.is_some() && moving.is_none() { theme.dim2() } else { theme.dim1() };
+    let fits = !right.is_empty() && used + right.width() + 2 <= width;
+    if let Some(st) = fade(style).filter(|_| fits) {
         spans.push(Span::raw(" ".repeat(width - used - right.width())));
-        let style = if open.is_some() { theme.dim2() } else { theme.dim1() };
-        spans.push(Span::styled(right, style));
+        spans.push(Span::styled(right, st));
     }
     Line::from(spans)
 }
@@ -330,19 +348,38 @@ fn lit_rows(f: &mut Frame, app: &App, area: Rect) -> Option<(u16, std::ops::Rang
     let inked = |c: &ratatui::buffer::Cell| {
         theme.profile == crate::theme::Profile::Mono || c.fg == theme.attn || Some(c.fg) == faded
     };
-    let mut found: Option<(u16, u16, u16)> = None;
-    for y in area.y..area.bottom() {
-        let x = Some(area.x).filter(|&x| {
-            let c = &buf[(x, y)];
-            c.symbol() == glyph && c.modifier.contains(Modifier::BOLD) && inked(c)
-        });
-        match (x, &mut found) {
-            (Some(x), None) => found = Some((x, y, y + 1)),
-            (Some(_), Some((_, _, end))) if *end == y => *end = y + 1,
-            _ => {}
+    let is_lit = |y: u16| {
+        let c = &buf[(area.x, y)];
+        c.symbol() == glyph && c.modifier.contains(Modifier::BOLD) && inked(c)
+    };
+    let from = (area.y..area.bottom()).find(|&y| is_lit(y))?;
+    let mut end = from + 1;
+    // The open hand's detail rows carry no bar (T-1884): the run goes on
+    // past them, to the answer rows under them or the detail's end.
+    let gap = app
+        .answers
+        .drawn
+        .borrow()
+        .as_ref()
+        .map_or(0, |d| d.lines.iter().filter(|l| l.bare).count() as u16);
+    let mut bridged = gap == 0;
+    loop {
+        if end < area.bottom() && is_lit(end) {
+            end += 1;
+            continue;
         }
+        if !bridged {
+            bridged = true;
+            let reach = (end + gap + 1).min(area.bottom());
+            end = match (end..reach).find(|&y| is_lit(y)) {
+                Some(next) => next + 1,
+                None => (end + gap).min(area.bottom()),
+            };
+            continue;
+        }
+        break;
     }
-    found.map(|(x, from, to)| (x, from..to))
+    Some((area.x, from..end))
 }
 
 /// The `→ latest ask` rows on screen, each the pointer's (T-1607): in the
@@ -463,8 +500,12 @@ pub(super) fn overlay(
     };
     let mut hits = app.hits.borrow_mut();
     let width = preview.right().saturating_sub(x);
+    let mut copy = app.answers.open.rows.borrow_mut();
     for (i, d) in drawn.lines.iter().enumerate() {
         let Some(y) = y_of(sp.at + i) else { continue };
+        if let Some(row) = &d.copy {
+            copy.push(ScreenRow { y, x, row: row.clone() });
+        }
         if let Some(r) = d.row {
             hits.record(Rect { x, y, width, height: 1 }, crate::mouse::Target::Answer(r));
         }
@@ -486,11 +527,20 @@ struct Built {
     line: Line<'static>,
     row: Option<usize>,
     clarify: Option<(u16, u16)>,
+    /// A detail row, drawn with no bar (T-1884), and what a drag copies.
+    bare: bool,
+    copy: Option<CopyRow>,
 }
 
 impl Built {
     fn of(line: Line<'static>) -> Self {
-        Built { line, row: None, clarify: None }
+        Built { line, row: None, clarify: None, bare: false, copy: None }
+    }
+    fn bare(line: Line<'static>, copy: Option<CopyRow>) -> Self {
+        Built { line, row: None, clarify: None, bare: true, copy }
+    }
+    fn drawn(&self) -> DrawnLine {
+        DrawnLine { row: self.row, clarify: self.clarify, bare: self.bare, copy: self.copy.clone() }
     }
 }
 
@@ -756,7 +806,7 @@ fn foot_line(
             spans.push(Span::styled(words, theme.dim2()));
         }
     }
-    Built { line: bar_row(theme, lit, spans, width, Style::default()), row: None, clarify }
+    Built { clarify, ..Built::of(bar_row(theme, lit, spans, width, Style::default())) }
 }
 
 /// The words the person's last operation carried, as the recovery states
@@ -1008,7 +1058,9 @@ pub(super) fn splice(
     rows: &[Line<'static>],
     width: usize,
 ) -> Option<(Vec<Line<'static>>, Spliced)> {
-    let (s, h) = app.sheet_hand()?;
+    // Whether `j`/`k` scroll is this frame's: the footer's keys go with it.
+    let was_windowed = app.answers.open.windowed.replace(false);
+    let _windowed = Windowed { app, was: was_windowed };
     let theme = &app.theme;
     let glyph = format!("{} ", bar_char(theme));
     let is_bar = |l: &Line<'static>| {
@@ -1016,17 +1068,127 @@ pub(super) fn splice(
             .first()
             .is_some_and(|sp| sp.content == glyph && sp.style.add_modifier.contains(Modifier::BOLD))
     };
+    let Some((s, h)) = app.sheet_hand() else {
+        // A hand folding with no sheet left: the rows it last drew.
+        let (id, f) = app.hand_folding()?;
+        let folding = app.answers.open.folding.borrow().clone().filter(|k| k.id == id)?;
+        let head = rows.iter().position(&is_bar)?;
+        let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
+        let anchor = usize::from(end > head + 1 && is_anchor(&rows[end - 1]));
+        let mid = folding.detail.into_iter().map(|l| Built::bare(l, None)).collect();
+        let dock = folding.dock.into_iter().map(Built::of).collect();
+        let rule = Built::of(super::detail_rows::rule(theme, folding.lit, f, width));
+        let (lines, _) = reveal(vec![rule], mid, dock, None, f, usize::MAX);
+        return Some(put(app, key, rows, head, end - anchor, anchor, lines, None));
+    };
     let head = rows.iter().position(&is_bar)?;
-    let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
+    let mut end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
     let room = app.answers.room.get().max(4);
+    let (mut lines, mut caret, mut focus) = block(app, s, h, width);
+    // A hand with a detail (T-1884): its rule takes the closed hand's
+    // `+ detail` row's place, its detail under it, its answer rows under that.
+    let mut cut = 0;
+    let detailed = crate::app::hand_texts::has_detail(h);
+    if detailed && end > head + 1 && is_anchor(&rows[end - 1]) {
+        end -= 1;
+        cut = 1;
+    }
+    // A typed ask opens whole (T-1884): its why and any detail scroll under
+    // its head where the room is short, its answer rows docked under them.
+    let moving = app.hand_open_fraction(&h.id).is_some();
+    // While it moves, laid for the room it opens into.
+    let room_now = room;
+    let room = if moving { room + app.answers.open.room_gain.get() } else { room };
+    if whole_open(s, h) && (moving || docks(room, lines.len())) {
+        let lit = needs(app, h);
+        let f = app.hand_open_fraction(&h.id).unwrap_or(1.0);
+        let body = end - head - 1;
+        let detail: Vec<Built> = if detailed {
+            detail_of(app, s, h, width).into_iter().map(|r| Built::bare(r.line, r.copy)).collect()
+        } else {
+            Vec::new()
+        };
+        // The rule and the detail under it, where there is one.
+        let ruled = usize::from(detailed);
+        let dock_n = lines.len();
+        let rule = || Built::of(super::detail_rows::rule(theme, lit, f, width));
+        if detailed {
+            *app.answers.open.folding.borrow_mut() = Some(Folding {
+                id: h.id.clone(),
+                lit,
+                detail: detail.iter().map(|b| b.line.clone()).collect(),
+                dock: lines.iter().map(|b| b.line.clone()).collect(),
+            });
+        }
+        let plain_fits = 1 + body + ruled + detail.len() + dock_n <= room;
+        // While it moves, the room grows as SESSIONS steps aside.
+        let avail = room.saturating_sub(2 + dock_n).max(1);
+        if plain_fits {
+            let mut mid = Vec::new();
+            if detailed && 1 + body + 2 + detail.len() + dock_n <= room {
+                mid.push(Built::bare(Line::default(), None));
+            }
+            mid.extend(detail);
+            // Its fold folds the rows it drew, the blank under the rule too.
+            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| detailed) {
+                k.detail = mid.iter().map(|b| b.line.clone()).collect();
+            }
+            let pre = if detailed { vec![rule()] } else { Vec::new() };
+            let cap = room_now.saturating_sub(1 + body);
+            let (lines, caret) = reveal(pre, mid, lines, caret, f, cap);
+            return Some(put(app, key, rows, head, end, cut, lines, caret));
+        }
+        {
+            // Longer than the room: the head stays, the why, rule and detail
+            // scroll under it (`j`/`k`), the answer rows stay docked.
+            let mut flow: Vec<Built> = rows[head + 1..end].iter().cloned().map(Built::of).collect();
+            if detailed {
+                flow.push(rule());
+            }
+            flow.extend(detail);
+            let most = flow.len() - avail - 1;
+            let open = &app.answers.open;
+            // Its keys are offered once it stands open, as the preview has it.
+            open.windowed.set(!moving);
+            open.max_scroll.set(most);
+            let from = open.scroll.get().min(most);
+            open.scroll.set(from);
+            let rest = flow.len() - from;
+            let shown = if rest <= avail + 1 { rest } else { avail };
+            let mut window: Vec<Built> = flow.into_iter().skip(from).take(shown).collect();
+            if rest > shown {
+                let keys = !crate::app::App::sheet_typing_live(s, h);
+                window.push(Built::bare(super::detail_rows::more(theme, rest - shown, keys), None));
+            }
+            let at = window.iter().position(|b| b.bare).unwrap_or(window.len());
+            let mid = window.split_off(at);
+            // Its fold folds what was on screen.
+            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut() {
+                k.detail = mid.iter().map(|b| b.line.clone()).collect();
+            }
+            let (lines, caret) = reveal(window, mid, lines, caret, f, room_now.saturating_sub(1));
+            return Some(put(app, key, rows, head, head + 1, end - head - 1 + cut, lines, caret));
+        }
+    }
+    if detailed {
+        // Answer rows that fill the room: the hand folds as before the
+        // detail, which windows with them under its rule.
+        let lit = needs(app, h);
+        let mut pre = vec![Built::of(super::detail_rows::rule(theme, lit, 1.0, width))];
+        pre.extend(detail_of(app, s, h, width).into_iter().map(|r| Built::bare(r.line, r.copy)));
+        let n = pre.len();
+        pre.extend(lines);
+        lines = pre;
+        caret = caret.map(|(y, x)| (y + n, x));
+        focus = focus.map(|(a, b)| (a + n, b + n));
+    }
     let body = end - head - 1;
-    let (lines, caret, focus) = block(app, s, h, width);
     let mut drawn = Drawn::default();
     app.answers.diff_more.set(false);
     app.answers.diff_at.set(0);
     let (insert, removed) = if 1 + body + lines.len() <= room {
         drawn.caret = caret;
-        drawn.lines = lines.iter().map(|b| DrawnLine { row: b.row, clarify: b.clarify }).collect();
+        drawn.lines = lines.iter().map(Built::drawn).collect();
         (lines.into_iter().map(|b| b.line).collect::<Vec<_>>(), 0)
     } else {
         // The head stays; the ask's words and the rows scroll under it.
@@ -1098,7 +1260,7 @@ pub(super) fn splice(
                 }
             }
             out.push(b.line.clone());
-            meta.push(DrawnLine { row: b.row, clarify: b.clarify });
+            meta.push(b.drawn());
         }
         if stop < all.len() {
             out.push(cue(all.len() - stop, false));
@@ -1111,12 +1273,144 @@ pub(super) fn splice(
     doc.extend(rows[..end - removed].iter().cloned());
     let inserted = insert.len();
     doc.extend(insert);
-    doc.extend(rows[end..].iter().cloned());
+    doc.extend(rows[end + cut..].iter().cloned());
     *app.answers.drawn.borrow_mut() = Some(drawn);
-    let run = end - removed - head + inserted;
-    let spliced = Spliced { key, head, run, at: end - removed, removed, inserted };
+    let removed = removed + cut;
+    let run = end + cut - removed - head + inserted;
+    let spliced = Spliced { key, head, run, at: end + cut - removed, removed, inserted };
     app.answers.spliced.set(Some(spliced));
     Some((doc, spliced))
+}
+
+/// Clears the frame's cached keys when this splice changed whether the
+/// open hand's words scroll (`answer_scrolls`), however it returns.
+struct Windowed<'a> {
+    app: &'a App,
+    was: bool,
+}
+
+impl Drop for Windowed<'_> {
+    fn drop(&mut self) {
+        if self.app.answers.open.windowed.get() != self.was {
+            self.app.ctx_dirty();
+        }
+    }
+}
+
+/// Whether the open sheet draws hand `h` whole, its why and detail
+/// scrolling under its head (T-1884): a typed ask, never a setup proposal,
+/// which keeps its own rows.
+pub(super) fn whole_open(s: &Sheet, h: &OpenHand) -> bool {
+    h.ask.is_some() && !crate::app::App::change_live(s, h)
+}
+
+/// Whether `dock` answer rows leave a `room` its head, three rows of words
+/// and the scroll cue: else the hand folds its words as before (T-1786)
+/// and every row windows as one.
+fn docks(room: usize, dock: usize) -> bool {
+    dock + 5 <= room
+}
+
+/// Whether hand `id`'s open sheet draws it whole (`whole_open`, `docks`).
+pub(super) fn opens_whole(app: &App, id: &str, width: usize) -> bool {
+    match app.sheet_hand() {
+        Some((s, h)) if s.id == id && whole_open(s, h) => {
+            app.hand_open_fraction(id).is_some()
+                || docks(app.answers.room.get().max(4), block(app, s, h, width).0.len())
+        }
+        _ => false,
+    }
+}
+
+/// Whether `line` is a closed hand's last row naming its detail or the
+/// rows it folds (`+ detail ∙ tab more`): the open hand's rule takes its
+/// place (T-1884).
+fn is_anchor(line: &Line<'static>) -> bool {
+    let words: String = line.spans.iter().skip(1).map(|s| s.content.as_ref()).collect();
+    words.starts_with("+ ") && words.ends_with("∙ tab more")
+}
+
+/// The open hand's rows as far as it has opened (`f`, 0 to 1): `pre`
+/// always, then the answer rows first and the detail from its top, as the
+/// approved motion reveals them (T-1884), never more than `cap` rows while
+/// the room grows. The caret moves with its line.
+fn reveal(
+    pre: Vec<Built>,
+    mid: Vec<Built>,
+    dock: Vec<Built>,
+    caret: Option<(usize, u16)>,
+    f: f32,
+    cap: usize,
+) -> (Vec<Built>, Option<(usize, u16)>) {
+    let total = mid.len() + dock.len();
+    let n = ((total as f32) * f.clamp(0.0, 1.0)).round() as usize;
+    let n = if f < 1.0 { n.min(cap.saturating_sub(pre.len())) } else { n };
+    let k = n.min(dock.len());
+    let d = n - k;
+    let at = pre.len() + d;
+    let caret = caret.filter(|(y, _)| *y < k).map(|(y, x)| (y + at, x));
+    let mut out = pre;
+    out.extend(mid.into_iter().take(d));
+    out.extend(dock.into_iter().take(k));
+    (out, caret)
+}
+
+/// `lines` put into `rows` at `at` in place of `removed` rows, the open
+/// hand's run starting at `head`: the document and where it went.
+#[allow(clippy::too_many_arguments)]
+fn put(
+    app: &App,
+    key: u64,
+    rows: &[Line<'static>],
+    head: usize,
+    at: usize,
+    removed: usize,
+    lines: Vec<Built>,
+    caret: Option<(usize, u16)>,
+) -> (Vec<Line<'static>>, Spliced) {
+    let drawn = Drawn { lines: lines.iter().map(Built::drawn).collect(), caret };
+    let inserted = lines.len();
+    let mut doc: Vec<Line<'static>> = Vec::with_capacity(rows.len() + inserted);
+    doc.extend(rows[..at].iter().cloned());
+    doc.extend(lines.into_iter().map(|b| b.line));
+    doc.extend(rows[at + removed..].iter().cloned());
+    *app.answers.drawn.borrow_mut() = Some(drawn);
+    let run = at - head + inserted;
+    let spliced = Spliced { key, head, run, at, removed, inserted };
+    app.answers.spliced.set(Some(spliced));
+    (doc, spliced)
+}
+
+/// The open hand's detail rows (T-1884): its words and a step's command as
+/// read here, or what stands in their place.
+fn detail_of(
+    app: &App,
+    s: &Sheet,
+    h: &OpenHand,
+    width: usize,
+) -> Vec<super::detail_rows::DetailRow> {
+    use crate::app::hand_texts::Text;
+    let theme = &app.theme;
+    let said = |words: String| super::detail_rows::said(theme, &words, width);
+    match app.hand_text(h) {
+        Some(Text::Ready { detail, command, kept: true }) => {
+            let step = h.ask.as_ref().is_some_and(|a| a.kind == "step");
+            let command = if step { command.as_str() } else { "" };
+            let picked = app.command_picked(s, h);
+            let ink = theme.base();
+            let style = match app.command_ack_ms() {
+                Some(ms) => Some(theme.link_ack(ms, ink.fg.unwrap_or_default(), Color::Reset)),
+                None => picked.then(|| crate::rich::picked(ink)),
+            };
+            super::detail_rows::lay(theme, detail, command, width, style)
+        }
+        Some(Text::Ready { kept: false, .. }) => said(match app.detail_host(s.ticket) {
+            Some(host) => format!("The detail is on {host}: read it there."),
+            None => "This computer no longer keeps this detail.".into(),
+        }),
+        Some(Text::Failed(why)) => said(format!("The detail could not be read: {why}")),
+        Some(Text::Reading) | None => said("Reading the detail…".into()),
+    }
 }
 
 /// The open hand's rows as the block lays them, each the raw words of its

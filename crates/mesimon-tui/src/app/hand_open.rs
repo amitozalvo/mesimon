@@ -1,0 +1,233 @@
+//! A hand opened in place with its detail (T-1884): the open and the fold
+//! on the frame clock, the rows a drag in the detail copies, the step's
+//! command as a stop, and the detail's scroll where it is longer than the
+//! room. The rows themselves are drawn by `ui::ticket::answers`.
+use super::hand_answers::Sheet;
+use super::*;
+use mesimon_core::person_hand::OpenHand;
+use ulid::Ulid;
+
+/// How long a hand takes to open or fold: the editor's `GROW`.
+pub(crate) const HAND_GROW_MS: u64 = 180;
+
+/// A hand opening or folding, on the app's clock.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HandMotion {
+    pub ticket: Ulid,
+    pub id: String,
+    pub opening: bool,
+    pub at_ms: u64,
+    /// How open the hand was when this motion began, 0 to 1: a fold asked
+    /// mid-open starts from where the hand had reached.
+    pub from: f32,
+}
+
+impl HandMotion {
+    /// How open the hand is at `now`, eased out, 0 to 1.
+    pub fn open_at(&self, now: u64) -> f32 {
+        let t = (now.saturating_sub(self.at_ms) as f32 / HAND_GROW_MS as f32).min(1.0);
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        if self.opening {
+            self.from + (1.0 - self.from) * e
+        } else {
+            self.from * (1.0 - e)
+        }
+    }
+
+    pub fn done(&self, now: u64) -> bool {
+        now.saturating_sub(self.at_ms) >= HAND_GROW_MS
+    }
+}
+
+/// A detail row as the board's drag copies it (T-1884).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyRow {
+    /// Cells from the bar's column to the row's words.
+    pub x: u16,
+    /// The words drawn, a cut row's without its `~`.
+    pub drawn: String,
+    /// What the row copies once a drag reaches its end: a command or a
+    /// fence row, whole, cut or not.
+    pub whole: Option<String>,
+    /// A row the board wrapped: copied, it joins the row above with a space.
+    pub joins: bool,
+}
+
+/// A detail row where this frame drew it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScreenRow {
+    pub y: u16,
+    /// The bar's column.
+    pub x: u16,
+    pub row: CopyRow,
+}
+
+/// The rows an open hand last drew under its rule and its answer rows:
+/// what its fold draws once the sheet is gone.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Folding {
+    pub id: String,
+    /// The hand's bar in the needs-you ink.
+    pub lit: bool,
+    pub detail: Vec<ratatui::text::Line<'static>>,
+    pub dock: Vec<ratatui::text::Line<'static>>,
+}
+
+/// What the open hand keeps between frames for its detail.
+#[derive(Default)]
+pub(crate) struct Open {
+    pub motion: Option<HandMotion>,
+    /// Rows the windowed detail is scrolled by (`j`/`k`), and the most the
+    /// last frame allowed.
+    pub scroll: std::cell::Cell<usize>,
+    pub max_scroll: std::cell::Cell<usize>,
+    /// The detail ran past the room this frame: `j`/`k` scroll it.
+    pub windowed: std::cell::Cell<bool>,
+    /// The detail rows on screen this frame, for a drag that starts there.
+    pub rows: std::cell::RefCell<Vec<ScreenRow>>,
+    pub folding: std::cell::RefCell<Option<Folding>>,
+    /// When `c` copied the picked command: its row flashes as a pick's does.
+    pub copied: Option<u64>,
+    /// The rows the narrow page's rail last left the preview with no hand
+    /// open: where SESSIONS steps aside from (T-1884).
+    pub closed_reserve: std::cell::Cell<Option<u16>>,
+    /// The rows SESSIONS has still to give the open hand this frame: its
+    /// rows are laid for the room it opens into.
+    pub room_gain: std::cell::Cell<usize>,
+}
+
+/// One stop `^n`/`^p` walks in the open hand: a link, or a step's command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Link(String),
+    Command(String),
+}
+
+impl App {
+    /// How open hand `id` is drawn now, 0 to 1, while it opens or folds;
+    /// `None` when it stands still.
+    pub(crate) fn hand_open_fraction(&self, id: &str) -> Option<f32> {
+        let now = (self.now)();
+        let m = self.answers.open.motion.as_ref()?;
+        (m.id == id && !m.done(now) && self.ticket_page() == Some(m.ticket)).then(|| m.open_at(now))
+    }
+
+    /// The hand folding with no sheet left, and how open it still is.
+    pub(crate) fn hand_folding(&self) -> Option<(String, f32)> {
+        let m = self.answers.open.motion.as_ref()?;
+        if m.opening {
+            return None;
+        }
+        self.hand_open_fraction(&m.id).map(|f| (m.id.clone(), f))
+    }
+
+    /// Whether a hand is opening or folding, or its copied command
+    /// flashing: the page's frames run fast.
+    pub(crate) fn hand_moving(&self) -> bool {
+        self.answers.open.motion.as_ref().is_some_and(|m| !m.done((self.now)()))
+            || self.command_ack_ms().is_some()
+    }
+
+    /// Ms into the copied command's flash, while it runs.
+    pub(crate) fn command_ack_ms(&self) -> Option<u64> {
+        let since = (self.now)().saturating_sub(self.answers.open.copied?);
+        (since < crate::theme::LINK_ACK_MS).then_some(since)
+    }
+
+    /// Hand `h` begins to open or fold. Only a hand with a detail moves,
+    /// and only where the page's words may (`page_motion`): anywhere else it
+    /// is there in one frame, as the answer sheet always was.
+    pub(crate) fn move_hand(&mut self, ticket: Ulid, h: &OpenHand, opening: bool) {
+        if opening {
+            self.answers.open.scroll.set(0);
+        }
+        if !self.page_motion() || !super::hand_texts::has_detail(h) {
+            self.answers.open.motion = None;
+            return;
+        }
+        let now = (self.now)();
+        let from = match self.hand_open_fraction(&h.id) {
+            Some(f) => f,
+            None if opening => 0.0,
+            None => 1.0,
+        };
+        self.answers.open.motion =
+            Some(HandMotion { ticket, id: h.id.clone(), opening, at_ms: now, from });
+    }
+
+    /// The open hand folded where it is, its draft kept: the fold runs
+    /// from wherever it had opened to (T-1884).
+    pub(crate) fn fold_in_place(&mut self, answered: bool) {
+        let open = self.sheet_hand().map(|(s, h)| (s.ticket, h.clone()));
+        if answered {
+            // The person's answer takes the answer rows' place.
+            if let Some(k) = self.answers.open.folding.borrow_mut().as_mut() {
+                k.dock.clear();
+            }
+        }
+        if let Some((ticket, h)) = open {
+            self.move_hand(ticket, &h, false);
+        }
+    }
+
+    /// The open hand's stops for `^n`/`^p`: its links, the web links of
+    /// its why and its detail (the reader's, before the hand opened in
+    /// place), then a step's command, which `c` copies whole and Enter
+    /// leaves alone.
+    pub(crate) fn sheet_stops(&self, h: &OpenHand) -> Vec<Stop> {
+        let mut urls = Self::sheet_links(h);
+        let mut words: Vec<String> = h.ask.iter().map(|a| a.why.clone()).collect();
+        if let Some(super::hand_texts::Text::Ready { detail, kept: true, .. }) = self.hand_text(h) {
+            words.push(detail.clone());
+        }
+        let mut commands = Vec::new();
+        for text in words {
+            for link in mesimon_core::links::extract(&crate::peek::sanitize(&text)) {
+                match link.target {
+                    mesimon_core::links::Found::Url(url) if !urls.contains(&url) => urls.push(url),
+                    mesimon_core::links::Found::Command(c) if !commands.contains(&c) => {
+                        commands.push(c)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut stops: Vec<Stop> = urls.into_iter().map(Stop::Link).collect();
+        stops.extend(commands.into_iter().map(Stop::Command));
+        if let Some(c) = self.hand_command(h) {
+            stops.retain(|s| *s != Stop::Command(c.clone()));
+            stops.push(Stop::Command(c));
+        }
+        stops
+    }
+
+    /// Whether a stop is picked in the open hand's rows: the footer is the
+    /// pick's (`LINK`), as a page pick's is.
+    pub(crate) fn sheet_picked(&self) -> bool {
+        self.sheet_hand().is_some_and(|(s, h)| s.link.is_some() && !Self::sheet_typing_live(s, h))
+    }
+
+    /// Whether the open sheet's pick is the step's command, drawn picked.
+    pub(crate) fn command_picked(&self, s: &Sheet, h: &OpenHand) -> bool {
+        let Some(command) = self.hand_command(h) else { return false };
+        s.link.and_then(|i| self.sheet_stops(h).get(i).cloned()) == Some(Stop::Command(command))
+    }
+
+    /// `j`/`k` in the open hand whose detail is windowed: the words move
+    /// under the head, the answer rows stay. True when the key was taken.
+    pub(crate) fn scroll_detail(&mut self, down: bool) -> bool {
+        if !self.answers.open.windowed.get() {
+            return false;
+        }
+        let o = &self.answers.open;
+        let at = o.scroll.get();
+        o.scroll.set(if down { (at + 1).min(o.max_scroll.get()) } else { at.saturating_sub(1) });
+        true
+    }
+
+    /// The name of the other computer that holds `ticket`'s session, where
+    /// one does: a hand's detail is kept there.
+    pub(crate) fn detail_host(&self, ticket: Ulid) -> Option<String> {
+        self.remote_host(ticket).map(|h| h.split(" · ").next().unwrap_or_default().to_string())
+    }
+}

@@ -296,6 +296,9 @@ mod change_proposals;
 #[path = "hand_detail.rs"]
 mod hand_detail;
 
+#[path = "hand_open.rs"]
+mod hand_open;
+
 #[path = "hand_at_once.rs"]
 mod hand_at_once;
 

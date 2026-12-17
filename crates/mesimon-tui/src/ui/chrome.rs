@@ -1057,8 +1057,9 @@ fn dialog_open(app: &App) -> bool {
 /// tail, a text field, a move, a dialog) is named here, where the hints
 /// it changed are.
 fn mode_word(app: &App) -> Option<&'static str> {
-    // A pick holds the keys it names (T-1192), on whichever surface.
-    if app.pick_live() {
+    // A pick holds the keys it names (T-1192), on whichever surface, the
+    // open hand's included (T-1884).
+    if app.pick_live() || app.sheet_picked() {
         return Some(Scope::Link.word());
     }
     let scope = app.scope();
@@ -1191,7 +1192,8 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
     }
     // A live pick's keys are the footer's (T-1192): the frame around it
     // has receded, and these are what still read.
-    let scope = if app.pick_live() { Scope::Link } else { app.scope() };
+    let picked = app.pick_live() || app.sheet_picked();
+    let scope = if picked { Scope::Link } else { app.scope() };
     let ctx = app.frame_ctx();
     let (own, right) = keymap::footer_split(scope, &ctx);
     let own: Vec<&Binding> = if dialog_open(app) {

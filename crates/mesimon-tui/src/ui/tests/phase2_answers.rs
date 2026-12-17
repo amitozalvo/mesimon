@@ -77,11 +77,28 @@ pub(super) struct Daemon {
     pub doc_error: Rc<RefCell<Option<String>>>,
     /// The one file `doc_error` is about, where it is not both.
     pub doc_error_scope: Option<mesimon_core::command::CrownScope>,
+    /// Each hand's detail and command as `ReadHandText` answers them
+    /// (T-1884): hand, detail, command, whether this computer keeps them.
+    pub texts: Rc<RefCell<Vec<(String, String, String, bool)>>>,
 }
 
 impl Daemon {
     fn answer(&self, command: &Command) -> Option<Response> {
         Some(match command {
+            Command::ReadHandText { ticket, hand, revision } => {
+                let texts = self.texts.borrow();
+                let (_, detail, command, kept) = texts.iter().find(|(h, ..)| h == hand)?;
+                Response::HandText {
+                    ticket: *ticket,
+                    hand: hand.clone(),
+                    revision: *revision,
+                    why: String::new(),
+                    detail: if *kept { detail.clone() } else { String::new() },
+                    command: if *kept { command.clone() } else { String::new() },
+                    detail_bytes: (detail.len() + command.len()) as u64,
+                    kept: *kept,
+                }
+            }
             Command::ReadProposal { .. } => {
                 self.reads.set(self.reads.get() + 1);
                 self.proposal.borrow().clone()?

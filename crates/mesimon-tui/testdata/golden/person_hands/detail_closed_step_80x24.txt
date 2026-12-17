@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Try the held ticket-page build, then mark it done
+
+  SESSIONS                                                                   1
+
+ ✓ ᐱ agy                                                                   >1y
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y ∙ a step for you                       enter answer
+ ▎ Try the held ticket-page build, then mark it done
+ ▎ It opens a practice board on the held build; your real board is untouched.
+ ▎ The layout decision comes after.
+ ▎ + detail ∙ tab more
+
+
+
+
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys

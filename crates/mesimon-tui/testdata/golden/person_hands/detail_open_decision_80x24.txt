@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Ship unstable from 5f92faf2 now, or fix one hint first?
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y
+ ▎ Ship unstable from 5f92faf2 now, or fix one hint first?
+ ▎ The release gate is green and stamped. One cosmetic hint is wrong on a
+ ▎ remote-held ticket; fixing it first costs a re-stamp.
+ ▎ ─ detail ──────────────────────────────────────────────────────────────────
+ Gate at 5f92faf2, stamped in target/suite-passed.json:
+ • hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns
+ ↓ 9 more rows ∙ jk scroll
+ ▎
+ ▎ ❯ 1  Ship now, track the hint  recommended                           n note
+ ▎   2  Fix the hint, re-stamp first
+ ▎
+ ▎   Clarify…  ask agy a question first                            shift+enter
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note ∙ jk scroll     ? keys

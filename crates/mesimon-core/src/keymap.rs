@@ -1789,6 +1789,8 @@ pub struct Ctx {
     /// The open hand's words outlived its revision or the hand itself:
     /// `c` copies them (T-1633).
     pub answer_stale: bool,
+    /// The open hand's detail runs past the room: `j`/`k` scroll it (T-1884).
+    pub answer_scrolls: bool,
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
@@ -3667,12 +3669,13 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
+        // The hand opened where it is, as Enter does (T-1884): its rows say
+        // `tab more` where they fold words or a detail, so the footer keeps
+        // its room. A hand that opens nothing here is read whole (T-1786).
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |_| "read the hand",
+        hint: |_| "open the hand",
         avail: |c| c.hand_focused,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8490,20 +8493,22 @@ static LINKS: &[Binding] = &[
 /// digits' hint counts the choices; every send is at once.
 static ANSWER: &[Binding] = &[
     Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
-        keys: &[Key::Tab],
-        verb: Verb::HandRead,
-        show: "tab",
-        hint: |_| "read the hand",
-        avail: always,
+        // A detail longer than the room scrolls under the hand's head
+        // (T-1884); the arrows still choose. Otherwise `j`/`k` choose too,
+        // unnamed, as the arrows' twins (`sheet_key`).
+        keys: &[Key::Char('j'), Key::Char('k')],
+        verb: Verb::ScrollDown,
+        show: "jk",
+        hint: |_| "scroll",
+        avail: |c| c.answer_scrolls,
         class: Class::Plain,
-        group: Group::Ticket,
+        group: Group::Navigate,
         mutates: false,
-        prio: 0,
+        prio: 26,
     },
     Binding {
-        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        // `j`/`k` choose as the arrows do while nothing scrolls (`sheet_key`).
+        keys: &[Key::Down, Key::Up],
         verb: Verb::CursorDown,
         show: "↑↓",
         hint: |_| "choose",
@@ -8699,19 +8704,6 @@ const HAND_PASTE: Binding = Binding {
 /// The open ask's text fields (T-1607, T-1633): the written answer and the
 /// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
-    Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
-        keys: &[Key::Tab],
-        verb: Verb::HandRead,
-        show: "tab",
-        hint: |_| "read the hand",
-        avail: always,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 0,
-    },
     HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
@@ -8774,19 +8766,6 @@ static CLARIFY: &[Binding] = &[
 
 /// The open ask's note field (T-1607, T-1633): one line, in its foot row.
 static ANSWER_NOTE: &[Binding] = &[
-    Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
-        keys: &[Key::Tab],
-        verb: Verb::HandRead,
-        show: "tab",
-        hint: |_| "read the hand",
-        avail: always,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: false,
-        prio: 0,
-    },
     HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
@@ -12035,15 +12014,22 @@ mod tests {
         for scope in [Scope::Ticket, Scope::Diff, Scope::Global] {
             assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
         }
-        // On a raised hand, and in its open sheet whatever it holds, `tab`
-        // reads the whole hand (T-1786); the hand's own row says so, never
-        // the footer.
+        // On a raised hand `tab` opens it where it is (T-1884), the hand's
+        // own row saying so, never the footer. The open hand is the whole
+        // hand: its scopes have no `tab` but a setup proposal's reader.
         let hand = Ctx { hand_focused: true, ..card.clone() };
         assert_eq!(resolve(Scope::Ticket, Key::Tab, &hand), Some(Verb::HandRead));
         assert!(!footer_items(Scope::Ticket, &hand).iter().any(|b| b.verb == Verb::HandRead));
-        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify, Scope::Change] {
-            assert_eq!(resolve(scope, Key::Tab, &card), Some(Verb::HandRead), "{scope:?}");
+        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify] {
+            assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
         }
+        assert_eq!(resolve(Scope::Change, Key::Tab, &card), Some(Verb::HandRead));
+        // `j`/`k` scroll a detail longer than the room; the arrows choose.
+        let long = Ctx { answer_scrolls: true, ..card.clone() };
+        assert_eq!(resolve(Scope::Answer, Key::Char('j'), &long), Some(Verb::ScrollDown));
+        assert_eq!(resolve(Scope::Answer, Key::Char('k'), &long), Some(Verb::ScrollUp));
+        assert_eq!(resolve(Scope::Answer, Key::Down, &long), Some(Verb::CursorDown));
+        assert_eq!(resolve(Scope::Answer, Key::Down, &card), Some(Verb::CursorDown));
         // Its shift is another verb entirely — the workspace pick, on the two
         // screens that have a card (`the_workspace_choice_is_open_until_work_starts`).
         for scope in [Scope::Diff, Scope::Global] {

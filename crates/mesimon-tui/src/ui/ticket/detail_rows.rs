@@ -1,0 +1,336 @@
+//! A hand's detail as the open hand draws it (T-1884): under its rule, no
+//! bar in front, its words starting in the bar's own column, so a drag
+//! copies them clean. Each line the agent wrote is a row of its own, wrapped
+//! to the width (a wrapped row joins the one above when copied); a list item
+//! hangs under its mark; a quote and a fence are drawn as written, a fence
+//! never wrapped but cut with `~` and copied whole. A step's command is a
+//! row of its own, never wrapped, cut with `~`, a stop `^n` picks: under
+//! the detail's first line where that line leads into it (it ends with a
+//! colon, as "Run in any terminal:"), else first.
+use super::*;
+use crate::app::hand_open::CopyRow;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// One row of the detail, with what the board's drag copies from it.
+pub(super) struct DetailRow {
+    pub line: Line<'static>,
+    pub copy: Option<CopyRow>,
+}
+
+/// The rows of `detail` and a step's `command`, `width` cells wide. The
+/// command's row is drawn in `command_style` where it is picked.
+pub(super) fn lay(
+    theme: &crate::theme::Theme,
+    detail: &str,
+    command: &str,
+    width: usize,
+    command_style: Option<Style>,
+) -> Vec<DetailRow> {
+    let width = width.max(8);
+    let ink = theme.dim1();
+    let strong = theme.base().add_modifier(Modifier::BOLD);
+    let mark = theme.dim2();
+    let mut out = Vec::new();
+    let command_row = |out: &mut Vec<DetailRow>| {
+        let command = mesimon_core::text::scrub_cells(command, false);
+        let style = command_style.unwrap_or_else(|| theme.base());
+        out.push(cut_row(&command, 2, width, style, true));
+    };
+    let lead = detail.lines().next().is_some_and(|l| l.trim_end().ends_with(':'));
+    if !command.is_empty() && !lead {
+        command_row(&mut out);
+        if !detail.is_empty() {
+            out.push(blank());
+        }
+    }
+    let mut fence = false;
+    for (n, raw) in detail.lines().enumerate() {
+        if n == 1 && lead && !command.is_empty() {
+            command_row(&mut out);
+        }
+        let line = mesimon_core::text::scrub_cells(raw, false);
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if fence {
+            out.push(cut_row(&line, 2, width, ink, false));
+            continue;
+        }
+        if line.trim().is_empty() {
+            out.push(blank());
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let body = line.trim_start();
+        if let Some(text) = body.strip_prefix('#').map(|h| h.trim_start_matches('#').trim()) {
+            out.extend(wrapped(&chars(text, strong, strong), 0, "", mark, width));
+        } else if let Some(text) = body.strip_prefix("> ").or_else(|| body.strip_prefix('>')) {
+            out.extend(wrapped(&chars(text, ink, strong), 2, "", mark, width));
+        } else if let Some((lead, text)) = item(body) {
+            let indent = indent.min(width / 2);
+            out.extend(wrapped(&chars(text, ink, strong), indent, &lead, mark, width));
+        } else {
+            out.extend(wrapped(&chars(body, ink, strong), indent.min(width / 2), "", mark, width));
+        }
+    }
+    if lead && !command.is_empty() && detail.lines().count() == 1 {
+        command_row(&mut out);
+    }
+    out
+}
+
+fn blank() -> DetailRow {
+    let copy = CopyRow { x: 0, drawn: String::new(), whole: None, joins: false };
+    DetailRow { line: Line::default(), copy: Some(copy) }
+}
+
+/// A row drawn as written, never wrapped: `indent` cells in, cut with `~`
+/// where it is wider than `width`, and copied whole.
+fn cut_row(text: &str, indent: usize, width: usize, style: Style, command: bool) -> DetailRow {
+    let room = width.saturating_sub(indent);
+    let shown = if text.width() > room {
+        let mut s = String::new();
+        let mut used = 0;
+        for c in text.chars() {
+            let cw = c.width().unwrap_or(0);
+            if used + cw > room.saturating_sub(1) {
+                break;
+            }
+            s.push(c);
+            used += cw;
+        }
+        s.trim_end().to_string()
+    } else {
+        text.to_string()
+    };
+    let cut = shown.len() < text.len();
+    let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(shown.clone(), style)];
+    if cut {
+        spans.push(Span::styled("~", style.remove_modifier(Modifier::UNDERLINED)));
+    }
+    let whole = (cut || command).then(|| text.to_string());
+    let copy = CopyRow { x: indent as u16, drawn: shown, whole, joins: false };
+    DetailRow { line: Line::from(spans), copy: Some(copy) }
+}
+
+/// A list item's mark and its words: `• ` for `-`, `*` or `+`, the number
+/// as written for `1.` or `1)`.
+fn item(body: &str) -> Option<(String, &str)> {
+    for bullet in ["- ", "* ", "+ ", "• "] {
+        if let Some(rest) = body.strip_prefix(bullet) {
+            return Some(("• ".into(), rest));
+        }
+    }
+    let digits = body.chars().take_while(char::is_ascii_digit).count();
+    let rest = &body[digits..];
+    if digits > 0 && digits < 4 {
+        for close in [". ", ") "] {
+            if let Some(words) = rest.strip_prefix(close) {
+                return Some((format!("{}{}", &body[..digits], close), words));
+            }
+        }
+    }
+    None
+}
+
+/// `text`'s characters in their inks: `**bold**` and `` `code` `` in the
+/// strong ink, their marks dropped.
+fn chars(text: &str, ink: Style, strong: Style) -> Vec<(char, Style)> {
+    let mut out = Vec::new();
+    let (mut bold, mut code) = (false, false);
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '*' && !code && it.peek() == Some(&'*') {
+            it.next();
+            bold = !bold;
+            continue;
+        }
+        if c == '`' {
+            code = !code;
+            continue;
+        }
+        out.push((c, if bold || code { strong } else { ink }));
+    }
+    out
+}
+
+/// Words wrapped to `width`: the first row `indent` cells in after `lead`
+/// (a list item's mark, which it copies with), every later row under the
+/// words, joining the row above when copied.
+fn wrapped(
+    text: &[(char, Style)],
+    indent: usize,
+    lead: &str,
+    mark: Style,
+    width: usize,
+) -> Vec<DetailRow> {
+    let hang = indent + lead.width();
+    let room = width.saturating_sub(hang).max(4);
+    let mut rows: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+    let mut used = 0;
+    // A run of spaces between words is the agent's (an aligned table, a
+    // quoted sheet): kept within a row, dropped at a break.
+    let mut gap = 0;
+    for word in text.split(|(c, _)| *c == ' ') {
+        if word.is_empty() {
+            gap += 1;
+            continue;
+        }
+        let space = gap + 1;
+        gap = 0;
+        let w: usize = word.iter().map(|(c, _)| c.width().unwrap_or(0)).sum();
+        if used > 0 && used + space + w > room {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        let row = rows.last_mut().expect("one row at least");
+        if used > 0 {
+            row.extend(std::iter::repeat_n((' ', word[0].1), space));
+            used += space;
+        }
+        for &(c, s) in word {
+            let cw = c.width().unwrap_or(0);
+            if used + cw > room && used > 0 {
+                rows.push(Vec::new());
+                used = 0;
+            }
+            rows.last_mut().expect("one row at least").push((c, s));
+            used += cw;
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let words: String = row.iter().map(|(c, _)| *c).collect();
+            let mut spans = Vec::new();
+            if i == 0 {
+                spans.push(Span::raw(" ".repeat(indent)));
+                if !lead.is_empty() {
+                    spans.push(Span::styled(lead.to_string(), mark));
+                }
+            } else {
+                spans.push(Span::raw(" ".repeat(hang)));
+            }
+            let mut run = String::new();
+            let mut style = None;
+            for (c, s) in row {
+                if style.is_some_and(|st| st != s) {
+                    spans.push(Span::styled(std::mem::take(&mut run), style.unwrap_or_default()));
+                }
+                style = Some(s);
+                run.push(c);
+            }
+            if !run.is_empty() {
+                spans.push(Span::styled(run, style.unwrap_or_default()));
+            }
+            let (x, drawn) =
+                if i == 0 { (indent, format!("{lead}{words}")) } else { (hang, words) };
+            let copy = CopyRow { x: x as u16, drawn, whole: None, joins: i > 0 };
+            DetailRow { line: Line::from(spans), copy: Some(copy) }
+        })
+        .collect()
+}
+
+/// The rule the closed hand's `+ detail` row becomes (T-1884): the bar, a
+/// stroke, `detail` where it stood, and the stroke drawn out to the edge as
+/// the hand opens (`open`, 0 to 1).
+pub(super) fn rule(
+    theme: &crate::theme::Theme,
+    lit: bool,
+    open: f32,
+    width: usize,
+) -> Line<'static> {
+    let stroke = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "-" } else { "─" };
+    let full = width.saturating_sub(10);
+    let open = open.clamp(0.0, 1.0);
+    let n = (full as f32 * open).round() as usize;
+    let mut spans = vec![
+        super::answers::bar(theme, lit),
+        Span::styled(stroke, theme.dim3()),
+        Span::raw(" "),
+        Span::styled("detail", theme.dim2()),
+        Span::raw(" "),
+    ];
+    if open >= 1.0 || n >= full {
+        spans.push(Span::styled(stroke.repeat(full), theme.dim3()));
+        return Line::from(spans);
+    }
+    spans.push(Span::styled(stroke.repeat(n), theme.dim3()));
+    // Past the closed row's words a lighter stroke leads it; over them,
+    // their last moment of fading still shows behind it (the approved
+    // motion's anchor: "∙ tab more" gives way in the first frame).
+    const CLOSED: [(&str, bool); 4] = [("∙ ", false), ("tab", true), (" ", false), ("more", false)];
+    let words: usize = CLOSED.iter().map(|(w, _)| w.chars().count()).sum();
+    if n >= words {
+        spans.push(Span::styled(if stroke == "─" { "╌" } else { stroke }, theme.dim3()));
+    } else if open * 12.0 < 0.5 {
+        let mut skip = n;
+        for (w, key) in CLOSED {
+            let rest: String = w.chars().skip(skip).collect();
+            skip = skip.saturating_sub(w.chars().count());
+            if !rest.is_empty() {
+                spans.push(Span::styled(rest, if key { theme.dim2() } else { theme.dim3() }));
+            }
+        }
+    }
+    Line::from(spans)
+}
+
+/// The row a windowed detail ends on: how many rows are below it, and the
+/// keys that scroll them.
+/// `keys` is whether `j`/`k` scroll: a field holding the keys types them,
+/// and the wheel scrolls (T-1884).
+pub(super) fn more(theme: &crate::theme::Theme, n: usize, keys: bool) -> Line<'static> {
+    let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "v" } else { "↓" };
+    let rows = if n == 1 { "row" } else { "rows" };
+    let how = if keys { " ∙ jk scroll" } else { "" };
+    Line::from(Span::styled(format!("{arrow} {n} more {rows}{how}"), theme.dim3()))
+}
+
+/// Words said where the detail would be: one or more rows in `dim2`.
+pub(super) fn said(theme: &crate::theme::Theme, words: &str, width: usize) -> Vec<DetailRow> {
+    wrapped(&chars(words, theme.dim2(), theme.dim2()), 0, "", theme.dim2(), width.max(8))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Flavor, Profile, Theme};
+
+    fn words(rows: &[DetailRow]) -> Vec<String> {
+        rows.iter().map(|r| r.line.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn a_command_is_never_wrapped_and_a_list_hangs_under_its_mark() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let rows = lay(
+            &theme,
+            "Run it:\n- one two three four five six seven\n```\nlong fenced line that is cut\n```",
+            "make a-very-long-target",
+            20,
+            None,
+        );
+        assert_eq!(
+            words(&rows),
+            [
+                "Run it:",
+                "  make a-very-long-~",
+                "• one two three four",
+                "  five six seven",
+                "  long fenced line~",
+            ]
+        );
+        let copy: Vec<_> = rows.iter().map(|r| r.copy.clone().unwrap()).collect();
+        assert_eq!(copy[1].whole.as_deref(), Some("make a-very-long-target"));
+        assert!(copy[3].joins && !copy[2].joins);
+        assert_eq!((copy[3].x, copy[3].drawn.as_str()), (2, "five six seven"));
+        assert_eq!(copy[4].whole.as_deref(), Some("long fenced line that is cut"));
+        // With no line leading into it, the command comes first.
+        let rows = lay(&theme, "It builds the trial.", "make trial", 20, None);
+        assert_eq!(words(&rows), ["  make trial", "", "It builds the trial."]);
+        let rows = lay(&theme, "Run it:", "make trial", 20, None);
+        assert_eq!(words(&rows), ["Run it:", "  make trial"]);
+    }
+}

@@ -1,0 +1,43 @@
+# Hands that carry their own detail (T-1884): a decision with its evidence,
+# a step with the command the person runs, a question quoting the reply it
+# would send. The selected hand says `+ detail ∙ tab more`; Enter (or Tab)
+# opens it where it is, its detail under the rule and its answer under that;
+# answering folds it back. Scripted agents, offline: `--check` asserts the
+# asks landed with their detail.
+
+title = "Hands with detail"
+start_here = [
+    "Space on the release ticket opens its page. NEEDS YOU lists its agent's three asks: the up arrow from the session enters them. Each says + detail ∙ tab more under its why.",
+    "Enter (or Tab) opens a hand where it is: its detail under the rule, its answer under that. Esc folds it back; answering folds it back by itself. At 80×24, j and k scroll its words while the answer stays put.",
+    "On the step, ^n picks the command and c copies it whole, though it is drawn cut. A drag over the detail copies its words alone. To quit: Esc back to the board, then q stops the test board and removes everything.",
+]
+
+[[ticket]]
+name = "Release"
+title = "Release unstable"
+steps = [
+    { say = "Checking the gate…" },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Ship unstable from 5f92faf2 now, or fix one hint first?", ask = { kind = "decision", why = "The release gate is green and stamped. One cosmetic hint is wrong on a remote-held ticket; fixing it first costs a re-stamp.", options = ["Ship now, track the hint", "Fix the hint, re-stamp first"], recommend = "Ship now, track the hint", detail = "**Gate at 5f92faf2**, stamped in target/suite-passed.json:\n- hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns\n- Mesophon 266 of 266 ∙ clippy clean\n- Remote round 2: relay, Postgres and Chromium all passed\n\n**The hint**, on a remote-held ticket opened fresh:\n- now: the footer says enter start agent, and Enter refuses safely\n- fixed: the footer says open it there or via Remote Control\n\nShip now: I cut the release from this stamp and file the hint.\nFix first: I fix it and re-stamp both roads, about 20 minutes, then ship." } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Try the held ticket-page build, then mark it done", ask = { kind = "step", why = "It opens a practice board on the held build; your real board is untouched. The layout decision comes after.", detail = "Run in any terminal:\nThen:\n1. Space opens T-1.\n2. Look at the ticket header and the pane edges, at 80×24 and full screen.\n3. Esc twice quits. Nothing is saved.", command = "python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticket-page-layout-and-style/target/approval/0d670902/trial.py" } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Anything to change before I send Dana this reply?", ask = { kind = "question", why = "She asked when the Q4 export lands. I send it as written unless you change it.", detail = "The reply as it stands:\n\n  Hi Dana,\n\n  The Q4 export lands tomorrow morning. Please hold\n  the vendor form until then; I will send the file\n  as soon as it is ready.\n\n  Thanks" } }, mark = "asked" },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Release:asked"
+
+[[check]]
+settle = 1
+
+[[check]]
+expect = "the three asks are open, in raise order"
+ticket = "Release"
+reasons = [
+    "Ship unstable from 5f92faf2 now, or fix one hint first?",
+    "Try the held ticket-page build, then mark it done",
+    "Anything to change before I send Dana this reply?",
+]
+kinds = ["decision", "step", "question"]

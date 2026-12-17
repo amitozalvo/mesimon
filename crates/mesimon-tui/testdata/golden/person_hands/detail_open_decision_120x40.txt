@@ -1,0 +1,40 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! agy raised a hand  >1y                                                                ! Ship unstable from 5f92f~
+ ▎ Ship unstable from 5f92faf2 now, or fix one hint first?
+ ▎ The release gate is green and stamped. One cosmetic hint is wrong on a remote-held      SESSIONS                  1
+ ▎ ticket; fixing it first costs a re-stamp.
+ ▎ ─ detail ──────────────────────────────────────────────────────────────────────────    ✓ ᐱ agy                  >1y
+
+ Gate at 5f92faf2, stamped in target/suite-passed.json:
+ • hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns
+ • Mesophon 266 of 266 ∙ clippy clean
+ • Remote round 2: relay, Postgres and Chromium all passed
+
+ The hint, on a remote-held ticket opened fresh:
+ • now: the footer says enter start agent, and Enter refuses safely
+ • fixed: the footer says open it there or via Remote Control
+
+ Ship now: I cut the release from this stamp and file the hint.
+ Fix first: I fix it and re-stamp both roads, about 20 minutes, then ship.
+ ▎
+ ▎ ❯ 1  Ship now, track the hint  recommended                                   n note
+ ▎   2  Fix the hint, re-stamp first
+ ▎
+ ▎   Clarify…  ask agy a question first                                    shift+enter
+
+
+
+
+
+                                                                                            ▀█ ▄▀▀   █▀
+                                                                                            ▄▀▀▀▄▄▄▄▄▀▀▄
+                                                                                            ████████████
+                                                                                            █▀▀▀█▀▀█▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀▀
+
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note ∙ shift+enter ask agent ∙ esc close                     ? keys

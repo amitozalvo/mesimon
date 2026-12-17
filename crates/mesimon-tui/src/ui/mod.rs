@@ -10,6 +10,7 @@ mod brief;
 pub(crate) mod card;
 mod chrome;
 mod crown_offer;
+mod detail_copy;
 mod dialog;
 pub(crate) mod diff;
 mod editor;
@@ -107,6 +108,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     // narrow page) leaves the pointer its latest-ask rows.
     app.preview_muted.set(false);
     app.tip_area.replace(None);
+    // The open hand's detail rows are this frame's to record (T-1884).
+    app.answers.open.rows.borrow_mut().clear();
+    app.answers.open.room_gain.set(0);
     app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);
     app.page_doc_stale.set(false);
@@ -123,15 +127,25 @@ pub fn draw(f: &mut Frame, app: &App) {
         // A drag is selecting text: what it covers is what the release
         // copies, read off the frame it was made on.
         (true, Some((a, b)), _) => {
+            // A drag begun in an open hand's detail stays there (T-1884).
+            let detail = if app.select_word.get() {
+                None
+            } else {
+                let rows = app.answers.open.rows.borrow();
+                detail_copy::paint(f.buffer_mut(), &rows, a, b, &app.theme)
+            };
             // A double-click's selection is the words drawn under it (T-1209).
-            let ends = if app.select_word.get() {
+            let ends = if detail.is_some() {
+                None
+            } else if app.select_word.get() {
                 crate::mouse::word_span(f.buffer_mut(), a, b)
             } else {
                 Some((a, b))
             };
-            *app.selected_text.borrow_mut() = ends
-                .map(|(a, b)| crate::mouse::paint_selection(f.buffer_mut(), a, b, &app.theme))
-                .unwrap_or_default();
+            *app.selected_text.borrow_mut() = detail.unwrap_or_else(|| {
+                ends.map(|(a, b)| crate::mouse::paint_selection(f.buffer_mut(), a, b, &app.theme))
+                    .unwrap_or_default()
+            });
         }
         (true, None, Some(at)) => {
             let ticket =

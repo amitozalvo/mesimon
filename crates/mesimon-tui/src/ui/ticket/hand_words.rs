@@ -17,6 +17,9 @@ pub(crate) enum Fold {
     Reason,
     /// Its reason, at most this many `why` rows, and its link.
     Open(usize),
+    /// The hand open in place (T-1884): its reason, its whole `why` and its
+    /// link. Its detail is the open hand's, under a rule (`answers::splice`).
+    Whole,
 }
 
 /// A line of a hand (its reason, its link) drawn as the page draws it.
@@ -39,9 +42,12 @@ fn render(
 }
 
 /// How many rows the open hand's reason and link take, as `main` draws
-/// them: the room left for its `why` is measured against them.
+/// them, and its `+ detail` row (T-1884): the room left for its `why` is
+/// measured against them.
 pub(crate) fn fixed_rows(parts: &AskParts, main: Main) -> usize {
-    main(&parts.reason).len() + parts.url.as_deref().map_or(0, |u| main(u).len())
+    main(&parts.reason).len()
+        + parts.url.as_deref().map_or(0, |u| main(u).len())
+        + usize::from(parts.detail > 0)
 }
 
 /// T-1786's one link rule, decided from the source text, never from the
@@ -58,7 +64,7 @@ pub(crate) fn is_page_stop(
 ) -> bool {
     let holds =
         |s: &str| mesimon_core::links::extract(&norm(s)).iter().any(|l| l.target == *target);
-    let open = matches!(fold, Fold::Open(_));
+    let open = matches!(fold, Fold::Open(_) | Fold::Whole);
     let url = parts.url.as_deref().is_some_and(holds);
     let shown = holds(&parts.reason) || open && url;
     let hidden = holds(&parts.why) || !open && url;
@@ -91,10 +97,14 @@ pub(crate) fn lay(
     main: Main,
 ) -> Vec<Line<'static>> {
     let mut rows = main(&parts.reason);
-    let Fold::Open(most) = fold else { return rows };
+    let most = match fold {
+        Fold::Reason => return rows,
+        Fold::Open(most) => most,
+        Fold::Whole => usize::MAX,
+    };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
-    if total > (most + 1).clamp(1, WHY_ROWS) {
+    if fold != Fold::Whole && total > (most + 1).clamp(1, WHY_ROWS) {
         why.truncate(most);
         // The cut mark ends words, never a blank between paragraphs.
         while why.last().is_some_and(blank) {
@@ -104,23 +114,53 @@ pub(crate) fn lay(
     }
     let hidden = total - why.len();
     rows.extend(why);
+    let detail = parts.detail > 0 && fold != Fold::Whole;
     if hidden > 0 {
-        rows.push(Line::from(Span::styled(more_words(hidden), theme.dim2())));
+        rows.push(Line::from(Span::styled(more_words(hidden, detail), theme.dim2())));
     }
     if let Some(url) = parts.url.as_deref() {
         rows.extend(main(url));
     }
+    // The hand has a detail (T-1884): the row that becomes its rule.
+    if detail && hidden == 0 {
+        rows.push(hint_row(DETAIL_WORDS, theme));
+    }
     rows
+}
+
+/// The closed hand's row naming its detail (T-1884), its `+` the rule's
+/// first stroke once open.
+pub(crate) const DETAIL_WORDS: &str = "+ detail ∙ tab more";
+
+/// A hint row: its words in `dim2`, the `∙` and `more` dimmer, as the
+/// footer spells a key.
+fn hint_row(words: &str, theme: &crate::theme::Theme) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, part) in words.split(" ∙ ").enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" ∙ ", theme.dim3()));
+        }
+        match part.strip_suffix(" more") {
+            Some(key) if part.starts_with("tab") => {
+                spans.push(Span::styled(key.to_string(), theme.dim2()));
+                spans.push(Span::styled(" more", theme.dim3()));
+            }
+            _ => spans.push(Span::styled(part.to_string(), theme.dim2())),
+        }
+    }
+    Line::from(spans)
 }
 
 fn blank(line: &Line<'static>) -> bool {
     line.spans.iter().all(|s| s.content.trim().is_empty())
 }
 
-/// The hint under a folded `why`.
-pub(crate) fn more_words(hidden: usize) -> String {
+/// The hint under a folded `why`, naming the hand's detail where it has one
+/// (T-1884).
+pub(crate) fn more_words(hidden: usize, detail: bool) -> String {
     let rows = if hidden == 1 { "row" } else { "rows" };
-    format!("+ {hidden} more {rows} ∙ tab more")
+    let detail = if detail { " ∙ detail" } else { "" };
+    format!("+ {hidden} more {rows}{detail} ∙ tab more")
 }
 
 #[cfg(test)]
@@ -138,7 +178,7 @@ mod tests {
     }
 
     fn parts(why: &str) -> AskParts {
-        AskParts { reason: "Pick a lock mode".into(), why: why.into(), url: None }
+        AskParts { reason: "Pick a lock mode".into(), why: why.into(), url: None, detail: 0 }
     }
 
     /// The page's plain drawing of a line, inked.
@@ -207,6 +247,7 @@ mod tests {
             reason: "Read https://a.example/r and run `cargo check`".into(),
             why: "See https://b.example/w and https://a.example/r.".into(),
             url: Some("https://c.example/u".into()),
+            detail: 0,
         };
         let url = |u: &str| Found::Url(u.into());
         let open = Fold::Open(4);

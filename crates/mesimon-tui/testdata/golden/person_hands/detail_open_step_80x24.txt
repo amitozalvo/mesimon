@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Try the held ticket-page build, then mark it done
+
+  PREVIEW
+
+ ▎ ! agy raised a hand  >1y
+ ▎ Try the held ticket-page build, then mark it done
+ ▎ It opens a practice board on the held build; your real board is untouched.
+ ▎ The layout decision comes after.
+ ▎ ─ detail ──────────────────────────────────────────────────────────────────
+ Run in any terminal:
+   python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticke~
+ ↓ 4 more rows ∙ jk scroll
+ ▎
+ ▎ ❯ I’ve done it                                                       n note
+ ▎   Reply…  write agy an answer
+ ▎
+ ▎   Clarify…  ask agy a question first                            shift+enter
+ ANSWER  ↑↓ choose ∙ enter send ∙ n note ∙ jk scroll                     ? keys
