@@ -390,7 +390,7 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
         "shared tags/columns refused: {contrib_sheet}"
     );
     assert_eq!(contrib_sheet["sheet"]["read_only_reason"], "this board's tags are Owner's");
-    assert!(contrib_sheet["sheet"]["can_clarify"].is_null(), "no question back on a proposal");
+    assert_eq!(contrib_sheet["sheet"]["can_clarify"], true);
     let contrib_apply = phone.send(
         &mut d,
         json!({
@@ -427,15 +427,14 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     assert!(d.board.tag_def(2, "QA").is_none());
     d.board.crown = Some(t);
 
-    // A question back on a proposal is refused since T-1836; the proposal
-    // stays open at its revision.
+    // Even a real paired question cannot carry the decision's note.
     let clarified = phone.send(
         &mut d,
         json!({
             "op": "answer_hand",
             "ticket": t,
             "operation": uuid::Uuid::new_v4(),
-            "input": { "id": hand_id, "revision": revision, "kind": "clarify", "text": "Keep QA manual?" },
+            "input": { "id": hand_id, "revision": revision, "kind": "clarify", "text": "Keep QA manual?", "note":"Reject" },
         }),
     );
     assert_eq!(clarified["result"], "rejected", "{clarified}");
@@ -444,6 +443,25 @@ fn paired_phone_decides_undos_and_dismisses_proposals_with_negative_controls_and
     assert_eq!(reopened_sheet["result"], "proposal", "{reopened_sheet}");
     assert_eq!(reopened_sheet["revision"], revision);
     assert_eq!(reopened_sheet["sheet"]["review_stamp"], review_stamp.as_str());
+
+    let asked = phone.send(
+        &mut d,
+        json!({"op":"answer_hand","ticket":t,"operation":uuid::Uuid::new_v4(),
+        "input":{"id":hand_id,"revision":revision,"kind":"clarify","text":"Keep QA manual?"}}),
+    );
+    assert_eq!(asked["result"], "hand_decision", "{asked}");
+    let mut hands = d.board.ticket(t).unwrap().person_hands();
+    hands.open_hands[0].details.status = "asker_unavailable".into();
+    d.save_person_hands(t, hands).unwrap();
+    let previous = d.board.ticket(t).unwrap().open_hands[0].responses.last().unwrap().operation;
+    let cancelled=phone.send(&mut d,json!({"op":"reply_hand","ticket":t,"operation":uuid::Uuid::new_v4(),
+        "previous":previous,"input":{"id":hand_id,"revision":revision+1,"kind":"cancel","text":"Cancel"}}));
+    assert_eq!(cancelled["result"], "hand_decision", "{cancelled}");
+    let read = phone.send(&mut d, json!({"op":"proposal","ticket":t,"hand":hand_id}));
+    let revision = revision + 2;
+    assert_eq!(read["revision"], revision, "{read}");
+    assert_eq!(read["sheet"]["digest"], digest);
+    let review_stamp = read["sheet"]["review_stamp"].as_str().unwrap().to_string();
 
     // Positive paired Apply over encrypted channel: every change lands.
     let apply_op = uuid::Uuid::new_v4();

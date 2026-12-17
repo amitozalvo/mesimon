@@ -52,8 +52,7 @@ enum ProposalAccess {
     Dismiss,
 }
 
-/// A proposal is decided whole (T-1836): what a skip or a question back on
-/// one is told.
+/// A proposal is decided whole (T-1836): skips and partial decisions stay refused.
 pub(super) const WHOLE: &str = "a proposal is approved or rejected whole, with an optional note";
 
 /// A proposal that moved between the screen's draw and the press (E23).
@@ -110,11 +109,14 @@ fn read_body(paths: &Paths, hand: &str, elsewhere: &str) -> Result<ProposalFile,
     })
 }
 
-/// A question back on its way quotes the proposal, skips included, as it
-/// stands: nothing of it moves until the crown has it.
-fn question_on_its_way(h: &OpenHand) -> Result<(), &'static str> {
+/// A question gives the proposal back to the crown until renewal or withdrawal.
+/// A cancelled or revoked question returns it to open.
+fn decision_blocked(h: &OpenHand) -> Result<(), &'static str> {
     match h.status.as_str() {
         "queued" | "sending" => Err("a question about this proposal is on its way to the crown"),
+        _ if h.status != "open" && h.responses.last().is_some_and(|r| r.kind == "clarify") => {
+            Err("waiting")
+        }
         _ => Ok(()),
     }
 }
@@ -307,7 +309,11 @@ impl Daemon {
             let Some(idx) = hands.open_hands.iter().position(|h| h.id == id) else {
                 return error("no open proposal has that id");
             };
-            if !mine(&hands.open_hands[idx]) {
+            let h = &mut hands.open_hands[idx];
+            self.recognize_proposal_reply(ticket, h, &recipient);
+            if !mine(h)
+                && !(live(h) && h.waiting() && self.received_crown_reply(ticket, h, &recipient))
+            {
                 return error("that hand is not this session's open proposal");
             }
             // A question back on its way, or an answer, is not overwritten.
@@ -395,6 +401,8 @@ impl Daemon {
         }
         let hand = &mut hands.open_hands[idx];
         if status != "already_open" {
+            // renew() has kept the earlier conversation on the old occurrence.
+            hand.details.conversation = recipient.conversation.clone();
             hand.reason = body.reason.clone();
             hand.details.ask = Some(AskSpec {
                 kind: proposal::KIND.into(),
@@ -454,6 +462,56 @@ impl Daemon {
             already: built.already,
             board_version: self.board_version,
         }
+    }
+
+    /// A reply by ID can be the first evidence of a lost delivery receipt.
+    /// Only normalize the private copy, for the exact dispatched recipient.
+    pub(in crate::server) fn recognize_proposal_reply(
+        &self,
+        ticket: Ulid,
+        h: &mut OpenHand,
+        me: &person_hand::Recipient,
+    ) {
+        if live(h)
+            && h.status == "delivery_unknown"
+            && h.responses.last().is_some_and(|r| {
+                r.kind == "clarify" && r.sent_ms.is_some() && r.recipient.as_ref() == Some(me)
+            })
+            && person_hand::crown_recipient(&self.board, ticket, h).as_ref() == Some(me)
+            && self.question_body(ticket, h).is_ok()
+        {
+            h.details.status = "waiting".into();
+        }
+    }
+
+    pub(in crate::server) fn question_body(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+    ) -> Result<Proposal, String> {
+        self.open_proposal(ticket, &h.id, Some(h.revision), ProposalAccess::Review)
+            .map(|(_, _, file)| file.proposal)
+    }
+
+    /// AnswerHand, independent of whether this person may write setup.
+    pub(in crate::server) fn check_proposal_question(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+    ) -> Result<(), String> {
+        if !self.holds_hand_ticket(ticket) {
+            return Err(ELSEWHERE.into());
+        }
+        if let Some(reason) = self.team_viewer_refusal() {
+            return Err(reason);
+        }
+        if !self.board.is_crowned(ticket) || self.paired_hand_asker(ticket, h).is_none() {
+            return Err("asker unavailable".into());
+        }
+        if !matches!(h.status.as_str(), "open" | "unsafe_input") {
+            return Err(CHANGED.into());
+        }
+        self.question_body(ticket, h).map(|_| ())
     }
 
     /// One open proposal at `revision`, with its hands and its body: the
@@ -708,7 +766,7 @@ impl Daemon {
                 Ok(x) => x,
                 Err(message) => return error(message),
             };
-        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
+        if let Err(message) = decision_blocked(&hands.open_hands[idx]) {
             return error(message);
         }
         if expected_digest.is_some_and(|d| file.proposal.digest() != d) {
@@ -849,7 +907,7 @@ impl Daemon {
                 Ok(x) => x,
                 Err(message) => return error(message),
             };
-        if let Err(message) = question_on_its_way(&hands.open_hands[idx]) {
+        if let Err(message) = decision_blocked(&hands.open_hands[idx]) {
             return error(message);
         }
         if !self.board.is_crowned(ticket) {
@@ -1613,7 +1671,7 @@ impl Daemon {
             read_only_reason = Some(reason);
         } else if matches!(by, Principal::Paired { .. }) && !self.holds_hand_ticket(ticket) {
             read_only_reason = Some(ELSEWHERE.into());
-        } else if let Err(message) = question_on_its_way(h) {
+        } else if let Err(message) = decision_blocked(h) {
             read_only_reason = Some(message.into());
         } else if !self.board.is_crowned(ticket) {
             read_only_reason =
@@ -1638,7 +1696,7 @@ impl Daemon {
                 keep: p.keys(),
                 review_stamp,
                 can_decide,
-                can_clarify: false,
+                can_clarify: h.status == "open" && self.check_proposal_question(ticket, h).is_ok(),
                 read_only_reason: read_only_reason.map(|r| scrub_text(&r)),
                 counts: Some(counts),
                 arms: false,

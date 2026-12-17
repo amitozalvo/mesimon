@@ -246,24 +246,7 @@ fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
         json!({"reason":"Build?","ask":ask,"operation":uuid::Uuid::new_v4()}),
     );
     let id = raised["id"].as_str().unwrap();
-    let target = c.record(sid).sid16();
-    assert!(tmux(&h.paths.tmux_sock())
-        .args(["send-keys", "-t", &target, "Enter"])
-        .status()
-        .unwrap()
-        .success());
-    let next = uuid::Uuid::new_v4();
-    let clear = json!({"source":"clear","session_id":next,"transcript_path":h.dir.join(format!("{next}.jsonl"))});
-    hook_send_with(
-        &h.paths.hook_sock(),
-        &sid.to_string(),
-        "SessionStart",
-        Some("clear"),
-        &clear.to_string(),
-    );
-    wait_until(Duration::from_secs(7), "new conversation on the same seat", || {
-        c.record(sid).claude_session_id == Some(next)
-    });
+    let next = clear_crown(&h, &mut c, sid);
     let words =
         format!("was it merged and shipped already?{}", "\n  Check the release log.".repeat(100));
     let reply = c.request(submit(t, id, uuid::Uuid::new_v4(), &words));
@@ -302,4 +285,85 @@ fn earlier_crown_hand_reaches_the_cleared_claude_and_renews_by_id() {
     assert_eq!(renewed["status"], "renewed");
     assert_eq!(renewed["id"], id);
     assert_eq!(h.got().matches(&words).count(), 1);
+}
+
+fn clear_crown(h: &Harness, c: &mut TestClient, sid: uuid::Uuid) -> uuid::Uuid {
+    let target = c.record(sid).sid16();
+    assert!(tmux(&h.paths.tmux_sock())
+        .args(["send-keys", "-t", &target, "Enter"])
+        .status()
+        .unwrap()
+        .success());
+    let next = uuid::Uuid::new_v4();
+    let clear = json!({"source":"clear","session_id":next,"transcript_path":h.dir.join(format!("{next}.jsonl"))});
+    hook_send_with(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "SessionStart",
+        Some("clear"),
+        &clear.to_string(),
+    );
+    wait_until(Duration::from_secs(7), "new conversation on the same seat", || {
+        c.record(sid).claude_session_id == Some(next)
+    });
+    next
+}
+
+#[test]
+fn a_cleared_crown_can_withdraw_the_proposal_at_the_revision_in_the_question() {
+    let Some(h) = Harness::boot_with_env(
+        "proposal-question",
+        Some(RECORDING_STUB),
+        &[("MESIMON_CLAUDE_ROAD", "hooks"), ("MESIMON_NOTIFY", "off"), ("MESIMON_SOUND", "off")],
+    ) else {
+        return;
+    };
+    let mut c = h.client("proposal-question");
+    c.open_to_new("TODO");
+    let t = c.create_ticket("Set up QA");
+    let sid = h.crown_idle(&mut c, t);
+    let mut s = shim(&h, sid);
+    let seen = s.call_ok("list_board", json!({}))["setup"].clone();
+    let proposal = s.call_ok(
+        "propose_change",
+        json!({
+            "reason":"Add QA", "why":"Check releases.", "seen":seen,
+            "changes":[{"column":"QA","add":{"after":"REVIEW"}},
+            {"crown_doc":"board","base":"absent","text":"Check each release."}]
+        }),
+    );
+    let id = proposal["id"].as_str().unwrap();
+    let at = mesimon_core::usage::utc_of(c.board().ticket(t).unwrap().open_hands[0].at_ms / 1000);
+    clear_crown(&h, &mut c, sid);
+    let words = format!("Can we defer this?{}", "\n  Consider the release schedule.".repeat(80));
+    let reply = c.request(submit(t, id, uuid::Uuid::new_v4(), &words));
+    assert!(matches!(reply, Response::HandReceipt { .. }), "{reply:?}");
+    let sent=format!("From a previous conversation · setup proposal {id} · revision 2\nRaised {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC\n> Add QA\n> Why: Check releases.\n> 1. column QA after REVIEW\n> 2. board crown instructions\n\nThe person asks:\n{words}\n\nUpdate this proposal or withdraw it if resolved.",
+        at.year+1900,at.mon+1,at.mday,at.hour,at.min,at.sec);
+    wait_until(Duration::from_secs(12), "quoted setup proposal in the cleared pane", || {
+        h.got().contains(&sent)
+    });
+    let pane = c.record(sid).pane_key.unwrap();
+    let prompt =
+        format!("\n\n<pasted_content id=\"19e3\">\n{sent}\n</pasted_content id=\"19e3\">\n");
+    hook_send_from_pane(
+        &h.paths.hook_sock(),
+        &sid.to_string(),
+        "UserPromptSubmit",
+        None,
+        Some(&pane),
+        &json!({"prompt":prompt}).to_string(),
+    );
+    wait_until(Duration::from_secs(7), "question confirmed", || {
+        c.board().ticket(t).unwrap().open_hands[0].status == "waiting"
+    });
+    let r = s.call_ok(
+        "lower_hand",
+        json!({"id":id,"revision":2,"operation":uuid::Uuid::new_v4(),"reason":"Deferred."}),
+    );
+    assert_eq!(r["status"], "withdrawn", "{r}");
+    assert!(c.board().ticket(t).unwrap().open_hands.is_empty());
+    assert!(c.board().column("QA").is_none());
+    assert!(!h.repo.join(".mesimon/CROWN.md").exists());
+    assert_eq!(h.got().matches(&sent).count(), 1);
 }

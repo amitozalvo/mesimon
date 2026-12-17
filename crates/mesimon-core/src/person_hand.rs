@@ -92,7 +92,7 @@ impl OpenHand {
 
     /// The saved destination pins the quote across restarts and further clears.
     pub fn redirected(&self, r: &HandResponse) -> bool {
-        !is_change(self)
+        (!is_change(self) || r.kind == "clarify")
             && !self.conversation.is_empty()
             && r.recipient.as_ref().is_some_and(|to| to.conversation != self.conversation)
     }
@@ -100,7 +100,8 @@ impl OpenHand {
     /// The last clarification was answered by the person, but its recipient
     /// has since been cleared. Only a new question can restart that exchange.
     pub fn can_ask_again(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
-        self.waiting()
+        !is_change(self)
+            && self.waiting()
             && self.responses.last().is_some_and(|r| {
                 r.kind == "clarify"
                     && r.recipient.as_ref().is_some_and(|last| {
@@ -303,9 +304,7 @@ pub const CLARIFY_TAIL: &str = "Update this ask or withdraw it if resolved.";
 /// (T-1633): the two moves its agent has.
 pub const HAND_CLARIFY_TAIL: &str = "Raise the hand again to renew it, or lower it if resolved.";
 
-/// The closing line of a question back about a proposed setup change, one
-/// a build before T-1836 took: since then a proposal is approved or
-/// rejected, never questioned.
+/// The closing line of a question back about a proposed setup change.
 pub const CHANGE_CLARIFY_TAIL: &str = "Update this proposal or withdraw it if resolved.";
 
 /// Whether `hand` is a crown's proposed setup change (T-1573): a typed ask
@@ -331,7 +330,10 @@ pub fn crown_recipient(
     ticket: ulid::Ulid,
     h: &OpenHand,
 ) -> Option<Recipient> {
-    if h.conversation.is_empty() || is_change(h) || !board.is_crowned(ticket) {
+    if h.conversation.is_empty()
+        || !board.is_crowned(ticket)
+        || (is_change(h) && h.responses.last().is_some_and(|r| r.kind != "clarify"))
+    {
         return None;
     }
     let s = board.live_agent(ticket)?;
@@ -345,25 +347,34 @@ pub fn crown_recipient(
 /// Identify the answered occurrence even after renewal. Only a typed question
 /// back needs the revision the asker can now edit.
 pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
+    compose_with_proposal(hand, r, None)
+}
+
+/// Only the holding daemon has the file for a proposal clarification.
+pub fn compose_with_proposal(
+    hand: &OpenHand,
+    r: &HandResponse,
+    proposal: Option<&crate::proposal::Proposal>,
+) -> String {
     use std::fmt::Write;
     let h = hand.history.iter().rev().find(|old| old.revision == r.revision).unwrap_or(hand);
     let kind = h.ask.as_ref().map_or("plain", |a| a.kind.as_str());
     let previous = h.redirected(r);
     let mut out = String::new();
+    if previous {
+        out.push_str("From a previous conversation · ");
+    }
     if is_change(h) {
         write!(out, "setup proposal {}", hand.id).unwrap();
         if r.kind != "clarify" {
             return format!("{out}\n{}", with_note(r));
         }
     } else {
-        if previous {
-            out.push_str("From a previous conversation · ");
-        }
         write!(out, "{kind} hand {}", hand.id).unwrap();
-        if r.kind == "clarify" && h.ask.is_some() {
-            // Revoking a paired resend advances the hand but keeps the original response.
-            write!(out, " · revision {}", h.revision).unwrap();
-        }
+    }
+    if r.kind == "clarify" && h.ask.is_some() {
+        // Revoking a paired resend advances the hand but keeps the original response.
+        write!(out, " · revision {}", h.revision).unwrap();
     }
     if previous {
         let at = crate::usage::utc_of(h.at_ms / 1000);
@@ -391,6 +402,12 @@ pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
             if let Some(words) = value {
                 write!(out, "\n> {label}: {}", crate::text::scrub_text(words)).unwrap();
             }
+        }
+    }
+    if let Some(p) = proposal {
+        for i in 0..p.changes.len() {
+            let line = crate::text::scrub_text(&crate::proposal::line(p, i));
+            write!(out, "\n> {}. {line}", i + 1).unwrap();
         }
     }
     let label = match (r.kind.as_str(), kind) {

@@ -390,8 +390,10 @@ export function ProposalSheet({ store }) {
   // As the hand's own head names it: "claude raised a hand".
   const provider = row.asker || ticket?.agent?.provider || "claude";
   const count = sheet?.count;
-  const canDecide = store.canDecideProposal(ticket, sheet);
-  const canClarify = store.canClarifyProposal(ticket, sheet);
+  const waiting = row.status === "waiting";
+  const canDecide = !waiting && store.canDecideProposal(ticket, sheet);
+  const canClarify = !waiting && store.canClarifyProposal(ticket, sheet);
+  const plainReview = canDecide && !(canClarify && open.mode === "clarify");
   const counts = sheet?.counts;
   // A sheet of plain lines (T-1836) is decided whole: no counts to keep.
   const plain = store.proposalPlain(sheet);
@@ -436,10 +438,10 @@ export function ProposalSheet({ store }) {
           : html`<${ProposalGroup} key=${`${i}:${g.head}`} group=${g} truncated=${!!sheet.diff_truncated} />`)}
         ${!plain && !canDecide && sheet?.diff_truncated && !(sheet.groups || []).some((g) => g.diff?.length) &&
           html`<p class="proposal-note">The full diff is on the board.</p>`}
-        ${!canDecide && sheet && html`<p class="proposal-foot">${sheet.read_only_reason || (plain ? "Approve or reject it on the board." : "Apply or reject it on the board.")}</p>`}
+        ${!canDecide && !waiting && sheet && html`<p class="proposal-foot">${sheet.read_only_reason || (plain ? "Approve or reject it on the board." : "Apply or reject it on the board.")}</p>`}
       </div>
-      ${plain && canDecide && html`<${PlainFooter} store=${store} shown=${shown} sheet=${sheet} provider=${provider} busy=${busy} />`}
-      ${!plain && (canDecide || canClarify) && sheet && html`<${ProposalFooter}
+      ${plain && plainReview && html`<${PlainFooter} canClarify=${canClarify} store=${store} shown=${shown} sheet=${sheet} provider=${provider} busy=${busy} />`}
+      ${!(plain && plainReview) && (canDecide || canClarify) && sheet && html`<${ProposalFooter}
         store=${store} shown=${shown} sheet=${sheet} provider=${provider}
         canDecide=${canDecide} canClarify=${canClarify} busy=${busy} />`}
     </div>
@@ -487,7 +489,7 @@ function PlainProposal({ store, shown, sheet }) {
 
 // One optional note, sent with whichever answer is chosen, then Approve and
 // Reject. Approve is off, with one sentence, when the board moved since.
-function PlainFooter({ store, shown, sheet, provider, busy }) {
+function PlainFooter({ store, shown, sheet, provider, busy, canClarify }) {
   const { open } = shown;
   const blocked = store.proposalBlocked(sheet, provider) || store.proposalDiffWaiting(shown);
   return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
@@ -505,6 +507,8 @@ function PlainFooter({ store, shown, sheet, provider, busy }) {
         onClick=${() => store.submitProposalApply()}>Approve</button>
       <button type="button" class="btn" disabled=${busy}
         onClick=${() => store.submitProposalReject()}>Reject</button>
+      ${canClarify && html`<button type="button" class="btn btn-quiet" disabled=${busy}
+        onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>`}
     </div>
   </footer>`;
 }

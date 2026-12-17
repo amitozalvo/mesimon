@@ -8556,6 +8556,20 @@ static CHANGE: &[Binding] = &[
         prio: 25,
     },
     Binding {
+        keys: &[Key::ShiftEnter],
+        verb: Verb::AnswerClarify,
+        show: "shift+enter",
+        hint: |_| "ask agent",
+        // Spelled Alt+Enter where the terminal sends Enter for Shift+Enter
+        // (`chrome::spell`): its Escape + Return is this atom, never an
+        // Enter, so it is offered there too (T-1633).
+        avail: |c| c.answer_clarifiable && (c.shift_enter() || !c.shift_enter_native),
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 30,
+    },
+    Binding {
         keys: &[Key::Esc, Key::Ctrl(']')],
         verb: Verb::Back,
         show: "esc",
@@ -11107,10 +11121,9 @@ mod tests {
     }
 
     /// The proposal's scope (T-1573 S3, T-1836): Enter's hint is the row's
-    /// own, `n` writes the note from any row, and Space, `e`, Shift+Enter
-    /// and digits do nothing: a proposal is approved or rejected whole.
+    /// own, n adds a decision note and Shift+Enter asks without deciding.
     #[test]
-    fn a_proposal_takes_enter_and_n_and_nothing_to_skip_edit_or_ask() {
+    fn a_proposal_takes_a_question_but_no_skips_or_edits() {
         let open = Ctx {
             change_enter: "approve",
             answer_notes: true,
@@ -11122,7 +11135,8 @@ mod tests {
         assert_eq!(hint_for(Scope::Change, Verb::Act, &open), Some(("enter", "approve")));
         assert_eq!(hint_for(Scope::Change, Verb::AnswerNote, &open), Some(("n", "note")));
         assert_eq!(hint_for(Scope::Change, Verb::Back, &open), Some(("esc", "close")));
-        for key in [Key::Space, Key::Char('e'), Key::ShiftEnter, Key::Char('1')] {
+        assert_eq!(resolve(Scope::Change, Key::ShiftEnter, &open), Some(Verb::AnswerClarify));
+        for key in [Key::Space, Key::Char('e'), Key::Char('1')] {
             assert_eq!(resolve(Scope::Change, key, &open), None, "{key:?}");
         }
         let nothing = Ctx { change_enter: "", ..open };

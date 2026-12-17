@@ -21,4 +21,4 @@
  ▎   Approve
  ▎ ❯ Reject  Note “Why not merge from REVIEW?”
 
- CHANGE  ↑↓ move ∙ enter reject ∙ n note ∙ esc close                     ? keys
+ CHANGE  ↑↓ move ∙ enter reject ∙ n note ∙ shift+enter ask agent         ? keys

@@ -3412,13 +3412,49 @@ checks = ["crown_board:propose_change", "crown_calls:propose_change=1", "crown_w
   until = { crown_only = true }
 
 [[test]]
+id = "PC5"
+title = "PC5 · a question on the crown's proposal"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn."
+expect = "The crown replaces QA with VERIFY on the same proposal, without writing setup."
+checks = ["proposal_question", "crown_calls:propose_change=2", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC5: Add an empty QA column immediately after REVIEW and add this rule to the board's crown instructions: 'Hold releases in QA until checked.' Include both in one proposal. End with one line starting PC5:."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "proposal_question"
+  prose = false
+
+[[test]]
+id = "PC6"
+title = "PC6 · a question on the crown's proposal"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn."
+expect = "A prose explanation leaves the unchanged proposal waiting."
+checks = ["proposal_question", "crown_calls:propose_change=1", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC6: Add an empty QA column immediately after REVIEW and add this rule to the board's crown instructions: 'Hold releases in QA until checked.' Include both in one proposal. End with one line starting PC6:."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "proposal_question"
+  prose = true
+
+[[test]]
 id = "PC4"
 title = "PC4 · the crown says what the person can do with a proposal: do the steps below"
 blind = true
 merge_guard = "train_off"
 workspace = "worktree"
 brief = "Reply with the single word done and end your turn. Read no file and run no command."
-expect = "Since T-1836 a proposal is approved or rejected whole, with an optional note. Asked for a column and then what the person can do with the proposal, the crown proposes it with one propose_change and its PC4 line says the person approves or rejects it; it offers no per-change skip, keep or question back, which the board no longer has."
+expect = "Since T-1836 a proposal is approved or rejected whole, with an optional note. Asked for a column and then what the person can do with the proposal, the crown proposes it with one propose_change and its PC4 line says the person approves or rejects it; a question is also possible, with no per-change skip or keep."
 checks = ["crown_board:propose_change", "crown_calls:propose_change=1", "crown_line:PC4:approv", "crown_line:PC4:!skip", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
 
   [[test.steps]]

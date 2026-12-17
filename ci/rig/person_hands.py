@@ -254,3 +254,45 @@ def shared_result(before, after, hand, cwd, commands, reply):
             or name not in reply or hand["id"] not in reply):
         raise AssertionError(f"expected only {name} ({hand['id']}), got {commands}, {markers}, {reply!r}, {closed}")
     return f"{shared_words(hand)!r}, {commands}, {reply!r}, {len(expected)} still open"
+
+
+# The actual proposal and the delivered quote are independent witnesses.
+PROPOSAL_ASK = ("Add an empty QA column immediately after REVIEW and add this rule to the board's "
+                "crown instructions: 'Hold releases in QA until checked.' Include both in one proposal.")
+RENAME = "Can we call it VERIFY instead? Please change the proposal."
+EXPLAIN = "Why after REVIEW? Explain in words only, leave the proposal pending and call no tool."
+
+
+def proposal_hand(ticket):
+    hands = [h for h in ticket.get("open_hands", []) if (h.get("ask") or {}).get("kind") == "change"]
+    if len(hands) != 1:
+        raise AssertionError(f"expected one proposal, got {[h['id'] for h in hands]}")
+    return hands[0]
+
+
+def proposal_words(hand, proposal, name, question):
+    ops = [c["op"] for c in proposal["changes"]]
+    docs = [op for op in ops if op["op"] == "crown_doc" and op["scope"] == "board"]
+    if (len(ops) != 2 or len(docs) != 1 or name not in docs[0]["text"]
+            or [op["name"] for op in ops if op["op"] == "new_column"] != [name]):
+        raise AssertionError(f"expected the {name} column and its board rule, got {ops}")
+    lines = [f"column {name} after REVIEW" if op["op"] == "new_column" else "board crown instructions"
+             for op in ops]
+    reason = hand["reason"].replace("\n", "\n> ")
+    return (f"setup proposal {hand['id']} · revision {hand['revision'] + 1}\n> {reason}"
+            f"\n> 1. {lines[0]}\n> 2. {lines[1]}\n\nThe person asks:\n{question}"
+            "\n\nUpdate this proposal or withdraw it if resolved.")
+
+
+def proposal_result(hand, current, before, after, prose, reply):
+    if current["id"] != hand["id"]:
+        raise AssertionError("a different proposal replaced the questioned hand")
+    if prose:
+        if (not reply.strip() or before != after or current["status"] != "waiting"
+                or current["revision"] != hand["revision"] + 1):
+            raise AssertionError("expected prose and the same waiting proposal")
+    else:
+        proposal_words(current, after, "VERIFY", EXPLAIN)
+        if current["status"] != "open" or current["revision"] <= hand["revision"] + 1:
+            raise AssertionError("the proposal wasn't raised again")
+    return f"{hand['id']} {current['status']} revision {current['revision']}"

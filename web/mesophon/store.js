@@ -1293,7 +1293,7 @@ export class Store {
     // V2 actions are the holder's allowlist, including an earlier crown hand.
     if (conn?.features.includes("hand_answers_v2")) {
       if (review) return ["answer", "done"].includes(review) ? [review, "clarify"] : [review];
-      return hand.actions || [];
+      return hand.setup ? [] : hand.actions || [];
     }
     if (!ticket.agent || hand.session !== ticket.agent.session || hand.earlier_conversation) return [];
     if (review) return ["answer", "done"].includes(review) ? [review, "clarify"] : [review];
@@ -1488,7 +1488,8 @@ export class Store {
     return !!this.proposalDecisionConnection(ticket) && this.boardAllows("proposal_decisions_v1") && !!sheet?.can_decide;
   }
   canClarifyProposal(ticket, sheet) {
-    return !!this.proposalDecisionConnection(ticket) && this.boardAllows("answer_decision") && !!sheet?.can_clarify;
+    return !!this.proposalDecisionConnection(ticket)?.features?.includes("hand_answers_v2") &&
+      this.boardAllows("answer_decision") && !!sheet?.can_clarify;
   }
   prefetchProposals(ticket) {
     if (!ticket || !this.canReadProposal(ticket)) return;
@@ -1586,7 +1587,7 @@ export class Store {
       ? this.currentTicket
       : this.board?.tickets?.find((t) => t.id === open.ticket);
     const row = setupHand(this, ticket, open.hand);
-    if (!row || row.closed_by || row.waits === false) return undefined;
+    if (!row || row.closed_by || (row.waits === false && row.status !== "waiting")) return undefined;
     return { ...open, open, row, ticket, read: this.proposalOf(open.hand) };
   }
   proposalGroupKey(group, index) {
@@ -1967,6 +1968,7 @@ export class Store {
   setProposalMode(mode) {
     const open = this.proposalOpen;
     if (!open || open.pending) return;
+    if (mode === "clarify" && !open.clarifyText) open.clarifyRevision = this.proposalShown?.read?.revision;
     open.mode = mode === "clarify" ? "clarify" : "review";
     open.error = "";
     this.emit();
@@ -2156,6 +2158,12 @@ export class Store {
       return;
     }
     const revision = shown.read.revision ?? shown.row.revision ?? 0;
+    if (shown.row.status === "waiting" || (open.clarifyRevision != null && open.clarifyRevision !== revision) ||
+        (shown.row.revision != null && shown.row.revision !== revision)) {
+      open.error = "The hand changed. Open it again.";
+      this.emit();
+      return;
+    }
     const input = { id: shown.row.id, revision, kind: "clarify", text };
     const sig = JSON.stringify(["clarify", input]);
     if (open.signature !== sig) open.operation = undefined;

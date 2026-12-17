@@ -621,7 +621,7 @@ const CLOSED_WORDS = { answered: "answered", person: "lowered by you", agent: "w
 function Hand({ row, provider, store, ticket, target, rk }) {
   const hand = row.summary;
   const lowers = store.canLowerHand(ticket, hand);
-  const proposal = row.up && row.setup && row.id && ticket;
+  const proposal = (row.up || hand?.status === "waiting") && row.setup && row.id && ticket;
   const closed = row.closedBy && !handStatus[hand?.status] && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
   const id = row.id || (row.up ? "board" : undefined);
@@ -863,14 +863,15 @@ function SetupLines({ store, ticket, row }) {
   const sheet = store.proposalOf(row.id)?.sheet;
   const count = sheet?.count;
   const can = store.canReadProposal(ticket);
-  const decidable = !!store.proposalDecisionConnection(ticket) &&
+  const waiting = row.summary?.status === "waiting";
+  const decidable = !waiting && !!store.proposalDecisionConnection(ticket) &&
     store.boardAllows("proposal_decisions_v1") && sheet?.can_decide !== false;
   const skipped = sheet?.counts?.skipped ?? (sheet?.skipped?.length || 0);
   const head = count
     ? `${count} ${count === 1 ? "change" : "changes"} to this board's setup${decidable && skipped > 0 ? ` · ${skipped} skipped` : ""}`
     : "Changes to this board's setup";
   return html`<p class="chat-hand-setup">${head}</p>
-    <p class="chat-hand-setup">${decidable ? "Nothing changes until you approve." : "Nothing changes until you approve it on the board."}</p>
+    ${!waiting && html`<p class="chat-hand-setup">${decidable ? "Nothing changes until you approve." : "Nothing changes until you approve it on the board."}</p>`}
     <button type="button" class="chat-hand-lower chat-hand-see" disabled=${!can}
       onClick=${() => store.openProposal(ticket, row.id)}>${decidable ? "Review proposal" : can ? "See the changes" : "See it on the board"}</button>`;
 }

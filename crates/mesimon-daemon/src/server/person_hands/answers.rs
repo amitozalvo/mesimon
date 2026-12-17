@@ -192,10 +192,14 @@ impl Daemon {
             return if dest.conversation == h.conversation {
                 Some(dest)
             } else {
+                // An earlier setup hand's head can be synced without its body.
+                if is_change(h) {
+                    self.question_body(ticket, h).ok()?;
+                }
                 crown_recipient(&self.board, ticket, h)
             };
         }
-        if remote {
+        if remote && !is_change(h) {
             self.seat_remote_recipient(ticket, sid, &h.conversation)
         } else {
             None
@@ -268,7 +272,9 @@ impl Daemon {
             // the crown saw the question. Treat it as waiting only on this
             // private copy. The recipient, live crown and revision checks below
             // must all pass before the renewal or withdrawal is saved.
+            self.recognize_proposal_reply(ticket, h, &recipient);
             if h.status == "delivery_unknown"
+                && !is_change(h)
                 && h.ask.is_some()
                 && h.conversation != recipient.conversation
                 && h.responses.last().is_some_and(|r| {
@@ -544,14 +550,7 @@ impl Daemon {
                     match source {
                         AnswerSource::Decision(_) => self.paired_decision_eligible(ticket, h),
                         AnswerSource::Ordinary(_) => {
-                            // A proposal is approved or rejected whole
-                            // (T-1836): the refusal below says so.
-                            if is_change(h) {
-                                true
-                            } else {
-                                self.paired_hand_actions(ticket, h)
-                                    .contains(&answers[0].kind.as_str())
-                            }
+                            self.paired_hand_actions(ticket, h).contains(&answers[0].kind.as_str())
                         }
                         // The holder checked this exact input and previous operation on the writer.
                         AnswerSource::Reviewed(..) => true,
@@ -625,8 +624,10 @@ impl Daemon {
                 ("acknowledge", "notice") if a.text == "Acknowledge" && answers.len() == 1 => {
                     ack = Some(index)
                 }
-                ("clarify", k) if k == mesimon_core::proposal::KIND => {
-                    return error(super::super::proposals::WHOLE)
+                ("clarify", mesimon_core::proposal::KIND) if answers.len() == 1 => {
+                    if let Err(reason) = self.check_proposal_question(ticket, h) {
+                        return error(reason);
+                    }
                 }
                 ("clarify", _) if answers.len() == 1 => {}
                 ("answer", "question" | "step") => {}

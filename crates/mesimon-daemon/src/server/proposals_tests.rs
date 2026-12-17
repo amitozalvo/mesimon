@@ -390,8 +390,8 @@ fn a_proposal_renewed_since_it_was_shown_is_refused_e23() {
     assert!(b.d.board.column("QA").is_none());
 }
 
-/// T-1836: a proposal is approved or rejected whole. A skip, a question
-/// back and an Apply that leaves a change out are refused in words; an
+/// T-1836: a proposal is approved or rejected whole. A skip, an attached note on a question
+/// and an Apply that leaves a change out are refused in words; an
 /// older build's stored skips are ignored, and a renewal names what is new.
 #[test]
 fn a_proposal_is_decided_whole_and_an_older_files_skips_are_ignored_t1836() {
@@ -413,11 +413,11 @@ fn a_proposal_is_decided_whole_and_an_older_files_skips_are_ignored_t1836() {
             "cmd": "send_hand_answers",
             "ticket": b.crown,
             "operation": Uuid::new_v4(),
-            "answers": [{ "id": id, "revision": h.revision, "kind": "clarify", "text": "Why merge-only?" }],
+            "answers": [{ "id": id, "revision": h.revision, "kind": "clarify", "text": "Why merge-only?", "note": "Reject" }],
         }))
         .unwrap(),
     );
-    err(&clarify, "approved or rejected whole");
+    err(&clarify, "a note goes only");
     // A body an older build wrote with the person's skips in it.
     let path = files::path(&b.d.paths, &id).unwrap();
     let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -510,6 +510,8 @@ fn a_proposal_without_its_body_here_is_refused_e34() {
     std::fs::remove_file(files::path(&b.d.paths, &id).unwrap()).unwrap();
     err(&b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() }), "another computer");
     err(&b.reject(&id, 1, None), "another computer");
+    err(&b.question(&id), "another computer");
+    assert!(b.hand(&id).responses.is_empty());
     let r = b.local(Command::ApplyProposal {
         ticket: b.crown,
         hand: id,
@@ -588,33 +590,16 @@ fn a_symlinked_board_directory_refuses_the_docs_write_e5() {
 }
 
 impl Bed {
-    /// A question back about proposal `id` that a build before T-1836 took
-    /// (the command refuses one since), as it left the hand: the response
-    /// queued at the hand's revision, the revision moved on.
+    fn question(&mut self, id: &str) -> Value {
+        self.local(serde_json::from_value(json!({
+            "cmd":"send_hand_answers", "ticket":self.crown, "operation":Uuid::new_v4(),
+            "answers":[{"id":id,"revision":self.hand(id).revision,"kind":"clarify","text":"Why QA?"}]
+        })).unwrap())
+    }
+
     fn clarify(&mut self, id: &str) {
-        let hid = id.to_string();
-        self.d
-            .save_ticket_change(self.crown, |t| {
-                let h = t.open_hands.iter_mut().find(|h| h.id == hid).unwrap();
-                h.details.responses.push(HandResponse {
-                    paired: None,
-                    kind: "clarify".into(),
-                    text: "Why QA?".into(),
-                    operation: Uuid::new_v4(),
-                    revision: h.details.revision,
-                    recipient: None,
-                    position: 0,
-                    queued_ms: 0,
-                    frame: None,
-                    pane: None,
-                    note: None,
-                    wire_key: None,
-                    sent_ms: None,
-                });
-                h.details.revision += 1;
-                h.details.status = "queued".into();
-            })
-            .unwrap();
+        let r = self.question(id);
+        assert_eq!(r["resp"], "hand_receipt", "{r}");
     }
 
     /// The question reached the crown: the hand waits on it, as delivery
@@ -645,12 +630,9 @@ impl Bed {
     }
 }
 
-/// Review defect 1: a question back (one taken before T-1836) moves the
-/// hand's revision and not the body's. The proposal still reads and applies
-/// at the hand's revision, and nothing changes the body while the question
-/// is on its way.
+/// Only renewal restores decisions, even when the crown repeats the same changes.
 #[test]
-fn a_question_back_leaves_the_proposal_readable_and_appliable() {
+fn a_question_leaves_the_proposal_readable_but_locked_until_renewal() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     b.clarify(&id);
@@ -663,6 +645,25 @@ fn a_question_back_leaves_the_proposal_readable_and_appliable() {
     b.delivered(&id);
     let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
     assert_eq!(read["resp"], "proposal", "read while waiting: {read}");
+    err(&b.apply(&id, None), "waiting");
+    err(&b.question(&id), "ask changed");
+    let (_, sheet, _) = sheet_of(&mut b, &id);
+    assert!(!sheet.can_decide && !sheet.can_clarify);
+    let renewed = b.propose(qa());
+    assert_eq!(renewed["revision"], 3);
+    let stamp = b.stamp(&id);
+    let f = b.file(&id);
+    let old = b.local(Command::ApplyProposal {
+        ticket: b.crown,
+        hand: id.clone(),
+        revision: 2,
+        digest: f.proposal.digest(),
+        review_stamp: stamp,
+        keep: f.proposal.keys(),
+        note: None,
+        operation: Uuid::new_v4(),
+    });
+    err(&old, "changed since");
     let r = b.apply(&id, None);
     assert_eq!(r["resp"], "hand_receipt", "{r}");
     assert!(b.d.board.column("QA").is_some());
@@ -670,15 +671,124 @@ fn a_question_back_leaves_the_proposal_readable_and_appliable() {
     assert_eq!(last.text, "Approved: A QA lane. Applied all 2 changes.");
 }
 
-/// Review defect 1, Reject's half: rejected at the revision the question
-/// back left.
+#[test]
+fn cancel_only_the_undelivered_question_once() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+    let before = b.file(&id).proposal;
+    b.clarify(&id);
+    let op = b.hand(&id).responses[0].operation;
+    b.set_status(&id, "asker_unavailable");
+    for _ in 0..2 {
+        assert!(matches!(b.d.cancel_undelivered_answers(b.crown, op), Response::Ok));
+        let h = b.hand(&id);
+        assert_eq!((h.status.as_str(), h.revision), ("open", 3));
+        assert_eq!(h.operations[0].receipt.status, "cancelled");
+        assert_eq!(b.d.question_body(b.crown, &h).unwrap(), before);
+    }
+    assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+}
+
+#[test]
+fn only_the_crown_receiving_a_proposal_question_can_renew_or_withdraw_it() {
+    for cleared in [false, true] {
+        for unknown in [false, true] {
+            for withdraw in [false, true] {
+                let mut b = bed();
+                let id = b.propose(json!([
+                    {"column":"QA","add":{"after":"REVIEW"}},
+                    {"crown_doc":"board","text":"Check first.","base":"absent"}
+                ]))["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                b.d.save_ticket_change(b.crown, |t| t.open_hands[0].at_ms = 0).unwrap();
+                if cleared {
+                    b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+                }
+                b.clarify(&id);
+                let h = b.hand(&id);
+                let batch = b.d.batch(b.crown, h.responses[0].operation).unwrap();
+                let header = if cleared {
+                    format!("From a previous conversation · setup proposal {id} · revision 2\nRaised 1970-01-01 00:00:00 UTC\n> A QA lane\n> Why: Merged work waits for a check.")
+                } else {
+                    format!("setup proposal {id} · revision 2\n> A QA lane")
+                };
+                assert_eq!(batch.words,format!("{header}\n> 1. column QA after REVIEW\n> 2. board crown instructions\n\nThe person asks:\nWhy QA?\n\nUpdate this proposal or withdraw it if resolved."));
+                b.set_status(&id, if unknown { "delivery_unknown" } else { "waiting" });
+                let seen = b.d.setup_stamp();
+                if unknown {
+                    assert_eq!(
+                        b.propose_seen(qa(), Some(seen.clone()), Some(id.clone()))["resp"],
+                        "err"
+                    );
+                    b.d.save_ticket_change(b.crown, |t| {
+                        t.open_hands[0].details.responses[0].sent_ms = Some(1)
+                    })
+                    .unwrap();
+                }
+                let dest = b.d.board.sessions[0].claude_session_id;
+                b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+                assert_eq!(
+                    b.propose_seen(qa(), Some(seen.clone()), Some(id.clone()))["resp"],
+                    "err"
+                );
+                assert_eq!(b.question(&id)["resp"], "err");
+                b.d.board.sessions[0].claude_session_id = dest;
+                if withdraw {
+                    let r = val(b.d.handle_agent(
+                        b.session,
+                        Command::AgentHand {
+                            reason: "Resolved".into(),
+                            id: Some(id.clone()),
+                            edit: Box::new(person_hand::HandEdit {
+                                ask: None,
+                                revision: Some(2),
+                                operation: Some(Uuid::new_v4()),
+                            }),
+                        },
+                    ));
+                    assert_eq!(r["status"], "withdrawn", "{r}");
+                    assert!(b.d.board.ticket(b.crown).unwrap().open_hands.is_empty());
+                } else {
+                    let r = b.propose_seen(qa(), Some(seen), Some(id.clone()));
+                    assert_eq!(r["status"], "renewed", "{r}");
+                    assert_eq!(
+                        b.hand(&id).conversation,
+                        b.d.hand_recipient(b.session).unwrap().conversation
+                    );
+                    assert_eq!(b.hand(&id).history[0].conversation, h.conversation);
+                    assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_clear_does_not_redirect_approval_or_rejection() {
+    for approve in [true, false] {
+        let mut b = bed();
+        let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+        b.d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+        let r = if approve { b.apply(&id, None) } else { b.reject(&id, 1, None) };
+        assert_eq!(r["resp"], "hand_receipt", "{r}");
+        let h = b.hand(&id);
+        assert!(h.responses.last().unwrap().recipient.is_none());
+        assert_eq!(h.status, "asker_unavailable");
+    }
+}
+
+/// Reject also needs a renewed proposal.
 #[test]
 fn a_proposal_asked_about_can_still_be_rejected() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();
     b.clarify(&id);
     b.delivered(&id);
-    let r = b.reject(&id, 2, None);
+    err(&b.reject(&id, 2, None), "waiting");
+    assert_eq!(b.propose(qa())["revision"], 3);
+    let r = b.reject(&id, 3, None);
     assert_eq!(r["resp"], "hand_receipt", "{r}");
     assert_eq!(b.hand(&id).responses.last().unwrap().kind, "rejected");
 }
@@ -753,6 +863,8 @@ fn a_resent_question_back_counts_once() {
     assert_eq!((h.responses.len(), h.revision), (2, 2), "two copies, one question");
     let read = b.local(Command::ReadProposal { ticket: b.crown, hand: id.clone() });
     assert_eq!(read["resp"], "proposal", "{read}");
+    err(&b.apply(&id, None), "waiting");
+    assert_eq!(b.propose(qa())["revision"], 3);
     let r = b.apply(&id, None);
     assert_eq!(r["resp"], "hand_receipt", "{r}");
 }
@@ -810,8 +922,8 @@ fn a_phone_reads_the_proposal_as_plain_lines_t1836() {
     assert_eq!(sheet.blocked, None);
     assert!(sheet.can_decide);
     assert_eq!(sheet.keep, f.proposal.keys());
-    // Nothing to skip, read through, confirm twice or ask back.
-    assert!(!sheet.arms && !sheet.can_clarify && sheet.impacts.is_empty());
+    // Nothing to skip, read through, confirm twice.
+    assert!(!sheet.arms && sheet.can_clarify && sheet.impacts.is_empty());
     assert!(sheet.groups.iter().all(|g| !g.unread_diff && g.toggle.is_empty()));
     assert!(sheet
         .groups
@@ -1919,7 +2031,7 @@ fn paired_partial_undo_across_restart_replay_binding_revocation_and_two_proposal
 }
 
 #[test]
-fn post_commit_grant_revocation_preserves_outcome_and_a_paired_clarify_is_refused() {
+fn grant_revocation_preserves_outcome_but_reopens_a_question() {
     let enable_without_grant = |d: &mut Daemon| -> PairedHandOrigin {
         let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
         let dev = crate::team::device::DeviceFile::fresh("host".into(), relay);
@@ -1980,12 +2092,11 @@ fn post_commit_grant_revocation_preserves_outcome_and_a_paired_clarify_is_refuse
     b2.d.drain_hand_answers();
     assert_eq!(b2.hand(&id2).status, "delivery_unknown");
 
-    // 3. A paired `clarify` on a proposal is refused since T-1836 (approved or
-    // rejected whole): the hand stays open at its revision and still reads.
+    // Revoking a queued question returns the intact proposal to the person.
     let mut b3 = bed();
     let origin3 = enable_without_grant(&mut b3.d);
     let id3 = b3.propose(qa())["id"].as_str().unwrap().to_string();
-    let refused = val(b3.d.accept_hand_answers(
+    let queued = val(b3.d.accept_hand_answers(
         b3.crown,
         Uuid::new_v4(),
         vec![person_hand::AnswerInput {
@@ -1998,10 +2109,11 @@ fn post_commit_grant_revocation_preserves_outcome_and_a_paired_clarify_is_refuse
         person_hands::answers::AnswerSource::Reviewed(origin3, "[\"clarify\"]"),
         |d, hands| d.save_person_hands(b3.crown, hands),
     ));
-    err(&refused, "approved or rejected whole");
-    assert_eq!((b3.hand(&id3).status.as_str(), b3.hand(&id3).revision), ("open", 1));
+    assert_eq!(queued["resp"], "hand_receipt", "{queued}");
+    b3.d.drain_hand_answers();
+    assert_eq!((b3.hand(&id3).status.as_str(), b3.hand(&id3).revision), ("open", 3));
     let (rev3, sheet3, _) = sheet_of(&mut b3, &id3);
-    assert_eq!(rev3, 1);
+    assert_eq!(rev3, 3);
     assert_eq!(sheet3.count, 2);
 }
 

@@ -1373,12 +1373,10 @@ pub fn tools() -> Vec<Value> {
         // `get_ticket full` and in `help` (`CHANGE_SHAPES`), not here.
         json!({
             "name": "propose_change",
-            "description": "Proposes setup (crown only, if the \
-                            board lets it: Crown proposes setup): crown instructions, tiers, columns and their settings, or a new tag (name and group). \
-                            Opens a hand on this session's ticket and writes nothing: the person \
-                            approves or rejects it whole, with an optional note; only approval \
-                            changes the board. A target changed since blocks approval. \
-                            The answer says approved or rejected.",
+            "description": "Proposes setup (crown only, if the board lets it: Crown proposes setup): \
+                            crown rules, tiers, columns, settings or a new tag. Opens a hand and writes nothing. \
+                            The person approves or rejects it whole, with an optional note; only approval changes the board. \
+                            Changed targets block approval. A question waits for replacement by id (even unchanged) or withdrawal with lower_hand.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4150,7 +4148,7 @@ mod tests {
             "writes nothing",
             "approves or rejects it whole, with an optional note",
             "only approval changes the board",
-            "approved or rejected",
+            "A question waits for replacement by id (even unchanged) or withdrawal with lower_hand",
         ] {
             assert!(description.contains(words), "propose_change says {words:?}");
         }

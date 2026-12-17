@@ -7560,7 +7560,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
         if (handId === "p2") {
           return {
             reason: st.reason, why: st.why, count: 1, digest: st.digest, keep: ["doc:board:2"],
-            review_stamp: "stamp-p2", can_decide: true, can_clarify: false, arms: false,
+            review_stamp: "stamp-p2", can_decide: true, can_clarify: true, arms: false,
             counts: { applied: 1, skipped: 0, held: 0, refused: 0 }, impacts: [], proposed_docs: ["crown:board"],
             lines: [{ what: "claude's rules for this board", after: "CROWN.md ∙ 1 line added",
               state: "changed since claude asked: now 120 B", changed: true,
@@ -7572,7 +7572,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
         const keep = ["tag:2:QA", "col:QA", "set:QA:auto_merge", "set:REVIEW:on_merged", "doc:board", "doc:global"];
         return {
           reason: st.reason, why: st.why, count: 6, digest: st.digest, keep,
-          review_stamp: `stamp-p1-r${st.revision}`, can_decide: true, can_clarify: false, arms: false,
+          review_stamp: `stamp-p1-r${st.revision}`, can_decide: true, can_clarify: true, arms: false,
           counts: { applied: 6, skipped: 0, held: 0, refused: 0 }, impacts: [],
           proposed_docs: ["crown:board", "crown:global"],
           lines: [
@@ -7609,6 +7609,13 @@ async function proposalFlow(browser, engineName, size, viewport) {
       t.notes = (fixture.notes[t.id] || []).length + fixture.crownDocs[t.id].length;
       t.noted = `crown-${Date.now()}`;
 
+      fixture.questionState = (status, revision) => {
+        stateByHand.p2.revision = revision;
+        Object.assign(t.person_hands.find(h => h.id === "p2"), {
+          status, revision, waits:status === "open", option:status === "waiting" ? "Why this rule?" : undefined,
+        });
+        fixture.update();
+      };
       fixture.handleProposalOp = (req, answer) => {
         if (req.op === "proposal") {
           const sheet = buildSheet(req.hand);
@@ -7761,7 +7768,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
       "claude's rules for this board", "After approving, QA merges branches", "This changes every board on this machine."]) {
       assert(text.includes(w), `${w}: ${text}`);
     }
-    for (const w of ["Skip", "Keep", "Read diff", "Clarify", "Confirm", "kept", "+ Note"]) {
+    for (const w of ["Skip", "Keep", "Read diff", "Confirm", "kept", "+ Note"]) {
       assert.equal(await sheet.getByRole("button", { name: w }).count(), 0, w);
     }
     assert.match(await sheet.locator(".proposal-sub").innerText(), /^claude · 6 changes$/);
@@ -7868,6 +7875,26 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert(await sheet.getByRole("button", { name: "Approve", exact: true }).isDisabled());
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-blocked.png`) });
     await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
+    const clarify = sheet.getByRole("button", { name: "Clarify…", exact: true });
+    await clarify.click();
+    await sheet.getByLabel("Ask claude").fill("Why this rule?");
+    await sheet.getByRole("button", { name: "Back", exact: true }).click();
+    assert.equal(await sheet.locator("input").inputValue(), "Covered by first lane");
+    await clarify.click();
+    await sheet.getByRole("button", { name: "Send question" }).click();
+    await until(page, () => !document.querySelector("#proposal-sheet[open]"));
+    assert.deepEqual(await page.evaluate(() => fixture.handWrites.at(-1).input),
+      {id:"p2",revision:1,kind:"clarify",text:"Why this rule?"});
+    await page.evaluate(() => fixture.questionState("waiting", 2));
+    await row2.getByText("Waiting for claude", {exact:true}).waitFor();
+    assert.match(await row2.innerText(), /Why this rule/);
+    await row2.getByRole("button", {name:"See the changes"}).click();
+    await sheet.waitFor();
+    assert.equal(await sheet.getByRole("button", {name:/Approve|Reject|Clarify/}).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => fixture.questionState("open", 3));
+    await row2.getByRole("button", {name:"Review proposal"}).click();
+    await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
     await sheet.getByRole("button", { name: "Reject", exact: true }).click();
     await until(page, () => !document.querySelector("#proposal-sheet[open]"));
     const rejectReq = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "reject_proposal"));
@@ -7955,7 +7982,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     for (const w of ["New column QA ∙ after REVIEW", "Auto merge", "off → auto-merge", "skipped on the board", "Board CROWN.md ∙ +2000 lines"]) {
       assert(older.includes(w), `${w}: ${older}`);
     }
-    for (const w of ["Skip", "Keep", "Read diff", "Clarify", "Confirm"]) {
+    for (const w of ["Skip", "Keep", "Read diff", "Confirm"]) {
       assert.equal(await sheet.getByRole("button", { name: w }).count(), 0, w);
     }
     assert.match(await sheet.locator(".proposal-blocked").innerText(), /skipped on the board/);

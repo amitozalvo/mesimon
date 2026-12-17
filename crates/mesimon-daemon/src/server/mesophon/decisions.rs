@@ -222,7 +222,14 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
     ) -> &'static [&'static str] {
-        if is_change(h) || self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
+        if is_change(h) {
+            return if h.status == "open" && self.check_proposal_question(ticket, h).is_ok() {
+                &["clarify"]
+            } else {
+                &[]
+            };
+        }
+        if self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
             return &[];
         }
         if self.paired_hand_asker(ticket, h).is_none() {

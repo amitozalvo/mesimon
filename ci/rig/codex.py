@@ -26,32 +26,32 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop",
-            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
+            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3, "hand-shared": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
+         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
          **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-clear", "crown-compact", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
+         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
 WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
-            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300}
+            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000}
+               "crown-hand-stop": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -1710,6 +1710,48 @@ def adapter(base):
             if problems:
                 raise AssertionError("; ".join(problems))
             self.mark(assertion="the crown proposed the lane and nothing was written", passed=True)
+
+        def crown_question(self):
+            import person_hands as ph
+            def setup():
+                return {name: hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+                        for name in ("CROWN.md", "columns.toml", "tiers.toml")
+                        for path in [self.repo / ".mesimon" / name]}
+
+            self.crown_seat()
+            files = setup()
+            self.ask(self.crown_sid, ph.PROPOSAL_ASK)
+            self.until("the crown proposes QA", lambda b:
+                       (self.crown_turn_on(b, ph.PROPOSAL_ASK) or (None, False))[1])
+            for question, name in [(ph.RENAME, "QA"), (ph.EXPLAIN, "VERIFY")]:
+                board = self.client.board()
+                hand = ph.proposal_hand(next(t for t in board["tickets"] if t["id"] == self.crown))
+                before = self.request("read_proposal", ticket=self.crown, hand=hand["id"])["proposal"]
+                expected = ph.proposal_words(hand, before, name, question)
+                self.reserve_turn()
+                self.calls += 1
+                receipt = self.request("send_hand_answers", ticket=self.crown, operation=str(uuid.uuid4()),
+                                       answers=[dict(id=hand["id"], revision=hand["revision"],
+                                                     kind="clarify", text=question)])
+                self.until("the crown answers the question", lambda b:
+                           (self.crown_turn_on(b, question) or (None, False))[1])
+                board = self.client.board()
+                rows = self.crown_rows(board)
+                models = {r["payload"].get("model") for r in rows if r.get("type") == "turn_context"}
+                turn = _fenced_turn(rows, lambda words: words == expected)
+                if turn is None or models != {self.args.model}:
+                    raise AssertionError(f"expected one exact delivery on {self.args.model}, got "
+                                         f"{models} {user_turns(rows)[-1:]}")
+                current = ph.proposal_hand(next(t for t in board["tickets"] if t["id"] == self.crown))
+                after = self.request("read_proposal", ticket=self.crown, hand=hand["id"])["proposal"]
+                reply = _final_reply(turn)
+                self.manifest.setdefault("proposal_questions", []).append(dict(
+                    prompt=expected, receipt=receipt, before=before, after=after, reply=reply,
+                    calls=tool_calls(turn), files_before=files, files_after=setup()))
+                if setup() != files or any(c["name"] in ("QA", "VERIFY") for c in board["columns"]):
+                    raise AssertionError("setup changed before approval")
+                detail = ph.proposal_result(hand, current, before, after, question == ph.EXPLAIN, reply)
+                self.mark(assertion=f"{self.args.model} exact question, {detail}", passed=True)
 
         def crown_projection(self):
             label = uuid.uuid4().hex[:12]

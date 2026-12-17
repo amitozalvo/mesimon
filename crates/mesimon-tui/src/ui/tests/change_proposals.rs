@@ -181,11 +181,11 @@ fn the_narrow_frames() {
     golden_of("n2", &p);
     assert!(cursor_row(&p).contains("New column QA"), "opens on the first change: {}", p.text());
     let foot = footer(&p);
-    for w in ["↑↓ move", "esc close"] {
+    for w in ["↑↓ move", "shift+enter ask agent", "esc close"] {
         assert!(foot.contains(w), "{w}: {foot}");
     }
     // A note is written beside an answer, so a change offers none.
-    for w in ["enter", "space", "skip", "shift+enter", "alt+enter", "edit", "n note"] {
+    for w in ["∙ enter ", "space", "skip", "edit", "n note"] {
         assert!(!foot.contains(w), "{w}: {foot}");
     }
     // Enter on a change does nothing: a habitual Enter never approves.
@@ -377,7 +377,7 @@ fn a_moved_target_blocks_approve_and_says_why() {
     assert!(text.contains("changed since claude asked"), "{text}");
     assert!(text.contains("The board changed since claude proposed this."), "{text}");
     cursor_to(&mut page, "Approve");
-    assert!(!footer(&page).contains("enter"), "Approve is off: {}", footer(&page));
+    assert!(!footer(&page).contains("enter approve"), "Approve is off: {}", footer(&page));
     page.enter();
     page.untouched();
     page.press(KeyCode::Down);
@@ -512,17 +512,69 @@ fn a_reject_note_never_slides_onto_approve() {
     assert_eq!(r[0]["note"], json!("Not this week: QA lane after the release."));
 }
 
-/// Space, `e`, Shift+Enter and digits do nothing: nothing is skipped,
-/// edited, asked or applied (T-1836).
 #[test]
-fn nothing_skips_edits_or_asks() {
+fn ask_from_a_proposal_without_sending_the_rejection_note() {
+    for (size, mods) in [((80, 24), KeyModifiers::SHIFT), ((120, 40), KeyModifiers::ALT)] {
+        let (mut p, _) = qa_page(size);
+        p.enter();
+        assert!(footer(&p).contains("ask agent"), "{}", p.text());
+        p.key(KeyCode::Enter, mods);
+        assert!(p.text().contains("Ask claude"), "{}", p.text());
+        p.typed("Why QA?");
+        p.press(KeyCode::Esc);
+        for _ in 0..12 {
+            p.press(KeyCode::Down);
+        }
+        p.press(KeyCode::Char('n'));
+        p.typed("Not yet");
+        p.key(KeyCode::Enter, mods);
+        assert!(p.text().contains("Note ❯ Not yet"), "{}", p.text());
+        p.enter();
+        p.key(KeyCode::Enter, mods);
+        assert!(p.text().contains("Why QA?"), "{}", p.text());
+        p.press(KeyCode::Esc);
+        assert!(p.text().contains("Reject  Note “Not yet”"), "{}", p.text());
+        p.key(KeyCode::Enter, mods);
+        p.enter();
+        let sent = sent_of(&p, "send_hand_answers");
+        assert_eq!(sent.len(), 1, "{:?}", p.writes());
+        let a = &sent[0]["answers"][0];
+        assert_eq!(a["kind"], "clarify");
+        assert_eq!(a["text"], "Why QA?");
+        assert!(a["note"].is_null());
+        assert!(
+            sent_of(&p, "apply_proposal").is_empty() && sent_of(&p, "reject_proposal").is_empty()
+        );
+    }
+}
+
+#[test]
+fn waiting_proposal_is_readable_without_decision_or_repeat_question() {
+    let (mut page, _) = qa_page((80, 24));
+    let mut b = (*page.app.board).clone();
+    b.ticket_mut(ulid_n(3)).unwrap().open_hands[0].details.status = "waiting".into();
+    page.refresh(b);
+    assert!(page.text().contains("waiting for claude"), "{}", page.text());
+    page.enter();
+    assert!(page.text().contains("New column QA"), "{}", page.text());
+    for _ in 0..12 {
+        page.press(KeyCode::Down);
+    }
+    page.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    assert!(!page.text().contains("Ask claude"));
+    assert!(!page.text().contains("Reject"));
+    assert!(!footer(&page).contains("ask agent"));
+    page.enter();
+    page.untouched();
+}
+
+#[test]
+fn nothing_skips_or_edits() {
     let (mut p, _) = qa_page((80, 24));
     p.enter();
     for _ in 0..12 {
         p.press(KeyCode::Char(' '));
         p.press(KeyCode::Char('e'));
-        p.key(KeyCode::Enter, KeyModifiers::SHIFT);
-        p.key(KeyCode::Enter, KeyModifiers::ALT);
         p.press(KeyCode::Char('1'));
         assert!(!matches!(p.app.mode, crate::app::Mode::Editor(_)), "{}", p.text());
         assert!(!p.text().contains("Ask claude ❯"), "{}", p.text());

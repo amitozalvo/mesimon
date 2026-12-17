@@ -28,6 +28,7 @@ pub(crate) enum Item {
 pub(crate) struct ChangeSheet {
     /// The body as read.
     pub proposal: Proposal,
+    pub read_only: bool,
     /// What the screen showed: Approve names it.
     pub digest: String,
     /// The changes the crown's renewal added.
@@ -57,7 +58,9 @@ impl ChangeSheet {
     pub fn items(&self) -> Vec<Item> {
         let mut out: Vec<Item> =
             (0..self.lines.len()).filter(|k| !self.lines[*k].indent).map(Item::Line).collect();
-        out.extend([Item::Apply, Item::Reject]);
+        if !self.read_only {
+            out.extend([Item::Apply, Item::Reject]);
+        }
         out
     }
 
@@ -98,7 +101,7 @@ impl App {
             && s.closed.is_none()
             && s.revision == h.revision
             && !Self::recovery(h)
-            && Self::answerable(h)
+            && (Self::answerable(h) || h.waiting())
             && s.step == super::hand_answers::Step::Choose
     }
 
@@ -112,6 +115,7 @@ impl App {
     ) -> ChangeSheet {
         let mut c = ChangeSheet {
             proposal: p.clone(),
+            read_only: false,
             digest: p.digest(),
             new: new.to_vec(),
             lines: Vec::new(),
@@ -197,7 +201,8 @@ impl App {
         else {
             return;
         };
-        let sheet = self.change_sheet(&p, &new, revision, who);
+        let mut sheet = self.change_sheet(&p, &new, revision, who);
+        sheet.read_only = h.waiting();
         if let Some(s) = self.answers.sheet.as_mut() {
             s.change = Some(sheet);
             s.cursor = 0;
@@ -395,6 +400,9 @@ impl App {
             KeyCode::PageUp => moved(self, false, page),
             KeyCode::Char('d') if mods == KeyModifiers::CONTROL => moved(self, true, page),
             KeyCode::Char('u') if mods == KeyModifiers::CONTROL => moved(self, false, page),
+            KeyCode::Enter if mods == KeyModifiers::SHIFT || mods == KeyModifiers::ALT => {
+                self.open_clarify(&h, super::hand_answers::Back::Choose);
+            }
             KeyCode::Enter if mods.is_empty() => self.change_enter(&s, &h)?,
             KeyCode::Char('n') if mods.is_empty() => self.change_note_edit(),
             _ => {}
@@ -430,10 +438,10 @@ impl App {
     }
 
     /// The footer's keys for the open proposal.
-    pub(crate) fn change_ctx(&self, s: &Sheet, _h: &OpenHand, c: &mut Ctx) {
+    pub(crate) fn change_ctx(&self, s: &Sheet, h: &OpenHand, c: &mut Ctx) {
         c.change_enter = self.change_enter_word(s);
         c.answer_notes = s.note_edit.is_none() && Self::change_notes_here(s);
-        c.answer_clarifiable = false;
+        c.answer_clarifiable = self.clarifiable(h);
         c.answer_choices = 0;
     }
 }

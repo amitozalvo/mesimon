@@ -1900,6 +1900,8 @@ class Rig:
         self.branch = None
         # The rig's seams on every start of its daemon (`--flags-off`).
         self.seams = {"MESIMON_RIG_NO_FLAGS": "1"} if getattr(args, "flags_off", False) else {}
+        if os.getenv("MESIMON_CLAUDE_ROAD") == "hooks":
+            self.seams["MESIMON_CLAUDE_ROAD"] = "hooks"
         if getattr(args, "record", False):
             self.seams["MESIMON_RECORD_TRACE"] = os.path.join(self.out, "trace.jsonl")
         self.phone = None
@@ -3068,6 +3070,53 @@ Reply with the single word ready and end your turn."""
             if not self.wait_for("the second hand-case turn to finish", ended, STEP_TIMEOUT, self.watch):
                 record["failures"].append("the second prompt never completed on the original seat")
                 return False
+            return True
+        if what == "proposal_question":
+            board = self.board()
+            rec = self.agent_of(board, self.crown)
+            h = person_hands.proposal_hand(self.ticket(board, self.crown))
+            read = {"cmd": "read_proposal", "ticket": self.crown, "hand": h["id"]}
+            before = self.wire.request(read)["proposal"]
+            prose = step.get("prose", False)
+            question = person_hands.EXPLAIN if prose else person_hands.RENAME
+            expected = person_hands.proposal_words(h, before, "QA", question)
+            sent = int(time.time() * 1000)
+            reply = self.wire.request({"cmd": "send_hand_answers", "ticket": self.crown,
+                                       "operation": str(uuid.uuid4()), "answers": [{
+                                           "id": h["id"], "revision": h["revision"],
+                                           "kind": "clarify", "text": question}]})
+            if reply.get("resp") != "hand_receipt" or not self.wait_for(
+                    "the crown answers the proposal question", lambda: self.crown_settled(after_ms=sent),
+                    STEP_TIMEOUT, self.watch):
+                record["failures"].append(f"proposal question failed: {reply}")
+                return False
+            seat = self.agent_of(self.board(), self.crown)
+            rows = transcript(seat)
+            starts = [i for i, row in enumerate(rows) for prompt in user_prompts([row])
+                      if prompt == expected or re.fullmatch(
+                          r'<pasted_content[^>]*>\n' + re.escape(expected) + r'\n</pasted_content[^>]*>', prompt)]
+            turn = rows[starts[0] + 1:] if len(starts) == 1 else []
+            edits = [inp.get("id") for name, inp in tool_inputs(turn)
+                     if (name or "").endswith("__propose_change")]
+            after = self.wire.request(read).get("proposal")
+            board = self.board()
+            current = person_hands.proposal_hand(self.ticket(board, self.crown))
+            reply_text = last_reply(turn)
+            with open(os.path.join(self.out, test["id"] + "-question.json"), "w") as evidence:
+                json.dump(dict(prompt=expected, receipt=reply, before=before, after=after,
+                               model=model_of(turn), calls=list(tool_inputs(turn)), reply=reply_text,
+                               current=current), evidence, indent=2)
+            try:
+                detail = person_hands.proposal_result(h, current, before, after, prose, reply_text)
+            except AssertionError as error:
+                record["failures"].append(str(error))
+                return False
+            ok = (edits == ([] if prose else [h["id"]]) and len(starts) == 1 and not user_prompts(turn)
+                  and not any(c["name"] in ("QA", "VERIFY") for c in board["columns"])
+                  and seat["id"] == rec["id"] and (model_of(turn) or "").startswith("claude-opus")
+                  and (seat.get("road", "hooks") == "hooks" or "MESIMON_CLAUDE_ROAD" not in self.seams))
+            record["proposal_question"] = (ok, f"{detail} on {seat.get('road', 'hooks')} {model_of(turn)}, "
+                                            f"{len(starts)} exact prompts, edits {edits}")
             return True
         if what == "old_crown_hand":
             board = self.board()
@@ -4929,6 +4978,8 @@ Reply with the single word ready and end your turn."""
             # the crown's side alone.
             if rec is None and name not in AGENTLESS_CHECKS:
                 check(c, False, "no agent record on the ticket")
+            elif name == "proposal_question":
+                check(c, *record.get("proposal_question", (False, "no question")))
             elif name == "old_crown_hand":
                 check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
                                                    self.ticket(board, self.crown)))
@@ -6093,7 +6144,8 @@ Reply with the single word ready and end your turn."""
         if lay_only:
             say("\nlaid; nothing started. Run again without --lay to run the tests.")
             return
-        self.wait_claude_road()
+        if "MESIMON_CLAUDE_ROAD" not in self.seams:
+            self.wait_claude_road()
         self.crown_model = None
         if any(not test.get("uncrowned") for test in tests):
             self.start_crown()

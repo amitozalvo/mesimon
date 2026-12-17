@@ -390,6 +390,9 @@ impl App {
         if !mesimon_core::person_hand::is_change(h) {
             return None;
         }
+        if h.waiting() {
+            return Some("waiting".into());
+        }
         if let Some(done) = answered(h) {
             return Some(done);
         }

@@ -391,13 +391,16 @@ impl App {
     /// Whether the person can ask the hand's agent about it (T-1633): an
     /// ask that takes an answer, or a hand of words alone whose raising
     /// conversation the board knows.
-    /// A crown's proposal is never asked back (T-1836): a note on Reject is
-    /// the question, and the daemon refuses a clarify on it.
+    /// Only an unfolded, current proposal takes the question gesture.
     pub(crate) fn clarifiable(&self, h: &OpenHand) -> bool {
+        if mesimon_core::person_hand::is_change(h) {
+            return h.status == "open"
+                && self.answers.sheet.as_ref().is_some_and(|s| {
+                    s.id == h.id && s.note_edit.is_none() && Self::change_live(s, h)
+                });
+        }
         self.ticket_page().is_some_and(|t| h.can_ask_again(&self.board, t))
-            || Self::answerable(h)
-                && !mesimon_core::person_hand::is_change(h)
-                && (h.ask.is_some() || !h.conversation.is_empty())
+            || Self::answerable(h) && (h.ask.is_some() || !h.conversation.is_empty())
     }
 
     /// A hand in a state the open hand recovers: delivery unknown, its
@@ -704,8 +707,12 @@ impl App {
             s.pictures = d.pictures;
             s.field = d.field;
             s.clarify = d.clarify;
-            s.note = d.note;
-            s.note_on = d.note_on;
+            if d.revision == h.revision || !mesimon_core::person_hand::is_change(h) {
+                s.note = d.note;
+                s.note_on = d.note_on;
+            } else {
+                s.pictures.note.clear();
+            }
             if d.revision == h.revision {
                 s.cursor = d.cursor;
                 s.change = d.change;
@@ -731,6 +738,7 @@ impl App {
                 self.proposal_body(ticket, &h.id).map(|(p, n)| (p.clone(), n.to_vec()))
             {
                 let mut sheet = self.change_sheet(&p, &new, h.revision, self.asker_word(h));
+                sheet.read_only = h.waiting();
                 if let Some(k) = kept {
                     sheet.shown = k.shown;
                 }
@@ -1072,7 +1080,10 @@ impl App {
         let Some(h) = self.open_hand(&id).cloned() else { return Ok(false) };
         match code {
             KeyCode::Enter if mods.is_empty() => {
-                if !(Self::answerable(&h) || Self::recovery(&h)) {
+                if !(Self::answerable(&h)
+                    || Self::recovery(&h)
+                    || (h.waiting() && super::proposals::live(&h)))
+                {
                     return Ok(true);
                 }
                 // Another computer's proposal opens nothing here (N9).

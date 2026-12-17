@@ -714,8 +714,12 @@ per change in the words of the dialog that sets it (a new column's settings inde
 a setting as `before → after`), a `CROWN.md` change as its diff under its line (a diff longer
 than eight lines opens on Enter), then one sentence for what the board will do without asking
 you once approved (merging, moving tickets), then Approve and Reject. The cursor opens on the
-first change, where Enter does nothing, so Approve is always pressed on purpose. `n` writes a
-note from any row; it goes with whichever answer you choose. A line whose target changed since
+first change, where Enter does nothing, so Approve is always pressed on purpose. On Approve or
+Reject, `n` attaches a note to that answer. To discuss the proposal, press Shift+Enter
+(Alt+Enter where shown) on the open sheet or tap Clarify… in Mesophon. The crown receives
+your question with the proposal quoted. You can still read it. Decisions and further questions
+wait until the crown proposes the same changes again or revises them. The crown can also
+withdraw the proposal. A line whose target changed since
 says what is there now, and Approve says why it is off. A proposal whose body is on another of
 your computers is drawn faded, counts in no needs-you there, and says to answer it where it was
 proposed.

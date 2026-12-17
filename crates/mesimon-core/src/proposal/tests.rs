@@ -1339,7 +1339,7 @@ fn a_question_back_taken_before_t1836_still_reaches_the_crown_as_a_proposals() {
     assert!(person_hand::is_change(&hand));
     assert_eq!(
         person_hand::compose_answer(&hand, &clarify),
-        "setup proposal 01HAND\n> Set up a QA lane before DONE\n\nThe person asks:\nCan QA pull from REVIEW instead?\n\nUpdate this proposal or withdraw it if resolved."
+        "setup proposal 01HAND · revision 2\n> Set up a QA lane before DONE\n\nThe person asks:\nCan QA pull from REVIEW instead?\n\nUpdate this proposal or withdraw it if resolved."
     );
     // An ordinary ask keeps its own tail.
     let mut ask = hand.clone();
@@ -1845,11 +1845,11 @@ fn a_question_back_on_an_earlier_revision_quotes_that_revisions_reason() {
     };
     assert_eq!(
         person_hand::compose_answer(&hand, &about(1)),
-        "setup proposal 01HAND\n> Set up a QA lane\n\nThe person asks:\nWhy two columns?\n\nUpdate this proposal or withdraw it if resolved."
+        "setup proposal 01HAND · revision 1\n> Set up a QA lane\n\nThe person asks:\nWhy two columns?\n\nUpdate this proposal or withdraw it if resolved."
     );
     assert_eq!(
         person_hand::compose_answer(&hand, &about(2)),
-        "setup proposal 01HAND\n> Set up a VERIFY lane\n\nThe person asks:\nWhy two columns?\n\nUpdate this proposal or withdraw it if resolved."
+        "setup proposal 01HAND · revision 2\n> Set up a VERIFY lane\n\nThe person asks:\nWhy two columns?\n\nUpdate this proposal or withdraw it if resolved."
     );
 }
 

@@ -63585,3 +63585,33 @@ measures the entire prefix at each grapheme boundary. A parsed prompt
 ending in Lam-Alef at cell 137 keeps both letters inside the closed box.
 The separate question of a wide glyph straddling the slot remains
 unverified on a live Claude pane. Footer padding is unchanged.
+## Ask about an open setup proposal (T-1863, 2026-12-17)
+
+**Reversal of T-1836’s Clarify removal.** A rejection note discarded the
+proposal the person wanted to discuss. On the open sheet Shift+Enter or
+Alt+Enter uses the ordinary question editor. Mesophon uses Clarify… at
+both widths. A decision note stays bound to its decision. Approve and
+Reject still cover the whole proposal. Skips, keep ticks, partial application
+and direct editing stay removed.
+
+The person chose to wait for the crown. Both clients can read the waiting
+proposal. The writer refuses another question and both decisions until the
+crown renews the same ID, changed or unchanged, or withdraws it. Prose
+alone leaves it waiting. Only a fresh renewal can be approved. Asking uses
+`AnswerHand` and the same holder, asker and body checks on both clients.
+Cancelling an undelivered question on the board used to close the proposal.
+It now reopens it once, retaining the body and recording cancellation.
+
+The holding daemon reads the proposal. T-1868’s formatter quotes its reason
+and numbered changes and keeps `CHANGE_CLARIFY_TAIL`. Like other typed
+questions it gives the current revision. `propose_change` takes the ID alone
+for renewal, but `lower_hand` needs that revision to withdraw. A response’s
+revision plus one can be stale after a revoked resend. After a clear, only
+the addressed crown can answer for the earlier conversation. If delivery
+confirmation was lost, a reply by ID requires evidence of dispatch to that
+recipient. Approval and rejection receipts still belong to their original
+conversation.
+
+The Opus PC5 run renewed the original ID at revision 3, changing QA to
+VERIFY in both the proposed column and the rule without writing setup.
+The hooks end-to-end test withdraws after a clear with the delivered revision.

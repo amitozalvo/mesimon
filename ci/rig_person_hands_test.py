@@ -27,6 +27,27 @@ CLOSED = {"id": "ticket", "closed_hands": [{**ORIGINAL, "closed_ms": 2000, "clos
 FOLLOWUP = {"id": "ticket", "open_hands": [ORIGINAL, SECOND]}
 
 
+class ProposalQuestion(unittest.TestCase):
+    def test_renewal_needs_the_same_hand_and_both_changes(self):
+        h = dict(ORIGINAL, revision=1)
+        current = dict(h, status="open", revision=3)
+        def body(name, rule):
+            return {"changes": [{"op": {"op": "new_column", "name": name}},
+                                {"op": {"op": "crown_doc", "scope": "board", "text": rule}}]}
+        before = body("QA", "Hold in QA")
+        after = body("VERIFY", "Hold in VERIFY")
+        hands.proposal_result(h, current, before, after, False, "")
+        for row, proposal in [(dict(current, id="other"), after), (current, before),
+                              (dict(current, revision=2), after), (current, body("VERIFY", "Hold in QA"))]:
+            with self.assertRaises(AssertionError):
+                hands.proposal_result(h, row, before, proposal, False, "")
+        waiting = dict(h, status="waiting", revision=2)
+        hands.proposal_result(h, waiting, before, before, True, "Explanation")
+        for row, proposal, reply in [(current, after, "Explanation"), (waiting, before, "")]:
+            with self.assertRaises(AssertionError):
+                hands.proposal_result(h, row, before, proposal, True, reply)
+
+
 def fixture(provider, case):
     path = HERE / "rig/fixtures/person-hands" / f"{provider}-{case}.jsonl"
     return [json.loads(line) for line in path.read_text().splitlines()]

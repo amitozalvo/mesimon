@@ -13,7 +13,7 @@ pub(in crate::server) struct Batch {
     operation: Uuid,
     dest: Recipient,
     redirected: bool,
-    words: String,
+    pub(in crate::server) words: String,
     unsafe_input: bool,
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
@@ -70,6 +70,15 @@ impl Daemon {
             })
             .collect();
         let (_, first) = members.iter().min_by_key(|(_, r)| r.position)?;
+        // Proposal questions are singletons. Resolve the body on the holder
+        // for both the actual submission and its exact delivery evidence.
+        let words = match members.as_slice() {
+            [(h, r)] if mesimon_core::person_hand::is_change(h) && r.kind == "clarify" => {
+                let p = self.question_body(ticket, h).ok()?;
+                mesimon_core::person_hand::compose_with_proposal(h, r, Some(&p))
+            }
+            _ => mesimon_core::person_hand::compose_batch(members.iter().copied()),
+        };
         Some(Batch {
             ticket,
             operation,
@@ -79,7 +88,7 @@ impl Daemon {
             origin: first.paired.clone(),
             // Headers must not hide provider commands queued by older writers.
             unsafe_input: members.iter().any(|(_, r)| super::answers::command_input(&r.text)),
-            words: mesimon_core::person_hand::compose_batch(members),
+            words,
         })
     }
 
@@ -850,6 +859,29 @@ impl Daemon {
             } else {
                 super::answers::error("undelivered answers unavailable")
             };
+        }
+        if let [i] = members.as_slice() {
+            let h = &mut hands.open_hands[*i];
+            if crate::server::proposals::live(h)
+                && h.responses.last().is_some_and(|r| r.kind == "clarify")
+            {
+                if let Some(op) = h.details.operations.iter_mut().find(|o| o.operation == operation)
+                {
+                    if op.receipt.status == "cancelled" {
+                        return Response::Ok;
+                    }
+                    if h.details.status == "asker_unavailable" {
+                        h.details.revision += 1;
+                        h.details.status = "open".into();
+                        op.receipt.status = "cancelled".into();
+                        op.receipt.revision = h.details.revision;
+                        return match self.save_person_hands(ticket, hands) {
+                            Ok(()) => Response::Ok,
+                            Err(e) => super::answers::error(e),
+                        };
+                    }
+                }
+            }
         }
         if members.iter().any(|&i| hands.open_hands[i].status != "asker_unavailable") {
             return super::answers::error("only undelivered answers can be cancelled");
