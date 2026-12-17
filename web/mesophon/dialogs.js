@@ -154,7 +154,7 @@ export function Attention({ store, ticket, entry, live }) {
   if (trust) return html`<${TrustCard} ticket=${ticket} trust=${trust} off=${off} send=${send} />`;
   if (permission) {
     const expired = Date.now() >= permission.expires_at;
-    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${`permission ${ticket.id} ${permission.request}`}>
+    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
       <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Permission · ${permission.tool}</span>
         <${TimeLeft} at=${permission.expires_at} /></h3>
       <${RequestFields} permission=${permission} cls="attention-code" />
@@ -185,7 +185,7 @@ export function Attention({ store, ticket, entry, live }) {
   if (dialog.kind === "plan") {
     const artifact = ticket.agent.provider === "agy";
     const feedback = () => entry?.dialogDraft?.request === dialog.request ? entry.dialogDraft.text : "";
-    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${`dialog ${ticket.id} ${dialog.request}`}>
+    return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
       <h3 class="attention-head"><${Icon} name="file" size=${18} cls="attn-ink" /><span>Review plan</span></h3>
       <div class="attention-plan"><${Markdown} text=${dialog.markdown} /></div>
       ${artifact && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
@@ -206,9 +206,9 @@ export function Attention({ store, ticket, entry, live }) {
   // Offline it is drawn disabled; a live host too old for `answers` leaves
   // the dialog to the pane.
   if (!pane && !supported && measured(dialog) && (!live || store.answersWhole))
-    return html`<${QuestionsForm} store=${store} dialog=${dialog} entry=${entry} off=${off} send=${send} />`;
+    return html`<${QuestionsForm} store=${store} ticket=${ticket} dialog=${dialog} entry=${entry} off=${off} send=${send} />`;
   const draft = entry?.dialogDraft?.request === dialog.request ? entry.dialogDraft.text : "";
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${`dialog ${ticket.id} ${dialog.request}`}>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
     ${dialog.questions.map((question) => html`<div class="attention-question">
       <h3 class="attention-head"><${Icon} name="bell" size=${18} cls="attn-ink" /><span>${question.question}</span></h3>
       <div class="options">
@@ -243,7 +243,7 @@ export function Attention({ store, ticket, entry, live }) {
 // then goes in by itself. "No, exit" ends the agent and stays the pane's.
 function TrustCard({ ticket, trust, off, send }) {
   const harness = harnessName(ticket.agent.provider);
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${`trust ${ticket.id} ${trust.request}`}>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
     <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Trust this folder</span></h3>
     ${trust.folder && html`<${CodeBox} key=${trust.request} cls="attention-code" text=${trust.folder} what="folder" />`}
     <p class="attention-note">${harness} asks before working in a folder for the first time. Accepting presses Yes in its terminal and it goes on with its brief. To decline, answer there: No ends the agent.</p>
@@ -263,7 +263,7 @@ export function TrustAccept({ trust, off, send }) {
 // either, and one Submit. The host walks the pane's dialog tab by tab and
 // presses its own Submit once; the receipt is the agent's hook, as for one
 // question. The form keeps what was picked through a retry.
-function QuestionsForm({ store, dialog, entry, off, send }) {
+function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
   const form = dialogForm(entry, dialog);
   const answers = formAnswers(dialog, form);
   const pick = (q, index) => {
@@ -274,7 +274,7 @@ function QuestionsForm({ store, dialog, entry, off, send }) {
     store.emit();
   };
   const several = dialog.questions.length > 1;
-  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${`dialog ${dialog.request}`}>
+  return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["dialog", ticket?.id, dialog.request])}>
     ${dialog.questions.map((question, q) => {
       const multi = !!question.multiSelect;
       const head = `att-${dialog.request}-q${q}`;

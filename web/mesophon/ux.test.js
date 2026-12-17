@@ -10232,6 +10232,185 @@ async function alignedSendWalk(context, engine, size) {
   } finally { await page.close(); }
 }
 
+// Presses that must keep working, and two more that must not (T-1900 review
+// round 2). A control is the same when it is the same node in the same
+// board objects, or carries the same action id (`data-press`) in them;
+// never by its words or its place among its likes. Each case splits a
+// press: down, a change, up. Chromium touches through CDP; WebKit's mouse
+// stands in, and its click reaches the node it went down on when that
+// node is still there.
+// - The second Copy in a plan pressed while the first one's "Copied"
+//   resets: both blocks copied, in order (red at 97d207c2, both engines).
+// - A ticket key in the composer's Another ticket list pressed while that
+//   ticket's title changes: the key goes into the prompt (red at
+//   97d207c2, both engines).
+// - The Inbox's Approve once, Deny and Yes, I trust this folder pressed on
+//   request A while B replaces it on the same buttons: nothing answered, a
+//   tap answers B once (red on main and at 97d207c2, both engines).
+// - "Cancel the undelivered answer", the opener, pressed and opened by
+//   Enter under the finger: the confirmation that takes its place cancels
+//   nothing (red on main and at 97d207c2, Chromium; WebKit's mouse gives
+//   the replaced node no click).
+async function samePressWalk(context, engine, size) {
+  if (size !== "phone") return;
+  const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+  const fresh = async (url = "/") => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewportSize({ width: 393, height: 851 });
+    await page.goto(origin + url);
+    return page;
+  };
+  const ticketPage = async (page) => {
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+  };
+  const centre = async (loc) => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const down = async (page, p) => {
+    const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
+    if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+    else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
+    return async () => {
+      if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      else await page.mouse.up();
+      await settle(page);
+      await settle(page);
+    };
+  };
+  const setAgent = (page, agent) => page.evaluate((agent) => {
+    const a = fixture.tickets[0].agent;
+    delete a.permission; delete a.dialog; delete a.trust;
+    Object.assign(a, { provider: "claude", state: "needs attention" }, agent);
+    fixture.update();
+  }, agent);
+  const requests = (page, op) => page.evaluate((op) => fixture.requests.filter((r) => r.op === op)
+    .map(({ request, decision, response }) => op === "permission" ? { request, decision } : { request, response }), op);
+
+  // The second Copy across the first one's reset.
+  {
+    const where = `the second Copy in a plan (${engine})`;
+    const page = await fresh();
+    try {
+      await ticketPage(page);
+      await page.evaluate(() => {
+        window.copied = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
+      });
+      await setAgent(page, { dialog: { request: "plan-copy", kind: "plan", markdown: "Two commands.\n\n```sh\nls src\n```\n\n```sh\nls lib\n```" } });
+      const copies = page.locator("#attention .code-copy");
+      await until(page, () => document.querySelectorAll("#attention .code-copy").length === 2);
+      await copies.nth(1).scrollIntoViewIfNeeded();
+      await settle(page);
+      await copies.nth(0).click();
+      await until(page, () => document.querySelector("#attention .code-copy").getAttribute("aria-label") === "Copied");
+      const second = await copies.nth(1).elementHandle();
+      const up = await down(page, await centre(copies.nth(1)));
+      await until(page, () => document.querySelector("#attention .code-copy").getAttribute("aria-label") === "Copy");
+      assert(await second.evaluate((el) => el.isConnected && el.getAttribute("aria-label") === "Copy"), `${where}: the same button, still Copy`);
+      await up();
+      assert.deepEqual(await page.evaluate(() => copied), ["ls src", "ls lib"], `${where}: both blocks copied, in order`);
+    } finally { await page.close(); }
+  }
+
+  // A ticket key whose title changes under the press.
+  {
+    const where = `a ticket key whose title changed (${engine})`;
+    const page = await fresh();
+    try {
+      await ticketPage(page);
+      await page.locator("#attach").click();
+      await page.locator("#attach-ticket").click();
+      const pick = page.locator(".attach-pick").first();
+      await pick.waitFor();
+      const key = (await pick.locator("b").textContent()).trim();
+      const node = await pick.elementHandle();
+      const up = await down(page, await centre(pick));
+      await page.evaluate((key) => {
+        fixture.tickets.find((t) => t.key === key).title = "New title";
+        fixture.update();
+      }, key);
+      await until(page, () => document.querySelector(".attach-pick")?.textContent.includes("New title"));
+      assert(await node.evaluate((el) => el.isConnected), `${where}: the same row`);
+      await up();
+      assert((await page.locator("#prompt").inputValue()).includes(key), `${where}: ${key} went into the prompt`);
+    } finally { await page.close(); }
+  }
+
+  // The Inbox: A replaced by B behind the same button.
+  const inbox = [
+    { name: "Approve once", op: "permission",
+      a: { permission: { request: "perm-a", tool: "Bash", input: { command: "ls src" }, expires_at: Date.now() + 600000 } },
+      b: { permission: { request: "perm-b", tool: "Bash", input: { command: "ls lib" }, expires_at: Date.now() + 600000 } },
+      shows: "ls lib", want: { request: "perm-b", decision: "allow" } },
+    { name: "Deny", op: "permission",
+      a: { permission: { request: "perm-a", tool: "Bash", input: { command: "ls src" }, expires_at: Date.now() + 600000 } },
+      b: { permission: { request: "perm-b", tool: "Bash", input: { command: "ls lib" }, expires_at: Date.now() + 600000 } },
+      shows: "ls lib", want: { request: "perm-b", decision: "deny" } },
+    { name: "Yes, I trust this folder", op: "dialog",
+      a: { trust: { request: "trust-a", folder: "/path/A" } }, b: { trust: { request: "trust-b", folder: "/path/B" } },
+      shows: "/path/B", want: { request: "trust-b", response: { answer: "accept" } } },
+  ];
+  for (const c of inbox) {
+    const where = `the Inbox's ${c.name}, A replaced by B (${engine})`;
+    const page = await fresh();
+    try {
+      await ticketPage(page);
+      await setAgent(page, c.a);
+      if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+      await page.locator('button[data-mode="agents"]:visible').first().click();
+      const card = page.locator("article.need").filter({ has: page.locator('.need-open[data-id="ticket-0"]') });
+      const button = card.getByRole("button", { name: c.name, exact: true });
+      await button.scrollIntoViewIfNeeded();
+      await settle(page);
+      const node = await button.elementHandle();
+      const p = await centre(button);
+      const up = await down(page, p);
+      await setAgent(page, c.b);
+      await until(page, (words) => [...document.querySelectorAll("article.need")].some((a) => a.textContent.includes(words)), c.shows);
+      await settle(page);
+      assert(await node.evaluate((el, p) => el.isConnected && document.elementFromPoint(p.x, p.y)?.closest("button") === el, p), `${where}: B is behind the same button under the finger`);
+      await up();
+      assert.deepEqual(await requests(page, c.op), [], `${where}: the press that began on A answered nothing`);
+      await button.click();
+      await until(page, (op) => fixture.requests.some((r) => r.op === op), c.op);
+      await settle(page);
+      assert.deepEqual(await requests(page, c.op), [c.want], `${where}: a tap on B answers B once`);
+    } finally { await page.close(); }
+  }
+
+  // The cancel opener, opened by Enter under a held press.
+  {
+    const where = `"Cancel the undelivered answer" opened under the press (${engine})`;
+    const page = await fresh("/?review=cancel");
+    try {
+      await ticketPage(page);
+      const row = page.locator('[data-hand="reviewer"]:visible').first();
+      const opener = row.getByRole("button", { name: "Cancel the undelivered answer", exact: true });
+      await opener.scrollIntoViewIfNeeded();
+      await settle(page);
+      const p = await centre(opener);
+      const up = await down(page, p);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await row.locator(".hand-editor").waitFor();
+      await page.waitForTimeout(400);
+      const under = await page.evaluate(({ x, y }) => {
+        const el = document.elementFromPoint(x, y)?.closest("button");
+        return el ? `${el.closest(".hand-editor") ? "editor" : "row"}: ${el.textContent.trim()}` : "none";
+      }, p);
+      assert.equal(under, "editor: Cancel the undelivered answer", `${where}: the confirmation stands under the finger`);
+      await up();
+      assert.deepEqual(await page.evaluate(() => (fixture.handWrites || []).filter((w) => w.op === "reply_hand")), [], `${where}: nothing was cancelled`);
+      // A tap on the confirmation cancels, once.
+      await row.locator(".hand-editor").getByRole("button", { name: "Cancel the undelivered answer", exact: true }).click();
+      await until(page, () => (fixture.handWrites || []).some((w) => w.op === "reply_hand"));
+      assert.equal(await page.evaluate(() => fixture.handWrites.filter((w) => w.op === "reply_hand" && w.input.kind === "cancel").length), 1, `${where}: a tap on the confirmation cancels once`);
+    } finally { await page.close(); }
+  }
+}
+
 async function earlierCrownWalk(context, size) {
   const question = "was it merged and shipped already?";
   for (const scenario of ["wake", "clear", "no-seat"]) {
@@ -11300,6 +11479,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await splitPressWalk(context, engine, size);
     await changedRequestWalk(context, engine, size);
     await alignedSendWalk(context, engine, size);
+    await samePressWalk(context, engine, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

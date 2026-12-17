@@ -297,7 +297,7 @@ function NeedCard({ store, ticket, board, live }) {
       onClick=${() => store.select(ticket.id)}>
       <${Face} store=${store} ticket=${ticket} board=${board} column=${true} />
     </button>
-    ${permission && html`<div class="need-body" data-acts-on=${`permission ${ticket.id} ${permission?.request}`}>
+    ${permission && html`<div class="need-body" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
       <p class="need-line"><${Icon} name="shield" size=${15} cls="attn-ink" /><span>Wants to use ${permission.tool}</span></p>
       ${whole
         ? html`<${RequestFields} permission=${permission} cls="need-code" />`
@@ -305,11 +305,11 @@ function NeedCard({ store, ticket, board, live }) {
           <button type="button" class="need-more" onClick=${() => store.select(ticket.id)}><${Icon} name="file" size=${14} />
             <span>${asked.command !== undefined ? `${more} more ${more === 1 ? "field" : "fields"}` : `${more} ${more === 1 ? "field" : "fields"}`} · open the ticket to read ${more === 1 ? "it" : "them"}</span></button>`}
     </div>`}
-    ${trust && html`<div class="need-body" data-acts-on=${`trust ${ticket.id} ${trust?.request}`}>
+    ${trust && html`<div class="need-body" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
       <p class="need-line"><${Icon} name="shield" size=${15} cls="attn-ink" /><span>Asks to trust this folder before it starts</span></p>
       ${trust.folder && html`<${CodeBox} key=${trust.request} cls="need-code" text=${trust.folder} what="folder" />`}
     </div>`}
-    ${question && html`<div class="need-body" data-acts-on=${`dialog ${ticket.id} ${dialog?.request}`}>
+    ${question && html`<div class="need-body" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
       <p class="need-question" dir="auto">${question.question}</p>
       <div class="options">${question.options.map((option, index) =>
         optionButton(entry, dialog, option, index, "need", off,
@@ -323,7 +323,7 @@ function NeedCard({ store, ticket, board, live }) {
     ${!live
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
-        ? html`<div class="need-actions">
+        ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
             <button type="button" class="btn" disabled=${off || expired}
               onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
             ${whole
@@ -332,7 +332,7 @@ function NeedCard({ store, ticket, board, live }) {
               : html`<button type="button" class="btn btn-attn need-review" onClick=${() => store.select(ticket.id)}>Review to approve</button>`}
           </div>`
         : trust
-          ? html`<div class="need-actions"><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
+          ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
         : dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted
           ? html`<div class="need-actions"><button type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}

@@ -640,7 +640,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
   const id = row.id || (row.up ? "board" : undefined);
   return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}${id && id === target ? " chat-hand-target" : ""}`}
-    data-hand=${id} data-acts-on=${id && ticket ? `hand ${ticket.id} ${id} ${hand?.revision ?? ""}` : undefined} data-row-key=${rk} tabindex=${id ? "-1" : undefined} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
+    data-hand=${id} data-acts-on=${id && ticket ? JSON.stringify(["hand", ticket.id, id, hand?.revision ?? null]) : undefined} data-row-key=${rk} tabindex=${id ? "-1" : undefined} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
       html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
@@ -779,11 +779,14 @@ function Decision({ store, ticket, hand, questionShown }) {
   const noteLine = oneLine(draft?.note);
   const noteSent = noteLine.trim() ? noteLine : "";
   const noteOver = overBytes(noteSent, LINE_NOTE_MAX_BYTES);
-  const button = (name, fn, cls = "btn btn-quiet", disabled = false) =>
-    html`<button type="button" class=${cls} disabled=${disabled} onClick=${fn}>${name}</button>`;
+  // `press`: the button's own action id, so a press that began on it still
+  // acts when a connection check draws the editor anew (T-1900, app.js);
+  // unique within the hand.
+  const button = (name, fn, cls = "btn btn-quiet", disabled = false, press = undefined) =>
+    html`<button type="button" class=${cls} disabled=${disabled} data-press=${press} onClick=${fn}>${name}</button>`;
   const clarify = actions.includes("clarify") && mode !== "clarify" &&
-    button("Clarify…", () => store.openDecision(ticket,hand,"clarify"), "btn btn-quiet", draft?.pending);
-  const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending);
+    button("Clarify…", () => store.openDecision(ticket,hand,"clarify"), "btn btn-quiet", draft?.pending, "clarify");
+  const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
   const send = () => store.sendDecision(ticket,hand);
   const urls = current ? [...new Set([detail.context_url, detail.resource_url])].filter(
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
@@ -802,7 +805,7 @@ function Decision({ store, ticket, hand, questionShown }) {
     ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}
     ${draft?.open && held && html`<div class="hand-receipt">
       <span>Your draft</span><p class="hand-words">${held.text}</p>${held.note && html`<p>${held.note}</p>`}${!open && close}</div>`}
-    ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>
+    ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} data-press="open" onClick=${()=>store.openDecision(ticket,hand)}>
       ${reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer")}</button>`}
     ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {
         // Keep the keyboard and chat in place until the button receives the
@@ -821,8 +824,8 @@ function Decision({ store, ticket, hand, questionShown }) {
       ${current && detail.target && html`<div class="hand-status hand-forge-target">${detail.target.project} · ${capital(detail.target.action)} · Head
         <code>${detail.target.head_oid}</code>${detail.target.run && html`<span>Run ${detail.target.run} · ${detail.target.environment}</span>`}</div>`}
       ${current && mode === "resend" && html`<p class="hand-status">These words may reach ${hand.asker} twice.</p>
-        <div class="hand-actions">${button("Send again", send, "btn btn-pri", draft.pending)}${button("Back",fold,"btn btn-quiet",draft.pending)}</div>`}
-      ${current && mode === "cancel" && html`<div class="hand-actions">${button("Cancel the undelivered answer",send,"chat-hand-lower",draft.pending)}${close}</div>`}
+        <div class="hand-actions">${button("Send again", send, "btn btn-pri", draft.pending, "send-again")}${button("Back",fold,"btn btn-quiet",draft.pending,"back")}</div>`}
+      ${current && mode === "cancel" && html`<div class="hand-actions">${button("Cancel the undelivered answer",send,"chat-hand-lower",draft.pending,"cancel-confirm")}${close}</div>`}
       ${current && mode === "inspect" && close}
       ${current && draft.mode === "edit" && html`<p class="hand-status">Edit these words before sending.</p>`}
       ${current && writing && html`<div class="decision-confirm decision-confirm-controls hand-write">
@@ -830,12 +833,12 @@ function Decision({ store, ticket, hand, questionShown }) {
           aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
           onInput=${e => { draft.words[mode] = e.currentTarget.value; draft.error = ""; store.emit(); }}></textarea></label>
         <${ByteCount} id=${"hand-bytes-" + hand.id} text=${wordsSent} max=${ANSWER_MAX_BYTES} />
-        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || wordsOver || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"))}
+        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || wordsOver || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"), "send-words")}
           ${clarify}${close}</div></div>`}
-      ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending)}${clarify}${close}</div>`}
+      ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending,"acknowledge")}${clarify}${close}</div>`}
       ${current && mode === "done" && !report && html`<div class="hand-actions">${button("I’ve done it", () => {
           draft.report = true; store.emit();
-        }, "chat-hand-lower")}${actions.includes("answer") && button("Reply…", () => store.openDecision(ticket,hand,"answer"))}${clarify}${close}</div>`}
+        }, "chat-hand-lower", false, "report")}${actions.includes("answer") && button("Reply…", () => store.openDecision(ticket,hand,"answer"), "btn btn-quiet", false, "reply")}${clarify}${close}</div>`}
       ${current && decision && html`<div ref=${group} class="decision-radios" role="radiogroup" aria-label=${hand.reason}>
         ${detail.options.map(option=>html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft.choice===option)}>
           <input type="radio" name=${"decision-"+hand.id} checked=${draft.choice===option} aria-label=${option}
@@ -849,13 +852,13 @@ function Decision({ store, ticket, hand, questionShown }) {
           aria-describedby=${"note-bytes-" + hand.id} value=${draft.note || ""} disabled=${draft.pending}
           invalid=${noteOver} room=${noteRoom}
           onInput=${value => { draft.note = value; draft.operation = undefined; draft.error = ""; store.emit(); }} />
-          <button class="btn btn-pri" type="button" disabled=${!current||draft.pending||noteOver}
+          <button class="btn btn-pri" type="button" disabled=${!current||draft.pending||noteOver} data-press="send"
             onClick=${()=>store.sendDecision(ticket,hand)}>Send</button>
           <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${LINE_NOTE_MAX_BYTES} /></div>
         </section>`}
       ${current && draft.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
       ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
-      ${(!current || decision || report) && html`<div class="hand-actions">${current && clarify}${detail && !current && button("See the new ask", () => store.openDecision(ticket,hand))}${close}</div>`}
+      ${(!current || decision || report) && html`<div class="hand-actions">${current && clarify}${detail && !current && button("See the new ask", () => store.openDecision(ticket,hand), "btn btn-quiet", false, "reopen")}${close}</div>`}
     </section>`}`;
 }
 

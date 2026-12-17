@@ -64356,3 +64356,37 @@ receiving the click. The radius is the engine's; a tighter sample would refuse a
   with no page error. On 5064cd91 the rebuilt, between, changed-request and release cases were
   red (the release on both engines: an empty `#app`); `alignedSendWalk` passed there too, as it
   must (a guard against a label- or place-based identity).
+
+### T-1900 round 3 (2026-12-18): the same node in the same objects, or an action id
+
+**Astra's round 2, HOLD.** Round 2's identity (name, label or words, and the ordinal among
+controls alike) dropped two presses that work on main: the second Copy in a plan, pressed while the
+first one's "Copied" reset (its ordinal among "Copy" went from 0 to 1), and a ticket key in the
+composer's Another ticket list whose title changed mid-press (the title is in its words).
+**Refuted: an identity built from words or position.** Words change under a press and repeat;
+a place repeats too.
+
+**The rule now (`sameControl`, app.js).** A press acts when it ends on the same node it began on
+and that node's board objects (the `data-acts-on` chain) are unchanged. That is every control's
+default and asks nothing of it. A control drawn anew while a press is down keeps the press only
+with its own action id (`data-press`), compared with the chain: the hand editor's Send, Send
+answer or question, Got it, Send again, Back, Clarify, Close, I've done it, Reply, See the new
+ask, the opener (`open`) and the cancel confirmation (`cancel-confirm`), each unique within its
+hand. Nothing inherits an action id. `data-acts-on` is a JSON array and the chain is compared
+object by object, never as one joined string (Astra's `dialog T A` / `X | Blue` collision).
+
+**Closed with it (on main too):** the Inbox's Approve once, Deny and Yes, I trust this folder sat
+outside the request's scope (the need card's action row is a sibling of its body): the action
+rows now carry it. "Cancel the undelivered answer" opened by Enter under a held press handed the
+release to the confirmation, which sent a cancel: the two have distinct action ids. The batch
+form's scope carries the ticket.
+
+- **Checks:** `decision` flow `samePressWalk` (both engines): the second Copy across the first's
+  reset copies both blocks in order, and T-1688's key goes into the prompt across a title change
+  (both red at 97d207c2 on both engines, green on main); the Inbox's three A→B presses answer
+  nothing and a tap on B answers B once (red on main and at 97d207c2, both engines); the cancel
+  opener opened by Enter under the press cancels nothing and a tap on the confirmation cancels
+  once (red on main and at 97d207c2 on Chromium; WebKit's mouse gives a replaced node no click).
+  Every round 1 and 2 case is kept and green, `rebuilt` included (Send's `data-press`).
+  `changedRequestWalk`'s WebKit permission case once stopped at its own precondition (Deny under
+  the point after B came, as Astra also saw) and passed on the rerun.

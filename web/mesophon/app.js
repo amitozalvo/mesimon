@@ -99,13 +99,16 @@ navigator.serviceWorker?.register("./sw.js").catch(() => {});
 // them is dropped before any handler hears it, with its default action (a
 // link, a radio, a label's forward).
 //
-// "The same control" is what it acts on, not its node (`identityOf`): a
-// control inside a board object (`data-acts-on`: a hand by ticket, id and
-// revision; a permission or a dialog by ticket and request) is that object
-// and its action, wherever its node now is; so Send rebuilt under a still
-// finger still sends, and a press that began on one hand's, one request's
-// or one revision's control never acts on another's. A control in no board
-// object is its node.
+// "The same control" (`sameControl`): the same node, inside the same board
+// objects. A board object says what it is on its element (`data-acts-on`,
+// a JSON array: a hand by ticket, id and revision; a permission, a dialog,
+// a trust request by ticket and request), and the chain of them around a
+// control is compared whole, so a press on permission A's Approve never
+// acts for request B behind the same node. A control that is drawn anew
+// while a press is down (a hand's editor across a connection check) keeps
+// the press only with its own action id (`data-press`), compared with that
+// chain: never words, labels or places, which change under a press (a
+// Copy's "Copied", a ticket's title) or repeat (two Copy buttons).
 //
 // Not covered, on purpose: a click with no pointer press (Enter, Space, a
 // screen reader's activate, a script's `click()`), which the browser aims
@@ -129,32 +132,28 @@ function controlOf(el) {
   return target?.matches(CONTROLS) ? target : null;
 }
 
-// What a control does within its board object: its id, else its name and
-// value and its label or words; the same twice in one object is told apart
-// by order.
-const actionOf = (control) => control.id || [control.getAttribute("name"), control.getAttribute("value"),
-  control.getAttribute("aria-label") || control.textContent.trim()].filter(Boolean).join(" ");
-function identityOf(control) {
-  const scope = control.closest(SCOPE);
-  if (!scope) return control;
-  const objects = [];
-  for (let s = scope; s; s = s.parentElement?.closest(SCOPE)) objects.push(s.dataset.actsOn);
-  const action = actionOf(control);
-  const twins = [...scope.querySelectorAll(CONTROLS)].filter((c) => c.closest(SCOPE) === scope && actionOf(c) === action);
-  return `${objects.join(" / ")} | ${action} | ${Math.max(0, twins.indexOf(control))}`;
+// What a control is: its node, the board objects around it, innermost
+// first, each as its element says it, and its own action id if it has one.
+function pressOf(node) {
+  const scope = [];
+  for (let s = node.closest(SCOPE); s; s = s.parentElement?.closest(SCOPE)) scope.push(s.dataset.actsOn);
+  return { node, scope, action: node.dataset.press || null };
 }
+const sameControl = (began, now) =>
+  began.scope.length === now.scope.length && began.scope.every((object, i) => object === now.scope[i]) &&
+  (began.node === now.node || (began.action !== null && began.action === now.action));
 
 // What a press covers: the point, and for a touch its contact's corners and
 // edges (half its width and height, as the event reports them).
 function pressedAt(doc, event) {
-  const found = new Set();
+  const found = new Map();
   const rx = event.pointerType === "touch" ? Math.max(0, (event.width || 0) / 2) : 0;
   const ry = event.pointerType === "touch" ? Math.max(0, (event.height || 0) / 2) : 0;
   const points = [[0, 0]];
   if (rx || ry) for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) if (dx || dy) points.push([dx, dy]);
   for (const control of [controlOf(event.target), ...points.map(([dx, dy]) => controlOf(doc.elementFromPoint(event.clientX + dx, event.clientY + dy)))])
-    if (control) found.add(identityOf(control));
-  return found;
+    if (control && !found.has(control)) found.set(control, pressOf(control));
+  return [...found.values()];
 }
 
 function guardPresses(win) {
@@ -185,7 +184,9 @@ function guardPresses(win) {
     const began = press;
     press = null;
     const control = controlOf(event.target);
-    if (!control || began.has(identityOf(control))) return;
+    if (!control) return;
+    const now = pressOf(control);
+    if (began.some((press) => sameControl(press, now))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);

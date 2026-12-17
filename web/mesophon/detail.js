@@ -442,7 +442,7 @@ function Composer({ store, ticket, entry, live }) {
     node.style.height = `${node.scrollHeight}px`;
   }, [entry?.draft]);
   const hands = store.handBarShown(ticket);
-  return html`<footer class="composer-area" data-acts-on=${ticket ? `composer ${ticket.id}` : undefined}>
+  return html`<footer class="composer-area" data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
     <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" hidden=${!letter}>
       <div class="bubble">
@@ -450,7 +450,7 @@ function Composer({ store, ticket, entry, live }) {
         <p class="bubble-meta"><${Icon} name=${letter?.status === "unknown" ? "shield" : "moon"} size=${13} /><span id="letter-meta">${letter ? letterWords(letter) : ""}</span>${letter
           && html`<${Tick} state=${letter.status === "local" ? "clock" : letter.status === "relay" ? "one" : ""} />`}</p>
       </div>
-      <div class="bubble-actions" data-acts-on=${letter ? `letter ${letter.id}` : undefined}>
+      <div class="bubble-actions" data-acts-on=${letter ? JSON.stringify(["letter", letter.id]) : undefined}>
         <button id="letter-back" type="button" class="btn btn-quiet" onClick=${() => store.retractPrompt(letter.id)}>${letter?.status === "unknown" ? "Dismiss" : "Take back"}</button>
       </div>
     </section>
