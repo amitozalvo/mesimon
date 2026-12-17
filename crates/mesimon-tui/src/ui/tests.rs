@@ -17395,8 +17395,8 @@ fn ticket_page_holds_still_while_background_tasks_come_and_go() {
                     !lines.iter().any(|l| l.contains("idle ∙")),
                     "{width}x{height} {tasks:?}: {lines:#?}"
                 );
-                // The header ends at the first blank row under the title.
-                let header = 1 + lines[1..].iter().position(|l| l.is_empty()).unwrap();
+                // The header ends at the first blank row under the state line.
+                let header = 2 + lines[2..].iter().position(|l| l.is_empty()).unwrap();
                 let at = ["SESSIONS", "PREVIEW", "Check the tasks row."]
                     .iter()
                     .map(|w| (spot_of(&lines, w).1 as usize, *w))
