@@ -22,6 +22,10 @@ const ACK_WORDS: &str = "Acknowledge";
 /// reports no key repeats is a held key's, and is dropped (T-1633).
 pub(crate) const SEND_HOLD_MS: u64 = 300;
 
+/// What the footer says when an open hand that was not on screen folds
+/// under a key or a paste (T-1884).
+pub(crate) const UNDRAWN_FOLDED: &str = "the hand closed and kept its draft";
+
 /// Where the open hand stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -825,18 +829,30 @@ impl App {
     /// A sheet the frame just drawn did not put on screen takes no key
     /// (T-1884): it folds, its words kept as a draft, and the key means what
     /// the page says. A sheet opened since that frame has not been drawn yet.
-    pub(super) fn fold_undrawn_sheet(&mut self) {
-        let Some(s) = self.answers.sheet.as_ref() else { return };
-        let framed = self.answers.framed.borrow().clone();
-        if framed != Some((s.id.clone(), s.opened_ms)) || self.answers.shown.get() {
-            return;
+    ///
+    /// Fail safe: the key or paste that finds it so is consumed here, never
+    /// passed to another scope, and nothing is sent; at worst a key is
+    /// ignored. True when it folded one.
+    pub(super) fn fold_undrawn_sheet(&mut self) -> bool {
+        if !self.sheet_undrawn() {
+            return false;
         }
-        if self.answers.open.motion.as_ref().is_some_and(|m| m.id == s.id) {
+        let id = self.answers.sheet.as_ref().map(|s| s.id.clone());
+        if self.answers.open.motion.as_ref().is_some_and(|m| Some(&m.id) == id.as_ref()) {
             self.answers.open.motion = None;
         }
         self.fold_sheet();
         self.answers.sheet = None;
+        self.status = UNDRAWN_FOLDED.into();
         self.ctx_dirty();
+        true
+    }
+
+    /// Whether the open sheet is one the frame just drawn showed nothing of.
+    fn sheet_undrawn(&self) -> bool {
+        let Some(s) = self.answers.sheet.as_ref() else { return false };
+        let framed = self.answers.framed.borrow().clone();
+        framed == Some((s.id.clone(), s.opened_ms)) && !self.answers.shown.get()
     }
 
     /// Opens the question back on `h` (T-1633), from `back`: the page (the
@@ -1101,11 +1117,24 @@ impl App {
     /// A paste into the open hand's field, if one is open: a note keeps one
     /// line, the others their lines.
     pub(crate) fn sheet_paste(&mut self, text: &str) -> bool {
-        self.fold_undrawn_sheet();
+        // An undrawn sheet's paste is never dropped nor passed on: a line or
+        // two goes into its draft, then it folds (T-1884).
+        if self.sheet_undrawn() {
+            if text.lines().count() <= 2 && self.sheet_typing() {
+                self.paste_into_sheet(text);
+            }
+            self.fold_undrawn_sheet();
+            return true;
+        }
         if !self.sheet_typing() {
             return false;
         }
-        let Some(sh) = self.answers.sheet.as_mut() else { return false };
+        self.paste_into_sheet(text);
+        true
+    }
+
+    fn paste_into_sheet(&mut self, text: &str) {
+        let Some(sh) = self.answers.sheet.as_mut() else { return };
         let note = sh.note_edit.is_some();
         if let Some(buf) = sh.typing() {
             if note {
@@ -1114,7 +1143,6 @@ impl App {
                 buf.paste_lines(text);
             }
         }
-        true
     }
 
     /// A new board (T-1633): the open hand keeps up with its hand. One that
@@ -1159,8 +1187,10 @@ impl App {
     /// while it is open, and Enter, Shift+Enter and `X` on a NEEDS YOU row.
     /// `Ok(false)` lets the key through.
     pub(crate) fn answer_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<bool> {
-        if matches!(self.mode, Mode::Normal) && !self.help {
-            self.fold_undrawn_sheet();
+        // A key that finds the open sheet undrawn is consumed here: the
+        // sheet folds, its words kept, and the key reaches nothing else.
+        if matches!(self.mode, Mode::Normal) && !self.help && self.fold_undrawn_sheet() {
+            return Ok(true);
         }
         let before = self.answers.sheet.as_ref().map(|s| (s.id.clone(), s.opened_ms));
         let out = self.answer_key_inner(code, mods);

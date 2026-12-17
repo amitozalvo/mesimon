@@ -64715,3 +64715,27 @@ unlit, so `answers::splice` found no lit bar and drew nothing, and typed words a
 
 Left by decision: the Codex row's lexer against nested template and regex literals (R2-B2) is
 its own ticket.
+
+## A hand's detail on the board: the undrawn-sheet guard made fail-safe (T-1884, 2026-12-18)
+
+Carbon's third review (R3-B1) found the guard itself could do harm: at 80×24, in the first
+frames of a hand unfolding, the sheet could read as not drawn while the hand visibly opened.
+The first key then folded it and ran on the ticket (`r` renamed it with the rest of the typed
+answer, `1` cycled a tag, `n` wrote the description), and a paste was dropped.
+
+- **Fail safe.** A key or paste that finds the open sheet undrawn is consumed where it folds the
+  sheet: it reaches no other scope and sends nothing. A paste of a line or two goes into the
+  hand's draft first; a longer one is consumed. Either way the status line reads `the hand
+  closed and kept its draft`. The worst the guard can do on any frame is ignore a key.
+- **Right.** The open hand counts as drawn while it moves, and whenever any row of its own run
+  (`sp.head..sp.head + sp.run`) is on screen. Before, only the rows the sheet added were
+  measured, so the head and question on screen did not count. "Not drawn" means none of the hand.
+- Carbon's reasoning did not reproduce in the harness: in 384 layouts at 80×21–24 (one to six
+  other asks, a why of one to seven rows, a one- or two-line question, a two- or three-line
+  detail), the narrow preview's window kept the sheet's rule on screen, and `2005ddf5` read every
+  unfold frame as drawn. The test of the fail-safe drives the undrawn state through a back door
+  (`r` opened the ticket's rename on `2005ddf5`); the unfold tests pin the outcome on every frame.
+- An answered hand opened to read whose own answer is too tall to dock drew `▸ Your answer` a
+  second time under its words: the rows it took into the open hand were not cut from the page.
+
+Left by decision: a folded hand does not show it holds a draft (main does the same).

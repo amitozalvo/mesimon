@@ -482,6 +482,13 @@ pub(super) fn overlay(
     surface: Option<&super::ScreenGround>,
 ) {
     let Some(preview) = preview else { return };
+    // The open sheet's hand while it moves is drawn, whatever reaches the
+    // screen of it this frame (T-1884).
+    let sheet = app.answers.sheet.as_ref().map(|s| s.id.clone());
+    let mine = sheet.is_some() && *app.answers.spliced_id.borrow() == sheet;
+    if mine && sheet.as_deref().is_some_and(|id| app.hand_open_fraction(id).is_some()) {
+        app.answers.shown.set(true);
+    }
     // A muted conversation (T-1611) is a picture: none of its rows is the
     // pointer's.
     if !app.preview_muted.get() {
@@ -510,14 +517,10 @@ pub(super) fn overlay(
         let y = rows.start as usize + doc.checked_sub(first)?;
         (y < rows.end as usize).then_some(y as u16)
     };
-    // The open sheet's rows on screen this frame: only then does it take
-    // keys (T-1884).
-    let sheet = app.answers.sheet.as_ref().map(|s| s.id.clone());
-    if sheet.is_some() && *app.answers.spliced_id.borrow() == sheet {
-        let any = (0..drawn.lines.len()).any(|i| y_of(sp.at + i).is_some());
-        if any || (drawn.lines.is_empty() && y_of(sp.head).is_some()) {
-            app.answers.shown.set(true);
-        }
+    // Any row of the open hand's own run on screen this frame: it is drawn,
+    // and takes keys (T-1884). Not drawn means none of it is.
+    if mine && (sp.head..sp.head + sp.run).any(|doc| y_of(doc).is_some()) {
+        app.answers.shown.set(true);
     }
     let mut hits = app.hits.borrow_mut();
     let width = preview.right().saturating_sub(x);
@@ -1422,6 +1425,9 @@ fn splice_rows(
     doc.extend(rows[..end - removed].iter().cloned());
     let inserted = insert.len();
     doc.extend(insert);
+    // The anchor row, and a read hand's own answer rows where it docked
+    // them (T-1884), are the hand's lines now: drawn once.
+    let cut = cut + tail;
     doc.extend(rows[end + cut..].iter().cloned());
     *app.answers.drawn.borrow_mut() = Some(drawn);
     let removed = removed + cut;

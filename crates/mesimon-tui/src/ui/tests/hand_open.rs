@@ -918,30 +918,50 @@ fn a_hand_left_with_its_asker_off_the_rail_opens_lit_and_sends_only_what_is_draw
 /// what the page says (T-1884).
 #[test]
 fn a_sheet_the_frame_did_not_draw_takes_no_key() {
-    for (kind, key) in [("question", KeyCode::Enter), ("decision", KeyCode::Char('1'))] {
-        let mut p = page(kind, BIG);
-        p.enter();
-        settle(&p, 0);
-        if kind == "question" {
-            p.typed("unseen");
-        }
-        assert!(p.app.answers.shown.get(), "{kind}: drawn while the page is up");
-        // A back door: a frame of another screen, the sheet left open, and
-        // the page back with no frame drawn since.
-        let page_screen = p.app.screen.clone();
-        p.app.screen = crate::app::Screen::Board;
-        p.frame();
-        p.app.screen = page_screen;
-        assert!(!p.app.answers.shown.get(), "{kind}: that frame did not draw it");
-        p.app.handle_key(key, KeyModifiers::NONE).unwrap();
-        assert!(p.writes().is_empty(), "{kind}: {:?}", p.writes());
-        // Folded, the key was the page's, its words kept as a draft.
-        if kind == "question" {
-            let reopened = p.app.answers.sheet.as_ref().is_some_and(|s| s.field.as_str() == "unseen");
-            let kept = p.app.answers.drafts.iter().any(|d| d.id == kind && d.field.as_str() == "unseen");
-            assert!(reopened || kept, "{kind}: the words kept");
-        } else {
-            assert!(p.app.answers.sheet.is_none(), "{kind}: folded");
+    // Each key or paste a sheet would take, and the ticket's verbs on the
+    // same keys: the one that finds the sheet undrawn is consumed there.
+    let inputs: [(&str, Option<KeyCode>); 6] = [
+        ("enter", Some(KeyCode::Enter)),
+        ("1", Some(KeyCode::Char('1'))),
+        ("r", Some(KeyCode::Char('r'))),
+        ("n", Some(KeyCode::Char('n'))),
+        ("a", Some(KeyCode::Char('a'))),
+        ("paste", None),
+    ];
+    for kind in ["question", "decision"] {
+        for (what, key) in inputs {
+            let mut p = page(kind, BIG);
+            let t0 = p.app.board.ticket(ulid_n(5)).unwrap();
+            let (title, note, tags) =
+                (t0.title.clone(), format!("{:?}", t0.description()), format!("{:?}", t0.tags));
+            p.enter();
+            settle(&p, 0);
+            if kind == "question" {
+                p.typed("unseen");
+            }
+            assert!(p.app.answers.shown.get(), "{kind}: drawn while the page is up");
+            // A back door: a frame of another screen, the sheet left open,
+            // and the page back with no frame drawn since.
+            let page_screen = p.app.screen.clone();
+            p.app.screen = crate::app::Screen::Board;
+            p.frame();
+            p.app.screen = page_screen;
+            assert!(!p.app.answers.shown.get(), "{kind}: that frame did not draw it");
+            let what = format!("{kind} {what}");
+            match key {
+                Some(key) => drop(p.app.handle_key(key, KeyModifiers::NONE).unwrap()),
+                None => assert!(p.app.on_paste(" --release").unwrap(), "{what}: the paste consumed"),
+            }
+            no_ticket_verb(&p, &what, &title, &note, &tags);
+            assert!(p.writes().is_empty(), "{what}: {:?}", p.writes());
+            assert!(p.app.answers.sheet.is_none(), "{what}: folded");
+            assert_eq!(p.app.status, crate::app::hand_answers::UNDRAWN_FOLDED, "{what}");
+            // Its words kept as a draft, a paste of a line with them.
+            if kind == "question" {
+                let want = if key.is_none() { "unseen --release" } else { "unseen" };
+                let kept = p.app.answers.drafts.iter().any(|d| d.id == kind && d.field.as_str() == want);
+                assert!(kept, "{what}: the words kept");
+            }
         }
     }
 }
@@ -1029,4 +1049,155 @@ fn every_stop_n_picks_is_drawn_picked() {
         seen.push(word);
     }
     assert_eq!(seen, ["https://example.com/notes", "https://example.com/logs/build-7", "make check"]);
+}
+
+/// Carbon R3-B1's page: 80×24, NEEDS YOU holding four asks so the closed
+/// room is small, the hand's head, question and why five to seven rows,
+/// its detail two lines.
+fn carbon_page(kind: &str) -> Page {
+    let why = "The release gate is green and stamped on both roads. One cosmetic hint is \
+               wrong on a remote-held ticket, and fixing it first costs a re-stamp of the \
+               whole suite, about twenty minutes, before anything ships, and the notes \
+               go out with it.";
+    let ask = match kind {
+        "question" => json!({"kind":"question","why":why}),
+        _ => json!({"kind":"decision","why":why,"options":["Ship now","Fix first"]}),
+    };
+    let mut hands = vec![hand(kind, "Ship unstable from 5f92faf2 now, or fix the one wrong hint first?", ask, 1730973600000)];
+    let detail = "Gate at 5f92faf2: hooks 5,385 of 5,385.\nMesophon 266 of 266, clippy clean.";
+    hands[0]["detail_bytes"] = json!(detail.len());
+    for i in 1..=3 {
+        let ask = json!({"kind":"decision","why":"Another.","options":["Yes","No"]});
+        hands.push(hand(&format!("o{i}"), &format!("Another ask {i}"), ask, 1730973000000 + i as u64));
+    }
+    let mut p = page_of(hands, vec![(kind, detail, "", true)], SMALL);
+    p.app.focus_answer(kind);
+    p.frame();
+    p
+}
+
+/// What a ticket verb would leave: none may have run, and the wire holds
+/// answers alone.
+fn no_ticket_verb(p: &Page, what: &str, title: &str, note: &str, tags: &str) {
+    for w in p.writes() {
+        assert_eq!(w["cmd"], "send_hand_answers", "{what}: {w}");
+    }
+    assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{what}: {:?}", p.app.mode);
+    assert!(!p.app.status.contains("archives"), "{what}: archive armed");
+    let t = p.app.board.ticket(ulid_n(5)).unwrap();
+    assert_eq!((t.title.as_str(), format!("{:?}", t.description())), (title, note.to_string()), "{what}");
+    assert_eq!(format!("{:?}", t.tags), tags, "{what}");
+}
+
+/// Carbon R3-B1: in the first frames of the unfold, the hand visibly
+/// opening, a key or a paste reaches the hand or does nothing; none reaches
+/// the ticket, and nothing but the answer goes on the wire.
+#[test]
+fn the_first_frames_of_the_unfold_send_no_key_to_the_ticket() {
+    type Input = (&'static str, fn(&mut Page));
+    let inputs: [Input; 5] = [
+        ("paste", |p| drop(p.app.on_paste("use --release").unwrap())),
+        ("r…", |p| {
+            p.typed("run it");
+            p.enter();
+        }),
+        ("n…", |p| {
+            p.typed("no change");
+            p.enter();
+        }),
+        ("a", |p| p.press(KeyCode::Char('a'))),
+        ("1", |p| p.press(KeyCode::Char('1'))),
+    ];
+    for kind in ["question", "decision"] {
+        for ms in [0, 16] {
+            for (what, input) in &inputs {
+                let mut p = carbon_page(kind);
+                let t0 = p.app.board.ticket(ulid_n(5)).unwrap();
+                let (title, note, tags) = (t0.title.clone(), format!("{:?}", t0.description()), format!("{:?}", t0.tags));
+                let t = now() - T0;
+                p.enter();
+                at(&p, t + ms);
+                let what = format!("{kind} {ms} ms {what}");
+                assert!(p.app.answers.shown.get(), "{what}: the hand opening is drawn");
+                input(&mut p);
+                no_ticket_verb(&p, &what, &title, &note, &tags);
+                if *what.split(' ').last().unwrap() == *"paste" && kind == "question" {
+                    // Into the hand's field, open or kept as its draft.
+                    let open = p.app.answers.sheet.as_ref().is_some_and(|s| s.field.as_str().contains("--release"));
+                    let kept = p.app.answers.drafts.iter().any(|d| d.field.as_str().contains("--release"));
+                    assert!(open || kept, "{what}: the paste reached the hand");
+                }
+            }
+        }
+    }
+}
+
+/// On every frame of the unfold, at every size, for a detail that fits and
+/// one that does not: with a sheet installed, no key runs a ticket verb.
+#[test]
+fn no_frame_of_the_unfold_lets_a_key_reach_the_ticket() {
+    let long: String = (1..=15).map(|i| format!("Line {i:02} of the draft\n")).collect();
+    for size in [SMALL, BIG, (60, 20)] {
+        for detail in ["Two lines.\nOf detail.", long.as_str()] {
+            for kind in ["question", "decision"] {
+                for ms in (0..=180).step_by(16) {
+                    for key in ['r', 'n', 'a', '1'] {
+                        let mut hands = vec![hand_of(kind)];
+                        for i in 1..=3 {
+                            let ask = json!({"kind":"decision","why":"Another.","options":["Yes","No"]});
+                            hands.push(hand(&format!("o{i}"), &format!("Another ask {i}"), ask, 1730973000000 + i as u64));
+                        }
+                        let mut p = page_of(hands, vec![(kind, detail, "", true)], size);
+                        p.app.focus_answer(kind);
+                        p.frame();
+                        let t0 = p.app.board.ticket(ulid_n(5)).unwrap();
+                        let (title, note, tags) = (t0.title.clone(), format!("{:?}", t0.description()), format!("{:?}", t0.tags));
+                        let t = now() - T0;
+                        p.enter();
+                        assert!(p.app.answers.sheet.is_some());
+                        at(&p, t + ms);
+                        let what = format!("{kind} {size:?} {} rows {ms} ms '{key}'", detail.lines().count());
+                        assert!(p.app.answers.shown.get(), "{what}: the hand opening is drawn");
+                        p.press(KeyCode::Char(key));
+                        no_ticket_verb(&p, &what, &title, &note, &tags);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Carbon, round 3: an answered hand opened to read whose own answer is too
+/// tall to dock draws it once.
+#[test]
+fn a_tall_answer_on_a_hand_opened_to_read_is_drawn_once() {
+    for size in [SMALL, BIG] {
+        let mut p = page("question", size);
+        let mut closed = hand_of("question");
+        closed["status"] = json!("delivered");
+        closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+        closed["closed_ms"] = json!(1730973900000u64);
+        let text: String = (1..=14).map(|i| format!("Reply line {i}\n")).collect();
+        closed["responses"] = json!([{"kind":"answer","text":text.trim_end(),"revision":1,
+            "operation":uuid_n(9),"position":0,"queued_ms":1730973800000u64,"sent_ms":1730973801000u64,
+            "recipient":{"session":uuid_n(51),"conversation":"cat-51"}}]);
+        let mut b = snapshot(Vec::new());
+        b.ticket_mut(ulid_n(5)).unwrap().closed_hands = serde_json::from_value(json!([closed])).unwrap();
+        p.refresh(b);
+        p.app.poll_hand_texts();
+        settle(&p, 0);
+        p.press(KeyCode::Enter);
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}: open to read");
+        for ms in [0, 60, 200, 600] {
+            let lines = settle(&p, ms);
+            let n = lines.iter().filter(|l| l.contains("Your answer")).count();
+            assert!(n <= 1, "{size:?} {ms}: drawn {n} times\n{}", lines.join("\n"));
+            // A label scrolled out above is not drawn again under the words.
+            let label = lines.iter().position(|l| l.contains("Your answer"));
+            let words = lines.iter().position(|l| l.contains("Reply line"));
+            if let (Some(label), Some(words)) = (label, words) {
+                assert!(label < words, "{size:?} {ms}: drawn under its words\n{}", lines.join("\n"));
+            }
+        }
+    }
 }
