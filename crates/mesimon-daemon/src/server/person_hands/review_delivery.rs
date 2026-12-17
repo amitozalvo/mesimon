@@ -676,7 +676,9 @@ fn resend_after_lowering_the_first_answer_reaches_the_resumed_asker() {
     let input = vec![pick(&first, "answer", "Matte"), pick(&second, "answer", "Two")];
     assert!(matches!(d.send_hand_answers(ticket, op, input), Response::HandReceipt { .. }));
     d.answer_probed(d.batch(ticket, op).unwrap(), seat.pane_key.clone(), Probe::Pane("%1".into()));
-    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "Matte\nTwo");
+    let stock = format!("question hand {first}\n> Which stock?\n\nThe person answers:\nMatte");
+    let copies = format!("question hand {second}\n> How many copies?\n\nThe person answers:\nTwo");
+    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, format!("{stock}\n\n{copies}"));
     d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Killed };
     d.board.sessions[0].pane_key = None;
     d.drain_hand_answers();
@@ -690,7 +692,7 @@ fn resend_after_lowering_the_first_answer_reaches_the_resumed_asker() {
     d.board.sessions[0].pane_key = Some("%2".into());
     let again = Uuid::new_v4();
     assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
-    assert_eq!(d.batch(ticket, again).unwrap().words, "Two");
+    assert_eq!(d.batch(ticket, again).unwrap().words, copies);
     d.drain_hand_answers();
     assert_eq!(
         d.hand_workers.get(&sid),
@@ -703,8 +705,8 @@ fn resend_after_lowering_the_first_answer_reaches_the_resumed_asker() {
         Some("%2".into()),
         Probe::Pane("%2".into()),
     );
-    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "Two");
-    d.answer_evidence(sid, Some("Two"), None, false);
+    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, copies);
+    d.answer_evidence(sid, Some(&copies), None, false);
     assert!(d.board.ticket(ticket).unwrap().open_hands.is_empty());
     assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
 }

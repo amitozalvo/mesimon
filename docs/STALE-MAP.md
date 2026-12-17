@@ -63450,6 +63450,7 @@ The original report named no control. The failing phone cases were plain variant
 added to the copy. The paired-channel test keeps the revision 3 approval alongside
 both variants. It saw no lower action before the fix, and the phone browser walk
 timed out looking for Lower with no agent.
+
 ## Hand replies identify the hand the person answered (T-1868, 2026-12-17)
 
 On e60033fb, four decisions with the same option produced four identical prompts.
