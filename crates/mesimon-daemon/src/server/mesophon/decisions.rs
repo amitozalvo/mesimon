@@ -283,6 +283,8 @@ impl Daemon {
         } else {
             &h.status
         };
+        // Lower closes a ticket's hand by ID. Only a reply needs an asker
+        // in a reachable conversation.
         let action = if closed.is_some() || self.team_viewer_refusal().is_some() {
             ""
         } else if self.paired_decision_eligible(ticket, h) {
@@ -291,11 +293,6 @@ impl Daemon {
             && h.ask.is_none()
             && matches!(status, "open" | "waiting")
             && self.holds_hand_ticket(ticket)
-            && !earlier_conversation
-            && self
-                .board
-                .live_agent(ticket)
-                .is_some_and(|s| s.state.has_pane() && s.id.to_string() == session)
         {
             "lower"
         } else {

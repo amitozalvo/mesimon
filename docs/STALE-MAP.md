@@ -63413,3 +63413,21 @@ not on is the same surprise in a new place.
 `apply_proposal` carrying the note), `a_note_goes_with_its_own_answer`, `the_narrow_frames`;
 `cargo ut` green. Walk on `ci/demo/testboard crown-proposes` at 120×40: the note beside Reject, Down
 stays, Enter answers "Rejected: … Nothing changed." with the note.
+
+## Lower a plain hand on the phone after a clear or a lost asker (T-1873, 2026-12-17)
+
+The paired writer already accepted the ticket and hand ID and saved the closure.
+Since `65acad2c`, the host advertised Lower only for the live pane's own conversation.
+The page and its sender also required the current session. An earlier plain hand
+or one with no asker could stay on screen without a Lower button. The holder now
+offers Lower on open or waiting plain hands across those changes. The page checks
+the holder's action again on tap. Reply routing, typed asks and Undo are unchanged.
+
+**What the walk ruled out.** The copied T-1788 records had three delivered approvals,
+two from before a clear. All three took `X dismiss (ends undo)` in the terminal and
+Dismiss on the paired channel before this change. Reopening and daemon restart left
+them closed. An acknowledged notice and a delivered answer were already history.
+The original report named no control. The failing phone cases were plain variants
+added to the copy. The paired-channel test keeps the revision 3 approval alongside
+both variants. It saw no lower action before the fix, and the phone browser walk
+timed out looking for Lower with no agent.

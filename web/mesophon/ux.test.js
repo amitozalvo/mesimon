@@ -9263,6 +9263,23 @@ async function noAgentHandsWalk(context, size) {
     }));
     assert.deepEqual(read, { drawn: ["Crown ask 1: notice", "Crown ask 2: notice", "Crown ask 3: decision", "Crown ask 4: notice"], chat: false },
       "with no agent, the hands still waiting stand on their own, and nothing closed or answered");
+    // The holder can lower a plain hand even after its asker has left.
+    await page.evaluate(() => {
+      const ticket = fixture.tickets[0];
+      ticket.person_hands.push({ id: "left", ms: 1, reason: "Review the earlier build", session: "former",
+        kind: "plain", status: "open", waits: true, action: "lower" });
+      fixture.applyEdit = request => {
+        const hand = ticket.person_hands.find(h => h.id === request.hand);
+        Object.assign(hand, { closed_by: "person", status: "closed", action: "", waits: false });
+        fixture.update();
+      };
+      fixture.update();
+    });
+    const left = page.locator('.ticket-hands [data-hand="left"]');
+    await left.getByRole("button", { name: "Lower", exact: true }).click();
+    await left.waitFor({ state: "detached" });
+    assert.deepEqual(await page.evaluate(() => fixture.edits),
+      [{ op: "lower_hand_by_id", ticket: "ticket-0", hand: "left" }]);
   } finally { await page.close(); }
 }
 

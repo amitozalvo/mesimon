@@ -199,6 +199,48 @@ fn phase2_old_paired_owner_may_lower_only_the_ordinary_hand() {
 }
 
 #[test]
+fn paired_lower_follows_plain_hands_across_a_clear_and_a_lost_asker() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    d.board.crown = Some(t);
+    let conversation = d.hand_recipient(sid).unwrap().conversation;
+    let by = format!("agent:{sid}");
+    // T-1788's revision 3 receipt, beside two plain variants of its earlier hands.
+    let proposal = "01M9N87M7BEKZG91RGR342V5T1";
+    seed(
+        &mut d,
+        t,
+        json!([
+            {"id":"earlier","by":by,"conversation":conversation,"reason":"Check the build"},
+            {"id":"gone","by":format!("agent:{}",uuid::Uuid::new_v4()),"reason":"Check the build"},
+            {"id":proposal,"by":by,"conversation":conversation,"reason":"CROWN.md: review cuts",
+             "ask":{"kind":"change"},"revision":3,"status":"delivered",
+             "responses":[{"kind":"applied","revision":2}]}
+        ]),
+    );
+    let file = serde_json::from_value(json!({"ticket":t,"hand":proposal,"revision":2,
+        "outcome":{"kind":"applied","revision":2}}))
+    .unwrap();
+    store::proposals::write(&d.paths, &file).unwrap();
+    d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+    let mut phone = Phone::connect(&mut d);
+    let snapshot = phone.send(&mut d, json!({"op":"snapshot","proposal_decisions_v1":true}));
+    let rows = snapshot["tickets"][0]["person_hands"].as_array().unwrap();
+    let row = |id: &str| rows.iter().find(|h| h["id"] == id).unwrap();
+    assert_eq!(row("earlier")["earlier_conversation"], true);
+    assert!(row(proposal)["action"].is_null());
+    assert_eq!(row(proposal)["can_dismiss_proposal"], true);
+    for id in ["earlier", "gone"] {
+        assert_eq!(row(id)["action"], "lower");
+        assert_eq!(phone.send(&mut d, select(t, id))["result"], "edited");
+    }
+    let saved = store::load(&d.paths).unwrap();
+    let ticket = saved.board.ticket(t).unwrap();
+    assert_eq!(ticket.open_hands.len(), 1);
+    assert_eq!(ticket.open_hands[0].id, proposal);
+    assert_eq!(ticket.closed_hands.len(), 2);
+}
+
+#[test]
 fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores_the_question() {
     let (_dir, mut d, _rx, t, sid) = bed(true);
     let conversation = d.hand_recipient(sid).unwrap().conversation;

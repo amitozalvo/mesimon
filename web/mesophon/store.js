@@ -1458,10 +1458,13 @@ export class Store {
       return hand;
     });
   }
+  // Lower belongs to the ticket's holder even after the asking session leaves.
+  canLowerHand(ticket, hand) {
+    return hand?.action === "lower" && !hand.closed_by &&
+      !!this.decisionConnection(ticket) && this.canEdit("lower_hand_by_id");
+  }
   lowerHand(ticket, hand) {
-    if (!ticket.agent || !this.decisionConnection(ticket) || !this.currentHands(ticket)?.some(
-      h => h.id === hand && h.action === "lower" && h.session === ticket.agent.session
-    )) return;
+    if (!this.canLowerHand(ticket, this.currentHands(ticket)?.find(h => h.id === hand))) return;
     return this.edit(ticket, "lower_hand_by_id", { hand }, {}, { hand });
   }
   // A crown's setup proposal (T-1573 S4, T-1755): read on the ticket's own
@@ -5071,7 +5074,7 @@ export class Store {
     if (ticket?.person_hands) {
       const actionable = stops.findLastIndex(h => this.handActions(ticket,h).length ||
         (h.setup && h.waits && this.proposalDecisionConnection(ticket) && this.boardAllows("proposal_decisions_v1")) ||
-        (h.action === "lower" && this.decisionConnection(ticket) && this.canEdit("lower_hand_by_id")));
+        this.canLowerHand(ticket, h));
       if (actionable >= 0) return actionable;
     }
     return newestOpen(stops);

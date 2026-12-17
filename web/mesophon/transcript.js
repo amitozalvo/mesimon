@@ -620,8 +620,7 @@ const CLOSED_WORDS = { answered: "answered", person: "lowered by you", agent: "w
 // applies nothing (D4).
 function Hand({ row, provider, store, ticket, target, rk }) {
   const hand = row.summary;
-  const lowers = hand?.action === "lower" && ticket?.agent && hand.session === ticket.agent.session &&
-    store.decisionConnection(ticket) && store.canEdit("lower_hand_by_id");
+  const lowers = store.canLowerHand(ticket, hand);
   const proposal = row.up && row.setup && row.id && ticket;
   const closed = row.closedBy && !handStatus[hand?.status] && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
