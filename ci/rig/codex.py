@@ -2653,7 +2653,7 @@ def report(directory, manifest):
             if row.get(key):
                 lines.extend(["", f"{row['case']} ({key}): {row[key]}", ""])
     lines.extend(["", "Token readings may lag and omit native overhead; no dollar cap is claimed.",
-                  "A Codex question is the crown's where the board lets it (T-846); approvals, secrets and forms stay the person's."])
+                  "The crown can answer a Codex worker's question if it started that worker (T-846). Approvals, secrets and forms stay the person's."])
     replace_text(directory / "verdicts.md", "\n".join(lines) + "\n")
 
 

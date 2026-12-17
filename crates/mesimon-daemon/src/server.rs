@@ -1678,7 +1678,7 @@ pub fn run(paths: Paths) -> Result<()> {
     // Recover only previously authorized local imports, on this sole writer,
     // before any client can observe or edit their partially accepted tickets.
     let import_notices = store::imports::recover(&paths);
-    let store::Loaded { mut board, mut notices, columns_write_barred, sessions_write_barred } =
+    let store::Loaded { mut board, mut notices, mut columns_write_barred, sessions_write_barred } =
         store::load(&paths)?;
     notices.extend(import_notices);
 
@@ -1961,7 +1961,7 @@ pub fn run(paths: Paths) -> Result<()> {
         }
     }
     let machines = board.sessions.iter().map(|s| (s.id, restore_session_machine(s, now))).collect();
-    let feed = FeedWriter::open(&paths.activity_log())?;
+    let feed = store::open_activity(&paths, &board, &mut notices, &mut columns_write_barred)?;
     let modroad = bridge::ModRoad::start(&paths);
     let git_fetch_every = crate::gitstatus::fetch_every_resolved(&paths);
 
@@ -2009,9 +2009,6 @@ pub fn run(paths: Paths) -> Result<()> {
         .map(|p| (p.session_name.clone(), p.pane_pid))
         .collect();
     d.seed_shell_env();
-    if let Some(n) = d.notices.iter().find(|n| n.kind == mesimon_core::command::CROWN_UPGRADE) {
-        d.feed.board_detail("daemon", &n.kind, "notice", &n.text);
-    }
     d.crown_docs.refresh(&d.paths);
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);

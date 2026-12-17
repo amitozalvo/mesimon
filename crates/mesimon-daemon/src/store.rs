@@ -661,7 +661,7 @@ fn readd_missing_columns(board: &mut Board) {
 
 enum ColumnsMigration {
     SeedTemplate,
-    RetireCrownSetting,
+    RetireCrownSetting { notify: bool },
 }
 
 /// Load `columns.toml`. Returns the board skeleton, whether writes to that
@@ -712,14 +712,11 @@ fn load_columns(
                     }
                     Verdict::Load => match v.try_into::<ColumnsFile>() {
                         Ok(cf) => {
-                            let upgrade = cf.legacy_crown.as_deref() == Some("supervised");
-                            let retire = cf.legacy_crown.is_some();
-                            if upgrade {
-                                notices.push(Notice::new(
-                                    mesimon_core::command::CROWN_UPGRADE,
-                                    mesimon_core::command::CROWN_UPGRADE_TEXT,
-                                ));
-                            }
+                            let legacy = cf.legacy_crown.as_deref().map(|value| {
+                                ColumnsMigration::RetireCrownSetting {
+                                    notify: value == "supervised",
+                                }
+                            });
                             let mut b = board_of(cf);
                             // v3 → v4 (T-117): the template columns get the
                             // rules they had as literals, once, on the way
@@ -734,10 +731,7 @@ fn load_columns(
                                     column.settings.free_worktree = false;
                                 }
                             }
-                            if retire {
-                                migration = Some(ColumnsMigration::RetireCrownSetting);
-                            }
-                            return (b, false, false, migration);
+                            return (b, false, false, legacy.or(migration));
                         }
                         Err(e) => Some(e.to_string()),
                     },
@@ -898,24 +892,21 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     // none. Never onto a barred file — the stamp would be lost with the
     // write, and a quarantined board is not the moment to add to it.
     let seeded = seed_tags && !columns_write_barred && board.seed_starter_tags();
-    // Write the defaults out only when the path is actually free: a fresh
-    // repo, or a quarantine that succeeded in moving the bad file aside.
-    if (fresh || columns_lost || seeded || migration.is_some()) && !columns_write_barred {
-        if let Err(error) = save_columns(paths, &board) {
-            if !matches!(migration, Some(ColumnsMigration::RetireCrownSetting)) {
-                return Err(error);
-            }
-            // Keep the old file intact for retry. The notice is owed again on restart.
-            columns_write_barred = true;
-            notices.push(
-                Notice::new(
-                    "columns_barred",
-                    "Could not save the board upgrade. Restart to retry.",
-                )
-                .with_path(cols_path.display())
-                .with_detail(error.to_string()),
-            );
+    // On a change in authority the old key is our retry marker. Even a
+    // starter-tag write must wait for open_activity to record the notice.
+    if let Some(ColumnsMigration::RetireCrownSetting { notify }) = migration {
+        if notify {
+            let text = if board.crown_holder().is_some() {
+                mesimon_core::command::CROWN_UPGRADE_TEXT
+            } else {
+                mesimon_core::command::CROWN_UPGRADE_UNCROWNED
+            };
+            notices.push(Notice::new(mesimon_core::command::CROWN_UPGRADE, text));
+        } else {
+            columns_write_barred = save_upgrade(paths, &board, &mut notices).is_err();
         }
+    } else if (fresh || columns_lost || seeded || migration.is_some()) && !columns_write_barred {
+        save_columns(paths, &board)?;
     }
 
     let (mut sessions, sessions_write_barred) = load_sessions(&paths.sessions_file(), &mut notices);
@@ -956,6 +947,37 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     board.sessions = sessions.into();
 
     Ok(Loaded { board, notices, columns_write_barred, sessions_write_barred })
+}
+
+/// Open the daemon's log after the fallible startup work. board_detail
+/// buffers its line, so flush it before retiring the only retry marker.
+pub(crate) fn open_activity(
+    paths: &Paths,
+    board: &Board,
+    notices: &mut Vec<Notice>,
+    columns_write_barred: &mut bool,
+) -> Result<crate::feed::FeedWriter> {
+    let mut feed = crate::feed::FeedWriter::open(&paths.activity_log())?;
+    if let Some(n) = notices.iter().find(|n| n.kind == mesimon_core::command::CROWN_UPGRADE) {
+        feed.board_detail("daemon", &n.kind, "notice", &n.text);
+        feed.flush()?;
+        if !*columns_write_barred {
+            *columns_write_barred = save_upgrade(paths, board, notices).is_err();
+        }
+    }
+    Ok(feed)
+}
+
+/// Leave the old file intact on failure. The board remains usable, but
+/// further column writes must wait for the next startup to retry.
+fn save_upgrade(paths: &Paths, board: &Board, notices: &mut Vec<Notice>) -> Result<()> {
+    save_columns(paths, board).inspect_err(|error| {
+        notices.push(
+            Notice::new("columns_barred", "Could not save the board upgrade. Restart to retry.")
+                .with_path(columns_file(paths).display())
+                .with_detail(error.to_string()),
+        );
+    })
 }
 
 /// Everything `doctor` reads off `columns.toml`, from ONE parse (T-247): the
@@ -2133,6 +2155,40 @@ pub(crate) mod tests {
         cleanup(&dir, &paths);
     }
 
+    fn start_with_activity(paths: &Paths) -> Result<Loaded> {
+        let mut loaded = load_with(paths, true)?;
+        open_activity(paths, &loaded.board, &mut loaded.notices, &mut loaded.columns_write_barred)?;
+        Ok(loaded)
+    }
+
+    #[test]
+    fn an_unopenable_activity_log_preserves_the_upgrade_notice() {
+        use mesimon_core::command::{CROWN_UPGRADE, CROWN_UPGRADE_UNCROWNED};
+        let (dir, paths) = scratch("legacy-feed");
+        let cols = columns_file(&paths);
+        let input = r#"next_key = 1
+crown_mode = "supervised"
+crown_answers = false
+[[columns]]
+name = "TODO"
+order = "a0"
+"#;
+        write(&cols, input);
+        let log = paths.activity_log();
+        std::fs::create_dir(&log).unwrap();
+        assert!(start_with_activity(&paths).is_err());
+        assert_eq!(std::fs::read_to_string(&cols).unwrap(), input);
+        std::fs::remove_dir(&log).unwrap();
+
+        let first = start_with_activity(&paths).unwrap();
+        assert_eq!(first.notices, [Notice::new(CROWN_UPGRADE, CROWN_UPGRADE_UNCROWNED)]);
+        assert!(!std::fs::read_to_string(&cols).unwrap().contains("crown_mode"));
+        assert!(start_with_activity(&paths).unwrap().notices.is_empty());
+        let feed = std::fs::read_to_string(log).unwrap();
+        assert_eq!(feed.matches(CROWN_UPGRADE_UNCROWNED).count(), 1);
+        cleanup(&dir, &paths);
+    }
+
     #[test]
     fn retiring_a_legacy_setting_keeps_the_crown_and_warns_once() {
         let (dir, paths) = scratch("legacy-crown");
@@ -2143,7 +2199,7 @@ pub(crate) mod tests {
             write(&cols, &input);
             assert!(read_columns_scalars(&paths).legacy_crown_setting);
             assert_eq!(std::fs::read_to_string(&cols).unwrap(), input, "doctor is read-only");
-            let first = load_with(&paths, false).unwrap();
+            let first = start_with_activity(&paths).unwrap();
             assert_eq!(first.board.crown, Some(crown));
             assert_eq!(first.board.crown_budget, 5);
             assert_eq!(
@@ -2157,7 +2213,7 @@ pub(crate) mod tests {
             let text = std::fs::read_to_string(&cols).unwrap();
             assert!(!text.contains("crown_mode") && !text.contains("crown_answers"));
             assert!(text.contains(&format!("schema_version = {COLUMNS_SCHEMA}")));
-            let second = load_with(&paths, false).unwrap();
+            let second = start_with_activity(&paths).unwrap();
             assert!(second.notices.is_empty());
             assert_eq!(second.board.crown, Some(crown));
             assert_eq!(std::fs::read_to_string(&cols).unwrap(), text);
@@ -2174,14 +2230,14 @@ pub(crate) mod tests {
         // Occupy the atomic writer's temporary path even under a privileged test runner.
         let tmp = cols.with_extension("tmp");
         std::fs::create_dir(&tmp).unwrap();
-        let first = load_with(&paths, false).unwrap();
+        let first = start_with_activity(&paths).unwrap();
         std::fs::remove_dir(tmp).unwrap();
         assert!(first.columns_write_barred);
         assert_eq!(std::fs::read_to_string(&cols).unwrap(), input);
-        for loaded in [first, load_with(&paths, false).unwrap()] {
+        for loaded in [first, start_with_activity(&paths).unwrap()] {
             assert!(loaded.notices.iter().any(|n| n.kind == mesimon_core::command::CROWN_UPGRADE));
         }
-        assert!(load_with(&paths, false).unwrap().notices.is_empty());
+        assert!(start_with_activity(&paths).unwrap().notices.is_empty());
         cleanup(&dir, &paths);
     }
 

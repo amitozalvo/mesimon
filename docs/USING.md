@@ -590,6 +590,10 @@ it archived burns away before its column closes up. When an agent it started rep
 bolt runs the other way, from that card to the crown. **Settings › Appearance › Crown's
 actions** turns the lightning off for this machine; the card still says what was done.
 
+On the first start after the upgrade, a question or plan already waiting on a worker the
+crown started wakes the crown. You no longer see a banner for that worker's questions
+or plans unless you turn on **Settings › Notifications › Crown's agents**.
+
 The crown can send words to an agent it started without your `^y`, answer that agent's
 questions and accept its plans. Its words reach that agent by the queue once the agent is idle. The card
 lights `♛ sent`, and the activity feed records the send as the agent's. Words that would wake a sleeping
@@ -612,9 +616,10 @@ secrets or credentials, spend or quota, something destructive or irreversible (d
 force-pushing, publishing, sending to people), a preference its brief leaves open, or anything
 beyond the brief is yours, and that one such question in a batch makes the whole batch yours.
 If you answer first, the crown's answer is refused.
-Taking the crown back holds unsent words on their card. Where its words are held for you, `^y` sends them at the level the crown chose and `^u`
-drops them; the ticket page's ask field is yours alone and never opens on them, and words you type
-there are yours, sent as yours even when they match the crown's. Words the board sends by itself,
+Taking the crown back holds unsent words on their card. Where its words are held for you,
+`^y` sends them at the level the crown chose and `^u` drops them. The ticket page's ask field
+is yours alone and never opens on them. Words you type there are sent as yours even when
+they match the crown's. Words the board sends by itself,
 the crown's to an agent or a linked board's to the crown, show only as the count in the ticket
 page's corner (`♛ T-411 +1`, `↯ relay +1`) until they reach the agent; no key sends or drops them,
 and words you queue go ahead of a linked board's without replacing them.
@@ -740,11 +745,11 @@ name and folder, with who wears the crown there; Enter on one links it, and a bo
 open is linked by typing its folder. A link works both ways and shows on both boards, so one
 pick is the whole setup; Enter twice on a linked board unlinks it for both. From then on the
 header names each linked board after the merge word, quietly. The crown here can send words to
-the crown there with `ask_board`, naming the board: the words land on that crown's card as
-`♛ <this board>: …` and reach it as its next prompt once it is idle, wrapped in the **Board
-ask** template (Settings › Agents › Agent prompts), which names the asking board and its crown's
-ticket. A running crown can also take the words mid-turn. The reply is the same tool back,
-said by the **Board reply** template, and it arrives as the asking crown's next prompt. While words go, a bolt runs from the crown's card up
+the crown there with `ask_board`, naming the board. While the words wait, the corner of the
+receiving crown's ticket page counts them (`↯ relay +1`). They reach the crown at idle or
+mid-turn, wrapped in the **Board ask** template (Settings › Agents › Agent prompts), which
+names the asking board and its crown's ticket. The reply goes back through the same tool
+with the **Board reply** template. While words go, a bolt runs from the crown's card up
 to the board's name in the header, which lights in the crown's colour for a few seconds with
 what happened: `sent ask to relay`, `relay asks`, `relay replied`, `replied to relay`. A board
 that is not open, has no crown, or is not linked refuses in words, the header says why, and opening or

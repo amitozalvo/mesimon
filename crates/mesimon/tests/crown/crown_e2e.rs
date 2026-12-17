@@ -6015,6 +6015,47 @@ fn ask_refused(r: Response, first: &str) {
     }
 }
 
+/// A person's ^y releases a held ask without changing whose answer it is.
+#[test]
+fn a_persons_send_of_a_budget_held_ask_wakes_the_crown_with_the_answer() {
+    let Some(mut worker) = AskWorker::boot("crown_budget_send") else { return };
+    let AskWorker { sa, ws, w, .. } = worker;
+    assert!(matches!(worker.c.crown_sleep(sa, &worker.kw), Response::AgentTicketUpdated { .. }));
+    worker.c.await_state(ws, "parked", |s| *s == SessionState::Sleeping);
+    assert!(matches!(worker.c.request(Command::SetCrownBudget { budget: 0 }), Response::Ok));
+    let words = "mesimon-probe-938 budget held follow-up";
+    let response = worker.ask(words, Deliver::Idle);
+    assert!(
+        matches!(&response, Response::AgentAsked {
+            held_for_person: true, held_because: Some(why), ..
+        } if why.contains("budget is spent")),
+        "{response:?}"
+    );
+    let ask = ask_receipt(response).ask;
+    assert!(!ask.is_empty());
+    assert!(!worker.h.got().contains(words));
+
+    let held = pending_of(&mut worker.c, Some(w))
+        .into_iter()
+        .find(|p| p.is_held())
+        .expect("the budget holds this ask for the person");
+    let sent = worker.c.request(Command::SendQueuedAsk { ticket: w, entry: Some(held.entry) });
+    assert!(matches!(sent, Response::Spawned { id, .. } if id == ws), "{sent:?}");
+    wait_composer(&worker.h, ws);
+    hook_send(
+        &worker.h.paths.hook_sock(),
+        &ws.to_string(),
+        "SessionStart",
+        r#"{"source":"resume"}"#,
+    );
+    wait_until(std::time::Duration::from_secs(15), "the person's send reaches the worker", || {
+        worker.h.got().contains(words)
+    });
+    worker.turn();
+    worker.wake_for(&ask, if test_road() == "mod" { "taken" } else { "sent" });
+    assert_eq!(worker.h.got().matches(words).count(), 1);
+}
+
 /// T-938: one copy reaches the worker, and only a receipt for those words can hand the ask.
 #[test]
 fn a_crown_ask_says_one_true_word_and_a_second_is_refused_while_it_is_out() {
@@ -10999,6 +11040,10 @@ fn the_crown_merges_where_the_train_will_not() {
     let (by, why, seen) = who(&mut c, &kw);
     assert_eq!((by.as_str(), why.as_str()), ("crown", "the train is off"));
     refused(merge(&mut c, &kw, seen), &[&kw, "no commits to merge"]);
+    // T-782: a refusal before the merge itself must still record the attempt.
+    wait_until(std::time::Duration::from_secs(5), "the refused merge in the feed", || {
+        feed_count_with(&h, "merge_ticket", w, r#""outcome":"refused""#) == 1
+    });
     let own = c.agent_read(sa, &ka).unwrap();
     refused(merge(&mut c, &ka, own.seen), &["this session's own ticket"]);
     // The worker reads who merges on its own ticket too.

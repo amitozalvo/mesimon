@@ -1,0 +1,20 @@
+ BOARD   mesimon › kanban-tui   7 tickets
+
+  2    IN PROGRESS                         2   2   1
+
+  T    ⠋ ♛ Fix OSC-11 detection          >1y   R   D
+  O      ✻ claude ⠋  $ bash ◦                  E   O
+  D                                      T-3   V   N
+  O                                            I   E
+       ⠋ Adopt drawer import             >1y   E
+                                               W
+
+
+
+ Supervised crown mode is gone. The crown may already be
+ acting. It now sends words, takes linked boards' words,
+ answers workers' questions, accepts plans and merges
+ eligible branches. Ctrl+O on its ticket takes the crown
+ off.
+ T-3 Fix OSC-11 detection ∙ created >1y ago
+ enter ticket ∙ space ticket              esc menu ∙ ? keys

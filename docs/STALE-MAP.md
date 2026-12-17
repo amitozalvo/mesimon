@@ -63771,8 +63771,9 @@ per-ticket holds, spawn budget and authorization checks are unchanged.
 
 A valid `columns.toml` with `crown_mode = "supervised"` triggers a wrapped notice
 and a `crown_upgrade` activity entry. The crown may already be acting when the
-person reads it. Loading removes both old keys. An older writer reads the absent
-key as autonomous, so a new schema would have barred a compatible reader.
+person reads it. Startup removes both old keys after recording the notice.
+An older writer reads the absent key as autonomous, so a new schema would
+have barred a compatible reader.
 If the write fails, the file stays intact, further column writes are barred and
 the notice recurs on restart. Doctor only reports the ignored setting.
 
@@ -63784,3 +63785,30 @@ seats without a watch, exhausted budgets, occupied shared checkouts, question an
 delivery review holds, ending a watch and changing crown still leave words for
 `^y send ∙ ^u drop`. CU1 starts from the old file and tests delivery and a crown
 merge on the rig's fixture branch.
+
+### T-1875 review · Record the warning before removing its trigger (2026-12-17)
+
+An unopenable `activity.jsonl` proved that rewriting columns during load could
+lose the only warning. Even a starter-tag write now waits for the feed on a
+board that needs the notice. The daemon flushes the buffered entry before
+rewriting the file. A failed open leaves the file unchanged for the next start.
+If the columns write itself fails, the notice can recur. Preserving the warning
+takes priority over avoiding a repeated entry across that failure.
+
+The warning names the removed choice. Only a board with a crowned ticket
+gets the Ctrl+O instruction. The uncrowned wording is a draft for the person.
+No board advisory takes an acknowledgement key. The existing wrapped notice
+stays above the advisory row for this daemon's lifetime. Goldens cover both
+wordings at 60×20, 80×24 and 120×40. The Walk note carries the six frames.
+
+Two checks had been lost with the old fixtures. A branch with no commits
+to merge still records the crown's refused attempt. At zero wake budget a
+person's `^y` can release a held ask, and the worker's turn still wakes the
+crown as the answer to that ask.
+
+After T-1872 the ticket page counts automatic asks in the corner. Even with
+the right entry ID the person's keys cannot send or drop them. A linked
+board's words start with `sends` set and keep their place beside the person's.
+Changing crown holds them for the person. The FIFO test follows the same
+entry through that change. An unwatched seat the person started still holds
+the crown's words, and take-back never puts another author's words in the field.

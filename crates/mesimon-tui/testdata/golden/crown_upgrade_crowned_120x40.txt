@@ -1,0 +1,40 @@
+ BOARD   mesimon › kanban-tui   7 tickets
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
+
+   Decay treatments       >1y    ⠋ ♛ Fix OSC-11 detect~ >1y    ✓ Grapheme truncation  >1y    z Painted accent bar  >1y
+                                   ✻ claude ⠋  $ bash ◦
+   Keymap validator       >1y                           T-3    x Flaky e2e on runner  >1y
+
+                                 ⠋ Adopt drawer import  >1y
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ Supervised crown mode is gone. The crown may already be acting. It now sends words, takes linked boards' words,
+ answers workers' questions, accepts plans and merges eligible branches. Ctrl+O on its ticket takes the crown off.
+ T-3 Fix OSC-11 detection ∙ created >1y ago
+ enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys

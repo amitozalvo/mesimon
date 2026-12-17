@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   7 tickets
+
+  2    IN PROGRESS                    2    REVIEW                        2   1
+
+  T    ⠋ Fix OSC-11 detection       >1y    ✓ Grapheme truncation       >1y   D
+  O      ✻ claude ⠋  $ bash ◦                                                O
+  D                                 T-3    x Flaky e2e on runner       >1y   N
+  O                                                                          E
+       ⠋ Adopt drawer import        >1y
+
+
+
+
+
+
+
+
+
+
+
+
+ Supervised crown mode is gone. A crowned ticket's agent acts on its own.
+ T-3 Fix OSC-11 detection ∙ created >1y ago
+ enter ticket ∙ space ticket ∙ HJKL move card                 esc menu ∙ ? keys

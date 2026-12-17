@@ -4991,6 +4991,26 @@ fn test_the_hover_row_names_the_cursor_card() {
 }
 
 #[test]
+fn golden_crown_upgrade() {
+    use mesimon_core::command::{
+        Notice, CROWN_UPGRADE, CROWN_UPGRADE_TEXT, CROWN_UPGRADE_UNCROWNED,
+    };
+    for (name, crown, text) in [
+        ("crowned", Some(ulid_n(3)), CROWN_UPGRADE_TEXT),
+        ("uncrowned", None, CROWN_UPGRADE_UNCROWNED),
+    ] {
+        let mut board = fixture(false);
+        board.crown = crown;
+        let mut app = app_graphite(board);
+        app.cursor_col = 1; // Keep the ticket visible at 60 columns.
+        app.notices.push(Notice::new(CROWN_UPGRADE, text));
+        for (w, h) in [(60, 20), (80, 24), (120, 40)] {
+            golden(&format!("crown_upgrade_{name}_{w}x{h}"), &render(&app, w, h));
+        }
+    }
+}
+
+#[test]
 fn crown_upgrade_keeps_the_whole_notice_on_screen() {
     use mesimon_core::command::{Notice, CROWN_UPGRADE, CROWN_UPGRADE_TEXT};
     let mut app = app_graphite(fixture(false));

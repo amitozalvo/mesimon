@@ -258,8 +258,8 @@ row above the composer says whose they are and what they wait on:
   question that you answer, and **sends next** waits on nothing.
 - **held · agent asked · you send**: the agent stopped on a question after the
   words were queued, so they wait for you to read them and press **Send now**.
-- **T-411's agent · you send**: the crowned agent's words, which wait for your
-  **Send now** unless your terminal lets the crown send its own.
+- **T-411's agent · you send**: the crown's held words wait for you to press
+  **Send now**.
 - **… · you answer first**: the agent is waiting on you; answer it, then send.
 
 While the agent waits on you (a question, a plan, a permission, or any other

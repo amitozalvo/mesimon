@@ -41,7 +41,7 @@ pub struct Notice {
     /// on an older client. One of:
     /// `quarantined` | `future_version` | `worktrees_barred` | `build_skew` |
     /// `shell_env` | `merge_train_suspended` | `merge_train_blocked` |
-    /// `automation_suspended` | `server_cut_off` | `forge_unreachable`.
+    /// `automation_suspended` | `server_cut_off` | `forge_unreachable` | `crown_upgrade`.
     pub kind: String,
     /// The headline, in mesimon's voice, ready to render. Never raw serde text.
     pub text: String,
@@ -71,7 +71,9 @@ impl Notice {
 }
 
 pub const CROWN_UPGRADE: &str = "crown_upgrade";
-pub const CROWN_UPGRADE_TEXT: &str = "The crown may already be acting. It now sends words, takes linked boards' words, answers workers' questions, accepts plans and merges eligible branches. Ctrl+O on its ticket takes the crown off.";
+pub const CROWN_UPGRADE_TEXT: &str = "Supervised crown mode is gone. The crown may already be acting. It now sends words, takes linked boards' words, answers workers' questions, accepts plans and merges eligible branches. Ctrl+O on its ticket takes the crown off.";
+pub const CROWN_UPGRADE_UNCROWNED: &str =
+    "Supervised crown mode is gone. A crowned ticket's agent acts on its own.";
 
 /// The notice kind that says macOS has cut the private tmux server off from
 /// the checkout's folder (T-690): a process under the server may not read
