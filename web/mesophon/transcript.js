@@ -1084,18 +1084,20 @@ function noteRoom(el) {
 // While choosing or writing, keep the question through Send in the chat.
 // Include the heading and Close if there is room. In a smaller box the
 // confirmation controls take priority, including when the keyboard rises.
-// A hand held at the conversation's end (T-1888): a hand revealed there is
-// pinned (T-1598), so the page reads the reader as scrolled up, yet nothing
-// is below. Jump to latest and the fade under it stay hidden there
-// (style.css). Any other place off the store's end keeps them: a reader
-// clamped to the end while the connection is checked still has the live
-// rows below (T-1599).
-function markHeldEnd(node, pinned) {
-  if (!node?.getClientRects().length) return;
-  const held = String(!!pinned && node.scrollHeight - node.clientHeight - node.scrollTop < 24);
-  if (node.dataset.heldEnd !== held) node.dataset.heldEnd = held;
+// Whether there is more below (T-1888): Jump to latest and the fade under
+// it show only then (style.css), whatever the store's word on following,
+// which this never changes. Below is what the box can still scroll to, a
+// page waiting beside the rows drawn (T-1599's held tail, reached only by
+// Jump), or, while the connection is checked, the live rows a reader kept
+// scrolled up will have again (T-1599, S1). A hand pinned at the end, or a
+// conversation that fits once the keyboard is down, has nothing below.
+function markMore(node, entry, live) {
+  if (!node?.getClientRects().length || !entry) return;
+  const more = String(node.scrollHeight - node.clientHeight - node.scrollTop > 2 || !!entry.chatPendingTail ||
+    ((!live || !!entry.chatAway) && entry.chatFollowing === false));
+  if (node.dataset.more !== more) node.dataset.more = more;
 }
-const pillOver = chat => chat.dataset.heldEnd !== "true" && !!chat.parentElement?.querySelector(":scope > #latest:not([hidden])");
+const pillOver = chat => chat.dataset.more === "true" && !!chat.parentElement?.querySelector(":scope > #latest:not([hidden])");
 
 function holdDecision(chat) {
   if (!chat) return;
@@ -1287,7 +1289,19 @@ export function Chat({ store, entry, agent, tail }) {
     return () => { for (const e of events) node.removeEventListener(e, land); };
   }, [ref.current]);
   // A resize while a hand is pinned shows the hand again; else the end holds.
-  useLayoutEffect(() => markHeldEnd(ref.current, entry?.handPin));
+  // Read on every render, scroll and resize: a box that changes height
+  // (the keyboard going down) changes what is below without a scroll.
+  const mark = useRef();
+  mark.current = () => markMore(ref.current, entry, store.live);
+  useLayoutEffect(() => mark.current());
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || typeof ResizeObserver !== "function") return undefined;
+    const watch = new ResizeObserver(() => mark.current());
+    watch.observe(node);
+    if (node.firstElementChild) watch.observe(node.firstElementChild);
+    return () => watch.disconnect();
+  }, [ref.current]);
   useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
     const decision = holdDecision(ref.current);
     if (decision) return decision;
@@ -1338,6 +1352,7 @@ export function Chat({ store, entry, agent, tail }) {
       onFocusIn=${resumeEditor} onInput=${resumeEditor}
       onScroll=${(e) => {
         const n = e.currentTarget;
+        mark.current();
         // The follower's own placement at the end (T-1601) says nothing new:
         // rows coming in under it never move the box.
         if (entry && n.scrollTop === left.current && entry.chatFollowing !== false) return;
@@ -1345,7 +1360,7 @@ export function Chat({ store, entry, agent, tail }) {
         // edge, which the resize keeps.
         if (entry && n.scrollTop !== left.current && n.getClientRects().length && !resizeScroll(n)) keep(n, entry.handPin);
         store.chatScrolled(n);
-        markHeldEnd(n, entry?.handPin);
+        mark.current();
       }}><div class="chat-rows">
     ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}

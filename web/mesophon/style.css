@@ -2898,14 +2898,14 @@ select {
 /* While there is more below (T-1888): Jump to latest is drawn over the
    conversation and takes no room, so showing it moves no row, and the
    conversation's bottom edge fades under it. The mask is the box's own, so
-   the pane shows through on every theme. At the end the pill is hidden and
-   nothing fades, a hand held there included (`data-held-end`). A control
-   scrolled to by focus stops clear of the pill (`PILL_CUT` in
-   transcript.js). */
-.output-body:has(> .chat[data-held-end="true"]) > #latest {
+   the pane shows through on every theme. Both follow what is below
+   (`data-more`, `markMore` in transcript.js), not only the store's word on
+   following: nothing below, nothing shown. A control scrolled to by focus
+   stops clear of the pill (`PILL_CUT` in transcript.js). */
+.output-body:has(> .chat:not([data-more="true"])) > #latest {
   display: none;
 }
-.output-body:has(> #latest:not([hidden])) > .chat:not([data-held-end="true"]) {
+.output-body:has(> #latest:not([hidden])) > .chat[data-more="true"] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
   scroll-padding-bottom: 56px;
