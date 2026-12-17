@@ -138,6 +138,11 @@ fn cost_matches_ring() {
     // * Hour latest/gap/peak 25 -> 24, mixed 100k -> 150k. axis.ansi
     //   is the same renderer with those top/step pairs (24/8, 150/50)
     //   and the strip divisor 24. Only use it in the axis/plot rows.
+    // * Peak Hour 120×40 and 80×24: the study overwrote the subtitle.
+    //   Restore its space or leading zero at r.y + 2 and move only ⠶
+    //   to the reserved marker row at r.y + 3 in the same column.
+    // * Mixed Hour 120×40 and 80×24: remove "unpriced" from the period
+    //   total. Only the header identifies the unpriced portion.
     // * Foreground and bold of blanks carry no ink. All visible RGB
     //   channels, including the background of a blank wash, match exactly.
     let mut changed = include_str!("../../../testdata/cost/axis.ansi").trim_end().split("\n\n");
@@ -154,6 +159,7 @@ fn cost_matches_ring() {
         assert_eq!(rows.clone().count(), h as usize);
         let adjusted =
             matches!(case, 2..=4 | 8).then(|| changed.next().unwrap().lines().collect::<Vec<_>>());
+        let mut peak_marker = None;
         for (y, line) in rows.enumerate() {
             let y = y as u16;
             if y <= r.y || y >= r.bottom() - 1 {
@@ -164,6 +170,26 @@ fn cost_matches_ring() {
             if let Some(alt) = &adjusted {
                 if (r.y + 3..=r.bottom() - 4).contains(&y) {
                     row = parse(alt[y as usize]);
+                }
+            }
+            if case == 4 {
+                let x = if w == 120 { 33 } else { 13 };
+                if y == r.y + 2 {
+                    assert_eq!(row[x].0, '⠶');
+                    peak_marker = Some(row[x]);
+                    row[x] = row[x + 1];
+                    row[x].0 = if w == 120 { ' ' } else { '0' };
+                } else if y == r.y + 3 {
+                    assert_eq!(row[x].0, ' ');
+                    row[x] = peak_marker.take().unwrap();
+                }
+            }
+            if case == 8 && y == r.bottom() - 2 {
+                let x = if w == 120 { 84 } else { 53 };
+                let word = &mut row[x..x + 8];
+                assert!(word.iter().map(|c| c.0).eq("unpriced".chars()));
+                for cell in word {
+                    cell.0 = ' ';
                 }
             }
             for x in r.x + 1..r.right() - 1 {
@@ -186,10 +212,20 @@ fn cost_matches_ring() {
     assert!(changed.next().is_none());
 }
 
+// Independently bound the exception to the marker, bars, dates and strip.
+// Neither header, the spacer nor the readout may grant itself a plot mark.
+fn plot_bounds(r: Rect) -> Rect {
+    Rect::new(r.x + 9, r.y + 3, r.width - 13, r.height - 6)
+}
+
 fn colors_allowed(app: &App, closed: &Buffer, open: &Buffer) -> bool {
     let r = rect(app);
     let theme = &app.theme;
     let marks = app.cost_plot.borrow();
+    let bounds = plot_bounds(r);
+    if marks.keys().any(|&xy| !bounds.contains(xy.into())) {
+        return false;
+    }
     let ink = &theme.rest;
     let neutral = [
         Color::Reset,
@@ -245,7 +281,7 @@ fn cost_ink_and_structure_are_cell_local() {
         for profile in
             [Profile::TrueColor, Profile::Ansi256, Profile::Ansi16, Profile::Ansi8, Profile::Mono]
         {
-            for (case, gaps) in [(0, false), (2, false), (8, true)] {
+            for (case, gaps) in [(0, false), (2, false), (4, false), (8, true)] {
                 let mut app = fixture_for(case, flavor, profile);
                 app.theme.block_gaps = gaps;
                 let mode = std::mem::replace(&mut app.mode, Mode::Normal);
@@ -317,8 +353,98 @@ fn cost_ink_and_structure_are_cell_local() {
         }
         frame.0[xy] = original;
     }
+    // Even an exact match in the renderer's record cannot bless a leak.
+    for y in [r.y + 1, r.y + 2, r.bottom() - 2] {
+        let xy = (r.x + 10, y);
+        let original = frame.0[xy].clone();
+        frame.0[xy].set_char('⠶').set_fg(app.theme.pip(7));
+        app.cost_plot.borrow_mut().insert(xy, '⠶');
+        assert!(!colors_allowed(&app, &closed, &frame.0));
+        app.cost_plot.borrow_mut().remove(&xy);
+        frame.0[xy] = original;
+    }
     frame.0[inside].fg = app.theme.attn;
     assert!(!colors_allowed(&app, &closed, &frame.0));
+}
+
+#[test]
+fn cost_ceiling_keeps_every_recorded_cell_in_the_plot() {
+    for (period, stride) in [1, 24, 168].into_iter().enumerate() {
+        // All three periods can have a dense series. Select the second bar
+        // at exactly the ceiling, like the rounded peak of the crown's Hour.
+        let mut app = fixture_for(4, Flavor::Graphite, Profile::TrueColor);
+        let Mode::Cost(d) = &mut app.mode else { panic!() };
+        let hours = (0..13)
+            .map(|i| CostHour {
+                hour: 499078 + i * stride,
+                usd: if i == 1 { 24. } else { 1. },
+                tokens: 1,
+                unpriced: 0,
+            })
+            .collect();
+        let ticket = d.ticket;
+        let total = Some(TicketCost { ticket, tokens: 13, usd: 36., ..Default::default() });
+        d.receive(
+            Response::CostHistory { ticket, total, hours },
+            None,
+            |s| Some(utc_of(s)),
+            Weekday::Sunday,
+            0,
+        );
+        let c = d.chart.as_mut().unwrap();
+        c.period = period;
+        c.series[period].selected = 1;
+        assert_eq!(c.current().rows[1].value, 3. * c.current().step);
+        for (w, h) in [(120, 40), (80, 24), (60, 20)] {
+            let grid = cells(&app, w, h);
+            let plot = plot_bounds(rect(&app));
+            let marks = app.cost_plot.borrow();
+            for (&xy, &glyph) in marks.iter() {
+                assert!(
+                    plot.contains(xy.into()),
+                    "{period} {w}x{h} {glyph} at {xy:?} outside {plot:?}"
+                );
+            }
+            assert!(marks.iter().any(|(&(x, y), &ch)| ch == '⠶'
+                && y == plot.y
+                && grid[(x, y + 1)].symbol() == "▄"));
+        }
+    }
+}
+
+#[test]
+fn cost_mixed_readout_counts_all_tokens_and_only_the_header_names_unpriced_work() {
+    let mut app = fixture_for(8, Flavor::Graphite, Profile::TrueColor);
+    let check = |app: &App, unpriced: &str, amount: &str| {
+        let lines = render(app, 80, 24);
+        let r = rect(app);
+        assert!(lines[r.y as usize + 1].contains(unpriced));
+        let readout = &lines[r.bottom() as usize - 2];
+        assert!(readout.contains(amount) && !readout.contains("unpriced"), "{readout}");
+    };
+    for amount in ["70k tokens", "620k tokens", "620k tokens"] {
+        check(&app, "120k tokens unpriced", amount);
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    }
+
+    let Mode::Cost(d) = &mut app.mode else { panic!() };
+    let ticket = d.ticket;
+    let total = Some(TicketCost {
+        ticket,
+        tokens: 174456,
+        unpriced: 123456,
+        usd: 0.05,
+        ..Default::default()
+    });
+    let hours = vec![CostHour { hour: 499280, tokens: 174456, unpriced: 123456, usd: 0.05 }];
+    d.receive(
+        Response::CostHistory { ticket, total, hours },
+        None,
+        |s| Some(utc_of(s)),
+        Weekday::Sunday,
+        0,
+    );
+    check(&app, "123k tokens unpriced", "174k tokens");
 }
 
 #[test]

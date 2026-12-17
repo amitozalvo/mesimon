@@ -85,12 +85,14 @@ impl Paint {
 
 struct Brush<'a> {
     buf: &'a mut Buffer,
+    bounds: Rect,
     marks: &'a mut Marks,
     palette: Paint,
     theme: &'a Theme,
 }
 impl Brush<'_> {
     fn put(&mut self, x: u16, y: u16, ch: char, fg: Color, bg: Color) {
+        debug_assert!(self.bounds.contains((x, y).into()));
         self.buf[(x, y)].set_char(ch).set_fg(fg).set_bg(bg);
         self.marks.insert((x, y), ch);
     }
@@ -193,15 +195,22 @@ fn caption(period: usize, b: &Bucket, n: usize) -> String {
         }
     }
 }
-pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, plot: Rect) {
+pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) {
     let s = c.current();
     let theme = &app.theme;
     let ink = &theme.rest;
-    let mut brush =
-        Brush { buf, marks: &mut app.cost_plot.borrow_mut(), theme, palette: Paint::new(theme) };
+    let mut brush = Brush {
+        buf,
+        bounds,
+        marks: &mut app.cost_plot.borrow_mut(),
+        theme,
+        palette: Paint::new(theme),
+    };
+    let plot = Rect::new(bounds.x, bounds.y + 1, bounds.width, bounds.height - 3);
     let ascii = brush.palette.ladder;
     let focus = brush.palette.sample(1.);
     let y1 = plot.bottom() - 1;
+    let above_bar = |eighths: u16| y1 - eighths.div_ceil(8);
     let axis = plot.x - 2;
     for j in 0..=3 {
         let sub = ((4 * plot.height * j + 1) / 3).min(4 * plot.height - 1);
@@ -264,7 +273,10 @@ pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, plot: Rect) {
         }
         if dense {
             if picked {
-                brush.mark(mid, y1 - h.div_ceil(8) - 1, if ascii { '^' } else { '⠶' }, focus);
+                // Keep a gap where possible. At the ceiling the marker uses
+                // the same reserved row as a full-height bar's value.
+                let y = above_bar(h).saturating_sub(1).max(bounds.y);
+                brush.mark(mid, y, if ascii { '^' } else { '⠶' }, focus);
             }
             // Label the first visible active hour of each date, with room
             // reserved for the last. Day/week series use sparse short dates.
@@ -328,7 +340,7 @@ pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, plot: Rect) {
             if w > plot.width {
                 continue;
             }
-            let y = y1 - height(b).div_ceil(8);
+            let y = above_bar(height(b));
             let x = (left(i) + bw / 2).saturating_sub(w / 2).clamp(plot.x, plot.right() - w);
             if x < next
                 || visible.iter().enumerate().any(|(j, other)| {

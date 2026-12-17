@@ -63843,3 +63843,19 @@ and mixed tokens from 100k to 150k. The text goldens cover both sizes and both g
 `test_no_drawn_structure`, the off-plot injections and the flavour/profile sweep enforce the
 boundary. `ci/demo/testboard ticket-cost` seeds a disposable account with the writer stopped.
 The person’s own-terminal glyph check and the standing Walk remain pre-merge gates.
+
+## Cost chart peak and mixed readout (T-1843, 2026-12-17)
+
+The cold Walk and Carbon found two errors at 9cf2f471. The Ring study itself put
+the dense Hour peak on the subtitle. Matching it erased the first zero of 07-17 Dec
+on small screens. The marker now gives up its gap at the ceiling and uses the same
+reserved row as the Day value. A recorded cell alone cannot prove containment.
+The colour test checks every mark against the plot bounds, including the marker,
+dates and overview, and rejects even a recorded mark on either header or the readout.
+Selected peaks exercise Hour, Day and Week at 120×40, 80×24 and 60×20.
+
+A mixed period can contain both priced and unpriced work. Its bar and readout count
+all tokens. Only the header labels the unpriced share (120k of the example’s 620k).
+The existing `tokens_word` displays exact counts below 1,000, whole thousands rounded
+down below a million and millions to one decimal. The Ring comparison keeps the
+original captures and checks the corrected peak and mixed cells at both widths.

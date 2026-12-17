@@ -45,7 +45,6 @@ pub struct Bucket {
     pub date: LocalTime,
     pub gap: u64,
     pub value: f64,
-    pub unpriced: u64,
     pub label: String,
 }
 fn day(seconds: u64, local: LocalTime) -> u64 {
@@ -168,16 +167,8 @@ impl Chart {
                 let group = &mut groups[p];
                 if group.last().is_none_or(|b| b.key != key) {
                     let date = if p == 0 { local } else { utc_of(key * 86400) };
-                    group.push(Bucket {
-                        key,
-                        date,
-                        gap: 0,
-                        value: 0.,
-                        unpriced: 0,
-                        label: String::new(),
-                    });
+                    group.push(Bucket { key, date, gap: 0, value: 0., label: String::new() });
                 }
-                group.last_mut()?.unpriced += h.unpriced;
                 group.last_mut()?.value += if tokens { h.tokens as f64 } else { h.usd };
             }
         }
@@ -213,14 +204,7 @@ impl Chart {
                 while missing > 0 {
                     let gap = if missing >= 3 { missing } else { 1 };
                     let date = if p == 0 { zone(next * 3600)? } else { utc_of(next * 86400) };
-                    rows.push(Bucket {
-                        key: next,
-                        date,
-                        gap,
-                        value: 0.,
-                        unpriced: 0,
-                        label: String::new(),
-                    });
+                    rows.push(Bucket { key: next, date, gap, value: 0., label: String::new() });
                     next += gap * stride;
                     missing -= gap;
                 }

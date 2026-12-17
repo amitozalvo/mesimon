@@ -105,19 +105,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
         &amt,
         if picked.gap > 1 { Style::default().fg(ink.dim1) } else { bold(ink.base) },
     );
-    if mixed && picked.unpriced > 0 && label.width() + amt.width() + 12 < width {
-        buf.set_string(x - 11, y, "unpriced", ink.dim2);
-    }
 
     // The board itself has a 60×20 floor. Smaller embedded surfaces retain
     // the readout and navigation even when there is no room for bars.
     let plot = Rect::new(
         area.x + 9,
-        area.y + 4,
+        area.y + 3,
         area.width.saturating_sub(13),
-        area.height.saturating_sub(9),
+        area.height.saturating_sub(6),
     );
-    if plot.width >= 32 && plot.height >= 4 {
+    // Four bar rows plus the label above and the date and overview below.
+    if plot.width >= 32 && plot.height >= 7 {
         plot::draw(buf, app, c, plot);
     }
 }
