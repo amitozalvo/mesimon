@@ -63541,3 +63541,32 @@ two-space name and a `─` draft line; the duck on a non-Claude pane; the labell
 Codex; a status row past the box. `live::tests`: Codex's and agy's footers as on main, the split on
 a wide, a selector and a joined glyph. `cargo ut` green with no reruns; `testboard_test.py` green.
 Walk on `ci/demo/testboard walk-buddy` at 120×40, 177×40, 188×40 and 80×24.
+
+## Pane peek after the companion fix (T-1879, 2026-12-17)
+
+T-1874's no-companion claim failed on `daf5f30d`. Two labelled rules around
+`❯ 1. Keep my draft` left only `draft` in view. The ticket page now uses
+`cursor_prompt` (which excludes numbered options) and accepts the measured
+Claude layout only. The three box rows and two footer rows share a 14-cell
+slot ending in a name between no-break spaces. A corner on a rule fails
+that read. Below 22 columns the slot leaves fewer than eight rule cells.
+Other shapes take the ordinary path. The daemon is unchanged.
+
+**What failed.** Treating every suffix below the box as art pinned status
+words after a hint came out. Looking up the suffix one physical row lower
+for a wrapped queue lost `BUILD OK!!` across folded blanks. The page now
+draws the captured figure once after layout. Rows past its name move whole.
+When it cannot fit, the page starts again from the original footer so the
+name moves left with the cut hint at 177 and 181 columns.
+
+**Width.** The split finds one byte boundary by grapheme display width
+across the styled runs. A directly built heart with U+FE0F needs two cells.
+The capture path runs `scrub_text` first, removing U+FE0F and U+200D, so
+that selector case cannot reach the page through tmux.
+
+**Evidence.** All three probes failed on the branch base. The new
+`pane_without_buddy_e60033fb` golden came from the pre-T-1874 renderer
+on ten panes, identical across Claude, Codex and agy. The tests also
+compare the full peek cells with recognition off. The Walk note pairs
+those frames and shows the fitted duck at 120, 177 and 188 columns,
+closed and with one and two lines open.

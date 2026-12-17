@@ -43,6 +43,7 @@ use mesimon_daemon::agents::claude::composer::{
     is_agy_active_row, is_agy_placeholder, is_rule, RULE_MIN,
 };
 use ratatui::style::{Color, Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// How often the pane is captured while the window shows it.
@@ -328,40 +329,49 @@ impl Shot {
         self.companion().map(|(.., cols)| cols)
     }
 
-    /// Claude Code's box beside its companion (T-1874), as the crown's pane
-    /// drew it on 2.1.347: the cursor on a `❯` (or `!`) row at the edge,
-    /// over it and under it a `companion_rule` of one width. Its top rule,
-    /// prompt row, bottom rule and the box's columns. Only on a Claude pane
-    /// (`claude`) and only where its rules alone find no box
-    /// (`ruled_prompt`); any other screen reads as it always has.
+    /// The layout captured on Claude Code 2.1.347: three box rows and
+    /// two footer rows share a 14-cell slot. The last row names the pet
+    /// between no-break spaces. Two labelled rules alone are no evidence
+    /// of a companion (T-1879). Leave other layouts to the ordinary peek.
     fn companion(&self) -> Option<(usize, usize, usize, usize)> {
         if !self.claude || self.ruled_prompt().is_some() {
             return None;
         }
-        let p = usize::from(self.cursor?.1);
-        let text = &self.rows.get(p)?.text;
-        if p == 0 || !text.starts_with(['❯', '!']) {
+        let p = self.cursor_prompt()?;
+        let cols = usize::from(self.cols).checked_sub(14)?;
+        if cols < RULE_MIN || !self.rows[p].text.starts_with(['❯', '!']) {
             return None;
         }
-        let cols = companion_rule(&self.rows[p - 1].text)?;
-        let bottom = (p + 1..(p + BOX_REACH).min(self.rows.len())).find(|&j| {
-            let t = &self.rows[j].text;
-            is_rule(t) || companion_rule(t).is_some()
-        })?;
-        (companion_rule(&self.rows[bottom].text) == Some(cols)).then_some((p - 1, p, bottom, cols))
+        let top = p.checked_sub(1)?;
+        let [above, prompt, below, feet, mode] = self.rows.get(top..=p + 3)? else {
+            return None;
+        };
+        let rule = |row: &Row| {
+            let tail = row.text.trim_start_matches('─');
+            let art = tail.trim();
+            row.text.len() - tail.len() == cols * '─'.len_utf8()
+                && tail.starts_with("  ")
+                && !art.is_empty()
+                && !art.contains(mesimon_core::text::is_cell_hazard)
+        };
+        if !rule(above) || !rule(below) {
+            return None;
+        }
+        fn suffix(row: &Row, cols: usize) -> &str {
+            row.text[within(&row.text, cols).len()..].trim_matches(' ')
+        }
+        let label = suffix(mode, cols);
+        let name = label.strip_prefix('\u{a0}')?.strip_suffix('\u{a0}')?;
+        (!name.trim().is_empty()
+            && !suffix(prompt, cols).is_empty()
+            && !suffix(feet, cols).is_empty())
+        .then_some((top, p, p + 1, cols))
     }
 
-    /// The column the companion's art ends at on the box's own rows,
-    /// beside a box of `cols` columns. The rows over and under the box are
-    /// drawn as the pane has them whatever stands there.
-    pub(crate) fn art_edge(&self, cols: usize) -> usize {
+    /// The right edge of the captured figure, including its name.
+    pub(crate) fn art_edge(&self) -> usize {
         let Some((top, _, bottom, _)) = self.companion() else { return 0 };
-        self.rows[top..=bottom]
-            .iter()
-            .map(|r| cells(&r.text))
-            .filter(|&w| w > cols)
-            .max()
-            .unwrap_or(0)
+        self.rows[top..=bottom + 2].iter().map(|r| r.text.width()).max().unwrap_or(0)
     }
 
     /// The screen without the companion's art on the box's own rows, cut
@@ -465,19 +475,9 @@ impl Shot {
         }
         // A named session's top rule carries the name (T-1187); the page
         // draws the box without it, open or closed.
-        // Beside a companion (T-1874) only the box's own columns are read
-        // here; the art is the pane's picture, kept at its column.
         let beside = self.beside_box();
-        let own = |row: &Row, f: &dyn Fn(&Row) -> Row| match beside {
-            Some(cols) => {
-                let (own, art) = split_row(row, cols);
-                let at = cells(&own.text);
-                beside_row(f(&own), art, at)
-            }
-            None => f(row),
-        };
-        if top != bottom {
-            rows[top] = own(&rows[top], &nameless);
+        if top != bottom && beside.is_none() {
+            rows[top] = nameless(&rows[top]);
         }
         // Claude Code's session survey (`How is Claude doing this session?
         // (optional)` over `1: Bad  2: Fine  3: Good  0: Dismiss`) asks
@@ -502,14 +502,23 @@ impl Shot {
         // them between the closed "ask agent" rule and a second edge, as if
         // they were the input.
         let roster_end = self.agy_roster_end(top, bottom);
-        for row in rows.iter_mut().skip(roster_end.unwrap_or(bottom) + 1) {
-            *row = own(row, &|row| {
-                if row.text.trim_start().starts_with("Keyboard:") {
-                    Row::default()
-                } else {
-                    cut_hints(row, true)
+        let footer = |row: &Row| {
+            if row.text.trim_start().starts_with("Keyboard:") {
+                Row::default()
+            } else {
+                cut_hints(row, true)
+            }
+        };
+        for (i, row) in rows.iter_mut().enumerate().skip(roster_end.unwrap_or(bottom) + 1) {
+            // Only the feet and name stand beside the footer. Below
+            // them, removing a hint moves the entire row's words left.
+            *row = match beside.filter(|_| i <= bottom + 2) {
+                Some(cols) => {
+                    let (own, art) = split_row(row, cols);
+                    beside_row(footer(&own), art, cols)
                 }
-            });
+                None => footer(row),
+            };
         }
         // Codex's box is its prompt row alone: the page frames it with rules
         // of its own, the blank row over it and the one under it, so it
@@ -1038,17 +1047,11 @@ fn nameless(row: &Row) -> Row {
     Row { runs, text }
 }
 
-/// The cells `text` takes, one scalar at a time: the one measure the
-/// companion's split uses on both sides (T-1874).
-pub(crate) fn cells(text: &str) -> usize {
-    text.chars().map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)).sum()
-}
-
-/// `text` cut to its first `cols` cells (`cells`).
-pub(crate) fn within(text: &str, cols: usize) -> &str {
+/// A prefix that fits the display budget, keeping a grapheme whole.
+fn within(text: &str, cols: usize) -> &str {
     let mut used = 0;
-    for (i, c) in text.char_indices() {
-        used += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+    for (i, glyph) in text.grapheme_indices(true) {
+        used += glyph.width();
         if used > cols {
             return &text[..i];
         }
@@ -1056,32 +1059,13 @@ pub(crate) fn within(text: &str, cols: usize) -> &str {
     text
 }
 
-/// A box rule with Claude Code's companion past it (T-1874), as 2.1.347
-/// draws it: from the row's first column `RULE_MIN` or more `─` and nothing
-/// else of the rule, two spaces or more, then art with no `─` and no gap of
-/// two spaces in it. The rule's cells; `None` for any other row.
-fn companion_rule(text: &str) -> Option<usize> {
-    let text = text.trim_end();
-    let run = text.chars().take_while(|&c| c == '─').count();
-    let rest = &text[run * '─'.len_utf8()..];
-    let art = rest.trim_start_matches(' ');
-    let ok = run >= RULE_MIN
-        && rest.len() - art.len() >= 2
-        && !art.is_empty()
-        && !art.contains('─')
-        && !art.contains("  ");
-    ok.then_some(run)
-}
-
-/// `row` split at cell `cols` (`cells`): its first `cols` cells and the
-/// rest, each run in its own style, in order. A run cut short ends the
-/// head, even where a two-cell glyph leaves a cell of it unused.
+/// Find the boundary once, then split the styled runs at that byte.
 pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
     let (mut head, mut tail) = (Row::default(), Row::default());
-    let mut left = cols;
+    let mut left = within(&row.text, cols).len();
     for (text, style) in &row.runs {
-        let cut = within(text, left);
-        left = if cut.len() < text.len() { 0 } else { left.saturating_sub(cells(cut)) };
+        let cut = &text[..left.min(text.len())];
+        left -= cut.len();
         for (part, out) in [(cut, &mut head), (&text[cut.len()..], &mut tail)] {
             if !part.is_empty() {
                 out.text.push_str(part);
@@ -1095,12 +1079,12 @@ pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
 /// `own` padded with spaces in its last style to cell `at`, then `art`: a
 /// row with a companion's cells set back at the cell they stood at
 /// (T-1874), the width of the head `split_row` cut them from.
-pub(crate) fn beside_row(own: Row, art: Row, at: usize) -> Row {
+fn beside_row(own: Row, art: Row, at: usize) -> Row {
     if art.text.is_empty() {
         return own;
     }
     let mut out = own;
-    let pad = at.saturating_sub(cells(&out.text));
+    let pad = at.saturating_sub(out.text.width());
     if pad > 0 {
         let style = out.runs.last().map_or_else(Style::default, |r| r.1);
         out.text.push_str(&" ".repeat(pad));
@@ -1857,6 +1841,7 @@ fn unfit(sock: &Path, sid16: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     /// T-1874 round 1: a pane with no companion keeps its footers as they
     /// were: a cut hint before a gap moves what follows to where the hint
@@ -1881,8 +1866,7 @@ mod tests {
         // Round 2, Astra's third input: glyphs whose cells their scalars
         // count differently from the string (`❤` and its presentation
         // selector; a joined emoji), on the split column, in a row built
-        // as it stands (`parse` scrubs the selector). One measure on both
-        // sides: no overflow, order kept.
+        // as it stands. The real capture strips the selector and joiner.
         for glyph in ["❤\u{fe0f}", "\u{1F469}\u{200D}\u{1F4BB}"] {
             let first = format!("{}{glyph}", "a".repeat(40));
             let red = Style::default().fg(Color::Red);
@@ -1893,11 +1877,21 @@ mod tests {
             let (head, tail) = split_row(&row, 41);
             assert_eq!(format!("{}{}", head.text, tail.text), row.text, "{glyph:?}");
             assert!(tail.text.ends_with("   art"), "{glyph:?}: {head:?} {tail:?}");
-            let at = cells(&head.text);
+            let at = head.text.width();
+            assert_eq!(at, 40, "{glyph:?} must fit as a whole");
             assert_eq!(beside_row(head, tail, at).text, row.text, "{glyph:?}");
         }
     }
-    use super::*;
+
+    #[test]
+    fn capture_scrubs_the_selector_before_measuring_the_split() {
+        let raw = format!("{}❤\u{fe0f}   art\n48|1|1|0|0||", "a".repeat(40));
+        let shot = parse_capture(&raw).unwrap();
+        let (head, tail) = split_row(&shot.rows[0], 41);
+        assert_eq!(head.text, format!("{}❤", "a".repeat(40)));
+        assert_eq!(head.text.width(), 41);
+        assert_eq!(tail.text, "   art");
+    }
 
     #[test]
     fn input_background_counts_raw_cells_below_the_prompt() {

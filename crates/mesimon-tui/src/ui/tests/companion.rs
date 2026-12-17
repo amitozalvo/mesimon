@@ -279,3 +279,137 @@ fn a_status_row_past_the_box_keeps_its_words_and_the_duck() {
     assert_eq!(column(row, "BUILD OK!"), Some(142), "{row:?}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// The peek rows from e60033fb, before T-1874. Feed the same captures to
+/// each provider. Also check the full cells (including paint and padding)
+/// against the ordinary path with companion recognition switched off.
+#[test]
+fn panes_without_a_companion_match_the_pre_buddy_peek() {
+    let rule = "─".repeat(80);
+    let short = "─".repeat(12);
+    let slot = "─".repeat(66);
+    let cases = [
+        ("menu", 80, format!("{short}  Before\n❯ 1. Keep my draft\n{short}  After")),
+        ("narrow menu", 20, format!("{short}  Before\n❯ 1. Keep\n{short}  After")),
+        ("draft", 80, format!("{rule}\n❯ Explain this:\n{short}  Total: 42\n{rule}\n  main")),
+        ("table", 80, format!("{short} Q1  Q2 ──  Before\n!\n{short} Q1  Q2 ──  After")),
+        ("labels", 80, format!("{slot}  Before\n❯ my draft\n{slot}  After")),
+        ("short labels", 21, "────────  Before\n!\n────────  After".into()),
+        ("corners", 80, format!("{slot}  ╭╮\n❯ my draft\n{slot}  ╰╯")),
+        ("footer", 80, format!("{rule}\n❯ draft\n{rule}\n{:<70}BUILD OK!!", "? for shortcuts")),
+        (
+            "wide edge",
+            80,
+            format!("{}🐉\n› codex\n  ? for shortcuts  ⚠ 2 warnings", "x".repeat(78)),
+        ),
+        ("agy", 80, format!("{rule}\n> agy\n{rule}\n{:<70}auto · Pro", "? for shortcuts")),
+    ];
+    let (mut app, path) = app_live("tlive-pre-buddy", false);
+    for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+        app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().kind = kind;
+        let mut rows = Vec::new();
+        for (name, cols, raw) in &cases {
+            let mut peek = |claude: bool| {
+                let shot = crate::live::Shot {
+                    rows: crate::live::parse(raw),
+                    cols: *cols,
+                    cursor: Some((0, 1)),
+                    claude,
+                    ..Default::default()
+                };
+                app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+                let frame = cells(&app, 120, 40);
+                let rect = app.live_rect.get().expect("pane peek");
+                let mut pane = ratatui::buffer::Buffer::empty(rect);
+                for y in rect.y..rect.bottom() {
+                    for x in rect.x..rect.right() {
+                        pane[(x, y)] = frame[(x, y)].clone();
+                    }
+                }
+                pane
+            };
+            let mut pane = peek(kind == SessionKind::Claude);
+            assert_eq!(pane, peek(false), "{kind:?} {name}");
+            rows.push(format!("[{name}]"));
+            pane.area.y = 0;
+            rows.extend(lines_of(&pane));
+        }
+        golden("pane_without_buddy_e60033fb", &rows);
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Two blank capture rows fold to one. A four-row queue over the three-row
+/// box must leave the whole status row together below the duck.
+#[test]
+fn a_wrapped_queue_keeps_the_status_after_folded_blanks() {
+    let (mut app, path) = app_live("tlive-buddy-fold", false);
+    let mut shot = buddy_shot();
+    shot.rows.extend(crate::live::parse(&format!("\n\n{}BUILD OK!!", " ".repeat(141))));
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+    app.pending = vec![queued_words(3, &["T-3"], &vec!["ok"; 75].join(" "))];
+    let lines = render(&app, 188, 40);
+    let y = lines.iter().position(|l| l.contains("queued ∙")).unwrap();
+    assert!(lines[y - 2].contains("ok") && lines[y - 1].contains("ok"));
+    assert_whole_duck(&lines, "two queued lines");
+    assert_eq!(column(&lines[y + 4], "BUILD OK!!"), Some(142), "{lines:#?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// A hint comes out of the entire status row, even if the last word
+/// crosses the column where the box above it ends.
+#[test]
+fn cutting_a_hint_keeps_the_status_and_name_whole() {
+    let (mut app, path) = app_live("tlive-buddy-hint", false);
+    let mut shot = buddy_shot();
+    shot.rows.extend(crate::live::parse(&format!("{:<141}BUILD OK!!", "? for shortcuts")));
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+    let mut actual = Vec::new();
+    for w in [177, 181, 187, 188] {
+        let lines = render(&app, w, 40);
+        let at = |s| lines.iter().find_map(|line| column(line, s));
+        actual.push((w, at("BUILD OK!!"), at("duck")));
+        assert!(at("fable 6%").is_some(), "{w}: {lines:#?}");
+    }
+    assert_eq!(
+        actual,
+        [
+            (177, Some(125), Some(122)),
+            (181, Some(125), Some(122)),
+            (187, Some(125), Some(143)),
+            (188, Some(125), Some(143)),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// Even with the rest of the figure in place, an option, bubble corners
+/// on the rules, or a missing name returns to the ordinary peek.
+#[test]
+fn only_the_captured_companion_layout_claims_the_box() {
+    for (i, row) in [
+        (5, format!("{:<140}<(◉\u{a0})___", "❯ 1. Keep my draft")),
+        (4, format!("{}     ╭╮", "─".repeat(137))),
+        (6, format!("{}     ╰╯", "─".repeat(137))),
+        (8, format!("{}Before", " ".repeat(141))),
+    ] {
+        let mut shot = buddy_shot();
+        shot.rows[i] = crate::live::parse(&row).remove(0);
+        assert_eq!(shot.beside_box(), None, "{row}");
+    }
+}
+
+#[test]
+fn a_growing_editor_moves_the_entire_status_below_the_duck() {
+    let (mut app, path) = app_live("tlive-buddy-editor", false);
+    let mut shot = buddy_shot();
+    let status = format!("{} BUILD OK!!", "x".repeat(140));
+    shot.rows.extend(crate::live::parse(&status));
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+    ask_field(&mut app, "first line\nsecond line", true);
+    let lines = render(&app, 188, 40);
+    assert_whole_duck(&lines, "a long status under the two-line field");
+    let y = lines.iter().position(|line| line.contains("auto mode on")).unwrap();
+    assert!(lines[y + 1].contains(&status), "{lines:#?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
