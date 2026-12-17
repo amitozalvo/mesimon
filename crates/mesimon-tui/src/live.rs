@@ -39,8 +39,8 @@ use std::time::{Duration, Instant};
 
 use mesimon_daemon::agents::agy::spinner::{self, is_spinner as is_agy_spinner};
 use mesimon_daemon::agents::claude::composer::{
-    agy_active_items_end, agy_fullscreen_view, agy_panel_under, beside, has_agy_composer_ending_at,
-    is_agy_active_row, is_agy_placeholder, is_rule,
+    agy_active_items_end, agy_fullscreen_view, agy_panel_under, companion_box,
+    has_agy_composer_ending_at, is_agy_active_row, is_agy_placeholder, is_rule,
 };
 use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
@@ -273,8 +273,11 @@ impl Shot {
     /// (Claude Code), or Codex's lone prompt row. `None` while a dialog has
     /// the box's place.
     pub(crate) fn box_rows(&self) -> Option<(usize, usize)> {
-        if let Some(p) = self.boxed_prompt() {
+        if let Some(p) = self.ruled_prompt() {
             return Some((p - 1, self.bottom_rule(p)?));
+        }
+        if let Some((top, _, bottom, _)) = self.companion() {
+            return Some((top, bottom));
         }
         self.cursor_prompt().map(|p| (p, p))
     }
@@ -317,11 +320,40 @@ impl Shot {
     }
 
     /// The columns of Claude Code's box when its companion (`/buddy`,
-    /// T-1874) stands beside it: the top rule's width, with art past it on
-    /// one of the box's rows. `None` with no companion or no such box.
+    /// T-1874) stands beside it. `None` with no companion.
     pub(crate) fn beside_box(&self) -> Option<usize> {
-        let (top, bottom) = self.box_rows().filter(|(t, b)| t != b)?;
-        beside(&self.rows[top].text).or_else(|| beside(&self.rows[bottom].text))
+        self.companion().map(|(.., cols)| cols)
+    }
+
+    /// Claude Code's box beside its companion (`composer::companion_box`):
+    /// top rule, prompt row, bottom rule and the box's columns. Only where
+    /// the screen has no box by its rules alone (`ruled_prompt`), so a pane
+    /// with no companion reads as it always has.
+    fn companion(&self) -> Option<(usize, usize, usize, usize)> {
+        if self.ruled_prompt().is_some() {
+            return None;
+        }
+        companion_box(&self.rows)
+    }
+
+    /// The column the companion's art ends at, beside a box of `cols`
+    /// columns: the widest row from the one over the box down, of those
+    /// wider than the box.
+    pub(crate) fn art_edge(&self, cols: usize) -> usize {
+        let from = self.companion().map_or(0, |(top, ..)| top.saturating_sub(1));
+        self.rows[from..].iter().map(|r| r.text.width()).filter(|&w| w > cols).max().unwrap_or(0)
+    }
+
+    /// The screen without the companion's art (`art_edge`): from the row
+    /// over the box down, each row cut to the box's `cols` columns. Its box
+    /// is then read by its rules (`ruled_prompt`), as one with no companion.
+    pub(crate) fn without_art(&self, cols: usize) -> Shot {
+        let from = self.companion().map_or(0, |(top, ..)| top.saturating_sub(1));
+        let mut shot = self.clone();
+        for row in &mut shot.rows[from..] {
+            *row = split_row(row, cols).0;
+        }
+        shot
     }
 
     /// Row `i` of the box whose top rule is row `top`, without the
@@ -412,8 +444,18 @@ impl Shot {
         }
         // A named session's top rule carries the name (T-1187); the page
         // draws the box without it, open or closed.
+        // Beside a companion (T-1874) only the box's own columns are read
+        // here; the art is the pane's picture, kept at its column.
+        let beside = self.beside_box();
+        let own = |row: &Row, f: &dyn Fn(&Row) -> Row| match beside {
+            Some(cols) => {
+                let (own, art) = split_row(row, cols);
+                beside_row(f(&own), art, cols)
+            }
+            None => f(row),
+        };
         if top != bottom {
-            rows[top] = nameless(&rows[top]);
+            rows[top] = own(&rows[top], &nameless);
         }
         // Claude Code's session survey (`How is Claude doing this session?
         // (optional)` over `1: Bad  2: Fine  3: Good  0: Dismiss`) asks
@@ -439,11 +481,13 @@ impl Shot {
         // they were the input.
         let roster_end = self.agy_roster_end(top, bottom);
         for row in rows.iter_mut().skip(roster_end.unwrap_or(bottom) + 1) {
-            if row.text.trim_start().starts_with("Keyboard:") {
-                *row = Row::default();
-            } else {
-                *row = cut_hints(row, true);
-            }
+            *row = own(row, &|row| {
+                if row.text.trim_start().starts_with("Keyboard:") {
+                    Row::default()
+                } else {
+                    cut_hints(row, true)
+                }
+            });
         }
         // Codex's box is its prompt row alone: the page frames it with rules
         // of its own, the blank row over it and the one under it, so it
@@ -591,6 +635,11 @@ impl Shot {
     /// a `>` row, read with two rules of the same length, since agy echoes
     /// each prompt in history as a `>` row under a shorter rule.
     fn boxed_prompt(&self) -> Option<usize> {
+        self.ruled_prompt().or_else(|| self.companion().map(|(_, p, ..)| p))
+    }
+
+    /// `boxed_prompt` by the rules alone, a companion's box aside.
+    fn ruled_prompt(&self) -> Option<usize> {
         let n = self.rows.len();
         (1..n).rev().find(|&i| {
             let t = &self.rows[i].text;
@@ -854,37 +903,17 @@ fn cut_hints(row: &Row, bare: bool) -> Row {
         return row.clone();
     }
     let keep = |c: usize| !cut.iter().any(|r| r.contains(&c));
-    // A column past a gap of two spaces keeps the column it stood at, so
-    // what the agent drew at the right (the companion's name, T-1874)
-    // stays under what it belongs to when a hint before it goes.
-    let column = |c: usize| chars[c] != ' ' && c >= 2 && chars[c - 2..c] == [' ', ' '];
     let mut out = Row::default();
-    let (mut at, mut was, mut now) = (0, 0, 0);
-    let mut gap = Style::default();
+    let mut at = 0;
     for (text, style) in &row.runs {
-        let mut kept = String::new();
-        for c in text.chars() {
-            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-            if keep(at) {
-                if column(at) && now < was {
-                    if !kept.is_empty() {
-                        out.runs.push((std::mem::take(&mut kept), *style));
-                    }
-                    out.runs.push((" ".repeat(was - now), gap));
-                    now = was;
-                }
-                kept.push(c);
-                now += w;
-            }
-            gap = *style;
-            was += w;
-            at += 1;
-        }
+        let kept: String =
+            text.chars().enumerate().filter(|(k, _)| keep(at + k)).map(|(_, c)| c).collect();
+        at += text.chars().count();
         if !kept.is_empty() {
+            out.text.push_str(&kept);
             out.runs.push((kept, *style));
         }
     }
-    out.text = out.runs.iter().map(|(t, _)| t.as_str()).collect();
     out
 }
 
@@ -971,14 +1000,6 @@ fn is_dialog_keys(t: &str) -> bool {
 /// A composer rule without a session's name (T-1187): `─` across the
 /// name's cells too, in the rule's own ink. A rule with no name is itself.
 fn nameless(row: &Row) -> Row {
-    // A companion beside the box (T-1874) keeps its cells.
-    if let Some(cols) = beside(&row.text) {
-        let (own, beside) = split_row(row, cols);
-        let mut out = nameless(&own);
-        out.text.push_str(&beside.text);
-        out.runs.extend(beside.runs);
-        return out;
-    }
     let text = row.text.trim_end();
     let lead = text.len() - text.trim_start().len();
     if text[lead..].chars().all(|c| c == '─') {
@@ -1014,7 +1035,9 @@ pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
     let mut left = cols;
     for (text, style) in &row.runs {
         let cut = within(text, left);
-        left -= cut.width();
+        // A run cut short ends the head, even where a two-cell glyph leaves
+        // a column of it unused: the rest is the tail, in order.
+        left = if cut.len() < text.len() { 0 } else { left - cut.width() };
         for (part, out) in [(cut, &mut head), (&text[cut.len()..], &mut tail)] {
             if !part.is_empty() {
                 out.text.push_str(part);
@@ -1023,6 +1046,26 @@ pub(crate) fn split_row(row: &Row, cols: usize) -> (Row, Row) {
         }
     }
     (head, tail)
+}
+
+/// `own` to `cols` columns, padded with spaces in its last style, then
+/// `art`: a row with a companion's cells set back at the column they
+/// stood at (T-1874).
+pub(crate) fn beside_row(own: Row, art: Row, cols: usize) -> Row {
+    if art.text.is_empty() {
+        return own;
+    }
+    let mut out = own;
+    let used = out.text.width();
+    if used < cols {
+        let style = out.runs.last().map_or_else(Style::default, |r| r.1);
+        let pad = " ".repeat(cols - used);
+        out.text.push_str(&pad);
+        out.runs.push((pad, style));
+    }
+    out.text.push_str(&art.text);
+    out.runs.extend(art.runs);
+    out
 }
 
 /// The page's own rule across a screen `cols` wide: words and no runs,
@@ -1765,6 +1808,28 @@ fn unfit(sock: &Path, sid16: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    /// T-1874 round 1: a pane with no companion keeps its footers as they
+    /// were: a cut hint before a gap moves what follows to where the hint
+    /// stood (Codex's warning count, agy's mode), as before the companion.
+    #[test]
+    fn hints_cut_from_a_footer_with_no_companion_move_what_follows() {
+        let cut = |t: &str| cut_hints(&parse_row(t), true).text;
+        assert_eq!(cut("  ? for shortcuts  ⚠ 2 warnings"), "  ⚠ 2 warnings");
+        let agy = "? for shortcuts                                 auto · Gemini 3.8 Pro · high · 1 task(s)";
+        assert_eq!(cut(agy), format!("{}auto · Gemini 3.8 Pro · high · 1 task(s)", " ".repeat(31)));
+    }
+
+    /// A two-cell glyph on the split column goes to the tail with the rest
+    /// of its run, and the next run follows it there, in order.
+    #[test]
+    fn a_row_split_on_a_wide_glyph_keeps_its_order() {
+        let row = parse_row("\x1b[31m─────────🐉\x1b[39m   art");
+        let (head, tail) = split_row(&row, 10);
+        assert_eq!(head.text, "─────────");
+        assert_eq!(tail.text, "🐉   art");
+        assert_eq!(format!("{}{}", head.text, tail.text), row.text);
+    }
     use super::*;
 
     #[test]

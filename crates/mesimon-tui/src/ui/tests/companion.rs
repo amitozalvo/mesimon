@@ -94,3 +94,132 @@ fn a_companion_past_the_zone_leaves_the_closed_box_one_rule() {
     assert!(lines[rules[0] + 1].contains("~/code/mesimon"), "{lines:#?}");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// The duck whole on `lines`: each of its rows on the row under the last,
+/// at the column the pane has it, the page one column in.
+fn assert_whole_duck(lines: &[String], why: &str) {
+    let raw: Vec<String> = buddy_shot().rows.iter().map(|r| r.text.clone()).collect();
+    let hat = lines
+        .iter()
+        .position(|l| l.contains("[___]"))
+        .unwrap_or_else(|| panic!("{why}: the hat: {lines:#?}"));
+    for (k, part) in DUCK.iter().enumerate() {
+        let want = column(&raw[3 + k], part).expect("in the pane") + 1;
+        assert_eq!(column(&lines[hat + k], part), Some(want), "{why}: {part}: {lines:#?}");
+    }
+}
+
+/// Round 1, blocker 1: a field that grows past one line moves the box's
+/// columns down and leaves the art where it is, and a queue taller than the
+/// box takes the art of the rows under it: the duck is never cut by a blank
+/// row.
+#[test]
+fn a_growing_field_or_a_tall_queue_leaves_the_duck_whole() {
+    let (mut app, path) = app_live("tlive-buddy-grow", false);
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), buddy_shot()));
+    ask_field(&mut app, "first line\nsecond line", true);
+    let open = render(&app, 188, 40);
+    assert!(open.iter().any(|l| l.contains("second line")), "{open:#?}");
+    assert_whole_duck(&open, "two lines open");
+
+    let (mut app, queued) = app_live("tlive-buddy-queued", false);
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), buddy_shot()));
+    let words = "commit it, then rebase onto main and run cargo ut and the hook e2e; \
+                 if any of them fails, say which and stop there, and do not push anything";
+    app.pending = vec![queued_words(3, &["T-3"], &format!("{words} {words}"))];
+    let closed = render(&app, 188, 40);
+    let y = closed.iter().position(|l| l.contains("queued ∙")).expect("the queue's row");
+    assert!(
+        closed[y - 2].contains("commit it") || closed[y - 3].contains("commit it"),
+        "{closed:#?}"
+    );
+    assert_whole_duck(&closed, "a queue of three rows");
+    assert!(closed[y + 1].contains("~/code/mesimon"), "the footer under the queue: {closed:#?}");
+    for p in [path, queued] {
+        let _ = std::fs::remove_dir_all(p.parent().expect("dir"));
+    }
+}
+
+/// Round 1, blocker 2: a zone wider than the box but narrower than the art
+/// (177 and 181 columns: 140 and 144 for the pane) draws no art and closes
+/// the box to one rule across the pane, as with no room at all.
+#[test]
+fn a_zone_narrower_than_the_art_closes_the_box_to_one_rule() {
+    let (mut app, path) = app_live("tlive-buddy-tight", false);
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), buddy_shot()));
+    for w in [177, 181] {
+        let lines = render(&app, w, 40);
+        let rules: Vec<&String> =
+            lines.iter().filter(|l| l.trim_start().starts_with("--")).collect();
+        assert_eq!(rules.len(), 1, "{w}: {lines:#?}");
+        assert!(rules[0].trim().width() > 137, "{w}: across the pane: {lines:#?}");
+        for part in ["[__", "<(◉", "._>", "`--", "duc"] {
+            assert!(!lines.iter().any(|l| l.contains(part)), "{w}: {part}: {lines:#?}");
+        }
+        let at = lines.iter().position(|l| l.trim_start().starts_with("--")).unwrap();
+        assert!(lines[at + 1].contains("~/code/mesimon"), "{w}: {lines:#?}");
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// A pane with the duck beside a box of `cols` columns, its mode row
+/// `mode`, the art's offsets the 151-column capture's.
+fn duck_pane(cols: usize, mode: &str) -> crate::live::Shot {
+    let pad = |row: &str, at: usize| format!("{row}{}", " ".repeat(at.saturating_sub(row.width())));
+    let rule = "─".repeat(cols);
+    let rows = [
+        "⏺ Done.".to_string(),
+        String::new(),
+        format!("{}[___]", " ".repeat(cols + 5)),
+        format!("{rule}     __"),
+        format!("{}<(◉\u{a0})___", pad("❯\u{a0}", cols + 3)),
+        format!("{rule}    (\u{a0}\u{a0}._>"),
+        format!("{}`--´", pad("  ~/code/mesimon | ⎇ main", cols + 4)),
+        mode.to_string(),
+    ];
+    crate::live::Shot {
+        rows: crate::live::parse(&rows.join("\n")),
+        cols: (cols + 14) as u16,
+        cursor: Some((2, 4)),
+        ..Default::default()
+    }
+}
+
+/// Round 1, blocker 3: only the box's own columns lose their key hints; the
+/// companion's name stays at its column even with one space before it (a
+/// 55-column pane in accept-edits mode), and a pane with no companion keeps
+/// its rows as they always were (`live::tests`, Codex's and agy's footers).
+#[test]
+fn the_companions_name_keeps_its_column_however_the_hint_before_it_goes() {
+    let mode = "  ⏵⏵ accept edits on (shift+tab to cycle) \u{a0}duck\u{a0}";
+    let shot = duck_pane(41, mode);
+    assert_eq!(shot.beside_box(), Some(41));
+    let page = shot.for_page();
+    let row = &page.rows[7].text;
+    assert_eq!(column(row, "duck"), column(mode, "duck"), "{row:?}");
+    assert!(!row.contains("shift+tab"), "{row:?}");
+    assert!(row.starts_with("  ⏵⏵ accept edits on "), "{row:?}");
+}
+
+/// Round 1, blocker 4: a pane with no companion reads its box as before.
+/// A session named with two spaces is a named box, and a draft line of
+/// `─`, two spaces and words neither closes it nor cuts the draft.
+#[test]
+fn a_pane_without_a_companion_reads_its_box_as_before() {
+    let rule = "─".repeat(80);
+    let named = format!("{} foo  bar ─", "─".repeat(70));
+    let shot = |text: String, cursor| crate::live::Shot {
+        rows: crate::live::parse(&text),
+        cols: 80,
+        cursor: Some(cursor),
+        ..Default::default()
+    };
+    let s = shot(format!("⏺ Done.\n{named}\n❯ held seat\n{rule}\n  ? for shortcuts"), (11, 2));
+    assert_eq!((s.box_rows(), s.beside_box()), (Some((1, 3)), None));
+    assert_eq!(s.box_text().as_deref(), Some("held seat"));
+    let total = format!("{}  Total: 42", "─".repeat(10));
+    let s = shot(format!("⏺ Done.\n{rule}\n❯ Explain this header:\n{total}\n{rule}"), (13, 3));
+    assert_eq!((s.box_rows(), s.beside_box()), (Some((1, 4)), None));
+    let words = format!("Explain this header: {} Total: 42", "─".repeat(10));
+    assert_eq!(s.box_text(), Some(words));
+}

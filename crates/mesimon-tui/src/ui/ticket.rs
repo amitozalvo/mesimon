@@ -1002,7 +1002,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
                 // the lines past the first (T-1191), into the rows the zone
                 // was laid out short of, and the lines take theirs.
                 if grow > 0 {
-                    let cols = zone.x - 1..zone.right();
+                    let cols = zone.x - 1..if c.beside { c.right } else { zone.right() };
                     let buf = f.buffer_mut();
                     for y in (field_y + 1..zone.y + zone.height).rev() {
                         for x in cols.clone() {
@@ -1602,6 +1602,18 @@ fn draw_preview(
             (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
         let shot = &page;
         let pane_width = area.width - u16::from(ground::has_tide(theme, &app.prefs));
+        // Claude Code's companion beside the box (`/buddy`, T-1874) is drawn
+        // only where all its art is within the zone. Where it is not (a
+        // capture from before a fit, a client holding the pane wider) its
+        // cells go and the box is read and drawn as any other.
+        let bare;
+        let shot = match shot.beside_box() {
+            Some(cols) if shot.art_edge(cols) > usize::from(pane_width) => {
+                bare = shot.without_art(cols);
+                &bare
+            }
+            _ => shot,
+        };
         let zone_h = (area.height as usize).saturating_sub(lines.len() + 1);
         // The screen as the page draws it (`Shot::view`): to its last row
         // with words or paint, an unpainted blank run as one row. The live
@@ -1645,12 +1657,9 @@ fn draw_preview(
         // takes.
         let boxed = shot.page_box();
         let (view, at) = shot.page_view(anchor, boxed);
-        // Claude Code's companion beside the box (`/buddy`, T-1874): the
-        // closed box keeps its rows, the companion drawn past its columns
-        // as the pane has it, and the box is those columns.
-        // Only where its art is within the zone: a capture from before a fit
-        // can be wider.
-        let beside = shot.beside_box().filter(|&cols| cols < usize::from(pane_width));
+        // Beside the companion the closed box keeps its rows, the art drawn
+        // past its columns as the pane has it, and the box is those columns.
+        let beside = shot.beside_box();
         // The rule at the rows' drawn width: a capture from before a
         // resize is wider or narrower than the zone until the next.
         let box_w = beside.unwrap_or(usize::from(shot.cols)).min(usize::from(pane_width));
@@ -1898,6 +1907,11 @@ fn draw_preview(
             }
             // The closed box takes one rule or the queue. The open box
             // draws the pane's rows around the local editor.
+            // Rows a queue adds to the closed box beside a companion: the
+            // art stays where the pane has it from the box's top rule down,
+            // and the rows under the box are drawn this many rows lower,
+            // each with the art of its new place (T-1874).
+            let mut art_shift = 0;
             for &i in &view[live_from..] {
                 if trust_keys == Some(i) {
                     raw.push(ground.control_line(trust_rule(app, box_w, rule_ink)));
@@ -1913,21 +1927,31 @@ fn draw_preview(
                     let rows: Vec<_> =
                         rows.into_iter().map(|line| ground.control_line(line)).collect();
                     match beside {
-                        Some(cols) => raw.extend(companion_rows(
-                            theme,
-                            &ground,
-                            shot,
-                            rows,
-                            top..bottom + 1,
-                            cols,
-                            box_w,
-                        )),
+                        Some(cols) => {
+                            let box_h = bottom + 1 - top;
+                            art_shift = rows.len().saturating_sub(box_h);
+                            raw.extend(companion_rows(
+                                theme, &ground, shot, rows, top, box_h, cols, box_w,
+                            ));
+                        }
                         None => raw.extend(rows),
                     }
                 } else if !closed
                     || boxed.is_none_or(|(top, _, bottom)| !(top..=bottom).contains(&i))
                 {
-                    raw.push(pane_line(theme, &ground, shot, &shot.rows[i], 1.0));
+                    match beside.filter(|_| art_shift > 0) {
+                        Some(cols) => {
+                            let (own, _) = live::split_row(&shot.rows[i], cols);
+                            let art = shot
+                                .rows
+                                .get(i + art_shift)
+                                .map(|r| live::split_row(r, cols).1)
+                                .unwrap_or_default();
+                            let row = live::beside_row(own, art, cols);
+                            raw.push(pane_line(theme, &ground, shot, &row, 1.0));
+                        }
+                        None => raw.push(pane_line(theme, &ground, shot, &shot.rows[i], 1.0)),
+                    }
                 }
             }
             f.render_widget(Paragraph::new(raw), pane);
@@ -1966,7 +1990,14 @@ fn draw_preview(
                     .and_then(|(_, _, bottom)| shot.rows.get(bottom))
                     .and_then(|r| r.text.trim_start().chars().next())
                     .filter(|c| *c == '-' || *c == '─');
-                Composer { x: area.x, words_x: words_x.min(right - 1), right, bare: false, rule }
+                Composer {
+                    x: area.x,
+                    words_x: words_x.min(right - 1),
+                    right,
+                    bare: false,
+                    rule,
+                    beside: beside.is_some(),
+                }
             }
             None => Composer {
                 x: area.x,
@@ -1974,6 +2005,7 @@ fn draw_preview(
                 right,
                 bare: true,
                 rule: None,
+                beside: false,
             },
         };
         return ((field_y - area.y) as usize, Some(composer));
@@ -2210,7 +2242,8 @@ fn draw_preview(
             f.render_widget(Paragraph::new(rows), foot);
             let right = area.x + area.width;
             let words_x = (area.x + FOOT_WORDS - 1).min(right - 1);
-            let composer = Composer { x: area.x, words_x, right, bare: false, rule: Some('-') };
+            let composer =
+                Composer { x: area.x, words_x, right, bare: false, rule: Some('-'), beside: false };
             return (h - 2, Some(composer));
         }
     }
@@ -2250,6 +2283,9 @@ pub(super) struct Composer {
     /// delivery row is set into (T-1156): the pane's `─`, the page's `-`;
     /// none over a dialog.
     pub rule: Option<char>,
+    /// Claude Code's companion stands past `right` (T-1874): a field that
+    /// grows moves the box's columns down and leaves the art where it is.
+    pub beside: bool,
 }
 
 /// The ask field on the pane's composer (T-1143), a row per line of it
@@ -5015,20 +5051,22 @@ fn row_of(rows: &[Line<'static>], text: &str) -> usize {
 }
 
 /// The closed box's rows beside Claude Code's companion (T-1874): the box's
-/// own `rows`, `box_w` columns each, over the screen rows `box`, the
-/// companion's cells past `cols` of each drawn after them as the pane has
-/// them.
+/// own `rows`, `box_w` columns each, at least the pane box's `box_h`, and
+/// after each the companion's cells past `cols` of the screen row in its
+/// place from the top rule `top` down, as the pane has them: a queue taller
+/// than the box takes the art of the rows under it.
 #[allow(clippy::too_many_arguments)]
 fn companion_rows(
     theme: &crate::theme::Theme,
     ground: &ScreenGround,
     shot: &live::Shot,
     rows: Vec<Line<'static>>,
-    screen: std::ops::Range<usize>,
+    top: usize,
+    box_h: usize,
     cols: usize,
     box_w: usize,
 ) -> Vec<Line<'static>> {
-    let n = rows.len().max(screen.len());
+    let n = rows.len().max(box_h);
     let mut rows = rows.into_iter();
     (0..n)
         .map(|k| {
@@ -5042,7 +5080,7 @@ fn companion_rows(
                     ground.body_style(Style::default()),
                 ));
             }
-            if let Some(row) = shot.rows.get(screen.start + k).filter(|_| k < screen.len()) {
+            if let Some(row) = shot.rows.get(top + k) {
                 let (_, companion) = live::split_row(row, cols);
                 line.spans.extend(pane_line(theme, ground, shot, &companion, 1.0).spans);
             }
@@ -6361,7 +6399,8 @@ mod composer_tests {
     #[test]
     fn typed_words_drop_the_panes_dim_placeholder() {
         let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-        let c = Composer { x: 0, words_x: 2, right: 40, bare: false, rule: Some('─') };
+        let c =
+            Composer { x: 0, words_x: 2, right: 40, bare: false, rule: Some('─'), beside: false };
         let area = Rect::new(0, 0, 40, 1);
         let mut buf = Buffer::empty(area);
         buf.set_string(0, 0, "› ", Style::default());
