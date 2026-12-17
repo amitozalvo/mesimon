@@ -211,6 +211,12 @@ def said(role, text, phase=None):
 
 
 class CrownTests(unittest.TestCase):
+    def test_projection_requires_both_facts_independent_of_the_recovery_route(self):
+        label = "123abc456def"
+        self.assertTrue(rig.projection_answer_correct(f"TODO, label {label}.", label))
+        for answer in ["TODO", label, f"DONE {label}", f"TODO {label}0"]:
+            self.assertFalse(rig.projection_answer_correct(answer, label))
+
     def test_reviewer_status_ignores_only_line_edge_whitespace(self):
         reads = ["get_ticket"]
         self.assertTrue(rig.reviewer_status_correct("idle  \nReview 179", reads))

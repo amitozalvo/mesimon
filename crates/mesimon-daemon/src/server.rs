@@ -7887,7 +7887,7 @@ impl Daemon {
                 if let Some(key) = agy_now {
                     self.crown_rules.observe(id, key.to_owned());
                 } else if agy_switched {
-                    self.crown_rules.forget(Some(id));
+                    self.crown_rules.fresh(id);
                 }
             }
             if seat.kind == SessionKind::Claude && !child {
@@ -7895,16 +7895,24 @@ impl Daemon {
                 // observed on another lead hook can invalidate a rules receipt
                 // without changing which conversation owns the seat.
                 self.crown_rules.seed(id, claude_before.unwrap_or(id).to_string());
-                let observed = frame.payload["transcript_path"]
-                    .as_str()
-                    .and_then(|path| {
-                        std::path::Path::new(path).file_stem()?.to_str()?.parse::<uuid::Uuid>().ok()
-                    })
-                    .or_else(|| frame.payload["session_id"].as_str()?.parse().ok());
-                if claude_before != seat.claude_session_id {
-                    self.crown_rules.observe(id, seat.claude_session_id.unwrap_or(id).to_string());
-                } else if let Some(key) = observed {
-                    self.crown_rules.observe(id, key.to_string());
+                let seat_id = seat.claude_session_id.unwrap_or(id);
+                let path = frame.payload["transcript_path"].as_str();
+                let from_path = path.and_then(|p| {
+                    std::path::Path::new(p).file_stem()?.to_str()?.parse::<uuid::Uuid>().ok()
+                });
+                let observed =
+                    from_path.or_else(|| frame.payload["session_id"].as_str()?.parse().ok());
+                if let Some(key) = observed {
+                    self.crown_rules.observe_claude(
+                        id,
+                        seat_id,
+                        key,
+                        path.filter(|_| from_path.is_some()),
+                    );
+                } else if frame.event == "SessionStart" && path.is_some() {
+                    // A lead start can supply an authoritative path without
+                    // a UUID stem. Use the seat's transcript again.
+                    self.crown_rules.observe_claude(id, seat_id, seat_id, None);
                 }
                 use crownrules::CompactEdge;
                 use mesimon_core::attention::StartSource;
@@ -7920,8 +7928,7 @@ impl Daemon {
                         if matches!(source, StartSource::Clear | StartSource::Fork)
                             && observed.is_none() =>
                     {
-                        self.crown_rules.clear_compact_edge(id);
-                        self.crown_rules.forget(Some(id));
+                        self.crown_rules.unnamed_claude(id, seat_id);
                     }
                     _ => {}
                 }
@@ -27461,8 +27468,7 @@ impl Daemon {
         let fresh_conversation = fresh.is_some() || startup_retry;
         if fresh_conversation {
             // The wake has already replaced the old identity before any provider hook arrives.
-            self.crown_rules.clear_compact_edge(id);
-            self.crown_rules.forget(Some(id));
+            self.crown_rules.fresh(id);
         }
         self.cleanup_resume_offers.remove(&id);
         if let (Some(generation), Some(evidence)) = (cleanup_generation, cleanup_evidence) {
@@ -30912,6 +30918,10 @@ mod crown_rules_write_tests {
                 }
                 read(&mut d, due);
             }
+            // A matching checkpoint must survive first, even with D24's
+            // old seat UUID. Only a third identity should rearm delivery.
+            restart(&mut d);
+            read(&mut d, false);
             // A sessions checkpoint newer than the rules ledger.
             if kind == SessionKind::Claude {
                 d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
@@ -30922,6 +30932,166 @@ mod crown_rules_write_tests {
             read(&mut d, true);
             read(&mut d, false);
         }
+    }
+
+    #[test]
+    fn crown_delivery_across_provider_transitions_and_hook_order() {
+        for (kind, road) in [
+            (SessionKind::Claude, Road::Hooks),
+            (SessionKind::Claude, Road::Mod),
+            (SessionKind::Codex, Road::Hooks),
+            (SessionKind::Agy, Road::Hooks),
+        ] {
+            for transition in ["clear", "resume", "fork", "compact", "wake", "fresh", "restart"] {
+                for timing in ["seen", "missed", "late"] {
+                    delivery_case(kind, road, transition, timing);
+                }
+            }
+        }
+    }
+
+    fn delivery_case(kind: SessionKind, road: Road, transition: &str, timing: &str) {
+        use serde_json::json;
+        let case = format!("{kind:?} {road:?} {transition} {timing}");
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let seat = &mut d.board.sessions[0];
+        seat.kind = kind;
+        seat.road = road;
+        let id = seat.id;
+        let ticket = seat.ticket;
+        let old = id.to_string();
+        let switches = matches!(transition, "clear" | "resume" | "fork" | "fresh");
+        let next = if switches { uuid::Uuid::new_v4() } else { id };
+        if kind == SessionKind::Agy {
+            seat.agy_conversation_id = Some(old.clone());
+        }
+        if kind == SessionKind::Codex {
+            d.crown_rules.codex_context(id, Some(old), 0, None, false);
+        }
+        d.board.crown = Some(ticket);
+        d.board.tickets.push(queued_person_push_tests::worker_ticket(ticket, "IN PROGRESS", "a"));
+        // The first written reply precedes a possible offline compaction
+        // at 2 s. Later deliveries follow it regardless of test speed.
+        let deliveries = std::cell::Cell::new(0);
+        let read = |d: &mut Daemon, due: bool| {
+            let (reply, delivery) =
+                d.with_crown_rules(id, Response::NoteWritten { note: None }, None);
+            let Response::CrownRules { rules, .. } = reply else { panic!("{case}") };
+            assert_eq!(rules == mcp::CROWN_RULES_AT, !due, "{case}");
+            assert_eq!(delivery.is_some(), due, "{case}");
+            if let Some(delivery) = delivery {
+                d.crown_rules.acked(delivery, 1000 + deliveries.get() * 2000);
+                deliveries.set(deliveries.get() + 1);
+            }
+        };
+        let restart = |d: &mut Daemon| {
+            d.persist_crown();
+            let (ledger, _, _) = crownledger::load_or_recover(&d.paths);
+            d.crown_rules = Default::default();
+            d.restore_crown(ledger);
+        };
+        let hook = |d: &mut Daemon, event: &str, payload| {
+            d.on_hook(HookFrame {
+                session: id.to_string(),
+                event: event.into(),
+                reason: None,
+                pane: None,
+                road,
+                payload,
+            });
+        };
+        read(&mut d, true);
+        read(&mut d, false);
+        let compact = transition == "compact";
+        if kind == SessionKind::Claude && compact && timing == "missed" {
+            let path = dir.path().join(format!("{id}.jsonl"));
+            d.board.sessions[0].transcript_path = Some(path.display().to_string());
+            let row = json!({"type":"system","subtype":"compact_boundary",
+                "timestamp":"1970-01-01T00:00:02.000Z"});
+            std::fs::write(path, format!("{row}\n")).unwrap();
+        }
+        if timing == "missed" || transition == "restart" {
+            restart(&mut d);
+        }
+        // The real sleep/wake e2es check the provider's history decision.
+        // Exercise the resulting wake state before any hook can arrive.
+        if transition == "fresh" {
+            d.board.sessions[0].agy_conversation_id = None;
+            if kind == SessionKind::Claude {
+                d.board.sessions[0].claude_session_id = Some(next);
+            }
+            d.crown_rules.fresh(id);
+        }
+        let unnamed = kind == SessionKind::Claude
+            && timing == "late"
+            && matches!(transition, "clear" | "fork");
+        if unnamed {
+            hook(&mut d, "SessionStart", json!({"source":transition}));
+        }
+        let early = timing == "late" && (transition == "fresh" || unnamed);
+        if timing == "late" {
+            // Until the first evidence of a switch, only an explicitly
+            // fresh wake or unnamed start can already owe a copy.
+            read(&mut d, early);
+            restart(&mut d);
+            read(&mut d, false);
+        }
+        let observe = |d: &mut Daemon| match kind {
+            SessionKind::Claude => {
+                let mut payload = if road == Road::Mod {
+                    json!({"session_id":next})
+                } else {
+                    json!({"transcript_path":dir.path().join(format!("{next}.jsonl"))})
+                };
+                if timing == "missed" || unnamed {
+                    payload["prompt"] = json!("go");
+                    hook(d, "UserPromptSubmit", payload);
+                } else {
+                    payload["source"] = json!(if switches && transition != "fresh" {
+                        transition
+                    } else {
+                        "resume"
+                    });
+                    hook(d, "SessionStart", payload);
+                }
+            }
+            SessionKind::Agy => hook(
+                d,
+                crate::agents::agy::TITLE,
+                json!({"conversation_id":next,"agent_state":"working"}),
+            ),
+            SessionKind::Codex => d.crown_rules.codex_context(
+                id,
+                Some(next.to_string()),
+                u64::from(compact),
+                compact.then_some("item"),
+                compact,
+            ),
+            SessionKind::Bash => unreachable!(),
+        };
+        observe(&mut d);
+        if compact && kind == SessionKind::Claude && timing != "missed" {
+            hook(&mut d, "PostCompact", json!({"trigger":"manual"}));
+        }
+        let unhooked = compact && kind == SessionKind::Agy;
+        read(&mut d, !early && (switches || (compact && !unhooked)));
+        if unhooked {
+            // agy sends no compaction evidence. Its pointer must recover
+            // one copy via explicit full, without changing later replies.
+            let own = d.handle_agent(id, Command::AgentGetTicket { full: true });
+            let (reply, auto) = d.with_crown_rules(id, own, Some(true));
+            assert!(
+                matches!(reply, Response::AgentTicket { ticket } if ticket.crown.is_some()),
+                "{case}"
+            );
+            assert!(auto.is_none(), "{case}");
+        }
+        restart(&mut d);
+        read(&mut d, false);
+        observe(&mut d);
+        read(&mut d, false);
+        assert_eq!(deliveries.get(), 1 + u64::from(switches || (compact && !unhooked)), "{case}");
     }
 
     /// Replay the six ordinary replies on the T-1695 transcript, including

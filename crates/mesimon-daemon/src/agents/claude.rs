@@ -17,6 +17,11 @@ use crate::hook_settings::{self, mesimon_bin, HookSet};
 
 pub struct Claude;
 
+/// An id-only mod frame may be the first evidence after a missed start.
+pub(crate) fn locate_transcript(identity: uuid::Uuid) -> Option<std::path::PathBuf> {
+    history::locate(identity, &crate::census::claude_home().join("projects"))
+}
+
 /// Read only; preserve the same config-home precedence as the census.
 /// Every snapshot asks, so the parse is kept until the file's stamp moves.
 pub fn user_default_mode() -> Option<String> {
@@ -225,8 +230,7 @@ impl AgentAdapter for Claude {
                 && record.transcript_path.is_none()
             {
                 let identity = record.claude_session_id.unwrap_or(record.id);
-                let projects = crate::census::claude_home().join("projects");
-                if let Some(found) = history::locate(identity, &projects) {
+                if let Some(found) = locate_transcript(identity) {
                     record.transcript_path = Some(found.display().to_string());
                     result.metadata_changed = true;
                 }

@@ -329,6 +329,11 @@ def reviewer_routing_calls(calls, own, recipient):
             and asks == ([recipient] if recipient else []))
 
 
+def projection_answer_correct(answer, label):
+    """The fixture asks for both facts. Code mode may retain the unprojected board."""
+    return bool(re.search(r"\bTODO\b", answer, re.I) and re.search(rf"\b{re.escape(label)}\b", answer))
+
+
 def reviewer_status_correct(answer, reads):
     lines = [line.strip() for line in answer.strip().lower().splitlines()]
     return lines == ["idle", "review 179"] and "get_ticket" in reads
@@ -1821,9 +1826,9 @@ def adapter(base):
             answer = _final_reply(rows)
             self.manifest["crown_projection"] = dict(projected=True, own_full_read=full,
                                                       ticket_reads=reads, recovered_label=label in answer)
-            if not full or label not in answer:
-                raise AssertionError(f"after projection: own full read={full}, recovered label={label in answer}")
-            self.mark(assertion="after projecting away the rules the crown read its own full ticket and recovered the label",
+            if not projection_answer_correct(answer, label):
+                raise AssertionError(f"expected TODO and the routing label after projection, got {answer!r}")
+            self.mark(assertion="after projecting the board the crown recovered the column and routing label",
                       passed=True)
 
         def crown_doc_tail(self):

@@ -63946,12 +63946,24 @@ write settles either route. Other eligible structured replies always carry
 `crown_rules_at`, including after an own read. A projected Codex result or
 an agy compaction with no hook can lose the first copy.
 
-**Missed starts.** Contrary to the review’s premise, Claude’s
-`transcript_of` accepts only a lead SessionStart. A different UUID on a later
-lead hook invalidates the rules receipt without changing transcript ownership
-(D24). Handover compares the saved Claude or agy conversation key, when
-present, with the restored seat. It accepts older matching receipts with
-either value of `own_acked` or none. Delivery still waits for a written reply.
+**Missed starts.** Only a lead SessionStart selects Claude’s transcript
+(D24). A later lead hook can identify a new conversation for rules delivery
+alone. Comparing that UUID to the unchanged seat on every handover repeated
+the rules. Trusting the receipt while checking the old transcript instead
+would miss an offline compaction. The receipt now keeps the observed UUID
+and path alongside the seat UUID at observation. While that seat stands,
+handover checks the observed transcript, locating it by UUID for an id-only
+mod frame. A seat that catches up uses its own transcript again. A third
+identity or a changed agy lead invalidates the receipt. Older matching
+receipts count with either value of `own_acked` or none.
+
+**Late names.** A wake without history discards the old identity along with
+its pending and written deliveries. When a fresh wake or an unnamed clear
+or fork gets a written reply before its first named hook, the name binds to
+that delivery. A compaction or rules edit keeps the conversation identity.
+The Astra projection check scores the requested column and routing label.
+It records whether the crown read its own full ticket, since code mode can
+also recover the label from a stored board reply.
 
 Replaying the recorded 44,550-byte answer with these field cuts gives 3,331
 bytes. On the controlled fixture, the first own read after an unchanged

@@ -401,31 +401,57 @@ impl Daemon {
             self.crown_recheck.entry(worker).or_default();
             self.crown_heard.entry(worker).or_default().restored = true;
         }
-        // Preserve the crown's delivery across handover. A confirmed
-        // transcript boundary while down invalidates a Claude delivery.
-        // Codex compares the selected thread and item on its next snapshot.
-        let still = |id: &uuid::Uuid, told: &crownrules::Told| {
-            let Some(seat) = self.board.sessions.iter().find(|s| s.id == *id) else {
+        // D24 can leave the seat behind the observed lead. Keep the
+        // observation while its baseline stands. If the seat caught up,
+        // its own transcript is authoritative again. A third identity
+        // means sessions.json advanced past this receipt.
+        ledger.rules.retain(|id, told| {
+            let Some(seat) = self.board.session(*id).filter(|s| s.ticket == crown) else {
                 return false;
             };
-            if seat.ticket != crown
-                || told
-                    .conversation
-                    .as_ref()
-                    .is_some_and(|key| seat.kind.conversation_key(seat).as_ref() != Some(key))
+            let context = &mut told.context;
+            if seat.kind == SessionKind::Claude
+                && context.claude_seat == Some(seat.claude_session_id.unwrap_or(*id))
+            {
+                return true;
+            }
+            if context
+                .conversation
+                .as_ref()
+                .is_some_and(|key| seat.kind.conversation_key(seat).as_ref() != Some(key))
+                || (context.claude_seat.is_some() && context.conversation.is_none())
             {
                 return false;
             }
-            match seat.kind {
-                SessionKind::Codex | SessionKind::Agy => true,
-                SessionKind::Claude => seat.transcript_path.as_deref().is_none_or(|p| {
-                    crate::agents::claude::tail::compacted_since(
-                        std::path::Path::new(p),
-                        told.told_ms,
-                    ) != Some(true)
-                }),
-                _ => false,
+            context.claude_seat = None;
+            context.observed_transcript = None;
+            seat.kind.is_agent()
+        });
+        let still = |id: &uuid::Uuid, told: &crownrules::Told| {
+            let Some(seat) = self.board.session(*id) else { return false };
+            if seat.kind != SessionKind::Claude {
+                // Codex compares the selected thread and item on its next snapshot.
+                return true;
             }
+            let context = &told.context;
+            let path = if context.claude_seat.is_some() {
+                // Never scan the old seat's transcript for the new lead.
+                context
+                    .observed_transcript
+                    .as_ref()
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_file())
+                    .or_else(|| {
+                        crate::agents::claude::locate_transcript(
+                            context.conversation.as_ref()?.parse().ok()?,
+                        )
+                    })
+            } else {
+                seat.transcript_path.as_ref().map(std::path::PathBuf::from)
+            };
+            path.is_none_or(|p| {
+                crate::agents::claude::tail::compacted_since(&p, told.told_ms) != Some(true)
+            })
         };
         self.crown_rules.restore(ledger.rules, self.crown_docs.view_digest(), still);
         self.crown_recheck_until = now_ms() + recheck_ms();

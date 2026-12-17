@@ -210,21 +210,55 @@ fn the_crown_is_told_its_rules_once_per_crowning() {
     assert_eq!(listed(&mut c, sa), Some(crown_view()), "compacted while down: told again");
     assert_eq!(listed(&mut c, sa), None);
 
-    // The clear's SessionStart never reached either daemon. The new
-    // conversation first names itself on a prompt, then a tool hook.
+    // Missed SessionStart. Test a lead hook with a path and the mod's
+    // id-only payload. D24 keeps the old seat transcript throughout.
+    let projects = h.dir.join("claude-home/projects/test");
+    std::fs::create_dir_all(&projects).unwrap();
     drop(c);
-    h.restart();
-    let mut c = h.client("crown-rules-missed-clear");
-    assert_eq!(listed(&mut c, sa), None);
-    let next = uuid::Uuid::new_v4();
-    let payload = serde_json::json!({
-        "transcript_path": h.dir.join(format!("{next}.jsonl")), "prompt": "next"
-    });
-    hook_send(&hook_sock, &sa.to_string(), "UserPromptSubmit", &payload.to_string());
-    wait_until(secs, "the new conversation's rules", || listed(&mut c, sa) == Some(crown_view()));
-    hook_send(&hook_sock, &sa.to_string(), "PreToolUse", &payload.to_string());
-    let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
-    assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
+    for id_only in [false, true] {
+        h.restart();
+        let mut c = h.client("crown-rules-missed-clear");
+        assert_eq!(listed(&mut c, sa), None);
+        let next = uuid::Uuid::new_v4();
+        let path = if id_only { &projects } else { &h.dir }.join(format!("{next}.jsonl"));
+        let payload = if id_only {
+            serde_json::json!({"session_id":next, "prompt":"next"})
+        } else {
+            serde_json::json!({"transcript_path":path, "prompt":"next"})
+        };
+        hook_send(&hook_sock, &sa.to_string(), "UserPromptSubmit", &payload.to_string());
+        wait_until(secs, "the new conversation's rules", || {
+            listed(&mut c, sa) == Some(crown_view())
+        });
+        hook_send(&hook_sock, &sa.to_string(), "PreToolUse", &payload.to_string());
+        let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
+        assert_eq!(
+            shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"],
+            CROWN_RULES_AT
+        );
+        assert_eq!(c.record(sa).transcript_path.as_deref(), transcript.to_str());
+        drop(c);
+        let compact = |file: &std::path::Path| {
+            let row = serde_json::json!({"uuid":"c2", "type":"system",
+                "subtype":"compact_boundary", "timestamp":iso_ms(now_ms())});
+            std::fs::write(file, format!("{row}\n")).unwrap();
+        };
+        h.restart_after(|| compact(&transcript));
+        let mut c = h.client("crown-rules-kept-after-missed-start");
+        assert_eq!(listed(&mut c, sa), None, "ignore the old transcript, id_only={id_only}");
+        drop(c);
+        h.restart_after(|| compact(&path));
+        let mut c = h.client("crown-rules-compacted-after-missed-start");
+        assert_eq!(
+            listed(&mut c, sa),
+            Some(crown_view()),
+            "observed lead compacted, id_only={id_only}"
+        );
+        assert_eq!(listed(&mut c, sa), None);
+        drop(c);
+        h.restart();
+        assert_eq!(listed(&mut h.client("crown-rules-settled"), sa), None);
+    }
 }
 
 /// Exercise both wakes on the same seat, with the same crown tenure.
@@ -275,6 +309,9 @@ fn claude_crown_wakes_with_rules_only_when_history_is_missing() {
     crown_wakes(&mut c, id, &history, |_| {
         hook_send(&h.paths.hook_sock(), &id.to_string(), "Stop", "{}");
     });
+    drop(c);
+    h.restart();
+    assert_eq!(listed(&mut h.client("fresh-claude-wake"), id), None);
 }
 
 fn live_agy_seat() -> Option<(Harness, TestClient, uuid::Uuid)> {
@@ -333,6 +370,10 @@ fn agy_crown_wakes_with_rules_only_when_history_is_missing() {
     crown_wakes(&mut c, id, &history, |_| {
         std::fs::write(cues.join("stop"), "").unwrap();
     });
+    drop(c);
+    h.restart();
+    let mut shim = Shim::ready(&h.paths.orch_sock(), id);
+    assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
 }
 
 #[test]
@@ -346,18 +387,26 @@ fn agy_lead_change_after_handover_receives_one_copy_and_keeps_the_pointer() {
     assert_eq!(shim.call_ok("get_ticket", serde_json::json!({"full":true}))["crown"], crown_view());
     drop(c);
     h.restart();
-    let mut c = h.client("crown-rules-missed-agy");
+    let c = h.client("crown-rules-missed-agy");
     assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
+    drop(c);
     let next = uuid::Uuid::new_v4().to_string();
-    hook_send(
-        &h.paths.hook_sock(),
-        &id.to_string(),
-        "AgyTitle",
-        &serde_json::json!({"conversation_id":next,"agent_state":"working"}).to_string(),
-    );
-    wait_until(std::time::Duration::from_secs(5), "new lead after restart", || {
-        c.record(id).agy_conversation_id.as_ref() == Some(&next)
+    // The seat checkpoint advanced while the rules ledger still named the old lead.
+    h.restart_after(|| {
+        let file = h.paths.sessions_file();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let seat = saved["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["id"] == id.to_string())
+            .unwrap();
+        seat["agy_conversation_id"] = serde_json::json!(next);
+        std::fs::write(file, saved.to_string()).unwrap();
     });
+    let mut c = h.client("crown-rules-changed-agy");
+    assert_eq!(c.record(id).agy_conversation_id, Some(next));
     assert_eq!(listed(&mut c, id), Some(crown_view()));
     assert_eq!(shim.call_ok("get_ticket", serde_json::json!({}))["crown_rules_at"], CROWN_RULES_AT);
 }

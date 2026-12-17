@@ -12,7 +12,7 @@ pub(super) struct CrownRules {
     /// Each told session, with when its reply went (epoch ms), for the
     /// restart's look at its transcript.
     told: HashMap<uuid::Uuid, u64>,
-    conversations: HashMap<uuid::Uuid, String>,
+    conversations: HashMap<uuid::Uuid, Conversation>,
     pending: HashMap<uuid::Uuid, Weak<()>>,
     codex: HashMap<uuid::Uuid, (Option<String>, u64)>,
     codex_item: HashMap<uuid::Uuid, String>,
@@ -35,6 +35,20 @@ pub(super) enum CompactEdge {
     PostCompact(u64),
 }
 
+/// A lead hook can name a Claude conversation before SessionStart updates
+/// the seat (D24). Only the rules ledger follows that observation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Conversation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// Seat identity when a different or still unnamed lead was observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_seat: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_transcript: Option<String>,
+}
+
 /// A told session as `crown.json` keeps it (T-1279). Every field defaults:
 /// a ledger without it reads as no session told, which is the old start.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,8 +58,8 @@ pub(super) struct Told {
     pub digest: String,
     pub told_ms: u64,
     /// Old receipts (with or without own_acked) count as one delivery.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<String>,
+    #[serde(default, flatten)]
+    pub context: Conversation,
     /// A Codex seat's thread and compaction count as they stood.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<(Option<String>, u64)>,
@@ -64,18 +78,60 @@ pub(super) fn digest(text: &str) -> String {
 }
 
 impl CrownRules {
-    /// A non-start hook may be the first evidence of a new conversation.
-    /// This key only controls rule delivery, never transcript ownership.
+    /// A new conversation can make a call before it has a name. Bind the
+    /// first name to that delivery, including one still waiting for its ack.
     pub(super) fn observe(&mut self, session: uuid::Uuid, key: String) {
-        if self.conversations.get(&session) != Some(&key) {
-            self.clear_compact_edge(session);
-            self.forget(Some(session));
-            self.conversations.insert(session, key);
+        let current = self.conversations.get(&session).and_then(|c| c.conversation.as_ref());
+        if current == Some(&key) {
+            return;
         }
+        if current.is_some() {
+            self.fresh(session);
+        }
+        self.dirty |= self.told.contains_key(&session);
+        self.conversations.entry(session).or_default().conversation = Some(key);
     }
 
     pub(super) fn seed(&mut self, session: uuid::Uuid, key: String) {
-        self.conversations.entry(session).or_insert(key);
+        if !self.conversations.contains_key(&session) {
+            self.observe(session, key);
+        }
+    }
+
+    pub(super) fn observe_claude(
+        &mut self,
+        session: uuid::Uuid,
+        seat: uuid::Uuid,
+        identity: uuid::Uuid,
+        path: Option<&str>,
+    ) {
+        self.observe(session, identity.to_string());
+        let context = self.conversations.entry(session).or_default();
+        let baseline = (identity != seat).then_some(seat);
+        let transcript =
+            if baseline.is_some() { path.or(context.observed_transcript.as_deref()) } else { None };
+        if context.claude_seat != baseline || context.observed_transcript.as_deref() != transcript {
+            self.dirty |= self.told.contains_key(&session);
+            context.claude_seat = baseline;
+            context.observed_transcript = transcript.map(str::to_owned);
+        }
+    }
+
+    /// Unlike a digest change or compaction, this discards the previous
+    /// identity too. A late provider hook names the already fresh context.
+    pub(super) fn fresh(&mut self, session: uuid::Uuid) {
+        self.forget(Some(session));
+        self.conversations.remove(&session);
+        self.clear_compact_edge(session);
+        self.codex.remove(&session);
+        self.codex_item.remove(&session);
+    }
+
+    pub(super) fn unnamed_claude(&mut self, session: uuid::Uuid, seat: uuid::Uuid) {
+        self.fresh(session);
+        // Do not let the seat's old UUID seed the next board call.
+        self.conversations
+            .insert(session, Conversation { claude_seat: Some(seat), ..Default::default() });
     }
 
     /// An explicit full read can still settle an outstanding automatic copy.
@@ -151,7 +207,7 @@ impl CrownRules {
                 let told = Told {
                     digest: digest.to_owned(),
                     told_ms: *told_ms,
-                    conversation: self.conversations.get(id).cloned(),
+                    context: self.conversations.get(id).cloned().unwrap_or_default(),
                     codex: self.codex.get(id).cloned(),
                     codex_item: self.codex_item.get(id).cloned(),
                     claude_edge: self.claude_edge.get(id).copied(),
@@ -172,7 +228,13 @@ impl CrownRules {
         still: impl Fn(&uuid::Uuid, &Told) -> bool,
     ) {
         for (id, told) in kept {
-            if told.digest != digest || !still(&id, &told) {
+            // A compaction or rules edit invalidates delivery, but the
+            // next receipt must still follow the same observed transcript.
+            let delivered = told.digest == digest && still(&id, &told);
+            if told.context != Conversation::default() {
+                self.conversations.insert(id, told.context);
+            }
+            if !delivered {
                 continue;
             }
             if let Some(context) = told.codex.clone() {
@@ -183,9 +245,6 @@ impl CrownRules {
             }
             if let Some(edge) = told.claude_edge {
                 self.claude_edge.insert(id, edge);
-            }
-            if let Some(key) = told.conversation {
-                self.seed(id, key);
             }
             self.told.insert(id, told.told_ms);
         }
@@ -291,7 +350,7 @@ mod tests {
         told(&mut r, session);
         r.observe(session, "second".into());
         assert!(r.reserve(session, false).is_none());
-        assert_eq!(r.kept("rules")[&session].conversation.as_deref(), Some("second"));
+        assert_eq!(r.kept("rules")[&session].context.conversation.as_deref(), Some("second"));
     }
 
     #[test]
