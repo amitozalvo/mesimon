@@ -15,6 +15,7 @@ import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
+import { oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
 import { PromptMail } from "./letters.js";
@@ -1384,7 +1385,8 @@ export class Store {
       kind === "acknowledge" ? "Acknowledge" : draft.words?.[kind] || "";
     if (choice && !draft.detail.options.includes(text) || kind === "done" && !draft.report || !text.trim()) return;
     const bytes = s => new TextEncoder().encode(s).length;
-    const note = (choice || kind === "done") && draft.note?.trim() ? draft.note : undefined;
+    const line = choice || kind === "done" ? oneLine(draft.note) : "";
+    const note = line.trim() ? line : undefined;
     if (bytes(text) > 8192 || (note && bytes(note) > 512)) {
       draft.error = bytes(text) > 8192 ? "Shorten the answer to 8,192 bytes." : "Shorten the note to 512 bytes.";
       this.emit();
@@ -1953,7 +1955,10 @@ export class Store {
   toggleProposalNote(which) {
     const open = this.proposalOpen;
     if (!open || open.pending) return;
-    open.noteOpen = open.noteOpen === which ? null : which;
+    // Folding one note leaves the other open while it holds words (T-1887
+    // review): its field never disappears under the person's draft.
+    const other = which === "apply" ? "reject" : "apply";
+    open.noteOpen = open.noteOpen !== which ? which : open.notes[other].trim() ? other : null;
     open.error = "";
     this.emit();
   }
@@ -2025,8 +2030,7 @@ export class Store {
       this.emit();
       return;
     }
-    const rawNote = open.notes.apply.trim();
-    const note = rawNote ? open.notes.apply.trim() : undefined;
+    const note = oneLine(open.notes.apply).trim() || undefined;
     if (note && new TextEncoder().encode(note).length > 512) {
       open.error = "Shorten the note to 512 bytes.";
       this.emit();
@@ -2096,8 +2100,7 @@ export class Store {
     const open = shown.open;
     // A plain sheet's one note goes with either answer (T-1836).
     const which = this.proposalPlain(sheet) ? "apply" : "reject";
-    const rawNote = open.notes[which].trim();
-    const note = rawNote || undefined;
+    const note = oneLine(open.notes[which]).trim() || undefined;
     if (note && new TextEncoder().encode(note).length > 512) {
       open.error = "Shorten the note to 512 bytes.";
       this.emit();

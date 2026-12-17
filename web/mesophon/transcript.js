@@ -8,7 +8,7 @@ import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
 import { keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
-import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, overBytes } from "./fields.js";
+import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, oneLine, overBytes } from "./fields.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -775,8 +775,9 @@ function Decision({ store, ticket, hand, questionShown }) {
   const field = draft?.words?.[mode] || "";
   const wordsSent = field.trim() ? field : "";
   const wordsOver = overBytes(wordsSent, ANSWER_MAX_BYTES);
-  // The note as sendDecision sends it: none when blank, else as written.
-  const noteSent = draft?.note?.trim() ? draft.note : "";
+  // The note as sendDecision sends it: none when blank, else one line.
+  const noteLine = oneLine(draft?.note);
+  const noteSent = noteLine.trim() ? noteLine : "";
   const noteOver = overBytes(noteSent, LINE_NOTE_MAX_BYTES);
   const button = (name, fn, cls = "btn btn-quiet", disabled = false) =>
     html`<button type="button" class=${cls} disabled=${disabled} onClick=${fn}>${name}</button>`;

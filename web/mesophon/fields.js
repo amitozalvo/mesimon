@@ -12,6 +12,10 @@ export const ANSWER_MAX_BYTES = 8192;
 const encoder = new TextEncoder();
 export const byteCount = (text) => encoder.encode(text || "").length;
 export const overBytes = (text, max) => byteCount(text) > max;
+// A note goes out as one line: every break and tab in the person's draft is
+// a space in what is sent, never rewritten in the field itself. The daemon
+// refuses a note with either (decisions.rs `note_refusal`).
+export const oneLine = (text) => (text || "").replace(/[\r\n\t\u2028\u2029]/g, " ");
 
 // The count follows the words that would be sent (`text`), the draft kept
 // as written. It shows from four fifths of the limit on. A screen reader
@@ -26,29 +30,17 @@ export function ByteCount({ text, max, id }) {
     data-over=${String(level === "over")}>${shown(n)} of ${shown(max)} bytes${level === "over" ? ` · ${shown(n - max)} over` : ""}</span>`}`;
 }
 
-// A line break, or a tab, which the daemon refuses in a note as it does any
-// control character, becomes a space.
-const BREAKS = /\r\n|[\r\n\u2028\u2029\t]/g;
-const hasBreak = (text) => /[\r\n\u2028\u2029\t]/.test(text);
-
-// Words go in through the browser's own edit, so the caret, the selection
-// and Undo stay the browser's (T-1887 review: replacing the value mid-edit
-// lost WebKit's later inserts and the undo step).
-function insert(el, text) {
-  if (document.execCommand?.("insertText", false, text)) return;
-  el.setRangeText(text, el.selectionStart, el.selectionEnd, "end");
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-// One line that wraps and grows as it is written. A line break never goes
-// in: Enter is inert, and a break typed, pasted or inserted is a space, as
-// the board's own note field does with a paste. It grows by
-// `field-sizing: content` (an engine without it measured by hand, as the ask
-// field is) up to what `room(el)` leaves it, at most half the screen, then
-// scrolls: the count and the action under it stay in view, the keyboard up
-// included. Once its words wrap it is `data-wrapped` until emptied, so a
-// layout may give it the whole width without flipping back and forth.
-// `invalid` is the caller's: whether the words that would be sent are over.
+// A note's field: it wraps and grows as it is written, up to what
+// `room(el)` leaves it (at most half the screen), then scrolls, so the count
+// and the action under it stay in view, the keyboard up included. Its words
+// are the browser's own edit, never rewritten while the person types (IME,
+// paste, undo and redo stay the browser's): a break pasted or dictated shows
+// here and goes out as a space (`oneLine`, above). Enter is inert, as
+// on main. `field-sizing: content` grows it; an engine without it is
+// measured by hand, as the ask field is. Once its words wrap it is
+// `data-wrapped` until emptied, so a layout may give it the whole width
+// without flipping back and forth. `invalid` is the caller's: whether the
+// words that would be sent are over.
 export function LineField({ value, onInput, invalid = false, room, ...rest }) {
   const ref = useRef();
   const fit = () => {
@@ -88,30 +80,5 @@ export function LineField({ value, onInput, invalid = false, room, ...rest }) {
   return html`<textarea ref=${ref} rows="1" dir="auto" autocomplete="off" enterkeyhint="done" class="line-field"
     ...${rest} value=${value} aria-invalid=${String(!!invalid)}
     onKeyDown=${(e) => { if (e.key === "Enter" && !e.isComposing) e.preventDefault(); }}
-    onBeforeInput=${(e) => {
-      const el = e.currentTarget;
-      if (e.inputType === "insertParagraph" || e.inputType === "insertLineBreak") {
-        e.preventDefault();
-        insert(el, " ");
-      } else if (typeof e.data === "string" && hasBreak(e.data)) {
-        e.preventDefault();
-        insert(el, e.data.replace(BREAKS, " "));
-      }
-    }}
-    onPaste=${(e) => {
-      const text = e.clipboardData?.getData("text/plain");
-      if (!text || !hasBreak(text)) return;
-      e.preventDefault();
-      insert(e.currentTarget, text.replace(BREAKS, " "));
-    }}
-    onInput=${(e) => {
-      // A break that came another way (a drop): the same, character for character.
-      const el = e.currentTarget;
-      if (hasBreak(el.value) && !e.isComposing) {
-        const [start, end] = [el.selectionStart, el.selectionEnd];
-        el.value = el.value.replace(/[\r\n\u2028\u2029\t]/g, " ");
-        el.setSelectionRange(start, end);
-      }
-      onInput(el.value);
-    }}></textarea>`;
+    onInput=${(e) => onInput(e.currentTarget.value)}></textarea>`;
 }

@@ -7247,11 +7247,20 @@ a.set-row {
   flex: 1;
   min-width: 0;
 }
+/* The footer gives way after the changes do: on a short screen with the
+   keyboard up its notice and note scroll (shown at their foot while the note
+   is written), and the answers stay pinned at its foot (T-1887 review). */
 .proposal-actions {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: 52%;
   overflow-y: auto;
   gap: 8px;
+}
+.proposal-answers {
+  position: sticky;
+  bottom: 0;
+  background: var(--s1);
 }
 .proposal-action-row {
   display: flex;

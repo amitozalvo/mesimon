@@ -64028,50 +64028,59 @@ was refused.
 
 Every 512-byte note (a decision's or a step report's in the chat, the
 proposal sheet's plain, Apply and Reject notes) is now `fields.js`'s
-`LineField`: a one-line textarea that wraps and grows (`field-sizing:
-content`, measured by hand where absent) up to the room its place leaves
-it, then scrolls inside. Enter is inert, and a break or tab typed,
-inserted or pasted becomes a space, the board's own paste rule, because
-the daemon refuses a note with a line break or a control character. From
-four fifths of the limit `ByteCount` shows "430 of 512 bytes"; past it
-"560 of 512 bytes · 48 over" in the error tone, `aria-invalid` on the
-field, and the answer the note goes with is off. A chat note that wraps
-takes the whole width, the count and Send on one row under it. The
-8,192-byte answer, the question back and the proposal's question carry the
-same count. The store's refusals stay as a backstop. `maxlength` is gone.
+`LineField`: a textarea that wraps and grows (`field-sizing: content`,
+measured by hand where absent) up to the room its place leaves it, then
+scrolls inside. From four fifths of the limit `ByteCount` shows "430 of 512
+bytes"; past it "560 of 512 bytes · 48 over" in the error tone, with
+`aria-invalid` on the field, and the answer the note goes with is off. A
+chat note that wraps takes the whole width, the count and Send on one row
+under it. The 8,192-byte answer, the question back and the proposal's
+question carry the same count. The store's refusals stay as a backstop.
+`maxlength` is gone.
 
-The cold review (HOLD, three) found the first cut's own regressions:
-- Breaks were replaced by rewriting the whole value during the browser's
-  edit. WebKit's `insertText("A\nB\nC")` arrives as text, paragraph, text,
-  and lost everything after the first break; Undo broke on both engines.
-  Now a break is caught in `beforeinput` (and `paste`) and the space goes
-  in by `execCommand("insertText")`, the browser's own edit: the words
-  after it, the caret and Undo survive. Undo is the engine's: Chromium
-  takes the insertion back alone; WebKit takes back its whole typing run,
-  as it did for main's `<input>` (measured).
-- The field grew to half the screen whatever the keyboard left, so the
-  count and Send fell under it. Now `room(el)` bounds it: in the chat, the
-  chat's visible height less the rest of the confirmation (`noteRoom`); on
-  the proposal sheet, the sheet's greatest height less its head, 96 px of
-  the changes and the rest of the footer (`sheetRoom`).
-- The count and the mark read the raw draft and the buttons the sent
-  note. Now all three follow what would be sent: the chat sends a non-blank
-  note as written; the sheet trims.
-A screen reader hears the crossings only (near, over). On the grouped
-footer an over-limit note cannot be folded away and the note being written
-stays open while it shrinks back.
+The draft is the browser's own edit, never rewritten while the person
+types: IME composition, paste, paste over a selection, Undo and Redo give
+the note what they give a plain textarea. Enter is inert (keydown, not
+while composing), as on main. A break or tab that does arrive (a paste,
+dictation, a composition) shows in the field and goes out as a space:
+`oneLine` in `fields.js` makes the sent note one line, which the daemon
+requires. A break and a space are one byte each, so the count is the same
+either way. The count, the mark and the buttons follow what would be sent:
+the chat's non-blank note, the sheet's note trimmed.
 
-What stays true: the draft is never cut by the field. A tab now becomes a
-space too. A zero-width joiner's emoji can still pass the field and be
-refused by the daemon, and nothing bounds the work of a very large paste
-(both follow-ups, as on main).
+The field's room (`room(el)`): in the chat, the chat's visible height less
+the rest of the confirmation (`noteRoom`); on the proposal sheet, the
+sheet's greatest height less its head, 96 px of the changes and the rest
+of the footer's words (`sheetRoom`). On a short screen with the keyboard up
+even that can leave nothing: the field keeps one line, the footer gives way
+and scrolls (shown at its foot while the note is written, so the notice
+scrolls away above), and the plain sheet's answers stay pinned at its
+foot. A screen reader hears only the crossings (near, over). On the grouped
+footer an over-limit note cannot be folded away; folding the other note
+leaves open the one that holds words, so its field never disappears under
+the draft.
+
+Refuted, over two review rounds: normalising breaks during the edit. A
+first cut rewrote the whole value and lost WebKit's text-paragraph-text
+insertion and Undo. A second cut intercepted `beforeinput` and inserted the
+space itself. Chromium's composing `insertCompositionText` cannot be
+cancelled, so one composition went in three times (`oldA BA BA B`).
+Normalising only the sent value has neither failure.
+
+What stays true: the draft is never cut or rewritten by the field. A
+zero-width joiner's emoji can still pass the field and be refused by the
+daemon, and nothing bounds the work of a very large paste (both
+follow-ups, as on main). Dictation is untested (no engine drives it); the
+CDP composition stands in for it on Chromium.
 
 Refuted: capping input at the limit, as the board's own sheet does. A
 phone keyboard's paste or dictation would then lose words with no sign,
 and the ticket asked that the draft never be lost. The limit is unchanged;
 it is the person's call (the ticket's report gives where it lives).
-`longNoteWalk` in the decision flow, the proposal flow's over-limit,
-trailing-space and keyboard steps, `groupedNoteWalk` and `atLimit` (a step
-report's note, a written answer, a question back) pass at phone and
-desktop on both engines. They failed before on main, and the review's
-checks failed on the first cut.
+`longNoteWalk` in the decision flow (the draft against a plain textarea,
+the sent note one line, a Chromium CDP composition), the proposal flow's
+over-limit, trailing-space, keyboard and short-screen steps (375×667 with
+310 visible, 320×568 with 280, the board-changed notice up),
+`groupedNoteWalk` and `atLimit` (a step report's note, a written answer, a
+question back) pass at phone and desktop on both engines. They failed
+before on main, and each round's new checks failed on the cut before it.

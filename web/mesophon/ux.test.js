@@ -7738,6 +7738,15 @@ async function groupedNoteWalk(context, engineName, size) {
       "an over-limit note cannot be folded away");
     for (const control of [sheet.locator(".field-bytes"), apply, reject]) assert(await inView(control, "#proposal-sheet"));
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-grouped-over.png`) });
+    // Open the Reject note and fold it again: the Apply note still holds
+    // words, so it stays open as it shrinks back under the limit.
+    await rejectNote.click();
+    await rejectNote.click();
+    await applyField.fill("y".repeat(512));
+    await sheet.locator(".field-bytes").getByText("512 of 512 bytes", { exact: true }).waitFor();
+    assert(await applyField.isVisible(), "the Apply note stays open after the Reject note folds");
+    assert.equal(await applyNote.getAttribute("aria-expanded"), "true");
+    await applyField.fill("y".repeat(560));
     // The Reject note opened beside it; the Apply note, written shorter, stays.
     await rejectNote.click();
     await sheet.getByLabel("Note for Reject").waitFor();
@@ -7917,7 +7926,8 @@ async function proposalFlow(browser, engineName, size, viewport) {
         await note.fill("W".repeat(n));
         await sheet.locator(".field-bytes").getByText(said, { exact: true }).waitFor();
         await page.waitForTimeout(100);
-        for (const control of [sheet.locator(".field-bytes"), sheet.getByRole("button", { name: "Approve", exact: true })])
+        for (const control of [sheet.locator(".field-bytes"), sheet.getByRole("button", { name: "Approve", exact: true }),
+          sheet.getByRole("button", { name: "Reject", exact: true })])
           assert(await inView(control, "#proposal-sheet"), `${said}: ${await control.textContent()} on the sheet`);
       }
       await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-note-keyboard.png`), clip: { x: 0, y: 0, width: 390, height: 500 } });
@@ -8002,6 +8012,31 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.match(await sheet.locator(".proposal-blocked").innerText(), /The board changed since claude proposed this\./);
     assert(await sheet.getByRole("button", { name: "Approve", exact: true }).isDisabled());
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-blocked.png`) });
+    if (size === "phone") {
+      // A short phone with the keyboard up, the notice present: whatever the
+      // note's length, both answers stay where a finger reaches them, and the
+      // notice and the note give way (T-1887 review, round 2).
+      const blockedNote = sheet.getByLabel("Note to claude (optional), sent with your answer");
+      const keyboard = (h) => page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+      for (const [width, height, shown] of [[375, 667, 310], [320, 568, 280]]) {
+        await page.setViewportSize({ width, height });
+        await blockedNote.focus();
+        await keyboard(shown);
+        await until(page, () => document.documentElement.dataset.keyboard === "up");
+        for (const n of [409, 410, 512, 560]) {
+          await blockedNote.fill("W".repeat(n));
+          await page.waitForTimeout(150);
+          for (const name of ["Approve", "Reject"]) {
+            const button = sheet.getByRole("button", { name, exact: true });
+            assert(await inView(button, "#proposal-sheet"), `${width}×${height}, ${shown} shown, ${n} bytes: ${name} in reach`);
+          }
+        }
+        await page.screenshot({ path: path.join(output, `${engineName}-${width}x${height}-proposal-short-keyboard.png`), clip: { x: 0, y: 0, width, height: shown } });
+        await keyboard(height);
+        await until(page, () => !document.documentElement.dataset.keyboard);
+      }
+      await page.setViewportSize(viewports.phone);
+    }
     await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
     const clarify = sheet.getByRole("button", { name: "Clarify…", exact: true });
     await clarify.click();
@@ -8909,14 +8944,18 @@ async function shortDecisionChat(context, size) {
 }
 
 // Whether a control is where the person sees it: inside `box` and the
-// visual viewport, and the topmost thing at its centre (nothing over it).
+// visual viewport, the topmost thing at its centre (nothing over it), and
+// not see-through (a disabled button's 0.45 passes; a faded-out one fails).
 async function inView(locator, box) {
   return locator.evaluate((el, box) => {
     const r = el.getBoundingClientRect();
     const b = el.closest(box)?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
     const bottom = Math.min(b.bottom, visualViewport.height);
     const top = el.ownerDocument.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return r.top >= b.top - 1 && r.bottom <= bottom + 1 && !!top && (el === top || el.contains(top));
+    let seen = 1;
+    for (let at = el; at; at = at.parentElement) seen *= Number(getComputedStyle(at).opacity);
+    return r.top >= b.top - 1 && r.bottom <= bottom + 1 && !!top && (el === top || el.contains(top)) &&
+      seen >= 0.4 && getComputedStyle(el).visibility === "visible";
   }, box);
 }
 
@@ -8984,32 +9023,47 @@ async function longNoteWalk(context, engine, size) {
     await note.press("Enter");
     await note.pressSequentially("still one line");
     assert.equal(await note.inputValue(), "First linestill one line");
-    // A break inserted or pasted is a space inside the browser's own edit:
-    // the words after it, the caret and Undo all survive (T-1887 review).
-    const state = () => note.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]);
-    await note.fill("old");
-    await note.press("End");
-    await page.keyboard.insertText("A\nB\nC");
-    assert.deepEqual(await state(), ["oldA B C", 8, 8], "an inserted break keeps the rest");
-    // Undo takes the insertion back as main's one-line field did: Chromium
-    // to the draft before it; WebKit to the start of its typing run, the
-    // fill included (main's `<input>` measured the same, T-1887 review).
-    const webkit = engine === "webkit";
-    const undone = async () => { await note.evaluate(() => document.execCommand("undo")); return note.inputValue(); };
-    await note.fill("Keep THIS draft");
-    await note.evaluate(el => el.setSelectionRange(5, 9));
-    await page.keyboard.insertText("A\nB");
-    assert.deepEqual(await state(), ["Keep A B draft", 8, 8]);
-    assert.equal(await undone(), webkit ? "" : "Keep THIS draft", "Undo takes the insertion back");
-    await note.fill("Keep THIS draft");
-    await note.evaluate(el => {
-      el.setSelectionRange(5, 9);
-      const data = new DataTransfer();
-      data.setData("text/plain", "one\r\ntwo\tthree\n");
-      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    // The draft is the browser's own edit (T-1887, the crown's decision):
+    // the same paste, paste over a selection, undo, redo and inserted
+    // breaks give the note exactly what they give a plain textarea. Breaks
+    // and tabs stay in the draft; only what is sent is one line.
+    await page.evaluate(() => {
+      for (const id of ["ref-clip", "ref-field"]) {
+        const el = document.createElement("textarea");
+        el.id = id;
+        document.body.append(el);
+      }
     });
-    assert.deepEqual(await state(), ["Keep one two three  draft", 19, 19], "a pasted break or tab is a space");
-    assert.equal(await undone(), webkit ? "" : "Keep THIS draft", "Undo takes the paste back");
+    const clip = page.locator("#ref-clip");
+    await clip.fill("one\ntwo\tthree");
+    await clip.focus();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("ControlOrMeta+C");
+    const edits = async field => {
+      const seen = [];
+      const look = async () => seen.push(await field.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]));
+      const command = name => field.evaluate((el, name) => { el.focus(); document.execCommand(name); }, name);
+      await field.fill("Keep THIS draft");
+      await field.press("End");
+      await page.keyboard.press("ControlOrMeta+V");
+      await look();
+      await field.evaluate(el => el.setSelectionRange(5, 9));
+      await page.keyboard.press("ControlOrMeta+V");
+      await look();
+      await command("undo");
+      await look();
+      await command("redo");
+      await look();
+      await field.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+      await page.keyboard.insertText("A\nB\tC");
+      await look();
+      return seen;
+    };
+    const ours = await edits(note);
+    const theirs = await edits(page.locator("#ref-field"));
+    assert.deepEqual(ours, theirs, "the note's draft is the browser's own");
+    assert.match(ours.at(-1)[0], /one\ntwo\tthree.*A\nB\tC$/s, "breaks and tabs stay in the draft");
+    await page.evaluate(() => { for (const id of ["ref-clip", "ref-field"]) document.getElementById(id).remove(); });
     // Hebrew is two bytes a letter: 300 letters pass 512 bytes.
     await note.fill("ש".repeat(300));
     await count.getByText("600 of 512 bytes · 88 over", { exact: true }).waitFor();
@@ -9042,16 +9096,37 @@ async function longNoteWalk(context, engine, size) {
       await keyboard(844);
       await until(page, () => !document.documentElement.dataset.keyboard);
     }
+    // A pasted line break and a tab in the draft go out as spaces: one
+    // byte each, so the count is the same either way.
     const fitting = words(500);
-    await note.fill(fitting);
+    const drafted = fitting.slice(0, 200) + "\n" + fitting.slice(201, 400) + "\t" + fitting.slice(401);
+    await note.fill(drafted);
     await count.getByText("500 of 512 bytes", { exact: true }).waitFor();
     assert.equal(await note.getAttribute("aria-invalid"), "false");
     await shot("shortened");
     await send.click();
     await lane.getByText("Queued", { exact: true }).waitFor();
     const [write] = await page.evaluate(() => fixture.decisionWrites);
-    assert.equal(write.note, fitting);
+    assert.equal(write.note, drafted.replace(/[\n\t]/g, " "), "the note goes out as one line");
+    assert.doesNotMatch(write.note, /[\r\n\t\u2028\u2029]/);
     await shot("sent");
+    if (engine === "chromium") {
+      // A composition the browser commits is one edit, and the note goes
+      // out as the person wrote it, its tab a space (CDP: Chromium only).
+      const reviewer = page.locator('#chat [data-hand="reviewer"]');
+      await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
+      await reviewer.getByRole("radio").first().check();
+      const typed = reviewer.getByRole("textbox", { name: "Optional note" });
+      await typed.fill("old");
+      await typed.press("End");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", { text: "A\tB", selectionStart: 3, selectionEnd: 3 });
+      await cdp.send("Input.insertText", { text: "A\tB" });
+      assert.equal(await typed.inputValue(), "oldA\tB");
+      await reviewer.getByRole("button", { name: "Send", exact: true }).click();
+      await until(page, () => fixture.decisionWrites?.length === 2);
+      assert.equal(await page.evaluate(() => fixture.decisionWrites[1].note), "oldA B");
+    }
   } finally { await page.close(); }
 }
 

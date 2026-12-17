@@ -5,7 +5,7 @@ import { Icon } from "./icons.js";
 import { Markdown } from "./markdown.js";
 import { harnessName } from "./queue.js";
 import { answerBusy } from "./sessions.js";
-import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, overBytes } from "./fields.js";
+import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, oneLine, overBytes } from "./fields.js";
 
 export const DIALOG_OMITTED = "This dialog is too large to show here. Use the ticket’s Terminal tab to answer.";
 
@@ -489,13 +489,16 @@ function PlainProposal({ store, shown, sheet }) {
 }
 
 // A note past its limit holds the answer it goes with (T-1887). The store
-// sends it trimmed, so the count, the mark and the buttons read it so.
-const noteOver = (note) => overBytes(note?.trim(), LINE_NOTE_MAX_BYTES);
+// sends it as one line, trimmed, so the count, the mark and the buttons
+// read it so.
+const noteOver = (note) => overBytes(oneLine(note).trim(), LINE_NOTE_MAX_BYTES);
 
 // What the sheet leaves a note (T-1887 review): the sheet's greatest height
 // (style.css: `dialog.compose`, and under a raised keyboard on a phone
 // `dialog.proposal-sheet`), less its head, a few rows of the changes, and
-// the rest of the footer, so the count and the answers stay on the sheet.
+// the rest of the footer's words, so the count and the answers stay on the
+// sheet. Where even that leaves too little, the field keeps one line and the
+// footer scrolls under its pinned answers.
 function sheetRoom(el) {
   const dialog = el.closest("dialog");
   const foot = el.closest("footer");
@@ -504,12 +507,16 @@ function sheetRoom(el) {
   const raised = document.documentElement.dataset.keyboard === "up" && matchMedia("(max-width: 700px)").matches;
   const most = raised ? (view?.height || innerHeight) - 8 : Math.min(820, innerHeight - 48);
   const head = dialog.querySelector(".proposal-head")?.offsetHeight || 0;
-  return most - head - 96 - (foot.offsetHeight - el.offsetHeight) - 2;
+  // While the note is written, the footer shows its foot (the field's
+  // end, its count and the answers); its notice scrolls away above.
+  if (el === document.activeElement && foot.scrollHeight > foot.clientHeight)
+    requestAnimationFrame(() => { foot.scrollTop = foot.scrollHeight; });
+  return most - head - 96 - (foot.scrollHeight - el.offsetHeight) - 2;
 }
 
 // One note of the sheet: its field and its count, the draft kept whole.
 function ProposalNote({ store, open, which, label, busy }) {
-  const sent = open.notes[which].trim();
+  const sent = oneLine(open.notes[which]).trim();
   return html`<label class="field proposal-note-field"><span>${label}</span>
       <${LineField} value=${open.notes[which]} disabled=${busy} aria-describedby=${`proposal-${which}-bytes`}
         invalid=${overBytes(sent, LINE_NOTE_MAX_BYTES)} room=${sheetRoom}
@@ -532,7 +539,7 @@ function PlainFooter({ store, shown, sheet, provider, busy, canClarify }) {
     ${blocked && html`<p class="proposal-blocked" role="status" dir="auto">${blocked}</p>`}
     <${ProposalNote} store=${store} open=${open} which="apply" busy=${busy}
       label=${`Note to ${provider} (optional), sent with your answer`} />
-    <div class="proposal-action-row">
+    <div class="proposal-action-row proposal-answers">
       <button type="button" class="btn btn-pri" disabled=${busy || !!blocked || applyOver}
         onClick=${() => store.submitProposalApply()}>Approve</button>
       <button type="button" class="btn" disabled=${busy || applyOver}
