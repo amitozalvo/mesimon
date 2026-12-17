@@ -788,6 +788,9 @@ pub enum Command {
     LowerHandById {
         ticket: ulid::Ulid,
         hand: String,
+        /// Required for an unavailable typed ask. Plain hands still use the id alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     /// The person opened a ticket's page (T-497). A ticket a paired browser
     /// filed and nobody has picked up yet is picked up at the desk

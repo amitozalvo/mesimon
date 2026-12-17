@@ -2349,3 +2349,34 @@ fn earlier_crown_waiting_hand_takes_a_fresh_question_only_after_another_clear() 
         }
     }
 }
+
+#[test]
+fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
+    let expected = json!({"cmd":"lower_hand_by_id","ticket":ulid_n(5),"hand":"paper","revision":1});
+    for kind in ["decision", "question", "step", "notice"] {
+        let mut old = paper();
+        old["ask"]["kind"] = json!(kind);
+        old["by"] = json!(format!("agent:{}", uuid_n(999)));
+        let mut p = Page::new(snapshot(vec![old.clone()]), (80, 24));
+        assert!(p.text().contains("X lower hand"), "{}", p.text());
+        if kind == "question" {
+            p.enter();
+            p.typed("X");
+            p.untouched();
+            p.press(KeyCode::Esc);
+        }
+        p.typed("X");
+        assert_eq!(p.writes(), [expected.clone()], "{kind}");
+        if kind == "decision" {
+            let mut p = Page::new(snapshot(vec![old]), (80, 24));
+            *p.refuse.borrow_mut() = Some("asker unavailable".into());
+            p.enter();
+            p.enter();
+            assert!(p.text().contains("asker unavailable"), "{}", p.text());
+            assert!(p.text().contains("Lower the hand"), "{}", p.text());
+            p.writes.borrow_mut().clear();
+            p.typed("X");
+            assert_eq!(p.writes(), [expected.clone()]);
+        }
+    }
+}

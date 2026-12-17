@@ -321,7 +321,8 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
             ["h1", "h3"],
             "only the middle id closes immediately"
         );
-        let command = Command::LowerHandById { ticket: ulid_n(5), hand: "h2".into() };
+        let command =
+            Command::LowerHandById { ticket: ulid_n(5), hand: "h2".into(), revision: None };
         let log = sent.borrow();
         assert_eq!(
             log.iter().filter(|s| s.starts_with("LowerHand")).collect::<Vec<_>>(),

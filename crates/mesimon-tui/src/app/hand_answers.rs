@@ -366,6 +366,14 @@ impl App {
         self.open_hand(id)
     }
 
+    pub(super) fn can_lower_hand(&self, ticket: Ulid, h: &OpenHand) -> bool {
+        if h.ask.is_none() {
+            !matches!(h.status.as_str(), "queued" | "sending")
+        } else {
+            self.remote_run(ticket).is_none() && h.lower_without_asker(&self.board, ticket)
+        }
+    }
+
     /// Whether an open hand takes an answer from the person now: an ask
     /// open or held, or a hand of words alone not yet asked about.
     pub(crate) fn answerable(h: &OpenHand) -> bool {
@@ -508,6 +516,9 @@ impl App {
                 let mut rows = self.choice_rows(spec, who);
                 if Self::answerable(h) {
                     rows.extend(self.clarify_row(h));
+                }
+                if self.can_lower_hand(s.ticket, h) {
+                    rows.push(Row::new("Lower the hand", Act::Lower).key("X"));
                 }
                 rows
             }
@@ -877,13 +888,15 @@ impl App {
                 self.open_sheet(&h);
             }
             Act::Lower => {
-                // Never while the person's question back is on its way.
-                if matches!(h.status.as_str(), "queued" | "sending") {
+                if s.closed.is_some()
+                    || s.revision != h.revision
+                    || !self.can_lower_hand(ticket, &h)
+                {
                     return Ok(());
                 }
                 self.answers.sheet = None;
                 self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == h.id));
-                self.acknowledge(background::Ack::Hand(ticket, h.id.clone()))?;
+                self.acknowledge(background::Ack::lower(ticket, &h))?;
             }
             Act::Resend => {
                 if !s.armed {
@@ -1082,13 +1095,6 @@ impl App {
             }
             KeyCode::Char('X') if self.can_dismiss_proposal(ticket, &h) => {
                 self.dismiss_proposal(ticket, &h)?;
-                Ok(true)
-            }
-            // A typed ask is answered, never lowered from here; a hand whose
-            // question back is on its way is lowered once it has arrived.
-            KeyCode::Char('X')
-                if h.ask.is_some() || matches!(h.status.as_str(), "queued" | "sending") =>
-            {
                 Ok(true)
             }
             _ => Ok(false),
@@ -1304,7 +1310,9 @@ impl App {
                     sh.note_edit = Some(EditBuffer::from_text(seed, NOTE_MAX));
                 }
             }
-            KeyCode::Char('X') if h.ask.is_none() && live => self.act_row(Act::Lower)?,
+            KeyCode::Char('X') if live && self.can_lower_hand(s.ticket, &h) => {
+                self.act_row(Act::Lower)?
+            }
             _ => {}
         }
         self.ctx_dirty();

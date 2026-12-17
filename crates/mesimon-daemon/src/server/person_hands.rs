@@ -7,7 +7,7 @@ use mesimon_core::person_hand::{self, change, Change, Outcome, PersonHands, Refu
 pub(super) enum Edit<'a> {
     Raise { reason: &'a str, id: Option<&'a str> },
     Withdraw { id: &'a str },
-    Lower { id: &'a str },
+    Lower { id: &'a str, revision: Option<u64> },
 }
 
 /// A fresh hand id, later than every id this daemon minted before, so two
@@ -80,10 +80,21 @@ impl Daemon {
         };
         let target = match &edit {
             Edit::Raise { id, .. } => *id,
-            Edit::Lower { id } | Edit::Withdraw { id } => Some(*id),
+            Edit::Lower { id, .. } | Edit::Withdraw { id } => Some(*id),
         };
-        if target.is_some_and(|id| t.open_hands.iter().any(|h| h.id == id && h.ask.is_some())) {
-            return answers::error("this ask needs its typed action and revision");
+        if let Some(h) = target.and_then(|id| t.open_hands.iter().find(|h| h.id == id)) {
+            // Only the person can lower a stranded ask. Recheck both the
+            // revision and the seat here, even if the page offered Lower.
+            if let Edit::Lower { revision: Some(seen), .. } = edit {
+                if h.ask.is_none() || seen != h.revision {
+                    return answers::error(format!("ask changed; current revision {}", h.revision));
+                }
+                if !self.holds_hand_ticket(ticket) || !h.lower_without_asker(&self.board, ticket) {
+                    return answers::error("this ask needs its typed action and revision");
+                }
+            } else if h.ask.is_some() {
+                return answers::error("this ask needs its typed action and revision");
+            }
         }
         let now = now_ms();
         match (edit, asker) {
@@ -174,7 +185,7 @@ impl Daemon {
                     Err(r) => refused(r, &hands),
                 }
             }
-            (Edit::Lower { id }, None) => {
+            (Edit::Lower { id, .. }, None) => {
                 // The person's question back is on its way to the asker
                 // (T-1633): the hand is lowered once it has arrived.
                 if t.open_hands

@@ -9268,6 +9268,10 @@ async function noAgentHandsWalk(context, size) {
       const ticket = fixture.tickets[0];
       ticket.person_hands.push({ id: "left", ms: 1, reason: "Review the earlier build", session: "former",
         kind: "plain", status: "open", waits: true, action: "lower" });
+      const old = ticket.person_hands.find(h => h.id === "01M9DBHW884WZ0V8MN3VRYAJ5F");
+      Object.assign(old, { kind: "decision", earlier_conversation: true, action: "lower", revision: 3 });
+      ticket.person_hands.push({ id: "receipt", ms: 2, kind: "question", status: "asker_unavailable",
+        reason: "One answer of a batch", waits: true, revision: 2, action: "lower" });
       fixture.applyEdit = request => {
         const hand = ticket.person_hands.find(h => h.id === request.hand);
         Object.assign(hand, { closed_by: "person", status: "closed", action: "", waits: false });
@@ -9278,8 +9282,17 @@ async function noAgentHandsWalk(context, size) {
     const left = page.locator('.ticket-hands [data-hand="left"]');
     await left.getByRole("button", { name: "Lower", exact: true }).click();
     await left.waitFor({ state: "detached" });
-    assert.deepEqual(await page.evaluate(() => fixture.edits),
-      [{ op: "lower_hand_by_id", ticket: "ticket-0", hand: "left" }]);
+    const old = "01M9DBHW884WZ0V8MN3VRYAJ5F";
+    for (const id of [old, "receipt"]) {
+      const row = page.locator(`.ticket-hands [data-hand="${id}"]`);
+      await row.getByRole("button", { name: "Lower", exact: true }).click();
+      await row.waitFor({ state: "detached" });
+    }
+    assert.deepEqual(await page.evaluate(() => fixture.edits), [
+      { op: "lower_hand_by_id", ticket: "ticket-0", hand: "left" },
+      { op: "lower_hand_by_id", ticket: "ticket-0", hand: old, revision: 3 },
+      { op: "lower_hand_by_id", ticket: "ticket-0", hand: "receipt", revision: 2 },
+    ]);
   } finally { await page.close(); }
 }
 

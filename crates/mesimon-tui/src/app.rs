@@ -11084,9 +11084,6 @@ impl App {
         if !matches!(self.mode, Mode::Normal) || self.scope() != Scope::Ticket {
             return Vec::new();
         }
-        // The hand under the cursor (T-1607, T-1633): an ask is answered,
-        // never lowered from here; a hand of words alone is answered or
-        // lowered; either is asked about where its agent can be.
         let Some(h) = self.lit_ask() else { return Vec::new() };
         let mut keys: Vec<&'static keymap::Binding> = Vec::new();
         // A setup proposal (T-1573 S3) is reviewed, here and nowhere else:
@@ -11115,8 +11112,7 @@ impl App {
         if self.clarifiable(h) {
             keys.push(if self.shift_enter_native() { &CLARIFY_ASK } else { &CLARIFY_ASK_ALT });
         }
-        let in_flight = matches!(h.status.as_str(), "queued" | "sending");
-        if h.ask.is_none() && !in_flight && self.hand_visible(ticket) {
+        if self.can_lower_hand(ticket, h) && self.hand_visible(ticket) {
             keys.push(&LOWER_HAND);
         }
         keys
@@ -11152,8 +11148,11 @@ impl App {
     /// by its id. The cursor, the rows and the reading position stay; the
     /// row is faded until the person leaves the page.
     fn lower_selected_hand(&mut self, ticket: ulid::Ulid) -> Result<()> {
-        let Some(id) = self.selected_hand(ticket).map(str::to_string) else { return Ok(()) };
-        self.acknowledge(background::Ack::Hand(ticket, id))
+        let Some(h) = self.lit_ask() else { return Ok(()) };
+        if !self.can_lower_hand(ticket, h) {
+            return Ok(());
+        }
+        self.acknowledge(background::Ack::lower(ticket, h))
     }
 
     /// Remember every hand `next` lowers (T-888): up on the board this one
@@ -24173,7 +24172,7 @@ pub(crate) mod test_support {
                         None => Ok(Response::Err { message: "no such ticket".into() }),
                     }
                 }
-                Command::LowerHandById { ticket, hand } => {
+                Command::LowerHandById { ticket, hand, .. } => {
                     let t = self.board.tickets.iter_mut().find(|t| t.id == ticket);
                     match t.and_then(|t| {
                         let at = t.open_hands.iter().position(|h| h.id == hand)?;

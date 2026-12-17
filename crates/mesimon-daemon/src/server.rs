@@ -4853,10 +4853,10 @@ impl Daemon {
                 Response::Err { message: "a proposal is the person's, at this machine".into() }
             }
             Command::LowerHand { id } => self.lower_hand(id),
-            Command::LowerHandById { ticket, hand } => self.edit_person_hand(
+            Command::LowerHandById { ticket, hand, revision } => self.edit_person_hand(
                 &env.principal,
                 ticket,
-                person_hands::Edit::Lower { id: &hand },
+                person_hands::Edit::Lower { id: &hand, revision },
             ),
             Command::OpenedTicket { id } => self.opened_ticket(id),
             Command::SetManualMerge { id, on } => self.set_manual_merge(id, on),

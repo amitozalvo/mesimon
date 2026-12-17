@@ -1463,9 +1463,12 @@ export class Store {
     return hand?.action === "lower" && !hand.closed_by &&
       !!this.decisionConnection(ticket) && this.canEdit("lower_hand_by_id");
   }
-  lowerHand(ticket, hand) {
-    if (!this.canLowerHand(ticket, this.currentHands(ticket)?.find(h => h.id === hand))) return;
-    return this.edit(ticket, "lower_hand_by_id", { hand }, {}, { hand });
+  lowerHand(ticket, seen) {
+    const hand = seen.id;
+    const current = this.currentHands(ticket)?.find(h => h.id === hand);
+    if (!this.canLowerHand(ticket, current) || current.revision !== seen.revision) return;
+    const body = seen.kind && seen.kind !== "plain" ? { hand, revision: seen.revision } : { hand };
+    return this.edit(ticket, "lower_hand_by_id", body, {}, { hand });
   }
   // A crown's setup proposal (T-1573 S4, T-1755): read on the ticket's own
   // computer, and decided or undone there when `proposal_decisions_v1` is

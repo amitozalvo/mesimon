@@ -534,7 +534,7 @@ fn a_legacy_hand_without_an_author_is_still_the_persons_to_lower() {
             Response::Err { .. }
         ));
         assert!(matches!(
-            d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy" }),
+            d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy", revision: None }),
             Response::Ok
         ));
         assert!(!d.board.ticket(t).unwrap().hand_raised());

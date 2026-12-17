@@ -150,7 +150,7 @@ fn a_second_crown_and_page_departure_take_the_mark_down_and_leave_the_persons_cl
         assert!(matches!(d.uncrown(), Response::Ok));
         // The person lowers their own hand; the crown's mark still lights the card.
         assert!(matches!(
-            d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy" }),
+            d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy", revision: None }),
             Response::Ok
         ));
         assert_eq!(d.board.ticket(t).unwrap().hand_reason(), Some("Review?"));
@@ -173,7 +173,7 @@ fn a_second_crown_and_page_departure_take_the_mark_down_and_leave_the_persons_cl
 fn restart_never_assigns_an_orphan_the_id_of_a_retained_closure() {
     with_hand(|d, t, s| {
         assert!(matches!(
-            d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy" }),
+            d.edit_person_hand(&Principal::Local, t, Edit::Lower { id: "legacy", revision: None }),
             Response::Ok
         ));
         watched(d, t);

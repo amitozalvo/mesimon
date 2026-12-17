@@ -2399,12 +2399,14 @@ impl Daemon {
                     false,
                 )
             }
-            api::Request::LowerHandById { ticket, hand } => self.control_browser_lower_hand(
-                &by,
-                &ticket,
-                &hand,
-                (snapshot_hands != Some(true)).then_some(grant),
-            ),
+            api::Request::LowerHandById { ticket, hand, revision } => self
+                .control_browser_lower_hand(
+                    &by,
+                    &ticket,
+                    &hand,
+                    revision,
+                    (snapshot_hands != Some(true)).then_some(grant),
+                ),
             api::Request::Move { ticket, column, before } => {
                 self.control_move(&by, &ticket, &column, before.as_deref())
             }
@@ -5915,7 +5917,7 @@ impl Daemon {
     /// 1): the writer's own road, as the person, on a visible ticket.
     #[cfg(test)]
     pub(super) fn control_lower_hand(&mut self, by: &Principal, ticket: &str, hand: &str) -> Reply {
-        self.control_browser_lower_hand(by, ticket, hand, None)
+        self.control_browser_lower_hand(by, ticket, hand, None, None)
     }
 
     fn control_browser_lower_hand(
@@ -5923,6 +5925,7 @@ impl Daemon {
         by: &Principal,
         ticket: &str,
         hand: &str,
+        revision: Option<u64>,
         legacy: Option<BoardId>,
     ) -> Reply {
         let reject = |message: &str| Reply::Rejected { message: message.into() };
@@ -5948,7 +5951,8 @@ impl Daemon {
         {
             return reject(decisions::LEGACY_HAND_NOTICE);
         }
-        match self.edit_person_hand(by, id, super::person_hands::Edit::Lower { id: hand }) {
+        match self.edit_person_hand(by, id, super::person_hands::Edit::Lower { id: hand, revision })
+        {
             Response::Ok => Reply::Edited { ticket: id.to_string() },
             Response::Err { message } => reject(&message),
             other => reject(&format!("unexpected answer: {other:?}")),

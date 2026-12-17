@@ -230,6 +230,9 @@ pub enum Request {
         ticket: String,
         #[serde(default)]
         hand: String,
+        /// Required for an unavailable typed ask. Plain hands still use the id alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     Foreground {
         ticket: Option<String>,

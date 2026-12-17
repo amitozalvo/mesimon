@@ -215,7 +215,10 @@ fn revisiting_the_dim_hand_restores_its_paged_location_and_cannot_close_it_twice
     let log = sent.borrow();
     assert_eq!(
         log.iter().filter(|s| s.starts_with("LowerHand")).collect::<Vec<_>>(),
-        [&format!("{:?}", Command::LowerHandById { ticket: ulid_n(5), hand: "h2".into() })]
+        [&format!(
+            "{:?}",
+            Command::LowerHandById { ticket: ulid_n(5), hand: "h2".into(), revision: None }
+        )]
     );
     assert_eq!(samples(&returned), reading);
 }

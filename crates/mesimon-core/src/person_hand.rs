@@ -54,6 +54,27 @@ impl OpenHand {
             || matches!(self.status.as_str(), "open" | "unsafe_input" | "asker_unavailable")
     }
 
+    /// Can the person retire this hand because the local asker is unavailable?
+    /// Callers must first rule out a seat on another computer. A parked agent
+    /// can still receive the answer, including a crown after a clear.
+    pub fn lower_without_asker(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
+        if is_change(self) {
+            return false;
+        }
+        if self.status == "asker_unavailable" {
+            return true;
+        }
+        matches!(
+            self.status.as_str(),
+            "" | "open" | "waiting" | "delivery_unknown" | "unsafe_input"
+        ) && !board.live_agent(ticket).is_some_and(|s| {
+            is_author(&self.by, s.id)
+                && s.state.is_live()
+                && !s.observe_only()
+                && s.kind.conversation_key(s).as_deref() == Some(self.conversation.as_str())
+        }) && crown_recipient(board, ticket, self).is_none()
+    }
+
     /// A completed setup receipt the person can retire without interrupting delivery.
     pub fn dismissible_proposal(&self) -> bool {
         if !is_change(self) {

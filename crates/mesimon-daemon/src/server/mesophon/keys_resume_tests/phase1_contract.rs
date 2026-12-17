@@ -1130,3 +1130,105 @@ fn earlier_crown_hand_v2_queues_for_a_sleeping_crown_and_recovers_after_clear() 
         assert_eq!(h.responses[1].recipient, d.hand_recipient(sid));
     }
 }
+
+#[test]
+fn unavailable_asker_lower_checks_the_seat_revision_and_one_selected_hand() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    d.board.crown = Some(t);
+    let make = |id: &str, kind: &str, status: &str| {
+        json!({"id":id,"by":format!("agent:{sid}"),"reason":"Old hand",
+               "conversation":"earlier","revision":1,"status":status,
+               "ask":{"kind":kind,"options":["Yes","No"]}})
+    };
+    let decision = "01M9DBHW884WZ0V8MN3VRYAJ5F";
+    seed(
+        &mut d,
+        t,
+        json!([
+            make(decision, "decision", "open"),
+            make("question", "question", "open"),
+            make("step", "step", "open"),
+            make("notice", "notice", "open"),
+            make("waiting", "step", "waiting"),
+            make("unknown", "question", "delivery_unknown"),
+            make("receipt", "question", "asker_unavailable"),
+            make("pending", "decision", "sending"),
+            make("proposal", "change", "open")
+        ]),
+    );
+    let mut phone = Phone::connect(&mut d);
+    let lower = |id: &str, revision: u64| json!({"op":"lower_hand_by_id","ticket":t,"hand":id,"revision":revision});
+    let read = json!({"op":"snapshot","hand_answers_v2":true});
+    d.board.sessions[0].state = SessionState::Sleeping;
+    let parked = phone.send(&mut d, read.clone());
+    let action = |snap: &Value, id: &str| {
+        snap["tickets"][0]["person_hands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["id"] == id)
+            .unwrap()["action"]
+            .clone()
+    };
+    assert_ne!(action(&parked, decision), "lower");
+    d.board.sessions[0].state =
+        SessionState::Exited { reason: mesimon_core::board::ExitReason::Killed };
+    let exited = phone.send(&mut d, read.clone());
+    assert_eq!(action(&exited, decision), "lower");
+    d.board.sessions[0].state = SessionState::Sleeping;
+    assert_eq!(phone.send(&mut d, lower(decision, 1))["result"], "rejected");
+    // A different conversation only accepts an answer on the same crown.
+    d.board.crown = None;
+    assert_eq!(action(&phone.send(&mut d, read.clone()), decision), "lower");
+    d.board.crown = Some(t);
+    d.board.sessions[0].id = uuid::Uuid::new_v4();
+    assert_eq!(action(&phone.send(&mut d, read.clone()), decision), "lower");
+    d.board.sessions.clear();
+    let gone = phone.send(&mut d, read);
+    assert_eq!(phone.send(&mut d, lower(decision, 0))["result"], "rejected");
+    assert_eq!(phone.send(&mut d, select(t, decision))["result"], "rejected");
+    for id in ["proposal", "pending"] {
+        assert_ne!(action(&gone, id), "lower");
+        assert_eq!(phone.send(&mut d, lower(id, 1))["result"], "rejected");
+    }
+    for id in [decision, "question", "step", "notice", "waiting", "unknown", "receipt"] {
+        assert_eq!(action(&gone, id), "lower", "{id}");
+        assert_eq!(phone.send(&mut d, lower(id, 1))["result"], "edited", "{id}");
+    }
+    let saved = store::load(&d.paths).unwrap();
+    let ticket = saved.board.ticket(t).unwrap();
+    assert_eq!(ticket.closed_hands.len(), 7);
+    assert_eq!(ticket.open_hands.len(), 2);
+}
+
+#[test]
+fn unavailable_asker_lower_on_one_of_two_undelivered_answers_leaves_the_other_up() {
+    let (_dir, mut d, _rx, t, sid) = bed(true);
+    let ids = ["first", "second"];
+    let hands = ids.map(|id| ordinary_hand(&d, sid, id, "question"));
+    seed(&mut d, t, json!(hands));
+    let inputs = ids
+        .iter()
+        .map(|id| {
+            serde_json::from_value(answer_hand(t, id, "answer", "Yes")["input"].clone()).unwrap()
+        })
+        .collect();
+    let op = uuid::Uuid::new_v4();
+    assert!(matches!(d.send_hand_answers(t, op, inputs), Response::HandReceipt { .. }));
+    d.board.sessions.clear();
+    d.drain_hand_answers();
+    let mut phone = Phone::connect(&mut d);
+    let snapshot = phone.send(&mut d, json!({"op":"snapshot","hand_answers_v2":true}));
+    let row = &snapshot["tickets"][0]["person_hands"][0];
+    assert_eq!(row["status"], "asker_unavailable");
+    assert!(row["review"].is_null());
+    assert_eq!(row["action"], "lower");
+    let lower =
+        json!({"op":"lower_hand_by_id","ticket":t,"hand":"first","revision":row["revision"]});
+    assert_eq!(phone.send(&mut d, lower)["result"], "edited");
+    let ticket = d.board.ticket(t).unwrap();
+    assert_eq!(ticket.open_hands.len(), 1);
+    assert_eq!(ticket.open_hands[0].id, "second");
+    assert_eq!(ticket.open_hands[0].status, "asker_unavailable");
+    assert_eq!(ticket.closed_hands[0].hand.id, "first");
+}

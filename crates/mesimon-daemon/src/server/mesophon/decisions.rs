@@ -283,16 +283,21 @@ impl Daemon {
         } else {
             &h.status
         };
-        // Lower closes a ticket's hand by ID. Only a reply needs an asker
-        // in a reachable conversation.
+        let review = if v2 && closed.is_none() && (!setup || proposal_v1) {
+            self.hand_review(ticket, h)
+        } else {
+            None
+        };
+        // Keep a single answer's recovery action. Where Cancel would
+        // affect a whole batch, Lower can retire just this hand.
         let action = if closed.is_some() || self.team_viewer_refusal().is_some() {
             ""
         } else if self.paired_decision_eligible(ticket, h) {
             "answer_decision"
         } else if !setup
-            && h.ask.is_none()
-            && matches!(status, "open" | "waiting")
             && self.holds_hand_ticket(ticket)
+            && (h.ask.is_none() && matches!(status, "open" | "waiting")
+                || v2 && review.is_none() && h.lower_without_asker(&self.board, ticket))
         {
             "lower"
         } else {
@@ -330,11 +335,7 @@ impl Daemon {
                 (false, false, false)
             };
         api::HandSummary {
-            review: if v2 && closed.is_none() && (!setup || proposal_v1) {
-                self.hand_review(ticket, h)
-            } else {
-                None
-            },
+            review,
             receipt_omitted: false,
             actions: if closed.is_none() && v2 {
                 self.paired_hand_actions(ticket, h).iter().map(|&a| a.to_owned()).collect()

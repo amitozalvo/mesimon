@@ -91,7 +91,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     };
     let lower_all = |c: &mut TestClient| {
         for hand in open_ids(c) {
-            let lowered = c.request(Command::LowerHandById { ticket, hand });
+            let lowered = c.request(Command::LowerHandById { ticket, hand, revision: None });
             assert!(matches!(lowered, Response::Ok), "{lowered:?}");
         }
     };
@@ -205,7 +205,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
         Response::Err { message } => assert!(message.contains("agent"), "{message}"),
         other => panic!("an agent may not send the person's lower: {other:?}"),
     }
-    let by_id = Command::LowerHandById { ticket, hand: mine.clone() };
+    let by_id = Command::LowerHandById { ticket, hand: mine.clone(), revision: None };
     assert!(matches!(c.send(Principal::Agent { session: sid }, by_id), Response::Err { .. }));
     assert!(c.board().ticket(ticket).unwrap().hand_raised());
     let withdrawn = shim.call_ok("lower_hand", json!({ "id": mine }));

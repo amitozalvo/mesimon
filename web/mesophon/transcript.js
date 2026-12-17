@@ -631,7 +631,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
       html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
     ${lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
-      onClick=${() => store.lowerHand(ticket, row.id)}>Lower</button>`}
+      onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
     ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
     ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} />`}
@@ -776,7 +776,7 @@ function Decision({ store, ticket, hand }) {
       ${hand.option && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
         html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p>${hand.note}</p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
-    ${review && !can && !proposalControls && html`<p class="hand-status">Check on the board</p>`}
+    ${review && !can && !proposalControls && hand.action !== "lower" && html`<p class="hand-status">Check on the board</p>`}
     ${!can && !hand.setup && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">
       ${noAsker ? handStatus.asker_unavailable : "Answer on the board"}</p>`}
     ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}

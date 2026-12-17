@@ -63414,14 +63414,31 @@ not on is the same surprise in a new place.
 `cargo ut` green. Walk on `ci/demo/testboard crown-proposes` at 120×40: the note beside Reject, Down
 stays, Enter answers "Rejected: … Nothing changed." with the note.
 
-## Lower a plain hand on the phone after a clear or a lost asker (T-1873, 2026-12-17)
+## Lower a hand after a clear or a lost asker (T-1873, 2026-12-17)
+
+**“Asker unavailable” narrowed the report.** On the ticket page a decision from
+a removed session took Enter, then refused the answer with those words. Both
+the sheet and the selected row swallowed `X`. Since `2c7b3bd9` the writer
+refused every typed Lower, even when no one could receive an answer. The phone
+also says this for an earlier crown hand without an agent (`e5209c22`) and for
+an undelivered receipt. A single answer already has Cancel. A batch cannot
+offer that on the phone because Cancel could affect the other answers.
+
+`X` and Lower now retire one stranded decision, question, step or notice.
+The person sends the ID and revision. The writer checks the holding computer,
+revision and asker again. A replacement cannot inherit the ask. A parked
+original can still take words, as can the same crown after a clear. Waiting,
+unknown delivery and held input can be lowered when the asker is lost.
+An unavailable receipt without phone recovery gets Lower even for a plain
+hand. No Lower for pending delivery or setup proposals. No new reply,
+delivery state or change to which rows the transcript shows.
 
 The paired writer already accepted the ticket and hand ID and saved the closure.
 Since `65acad2c`, the host advertised Lower only for the live pane's own conversation.
 The page and its sender also required the current session. An earlier plain hand
 or one with no asker could stay on screen without a Lower button. The holder now
 offers Lower on open or waiting plain hands across those changes. The page checks
-the holder's action again on tap. Reply routing, typed asks and Undo are unchanged.
+the holder's action again on tap. Plain requests keep their ID-only shape.
 
 **What the walk ruled out.** The copied T-1788 records had three delivered approvals,
 two from before a clear. All three took `X dismiss (ends undo)` in the terminal and

@@ -65,13 +65,17 @@ pub(super) struct Acknowledgements {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ack {
     Woke(ulid::Ulid),
-    Hand(ulid::Ulid, String),
+    Hand(ulid::Ulid, String, Option<u64>),
 }
 
 impl Ack {
+    pub(super) fn lower(ticket: ulid::Ulid, h: &mesimon_core::person_hand::OpenHand) -> Self {
+        Self::Hand(ticket, h.id.clone(), h.ask.as_ref().map(|_| h.revision))
+    }
+
     fn ticket(&self) -> ulid::Ulid {
         match self {
-            Ack::Woke(id) | Ack::Hand(id, _) => *id,
+            Ack::Woke(id) | Ack::Hand(id, ..) => *id,
         }
     }
 
@@ -79,15 +83,19 @@ impl Ack {
     fn stamp(&self, t: &mesimon_core::board::Ticket) -> Option<String> {
         match self {
             Ack::Woke(_) => t.woke_at.clone(),
-            Ack::Hand(_, hand) => t.open_hands.iter().find(|h| h.id == *hand).map(|h| h.id.clone()),
+            Ack::Hand(_, hand, revision) => t
+                .open_hands
+                .iter()
+                .find(|h| h.id == *hand && h.ask.as_ref().map(|_| h.revision) == *revision)
+                .map(|h| h.id.clone()),
         }
     }
 
     fn command(&self) -> Command {
         match self {
             Ack::Woke(id) => Command::SeenTicket { id: *id },
-            Ack::Hand(ticket, hand) => {
-                Command::LowerHandById { ticket: *ticket, hand: hand.clone() }
+            Ack::Hand(ticket, hand, revision) => {
+                Command::LowerHandById { ticket: *ticket, hand: hand.clone(), revision: *revision }
             }
         }
     }
