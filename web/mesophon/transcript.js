@@ -938,6 +938,8 @@ function Row({ row, rk, running }) {
   if (row.kind === "reply")
     return html`<div class="chat-row chat-reply" data-row-key=${rk}><${Markdown} text=${row.text} /></div>`;
   // The running call carries the live row's dot in its own place (T-1904).
+  // Its Step stays unkeyed: the argument keeps its node as the call starts or
+  // stops, so a tap across the change still copies it (T-1900).
   if (row.kind === "tool" && running)
     return html`<p class="chat-row chat-tool chat-tool-live" dir="auto" data-row-key=${rk}><span class="dot" aria-hidden="true"></span><${Step} text=${row.text} mark=${false} /></p>`;
   if (row.kind === "tool")

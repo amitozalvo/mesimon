@@ -6,7 +6,7 @@
 use crate::agents::transcript::{read_bytes, seal, settle, whole_lines_at, SEAL_BYTES};
 use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 use mesimon_core::adopt::{
-    assistant_text, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
+    assistant_text, classify_tail_record, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
     tool_activity, tool_label, tool_step, user_prompt, user_said, user_text, Said,
 };
 use mesimon_core::mesophon::{RowKind, TranscriptRow};
@@ -102,7 +102,14 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
                 let ours = tail.activity.is_some();
                 AgentPreview {
                     step: if ours { tail.step } else { prior.preview.step },
-                    activity_row: if ours { tail.activity_row } else { prior.preview.activity_row },
+                    // The step carried from the last read keeps its row only
+                    // while nothing appended says its call came back or the
+                    // turn moved past it (T-1904).
+                    activity_row: if ours {
+                        tail.activity_row.clone()
+                    } else {
+                        prior.preview.activity_row.clone().filter(|r| !tail.returned(&r.call))
+                    },
                     activity: tail.activity.or_else(|| prior.preview.activity.clone()),
                     ..prior.preview.clone()
                 }
@@ -149,8 +156,20 @@ struct Tail {
     activity: Option<AgentActivity>,
     /// The kind of `activity`'s call (T-1467).
     step: Option<StepKind>,
-    /// The row `activity`'s call is (T-1904).
+    /// The row `activity`'s call is (T-1904), while that call is in flight.
     activity_row: Option<crate::agents::RecordRow>,
+    /// The calls whose results came after `activity`'s record (or after
+    /// everything, where there is none), and whether a turn's end, an abort
+    /// or a compaction did: past either, no call before them is known to run.
+    answered: std::collections::HashSet<String>,
+    settled: bool,
+}
+
+impl Tail {
+    /// Whether `call` is not known to be in flight by what this walk read.
+    fn returned(&self, call: &str) -> bool {
+        self.settled || call.is_empty() || self.answered.contains(call)
+    }
 }
 
 impl Tail {
@@ -204,9 +223,14 @@ fn walk(text: &str, base: Option<u64>) -> Tail {
         // that followed them ("now let me check X" + the tool_use), and the
         // call is the later of the two.
         if tail.activity.is_none() {
+            // Newer than any call found yet: its results and its turn's end
+            // (the in-flight rule `tail::sample` reads, T-1904).
+            note_returns(&mut tail, &v);
             tail.activity = tool_activity(&v).map(AgentActivity::Tool);
             tail.step = tool_step(&v);
-            tail.activity_row = base.and_then(|b| call_row(b + offset as u64, &v));
+            tail.activity_row = base
+                .and_then(|b| call_row(b + offset as u64, &v))
+                .filter(|r| !tail.returned(&r.call));
         }
         // A message from the user ends the walk. Whatever the agent said
         // below it answers an older question — showing that reply next to a
@@ -239,14 +263,47 @@ fn walk(text: &str, base: Option<u64>) -> Tail {
 }
 
 /// The row of the call `tool_activity` names in the record at `at` (T-1904):
-/// the record's first call row, whose words are the step's. `None` for a
-/// call with no row (a subagent's record, a label that says nothing).
+/// the record's first call row, whose words are the step's, with the call's
+/// id. `None` for a call with no row (a subagent's record, a label that says
+/// nothing) or no id.
 fn call_row(at: u64, v: &Value) -> Option<crate::agents::RecordRow> {
     let step = mesimon_core::mesophon::step_line(&tool_activity(v)?)?;
+    let call = v
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))?
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?
+        .to_string();
     let rows = rows(at, v);
     let n = rows.iter().position(|r| r.kind == RowKind::Tool)?;
     let n = u32::try_from(n).ok()?;
-    (rows[n as usize].text == step).then_some(crate::agents::RecordRow { at, n })
+    (rows[n as usize].text == step).then_some(crate::agents::RecordRow { at, n, call })
+}
+
+/// A record newer than the step's call: the results it carries, and whether
+/// it ends a turn, aborts one or compacts the conversation (T-1904), as
+/// `tail::sample` reads a call in flight.
+fn note_returns(tail: &mut Tail, v: &Value) {
+    use mesimon_core::adopt::TailEvent;
+    if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+        || is_compact_summary(v)
+        || matches!(classify_tail_record(v), TailEvent::TurnComplete | TailEvent::Aborted)
+    {
+        tail.settled = true;
+    }
+    if v.get("type").and_then(Value::as_str) != Some("user") {
+        return;
+    }
+    let blocks = v.get("message").and_then(|m| m.get("content")).and_then(Value::as_array);
+    for b in blocks.into_iter().flatten() {
+        if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+            tail.answered.extend(b.get("tool_use_id").and_then(Value::as_str).map(str::to_string));
+        }
+    }
 }
 
 /// What one record shows on a phone's transcript (T-626): the person's
@@ -525,38 +582,65 @@ mod tests {
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
-    /// T-1904: the step's record is named by its file offset and its place
-    /// among the record's rows, through a read that starts mid-file and one
-    /// that reads only what was appended, with words of several bytes a
-    /// character before it; and it is the row the transcript page draws.
+    /// T-1904: the step's record is named by its file offset, its place
+    /// among the record's rows and its call's id, through a read that starts
+    /// mid-file and one that reads only what was appended, with words of
+    /// several bytes a character before it; and it is the row the transcript
+    /// page draws. A call whose result came, or one past a turn's end, is not
+    /// named, on a fresh read or an appended one; nor one without an id.
     #[test]
-    fn the_step_names_the_row_it_was_read_from() {
+    fn the_step_names_the_row_it_was_read_from_while_its_call_runs() {
         let p = tmp("named");
-        let head = format!("{}{}", reply("u1", "déjà vu — the reply"), tool_noise(90));
+        let call = |uuid: &str, id: &str, blocks: &str| format!(
+            "{{\"uuid\":\"{uuid}\",\"type\":\"assistant\",\"message\":{{\"content\":[{blocks}\
+             {{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"/repo/{id}/ü.rs\"}}}}]}}}}\n");
+        let result = |uuid: &str, id: &str| format!(
+            "{{\"uuid\":\"{uuid}\",\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"ok\"}}]}}}}\n");
+        // Another call's results, enough to push the call past the first window.
+        let noise: String = (0..90).map(|i| format!(
+            "{{\"uuid\":\"r{i}\",\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"other\",\"content\":\"{}\"}}]}}}}\n",
+            "x".repeat(1000))).collect();
+        let lead = reply("u1", "déjà vu — the reply");
+        let head = format!("{lead}{}{noise}", call("c0", "A", ""));
         std::fs::write(&p, &head).unwrap();
-        let pk = latest_preview(&p).expect("peek");
-        let first = reply("u1", "déjà vu — the reply").len() as u64;
-        assert_eq!(pk.activity_row, Some(crate::agents::RecordRow { at: first, n: 0 }), "found past the first window");
+        let first = lead.len() as u64;
+        let a = crate::agents::RecordRow { at: first, n: 0, call: "A".into() };
+        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(a.clone()), "found past the first window");
         // A call after words in its record, appended: read from the mark.
         let read = preview_after(&p, None).unwrap();
-        let call = "{\"uuid\":\"a2\",\"type\":\"assistant\",\"message\":{\"content\":[\
-             {\"type\":\"text\",\"text\":\"Then the next.\"},\
-             {\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/ü.rs\"}}]}}\n";
-        std::fs::write(&p, format!("{head}{call}")).unwrap();
+        let b = call("c1", "B", "{\"type\":\"text\",\"text\":\"Then the next.\"},");
+        std::fs::write(&p, format!("{head}{b}")).unwrap();
         let next = preview_after(&p, Some(&read)).unwrap();
         assert_eq!(next.preview.activity, Some(AgentActivity::Tool("Read ü.rs".into())));
-        let named = next.preview.activity_row.expect("named");
-        assert_eq!(named, crate::agents::RecordRow { at: head.len() as u64, n: 1 });
-        // Read afresh, the same.
-        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(named));
+        let named = next.preview.activity_row.clone().expect("named");
+        assert_eq!(named, crate::agents::RecordRow { at: head.len() as u64, n: 1, call: "B".into() });
+        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(named.clone()), "read afresh, the same");
         // The page's row at those parts is the step.
         let page = crate::agents::transcript::page(&p, Default::default(), rows).unwrap();
         let row = page.rows.iter().filter(|r| r.at == named.at).nth(named.n as usize).unwrap();
         assert_eq!((row.kind, row.text.as_str()), (RowKind::Tool, "Read ü.rs"));
+        // B came back while the turn runs on: the step stays B's words, its
+        // row is no longer named; appended after a cached read, and afresh.
+        std::fs::write(&p, format!("{head}{b}{}", result("r-b", "B"))).unwrap();
+        let back = preview_after(&p, Some(&next)).unwrap();
+        assert_eq!(back.preview.activity, Some(AgentActivity::Tool("Read ü.rs".into())));
+        assert_eq!(back.preview.activity_row, None, "appended result");
+        assert_eq!(latest_preview(&p).unwrap().activity_row, None, "fresh read");
+        // Another call's result leaves it named; a turn's end does not.
+        std::fs::write(&p, format!("{head}{b}{}", result("r-x", "X"))).unwrap();
+        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(named.clone()), "another call's result");
+        let done = "{\"uuid\":\"d\",\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
+        std::fs::write(&p, format!("{head}{b}{done}")).unwrap();
+        assert_eq!(latest_preview(&p).unwrap().activity_row, None, "past a turn's end");
+        // A call with no id cannot be told in flight: not named.
+        let bare = "{\"uuid\":\"c2\",\"type\":\"assistant\",\"message\":{\"content\":[\
+             {\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/n.rs\"}}]}}\n";
+        std::fs::write(&p, format!("{head}{bare}")).unwrap();
+        assert_eq!(latest_preview(&p).unwrap().activity_row, None, "no id");
         // A subagent's call has no row: not named.
         let side = "{\"uuid\":\"s1\",\"isSidechain\":true,\"type\":\"assistant\",\"message\":{\"content\":[\
-             {\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/s.rs\"}}]}}\n";
-        std::fs::write(&p, format!("{head}{call}{side}")).unwrap();
+             {\"type\":\"tool_use\",\"id\":\"S\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/s.rs\"}}]}}\n";
+        std::fs::write(&p, format!("{head}{b}{side}")).unwrap();
         assert_eq!(latest_preview(&p).unwrap().activity_row, None);
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }

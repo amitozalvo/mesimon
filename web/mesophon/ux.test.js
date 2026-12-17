@@ -4574,6 +4574,66 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       assert.deepEqual(last.shown, [`${c}|tool:70.1*`], "a named parallel call, the last drawn: one row");
     });
 
+    // The same, with one label for both calls: the name, never the words,
+    // says which row runs.
+    await kase("parallel-same", async () => {
+      c = await start([{ kind: "reply", text: "Two at once." }]);
+      await page.evaluate(() => {
+        const at = fixture.transcript.at(-1).at + 10;
+        fixture.transcript.push({ at, ms: Date.now(), kind: "tool", text: "Read main.rs" }, { at, ms: Date.now(), kind: "tool", text: "Read main.rs" });
+      });
+      await until(page, () => document.querySelector("#chat .chat-run"));
+      await chat.locator(".chat-run").evaluate((el) => el.click());
+      await until(page, () => document.querySelectorAll("#chat .chat-tool").length === 2);
+      await frames();
+      const parallel = await snap("Read main.rs");
+      await agent({ doing: "Read main.rs", doing_row: undefined });
+      await stepShown("Read main.rs");
+      await frames();
+      const unnamed = await snap("Read main.rs");
+      same(parallel, unnamed, "unnamed");
+      assert.deepEqual(unnamed.shown, [`${c}|tool:70.0`, `${c}|tool:70.1`, "live"], "unnamed: both, no dot");
+      await step("Read main.rs", 70, 0);
+      await frames();
+      const first = await snap("Read main.rs");
+      same(parallel, first, "the first named");
+      assert.deepEqual(first.shown, [`${c}|tool:70.0`, `${c}|tool:70.1`, "live"], "the first named is not the last drawn: both");
+      await step("Read main.rs", 70, 1);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      await frames();
+      const last = await snap("Read main.rs");
+      same(parallel, last, "the second named");
+      assert.deepEqual(last.shown, [`${c}|tool:70.0`, `${c}|tool:70.1*`], "the second named, the last drawn: one row");
+    });
+
+    // Two calls of one label in two records, the fold open; B came back while
+    // A runs on. The host names no row (B returned) or A's (not the last
+    // drawn): the returned B never takes the dot, the step stays its own line.
+    await kase("returned", async () => {
+      c = await start([{ kind: "reply", text: "Reading both." }]);
+      await page.evaluate(() => {
+        const at = fixture.transcript.at(-1).at;
+        fixture.transcript.push({ at: at + 10, ms: Date.now(), kind: "tool", text: "Read main.rs" }, { at: at + 20, ms: Date.now(), kind: "tool", text: "Read main.rs" });
+      });
+      await until(page, () => document.querySelector("#chat .chat-run"));
+      await chat.locator(".chat-run").evaluate((el) => el.click());
+      await until(page, () => document.querySelectorAll("#chat .chat-tool").length === 2);
+      await frames();
+      const before = await snap("Read main.rs");
+      await agent({ doing: "Read main.rs", doing_row: undefined });
+      await stepShown("Read main.rs");
+      await frames();
+      const back = await snap("Read main.rs");
+      same(before, back, "B returned, unnamed");
+      assert.deepEqual(back.shown, [`${c}|tool:70.0`, `${c}|tool:80.0`, "live"], "B returned: no dot, the step its own line");
+      await step("Read main.rs", 70, 0);
+      await frames();
+      const a = await snap("Read main.rs");
+      same(before, a, "A named");
+      assert.deepEqual(a.shown, [`${c}|tool:70.0`, `${c}|tool:80.0`, "live"], "A named, B after it: both, no dot on B");
+      assert.equal(await page.locator("#chat .chat-tool-live").count(), 0, "no row carries the dot");
+    });
+
     // Another provider's step comes unnamed: both drawn.
     for (const provider of ["codex", "agy"]) await kase(provider, async () => {
       c = await start([{ kind: "tool", text: "Write notes.md" }]);
@@ -4648,6 +4708,67 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       assert.deepEqual(back.shown, steady.shown, "back, the call is its row");
       assert.deepEqual(back.rows, steady.rows, "and stands where it stood");
       assert.equal(await page.evaluate(() => window.arrivals), 0, "nothing arrived again");
+    });
+
+    // A press under a finger while the call starts or stops running (T-1900's
+    // rule): the step's argument keeps its node, so a tap still copies it, and
+    // the fold above a running call still opens and closes, as on main.
+    await kase("press", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: async (text) => void (window.copiedText = text) },
+      }));
+      const tapAcross = async (selector, change) => {
+        const target = page.locator(selector).last();
+        await target.evaluate((el) => { el.dataset.pressed = "1"; el.removeAttribute("data-copied"); window.copiedText = undefined; });
+        const box = await target.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await change();
+        await frames();
+        await page.mouse.up();
+        await frames();
+      };
+      const arg = `#chat [data-row-key="${c}|tool:60.0"] .step-arg`;
+      // Running when the finger lands, not when it lifts.
+      await step(sleep, 60);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      await tapAcross(arg, async () => {
+        await agent({ doing: "thinking", doing_row: undefined });
+        await until(page, () => !document.querySelector("#chat .chat-tool-live"));
+      });
+      assert(await page.evaluate((s) => document.querySelector(s)?.dataset.pressed === "1", arg), "the argument kept its node as the call stopped");
+      assert.equal(await page.evaluate(() => window.copiedText), "sleep 25", "the tap copied as the call stopped");
+      // And the other way.
+      await tapAcross(arg, async () => {
+        await step(sleep, 60);
+        await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      });
+      assert(await page.evaluate((s) => document.querySelector(s)?.dataset.pressed === "1", arg), "the argument kept its node as the call started");
+      assert.equal(await page.evaluate(() => window.copiedText), "sleep 25", "the tap copied as the call started");
+      // The fold over a running call: a press across the call starting opens it.
+      await agent({ doing: "thinking", doing_row: undefined });
+      await push([{ kind: "tool", text: "Read main.rs" }]);
+      await until(page, () => document.querySelector("#chat .chat-run"));
+      await frames();
+      await tapAcross("#chat .chat-run", async () => {
+        await step("Read main.rs", 70);
+        await stepShown("Read main.rs");
+      });
+      await until(page, () => document.querySelector("#chat .chat-run")?.getAttribute("aria-expanded") === "true");
+      assert(await page.evaluate(() => document.querySelector("#chat .chat-run").dataset.pressed === "1"), "the fold kept its node");
+      await frames();
+      assert.deepEqual((await snap("Read main.rs")).shown, [`${c}|tool:70.0*`], "opened onto the running call");
+      await tapAcross("#chat .chat-run", async () => {
+        await agent({ doing: "thinking", doing_row: undefined });
+        await until(page, () => !document.querySelector("#chat .chat-doing-given"));
+      });
+      await until(page, () => document.querySelector("#chat .chat-run")?.getAttribute("aria-expanded") === "false");
+      // Leave no focus, pointer or selection on the chat, and wait out the
+      // second a touch makes a scroll the reader's (T-1869), for any case after.
+      await page.evaluate(() => { document.activeElement?.blur(); getSelection()?.removeAllRanges(); });
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(1100);
     });
 
     await page.evaluate(() => { window.arrivals = -Infinity; });

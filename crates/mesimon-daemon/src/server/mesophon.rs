@@ -7114,11 +7114,23 @@ impl Daemon {
     fn fit_board(&self, reply: &mut Reply, compact_workspaces: &HashSet<&str>) -> Option<usize> {
         let mut bytes = measure(reply)?;
         let Reply::Board { tickets, .. } = reply else { return Some(bytes) };
+        // The steps' row names first (T-1904): optional, and a page without
+        // one draws what it drew before them; never the words main kept.
+        if bytes > BOARD_WORDS_BUDGET {
+            let mut named = false;
+            for agent in tickets.iter_mut().flat_map(card_agents) {
+                named |= agent.doing_row.take().is_some();
+            }
+            if named {
+                bytes = measure(reply)?;
+            }
+        }
+        let Reply::Board { tickets, .. } = reply else { unreachable!() };
         if bytes > BOARD_WORDS_BUDGET {
             let mut trimmed = false;
             for agent in tickets.iter_mut().flat_map(card_agents) {
                 if agent.doing.is_some() || agent.said.is_some() || agent.live.is_some() {
-                    (agent.doing, agent.doing_row, agent.said, agent.live) = (None, None, None, None);
+                    (agent.doing, agent.said, agent.live) = (None, None, None);
                     trimmed = true;
                 }
             }
@@ -7759,7 +7771,7 @@ impl Daemon {
         let doing_row = (s.kind == mesimon_core::board::SessionKind::Claude
             && s.transcript_path.as_deref() == Some(path)
             && doing.as_deref().is_some_and(|d| d != "thinking"))
-        .then_some(w.read.preview.activity_row)
+        .then(|| w.read.preview.activity_row.clone())
         .flatten()
         .map(|r| api::StepRow {
             conversation: crate::agents::transcript::conversation(path),
@@ -16812,6 +16824,40 @@ mod board_fit_tests {
         );
     }
 
+    /// T-1904: at a full board the steps' row names go first, and the board
+    /// is measured again before any agent's step, line or live words go:
+    /// the 66 bytes of a name never cost the step main kept.
+    #[test]
+    fn a_step_name_goes_before_any_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _rx) = crowded(dir.path(), 20);
+        let (mut reply, _) = d.shelf_board_snapshot();
+        let Reply::Board { tickets, .. } = &mut reply else { panic!("board") };
+        let mut working = tickets[0].agent.clone().unwrap();
+        working.state = "working".into();
+        working.doing = Some("Bash sleep 25".into());
+        working.said = Some("Waiting for the build.".into());
+        tickets[0].agent = Some(working);
+        // Ten bytes under the words budget without the name.
+        let pad = BOARD_WORDS_BUDGET - 10 - measure(&reply).unwrap();
+        let Reply::Board { tickets, .. } = &mut reply else { panic!("board") };
+        tickets[1].title.push_str(&"x".repeat(pad));
+        assert_eq!(measure(&reply), Some(BOARD_WORDS_BUDGET - 10));
+        let Reply::Board { tickets, .. } = &mut reply else { panic!("board") };
+        tickets[0].agent.as_mut().unwrap().doing_row =
+            Some(api::StepRow { conversation: "0123456789abcdef".into(), at: 123_456, n: 0 });
+        let named = measure(&reply).unwrap();
+        assert!(named > BOARD_WORDS_BUDGET, "{named}: the name crosses the budget");
+        let bytes = d.fit_board(&mut reply, &HashSet::new()).unwrap();
+        assert_eq!(bytes, BOARD_WORDS_BUDGET - 10);
+        let (tickets, omitted) = board_of(&reply);
+        assert_eq!(omitted, 0);
+        let agent = tickets[0].agent.as_ref().unwrap();
+        assert_eq!(agent.doing_row, None, "the name went");
+        assert_eq!(agent.doing.as_deref(), Some("Bash sleep 25"), "the step stayed");
+        assert_eq!(agent.said.as_deref(), Some("Waiting for the build."));
+    }
+
     #[test]
     fn live_words_go_before_archived_cards_or_hand_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -18761,6 +18807,30 @@ mod t1904_tests {
         assert_eq!(named.n, 0);
         assert_eq!(row_of(&rows, &named).text, "Read a.rs");
         assert_eq!(agent.doing.as_deref(), Some("Read a.rs"));
+
+        // The review's case: two calls of one label in two records, B's
+        // result in while A runs on and the turn goes on. The step still
+        // reads B's words; B's row is not named, appended after the cached
+        // read or read cold.
+        let a = call("a3", serde_json::json!([serde_json::json!({"type":"tool_use","id":"A","name":"Read",
+            "input":{"file_path":"/a/main.rs"}})]));
+        let b = call("a4", serde_json::json!([serde_json::json!({"type":"tool_use","id":"B","name":"Read",
+            "input":{"file_path":"/b/main.rs"}})]));
+        let both = format!("{prompt}\n{one}\n{two}\n{a}\n{b}\n");
+        std::fs::write(&path, &both).unwrap();
+        let agent = board_agent(&mut d, SessionKind::Claude, &path);
+        assert_eq!(agent.doing.as_deref(), Some("Read main.rs"));
+        assert_eq!(agent.doing_row.map(|r| r.at), Some((both.len() - b.to_string().len() - 1) as u64), "B, in flight");
+        let result = serde_json::json!({"type":"user","uuid":"r-b","timestamp":"2026-12-18T10:00:02Z",
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"B","content":"ok"}]}});
+        std::fs::write(&path, format!("{both}{result}\n")).unwrap();
+        let appended = board_agent(&mut d, SessionKind::Claude, &path);
+        assert_eq!(appended.doing.as_deref(), Some("Read main.rs"), "the step's words stay");
+        assert_eq!(appended.doing_row, None, "B came back: no name, appended");
+        d.control.words.borrow_mut().clear();
+        let cold = board_agent(&mut d, SessionKind::Claude, &path);
+        assert_eq!(cold.doing.as_deref(), Some("Read main.rs"));
+        assert_eq!(cold.doing_row, None, "B came back: no name, read cold");
 
         // Idle: no step, no row.
         d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };

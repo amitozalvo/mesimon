@@ -64435,6 +64435,16 @@ is why the sandbox walk never showed it.
   the live line keeps its height, hidden (`chat-doing-given`). During the turn's held end
   (`THOUGHT_HOLD_MS`) the held step keeps the name that came with it. In every other case
   both are drawn, as on main.
+- **Only a call still in flight is named** (round 3). The walk names a call row only while no
+  record after it carries that call's result, a turn's end, an abort or a compaction (the rule
+  `tail::sample` uses to find a call in flight), and only a call that has an id (`RecordRow::call`).
+  A step carried over from an earlier read loses its name when appended bytes say the call
+  returned. Without this, two calls with one label (A, then B) where B returned while A still ran
+  got the dot on B and an empty live line, because the step's words are still the newest
+  call's (Astra, round 3). The words themselves are unchanged and still read as on main.
+- **A full board drops the names first** (round 3). Above the words budget, `fit_board` drops
+  every `doing_row` and measures again before it strips any step, said line or live words. A
+  board 10 bytes under the budget whose 66-byte name pushed it over had lost every agent's step.
 - **Mixed versions** fall back to main's picture. A new page with an older host gets no
   `doing_row` and draws both. An older page ignores the field.
 - **Claude's parallel calls.** Claude names the first call of a record. When a later call of
@@ -64466,11 +64476,20 @@ The decision (the crown's, 2026-12-18): stop guessing and have the host name the
     runs at the board answer:
     - Claude names `(conversation, at, n)`, and they equal the transcript page's row;
     - a parallel record names its first call;
+    - B's result in while A of the same label runs on: the step keeps the words and loses the
+      name, read appended after a cached read and read cold;
     - idle names nothing;
     - agy and Codex name nothing, even a Codex preview that carries a row.
 
-    `the_step_names_the_row_it_was_read_from` covers a mid-file read past the first window,
-    an appended read, multibyte words, the page's own row and a subagent's call (unnamed).
+    `the_step_names_the_row_it_was_read_from_while_its_call_runs` covers:
+    - a mid-file read past the first window, an appended read and multibyte words;
+    - the page's own row;
+    - unnamed: the call's result appended and read cold, a turn's end, a call with no id, a
+      subagent's call;
+    - another call's result leaving it named.
+
+    `a_step_name_goes_before_any_step` checks the trim order at the review's size. All three
+    tests fail with the round-3 fixes turned off.
   - **`one-call` flow, 15 cases.** Each new case was red on bd7238e8 in Chromium and WebKit,
     phone and desktop:
     - held-again, clear, reconnect-later and step-between (the dot never on a finished call);
@@ -64480,9 +64499,27 @@ The decision (the crown's, 2026-12-18): stop guessing and have the host name the
       one's (main's picture).
 
     The nine earlier cases stay: same-command, newer-page, parallel, codex, agy, step-first,
-    cold, back and reader-32.
+    cold, back and reader-32. Round 3 added:
+    - `parallel-same`: two identical labels in one record, unnamed, first named, last named;
+    - `returned`: two same-label records with the fold open, B unnamed, then A named; neither
+      ever puts the dot on B.
+
+    Both are red on bd7238e8's page, which guessed by words.
+  - **Under a finger (T-1900, after the rebase onto it):**
+    - The fold keeps its keyed node as a call inside it starts or stops running, so main's press
+      rule (the same node, or the same `data-press` id) holds for it.
+    - The call row keeps its `<p>`, and its unkeyed `Step` keeps the argument's span, so a tap to
+      copy across the change still copies.
+    - The `press` case checks both directions and the fold. It is red if `Step` is keyed (forced
+      remount).
+    - Found on the way, main's, not T-1904's: on WebKit, a reconnect within a second of any tap on
+      the chat moves the view 30 px off the end, because of T-1869's touch window. The case waits
+      out that second.
+  - Round 3's run: the `one-call`
+    flow, 18 cases after the rebase, green in Chromium and WebKit, phone and desktop; state and asset tests
+    331/331.
   - **Other checks:**
-    - `cargo ut` 5353/0;
+    - `cargo ut` 5353/0 (5354/0 in round 3);
     - `cargo build --workspace`;
     - `agents agy_e2e::` 79, `agents provider_e2e::` 60, `board mesophon_multihost_e2e::` 1;
     - state and asset tests 331/331;

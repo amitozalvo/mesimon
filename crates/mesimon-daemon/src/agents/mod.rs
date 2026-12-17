@@ -39,11 +39,14 @@ pub struct AgentPreview {
 }
 
 /// A transcript row by its record (T-1904): the record's byte offset, as
-/// `TranscriptRow::at`, and the row's place among that record's rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// `TranscriptRow::at`, the row's place among that record's rows, and the
+/// call's own id, so a result read later can say it came back.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecordRow {
     pub at: u64,
     pub n: u32,
+    #[serde(default)]
+    pub call: String,
 }
 
 /// A record dated this close before the live words is the block they were
