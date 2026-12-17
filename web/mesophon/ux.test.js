@@ -4134,6 +4134,25 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await push([{ kind: "prompt", text: "and the narrow width?" }]);
     await until(page, () => document.querySelector("#chat .chat-thinking"));
     assert.equal(await chat.locator(".chat-thought-live").count(), 0, "no thought yet this turn");
+    // One call is one row (T-1904): the transcript holds the call from its
+    // start and the live step names the same call. While it runs it is the
+    // live row; once the step moves on, the same row (its key) is the
+    // finished one.
+    const sleep = "Sleep for 25 seconds";
+    const drawnAs = () => page.evaluate((sleep) => [...document.querySelectorAll("#chat .chat-row")]
+      .filter((r) => r.textContent.includes(sleep)).map((r) => r.classList.contains("chat-doing") ? "live" : r.dataset.rowKey), sleep);
+    await push([{ kind: "tool", text: sleep }]);
+    await until(page, (sleep) => [...document.querySelectorAll("#chat .chat-tool")].some((r) => r.textContent.includes(sleep)), sleep);
+    const [callKey] = await drawnAs();
+    assert(callKey && callKey !== "live", `the call's row: ${callKey}`);
+    await agent({ doing: sleep });
+    await until(page, (sleep) => document.querySelector("#chat .chat-doing")?.textContent.includes(sleep), sleep);
+    await frames();
+    assert.deepEqual(await drawnAs(), ["live"], "a running call is the live row alone");
+    await agent({ doing: "thinking" });
+    await until(page, () => document.querySelector("#chat .chat-thinking"));
+    await frames();
+    assert.deepEqual(await drawnAs(), [callKey], "and once it finished, the same row alone");
     // A new conversation of thoughts alone so far: its first rows (a fold
     // and a reply, every one of them new) come in too.
     await page.evaluate(() => {

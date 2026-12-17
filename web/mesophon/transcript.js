@@ -905,6 +905,20 @@ function SetupLines({ store, ticket, row }) {
       onClick=${() => store.openProposal(ticket, row.id)}>${decidable ? "Review proposal" : can ? "See the changes" : "See it on the board"}</button>`;
 }
 
+// One tool call is one row (T-1904). The live step is the newest call the
+// transcript holds, which Claude writes as the call begins: while the step
+// is drawn, that call's row is the live row, and once the step moves on the
+// same row (its key never changed) is the finished one. Only the newest
+// transcript row is it (a board's hand, a said line or an act placed by its
+// time is not); a call with words after it stays where it stands.
+const FROM_TRANSCRIPT = new Set(["prompt", "reply", "tool", "notice", "hand"]);
+function withoutStep(rows, step) {
+  if (!step || step === "thinking") return rows;
+  let i = rows.length - 1;
+  while (i >= 0 && (rows[i].board || !FROM_TRANSCRIPT.has(rows[i].kind))) i--;
+  return rows[i]?.kind === "tool" && rows[i].text === step ? rows.filter((_, n) => n !== i) : rows;
+}
+
 // A step's line; the running one (Doing) has its dot and no `>` (T-1657).
 function Step({ text, mark = true }) {
   const { name, arg } = stepParts(text);
@@ -1376,7 +1390,7 @@ export function Chat({ store, entry, agent, tail }) {
   // Away, the hand the board last said is not known to be up.
   const drawn = projected ? hands : store.live ? withVisit(hands, entry?.handVisit) : null;
   // The hands seen up on this visit (T-1866, the store's `handSeen`).
-  const rows = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own))));
+  const told = withAnswers(chat, withActs(chat, withLines(chat, store.linesOf(store.board?.current), withHand(held, projected ? drawn : store.live ? (drawn?.length ? drawn : hand) : null, entry?.handSeen, own))));
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
@@ -1398,6 +1412,8 @@ export function Chat({ store, entry, agent, tail }) {
     return () => clearTimeout(timer);
   }, [holding, kept?.at]);
   const thinking = thought?.text ?? (holding ? kept.text : undefined);
+  // The step the live row names, and that call's row (T-1904): drawn once.
+  const rows = withoutStep(told, !away && (holding && !thought ? kept.doing : doing));
   const empty = !chat
     ? entry?.chatError || (away ? "Conversation needs your terminal." : "Reading the conversation…")
     : held.length || chat.floor != null || thinking

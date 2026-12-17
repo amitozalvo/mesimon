@@ -64390,3 +64390,36 @@ form's scope carries the ticket.
   Every round 1 and 2 case is kept and green, `rebuilt` included (Send's `data-press`).
   `changedRequestWalk`'s WebKit permission case once stopped at its own precondition (Deny under
   the point after B came, as Astra also saw) and passed on the rerun.
+## The phone draws a running tool call once (T-1904, 2026-12-17)
+
+T-1890's live walk (N2) saw "Sleep for 25 seconds" twice while a real Claude worker ran
+`sleep 25`: once as a finished row, once as the live row.
+
+**The cause is on the page, not the daemon.** Claude Code appends a call's `tool_use` record
+when the call starts. This session's own transcript showed it 8 s into a 20 s `sleep`, with no
+result yet. The daemon builds both things from that one record with the same label
+(`adopt::tool_label` through `step_line`): the transcript row, and `doing`. `doing` is the
+preview's activity, the newest `tool_use` walking back from the tail (`claude/history.rs`). So
+on today's page every long enough call is drawn twice by any real Claude turn. The scripted
+stand-in agent writes no such record mid-call, which is why the sandbox walk never showed it.
+
+**Change:** `withoutStep` in `transcript.js` leaves out the newest transcript row while the
+live step it would draw has the same text and that row is a tool row. It skips said lines,
+acts and a board's hands, which are placed by time, when it looks for the newest row. While
+the step is drawn, the call is the live row. Once the step moves on, the same row (same key)
+is back as the finished one. It is the step `Doing` actually draws, including the held one
+across a turn's end.
+
+**Refuted / kept:**
+- Dropping the call's row wherever it stands in the turn is refuted. A call with words after
+  it would then show above them as the live row, which reorders the conversation. Only the
+  newest row is the live one.
+- The daemon's `doing` stays the newest call even after its result, until the next call or the
+  turn's end. That is existing behaviour and not changed here, so the row comes back at the
+  next step or at the turn's end.
+
+- **Checks:** `arrive` flow, a new case: one call seeded as a tool row and then as the live
+  step reads as the live row alone, then, with the step moved on, the same row key alone. It
+  was red on fe5ccca7 (`['conversation-a|tool:210.0', 'live']`). `arrive`, `chat`, `scroll` and
+  `terminal` are green on phone and desktop in Chromium and WebKit, and the full `node
+  ux.test.js` matrix ran once. No live rig walk: see the ticket's Walk note.
