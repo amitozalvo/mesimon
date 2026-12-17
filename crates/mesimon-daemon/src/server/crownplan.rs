@@ -1,5 +1,5 @@
 //! The crown accepts a plan (T-582): `accept_plan` on a plan dialog an agent
-//! the crown started stopped on, under the board's `crown_mode` (T-610). A
+//! the crown started stopped on. A
 //! claude's plan rides the hook stream; a codex's is the runtime's plan item,
 //! projected while its native dialog stands (T-846), and the press is
 //! `plan_dialog::codex_at_default`'s.
@@ -58,7 +58,7 @@ pub(super) struct CrownPlan {
 impl Daemon {
     /// The crown's `accept_plan` (T-582), past the gates `handle_agent` runs
     /// first (the crown, the crown's own ticket, the stamp, `authorize`):
-    /// the board's switch, the agent, its provenance and kind, the stop,
+    /// the agent, its provenance and kind, the stop,
     /// the dialog, and a press already on its way, each refused in words.
     /// `Ok` is the worker's session; the receipt waits for the press to
     /// settle (`crown_plan_park_reply`).
@@ -95,7 +95,7 @@ impl Daemon {
     }
 
     /// What `accept_plan` asks of a plan, with or without a change (T-582,
-    /// T-943): the board's switch, the agent, its provenance and kind, the
+    /// T-943): the agent, its provenance and kind, the
     /// stop, the dialog `request` names, and nothing already on its way for
     /// it, each refused in words. `Ok` is the worker's session.
     pub(super) fn crown_plan_check(
@@ -104,12 +104,6 @@ impl Daemon {
         key: &str,
         request: &str,
     ) -> std::result::Result<uuid::Uuid, String> {
-        if !self.board.crown_mode.answers() {
-            return Err(format!(
-                "this board leaves {key}'s plan to a person (Settings → Agents → Crown mode is \
-                 supervised); raise_hand on the crown's own ticket reaches the person"
-            ));
-        }
         let Some(rec) = self.board.live_agent(target) else {
             return Err(format!("{key} has no agent, so no plan to accept"));
         };
@@ -207,7 +201,7 @@ impl Daemon {
     }
 
     /// Whether the crown's press may still go (T-582): what allowed it at
-    /// the call holds — the crown on its ticket, the board's mode, a
+    /// the call holds — the crown on its ticket, a
     /// claude the crown started on that ticket at its plan, and the crown's
     /// `Mutate` on it.
     fn crown_plan_allowed(&self, plan: &CrownPlan, id: uuid::Uuid) -> bool {

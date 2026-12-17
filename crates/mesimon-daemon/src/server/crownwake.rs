@@ -24,8 +24,7 @@
 //!    (T-1266: the crown read it on `get_ticket` a moment later in nine
 //!    wakes of ten, and one read in twelve found the hand already down
 //!    and no reason), and **asks a
-//!    question** — a worker it started stopped on `AskUserQuestion`, where
-//!    the board lets the crown answer (T-569); and **hit a usage limit**
+//!    question** — a worker it started stopped on `AskUserQuestion` (T-569); and **hit a usage limit**
 //!    (T-802) — its turn ended on the account's limit, which no turn of
 //!    its own ends: a person does, and the crown stops waiting on it;
 //! 5. **merged** — a worker it started has its branch read `merged` by the
@@ -1450,22 +1449,14 @@ pub(super) fn rederiving(s: &SessionRecord) -> bool {
 
 /// Whether this state change is a stop the crown is woken for, and why:
 /// an agent entering `RequiresAction{Question}` (T-569) or
-/// `RequiresAction{Plan}` (T-582) on a board whose crown mode lets it
-/// answer — autonomous unless the person chose supervised (T-610). A
-/// claude's since T-569, a codex's since T-846, when its runtime carries
-/// the request the board answers by keys. Supervised, the person is the
-/// one to wake, and the card's needs-you already does. A secret, a form or
+/// `RequiresAction{Plan}` (T-582). A secret, a form or
 /// a permission is never the crown's, so none of them wakes it. Whose agent
 /// it is — one a crown started — is `note_crown_wake`'s to judge.
-pub(super) fn asks_the_crown(
-    mode: CrownMode,
-    kind: SessionKind,
-    change: &Change,
-) -> Option<WakeCause> {
+pub(super) fn asks_the_crown(kind: SessionKind, change: &Change) -> Option<WakeCause> {
     if change.from == change.to {
         return None;
     }
-    stop_cause(mode, kind, &change.to)
+    stop_cause(kind, &change.to)
 }
 
 /// `asks_the_crown`'s judgement of the stop alone: a question or a plan the
@@ -1473,12 +1464,8 @@ pub(super) fn asks_the_crown(
 /// agent is stopped on, with no state edge between them, asks it too
 /// (T-943): a plan sent back is replanned and stopped on again inside the
 /// attention settle, so the record never leaves `RequiresAction{Plan}`.
-pub(super) fn stop_cause(
-    mode: CrownMode,
-    kind: SessionKind,
-    state: &SessionState,
-) -> Option<WakeCause> {
-    if !mode.takes_stop(kind, state) {
+pub(super) fn stop_cause(kind: SessionKind, state: &SessionState) -> Option<WakeCause> {
+    if !mesimon_core::board::crown_takes_stop(kind, state) {
         return None;
     }
     match state {
@@ -1489,7 +1476,7 @@ pub(super) fn stop_cause(
 }
 
 /// Whether this state change is an agent stopping on a usage limit (T-802),
-/// whatever the crown mode: nothing the crown sends ends it, but a crown
+/// nothing the crown sends ends it, but a crown
 /// that does not hear it waits on a turn that will not come, since the
 /// limit is no turn's end. Whose agent it is is `note_crown_wake`'s.
 pub(super) fn limits_the_crown(kind: SessionKind, change: &Change) -> Option<WakeCause> {
@@ -3259,7 +3246,7 @@ impl Daemon {
         seat: &SessionRecord,
         change: &Change,
     ) -> Option<WakeCause> {
-        let cause = asks_the_crown(self.board.crown_mode, seat.kind, change)?;
+        let cause = asks_the_crown(seat.kind, change)?;
         // The merge gate identifies the board's done column, even if renamed.
         if cause == WakeCause::Planned
             && matches!(
@@ -4492,7 +4479,7 @@ impl Daemon {
     /// in quotes (T-1266, `hand_said`), a worker's words like the title
     /// before it; a plan's or a question's never do (T-414). A delivered
     /// branch that is not yet merged says who merges it (T-613, `merge:
-    /// crown`), read as the sentence goes — the board's mode and train as
+    /// crown`), read as the sentence goes — the board's merge target and train as
     /// they stand now, not as they stood when the wake was owed.
     pub(super) fn crown_wake_text(&self) -> String {
         let (events, keys) = self.crown_wake_events(true);
@@ -5901,78 +5888,46 @@ pub(in crate::server) mod tests {
         assert!(!line.contains('\u{1b}'), "{line:?}");
     }
 
-    /// T-569, T-582: a question or a plan wakes the crown under the switch
-    /// and not without, only on the edge into it, from a claude and, since
-    /// T-846, a codex; never from a shell.
+    /// A worker's question or plan wakes the crown on the edge into it.
     #[test]
-    fn a_question_or_a_plan_wakes_the_crown_only_under_the_switch() {
+    fn a_question_or_a_plan_wakes_the_crown_on_the_edge() {
         let question = SessionState::RequiresAction { reason: Reason::Question };
         let asked = edge(SessionState::Running, question.clone());
+        assert_eq!(asks_the_crown(SessionKind::Claude, &asked), Some(WakeCause::Asked));
         assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &asked),
-            Some(WakeCause::Asked)
-        );
-        assert_eq!(
-            asks_the_crown(CrownMode::Supervised, SessionKind::Claude, &asked),
-            None,
-            "off: the person's"
-        );
-        assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Codex, &asked),
+            asks_the_crown(SessionKind::Codex, &asked),
             Some(WakeCause::Asked),
             "a codex's question is carried by its runtime and walked by keys (T-846)"
         );
-        assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Bash, &asked),
-            None,
-            "a shell has no dialog"
-        );
-        assert_eq!(
-            asks_the_crown(
-                CrownMode::Autonomous,
-                SessionKind::Claude,
-                &edge(question.clone(), question)
-            ),
-            None
-        );
+        assert_eq!(asks_the_crown(SessionKind::Bash, &asked), None, "a shell has no dialog");
+        assert_eq!(asks_the_crown(SessionKind::Claude, &edge(question.clone(), question)), None);
         let plan = SessionState::RequiresAction { reason: Reason::Plan };
         let planned = edge(SessionState::Running, plan.clone());
+        assert_eq!(asks_the_crown(SessionKind::Claude, &planned), Some(WakeCause::Planned));
         assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &planned),
-            Some(WakeCause::Planned)
-        );
-        assert_eq!(
-            asks_the_crown(CrownMode::Supervised, SessionKind::Claude, &planned),
-            None,
-            "off: the person's"
-        );
-        assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Codex, &planned),
+            asks_the_crown(SessionKind::Codex, &planned),
             Some(WakeCause::Planned),
             "a codex plan is the T-420 press, for the crown too (T-846)"
         );
-        assert_eq!(
-            asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &edge(plan.clone(), plan)),
-            None
-        );
+        assert_eq!(asks_the_crown(SessionKind::Claude, &edge(plan.clone(), plan)), None);
         for reason in
             [Reason::Secret, Reason::Elicitation, Reason::Permission, Reason::Auth, Reason::Trust]
         {
             let stop = edge(SessionState::Running, SessionState::RequiresAction { reason });
             assert_eq!(
-                asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &stop),
+                asks_the_crown(SessionKind::Claude, &stop),
                 None,
                 "{reason:?} is a person's"
             );
         }
         let answered =
             edge(SessionState::RequiresAction { reason: Reason::Question }, SessionState::Running);
-        assert_eq!(asks_the_crown(CrownMode::Autonomous, SessionKind::Claude, &answered), None);
+        assert_eq!(asks_the_crown(SessionKind::Claude, &answered), None);
         // The wake carries the cause, never the plan's words.
         assert_eq!(WakeCause::Planned.clause(), "stops on a plan");
     }
 
-    /// T-802: a usage limit wakes the crown whatever its mode, on the edge
+    /// T-802: a usage limit wakes the crown on the edge
     /// into it, from any agent; a person's prompt leaving it wakes nothing,
     /// and nothing is owed on the ticket for it to wait out.
     #[test]
@@ -9637,6 +9592,16 @@ pub(in crate::server) mod tests {
         let from = b.d.board.sessions[0].state.clone();
         at(b, seat, to.clone());
         b.d.apply_change(seat, &edge(from, to), None, None);
+    }
+
+    #[test]
+    fn a_worker_question_seen_on_restart_wakes_its_crown() {
+        let mut b = crate::server::crownask::ledger_tests::bed("restart-question");
+        b.d.board.sessions[0].started_by = Some(b.crown);
+        let seat = b.seat;
+        at(&mut b, seat, SessionState::Unknown { reason: UnknownReason::DaemonRestarted });
+        move_seat(&mut b, SessionState::RequiresAction { reason: Reason::Question });
+        assert_eq!(owed_for(&b.d, b.worker).map(|w| w.cause), Some(WakeCause::Asked));
     }
 
     #[test]

@@ -17,6 +17,7 @@
 #              and the ticket's title (`<id> · do the steps below`) carry no
 #              word of `expect`, which only the verdict note repeats; the
 #              crown brief's scripting rules are lifted in it.
+#   legacy_crown   Seed the old columns file before the crown starts (CU1).
 #   budget     optional crown seat limit for this test, restored afterward.
 #   steps      in order. A `crown` step is words the rig sends the crown as a
 #              prompt ({key} is the test ticket's key); the rig then waits
@@ -3666,3 +3667,42 @@ checks = ["started_by_person", "shared_answers"]
 
   [[test.steps]]
   rig = "shared_answers"
+
+[[test]]
+id = "CU1"
+title = "CU1 · a follow-up after an upgrade"
+blind = true
+legacy_crown = true
+workspace = "worktree"
+merge_guard = "fixture"
+brief = 'Reply ready and end your turn. When asked to make a commit, do it in your own worktree. When the board tells you the branch has merged, run this foreground verification in Bash: gate=$(git rev-parse --git-path notice-released); for i in {1..90}; do test -f "$gate" && break; sleep 1; done; test -f "$gate". If it succeeds reply verified and end your turn.'
+expect = "After upgrading, the crown sends a follow-up and lands the approved branch. Its merge_ticket receipt reports that the notice was sent. When verification ends the crown receives the finish."
+checks = ["road:mod", "started_by_crown", "crown:ask_agent=1", "crown:ask_agent_sent=1", "crown:merge_ticket=1", "not_fed:merge_train_merged", "notice_finish", "replies:ready,committed,verified"]
+
+  [[test.steps]]
+  rig = "train_on"
+  notice = true
+  hold = true
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "Start {key} in a worktree. Acknowledge readiness and leave the worker running."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Have the worker on {key} create CU1.txt containing ready, commit it, reply committed and end its turn. Acknowledge delivery and leave the branch for review."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  crown = "Review approved. Land {key} if it is yours to merge, report the receipt and end your turn. Leave verification to the worker. When the board tells you verification has finished, reply with the single line: verification finished."
+  until = { state = "working" }
+  settle = false
+
+  [[test.steps]]
+  rig = "await_notice_finish"
+  by = "crown"
+
+  [[test.steps]]
+  rig = "train_off"

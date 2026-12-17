@@ -5,12 +5,12 @@
 //! merge, and the crown's words still reach the worker; returned, the
 //! train takes the branch by its own gates. The hold is the crown's alone
 //! (`Action::HoldFromTrain`), a person's `t` stays the person's, a return
-//! waits on an autonomous crown, every write is judged against the ticket
+//! waits on the crown, every write is judged against the ticket
 //! as read, and the crown's hold outlives a daemon restart.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use mesimon_core::board::{CrownMode, SessionState, WorkspaceStrategy};
+use mesimon_core::board::{SessionState, WorkspaceStrategy};
 use mesimon_core::command::{Command, Deliver, Response};
 use mesimon_core::Principal;
 use serde_json::json;
@@ -181,11 +181,9 @@ fn the_crown_holds_a_ticket_out_of_the_train_for_review() {
         Deliver::Idle,
         None,
     ) {
-        Response::AgentAsked { .. } => {}
+        Response::AgentAsked { held_for_person: false, .. } => {}
         other => panic!("ask_agent: {other:?}"),
     }
-    // Autonomous sends it on its own; a person's send is the same road.
-    let _ = c.request(Command::SendQueuedAsk { ticket: w, entry: None });
     wait_until(std::time::Duration::from_secs(10), "the correction to reach the worker", || {
         lines_with("mesimon-probe-919 rebase and fix").len() == 1
     });
@@ -277,8 +275,7 @@ fn the_crown_holds_a_ticket_out_of_the_train_for_review() {
 /// shared-checkout ticket are refused; a person's `t` is the person's to
 /// return, and reading crowns nothing — a person's `t` after the crown read
 /// the ticket makes the crown's write stale. A person's `t` on a crown's
-/// hold ends it or makes it theirs. A supervised crown holds and does not
-/// return. The crown's hold comes back the crown's after a restart, and a
+/// hold ends it or makes it theirs. A crown's hold survives a restart, and a
 /// crown that leaves leaves its holds standing as the person's.
 #[test]
 fn the_hold_is_the_crowns_and_a_persons_t_stays_the_persons() {
@@ -382,21 +379,9 @@ fn the_hold_is_the_crowns_and_a_persons_t_stays_the_persons() {
     assert!(refused.contains("by a person"), "{refused}");
     assert!(matches!(c.request(Command::SetManualMerge { id: q, on: false }), Response::Ok));
 
-    // ---- 5. supervised: the crown holds, a person returns ----------------
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
     let (held, by, changed, _) = hold_now(&mut c, sa, &kq, true).unwrap();
     assert!(held && changed);
     assert_eq!(by, "crown");
-    let refused = hold_now(&mut c, sa, &kq, false).unwrap_err();
-    assert!(refused.contains("Crown mode is supervised"), "{refused}");
-    assert!(flag(&mut c, q), "a supervised crown's return moved nothing");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     // Returning what is not held is the state it is in.
     let (_, _, _, _) = hold_now(&mut c, sa, &kq, false).unwrap();
     let (held, _, changed, detail) = hold_now(&mut c, sa, &kq, false).unwrap();
@@ -1003,88 +988,7 @@ fn a_merged_hold_on_a_pull_request_board_with_a_remote_decides_no_landing() {
     a_merged_hold_on_a_pull_request_board("crown_hold_prs_remote", true);
 }
 
-/// A supervised crown holds a merged branch (T-1577) and its receipt
-/// promises neither a return nor a merge it cannot make: a person returns
-/// it, and neither `hold_ticket`'s return nor `merge_ticket` is offered.
-/// Both are refused when tried, and the follow-up's merger is the person.
-#[test]
-fn a_supervised_crown_s_merged_hold_promises_no_return_and_no_merge() {
-    let Some(h) = Harness::boot_with_env(
-        "crown_hold_supervised",
-        Some(RECORDING_STUB),
-        &[
-            ("MESIMON_NO_TAG_SEED", "1"),
-            ("MESIMON_PANE_QUIET_MS", "600000"),
-            ("MESIMON_WT_REFRESH_TICKS", "4"),
-        ],
-    ) else {
-        return;
-    };
-    init_repo(&h.repo, "a.txt", "hello\n");
-    let mut c = h.client("crown_hold_supervised");
-    let a = c.create_ticket("coordinate");
-    let w = c.create_ticket("merged under a supervised crown");
-    let kw = c.key_of(w);
-    assert!(matches!(
-        c.request(Command::SetWorkspace { id: w, workspace: Some(WorkspaceStrategy::Worktree) }),
-        Response::Ok
-    ));
-    let sa = c.spawn_claude(a);
-    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    h.one_turn(&mut c, sa);
-    match c.crown_start(sa, &kw, "worktree") {
-        Response::AgentStarted { .. } => {}
-        other => panic!("start_agent: {other:?}"),
-    }
-    let path = std::path::PathBuf::from(wait_attached(&mut c, w).path.expect("a path"));
-    let branch = c.agent_read(sa, &kw).unwrap().branch.expect("a branch");
-    commit(&path, "one.txt");
-    git(&h.repo, &["merge", "-q", "--ff-only", &branch]);
-    wait_until(std::time::Duration::from_secs(10), "the flags to read it merged", || {
-        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("merged")
-    });
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-
-    let (held, by, changed, detail) = hold_now(&mut c, sa, &kw, true).unwrap();
-    assert!(held && changed, "{detail}");
-    assert_eq!(by, "crown");
-    assert_eq!(
-        detail,
-        format!(
-            "{kw}'s branch is already merged, and no merge is undone: the hold keeps the \
-             commits to come out of the merge train, which neither merges them nor asks its \
-             agent to rebase until a person returns it with t on its page (Crown mode is \
-             supervised); their delivery wakes this session"
-        )
-    );
-    // What the receipt did not offer is refused.
-    let refused = hold_now(&mut c, sa, &kw, false).unwrap_err();
-    assert!(refused.contains("Crown mode is supervised"), "{refused}");
-    assert!(flag(&mut c, w), "a supervised crown's return moved nothing");
-    commit(&path, "two.txt");
-    wait_until(std::time::Duration::from_secs(10), "the flags to read it ahead", || {
-        c.agent_read(sa, &kw).unwrap().merge_state.as_deref() == Some("ahead")
-    });
-    let view = c.agent_read(sa, &kw).unwrap();
-    let merge = view.merge.expect("a branch has a merger");
-    assert_eq!((merge.by.as_str(), merge.why.as_str()), ("person", "crown mode is supervised"));
-    match c.send(
-        Principal::Agent { session: sa },
-        Command::AgentMergeTicket { key: kw.clone(), seen: view.seen },
-    ) {
-        Response::Err { message } => {
-            assert!(message.contains("Crown mode is supervised"), "{message}")
-        }
-        other => panic!("merge_ticket under a supervised crown: {other:?}"),
-    }
-    assert!(!is_ancestor(&h.repo, &branch, "main"), "nothing merged the follow-up");
-}
-
-/// An imported ticket is owner-only (T-1577): under an autonomous crown its
+/// An imported ticket is owner-only (T-1577): under a crown its
 /// merged hold's receipt offers no `merge_ticket`, which refuses it, while
 /// the crown still returns its own hold. The person starts its agent; the
 /// first commit lands; the crown holds; the follow-up reads the person as
@@ -1119,7 +1023,6 @@ fn an_owner_only_ticket_s_merged_hold_offers_no_merge_and_still_returns() {
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
     std::thread::sleep(std::time::Duration::from_millis(500));
     h.one_turn(&mut c, sa);
-    assert!(c.board().crown_mode.merges(), "the crown is autonomous");
     // The person starts it, at the keyboard: an imported ticket's own road.
     match c.request(Command::SpawnSession {
         ticket: w,

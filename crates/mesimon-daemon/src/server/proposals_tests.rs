@@ -544,22 +544,6 @@ fn a_reject_writes_nothing_and_tells_the_crown() {
     );
 }
 
-/// E32: supervised and autonomous are the same here: no mode applies one.
-#[test]
-fn crown_mode_changes_nothing_about_a_proposal_e32() {
-    for mode in
-        [mesimon_core::board::CrownMode::Supervised, mesimon_core::board::CrownMode::Autonomous]
-    {
-        let mut b = bed();
-        b.d.board.crown_mode = mode;
-        let before = columns_file(&b);
-        let r = b.propose(qa());
-        assert_eq!(r["status"], "opened", "{r}");
-        assert_eq!(columns_file(&b), before);
-        assert!(b.d.board.column("QA").is_none());
-    }
-}
-
 /// R7, E5: a board directory swapped for a symlink refuses the doc's write
 /// through `DocDir`, and nothing lands outside it.
 #[test]
@@ -1823,13 +1807,11 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
     assert!(board_doc(&b3).is_none(), "CROWN.md must not be written when preflight refuses drift");
     assert_eq!(columns_file(&b3), drifted_cols, "on-disk columns.toml must be preserved untouched");
 
-    // (d) Crown writes `.mesimon/board/columns.toml` (`crown_mode = autonomous`, `crown_budget = 7`),
+    // (d) Crown writes `.mesimon/board/columns.toml` (`crown_budget = 7`),
     // then calls `propose_change`: neither `propose_change` nor sheet/diff reads ever adopt it!
     let mut b4 = bed();
-    let orig_mode4 = b4.d.board.crown_mode;
     let orig_budget4 = b4.d.board.crown_budget;
     let mut planted = b4.d.board.clone();
-    planted.crown_mode = mesimon_core::board::CrownMode::Autonomous;
     planted.crown_budget = 7;
     store::save_columns(&b4.d.paths, &planted).unwrap();
 
@@ -1839,7 +1821,6 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         None,
     );
     err(&stale_propose, "setup changed since it was read");
-    assert_eq!(b4.d.board.crown_mode, orig_mode4, "propose_change must never adopt columns.toml");
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
 
     let id4 = b4.propose(json!([
@@ -1849,7 +1830,6 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(b4.d.board.crown_mode, orig_mode4);
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
     let (rev4, sheet4, _) = sheet_of(&mut b4, &id4);
     let _ =
@@ -1863,10 +1843,6 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
             0,
         )
         .unwrap();
-    assert_eq!(
-        b4.d.board.crown_mode, orig_mode4,
-        "sheet and diff reads must never adopt columns.toml"
-    );
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
 
     let apply4 = val(b4.d.apply_proposal_as(
@@ -1882,7 +1858,6 @@ fn held_at_review_applies_open_doc_while_columns_toml_drift_refuses_in_preflight
         Uuid::new_v4(),
     ));
     err(&apply4, "columns.toml changed on disk since this daemon started");
-    assert_eq!(b4.d.board.crown_mode, orig_mode4);
     assert_eq!(b4.d.board.crown_budget, orig_budget4);
     assert!(board_doc(&b4).is_none());
 }

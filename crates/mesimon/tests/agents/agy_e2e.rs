@@ -12,8 +12,8 @@ use std::process::{Command as Proc, Stdio};
 use std::time::Duration;
 
 use mesimon_core::board::{
-    AgentProvider, AgyMode, Confidence, CrownMode, Reason, SessionKind, SessionRecord,
-    SessionState, StopReason, UnknownReason, WorkspaceStrategy,
+    AgentProvider, AgyMode, Confidence, Reason, SessionKind, SessionRecord, SessionState,
+    StopReason, UnknownReason, WorkspaceStrategy,
 };
 use mesimon_core::command::{Command, Deliver, PendingAction, Response};
 use mesimon_core::mesophon::{
@@ -2703,10 +2703,6 @@ fn crown_wake_held_through_a_turn_and_plan_clears_on_one_delivery() {
     let mut phone = TestPhone::pair(&mut c, port);
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown = ticket(&mut c, "Coordinate");
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let Response::Spawned { id, .. } = start(&mut c, crown, true) else { panic!("start crown") };
@@ -2780,10 +2776,6 @@ fn agy_crown_keeps_an_unconfirmed_delivery_across_restart() {
     agy_board(&mut c);
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown = ticket(&mut c, "Coordinate");
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let Response::Spawned { id, .. } = start(&mut c, crown, true) else {
@@ -2868,10 +2860,6 @@ fn an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes() {
     agy_board(&mut c);
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown = ticket(&mut c, "Coordinate");
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let Response::Spawned { id, .. } = start(&mut c, crown, true) else {
@@ -2936,11 +2924,7 @@ fn an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes() {
 fn start_review_crown(bed: &Bed) -> (TestClient, ulid::Ulid, uuid::Uuid) {
     let mut c = bed.h.client("agy-crown-review");
     agy_board(&mut c);
-    for cmd in [
-        Command::SetMcpTools { on: true },
-        Command::SetCrownMode { mode: CrownMode::Autonomous },
-        Command::SetCrownBudget { budget: 2 },
-    ] {
+    for cmd in [Command::SetMcpTools { on: true }, Command::SetCrownBudget { budget: 2 }] {
         assert!(matches!(c.request(cmd), Response::Ok));
     }
     let crown = ticket(&mut c, "Coordinate");
@@ -3389,10 +3373,6 @@ fn clear_ask(sleeping: bool) {
     agy_board(&mut c);
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown = ticket(&mut c, "Coordinate");
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let Response::Spawned { id: crown_seat, .. } = start(&mut c, crown, true) else {
@@ -3471,10 +3451,6 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
     let mut c = TestClient::connect(&bed.h.paths.orch_sock());
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown = ticket(&mut c, "Coordinate");
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let crown = c.spawn_claude(crown);
@@ -3552,10 +3528,6 @@ fn a_crown_ask_is_handed_by_agys_words_and_taken_when_its_turn_ends() {
 fn idle_agy_worker(bed: &Bed, c: &mut TestClient) -> (uuid::Uuid, uuid::Uuid, String) {
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown = ticket(c, "Coordinate");
     assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
     let crown = c.spawn_claude(crown);
@@ -3681,19 +3653,15 @@ fn a_crown_ask_agy_never_ran_wakes_the_crown_unconfirmed() {
     assert_eq!(owed(), 1, "owed once");
 }
 
-/// T-1235: an autonomous crown answers an agy worker's `ask_question` stops
+/// T-1235: a crown answers an agy worker's `ask_question` stops
 /// (single and multi-select/write-in batch) via `get_ticket` + `answer_agent`,
 /// and is refused on a permission stop, which stays the person's alone.
 #[test]
-fn an_autonomous_crown_answers_agy_questions_and_never_approvals() {
+fn a_crown_answers_agy_questions_and_never_approvals() {
     let Some(bed) = Bed::boot("agy-crown", true) else { return };
     let mut c = TestClient::connect(&bed.h.paths.orch_sock());
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
 
     let crown_t = ticket(&mut c, "Coordinate the work");
     assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
@@ -3965,10 +3933,6 @@ fn an_autonomous_crown_answers_agy_questions_and_never_approvals() {
 fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes() {
     let Some(bed) = Bed::boot("agy-crown-rich-plan", true) else { return };
     let mut c = bed.h.client("agy-crown-rich-plan");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     let crown_t = ticket(&mut c, "Crown coordinator");
     assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
     let Response::Spawned { id: crown_session, .. } = c.request(Command::SpawnSession {
@@ -4056,25 +4020,6 @@ fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes
         },
     );
     err_containing(ask_refused, "accept_plan");
-
-    // Supervised mode refuses crown plan actions while preserving authorization boundaries.
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    let sup_err = c.send(
-        crown.clone(),
-        Command::AgentAcceptPlan {
-            key: worker_key.clone(),
-            seen: view.seen.clone(),
-            request: req1.clone(),
-        },
-    );
-    err_containing(sup_err, "Crown mode is supervised");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
 
     // 1. Request changes (`accept_plan(change=...)` -> `AgentRevisePlan`).
     let revise = c.send(

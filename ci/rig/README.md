@@ -106,7 +106,7 @@ title and emits a completed turn before it is linked: merely queueing a
 message to a stub stuck at startup is not delivery. Both daemons, their private
 tmux servers and fixture directories belong to the cleanup supervisor.
 
-`boardlink_e2e` also covers authorization, supervised holding, queue acknowledgement,
+`boardlink_e2e` also covers authorization, holds on crown changes, queue acknowledgement,
 missing crowns and unlinking with two real daemons and stub sessions. These
 checks exercise transport and the rig's verdicts; a live `--only X` run is
 still needed to measure the model's choices on a particular build.

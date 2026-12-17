@@ -10,8 +10,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use mesimon_core::board::{
-    AgentProvider, Board, Column, CrownMode, MergeInto, SessionKind, SessionRecord, Ticket,
-    KEY_PREFIX,
+    AgentProvider, Board, Column, MergeInto, SessionKind, SessionRecord, Ticket, KEY_PREFIX,
 };
 use mesimon_core::command::Notice;
 use mesimon_core::prompts::PromptSet;
@@ -186,26 +185,10 @@ struct ColumnsFile {
     /// that same number, and the count it caps is in `sessions.json`.
     #[serde(default = "default_crown_budget")]
     crown_budget: u8,
-    /// The crown's mode (`Board::crown_mode`, T-610). Absent means
-    /// autonomous — every file before the field, whatever its old
-    /// `crown_sends` and `crown_answers` said, which are ignored on read and
-    /// gone on the next write: the author's call for every board. Written
-    /// either way. No bump: an older build that drops it reads no
-    /// `crown_sends`, which is off, and the `crown_answers` below.
-    #[serde(default)]
-    crown_mode: CrownMode,
-    /// Written for an older build alone, never read: `crown_answers =
-    /// false` while the mode is supervised. An older build reads an absent
-    /// `crown_answers` as ON (T-582), so without it a downgrade would hand
-    /// the crown the answers a person took away — the `mcp_tools` doctrine
-    /// on `COLUMNS_SCHEMA`: a consent flag may not be lost by a downgrade.
-    #[serde(
-        rename = "crown_answers",
-        default,
-        skip_deserializing,
-        skip_serializing_if = "Option::is_none"
-    )]
-    legacy_crown_answers: Option<bool>,
+    // Read only to retire the old key. Its absence gives an older writer
+    // the same default authority, without changing the schema.
+    #[serde(default, rename = "crown_mode", skip_serializing)]
+    legacy_crown: Option<String>,
     /// Where the board's worktree branches land (`Board::merge_into`,
     /// T-810). Absent means main, every file before the field; written
     /// either way. No bump: a build before it reads every board's forge,
@@ -676,17 +659,25 @@ fn readd_missing_columns(board: &mut Board) {
     }
 }
 
+enum ColumnsMigration {
+    SeedTemplate,
+    RetireCrownSetting,
+}
+
 /// Load `columns.toml`. Returns the board skeleton, whether writes to that
 /// file are barred, whether the on-disk state was lost (so `next_key` must
-/// be recovered from the ticket directories), and whether a migration
-/// changed the board (so the caller writes it back at the new stamp).
-fn load_columns(cols_path: &Path, notices: &mut Vec<Notice>) -> (Board, bool, bool, bool) {
+/// be recovered from the ticket directories), and which migration, if any,
+/// needs a write on this load.
+fn load_columns(
+    cols_path: &Path,
+    notices: &mut Vec<Notice>,
+) -> (Board, bool, bool, Option<ColumnsMigration>) {
     let defaults = || Board::with_default_columns();
     if !cols_path.is_file() {
         // A fresh repo; the caller writes it out. Its person meets Setup
         // first (T-816); a quarantined board below does not.
         let fresh = Board { setup_pending: true, ..defaults() };
-        return (fresh, false, false, false);
+        return (fresh, false, false, None);
     }
     let text = match std::fs::read_to_string(cols_path) {
         Ok(t) => t,
@@ -700,7 +691,7 @@ fn load_columns(cols_path: &Path, notices: &mut Vec<Notice>) -> (Board, bool, bo
                 .with_path(cols_path.display())
                 .with_detail(e.to_string()),
             );
-            return (defaults(), true, true, false);
+            return (defaults(), true, true, None);
         }
     };
 
@@ -717,23 +708,36 @@ fn load_columns(cols_path: &Path, notices: &mut Vec<Notice>) -> (Board, bool, bo
                 match verdict(found as u32, COLUMNS_SCHEMA_BLOCKED_TAGS) {
                     Verdict::Newer(n) => {
                         notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_BLOCKED_TAGS));
-                        return (defaults(), true, true, false);
+                        return (defaults(), true, true, None);
                     }
                     Verdict::Load => match v.try_into::<ColumnsFile>() {
                         Ok(cf) => {
+                            let upgrade = cf.legacy_crown.as_deref() == Some("supervised");
+                            let retire = cf.legacy_crown.is_some();
+                            if upgrade {
+                                notices.push(Notice::new(
+                                    mesimon_core::command::CROWN_UPGRADE,
+                                    mesimon_core::command::CROWN_UPGRADE_TEXT,
+                                ));
+                            }
                             let mut b = board_of(cf);
                             // v3 → v4 (T-117): the template columns get the
                             // rules they had as literals, once, on the way
                             // to the new stamp.
-                            let mut migrated = false;
+                            let mut migration = None;
                             if found < 4 {
-                                migrated = b.seed_template_settings();
+                                if b.seed_template_settings() {
+                                    migration = Some(ColumnsMigration::SeedTemplate);
+                                }
                                 // Migration restores historical rules, never a new destructive opt-in.
                                 for column in &mut b.columns {
                                     column.settings.free_worktree = false;
                                 }
                             }
-                            return (b, false, false, migrated);
+                            if retire {
+                                migration = Some(ColumnsMigration::RetireCrownSetting);
+                            }
+                            return (b, false, false, migration);
                         }
                         Err(e) => Some(e.to_string()),
                     },
@@ -746,7 +750,7 @@ fn load_columns(cols_path: &Path, notices: &mut Vec<Notice>) -> (Board, bool, bo
     let moved = quarantine(cols_path);
     let barred = moved.is_none(); // could not move it: never write over it
     notices.push(quarantine_notice(cols_path, moved.as_deref(), detail));
-    (defaults(), barred, true, false)
+    (defaults(), barred, true, None)
 }
 
 /// Load one `ticket.toml`. `None` excludes just that ticket from the board
@@ -853,7 +857,7 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     let mut notices = Vec::new();
     let cols_path = paths.board_dir.join("board/columns.toml");
     let fresh = !cols_path.is_file();
-    let (mut board, columns_write_barred, columns_lost, migrated) =
+    let (mut board, mut columns_write_barred, columns_lost, migration) =
         load_columns(&cols_path, &mut notices);
 
     let tickets_dir = tickets_dir(paths);
@@ -896,8 +900,22 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     let seeded = seed_tags && !columns_write_barred && board.seed_starter_tags();
     // Write the defaults out only when the path is actually free: a fresh
     // repo, or a quarantine that succeeded in moving the bad file aside.
-    if (fresh || columns_lost || seeded || migrated) && !columns_write_barred {
-        save_columns(paths, &board)?;
+    if (fresh || columns_lost || seeded || migration.is_some()) && !columns_write_barred {
+        if let Err(error) = save_columns(paths, &board) {
+            if !matches!(migration, Some(ColumnsMigration::RetireCrownSetting)) {
+                return Err(error);
+            }
+            // Keep the old file intact for retry. The notice is owed again on restart.
+            columns_write_barred = true;
+            notices.push(
+                Notice::new(
+                    "columns_barred",
+                    "Could not save the board upgrade. Restart to retry.",
+                )
+                .with_path(cols_path.display())
+                .with_detail(error.to_string()),
+            );
+        }
     }
 
     let (mut sessions, sessions_write_barred) = load_sessions(&paths.sessions_file(), &mut notices);
@@ -961,8 +979,7 @@ pub struct ColumnsScalars {
     pub tiers: Vec<mesimon_core::tier::Tier>,
     /// `Board::crown_budget` (T-412).
     pub crown_budget: u8,
-    /// `Board::crown_mode` (T-610).
-    pub crown_mode: CrownMode,
+    pub legacy_crown_setting: bool,
     /// `Board::merge_into` (T-810).
     pub merge_into: MergeInto,
     /// `Board::crown_archives` (T-590).
@@ -1001,7 +1018,7 @@ impl Default for ColumnsScalars {
             default_tier: None,
             tiers: Vec::new(),
             crown_budget: mesimon_core::board::DEFAULT_CROWN_BUDGET,
-            crown_mode: CrownMode::default(),
+            legacy_crown_setting: false,
             merge_into: MergeInto::default(),
             crown_archives: false,
             crown_watches: true,
@@ -1035,7 +1052,6 @@ fn board_of(cf: ColumnsFile) -> Board {
         next_key: cf.next_key,
         agent_provider: cf.agent_provider,
         crown_budget: cf.crown_budget,
-        crown_mode: cf.crown_mode,
         merge_into: cf.merge_into,
         crown_archives: cf.crown_archives,
         crown_watches: cf.crown_watches,
@@ -1211,7 +1227,7 @@ pub fn read_columns_scalars(paths: &Paths) -> ColumnsScalars {
         default_tier: cf.default_tier,
         tiers: cf.tiers,
         crown_budget: cf.crown_budget,
-        crown_mode: cf.crown_mode,
+        legacy_crown_setting: cf.legacy_crown.is_some(),
         merge_into: cf.merge_into,
         crown_archives: cf.crown_archives,
         crown_watches: cf.crown_watches,
@@ -1336,8 +1352,7 @@ fn columns_text(board: &Board) -> Result<String> {
         next_key: board.next_key,
         agent_provider: board.agent_provider,
         crown_budget: board.crown_budget,
-        crown_mode: board.crown_mode,
-        legacy_crown_answers: (!board.crown_mode.answers()).then_some(false),
+        legacy_crown: None,
         merge_into: board.merge_into.clone(),
         crown_archives: board.crown_archives,
         crown_watches: board.crown_watches,
@@ -1920,13 +1935,11 @@ pub(crate) mod tests {
             color: Some(3),
             proposal: None,
         });
-        b.crown_mode = CrownMode::Supervised;
         b.next_key = 41;
         save_columns(&paths, &b).unwrap();
         let read = read_structure(&dir).expect("a board");
         assert_eq!(read.columns, b.columns);
         assert_eq!(read.tags, b.tags);
-        assert_eq!(read.crown_mode, CrownMode::Supervised);
         assert!(read.tickets.is_empty(), "no ticket file is opened");
 
         let name = mesimon_core::boardlink::board_name(&dir.to_string_lossy());
@@ -2120,38 +2133,55 @@ pub(crate) mod tests {
         cleanup(&dir, &paths);
     }
 
-    /// T-610: a `columns.toml` from before the mode comes up autonomous in
-    /// the daemon and in doctor alike, whatever its two old switches said;
-    /// a supervised mode survives a save, and leaves `crown_answers = false`
-    /// behind for an older build, which would read the key's absence as on.
     #[test]
-    fn crown_mode_is_autonomous_unless_the_file_says_supervised() {
-        let (dir, paths) = scratch("crownmode");
-        let cols = dir.join(".mesimon/board/columns.toml");
-        write(
-            &cols,
-            &format!(
-                "schema_version = {COLUMNS_SCHEMA}\nnext_key = 2\ncrown_sends = false\n\
-                 crown_answers = false\ncrown_budget = 5\n\n\
-                 [[columns]]\nname = \"TODO\"\norder = \"a0\"\n"
-            ),
-        );
-        assert_eq!(read_columns_scalars(&paths).crown_mode, CrownMode::Autonomous, "doctor");
-        let l = load(&paths).unwrap();
-        assert_eq!(l.board.crown_mode, CrownMode::Autonomous, "the old switches are ignored");
-        assert_eq!(l.board.crown_budget, 5, "the scalar beside them survives");
-        save_columns(&paths, &l.board).unwrap();
-        let text = std::fs::read_to_string(&cols).unwrap();
-        assert!(text.contains("crown_mode = \"autonomous\""), "{text}");
-        assert!(!text.contains("crown_sends") && !text.contains("crown_answers"), "{text}");
-        let mut supervised = l.board;
-        supervised.crown_mode = CrownMode::Supervised;
-        save_columns(&paths, &supervised).unwrap();
-        let text = std::fs::read_to_string(&cols).unwrap();
-        assert!(text.contains("crown_mode = \"supervised\""), "{text}");
-        assert!(text.contains("crown_answers = false"), "for an older build: {text}");
-        assert_eq!(load(&paths).unwrap().board.crown_mode, CrownMode::Supervised, "kept");
-        assert_eq!(read_columns_scalars(&paths).crown_mode, CrownMode::Supervised);
+    fn retiring_a_legacy_setting_keeps_the_crown_and_warns_once() {
+        let (dir, paths) = scratch("legacy-crown");
+        let cols = columns_file(&paths);
+        for (old, warn) in [("supervised", true), ("autonomous", false)] {
+            let crown = ulid::Ulid(7);
+            let input = format!("schema_version = {COLUMNS_SCHEMA}\nnext_key = 2\ncrown = \"{crown}\"\ncrown_mode = \"{old}\"\ncrown_answers = false\ncrown_budget = 5\n[[columns]]\nname = \"TODO\"\norder = \"a0\"\n");
+            write(&cols, &input);
+            assert!(read_columns_scalars(&paths).legacy_crown_setting);
+            assert_eq!(std::fs::read_to_string(&cols).unwrap(), input, "doctor is read-only");
+            let first = load_with(&paths, false).unwrap();
+            assert_eq!(first.board.crown, Some(crown));
+            assert_eq!(first.board.crown_budget, 5);
+            assert_eq!(
+                first
+                    .notices
+                    .iter()
+                    .filter(|n| n.kind == mesimon_core::command::CROWN_UPGRADE)
+                    .count(),
+                usize::from(warn)
+            );
+            let text = std::fs::read_to_string(&cols).unwrap();
+            assert!(!text.contains("crown_mode") && !text.contains("crown_answers"));
+            assert!(text.contains(&format!("schema_version = {COLUMNS_SCHEMA}")));
+            let second = load_with(&paths, false).unwrap();
+            assert!(second.notices.is_empty());
+            assert_eq!(second.board.crown, Some(crown));
+            assert_eq!(std::fs::read_to_string(&cols).unwrap(), text);
+        }
+        cleanup(&dir, &paths);
+    }
+
+    #[test]
+    fn an_unwritable_upgrade_warns_again_after_restart() {
+        let (dir, paths) = scratch("legacy-retry");
+        let cols = columns_file(&paths);
+        let input = "next_key = 2\ncrown_mode = \"supervised\"\n[[columns]]\nname = \"TODO\"\norder = \"a0\"\n";
+        write(&cols, input);
+        // Occupy the atomic writer's temporary path even under a privileged test runner.
+        let tmp = cols.with_extension("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let first = load_with(&paths, false).unwrap();
+        std::fs::remove_dir(tmp).unwrap();
+        assert!(first.columns_write_barred);
+        assert_eq!(std::fs::read_to_string(&cols).unwrap(), input);
+        for loaded in [first, load_with(&paths, false).unwrap()] {
+            assert!(loaded.notices.iter().any(|n| n.kind == mesimon_core::command::CROWN_UPGRADE));
+        }
+        assert!(load_with(&paths, false).unwrap().notices.is_empty());
         cleanup(&dir, &paths);
     }
 
@@ -2192,14 +2222,14 @@ pub(crate) mod tests {
         write(
             &cols,
             &format!(
-                "schema_version = {COLUMNS_SCHEMA}\nnext_key = 2\ncrown_mode = \"supervised\"\n\n\
+                "schema_version = {COLUMNS_SCHEMA}\nnext_key = 2\ncrown_budget = 5\n\n\
                  [[columns]]\nname = \"TODO\"\norder = \"a0\"\n"
             ),
         );
         assert!(!read_columns_scalars(&paths).crown_archives, "doctor reads it off");
         let l = load(&paths).unwrap();
         assert!(!l.board.crown_archives, "an older file leaves archiving to a person");
-        assert_eq!(l.board.crown_mode, CrownMode::Supervised, "the scalar beside it survives");
+        assert_eq!(l.board.crown_budget, 5);
         let mut on = l.board;
         on.crown_archives = true;
         save_columns(&paths, &on).unwrap();
@@ -3836,8 +3866,7 @@ order = "a0"
             next_key: 3,
             agent_provider: AgentProvider::Codex,
             crown_budget: 5,
-            crown_mode: CrownMode::Supervised,
-            legacy_crown_answers: Some(false),
+            legacy_crown: None,
             merge_into: MergeInto::PullRequests,
             crown_archives: true,
             crown_watches: true,
@@ -3958,11 +3987,6 @@ order = "a0"
         assert!(text.find("default_tier").unwrap() < text.find("[[columns]]").unwrap());
         assert!(text.contains("[[tiers]]") && text.contains("effort = \"xhigh\""), "{text}");
         assert_eq!(back.crown_budget, 5);
-        // T-610: the crown's mode is a scalar before the tables, and so is
-        // the `crown_answers` an older build reads beside it.
-        assert_eq!(back.crown_mode, CrownMode::Supervised, "{text}");
-        assert!(text.find("crown_mode").unwrap() < text.find("[[columns]]").unwrap());
-        assert!(text.find("crown_answers").unwrap() < text.find("[[columns]]").unwrap());
         // T-590: and so is the crown's archive switch.
         assert!(back.crown_archives, "{text}");
         assert!(text.find("crown_archives").unwrap() < text.find("[[columns]]").unwrap());

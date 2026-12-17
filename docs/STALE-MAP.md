@@ -63759,3 +63759,28 @@ e2e files on both roads, and the phone state tests.
 - Owed after merge: the full workspace suite (`command.rs`, `server.rs`).
 - CHANGELOG line owed at release: "The ticket page's ask field holds only your words; words queued
   by a linked board or the crown show as the corner's count until they arrive."
+
+## The crown stays on when supervised crown mode goes away (T-1875, 2026-12-17)
+
+The person retired the choice in Settings and chose to keep the crown on upgrade.
+A crown can send to workers it started or watches, receive linked boards' words,
+answer questions and accept plans for workers it started, and merge eligible branches.
+Only the person crowns or takes the crown back. A watch grants no answers. Tickets
+whose words came from outside still say `merge.by: person`. The train, ownership of
+per-ticket holds, spawn budget and authorization checks are unchanged.
+
+A valid `columns.toml` with `crown_mode = "supervised"` triggers a wrapped notice
+and a `crown_upgrade` activity entry. The crown may already be acting when the
+person reads it. Loading removes both old keys. An older writer reads the absent
+key as autonomous, so a new schema would have barred a compatible reader.
+If the write fails, the file stays intact, further column writes are barred and
+the notice recurs on restart. Doctor only reports the ignored setting.
+
+A restart never persisted crown or linked-board asks in `queue.json`, so there
+is nothing to replay or leave on a card. Questions and plans can wake the crown
+on restart as usual. The rules digest tells a standing crown the new rules.
+The `held_for_person` road survives, including replies from older boards. Personal
+seats without a watch, exhausted budgets, occupied shared checkouts, question and
+delivery review holds, ending a watch and changing crown still leave words for
+`^y send ∙ ^u drop`. CU1 starts from the old file and tests delivery and a crown
+merge on the rig's fixture branch.

@@ -140,8 +140,7 @@ impl Daemon {
     /// cannot be written refuses with nothing changed and nothing told
     /// (round 1, B5). What it turned off is then off for what already
     /// stands, as each row's own switch does it, and what it turned on
-    /// reaches what stands too (B2): a crown no longer sending holds its
-    /// waiting asks, watches off ends every watch, a column that now frees
+    /// reaches what stands too (B2): watches off ends every watch, a column that now frees
     /// trees queues those standing in it, and a new merge target reads the
     /// forge afresh.
     pub(super) fn commit_structure(&mut self, next: Board) -> Response {
@@ -164,9 +163,6 @@ impl Daemon {
         self.crown_docs.set_proposes(self.board.crown_proposes);
         if proposes_changed {
             self.crown_rules.forget(None);
-        }
-        if fx.sends_held {
-            self.hold_crown_sends();
         }
         if fx.watches_off && !self.crown_watched.is_empty() {
             for id in std::mem::take(&mut self.crown_watched) {
@@ -264,7 +260,7 @@ mod tests {
     }
 
     /// A daemon with one worktree ticket in DONE, its tree attached, DONE
-    /// not freeing trees, an autonomous crown's ask sending and its ticket
+    /// not freeing trees, a crown's ask sending and its ticket
     /// watched.
     fn bed(dir: &std::path::Path) -> (Daemon, ulid::Ulid, std::sync::mpsc::Receiver<Msg>) {
         let (mut d, _, rx) = super::super::queued_person_push_tests::daemon(dir);
@@ -293,8 +289,12 @@ mod tests {
         d.board.column_mut("DONE").unwrap().settings.free_worktree = false;
         d.place_ticket(id, "DONE", Position::Top, &Principal::Local, None, "test").unwrap();
         d.column_evictions.clear();
-        d.board.crown_mode = CrownMode::Autonomous;
         d.board.crown_watches = true;
+        // The fixture's original queue and seat have a synthetic ticket.
+        // The watch must cover the very seat whose permission it grants.
+        d.board.sessions[0].ticket = id;
+        d.queued[0].ticket = id;
+        d.queued[0].by = Some(ulid::Ulid::new());
         d.queued[0].sends = true;
         d.crown_watched.insert(id);
         (d, id, rx)
@@ -313,12 +313,10 @@ mod tests {
         )
     }
 
-    /// The source: the same four columns, DONE freeing trees, a supervised
-    /// crown that watches nothing.
-    fn supervised() -> Board {
+    /// Same four columns, DONE freeing trees, watches disabled.
+    fn without_watches() -> Board {
         let mut b = Board::with_default_columns();
         b.column_mut("DONE").unwrap().settings.free_worktree = true;
-        b.crown_mode = CrownMode::Supervised;
         b.crown_watches = false;
         b
     }
@@ -330,12 +328,11 @@ mod tests {
     fn an_import_revokes_what_it_turns_off_and_frees_what_it_turns_on() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, id, _rx) = bed(dir.path());
-        let src = source(dir.path(), &supervised());
+        let src = source(dir.path(), &without_watches());
         let (digest, got) = read(&d, &src);
         let r = d.import_board(Parts::default(), &digest, got);
         assert!(matches!(r, Response::Ok), "{r:?}");
-        assert_eq!(d.board.crown_mode, CrownMode::Supervised);
-        assert!(!d.queued[0].sends, "a supervised crown's asks wait for the person");
+        assert!(d.queued[0].held_for_person(), "ending a watch holds a person's agent's asks");
         assert!(d.crown_watched.is_empty(), "watches off ends every watch");
         assert!(d.column_evictions.contains_key(&id), "DONE now frees the tree standing there");
     }
@@ -347,7 +344,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _id, _rx) = bed(dir.path());
-        let src = source(dir.path(), &supervised());
+        let src = source(dir.path(), &without_watches());
         let board_dir = d.paths.board_dir.join("board");
         let before = d.board.columns.clone();
         std::fs::set_permissions(&board_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -356,7 +353,6 @@ mod tests {
         std::fs::set_permissions(&board_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(r, Response::Err { .. }), "{r:?}");
         assert_eq!(d.board.columns, before);
-        assert_eq!(d.board.crown_mode, CrownMode::Autonomous);
         assert!(d.queued[0].sends, "nothing revoked for a change that did not happen");
     }
 
@@ -367,14 +363,13 @@ mod tests {
     fn a_source_changed_since_it_was_shown_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _id, _rx) = bed(dir.path());
-        let mut b = supervised();
+        let mut b = without_watches();
         let src = source(dir.path(), &b);
         let (shown, _) = read(&d, &src);
         b.next_key = 900;
         source(dir.path(), &b);
         let (now, _) = read(&d, &src);
         assert_eq!(shown, now, "a ticket filed over there changes nothing here");
-        b.crown_mode = CrownMode::Autonomous;
         b.crown_cost = true;
         source(dir.path(), &b);
         let (_, got) = read(&d, &src);
@@ -412,7 +407,7 @@ mod tests {
         d.board.column_mut("TODO").unwrap().settings.agent_tools =
             mesimon_core::board::AgentTools::Read;
         let before = d.board.columns.clone();
-        let mut b = supervised();
+        let mut b = without_watches();
         b.column_mut("TODO").unwrap().settings.agent_tools = mesimon_core::board::AgentTools::Off;
         let src = source(dir.path(), &b);
         let (digest, got) = read(&d, &src);
@@ -421,7 +416,6 @@ mod tests {
         let r = setup_like(&mut d, like, got);
         assert!(matches!(r, Response::Err { .. }), "{r:?}");
         assert_eq!(d.board.columns, before, "no rule changed");
-        assert_eq!(d.board.crown_mode, CrownMode::Autonomous);
     }
 
     /// Round 2, B3: a watch the import ended stays ended across a restart:
@@ -440,7 +434,7 @@ mod tests {
         d.persist_crown();
         let before = std::fs::read_to_string(d.paths.crown_file()).unwrap();
         assert!(before.contains(&id.to_string()), "the watch is on file: {before}");
-        let src = source(dir.path(), &supervised());
+        let src = source(dir.path(), &without_watches());
         let (digest, got) = read(&d, &src);
         assert!(matches!(d.import_board(Parts::default(), &digest, got), Response::Ok));
         // The files as the reply left them.
@@ -470,7 +464,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _id, _rx) = bed(dir.path());
         d.board.merge_into = MergeInto::Branch("gone".into());
-        let mut b = supervised();
+        let mut b = without_watches();
         b.tags.push(mesimon_core::board::Tag {
             name: "P1".into(),
             group: 2,
@@ -491,7 +485,6 @@ mod tests {
         let r = d.import_board(Parts::default(), &digest, got);
         assert!(matches!(r, Response::Err { .. }), "{r:?}");
         assert_eq!(d.board.merge_into, MergeInto::Main);
-        assert_eq!(d.board.crown_mode, CrownMode::Autonomous, "nothing adopted");
         let after = std::fs::read_to_string(d.paths.board_dir.join("board/columns.toml")).unwrap();
         assert_eq!(after, file, "nothing written");
     }
@@ -502,7 +495,7 @@ mod tests {
     fn only_the_parts_switched_on_must_match_the_preview() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _id, _rx) = bed(dir.path());
-        let mut b = supervised();
+        let mut b = without_watches();
         let src = source(dir.path(), &b);
         let tags = Parts { columns: false, tags: true, settings: false };
         let (shown, _) = read_parts(&d, &src, tags);

@@ -4991,6 +4991,20 @@ fn test_the_hover_row_names_the_cursor_card() {
 }
 
 #[test]
+fn crown_upgrade_keeps_the_whole_notice_on_screen() {
+    use mesimon_core::command::{Notice, CROWN_UPGRADE, CROWN_UPGRADE_TEXT};
+    let mut app = app_graphite(fixture(false));
+    app.notices.push(Notice::new(CROWN_UPGRADE, CROWN_UPGRADE_TEXT));
+    app.notices.push(Notice::new("columns_barred", "Restart to retry."));
+    for (w, h) in [(60, 20), (80, 24), (120, 30)] {
+        let rows = render(&app, w, h);
+        let screen = rows.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+        assert!(screen.contains(CROWN_UPGRADE_TEXT), "{screen}");
+        assert!(screen.contains("Restart to retry."), "{screen}");
+    }
+}
+
+#[test]
 fn golden_board_tags_120() {
     // At rest a tag is one lowercase letter in its own tint — the minimal
     // indication (D18/D31b). T-5 wears four, so its run caps at `+1`.

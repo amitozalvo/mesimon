@@ -100,8 +100,6 @@ pub fn full() -> Vec<W> {
         W::PastBoundary,
         W::ClockBack,
         W::ElapseUndoWindow,
-        W::CrownSupervised,
-        W::CrownAutonomous,
         W::CrownUnwatches,
         W::CrownWatches,
         W::CrownLosesTools,
@@ -391,7 +389,6 @@ fn facts(w: &World) -> String {
             for (off, name) in [
                 (!w.crown_identified, "no conversation address"),
                 (!t.live, "parked"),
-                (!t.autonomous, "supervised"),
                 (!t.watches && !t.started, "not watching"),
                 (!t.tools, "no tools"),
                 (!t.spawned, "adopted"),

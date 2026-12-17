@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use mesimon_core::board::{AgentTools, Board, CrownMode, MergeInto, Template, WorkspaceStrategy};
+use mesimon_core::board::{AgentTools, Board, MergeInto, Template, WorkspaceStrategy};
 use mesimon_core::command::{Command, Response};
 use mesimon_core::structure::{Like, Parts};
 
@@ -144,7 +144,7 @@ fn a_folder_with_no_repository_works_in_the_shared_checkout() {
 /// another board" and Settings' Import read (T-1532).
 fn other_board(dir: &std::path::Path, columns: &[&str], tags: &[(&str, u8)]) -> String {
     let folder = dir.to_path_buf();
-    let mut text = "schema_version = 9\nnext_key = 77\ncrown_mode = \"supervised\"\n\
+    let mut text = "schema_version = 9\nnext_key = 77\n\
                     workspace = \"worktree\"\n"
         .to_string();
     for (i, name) in columns.iter().enumerate() {
@@ -210,7 +210,6 @@ fn like_another_board_and_import_copy_its_structure() {
     assert_eq!(names(&board), ["BACKLOG", "TODO", "DOING"]);
     let tags: Vec<&str> = board.tags.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tags, ["BUG", "RESEARCH"], "the starters give way");
-    assert_eq!(board.crown_mode, CrownMode::Supervised);
     assert_eq!(board.workspace, Some(WorkspaceStrategy::Worktree), "its settings over Setup's");
     assert!(
         board.columns.iter().all(|c| c.settings.agent_tools == AgentTools::Full),

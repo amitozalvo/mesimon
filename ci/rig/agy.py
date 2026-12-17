@@ -580,7 +580,6 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         ticket = self.request("create_ticket", column="TODO", title=title,
                               workspace="shared_checkout")["id"]
         if crown_tools or proposal:
-            self.request("set_crown_mode", mode="autonomous")
             self.request("crown_ticket", id=ticket)
         first_word = self.nonce if self.result["case"] == "brief" or crown_tools else "READY"
         note = (
@@ -816,7 +815,6 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
 
     def check_ask_receipt(self, worker, command_ask=None):
         self.pane = None
-        self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
         crown = self.request("create_ticket", column="TODO", title="Coordinate",
                              workspace="shared_checkout", tier="claude")["id"]
@@ -950,7 +948,6 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
         # rejects the board's answer_agent schema (answers has no items).
         clarify = self.result["case"] == "crown-wake-clarify"
         self.request("set_mcp_tools", on=clarify)
-        self.request("set_crown_mode", mode="autonomous")
         self.request("set_crown_budget", budget=2)
         title = ("Reply READY. On a later worker stop, summarize its cause in one sentence."
                  if self.result["case"] == "crown-quota" else
@@ -1779,7 +1776,6 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
     def check_person_hand(self, case):
         sys.path.insert(0, str(ROOT / "ci/rig"))
         import person_hands
-        self.request("set_crown_mode", mode="autonomous")
         ticket = self.request("create_ticket", column="TODO", title="Label review",
                               workspace="shared_checkout")["id"]
         self.request("write_note", ticket=ticket, note=None, text=person_hands.FIRST)

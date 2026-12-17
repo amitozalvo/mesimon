@@ -3,17 +3,17 @@
    TOD╭─ SETTINGS ───────────────────────────────────────────────────────────────────────────────────────────────╮   0
       │                                                                                                          │
    Dec│  Theme               Starts agents      3 at once                                                        │
-      │                      Mode               ● autonomous   ○ supervised                                      │
-   Key│  Appearance          Archives tickets   ○ off                                                            │
-      │                      Watches tickets    ● on                                                             │
-      │  Notifications       Reads context      ● on                                                             │
-      │                      Reads cost         ○ off                                                            │
-      │  Behaviour           Samples agents     ● on                                                             │
-      │                      Proposes setup     ● on                                                             │
-      │  Agents              Reaches boards     none ›                                                           │
-      │                      Playbook           none ›                                                           │
-      │▎ Crown               Starter offer      ● on                                                             │
-      │                      Learn more…        guided tour ›                                                    │
+      │                      Archives tickets   ○ off                                                            │
+   Key│  Appearance          Watches tickets    ● on                                                             │
+      │                      Reads context      ● on                                                             │
+      │  Notifications       Reads cost         ○ off                                                            │
+      │                      Samples agents     ● on                                                             │
+      │  Behaviour           Proposes setup     ● on                                                             │
+      │                      Reaches boards     none ›                                                           │
+      │  Agents              Playbook           none ›                                                           │
+      │                      Starter offer      ● on                                                             │
+      │▎ Crown               Learn more…        guided tour ›                                                    │
+      │                                                                                                          │
       │  Terminal                                                                                                │
       │                                                                                                          │
       │  Usage                                                                                                   │

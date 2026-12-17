@@ -3457,67 +3457,11 @@ impl Ticket {
     }
 }
 
-/// How far the crown acts for the person on the agents it started (T-610):
-/// one setting over what were two switches, `crown_sends` (T-550) and
-/// `crown_answers` (T-569, T-582). `Autonomous` delivers its `ask_agent`
-/// words by the queue without a person's `^y`, answers their questions and
-/// accepts their plans; `Supervised` holds every ask for `^y` and leaves
-/// every question and plan to the person. An agent a person started is the
-/// person's under either mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CrownMode {
-    #[default]
-    Autonomous,
-    Supervised,
-}
-
-impl CrownMode {
-    /// The crown's `ask_agent` words go by the queue (was `crown_sends`).
-    pub fn sends(self) -> bool {
-        self == Self::Autonomous
-    }
-
-    /// The crown answers questions and accepts plans (was `crown_answers`).
-    pub fn answers(self) -> bool {
-        self == Self::Autonomous
-    }
-
-    /// Is a session stopped in `state` the crown's to answer, under this
-    /// mode, when the crown started it (T-569, T-582)? An agent's question
-    /// or plan: a claude's, and since T-846 a codex's, whose request the
-    /// runtime carries and whose dialog the board walks with the same keys.
-    /// A secret, a form or a permission is never the crown's. The crown's
-    /// wake and the person's banner (T-678) read this one rule.
-    pub fn takes_stop(self, kind: SessionKind, state: &SessionState) -> bool {
-        self.answers()
-            && kind.is_agent()
-            && matches!(
-                state,
-                SessionState::RequiresAction { reason: Reason::Question | Reason::Plan }
-            )
-    }
-
-    /// The crown merges a worker's branch where the train will not
-    /// (`merge_ticket`, T-613); supervised keeps the merge a person's.
-    pub fn merges(self) -> bool {
-        self == Self::Autonomous
-    }
-
-    /// The setting's value in the words the row and `doctor` show.
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Autonomous => "autonomous",
-            Self::Supervised => "supervised",
-        }
-    }
-
-    pub fn toggled(self) -> Self {
-        match self {
-            Self::Autonomous => Self::Supervised,
-            Self::Supervised => Self::Autonomous,
-        }
-    }
+/// Question and plan stops that can wake the crown for its own worker.
+/// Permissions, secrets and forms always stay with the person.
+pub fn crown_takes_stop(kind: SessionKind, state: &SessionState) -> bool {
+    kind.is_agent()
+        && matches!(state, SessionState::RequiresAction { reason: Reason::Question | Reason::Plan })
 }
 
 /// Where a board's worktree branches land (T-810): one workflow per board,
@@ -3659,19 +3603,6 @@ pub struct Board {
     /// by the one-level rule on `started_by`, never by trust.
     #[serde(default = "default_crown_budget")]
     pub crown_budget: u8,
-    /// The crown's mode (T-610): under `Autonomous`, the default, its
-    /// `ask_agent` words for an agent it STARTED (`started_by`, any
-    /// crown's) go by the queue when that agent is idle instead of waiting
-    /// on a person's `^y` (T-550), `answer_agent` may answer the
-    /// `AskUserQuestion` such an agent stopped on (T-569) and `accept_plan`
-    /// its plan (T-582), and either stop wakes the crown. `Supervised`
-    /// keeps all three for the person. An agent a person started is held
-    /// for them whatever this says, and a wake on the crown's words is a
-    /// seat in `crown_budget`. The two switches it replaced
-    /// (`crown_sends`, `crown_answers`) are ignored on read: a board that
-    /// had them comes up autonomous, the author's call for every board.
-    #[serde(default)]
-    pub crown_mode: CrownMode,
     /// Where the board's worktree branches land (T-810): into main by the
     /// train and `m`, or through pull requests merged on the forge. Main by
     /// default, and the forge is read only under pull requests. Nothing
@@ -3955,7 +3886,6 @@ impl Default for Board {
             sessions: Vec::new().into(),
             agent_provider: AgentProvider::default(),
             crown_budget: DEFAULT_CROWN_BUDGET,
-            crown_mode: CrownMode::default(),
             merge_into: MergeInto::default(),
             crown_archives: false,
             crown_watches: true,
@@ -5238,7 +5168,7 @@ impl Board {
     /// either way. A parked agent is out of the count (T-541): it runs no
     /// process and spends nothing, so `sleep_agent` (or a person's `x`, or
     /// the inactivity park) frees its seat, and its wake — a person's `c`,
-    /// their send of the crown's held ask, or in autonomous mode the
+    /// their send of the crown's held ask, or the
     /// crown's own ask, which the daemon counts as a seat while it waits
     /// (T-550) — takes it back. An archived ticket's (a snooze's too) is out of the count
     /// as well (T-518), a belt now that an archive needs everything asleep.
@@ -5291,7 +5221,6 @@ impl Board {
             sessions,
             agent_provider: self.agent_provider,
             crown_budget: self.crown_budget,
-            crown_mode: self.crown_mode,
             merge_into: self.merge_into.clone(),
             crown_archives: self.crown_archives,
             crown_watches: self.crown_watches,
@@ -5506,29 +5435,6 @@ mod tests {
         );
     }
 
-    /// T-610: a board from before the mode, whatever its two old switches
-    /// said, lets the crown act; a supervised board stays supervised.
-    #[test]
-    fn crown_mode_defaults_autonomous_and_a_supervised_is_kept() {
-        assert_eq!(Board::default().crown_mode, CrownMode::Autonomous);
-        let mut wire = serde_json::to_value(Board::default()).unwrap();
-        assert_eq!(wire["crown_mode"], "autonomous");
-        wire.as_object_mut().unwrap().remove("crown_mode");
-        wire["crown_sends"] = serde_json::json!(false);
-        wire["crown_answers"] = serde_json::json!(false);
-        assert_eq!(
-            serde_json::from_value::<Board>(wire.clone()).unwrap().crown_mode,
-            CrownMode::Autonomous,
-            "the old switches are ignored"
-        );
-        wire["crown_mode"] = serde_json::json!("supervised");
-        let back = serde_json::from_value::<Board>(wire).unwrap().crown_mode;
-        assert_eq!(back, CrownMode::Supervised);
-        assert!(!back.sends() && !back.answers());
-        assert!(CrownMode::Autonomous.sends() && CrownMode::Autonomous.answers());
-        assert_eq!(back.toggled(), CrownMode::Autonomous);
-    }
-
     /// T-846: a codex's question or plan is the crown's as a claude's is;
     /// a permission, a secret or a form stays a person's for both, and a
     /// shell's stop is nobody's dialog.
@@ -5536,15 +5442,14 @@ mod tests {
     fn takes_stop_admits_a_claude_s_and_a_codex_s_question_or_plan_alone() {
         let stopped = |reason| SessionState::RequiresAction { reason };
         for kind in [SessionKind::Claude, SessionKind::Codex] {
-            assert!(CrownMode::Autonomous.takes_stop(kind, &stopped(Reason::Question)));
-            assert!(CrownMode::Autonomous.takes_stop(kind, &stopped(Reason::Plan)));
+            assert!(crown_takes_stop(kind, &stopped(Reason::Question)));
+            assert!(crown_takes_stop(kind, &stopped(Reason::Plan)));
             for reason in [Reason::Permission, Reason::Secret, Reason::Elicitation, Reason::Auth] {
-                assert!(!CrownMode::Autonomous.takes_stop(kind, &stopped(reason)), "{reason:?}");
+                assert!(!crown_takes_stop(kind, &stopped(reason)), "{reason:?}");
             }
-            assert!(!CrownMode::Supervised.takes_stop(kind, &stopped(Reason::Question)));
-            assert!(!CrownMode::Autonomous.takes_stop(kind, &SessionState::Running));
+            assert!(!crown_takes_stop(kind, &SessionState::Running));
         }
-        assert!(!CrownMode::Autonomous.takes_stop(SessionKind::Bash, &stopped(Reason::Question)));
+        assert!(!crown_takes_stop(SessionKind::Bash, &stopped(Reason::Question)));
     }
 
     /// T-810: every board merges into main unless it says pull requests.

@@ -623,7 +623,6 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
     d.board.crown = Some(t);
     store::save_columns(&d.paths, &d.board).unwrap();
     assert!(d.columns_written.is_empty(), "boot baseline starts with empty columns_written");
-    let orig_mode = d.board.crown_mode;
     let orig_budget = d.board.crown_budget;
 
     let mut phone = Phone::connect(&mut d);
@@ -645,10 +644,9 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
         panic!("{proposed:?}")
     };
 
-    // External writer (or agent) plants `crown_mode = autonomous` and `crown_budget = 9` in
+    // External writer (or agent) plants `crown_budget = 9` in
     // `.mesimon/board/columns.toml` while `columns_written` is still empty.
     let mut planted = d.board.clone();
-    planted.crown_mode = mesimon_core::board::CrownMode::Autonomous;
     planted.crown_budget = 9;
     store::save_columns(&d.paths, &planted).unwrap();
     let planted_disk =
@@ -665,7 +663,6 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
             id: None,
         },
     );
-    assert_eq!(d.board.crown_mode, orig_mode, "propose_change must not adopt disk columns.toml");
     assert_eq!(d.board.crown_budget, orig_budget);
 
     // 2. Paired phone reading the sheet and diff page never adopts `columns.toml`!
@@ -703,7 +700,6 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
         }),
     );
     assert_eq!(diff_reply["result"], "proposal_diff", "{diff_reply}");
-    assert_eq!(d.board.crown_mode, orig_mode, "paired reads must not adopt disk columns.toml");
     assert_eq!(d.board.crown_budget, orig_budget);
 
     // 3. Paired phone `apply_proposal` refuses in `preflight` until restart, writing nothing!
@@ -726,7 +722,6 @@ fn paired_phone_and_propose_never_adopt_disk_columns_toml_and_preflight_refuses_
         refused["message"].as_str().unwrap().contains("columns.toml changed on disk"),
         "{refused}"
     );
-    assert_eq!(d.board.crown_mode, orig_mode);
     assert_eq!(d.board.crown_budget, orig_budget);
     assert!(d.board.column("QA").is_none(), "no column created");
     assert!(!d.paths.board_crown_file().exists(), "CROWN.md not written when preflight refuses");

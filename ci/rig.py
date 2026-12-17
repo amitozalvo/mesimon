@@ -2236,17 +2236,12 @@ class Rig:
         # inside H1 left it on, and every later test's turn end would wait
         # on a pipeline its ticket never runs.
         self.gate_pipeline(False)
-        # The crown's asks go straight to the workers it started and it
-        # answers their questions (T-610's autonomous mode, the default);
-        # supervised, each waits on its card for a person's ^y.
-        if board.get("crown_mode", "autonomous") != "autonomous":
-            self.wire.set_crown_mode("autonomous")
         # The crown may watch a ticket a person started (T-712, W1); a board
         # from before T-732 wrote it off.
         if not board.get("crown_watches", True):
             self.wire.set_crown_watches(True)
         say(f"  tier {TIER_NAME} ({spec['model']}, effort {TIER_EFFORT}) is the board's default; "
-            f"the crown is autonomous on {CROWN_TIER_NAME} ({crown_spec['model']}, effort "
+            f"the crown runs on {CROWN_TIER_NAME} ({crown_spec['model']}, effort "
             f"{crown_spec['effort']})")
 
     def gate_pipeline(self, on):
@@ -2371,9 +2366,16 @@ class Rig:
             say(f"  filed {keys}: {test['title']}")
         # Restore a near-threshold ticket before either agent starts.
         seeded = [t for t in tests if t.get("seed_rounds")]
-        if seeded:
+        upgrade = any(t.get("legacy_crown") for t in tests)
+        if seeded or upgrade:
             self.stop_daemon()
             try:
+                if upgrade:
+                    path = os.path.join(self.paths.board_dir, "board", "columns.toml")
+                    with open(path) as f:
+                        columns = re.sub(r"(?m)^crown_(mode|answers) = .*\n", "", f.read())
+                    with open(path, "w") as f:
+                        f.write('crown_mode = "supervised"\ncrown_answers = false\n' + columns)
                 for t in seeded:
                     path = os.path.join(self.repo, ".mesimon", "board", "tickets", t["key"], "ticket.toml")
                     with open(path, "a") as f:
@@ -2688,9 +2690,20 @@ Reply with the single word ready and end your turn."""
                 test.get("blind") and want == "idle" and word_of(rec["state"]) == "sleeping")
 
         def worker_done():
+            # A hold on the upgrade fixture needs a person's send. Waiting
+            # for the worker's Stop would obscure the actual failure.
+            if test.get("legacy_crown") and any(
+                l.get("cmd") == "ask_agent" and l.get("ticket") in tickets
+                and l.get("outcome") == "held_for_person" for l in self.feed_lines[mark:]
+            ):
+                return "held"
             return all(one_done(t) for t in tickets)
 
-        if not self.wait_for("worker", worker_done, STEP_TIMEOUT, self.watch):
+        outcome = self.wait_for("worker", worker_done, STEP_TIMEOUT, self.watch)
+        if outcome == "held":
+            record["failures"].append("the worker's follow-up waited for a person's send")
+            return False
+        if not outcome:
             record["failures"].append(f"timed out waiting for {test['key']}: {until}")
             return False
         # A step the next one must follow at once (P2's person, while the

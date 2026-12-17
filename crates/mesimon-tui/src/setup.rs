@@ -993,7 +993,7 @@ mod tests {
         s.sources_rx = Some(rx);
         let mut late = crate::boards::sample_sources();
         late.remove(1);
-        late[0].board.crown_mode = mesimon_core::board::CrownMode::Supervised;
+        late[0].board.crown_budget += 1;
         tx.send(late.clone()).unwrap();
         s.tick().expect("tick");
         assert_eq!(s.sources.as_ref().map(Vec::len), Some(1), "the look landed");

@@ -590,11 +590,9 @@ it archived burns away before its column closes up. When an agent it started rep
 bolt runs the other way, from that card to the crown. **Settings › Appearance › Crown's
 actions** turns the lightning off for this machine; the card still says what was done.
 
-**Settings › Crown › Mode** is autonomous by default; supervised keeps the crown's words,
-and every question and plan, for you. Autonomous lets the crown's words go without your `^y` to an
-agent the crown started, and lets the crown answer a question, and accept a plan, that such an
-agent stops on. Its words reach that agent by the queue once the agent is idle, the card lights
-`♛ sent`, and the activity feed records the send as the agent's. Words that would wake a sleeping
+The crown can send words to an agent it started without your `^y`, answer that agent's
+questions and accept its plans. Its words reach that agent by the queue once the agent is idle. The card
+lights `♛ sent`, and the activity feed records the send as the agent's. Words that would wake a sleeping
 agent need a free seat in the crown's budget and hold it while they wait. The crown can also send
 its words `now` or `immediately`, as your Shift+Enter does with the send set to either: they reach
 a working agent at once instead of waiting for it to go idle. It cannot send them that way while
@@ -607,15 +605,14 @@ too: the crown picks one of its options and the board presses it in Codex's own 
 typed in its place and several questions at once stay yours. The card lights `♛ answered` and reads
 `answered by T-411: Okta` while the agent works on the answer (several answers are joined by `;`),
 and the activity feed records the answer as the agent's. A question or plan from a seat you own
-waits for you under either mode. Words from the crown wait for you unless a watch admits them.
+waits for you. Words from the crown wait for you unless a watch admits them.
 A permission, a secret or a form waits for you. mesimon does not read the question to decide.
 The crown is told that a question about
 secrets or credentials, spend or quota, something destructive or irreversible (deleting,
 force-pushing, publishing, sending to people), a preference its brief leaves open, or anything
 beyond the brief is yours, and that one such question in a batch makes the whole batch yours.
 If you answer first, the crown's answer is refused.
-Switching to supervised, or taking the crown back, holds whatever words had not gone yet on their
-card. Where its words are held for you, `^y` sends them at the level the crown chose and `^u`
+Taking the crown back holds unsent words on their card. Where its words are held for you, `^y` sends them at the level the crown chose and `^u`
 drops them; the ticket page's ask field is yours alone and never opens on them, and words you type
 there are yours, sent as yours even when they match the crown's. Words the board sends by itself,
 the crown's to an agent or a linked board's to the crown, show only as the count in the ticket
@@ -678,7 +675,7 @@ crown started: when it delivers, finishes a turn, raises its hand or is merged, 
 saying so is sent into the crown's session (a raised hand's with the agent's reason in quotes),
 and the watch ends at the merge. While it watches,
 words the crown leaves for that ticket's agent go to it as they go to an agent the crown
-started (under autonomous mode) instead of waiting for your `^y`; when the watch ends, words
+started instead of waiting for your `^y`; when the watch ends, words
 still waiting go back to you. The agent otherwise stays yours: its questions and plans wait for
 you. The watch also lets the crown park the agent once it is eligible to sleep. The crown is told
 that a loop that polls a ticket keeps its session busy, which holds the merge train and the
@@ -746,9 +743,8 @@ header names each linked board after the merge word, quietly. The crown here can
 the crown there with `ask_board`, naming the board: the words land on that crown's card as
 `♛ <this board>: …` and reach it as its next prompt once it is idle, wrapped in the **Board
 ask** template (Settings › Agents › Agent prompts), which names the asking board and its crown's
-ticket; where that board is supervised, they wait on the card for `^y` as the crown's asks to
-your agents do. The reply is the same tool back, said by the **Board reply** template, and it
-arrives as the asking crown's next prompt. While words go, a bolt runs from the crown's card up
+ticket. A running crown can also take the words mid-turn. The reply is the same tool back,
+said by the **Board reply** template, and it arrives as the asking crown's next prompt. While words go, a bolt runs from the crown's card up
 to the board's name in the header, which lights in the crown's colour for a few seconds with
 what happened: `sent ask to relay`, `relay asks`, `relay replied`, `replied to relay`. A board
 that is not open, has no crown, or is not linked refuses in words, the header says why, and opening or
@@ -783,9 +779,8 @@ Who merges a finished worker's branch depends on the board. The merge train land
 train is on and the ticket's column reaches a merge. Where the train will not — it is off, you
 took the ticket off it with `t`, or its column's train setting stops short of a merge — the crown
 merges it with `merge_ticket`, the same fast-forward `m` makes, and tells the worker where **Auto
-merge tells the agent after a merge** is on; the card reads `♛ merged`. Under **Crown mode**
-`supervised` the merge is yours: the crown is refused in words that name the row, and raises its
-hand to say which ticket waits for your `m`. The crown reads who merges on every worker's ticket
+merge tells the agent after a merge** is on; the card reads `♛ merged`. Tickets whose words came from outside
+are yours to merge. The crown reads who merges on every worker's ticket
 (`merge: by train, crown or person`, with the reason), and the sentence that wakes it on a
 delivery carries the word. A branch behind its base is never merged by the crown: it asks the
 worker to rebase first.
@@ -798,9 +793,8 @@ agent to rebase. The worker's delivery wakes the crown, and the crown's words st
 worker. When the review passes, the crown hands the ticket back. Handing it back merges nothing
 at once: the train lands it on its usual terms. You can hand it back yourself with `t` on its
 page, as for a ticket you took off the train. The crown never hands back a
-ticket you took off the train yourself, and under **Crown mode** `supervised` the hand-back is
-yours. A hold cannot undo a merge already made. A rebase the train asked for before the hold
-still runs, but nothing is merged after it.
+ticket you took off the train yourself. A hold cannot undo a merge already made. A rebase
+the train asked for before the hold still runs, but nothing is merged after it.
 Once that agent's branch is merged, the crown moves its ticket to DONE, so a finished worker is
 closed without asking you. Where **Crown archives tickets** is on, it may also archive the ticket,
 which reclaims the merged worktree. A column’s **Free worktree** setting can instead remove

@@ -26,8 +26,7 @@
 //! the planner's lists exactly as an unheld ticket is, behind the column's
 //! train setting, the branch's state, the agent's seat, the board's order,
 //! the train's fuse and its refused-merge memory — which a person's `t`
-//! clears and the crown's return does not. Under a supervised crown the
-//! return is a person's, as the crown's own merge is.
+//! clears and the crown's return does not.
 
 use super::*;
 
@@ -132,14 +131,6 @@ impl Daemon {
                     ),
                 };
             }
-            (false, Some(_)) if !self.board.crown_mode.merges() => {
-                return Response::Err {
-                    message: format!(
-                        "Settings → Agents → Crown mode is supervised: a person returns {key} \
-                         to the merge train, t on its page; the crown's hold stands until then"
-                    ),
-                };
-            }
             (true, None) | (false, Some(_)) => true,
         };
         if changed {
@@ -168,8 +159,7 @@ impl Daemon {
 
     /// The receipt's one sentence: what the hold now does, and what it does
     /// not — a rebase already asked runs, a pull-request board's landing is
-    /// not the hold's to decide, a supervised crown returns and merges
-    /// nothing, a returned ticket waits for the train's own gates.
+    /// not the hold's to decide, and a return waits for the train's own gates.
     fn hold_detail(
         &self,
         target: ulid::Ulid,
@@ -185,19 +175,12 @@ impl Daemon {
             ),
             Some(HoldBy::Crown) => {
                 // A merged branch's hold is for the commits to come (T-1577).
-                // The receipt promises only what this crown may do: a
-                // supervised crown neither returns nor merges, nor does any
-                // crown merge an owner-only ticket, and on a
+                // A crown cannot merge an owner-only ticket. On a
                 // pull-request board merge_ticket refuses and the hold
                 // decides no landing: a leg with no remote is the person's
                 // to merge, the rest the forge's, a follow-up maybe both.
                 let merged = self.merge_state_word(target).as_deref() == Some("merged");
-                let autonomous = self.board.crown_mode.merges();
-                let until = if autonomous {
-                    "until hold_ticket returns it"
-                } else {
-                    "until a person returns it with t on its page (Crown mode is supervised)"
-                };
+                let until = "until hold_ticket returns it";
                 let mut s = match (changed, merged, prs) {
                     (false, ..) => format!("{key} was already held by the crown; nothing changed"),
                     (true, true, false) => format!(
@@ -222,13 +205,13 @@ impl Daemon {
                     ),
                 };
                 // A ticket whose words came from outside (imported, owner
-                // only) is a person's to merge, whatever the crown's mode:
+                // only) is a person's to merge:
                 // merge_ticket refuses it, though the crown returns its hold.
                 let crown_merges = self
                     .board
                     .ticket(target)
                     .is_some_and(|t| t.effective_execution_policy().allows_automation());
-                if changed && autonomous && !prs && crown_merges {
+                if changed && !prs && crown_merges {
                     s.push_str(if merged {
                         ", and merge_ticket still merges them"
                     } else {

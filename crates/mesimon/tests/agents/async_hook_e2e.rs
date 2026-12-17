@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::common;
 use common::*;
-use mesimon_core::board::{CrownMode, SessionState, StopReason};
+use mesimon_core::board::{SessionState, StopReason};
 use mesimon_core::command::{Command, Response};
 use mesimon_core::Principal;
 use std::path::PathBuf;
@@ -66,10 +66,6 @@ impl Case {
         let crown = c.create_ticket("coordinate");
         let cs = c.spawn_claude(crown);
         assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
-        assert!(matches!(
-            c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-            Response::Ok
-        ));
         let dir = h.stub.as_ref().unwrap().parent().unwrap().to_path_buf();
         wait_until(Duration::from_secs(15), "crown stub", || dir.join("ready-T-1").exists());
         hook_send(&h.paths.hook_sock(), &cs.to_string(), "UserPromptSubmit", "{}");

@@ -495,7 +495,7 @@ fn render(resp: Response) -> Value {
             text(&body)
         }
         // The crown's ask (T-413): held on the card until a person sends it,
-        // or, where the board lets the crown send (T-550), queued to go once
+        // queued to go once
         // the agent is idle, or sent at once with `deliver` now (T-600) or
         // immediately (T-601). `road` names which; `held_because` says why a
         // send was held.

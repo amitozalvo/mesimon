@@ -6,8 +6,8 @@
 //! board to light; and the crown leaves with its ticket. The crown's one
 //! start (T-412) sits behind the board's spawn budget: a seat it started
 //! is counted while held, the cap names its holders, and a crown-started
-//! ticket can never be crowned. The crown's ask (T-413) is words HELD on
-//! another ticket's card: nothing reaches the pane until a person's send.
+//! ticket can never be crowned. The crown's ask to an unwatched agent
+//! the person started waits on its card for the person's send (T-413).
 //! The crown's sleep (T-539) parks an idle agent it started and nobody
 //! else's, so the archive that was refused over the awake seat goes through,
 //! and the park alone frees that agent's budget seat (T-541). The crown
@@ -25,8 +25,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use mesimon_core::board::{
-    Confidence, CrownMode, FailReason, MergeInto, SessionKind, SessionState, SortBy,
-    WorkspaceStrategy,
+    Confidence, FailReason, MergeInto, SessionKind, SessionState, SortBy, WorkspaceStrategy,
 };
 use mesimon_core::command::{
     AgentTicketChange, AskRoad, AskWake, Command, Deliver, PendingAction, Response, StartPrompt,
@@ -1009,7 +1008,7 @@ fn the_crown_lets_one_agent_edit_the_others() {
             assert!(!replaced);
             assert_eq!(wake, None, "B's agent has a pane: the words wake nothing");
             // T-550: a person started B's agent, so the board holds it
-            // for them whatever the crown's mode, and says so.
+            // for them and says so.
             assert!(held_for_person);
             assert_eq!(road, Some(mesimon_core::command::AskRoad::HeldForPerson));
             assert!(held_because.is_some_and(|w| w.contains("a person started")));
@@ -2310,10 +2309,6 @@ fn a_queued_ask_goes_past_an_idle_client_only_into_an_empty_box() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     let crown = c.board().sessions.iter().find(|s| s.id == sa).unwrap().sid16();
     // A launch's words left in a box go first, out of the way of what is
@@ -3815,10 +3810,8 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     wait_until(std::time::Duration::from_secs(10), "told at its Enter", || told() == said + 1);
 }
 
-/// One ticket landing is three wakes, not four (T-469, seen on T-461; T-527):
-/// the delivery, the rebase the crown itself asked for coming back as its
-/// answer, and the merge — each with what changed. The merged notice's turn
-/// is the person's; the crown is not woken for it.
+/// The crown hears delivery, the reply to its rebase request, the person's
+/// merge, and the end of the worker's verification turn.
 #[test]
 fn one_landing_wakes_the_crown_for_the_delivery_and_its_own_ask() {
     let Some(h) = Harness::boot_with_env(
@@ -3844,12 +3837,6 @@ fn one_landing_wakes_the_crown_for_the_delivery_and_its_own_ask() {
     ));
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    // A person sends the crown's ask here (step 2): supervised, so the
-    // queue does not send it first (autonomous by default since T-610).
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
 
@@ -3878,19 +3865,18 @@ fn one_landing_wakes_the_crown_for_the_delivery_and_its_own_ask() {
     let delivered = lines_with(&worker).pop().unwrap();
     assert!(
         delivered.ends_with(&format!(
-            "{worker} delivered (merge_state needs_rebase, merge: person, column {column}) ∙ \
+            "{worker} delivered (merge_state needs_rebase, merge: crown, column {column}) ∙ \
              get_ticket key={kw} for state and notes"
         )),
         "{delivered}"
     );
     h.one_turn(&mut c, sa);
 
-    // ---- 2. the crown asks for the rebase; a person sends it ----------------
+    // The crown asks the worker for the rebase.
     match c.crown_ask(sa, &kw, "mesimon-probe-82 rebase onto main", Deliver::Idle, None) {
         Response::AgentAsked { .. } => {}
         other => panic!("ask_agent: {other:?}"),
     }
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket: w, entry: None }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "the ask to reach the worker", || {
         lines_with("mesimon-probe-82").len() == 1
     });
@@ -5200,15 +5186,12 @@ fn merge_notice_across_a_restart(name: &str, after: After) {
     assert_eq!(said.iter().filter(|l| l.contains(&format!("{worker} merged"))).count(), 1);
 }
 
-/// The crown sends its own asks (T-550), where the person lets it: in
-/// supervised mode the words wait for `^y` as T-413 built them; autonomous
-/// (the default since T-610), an ask to an agent the crown STARTED goes by
-/// the queue once that agent is idle — the
+/// A worker the crown started receives the ask once idle. The
 /// feed's actor is the agent, the card lights `♛ sent`, and the turn that
 /// takes the words wakes the crown as a person's send would. An agent a
-/// person started is held whatever the mode says, words that would wake a
+/// person started is held, words that would wake a
 /// parked agent need a free budget seat and hold one while they wait, and
-/// supervising or uncrowning holds what had not gone yet.
+/// uncrowning holds what had not gone yet.
 #[test]
 fn the_crown_sends_its_asks_to_the_agents_it_started() {
     let Some(h) = Harness::boot_with_env(
@@ -5294,53 +5277,21 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
         pending_of(c, Some(t)).into_iter().find(|p| p.is_queued_ask() && !p.in_flight)
     };
 
-    // ---- supervised: held for a person, even on the crown's own worker -----
-    assert!(c.board().crown_mode.sends(), "autonomous by default");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    let (held, why) = ask(&mut c, &kw, "mesimon-probe-92 held");
-    assert!(held && why.contains("Crown mode: supervised"), "{why}");
-    assert_eq!(c.agent_read(sa, &kw).unwrap().asks_sent, Some(0));
-    let r = row(&mut c, w).expect("held on W's card");
-    assert!(!r.sends && r.by.is_some() && r.waits_on.is_empty(), "{r:?}");
-    settle();
-    assert!(!landed("mesimon-probe-92"), "held words do not go on their own");
-    // `^u` drops the crown's held words; take-back never returns them to
-    // the person's field (T-1872).
-    common::err_containing(
-        c.request(Command::TakeQueuedAsk { ticket: w }),
-        "nothing of yours queued",
-    );
-    assert!(matches!(
-        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
-        Response::Ok
-    ));
-
-    // ---- autonomous: refused to an agent, persisted, printed ----------------
-    match c.send(
-        Principal::Agent { session: sa },
-        Command::SetCrownMode { mode: CrownMode::Autonomous },
-    ) {
-        Response::Err { .. } => {}
-        other => panic!("an agent making it autonomous: {other:?}"),
-    }
-    assert!(!c.board().crown_mode.sends());
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
-    assert!(c.board().crown_mode.sends());
-    let file = std::fs::read_to_string(h.paths.board_dir.join("board/columns.toml")).unwrap();
-    assert!(file.contains("crown_mode = \"autonomous\""), "{file}");
-
-    // A person's agent waits for its person whatever the mode says.
+    // A person's agent waits for its person.
     let (held, why) = ask(&mut c, &kp, "mesimon-probe-93 for the person's");
     assert!(held && why.contains("a person started"), "{why}");
     settle();
     assert!(!landed("mesimon-probe-93"));
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: p, entry: None }), Response::Ok));
+    let r = row(&mut c, p).expect("held on the person's agent");
+    assert!(r.is_held() && r.by.is_some() && r.waits_on.is_empty(), "{r:?}");
+    common::err_containing(
+        c.request(Command::TakeQueuedAsk { ticket: p }),
+        "nothing of yours queued",
+    );
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: p, entry: Some(r.entry) }),
+        Response::Ok
+    ));
 
     // ---- a working worker takes the crown's words when its turn ends --------
     start(&mut c, ws);
@@ -5350,6 +5301,14 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     let r = row(&mut c, w).expect("queued on W's card");
     assert!(r.sends && r.by.as_deref() == Some(c.key_of(a).as_str()), "{r:?}");
     assert_eq!(r.waits_on, vec![kw.clone()], "it waits on W's own turn: {r:?}");
+    // Automatic words are counted in the corner. No personal key acts on them.
+    for command in [
+        Command::SendQueuedAsk { ticket: w, entry: Some(r.entry) },
+        Command::DropQueuedAsk { ticket: w, entry: Some(r.entry) },
+        Command::TakeQueuedAsk { ticket: w },
+    ] {
+        common::err_containing(c.request(command), "nothing of yours queued");
+    }
     // Queued words light nothing (T-1486); the card lights as they go in.
     let lit = touch_on(&mut c, w);
     assert!(!matches!(lit.as_deref(), Some("asked" | "sent")), "{lit:?}");
@@ -5548,26 +5507,8 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
     });
     h.one_turn(&mut c, ws);
 
-    // ---- supervised again, or the crown leaving, holds what had not gone ----
     start(&mut c, ws);
-    let (held, _) = ask(&mut c, &kw, "mesimon-probe-98 not now");
-    assert!(!held);
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    let r = row(&mut c, w).expect("still on the card");
-    assert!(!r.sends && r.waits_on.is_empty(), "held for the person now: {r:?}");
-    stop(&mut c, ws);
-    settle();
-    assert!(!landed("mesimon-probe-98"), "supervised, nothing more goes");
-    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: w, entry: None }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
-    start(&mut c, ws);
-    let (held, _) = ask(&mut c, &kw, "mesimon-probe-99 not now either");
+    let (held, _) = ask(&mut c, &kw, "mesimon-probe-99 before uncrowning");
     assert!(!held);
     assert!(matches!(c.request(Command::Uncrown), Response::Ok));
     assert!(!row(&mut c, w).expect("still on the card").sends, "the crown left");
@@ -5583,14 +5524,14 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
 }
 
 /// The crown's `now` (T-600): the board's own Shift+Enter "now", made on the
-/// crown's say-so. With crown sends on, the words reach a WORKING agent the
+/// crown's say-so. The words reach a working agent the
 /// crown started at once — mid-turn, by the paste on the hook set and by the
 /// stand-in engine's `fill` and an Enter on the mod pass (T-1148) — and the
 /// turn that takes them
 /// wakes the crown at its end, also when their ack outlives the in-flight
 /// window. Without `now` they wait for idle as before; `now` at a dialog is
-/// refused, as the person's send is; and with sends off the words are held
-/// for a person with the send preset to now, which `^y` delivers at once.
+/// refused, as the person's send is; an unwatched personal worker's words stay
+/// held with the send preset to now, which `^y` delivers at once.
 #[test]
 fn the_crown_sends_now_into_a_working_turn() {
     let Some(h) = Harness::boot_with_env(
@@ -5628,10 +5569,6 @@ fn the_crown_sends_now_into_a_working_turn() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "shared_checkout") {
@@ -5815,16 +5752,20 @@ fn the_crown_sends_now_into_a_working_turn() {
     assert_eq!(word(&mut c).as_deref(), Some("sent"), "the last word the board saw");
     assert!(!landed("mesimon-probe-85b"), "the refused ask sent nothing");
 
-    // ---- supervised: held for a person, the send preset to now --------------
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
+    // An unwatched personal worker holds even a mid-turn ask.
+    let w = c.create_ticket("personal worker");
+    let kw = c.key_of(w);
+    let ws = c.spawn_claude(w);
+    h.one_turn(&mut c, ws);
     start(&mut c, ws);
-    let (held, road) = road_of(ask(&mut c, "mesimon-probe-86 held now", Deliver::Now));
+    let (held, road) =
+        road_of(c.crown_ask(sa, &kw, "mesimon-probe-86 held now", Deliver::Now, None));
     assert!(held && road == AskRoad::HeldForPerson);
     feed_has("ask_agent", Some("held_for_person"));
-    let r = row(&mut c).expect("held on W's card");
+    let r = pending_of(&mut c, Some(w))
+        .into_iter()
+        .find(|p| p.is_queued_ask())
+        .expect("held on W's card");
     assert!(r.is_held() && r.deliver == Deliver::Now && !r.sends, "{r:?}");
     settle();
     assert!(!landed("mesimon-probe-86"), "held words do not go on their own");
@@ -5866,10 +5807,6 @@ fn an_ask_whose_turn_fails_settles_and_the_next_ask_goes() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "shared_checkout") {
@@ -5949,10 +5886,6 @@ impl AskWorker {
         let crown_log = h.dir.join(format!("got-{}.txt", c.key_of(a)));
         let sa = c.spawn_claude(a);
         assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-        assert!(matches!(
-            c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-            Response::Ok
-        ));
         wait_composer(&h, sa);
         h.one_turn(&mut c, sa);
         match c.crown_start(sa, &kw, "shared_checkout") {
@@ -6553,10 +6486,6 @@ fn a_crown_steer_goes_beside_its_ask_out_and_a_restart_keeps_the_ask() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "shared_checkout") {
@@ -6824,8 +6753,8 @@ const RAW_STUB: &str = "#!/bin/sh\nstty raw -echo -ixon 2>/dev/null\n\
                         exec cat >> \"$(dirname \"$0\")/got.txt\"\n";
 
 /// The crown's `immediately` (T-601): Claude Code's own send-now over the
-/// words, the third level above T-600's `now`. With crown sends on, the
-/// words reach a WORKING agent the crown started and go in by the send-now
+/// words, the third level above T-600's `now`. The
+/// words reach a working agent the crown started and go in by the send-now
 /// keys, with no Enter after them — pasted on the hook set, filled into
 /// the empty composer by the stand-in engine's `fill` on the mod pass —
 /// while the agent stays mid-turn; the turn that takes them wakes the
@@ -6869,10 +6798,6 @@ fn the_crown_sends_immediately_into_a_working_turn() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "shared_checkout") {
@@ -7248,10 +7173,6 @@ fn a_submit_only_mod_s_immediately_ask_is_kept_under_a_person() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "shared_checkout") {
@@ -7748,8 +7669,7 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
             for words in [
                 opening.as_str(),
                 "a person answers it in the pane or from Remote Control",
-                // T-569: the crown's own road, where the board lets it.
-                "or answer_agent where the board lets the crown answer",
+                "or answer_agent if the crown started the worker",
                 "get_ticket (needs_you)",
                 "would wait behind the answer",
             ] {
@@ -7801,12 +7721,7 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
     assert!(!asked_touch(&mut c));
 }
 
-/// The crown answers a worker's question where the person lets it (T-569).
-/// The stub paints Claude Code's one-question dialog on its screen, so the
-/// answer walks Remote Control's own screen-verified road: on by default
-/// since T-582, and off by a person's hand no wake and a refusal naming the
-/// row; on, a person's agent is still the
-/// person's; a question from the crown's own worker wakes the crown without
+/// The stub paints Claude Code's one-question dialog. Only a question from the crown's own worker wakes the crown without
 /// its words; a stale request and a plan (`accept_plan`'s) are refused, and
 /// so is the one
 /// question's answer on a two-question dialog, which takes one each (T-571);
@@ -7815,7 +7730,7 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
 /// `♛ answered` and `answered by` until the next edge, and that turn's end
 /// wakes the crown with `ended its turn after your ask went in`.
 #[test]
-fn the_crown_answers_a_question_where_the_person_lets_it() {
+fn the_crown_answers_a_question_from_its_worker() {
     const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
                         printf 'Which auth provider?\\n\\342\\235\\257 1. Okta\\n  2. Auth0\\n  \
                         3. Type something.\\nEnter to select \\302\\267 Esc to cancel\\n'\n\
@@ -7896,38 +7811,6 @@ fn the_crown_answers_a_question_where_the_person_lets_it() {
             other => panic!("answer_agent {key} {request}: {other:?}"),
         }
     };
-
-    // ---- supervised (autonomous by default): no wake, the refusal names the row
-    assert!(c.board().crown_mode.answers(), "autonomous by default");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    hook_send(&hook_sock, &ws.to_string(), "PreToolUse", &question("toolu_a1"));
-    c.await_state(ws, "asking", asking);
-    settle();
-    assert!(!landed("asks a question"), "supervised, the person is the one to wake");
-    let why = refused(&mut c, &kw, "toolu_a1", Some(0), None);
-    assert!(why.contains("Settings → Agents → Crown mode"), "{why}");
-    hook_send(&hook_sock, &ws.to_string(), "PostToolUse", &question("toolu_a1"));
-    c.await_state(ws, "running", |s| *s == SessionState::Running);
-
-    // ---- autonomous: an agent may not switch it, a person does, and it is kept
-    match c.send(
-        Principal::Agent { session: sa },
-        Command::SetCrownMode { mode: CrownMode::Autonomous },
-    ) {
-        Response::Err { .. } => {}
-        other => panic!("an agent making it autonomous: {other:?}"),
-    }
-    assert!(!c.board().crown_mode.answers());
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
-    let file = std::fs::read_to_string(h.paths.board_dir.join("board/columns.toml")).unwrap();
-    assert!(file.contains("crown_mode = \"autonomous\""), "{file}");
-    assert!(!file.contains("crown_answers"), "autonomous leaves no legacy key: {file}");
 
     // ---- a person's agent: the one who started it answers it ---------------
     start(&mut c, sp);
@@ -8081,16 +7964,6 @@ fn the_crown_answers_a_question_where_the_person_lets_it() {
     assert!(why.contains("asks 2 questions at once") && why.contains("answers carries"), "{why}");
     hook_send(&hook_sock, &ws.to_string(), "PostToolUse", &two);
     c.await_state(ws, "running", |s| *s == SessionState::Running);
-
-    // ---- supervised again: the crown's answer is refused once more ---------
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    hook_send(&hook_sock, &ws.to_string(), "PreToolUse", &question("toolu_a3"));
-    c.await_state(ws, "asking", asking);
-    let why = refused(&mut c, &kw, "toolu_a3", Some(0), None);
-    assert!(why.contains("Crown mode is supervised"), "{why}");
 }
 
 /// The crown answers a batch (T-571). The worker's pane runs a stand-in for
@@ -8120,10 +7993,6 @@ fn the_crown_answers_a_batch_one_answer_per_question() {
     let (ka, kw) = (c.key_of(a), c.key_of(w));
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     assert!(matches!(c.crown_start(sa, &kw, "shared_checkout"), Response::AgentStarted { .. }));
     let ws = c.board().live_agent(w).expect("W holds a seat").id;
@@ -8298,10 +8167,6 @@ fn the_crown_s_answer_types_nothing_under_a_person_s_hands() {
     let kw = c.key_of(w);
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     assert!(matches!(c.crown_start(sa, &kw, "shared_checkout"), Response::AgentStarted { .. }));
     let ws = c.board().live_agent(w).expect("W holds a seat").id;
@@ -8407,7 +8272,7 @@ fn the_crown_s_answer_types_nothing_under_a_person_s_hands() {
 
 /// The crown accepts a plan (T-582), by default. The panes run the stand-in
 /// for Claude Code's dialog (`fake_claude_dialog.py`) drawing the plan
-/// dialog measured on 2.1.287: the switch is on on a fresh board; a plan on
+/// dialog measured on 2.1.287: a plan on
 /// an agent a person started is refused and wakes nobody; the crown's
 /// worker's plan wakes the crown without its words, and `get_ticket` shows
 /// the plan; refusals are in words and type nothing; the accept is ONE
@@ -8481,7 +8346,6 @@ fn the_crown_accepts_a_plan_by_default() {
     }
 
     // ---- on by default: no person switched anything ----------------------
-    assert!(c.board().crown_mode.answers(), "a fresh board lets the crown answer and accept");
     let v = c.agent_read(sa, &kw).unwrap();
     assert!(matches!(
         c.send(
@@ -8614,16 +8478,6 @@ fn the_crown_accepts_a_plan_by_default() {
         ),
         other => panic!("ask_agent on a plan: {other:?}"),
     }
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    let why = refused(&mut c, &kw, "toolu_w1");
-    assert!(why.contains("Crown mode is supervised") && why.contains("raise_hand"), "{why}");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     assert_eq!(pressed(), before, "a refusal types nothing");
     assert!(!feed().contains("\"accept_plan\""), "a refusal writes nothing");
 
@@ -8939,7 +8793,7 @@ fn revised(receipt: std::thread::JoinHandle<Response>) -> (String, Option<String
 /// The crown sends a plan back with words (T-943), `accept_plan`'s `change`
 /// on the wire as `agent_revise_plan`. Refusals in words, typing nothing:
 /// a dialog that changed, blank, two lines, past 1000 bytes, characters a
-/// dialog cannot take, supervised mode. Then the walk: two arrows to the
+/// dialog cannot take. Then the walk: two arrows to the
 /// `Tell Claude what to change` row, one paste of the words exactly, one
 /// Enter, which the stand-in records with the row it was on; the receipt
 /// waits for the dialog to leave (the agent's next tool call) and says
@@ -8975,16 +8829,6 @@ fn the_crown_sends_a_plan_back_with_words() {
     assert!(why.contains("1001 bytes") && why.contains("at most 1000"), "{why}");
     let why = b.refused(&ka, "toolu_w1", "Use echo.");
     assert!(why.contains("own ticket"), "{why}");
-    assert!(matches!(
-        b.c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    let why = b.refused(&kw, "toolu_w1", "Use echo.");
-    assert!(why.contains("Crown mode is supervised"), "{why}");
-    assert!(matches!(
-        b.c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     assert_eq!(b.keys(), before, "a refusal types nothing");
     assert!(!b.feed().contains("\"accept_plan\""), "a refusal writes nothing");
 
@@ -10776,10 +10620,6 @@ fn a_worker_idle_with_background_tasks_takes_words_and_the_crown_is_told() {
     ));
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     send(sa, "UserPromptSubmit", r#"{"prompt":"go"}"#);
     c.await_state(sa, "running", |s| *s == SessionState::Running);
@@ -11070,9 +10910,9 @@ fn a_demoted_park_on_a_background_command_lingers_from_its_turn_end() {
 /// T-613: the crown merges where the train will not. `get_ticket` on a
 /// worktree ticket says who merges its branch (`merge: by, why`) — the crown
 /// with the train off, the train once armed, the crown again once the
-/// ticket is taken off it by `t`, a person under supervised mode — and the
+/// ticket is taken off it by `t` — and the
 /// delivered wake line carries the word. `merge_ticket` is refused in words
-/// on the crown's own ticket, with nothing to merge, under supervised mode
+/// on the crown's own ticket, with nothing to merge
 /// and at `needs_rebase` (the rebase word), and otherwise takes the ff-only
 /// road (none of it on a board that merges through pull requests, T-810,
 /// where the forge is named and `merge_ticket` asks for a PR): the branch
@@ -11207,19 +11047,6 @@ fn the_crown_merges_where_the_train_will_not() {
     assert!(matches!(c.request(Command::SetManualMerge { id: w, on: false }), Response::Ok));
     assert!(matches!(
         c.request(Command::SetAutomation { merge_train: false, merge_notice: false }),
-        Response::Ok
-    ));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    let (by, why, seen) = who(&mut c, &kw);
-    assert_eq!((by.as_str(), why.as_str()), ("person", "crown mode is supervised"));
-    refused(merge(&mut c, &kw, seen), &["Crown mode is supervised", "m on the ticket's page"]);
-    // The refused attempt is in the feed, as the merge road's is (T-782).
-    assert_eq!(feed_count(&h, "merge_ticket", w), 1);
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
         Response::Ok
     ));
 
@@ -11817,7 +11644,6 @@ fn the_crown_watches_a_ticket_a_person_started() {
     };
     let landed = |needle: &str| std::fs::read_to_string(&got).unwrap_or_default().contains(needle);
     assert!(matches!(c.request(Command::SetCrownWatches { on: true }), Response::Ok));
-    assert!(c.board().crown_mode.sends(), "autonomous by default");
     let (road, why) = ask(&mut c, "mesimon-probe-95 held", Deliver::Idle);
     assert_eq!(road, AskRoad::HeldForPerson);
     assert!(why.contains("a person started this agent"), "{why}");
@@ -11926,14 +11752,14 @@ fn the_crown_watches_a_ticket_a_person_started() {
         !path.exists() && feed_has("worktree_torn_down", w)
     });
     assert!(matches!(c.request(Command::UnarchiveTicket { id: w }), Response::Ok));
+    // Park the ask while the seat is still the person's. Neither a new watch
+    // nor the ensuing takeover may send those earlier words.
+    assert!(!c.agent_read(sa, &kw).unwrap().watched);
+    assert_eq!(ask(&mut c, "held until approved", Deliver::Idle).0, AskRoad::HeldForPerson);
     assert!(matches!(watch(&mut c, &kw, false), Response::AgentTicketUpdated { .. }));
 
     assert!(sample(&mut c, sa, &kw).unwrap_err().contains("person's to read"));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    assert_eq!(ask(&mut c, "held until approved", Deliver::Idle).0, AskRoad::HeldForPerson);
+    assert!(!row(&mut c).unwrap().sends);
     let reply = c.crown_start(sa, &kw, "worktree");
     assert!(
         matches!(
@@ -12183,7 +12009,7 @@ fn a_usage_limit_needs_you_and_wakes_the_crown_that_started_the_worker() {
     assert_eq!((rec.id, rec.cwd.as_str()), (ws, cwd.as_str()), "one conversation, one worktree");
 
     // ---- T-920: words a person holds wait for the person, after a wake too --
-    // Parked again with the crown's ask held for a person (supervised), the
+    // Parked again with the crown's ask held for a person (no wake budget), the
     // wake's receipt says the next turn is the person's send, and that send
     // reaches the woken pane: an ask queued for the parked seat follows the
     // record into its new pane rather than dropping as a failed wake.
@@ -12196,15 +12022,13 @@ fn a_usage_limit_needs_you_and_wakes_the_crown_that_started_the_worker() {
         Response::AgentTicketUpdated { .. }
     ));
     c.await_state(ws, "parked again", |s| *s == SessionState::Sleeping);
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 0 }), Response::Ok));
     let held = "mesimon-probe-921 held for the person";
     match c.crown_ask(sa, &kw, held, Deliver::Idle, None) {
         Response::AgentAsked { held_for_person: true, wake: Some(AskWake::WhenSent), .. } => {}
         other => panic!("a held ask to the parked worker: {other:?}"),
     }
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 3 }), Response::Ok));
     match c.crown_start(sa, &kw, "worktree") {
         Response::AgentStarted { woken: true, prompt, .. } => {
             assert_eq!(prompt, Some(StartPrompt::HeldForPerson));
@@ -14869,10 +14693,6 @@ fn a_turn_past_its_expect_secs_wakes_the_crown_once() {
     ));
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     crown_turn(&mut c, sa);
 
@@ -15382,10 +15202,6 @@ fn expectation_restart(name: &str, part: Part) {
     ));
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     crown_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "worktree") {
@@ -16608,10 +16424,6 @@ fn a_person_s_esc_re_sends_the_crown_s_held_ask_once() {
     let (ka, kw) = (c.key_of(a), c.key_of(w));
     let sa = c.spawn_claude(a);
     assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     settle_for(500);
     h.one_turn(&mut c, sa);
     match c.crown_start(sa, &kw, "shared_checkout") {

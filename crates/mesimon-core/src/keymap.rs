@@ -933,15 +933,8 @@ pub enum Verb {
     /// seats the crowned agent may have started at once. Board state like
     /// `McpTools`, in `columns.toml`; Enter cycles it.
     CrownBudget,
-    /// The Settings row under it (T-610, over T-550's and T-569's two
-    /// switches): the crown's mode. Autonomous, the default, sends its
-    /// `ask_agent` words to an agent it started without a person's `^y`,
-    /// answers that agent's questions (`answer_agent`) and accepts its plans
-    /// (`accept_plan`); supervised leaves all three to the person. Board
-    /// state like `CrownBudget`; Enter toggles it.
-    CrownMode,
     /// The Settings row under it (T-590): whether the crown may archive and
-    /// restore tickets (`archive_ticket`). Board state like `CrownMode`,
+    /// restore tickets (`archive_ticket`). Board state like `CrownBudget`,
     /// off by default; Enter toggles it.
     CrownArchives,
     /// The Settings row under it (T-712): whether the crown may watch
@@ -1371,8 +1364,6 @@ pub struct Ctx {
     pub agent_provider: AgentProvider,
     /// `Board::crown_budget` (T-412), for the Settings row's words.
     pub crown_budget: u8,
-    /// `Board::crown_mode` (T-610), for the row under it.
-    pub crown_mode: crate::board::CrownMode,
     /// `Board::merge_into` (T-810): the Behaviour row, and why the
     /// pull-request rows are inert under main.
     pub merge_into: crate::board::MergeInto,
@@ -6560,28 +6551,6 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
-    // The crown's mode (T-610), one row over what were two switches:
-    // whether its asks wait for a person's ^y (T-550) and whether it may
-    // answer a question an agent it started asks (T-569) and accept the plan
-    // one stops on (T-582). Autonomous by default: an agent the crown
-    // started takes its words once idle, and a question or a plan from one
-    // wakes the crown, which answers or accepts, announced on the card and
-    // in the feed, raising its hand for what is a person's. Supervised, every
-    // ask waits for ^y and every question and plan is the person's. A
-    // person's agent stays the person's under either.
-    MenuItem {
-        verb: Verb::CrownMode,
-        label: |_| "Mode".into(),
-        detail: |c| {
-            if c.crown_mode.sends() {
-                "its agents take its asks and answers without you ∙ yours still wait for you".into()
-            } else {
-                "its asks wait on the card for ^y ∙ every question and plan waits for you".into()
-            }
-        },
-        avail: always,
-        key: "",
-    },
     // Whether the crown may take a card off the board (T-590). Off by
     // default: `archive_ticket` is refused and only the person archives.
     // On, it archives and restores, and an archive reclaims a merged
@@ -7228,7 +7197,6 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
         ],
         SettingsSection::Crown => &[
             Verb::CrownBudget,
-            Verb::CrownMode,
             Verb::CrownArchives,
             Verb::CrownWatches,
             Verb::CrownContext,
@@ -7387,7 +7355,6 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         } else {
             format!("{} at once", c.crown_budget)
         }),
-        Verb::CrownMode => choice(&["autonomous", "supervised"], c.crown_mode.word()),
         Verb::MergeInto => match c.merge_into {
             crate::board::MergeInto::Branch(_) => Value::Word(c.merge_into.word()),
             _ => choice(&["main", "pull requests"], &c.merge_into.word()),
@@ -13056,7 +13023,6 @@ mod tests {
                 SettingsSection::Crown,
                 vec![
                     Verb::CrownBudget,
-                    Verb::CrownMode,
                     Verb::CrownArchives,
                     Verb::CrownWatches,
                     Verb::CrownContext,

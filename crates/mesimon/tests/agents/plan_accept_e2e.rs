@@ -2279,7 +2279,7 @@ fn a_stated_end_and_a_split_read_keep_the_held_call_s_end() {
 /// `accept_plan(change=...)` and `accept_plan` while refusing person-started seats.
 #[test]
 fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
-    use mesimon_core::board::{AgentProvider, CrownMode, SessionKind};
+    use mesimon_core::board::{AgentProvider, SessionKind};
     use mesimon_core::Principal;
     use std::os::unix::fs::PermissionsExt;
 
@@ -2305,10 +2305,6 @@ fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
         return;
     };
     let mut c = h.client("plan_agy_crown");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
 
     let crown_t = c.create_ticket("Crown");
@@ -2490,7 +2486,7 @@ fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
 /// witnessed plan the crown's to decide, under a fresh request.
 #[test]
 fn crown_decides_an_agy_plan_over_its_survey_and_across_a_park() {
-    use mesimon_core::board::{AgentProvider, CrownMode};
+    use mesimon_core::board::AgentProvider;
     use mesimon_core::Principal;
     use std::os::unix::fs::PermissionsExt;
 
@@ -2516,10 +2512,6 @@ fn crown_decides_an_agy_plan_over_its_survey_and_across_a_park() {
         return;
     };
     let mut c = h.client("plan_agy_survey");
-    assert!(matches!(
-        c.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     let crown_t = c.create_ticket("Crown");
     assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));

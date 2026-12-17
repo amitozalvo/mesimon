@@ -2771,8 +2771,7 @@ impl Daemon {
                 self.board.sessions.iter().find(|s| s.id == id && s.state == stopped)
             })
             .and_then(|s| {
-                super::crownwake::stop_cause(self.board.crown_mode, s.kind, &s.state)
-                    .map(|cause| (s.ticket, cause))
+                super::crownwake::stop_cause(s.kind, &s.state).map(|cause| (s.ticket, cause))
             });
         // A dialog projected with no call id of its own is noted under the
         // request it was given (round 4).
@@ -3552,7 +3551,6 @@ impl Daemon {
             Deliverer::Crown { crown, session, .. } => {
                 let by = Principal::Agent { session };
                 self.board.is_crowned(crown)
-                    && self.board.crown_mode.answers()
                     && !authorize(&by, &Action::Mutate, &Resource::Ticket { id: pending.ticket })
                         .denied()
                     && self
@@ -4405,7 +4403,7 @@ impl Daemon {
 
     /// The crown's `answer_agent` (T-569), past the gates `handle_agent`
     /// runs first (the crown, the crown's own ticket, the stamp, `authorize`):
-    /// the board's switch, the agent's provenance, the stop, the dialog, its
+    /// the agent's provenance, the stop, the dialog, its
     /// shape and the answer, each refused in words, and then Remote
     /// Control's road with the crown's name on it. `answer` is the one
     /// question's `index` or `text`, or one answer per question (T-571).
@@ -4421,12 +4419,6 @@ impl Daemon {
         request: &str,
         answer: CrownAnswer,
     ) -> std::result::Result<uuid::Uuid, String> {
-        if !self.board.crown_mode.answers() {
-            return Err(format!(
-                "this board leaves {key}'s question to a person (Settings → Agents → Crown mode is \
-                 supervised); raise_hand on the crown's own ticket reaches the person"
-            ));
-        }
         let Some(rec) = self.board.live_agent(target) else {
             return Err(format!("{key} has no agent, so no question to answer"));
         };
@@ -4629,8 +4621,8 @@ impl Daemon {
     }
 
     /// Whether the crown's answer may take its next key (T-569): what
-    /// allowed it at the call still holds — the crown on its ticket, the
-    /// board's switch, an agent the crown started on that ticket at a
+    /// allowed it at the call still holds — the crown on its ticket,
+    /// an agent the crown started on that ticket at a
     /// question, and the crown's `Mutate` on it. Anything else ends the walk
     /// as `state_changed`, keys already in left where they are.
     fn crown_answer_allowed(
@@ -4644,7 +4636,7 @@ impl Daemon {
     }
 
     /// The seat `id` while the crown may still answer its `reason` dialog:
-    /// the crown on its ticket, the board's switch, an agent the crown
+    /// the crown on its ticket, an agent the crown
     /// started on that ticket, standing at that dialog, and the crown's
     /// `Mutate` on it.
     pub(super) fn crown_may_answer(
@@ -4657,7 +4649,6 @@ impl Daemon {
     ) -> Option<&SessionRecord> {
         let by = Principal::Agent { session };
         let allowed = self.board.is_crowned(crown)
-            && self.board.crown_mode.answers()
             && !authorize(&by, &Action::Mutate, &Resource::Ticket { id: ticket }).denied();
         self.board.live_agent(ticket).filter(|rec| {
             allowed
@@ -19045,7 +19036,6 @@ mod t1518_tests {
             d.board.tickets.push(crown_t);
             d.board.tickets.push(worker_t);
             d.board.crown = Some(crown_ticket);
-            d.board.crown_mode = mesimon_core::board::CrownMode::Autonomous;
             let crown_session = d.board.sessions[0].id;
 
             let worker_id = uuid::Uuid::from_u128(0x99);

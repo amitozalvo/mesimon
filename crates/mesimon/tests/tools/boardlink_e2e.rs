@@ -3,14 +3,11 @@
 //! both list each other; the crown of one asks the crown of the other with
 //! `ask_board`, the words land on that crown's card by the queue, wrapped in
 //! the board's `Board ask` template, and go into its pane at its idle, or
-//! into its running turn (T-1305); the
-//! reply is the same tool back, read as a reply on both sides; a supervised
-//! board holds the words for a person's send; a board with no crown, or no
-//! daemon up, refuses in words; and the feed never carries the words.
+//! into its running turn (T-1305). The reply takes the same route back. A board
+//! without a crown or a running daemon refuses the ask. The feed omits the words.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use mesimon_core::board::CrownMode;
 use mesimon_core::command::{
     AskRoad, BoardTouch, Command, LinkView, PeerAnswer, Response, TouchAction,
 };
@@ -223,7 +220,7 @@ fn two_crowns_reach_each_other_through_one_links_file() {
         other => panic!("an unlinked peer: {other:?}"),
     }
 
-    // The ask: A's crown to B's. B is autonomous and its crown idle, so the
+    // The ask: A's crown to B's. B's crown is idle, so the
     // words go by the queue at once, through the Board ask template.
     let road = match ask_board(&mut ca, sa, &name, "mesimon-probe-733 cut the relay release") {
         Response::AgentAskedBoard { board, asked: PeerAnswer { road, crown, reply } } => {
@@ -334,25 +331,6 @@ fn two_crowns_reach_each_other_through_one_links_file() {
         assert!(!feed.contains("mesimon-probe-73"), "the feed never carries the words");
     }
 
-    // Supervised, B holds the words for a person's send.
-    assert!(matches!(
-        cb.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
-    match ask_board(&mut ca, sa, &name, "mesimon-probe-735 held") {
-        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::HeldForPerson),
-        other => panic!("the held ask: {other:?}"),
-    }
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    assert!(!landed(&got_b, "mesimon-probe-735"), "held, not sent");
-    let p = pending_of(&mut cb, Some(tb));
-    assert_eq!(p.len(), 1, "{p:?}");
-    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry: None }), Response::Ok));
-    wait_until(std::time::Duration::from_secs(10), "the person's send to land", || {
-        landed(&got_b, "mesimon-probe-735 held")
-    });
-    hook_send(&b.paths.hook_sock(), &sb.to_string(), "UserPromptSubmit", "{}");
-
     // No crown there: refused, naming how a person crowns one.
     assert!(matches!(cb.request(Command::Uncrown), Response::Ok));
     match ask_board(&mut ca, sa, &name, "mesimon-probe-736 nobody") {
@@ -406,20 +384,33 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
     let name = mesimon_core::boardlink::board_name(&b_root);
     assert!(matches!(ca.request(Command::LinkBoard { path: b_root.clone() }), Response::Ok));
 
-    // 1. Supervised: two asks parked before any ^y must both stand and deliver in FIFO order.
-    assert!(matches!(
-        cb.request(Command::SetCrownMode { mode: CrownMode::Supervised }),
-        Response::Ok
-    ));
+    // A busy checkout parks both asks. Taking the crown off leaves both for ^y.
+    let worker = cb.create_ticket("Busy shared worker");
+    let sw = cb.spawn_claude(worker);
+    b.prompt_turn(&mut cb, sw);
     match ask_board(&mut ca, sa, &name, "mesimon-fifo-1513-first") {
-        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::HeldForPerson),
+        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::Queued),
         other => panic!("first held ask: {other:?}"),
     }
     match ask_board(&mut ca, sa, &name, "mesimon-fifo-1513-second") {
-        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::HeldForPerson),
+        Response::AgentAskedBoard { asked, .. } => assert_eq!(asked.road, AskRoad::Queued),
         other => panic!("second held ask: {other:?}"),
     }
+    let automatic = pending_of(&mut cb, Some(tb));
+    assert_eq!(automatic.len(), 2);
+    assert!(automatic.iter().all(|p| p.sends && !p.is_held()));
+    let entry = Some(automatic[0].entry);
+    for command in [
+        Command::SendQueuedAsk { ticket: tb, entry },
+        Command::DropQueuedAsk { ticket: tb, entry },
+        Command::TakeQueuedAsk { ticket: tb },
+    ] {
+        common::err_containing(cb.request(command), "nothing of yours queued");
+    }
+    assert!(matches!(cb.request(Command::Uncrown), Response::Ok));
+    b.end_turn(&mut cb, sw);
     let queued = pending_of(&mut cb, Some(tb));
+    assert!(queued.iter().all(|p| p.is_held()));
     assert_eq!(queued.len(), 2, "both asks remain parked on B's crown: {queued:?}");
     assert!(queued[0].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-first"));
     assert!(queued[1].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-second"));
@@ -434,7 +425,7 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
         touches_of(&mut cb)
     );
 
-    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry: None }), Response::Ok));
+    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry }), Response::Ok));
     wait_until(std::time::Duration::from_secs(10), "first ask to land in B's pane", || {
         landed("mesimon-fifo-1513-first")
     });
@@ -446,7 +437,10 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
     assert_eq!(remaining.len(), 1, "ack of first ask did not drop second ask: {remaining:?}");
     assert!(remaining[0].text.as_deref().unwrap_or_default().contains("mesimon-fifo-1513-second"));
 
-    assert!(matches!(cb.request(Command::SendQueuedAsk { ticket: tb, entry: None }), Response::Ok));
+    assert!(matches!(
+        cb.request(Command::SendQueuedAsk { ticket: tb, entry: Some(remaining[0].entry) }),
+        Response::Ok
+    ));
     wait_until(std::time::Duration::from_secs(10), "second ask to land in B's pane", || {
         landed("mesimon-fifo-1513-second")
     });
@@ -459,14 +453,9 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
         "delivered in strict FIFO order: {body}"
     );
 
-    // 2. Autonomous while B's shared checkout is held by a running worker:
-    //    three back-to-back asks queue in FIFO order and drain one per turn.
-    assert!(matches!(
-        cb.request(Command::SetCrownMode { mode: CrownMode::Autonomous }),
-        Response::Ok
-    ));
-    let worker = cb.create_ticket("Busy shared worker");
-    let sw = cb.spawn_claude(worker);
+    // With a crown again and a busy checkout, three back-to-back asks
+    // queue in FIFO order and drain one per turn.
+    assert!(matches!(cb.request(Command::CrownTicket { id: tb }), Response::Ok));
     hook_send(&b.paths.hook_sock(), &sw.to_string(), "UserPromptSubmit", "{}");
     cb.await_state(sw, "worker running", |s| *s == mesimon_core::board::SessionState::Running);
 
@@ -477,7 +466,7 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
         }
     }
     let auto_q = pending_of(&mut cb, Some(tb));
-    assert_eq!(auto_q.len(), 3, "all three autonomous asks queued without overwrite: {auto_q:?}");
+    assert_eq!(auto_q.len(), 3, "all three asks queued without overwrite: {auto_q:?}");
 
     b.end_turn(&mut cb, sw);
     wait_until(std::time::Duration::from_secs(10), "auto-one to drain", || {
@@ -502,7 +491,7 @@ fn second_ask_board_queues_in_fifo_order_without_dropping_standing_ask() {
     let p1 = body.find("mesimon-auto-1513-one").unwrap();
     let p2 = body.find("mesimon-auto-1513-two").unwrap();
     let p3 = body.find("mesimon-auto-1513-three").unwrap();
-    assert!(p1 < p2 && p2 < p3, "autonomous asks delivered in FIFO order: {body}");
+    assert!(p1 < p2 && p2 < p3, "asks delivered in FIFO order: {body}");
 }
 
 #[test]
@@ -608,4 +597,98 @@ fn ambiguous_peer_send_after_request_write_is_explicit_and_settles_on_reply() {
         "rendered with Board ask template rather than false reply: {text_a}"
     );
     assert!(touches_of(&mut ca).iter().any(|t| t.action == TouchAction::Received));
+}
+
+#[test]
+fn upgrading_keeps_the_crown_but_never_replays_its_or_a_peers_words() {
+    use mesimon_core::command::{Deliver, CROWN_UPGRADE, CROWN_UPGRADE_TEXT};
+    let Some(h) = Harness::boot("upgrade-words", Some(STUB)) else { return };
+    let remote = TestFixture::new("upgrade-peer");
+    let repo = remote.dir.join("repo");
+    init_repo(&repo, "README", "peer fixture");
+    let root = repo.canonicalize().unwrap().to_string_lossy().into_owned();
+    let mut c = h.client("upgrade");
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("personal worker");
+    let key = c.key_of(worker);
+    let sa = c.spawn_claude(crown);
+    let sw = c.spawn_claude(worker);
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    assert!(matches!(c.request(Command::LinkBoard { path: root.clone() }), Response::Ok));
+    h.one_turn(&mut c, sa);
+    h.prompt_turn(&mut c, sw);
+    assert!(matches!(
+        c.crown_ask(sa, &key, "old-worker-words", Deliver::Idle, None),
+        Response::AgentAsked { held_for_person: true, .. }
+    ));
+    assert!(matches!(
+        c.send(
+            Principal::Peer { board: root },
+            Command::PeerAsk {
+                crown_key: "T-9".into(),
+                crown_title: "peer".into(),
+                text: "old-peer-words".into(),
+            }
+        ),
+        Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
+    ));
+    assert!(matches!(c.request(Command::Uncrown), Response::Ok));
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    for t in [crown, worker] {
+        assert!(pending_of(&mut c, Some(t)).iter().any(|p| p.is_held()));
+    }
+    // Make the old writer save an actual queue while both held rows stand.
+    // Only the person's start survives. The busy checkout keeps it parked.
+    let start = c.create_ticket("personal start");
+    assert!(matches!(
+        c.request(Command::PromptSession {
+            ticket: start,
+            text: "personal-start".into(),
+            queued: true,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            recipient: None,
+            resend: false,
+            uploads: Vec::new(),
+        }),
+        Response::Queued { .. }
+    ));
+    h.restart_after(|| {
+        let queue = std::fs::read_to_string(h.paths.queue_file()).unwrap();
+        assert!(queue.contains("personal-start"));
+        assert!(!queue.contains("old-peer-words") && !queue.contains("old-worker-words"));
+        let path = h.paths.board_dir.join("board/columns.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(path, format!("crown_mode = \"supervised\"\ncrown_answers = false\n{text}"))
+            .unwrap();
+    });
+    let mut c = h.client("upgraded");
+    let Response::Board { notices, board, .. } = c.request(Command::Snapshot) else {
+        panic!("snapshot")
+    };
+    assert_eq!(board.crown, Some(crown));
+    assert!(notices.iter().any(|n| n.kind == CROWN_UPGRADE && n.text == CROWN_UPGRADE_TEXT));
+    let saved = pending_of(&mut c, Some(start))
+        .into_iter()
+        .find(|p| p.text.as_deref() == Some("personal-start"))
+        .expect("the person's start survived");
+    assert!(matches!(
+        c.request(Command::DropQueuedAsk { ticket: start, entry: Some(saved.entry) }),
+        Response::Ok
+    ));
+    h.end_turn(&mut c, sw);
+    for t in [crown, worker] {
+        assert!(!pending_of(&mut c, Some(t)).iter().any(|p| p.is_queued_ask()));
+    }
+    let got = std::fs::read_to_string(h.stub.as_ref().unwrap().with_file_name("got.txt"))
+        .unwrap_or_default();
+    assert!(!got.contains("old-peer-words") && !got.contains("old-worker-words"));
+    h.restart();
+    let mut c = h.client("upgraded-again");
+    let Response::Board { notices, .. } = c.request(Command::Snapshot) else { panic!("snapshot") };
+    assert!(!notices.iter().any(|n| n.kind == CROWN_UPGRADE));
+    let feed = std::fs::read_to_string(h.paths.state_dir.join("activity.jsonl")).unwrap();
+    assert_eq!(feed.matches(CROWN_UPGRADE_TEXT).count(), 1);
 }

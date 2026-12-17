@@ -100,7 +100,6 @@ pub fn digest(b: &Board, parts: Parts) -> String {
     struct Settings<'a> {
         agent_provider: &'a crate::board::AgentProvider,
         crown_budget: u8,
-        crown_mode: &'a crate::board::CrownMode,
         merge_into: &'a crate::board::MergeInto,
         switches: [bool; 10],
         default_column: &'a Option<String>,
@@ -122,7 +121,6 @@ pub fn digest(b: &Board, parts: Parts) -> String {
         settings: parts.settings.then(|| Settings {
             agent_provider: &b.agent_provider,
             crown_budget: b.crown_budget,
-            crown_mode: &b.crown_mode,
             merge_into: &b.merge_into,
             switches: [
                 b.crown_archives,
@@ -310,8 +308,6 @@ pub fn lay(board: &mut Board, src: &Board, parts: Parts, how: Lay) -> Result<Lai
 /// B2): what each row's own switch does when a person turns it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Effects {
-    /// The crown no longer sends on its own: its waiting asks are held.
-    pub sends_held: bool,
     /// The crown no longer watches: every watch ends.
     pub watches_off: bool,
     /// A column now frees the trees that stand in it.
@@ -323,7 +319,6 @@ pub struct Effects {
 pub fn effects(old: &Board, new: &Board) -> Effects {
     let was = |name: &str| old.column(name).map(|c| &c.settings);
     Effects {
-        sends_held: old.crown_mode.sends() && !new.crown_mode.sends(),
         watches_off: old.crown_watches && !new.crown_watches,
         starts_freeing: new
             .columns
@@ -346,7 +341,6 @@ pub fn adopt(board: &mut Board, next: Board) {
     board.tags_seeded = next.tags_seeded;
     board.agent_provider = next.agent_provider;
     board.crown_budget = next.crown_budget;
-    board.crown_mode = next.crown_mode;
     board.merge_into = next.merge_into;
     board.crown_archives = next.crown_archives;
     board.crown_watches = next.crown_watches;
@@ -445,7 +439,6 @@ fn copy_settings(
     board.prompts = prompts;
     board.agent_provider = src.agent_provider;
     board.crown_budget = src.crown_budget;
-    board.crown_mode = src.crown_mode;
     board.crown_archives = src.crown_archives;
     board.crown_watches = src.crown_watches;
     board.crown_context = src.crown_context;
@@ -471,7 +464,7 @@ pub fn summary(src: &Board) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::{Column, CrownMode, Tag, Template, Ticket, WorkspaceStrategy};
+    use crate::board::{Column, Tag, Template, Ticket, WorkspaceStrategy};
 
     fn tag(name: &str, group: u8, color: u8) -> Tag {
         Tag { name: name.into(), group, color: Some(color), proposal: None }
@@ -491,7 +484,6 @@ mod tests {
             tag("RESEARCH", 2, 1),
             tag("HARNESS", 3, 2),
         ];
-        b.crown_mode = CrownMode::Supervised;
         b.crown_cost = true;
         b.workspace = Some(WorkspaceStrategy::Worktree);
         b.default_column = Some("BACKLOG".into());
@@ -527,7 +519,6 @@ mod tests {
         assert_eq!(laid, Laid { columns: true, tags_added: 5, settings: true });
         assert_eq!(b.columns, src.columns);
         assert_eq!(b.tags, src.tags, "the starter tags give way to the source's set");
-        assert_eq!(b.crown_mode, CrownMode::Supervised);
         assert!(b.crown_cost);
         assert_eq!(b.workspace, Some(WorkspaceStrategy::Worktree));
         assert_eq!(b.default_column.as_deref(), Some("BACKLOG"));
@@ -603,7 +594,6 @@ mod tests {
         lay(&mut b, &src, Parts { columns: false, tags: false, settings: true }, Lay::Onto)
             .unwrap();
         assert_eq!(b.default_column, None, "BACKLOG is not a column here");
-        assert_eq!(b.crown_mode, CrownMode::Supervised);
     }
 
     #[test]
@@ -723,7 +713,7 @@ mod tests {
         busier.tickets.push(ticket("T-9", "TODO"));
         assert_eq!(digest(&busier, Parts::default()), d);
         let mut turned = src.clone();
-        turned.crown_mode = CrownMode::Autonomous;
+        turned.crown_budget += 1;
         assert_ne!(digest(&turned, Parts::default()), d);
         let mut renamed = src;
         renamed.tags[0].name = "DEFECT".into();
@@ -736,9 +726,6 @@ mod tests {
         let old = source();
         assert_eq!(effects(&old, &old), Effects::default());
         let mut new = old.clone();
-        new.crown_mode = CrownMode::Autonomous;
-        assert!(!effects(&old, &new).sends_held, "autonomous sends more, holds nothing");
-        assert!(effects(&new, &old).sends_held);
         new.crown_watches = false;
         assert!(effects(&old, &new).watches_off);
         let done = new.columns.iter().position(|c| c.name == "DONE").unwrap();
@@ -821,7 +808,7 @@ mod tests {
         let src = source();
         let tags_only = Parts { columns: false, tags: true, settings: false };
         let mut edited = src.clone();
-        edited.crown_mode = CrownMode::Autonomous;
+        edited.crown_budget += 1;
         edited.columns[0].settings.collapsed = !edited.columns[0].settings.collapsed;
         edited.tags_seeded = !edited.tags_seeded;
         assert_eq!(digest(&edited, tags_only), digest(&src, tags_only), "unselected parts");

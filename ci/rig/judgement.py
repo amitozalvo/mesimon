@@ -341,7 +341,6 @@ class Sample:
             ("set_crown_watches", {"on": True}), ("set_automation", {"merge_train": False}),
         ):
             self.wire.request(dict(cmd=cmd, **fields))
-        self.wire.set_crown_mode("autonomous")
         self.wire.set_crown_budget(2)
         for column in self.wire.board()["columns"]:
             fields = {key: value for key, value in column.items() if key not in ("name", "order")}

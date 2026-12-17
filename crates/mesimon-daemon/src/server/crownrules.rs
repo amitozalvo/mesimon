@@ -436,6 +436,22 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_crown_gets_the_updated_contract_on_its_first_call() {
+        let session = uuid::Uuid::new_v4();
+        let mut old = CrownRules::default();
+        told(&mut old, session);
+        let mut next = CrownRules::default();
+        next.restore(
+            old.kept(&digest("prior crown rules")),
+            &digest(&mesimon_core::mcp::crown_view()),
+            |_, _| true,
+        );
+        let delivery = next.reserve(session, DeliveryKind::Piggyback, false).unwrap();
+        next.acked(delivery, 1000);
+        assert!(next.reserve(session, DeliveryKind::Piggyback, false).is_none());
+    }
+
+    #[test]
     fn the_digest_is_stable_and_tells_texts_apart() {
         assert_eq!(digest(""), "cbf29ce484222325");
         assert_eq!(digest("a"), "af63dc4c8601ec8c");

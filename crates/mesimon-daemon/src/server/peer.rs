@@ -11,8 +11,7 @@
 //! The receiving daemon admits that one command, from a board the file pairs
 //! with its own, and parks the words on its crown's card as the crown's own
 //! asks are parked for a worker (`park_ask`): the queue sends them at the
-//! crown's idle under autonomous mode, and into its running turn where it
-//! is mid-turn (T-1305, `crown_mid_turn`); a person's `^y` under supervised.
+//! crown's idle or into its running turn (T-1305, `crown_mid_turn`).
 //! They go in through the board's `Board ask` template, which names the
 //! asking board and its crown's ticket. The reply is the same tool back: a
 //! board that holds an open ask from the other reads the next words it sends
@@ -551,13 +550,8 @@ impl Daemon {
         if let Err(message) = self.park_peer_ask(crown, seat, words, from_board) {
             return Response::Err { message };
         }
-        let sends = self.board.crown_mode.sends();
-        let mut held = !sends;
-        if let Some(q) = self.queued.iter_mut().rev().find(|q| q.ticket == crown) {
-            q.sends = sends;
-            q.deliver = Deliver::Idle;
-            held = q.held_for_person();
-        }
+        // Peer asks append, even behind a held head on this ticket.
+        let held = self.queued.last().is_none_or(|q| q.held_for_person());
         let mut road = if held { AskRoad::HeldForPerson } else { AskRoad::Queued };
         if !held {
             self.drain_queue();
@@ -669,7 +663,7 @@ mod tests {
     use std::io::{self, Read, Write};
     use std::os::unix::net::UnixListener;
 
-    use mesimon_core::board::{CrownMode, StopReason};
+    use mesimon_core::board::StopReason;
 
     use super::*;
     use crate::server::queued_person_push_tests::{daemon, prompt_frame, worker_ticket};
@@ -714,30 +708,28 @@ mod tests {
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
         let peer_b = link_with(&mut d, &dir.path().join("spoke-b"));
 
-        // Under Supervised, two peer asks stand in FIFO order without overwriting.
-        d.board.crown_mode = CrownMode::Supervised;
+        d.owed.insert(
+            sid,
+            super::super::Owed::pasted(d.board.crown.unwrap(), super::super::Ack::CROWN_WAKE, 1),
+        );
         let Response::PeerAsked(r1) =
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "first ask".into())
         else {
             panic!("expected PeerAsked for r1");
         };
-        assert_eq!(
-            r1,
-            PeerAnswer { road: AskRoad::HeldForPerson, crown: "T-1".into(), reply: false }
-        );
+        assert_eq!(r1, PeerAnswer { road: AskRoad::Queued, crown: "T-1".into(), reply: false });
         let Response::PeerAsked(r2) =
             d.peer_ask(peer_b.clone(), "T-2".into(), "Spoke B".into(), "second ask".into())
         else {
             panic!("expected PeerAsked for r2");
         };
-        assert_eq!(
-            r2,
-            PeerAnswer { road: AskRoad::HeldForPerson, crown: "T-1".into(), reply: false }
-        );
+        assert_eq!(r2, PeerAnswer { road: AskRoad::Queued, crown: "T-1".into(), reply: false });
         assert_eq!(d.queued.len(), 2, "both peer asks remain queued");
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "first ask");
         assert_eq!(d.queued[1].from_board.as_ref().unwrap().words, "second ask");
-        assert!(d.queued[0].held_for_person() && d.queued[1].held_for_person());
+        d.owed.clear();
+        d.hold_crown_sends();
+        assert!(d.queued.iter().all(|q| q.held_for_person()));
 
         // Sending the head delivers "first ask"; "second ask" stays queued even
         // after the first prompt's UserPromptSubmit hook acks it.
@@ -766,10 +758,9 @@ mod tests {
     }
 
     #[test]
-    fn autonomous_back_to_back_peer_asks_queue_behind_in_flight_delivery() {
+    fn back_to_back_peer_asks_queue_behind_in_flight_delivery() {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("auto-fifo");
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
-        d.board.crown_mode = CrownMode::Autonomous;
 
         // First ask drains immediately into `owed` (crown still Idle before hook).
         let r1 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "alpha".into());
@@ -1055,7 +1046,10 @@ mod tests {
     fn crown_transfer_cannot_overwrite_standing_peer_asks_with_ask_agent() {
         let (dir, mut d, old_crown, sid) = setup_crowned_daemon("crown-transfer");
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
-        d.board.crown_mode = CrownMode::Supervised;
+        d.owed.insert(
+            sid,
+            super::super::Owed::pasted(d.board.crown.unwrap(), super::super::Ack::CROWN_WAKE, 1),
+        );
         assert!(matches!(
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "peer one".into()),
             Response::PeerAsked(_)
@@ -1064,6 +1058,7 @@ mod tests {
             d.peer_ask(peer_a, "T-1".into(), "Spoke A".into(), "peer two".into()),
             Response::PeerAsked(_)
         ));
+        d.owed.clear();
         assert_eq!(d.queued.len(), 2);
 
         let Response::AgentTicket { ticket } =
@@ -1076,7 +1071,9 @@ mod tests {
         // rather than overwriting the queued peer asks on `old_crown`.
         let new_crown = ulid::Ulid::new();
         d.board.tickets.push(worker_ticket(new_crown, "IN PROGRESS", "b"));
+        d.crown_leaves();
         d.board.crown = Some(new_crown);
+        assert!(d.queued.iter().all(|q| q.held_for_person()));
         let err = d
             .park_ask(
                 old_crown,
@@ -1207,15 +1204,14 @@ mod tests {
         let (dir, mut d, crown, _sid) = setup_crowned_daemon("fifo-head-codex");
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
 
-        // 1. Queue `held_first` under Supervised (`held_for_person() == true`),
-        //    then switch to Autonomous and queue `auto_second` while `owed` holds
-        //    the drain; once `owed` clears, `drain_queue` must NOT overtake `held_first`.
-        d.board.crown_mode = CrownMode::Supervised;
+        // Stand a held head beside an automatic entry to exercise the drain directly.
+        d.owed.insert(_sid, super::super::Owed::pasted(crown, super::super::Ack::CROWN_WAKE, 1));
         assert!(matches!(
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "held first".into()),
-            Response::PeerAsked(PeerAnswer { road: AskRoad::HeldForPerson, .. })
+            Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
         ));
-        d.board.crown_mode = CrownMode::Autonomous;
+        d.owed.clear();
+        d.hold_crown_sends();
         assert!(matches!(
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "auto second".into()),
             Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
@@ -1243,12 +1239,11 @@ mod tests {
 
     // ---- T-1872: the person's words beside a linked board's ----------
 
-    /// Alpha in flight, beta and gamma queued behind it (autonomous): the
+    /// Alpha in flight, beta and gamma queued behind it: the
     /// trace's start, an earlier owed send and two board entries.
     fn two_boards_behind_a_send(tag: &str) -> (tempfile::TempDir, Daemon, ulid::Ulid, uuid::Uuid) {
         let (dir, mut d, crown, sid) = setup_crowned_daemon(tag);
         let peer = link_with(&mut d, &dir.path().join("spoke-a"));
-        d.board.crown_mode = CrownMode::Autonomous;
         for w in ["alpha", "beta", "gamma"] {
             let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), w.into());
             assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
@@ -1359,6 +1354,24 @@ mod tests {
         assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
     }
 
+    /// A wake keeps the peer's words queued until a crown change holds them.
+    fn hold_peer_words(d: &mut Daemon, peer: String, words: &[&str]) {
+        let crown = d.board.crown.unwrap();
+        let sid = d.board.live_agent(crown).unwrap().id;
+        d.owed.insert(sid, super::super::Owed::pasted(crown, super::super::Ack::CROWN_WAKE, 1));
+        for word in words {
+            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), (*word).into());
+            assert!(
+                matches!(r, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })),
+                "{r:?}"
+            );
+        }
+        d.owed.remove(&sid);
+        d.hold_crown_sends();
+        assert_eq!(d.queued.len(), words.len());
+        assert!(d.queued.iter().all(|q| q.held_for_person()));
+    }
+
     /// Held for the person's send, two asks with the same board and the
     /// same words: `^y` sends the one the person saw, and the same key
     /// pressed again does not send the next (T-1872).
@@ -1366,13 +1379,8 @@ mod tests {
     fn a_repeated_y_never_sends_the_next_entry_with_the_same_words() {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("t1872-twin");
         let peer = link_with(&mut d, &dir.path().join("spoke-a"));
-        d.board.crown_mode = CrownMode::Supervised;
-        for _ in 0..2 {
-            let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), "same".into());
-            assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
-        }
+        hold_peer_words(&mut d, peer, &["same", "same"]);
         let seen = d.queued[0].queued_order;
-        assert!(d.queued.iter().all(|q| q.held_for_person()));
         assert!(matches!(d.person_send_queued(crown, Some(seen)), Response::Ok));
         assert_eq!(survivors(&d, crown), ["board:same"]);
         let r = d.person_send_queued(crown, Some(seen));
@@ -1390,9 +1398,7 @@ mod tests {
         let (dir, mut d, crown, sid) = setup_crowned_daemon("t1872-accept");
         let peer = link_with(&mut d, &dir.path().join("spoke-a"));
         // Held, so the board's words stand while the crown comes to its plan.
-        d.board.crown_mode = CrownMode::Supervised;
-        let r = d.peer_ask(peer, "T-1".into(), "Spoke A".into(), "beta".into());
-        assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+        hold_peer_words(&mut d, peer, &["beta"]);
         assert_eq!(survivors(&d, crown), ["board:beta"]);
         let plan = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan };
         d.board.sessions[0].state = plan.clone();
@@ -1440,9 +1446,7 @@ mod tests {
     fn a_linked_board_s_name_leaves_scrubbed() {
         let (dir, mut d, crown, _sid) = setup_crowned_daemon("t1872-scrub");
         let peer = link_with(&mut d, &dir.path().join("simbly\u{202e}kcap\x1b[31m"));
-        d.board.crown_mode = CrownMode::Supervised;
-        let r = d.peer_ask(peer, "T-1".into(), "Spoke".into(), "words".into());
-        assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+        hold_peer_words(&mut d, peer, &["words"]);
         let name = &d.queued[0].from_board.as_ref().unwrap().name;
         assert_eq!(name, "simblykcap[31m", "{name:?}");
         let row = d.pending_items().into_iter().find(|p| p.ticket == crown).unwrap();

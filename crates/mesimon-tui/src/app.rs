@@ -11841,7 +11841,6 @@ impl App {
             settings_section: self.settings_section,
             agent_provider: self.board.agent_provider,
             crown_budget: self.board.crown_budget,
-            crown_mode: self.board.crown_mode,
             merge_into: self.board.merge_into.clone(),
             crown_archives: self.board.crown_archives,
             crown_watches: self.board.crown_watches,
@@ -13645,30 +13644,8 @@ impl App {
                     _ => self.refresh_soon()?,
                 }
             }
-            Verb::CrownMode => {
-                if !self.catch_up()? {
-                    return Ok(());
-                }
-                let mode = self.board.crown_mode.toggled();
-                match self.client.request(Command::SetCrownMode { mode })? {
-                    Response::Err { message } => self.status = message,
-                    _ => {
-                        self.refresh_soon()?;
-                        // The reach (T-550, T-569, T-582, T-610): which
-                        // agents take its words and its answers, and that
-                        // a person's agent never does.
-                        self.status = if mode.sends() {
-                            "crown autonomous ∙ agents it started take its asks and its answers"
-                                .into()
-                        } else {
-                            "crown supervised ∙ its asks wait for ^y, every question and plan for you"
-                                .into()
-                        };
-                    }
-                }
-            }
             // Where the board's worktree branches land (T-810): board state
-            // like the crown's mode, so it goes to the daemon and comes back
+            // like the crown's budget, so it goes to the daemon and comes back
             // on the snapshot.
             Verb::MergeInto => {
                 if !self.catch_up()? {
@@ -23994,10 +23971,6 @@ pub(crate) mod test_support {
                     self.board.crown_budget = budget;
                     Ok(Response::Ok)
                 }
-                Command::SetCrownMode { mode } => {
-                    self.board.crown_mode = mode;
-                    Ok(Response::Ok)
-                }
                 Command::SetMergeInto { into } => {
                     self.board.merge_into = into;
                     Ok(Response::Ok)
@@ -30338,29 +30311,6 @@ mod tests {
         assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetCrownBudget")).count(), 6);
     }
 
-    /// The crown's mode (T-610) is autonomous on a fresh board, sits under
-    /// the budget row, and toggles through its board command, saying who
-    /// takes the crown's words and answers.
-    #[test]
-    fn crown_mode_setting_toggles_through_board_command() {
-        use mesimon_core::board::CrownMode;
-        let (mut app, sent, _) = app_with_claude(SessionState::Sleeping, false);
-        app.settings_section = keymap::SettingsSection::Crown;
-        let idx = app.settings_row(Verb::CrownMode);
-        assert_eq!(idx, app.settings_row(Verb::CrownBudget) + 1, "under the budget row");
-        app.mode = Mode::Settings { idx };
-        assert_eq!(app.ctx().crown_mode, CrownMode::Autonomous, "autonomous by default");
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.board.crown_mode, CrownMode::Supervised);
-        assert_eq!(app.ctx().crown_mode, CrownMode::Supervised);
-        assert!(app.status.contains("question and plan for you"), "{}", app.status);
-        assert_eq!(app.mode, Mode::Settings { idx });
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.ctx().crown_mode, CrownMode::Autonomous);
-        assert!(app.status.contains("agents it started"), "{}", app.status);
-        assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetCrownMode")).count(), 2);
-    }
-
     /// Merge into (T-810) is main on a fresh board, sits in Behaviour above
     /// the fetch row, and toggles through its own board command.
     #[test]
@@ -30405,14 +30355,14 @@ mod tests {
     }
 
     /// The crown's archive switch (T-590) is OFF on a fresh board, sits
-    /// under the answers row, and toggles through its own board command:
+    /// under the budget row, and toggles through its own board command:
     /// the row is the opt-in.
     #[test]
     fn crown_archives_setting_toggles_through_board_command() {
         let (mut app, sent, _) = app_with_claude(SessionState::Sleeping, false);
         app.settings_section = keymap::SettingsSection::Crown;
         let idx = app.settings_row(Verb::CrownArchives);
-        assert_eq!(idx, app.settings_row(Verb::CrownMode) + 1, "under the mode row");
+        assert_eq!(idx, app.settings_row(Verb::CrownBudget) + 1, "under the budget row");
         app.mode = Mode::Settings { idx };
         assert!(!app.board.crown_archives && !app.ctx().crown_archives, "off by default");
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -30421,11 +30371,6 @@ mod tests {
         assert_eq!(app.mode, Mode::Settings { idx });
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(!app.board.crown_archives && !app.ctx().crown_archives);
-        assert_eq!(
-            app.board.crown_mode,
-            mesimon_core::board::CrownMode::Autonomous,
-            "the mode is its own"
-        );
         assert!(app.status.contains("may not archive"), "{}", app.status);
         assert_eq!(sent.borrow().iter().filter(|r| r.contains("SetCrownArchives")).count(), 2);
     }

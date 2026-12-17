@@ -2243,7 +2243,8 @@ pub(in crate::server) mod ledger_tests {
             assert_eq!((before.queued, before.in_flight), (0, 0));
         }
         b.d.owed.clear();
-        b.d.board.crown_mode = CrownMode::Supervised;
+        // The person started the unwatched worker, so the replacement stays held.
+        b.d.board.sessions[0].started_by = None;
         let mut crown = b.d.board.sessions[0].clone();
         crown.ticket = b.crown;
         crown.id = uuid::Uuid::new_v4();
@@ -2267,7 +2268,10 @@ pub(in crate::server) mod ledger_tests {
             expect_secs: None,
         };
         let receipt = b.d.handle_agent(sid, ask);
-        let Response::AgentAsked { seat_before: Some(before), replaced, .. } = receipt else {
+        let Response::AgentAsked {
+            seat_before: Some(before), replaced, held_for_person: true, ..
+        } = receipt
+        else {
             panic!("{receipt:?}")
         };
         assert!(replaced);
@@ -2655,7 +2659,6 @@ pub(in crate::server) mod ledger_tests {
     #[test]
     fn a_steer_needs_a_turn_observed_running() {
         let mut b = bed("admits");
-        b.d.board.crown_mode = CrownMode::Autonomous;
         b.d.board.sessions[0].started_by = Some(b.crown);
         let mut a = CrownAsk::queued(b.crown, 1);
         a.stage = Stage::Sent;
@@ -2712,7 +2715,6 @@ pub(in crate::server) mod ledger_tests {
     #[test]
     fn a_steer_into_a_restored_turn_waits_for_the_agent_s_own_step() {
         let mut b = bed("restored-turn");
-        b.d.board.crown_mode = CrownMode::Autonomous;
         let seat = b.seat;
         let rec = &mut b.d.board.sessions[0];
         rec.started_by = Some(b.crown);

@@ -64,10 +64,6 @@ fn a_merge_refusal_reaches_the_feed_and_ticket_only_while_current() {
         a.tip = "tip".into();
         a.base_tip = "base".into();
     }
-    d.board.crown_mode = CrownMode::Supervised;
-    assert_eq!(d.merge_by(id).by, "person");
-    assert_ne!(d.merge_by(id).why, detail);
-    d.board.crown_mode = CrownMode::Autonomous;
     d.board.ticket_mut(id).unwrap().manual_merge = true;
     assert_eq!(d.merge_by(id).by, "crown");
     assert_ne!(d.merge_by(id).why, detail);
@@ -232,7 +228,6 @@ mod merge_delivery {
             card.short_key = "T-2".into();
             d.board.tickets.extend([card, worker_ticket(id, "REVIEW", "a")]);
             d.board.crown = Some(owner);
-            d.board.crown_mode = CrownMode::Autonomous;
             d.board.merge_into = MergeInto::Main;
             d.base_branch = Some("main".into());
             d.board.prompts.set(AgentPrompt::Merged, Some("M receipt".into()));

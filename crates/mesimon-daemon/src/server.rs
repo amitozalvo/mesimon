@@ -16,9 +16,9 @@ use mesimon_core::adopt::pasted_content;
 use mesimon_core::attention::{self, Change, EndKind, Machine, Signal, StartSource};
 use mesimon_core::board::{
     agent_fail_word, agent_reason_word, agent_state_word, foreground_of, sanitize_tag,
-    AgentProvider, AgentTools, Archived, Board, Confidence, CrownMode, ExitReason, MergeInto,
-    PickedUp, Provenance, Reason, SessionKind, SessionRecord, SessionState, StopReason, Tag,
-    TagRef, Ticket, UnknownReason, WorkspaceStrategy, PICKED_AT_DESK, PICKED_BY_AGENT,
+    AgentProvider, AgentTools, Archived, Board, Confidence, ExitReason, MergeInto, PickedUp,
+    Provenance, Reason, SessionKind, SessionRecord, SessionState, StopReason, Tag, TagRef, Ticket,
+    UnknownReason, WorkspaceStrategy, PICKED_AT_DESK, PICKED_BY_AGENT,
 };
 use mesimon_core::command::{
     AgentAutomoveView, AgentBackgroundView, AgentBoardView, AgentContextView, AgentCostView,
@@ -2009,6 +2009,9 @@ pub fn run(paths: Paths) -> Result<()> {
         .map(|p| (p.session_name.clone(), p.pane_pid))
         .collect();
     d.seed_shell_env();
+    if let Some(n) = d.notices.iter().find(|n| n.kind == mesimon_core::command::CROWN_UPGRADE) {
+        d.feed.board_detail("daemon", &n.kind, "notice", &n.text);
+    }
     d.crown_docs.refresh(&d.paths);
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
@@ -3710,8 +3713,8 @@ struct QueuedAsk {
     /// the crown may ask again.
     by: Option<ulid::Ulid>,
     /// The crown's ask goes by the queue like a person's (T-550): the
-    /// board's crown mode is autonomous and the crown started this agent or
-    /// watches its ticket (T-734), so `drain_queue` delivers it once the
+    /// crown started this agent or watches its ticket (T-734), so
+    /// `drain_queue` delivers it once the
     /// agent is idle. False on every
     /// person's ask; set by the crown's handler after `park_ask`.
     sends: bool,
@@ -4900,7 +4903,6 @@ impl Daemon {
             Command::SetDefaultTier { scope, id } => self.set_default_tier(scope, id),
             Command::RefreshAgyModels => self.refresh_agy_models(),
             Command::SetCrownBudget { budget } => self.set_crown_budget(budget),
-            Command::SetCrownMode { mode } => self.set_crown_mode(mode),
             Command::SetMergeInto { into } => self.set_merge_into(into),
             Command::SetBoardWorkspace { workspace } => self.set_board_workspace(workspace),
             Command::ApplySetup { template, noun, merge_into, workspace, agent_tools } => {
@@ -11091,8 +11093,7 @@ impl Daemon {
             self.hold_queued_on_question(id);
         }
         // A question or a plan from a claude the crown started wakes the
-        // crown (T-569, T-582) where the board lets it answer; off, the
-        // person is the one to wake, and the card's needs-you already does.
+        // crown (T-569, T-582).
         // A secret, a form or a permission is never the crown's.
         if let Some(cause) = stop_cause {
             self.note_crown_wake(snapshot.ticket, cause, None, None);
@@ -11922,8 +11923,8 @@ impl Daemon {
                 if self.board.live_agent(target).is_some_and(|rec| rec.state.question_stop()) {
                     return refuse(format!(
                         "{key}'s agent is asking a question; a person answers it in the pane \
-                             or from Remote Control, or answer_agent where the board lets the \
-                             crown answer, and the crown reads it with get_ticket (needs_you). \
+                             or from Remote Control, or answer_agent if the crown started the \
+                             worker. The crown reads it with get_ticket (needs_you). \
                              Words queued now would wait behind the answer."
                     ));
                 }
@@ -11942,8 +11943,8 @@ impl Daemon {
                         ));
                     }
                     return refuse(format!(
-                            "{key}'s agent stopped on a plan; accept_plan accepts it where the \
-                             board lets the crown answer, and get_ticket shows the plan \
+                            "{key}'s agent stopped on a plan; accept_plan accepts it if the \
+                             crown started the worker, and get_ticket shows the plan \
                              (needs_you, its head; with plan, whole), or with change submits words through its feedback row \
                              instead; a plan past the brief is a person's. Words queued now would \
                              wait behind the plan and the turn it starts."
@@ -12018,8 +12019,7 @@ impl Daemon {
                         ));
                     }
                 }
-                // The road (T-550): held for a person's send, unless the
-                // board lets the crown send and the crown started this agent.
+                // A watch or a crown-started seat permits sends within the wake limits.
                 let held_because = self.crown_ask_hold(ticket, target, &seat);
                 let sends = held_because.is_none();
                 if sends
@@ -12573,7 +12573,7 @@ impl Daemon {
             // branches the train will not land. The road is `merge_ticket`'s
             // own — ff-only, refused under a working agent — under the
             // agent principal; what is judged here first is whose merge it
-            // is (the board's crown mode) and whether the branch is one a
+            // is and whether the branch is one a
             // merge can take, each refusal in words naming the next step.
             Command::AgentMergeTicket { key, seen } => {
                 let (target, write) = match self.other_target(
@@ -12925,10 +12925,10 @@ impl Daemon {
     }
 
     /// Why the crown's ask for `target` waits on a person's send, or `None`
-    /// when the queue delivers it (T-550). In order: the board's switch;
+    /// when the queue delivers it (T-550). In order:
     /// the agent's provenance — the one who started an agent is the one who
-    /// steers it (T-539), so a person's agent waits for its person whatever
-    /// the switch says, unless the crown watches its ticket (T-734): a
+    /// steers it (T-539), so a person's agent waits for its person unless
+    /// the crown watches its ticket (T-734): a
     /// watch is the person's hand-over of that ticket to the crown; and for
     /// a parked agent, the budget. Words to a
     /// sleeping agent wake it, and a wake on the crown's word spends what a
@@ -12944,13 +12944,6 @@ impl Daemon {
         target: ulid::Ulid,
         seat: &QueuedSeat,
     ) -> Option<String> {
-        if !self.board.crown_mode.sends() {
-            return Some(
-                "this board holds the crown's asks for a person to send (Settings → Agents → \
-                 Crown mode: supervised)"
-                    .into(),
-            );
-        }
         // The corpse an ask resumes is its agent too (T-1190): read off the
         // seat alone, a worker the crown started that crashed was "a
         // person's", and its own crown's words waited for a person's send.
@@ -13666,10 +13659,7 @@ impl Daemon {
         }
     }
 
-    /// The crown's asks still waiting to send are held for the person from
-    /// here (T-550): the mode went supervised, or the crown left the ticket
-    /// that asked. Its authority to send was the mode AND the crown, so either
-    /// ending ends the road; the words stay on the card for `^y` or `^u`.
+    /// On crown change, hold all unsent crown and peer words for ^y or ^u.
     fn hold_crown_sends(&mut self) {
         for q in self.queued.iter_mut().filter(|q| q.sends) {
             q.sends = false;
@@ -15159,12 +15149,12 @@ impl Daemon {
 
     /// Who merges `id`'s branch when it is ready (T-613), and the one
     /// clause that decides it — `get_ticket`'s `merge` and the delivered
-    /// wake's word. A person's: crown mode supervised, or a ticket whose
+    /// wake's word. A person's: a ticket whose
     /// words came from outside, which waits for the keyboard whoever asks
     /// (`authorize_execution`). The train's: it is armed, the ticket is on
     /// it and the column it delivers in reaches a merge, as `train::lane`
     /// reads them, the seat included (T-809): a seat that holds the train
-    /// says it waits. The crown's otherwise, under autonomous mode: the
+    /// says it waits. The crown's otherwise: the
     /// train off, the ticket out of it by `t`, a column the train stops
     /// short of, a raised hand or a parked agent the train leaves alone.
     fn merge_by(&self, id: ulid::Ulid) -> AgentMergeView {
@@ -15191,9 +15181,6 @@ impl Daemon {
             {
                 return view("forge", "this board merges through pull requests");
             }
-        }
-        if !self.board.crown_mode.merges() {
-            return view("person", "crown mode is supervised");
         }
         let Some(t) = self.board.ticket(id) else {
             return view("person", "no such ticket");
@@ -15290,17 +15277,11 @@ impl Daemon {
     }
 
     /// Why the crown's `merge_ticket` on `target` is refused before the
-    /// merge road is taken (T-613), or `None`: the mode, then the branch as
+    /// merge road is taken (T-613), or `None`: the branch as
     /// the flags read it — nothing to merge, merged, a PR bound (T-778),
     /// behind its base — and the rebase turn the train asked for, which the
     /// train holds for.
     fn crown_merge_refusal(&self, target: ulid::Ulid, key: &str) -> Option<String> {
-        if !self.board.crown_mode.merges() {
-            return Some(format!(
-                "Settings → Agents → Crown mode is supervised: a person merges {key}, m on \
-                 the ticket's page"
-            ));
-        }
         if self.worktrees_barred {
             return Some(self.barred_message("worktrees"));
         }
@@ -21184,7 +21165,7 @@ impl Daemon {
                 queued_at: now,
                 queued_order: crate::server::next_delivery_order(),
                 by,
-                sends: false,
+                sends: peer.is_some(),
                 accept_plan,
                 send_on_accept: false,
                 held,
@@ -23280,31 +23261,6 @@ impl Daemon {
         }
         if self.board.crown_budget != budget {
             self.board.crown_budget = budget;
-            self.persist_and_notify();
-        }
-        Response::Ok
-    }
-
-    /// `Command::SetCrownMode` (T-610, over T-550's and T-569's switches):
-    /// whether the crown's asks to the agents it started go by the queue,
-    /// and whether it may answer a question or accept a plan one of them
-    /// stopped on, and is woken by either. Supervised means nothing more
-    /// goes out on the crown's word: an ask still waiting to send is held
-    /// for the person from here, and an answer still walking its keys stops
-    /// at its next step (`state_changed`, `crown_answer_allowed`); a wake
-    /// already owed is still said, and the crown's answer is then refused in
-    /// words naming this row. Autonomous releases nothing already held —
-    /// those words were left for the person to read, and the crown may ask
-    /// again.
-    fn set_crown_mode(&mut self, mode: CrownMode) -> Response {
-        if self.columns_barred {
-            return Response::Err { message: self.barred_message("columns") };
-        }
-        if self.board.crown_mode != mode {
-            self.board.crown_mode = mode;
-            if !mode.sends() {
-                self.hold_crown_sends();
-            }
             self.persist_and_notify();
         }
         Response::Ok
@@ -33551,7 +33507,6 @@ mod crown_checkout_tests {
             "worker",
         ));
         d.board.crown = Some(crown_t);
-        d.board.crown_mode = mesimon_core::board::CrownMode::Autonomous;
         let id = uuid::Uuid::from_u128(0x1564);
         let mut seat = SessionRecord::new(
             id,
@@ -33572,7 +33527,7 @@ mod crown_checkout_tests {
         d.machines.insert(id, Machine::new(SessionState::Spawning, t0));
         d.board.sessions.push(seat);
 
-        // Queue an autonomous crown ask behind the waking worker.
+        // Queue a crown ask behind the waking worker.
         d.queued.push(QueuedAsk {
             recipient: None,
             staged_at: None,

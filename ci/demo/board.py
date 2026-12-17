@@ -202,7 +202,6 @@ class Demo:
             w.save_tier("board", spec)
             ids[name] = spec["id"]
         w.set_default_tier("board", ids[DEFAULT_TIER])
-        w.set_crown_mode("autonomous")
         w.set_crown_watches(True)
         w.request({"cmd": "set_crown_samples", "on": True})
         holder = self.start_holder()
@@ -216,7 +215,7 @@ class Demo:
         key = next(t["short_key"] for t in w.board()["tickets"] if t["id"] == crown)
         cols = [c["name"] for c in w.board()["columns"]]
         say(f"  columns {' · '.join(cols)}; tiers {', '.join(f'{n} ({m} {e})' for n, m, e, _ in TIERS)}; "
-            f"default {DEFAULT_TIER}; crown autonomous, watches and samples on; train holder pid {holder}")
+            f"default {DEFAULT_TIER}; watches and samples on; train holder pid {holder}")
         # A launch before the mod's probe lands takes the hook set (rig.py's
         # start_crown): wait for the verdict first.
         road = self.wait_road(120)

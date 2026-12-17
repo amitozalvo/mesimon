@@ -208,16 +208,15 @@ fn row_names_are_unique() {
 fn one_predicate_routes_a_hand_and_admits_the_crowns_call() {
     let table = Twin(None);
     let crown = world::crown_ticket(0);
-    for bits in 0u8..128 {
+    for bits in 0u8..64 {
         let on = |n: u8| bits & (1 << n) != 0;
         let terms = CrownTerms {
             started: on(0),
             watches: on(1),
-            autonomous: on(2),
-            tools: on(3),
-            spawned: on(4),
-            contract: on(5),
-            live: on(6),
+            tools: on(2),
+            spawned: on(3),
+            contract: on(4),
+            live: on(5),
         };
         let env = Env {
             now: world::START,
@@ -445,11 +444,6 @@ mod seed {
     }
 
     #[test]
-    fn supervised_crown_acts() {
-        caught(Seed::SupervisedCrownActs, Kind::Law(2));
-    }
-
-    #[test]
     fn archive_ignores_debt() {
         caught(Seed::ArchiveIgnoresDebt, Kind::Law(12));
     }
@@ -550,7 +544,7 @@ mod seed {
 
     #[test]
     fn every_seed_has_its_test() {
-        assert_eq!(twin::SEEDS.len(), 29);
+        assert_eq!(twin::SEEDS.len(), 28);
     }
 }
 
@@ -608,16 +602,15 @@ mod production {
     #[ignore = "slice 1: hand::apply and hand::view have no bodies yet"]
     fn routes_and_admits_by_one_predicate() {
         let crown = world::crown_ticket(0);
-        for bits in 0u8..128 {
+        for bits in 0u8..64 {
             let on = |n: u8| bits & (1 << n) != 0;
             let terms = CrownTerms {
                 started: on(0),
                 watches: on(1),
-                autonomous: on(2),
-                tools: on(3),
-                spawned: on(4),
-                contract: on(5),
-                live: on(6),
+                tools: on(2),
+                spawned: on(3),
+                contract: on(4),
+                live: on(5),
             };
             let session = world::crown_session(0, 0);
             let env = Env {

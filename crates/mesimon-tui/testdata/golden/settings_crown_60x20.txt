@@ -2,7 +2,6 @@
   ╭─ SETTINGS ∙ CROWN ───────────────────────────────────╮
   │                                                      │
   │  Starts agents      3 at once                        │
-  │  Mode               ● autonomous   ○ supervised      │
   │  Archives tickets   ○ off                            │
   │  Watches tickets    ● on                             │
   │  Reads context      ● on                             │
@@ -13,6 +12,7 @@
   │  Playbook           none ›                           │
   │  Starter offer      ● on                             │
   │  Learn more…        guided tour ›                    │
+  │                                                      │
   │                                                      │
   │                                                      │
   │ agents the crown may have running at once ∙ a sleep~ │

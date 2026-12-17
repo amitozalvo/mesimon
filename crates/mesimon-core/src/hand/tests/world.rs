@@ -186,8 +186,6 @@ pub enum W {
     // The crown's facts.
     CrownParks,
     CrownWakes,
-    CrownSupervised,
-    CrownAutonomous,
     /// Neither started nor watched: a hold alone at most.
     CrownUnwatches,
     CrownWatches,
@@ -389,7 +387,6 @@ impl World {
             terms: CrownTerms {
                 started: false,
                 watches: true,
-                autonomous: true,
                 tools: true,
                 spawned: true,
                 contract: true,
@@ -549,8 +546,6 @@ impl World {
             W::ClockBack => self.now >= START && !self.boundaries().is_empty(),
             W::CrownParks => crown && self.terms.live,
             W::CrownWakes => crown && !self.terms.live,
-            W::CrownSupervised => crown && self.terms.autonomous,
-            W::CrownAutonomous => crown && !self.terms.autonomous,
             W::CrownUnwatches => crown && self.terms.watches,
             W::CrownWatches => crown && !self.terms.watches,
             W::CrownLosesTools => crown && self.terms.tools,
@@ -1079,8 +1074,6 @@ impl<M: Machine + ?Sized> Run<'_, M> {
             W::ElapseUndoWindow => self.pass(UNDO_MS),
             W::CrownParks => self.w.terms.live = false,
             W::CrownWakes => self.w.terms.live = true,
-            W::CrownSupervised => self.w.terms.autonomous = false,
-            W::CrownAutonomous => self.w.terms.autonomous = true,
             W::CrownUnwatches => self.w.terms.watches = false,
             W::CrownWatches => self.w.terms.watches = true,
             W::CrownLosesTools => self.w.terms.tools = false,

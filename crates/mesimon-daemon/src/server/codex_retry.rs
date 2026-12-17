@@ -559,9 +559,7 @@ mod tests {
                     "pane" => b.d.board.sessions[0].pane_key = Some("other:%1".into()),
                     "thread" => b.d.codex_bound.get_mut(&b.seat).unwrap().thread = "other".into(),
                     "generation" => b.d.board.sessions[0].codex_generation = Some(8),
-                    "permission" => {
-                        b.d.board.crown_mode = mesimon_core::board::CrownMode::Supervised
-                    }
+                    "permission" => b.d.board.sessions[0].started_by = None,
                     _ => b.d.codex_bound.get_mut(&b.seat).unwrap().native_send = true,
                 };
                 if edge == "refusal" {

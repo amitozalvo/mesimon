@@ -10,6 +10,14 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+### Next version
+
+- The Crown settings no longer offer a mode choice. If you reserved crown actions
+  for yourself, your crown stays on and may already be acting when you see the
+  upgrade notice. It can send words, receive linked boards’ words, answer its
+  workers’ questions, accept plans and merge eligible branches. Press Ctrl+O on
+  its ticket to take the crown off.
+
 ## v0.1.0-beta.28 — 2026-12-12
 
 ### Added

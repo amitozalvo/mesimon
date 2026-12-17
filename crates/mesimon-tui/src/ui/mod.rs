@@ -227,6 +227,13 @@ fn draw_screen(f: &mut Frame, app: &App) {
     // The cursor card's hand (T-888): rows only while there is one.
     let hand = chrome::hand_lines(app, f.area().width as usize);
     let hand_rows = hand.len() as u16;
+    // The upgrade explains a change in authority. Keep the way to revoke it
+    // visible even where a one-line advisory would cut it off.
+    let upgrade = app
+        .notices
+        .iter()
+        .find(|n| n.kind == mesimon_core::command::CROWN_UPGRADE)
+        .map(|n| crate::peek::wrap(&n.text, usize::from(f.area().width.saturating_sub(2)), 6));
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -234,15 +241,16 @@ fn draw_screen(f: &mut Frame, app: &App) {
             Constraint::Length(1),         // breathing row (06 §5.5 — chrome never touches content)
             Constraint::Min(3),            // columns
             Constraint::Length(hand_rows), // hand
-            Constraint::Length(1),         // grace / ghost row
-            Constraint::Length(1),         // status / footer
+            Constraint::Length(upgrade.as_ref().map_or(0, |lines| lines.len() as u16)),
+            Constraint::Length(1), // grace / ghost row
+            Constraint::Length(1), // status / footer
         ])
         .split(f.area());
 
     chrome::draw_header(f, outer[0], app, None);
     if shifting {
         draw_view_shift(f, app, outer[2]);
-        chrome::draw_footer(f, outer[5], app);
+        chrome::draw_footer(f, outer[6], app);
         // The preview has no mouse targets. The settings row keeps focus.
         app.hits.borrow_mut().clear(f.area());
         crate::mouse::forget_hints();
@@ -262,8 +270,13 @@ fn draw_screen(f: &mut Frame, app: &App) {
     if !hand.is_empty() {
         f.render_widget(Paragraph::new(hand), outer[3]);
     }
-    chrome::draw_advisory(f, outer[4], app);
-    chrome::draw_footer(f, outer[5], app);
+    if let Some(lines) = upgrade {
+        let rows: Vec<_> =
+            lines.into_iter().map(|s| ratatui::text::Line::from(format!(" {s}"))).collect();
+        f.render_widget(Paragraph::new(rows).style(app.theme.base()), outer[4]);
+    }
+    chrome::draw_advisory(f, outer[5], app);
+    chrome::draw_footer(f, outer[6], app);
     // The composer, grown: a dialog over the cards. The column headers stay
     // above it, a margin of board around it and the footer under it, so the
     // board is still the room.
@@ -279,7 +292,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
         dialog::draw_archived(f, app, *idx);
     }
     draw_app_dialogs(f, app);
-    draw_tag_picker(f, app, outer[5]);
+    draw_tag_picker(f, app, outer[6]);
     // The search picker, over the board it is a view of (T-349). Last of the
     // dialogs and before the overlay: it is the biggest surface here, and
     // nothing else may be open at the same time.

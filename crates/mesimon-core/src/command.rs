@@ -70,6 +70,9 @@ impl Notice {
     }
 }
 
+pub const CROWN_UPGRADE: &str = "crown_upgrade";
+pub const CROWN_UPGRADE_TEXT: &str = "The crown may already be acting. It now sends words, takes linked boards' words, answers workers' questions, accepts plans and merges eligible branches. Ctrl+O on its ticket takes the crown off.";
+
 /// The notice kind that says macOS has cut the private tmux server off from
 /// the checkout's folder (T-690): a process under the server may not read
 /// it, so every agent dies at launch. The daemon raises it when a spawn
@@ -940,16 +943,6 @@ pub enum Command {
     SetCrownBudget {
         budget: u8,
     },
-    /// The crown's mode (`Board::crown_mode`, T-610): whether it delivers
-    /// its own asks to the agents it started, answers their questions and
-    /// accepts their plans. Local only for the budget's reason: an agent
-    /// that could make itself autonomous would be lifting the person out
-    /// from between its words and another agent's turn, and an answer in a
-    /// dialog is a decision made for the person, which only the person may
-    /// hand over.
-    SetCrownMode {
-        mode: crate::board::CrownMode,
-    },
     /// Where the board's worktree branches land (`Board::merge_into`,
     /// T-810): into main, or through pull requests. Local only: the
     /// workflow is the team's, and an agent choosing it would be choosing
@@ -1584,10 +1577,7 @@ pub enum Command {
     /// or asking its agent to rebase, false hands it back to the train's own
     /// gates. Never a toggle, so a retry cannot undo itself. Crown only
     /// (`Action::HoldFromTrain`); refused on the crown's own ticket, on a
-    /// shared-checkout ticket (no branch for a train) and on a merged
-    /// branch, which no hold takes back. A hold a person made (`t`) stays
-    /// the person's: the crown's return is refused on it, and the return
-    /// waits on `Board::crown_mode` autonomous, as `merge_ticket` does.
+    /// shared-checkout ticket and on return of a person's hold.
     /// `SetManualMerge` itself stays in the never-tier: no agent names a
     /// ticket id.
     AgentHoldTicket {
@@ -1615,9 +1605,7 @@ pub enum Command {
     /// Merge another ticket's worktree branch, by key (T-613): the ff-only
     /// road a person's `m` and the merge train take (`Daemon::merge_ticket`),
     /// then the merged notice into its agent where the merged-notice pref is
-    /// on, as the train's pass pastes it. Crown only, under
-    /// `Board::crown_mode` autonomous — supervised keeps the merge a person's
-    /// (`m` on the ticket's page). Refused on the crown's own ticket, on a
+    /// on, as the train's pass pastes it. Crown only. Refused on its own ticket, on a
     /// branch behind its base (the agent rebases first: `ask_agent`), merged
     /// or absent, and inside the rebase turn the train asked for.
     /// `MergeTicket` itself stays in the never-tier: no agent names a ticket
@@ -1672,7 +1660,7 @@ pub enum Command {
     },
     /// Answer the question another ticket's agent stopped on, by key
     /// (T-569): Remote Control's screen-verified dialog road, driven for the
-    /// crown. Crown only, behind `Board::crown_mode`, only for an agent
+    /// crown. Crown only, for an agent
     /// the crown started, only at `RequiresAction{Question}` on the dialog
     /// `request` names (get_ticket's `needs_you.request`), and only in a
     /// shape the phone answers. `index` picks an option of the one
@@ -1695,7 +1683,7 @@ pub enum Command {
     /// Accept the plan another ticket's agent stopped on, by key (T-582):
     /// the board's own accept (T-420), Enter on the plan dialog's default
     /// row once the screen shows it there, pressed for the crown. Crown
-    /// only, behind `Board::crown_mode`, only for an agent the crown
+    /// only, for an agent the crown
     /// started (a claude's plan rides the hook stream, a codex's its runtime
     /// snapshot, T-846), only at `RequiresAction{Plan}` on the dialog
     /// `request` names (get_ticket's `needs_you.request`). The receipt waits
@@ -2140,7 +2128,6 @@ impl Command {
             | MoveTier { .. }
             | SetDefaultTier { .. }
             | SetCrownBudget { .. }
-            | SetCrownMode { .. }
             | SetMergeInto { .. }
             | PromoteMain
             | ApplySetup { .. }
@@ -3030,8 +3017,8 @@ pub enum Response {
     /// AgentAskTicket's receipt (T-413): which ticket holds the words,
     /// whether they replaced an earlier ask of the crown's, and the
     /// target's fresh stamp. `held_for_person` is the road: true, the
-    /// words wait for a person's send, and `held_because` says why when
-    /// the board lets the crown send (T-550); false, the queue delivers
+    /// words wait for a person's send, and `held_because` says why.
+    /// Otherwise the queue delivers
     /// them once the agent is idle. A daemon from before T-550 sends no
     /// flag and always held, so the flag's default is true. `road` names
     /// the road in one word (T-600); a daemon from before it sends none,
@@ -3901,7 +3888,7 @@ pub struct AgentPrView {
 /// the ticket is on the train and its column's reach is merge), `crown`
 /// (the crown's `merge_ticket`: the train is off, the ticket is out of it
 /// by `t`, or its column's train setting stops short of a merge) or
-/// `person` (crown mode is supervised, or the ticket's words came from
+/// `person` (the ticket's words came from
 /// outside and a person executes for it), `forge` (a pull request is bound
 /// to the ticket, open, merged or closed: its work goes through pull
 /// requests and the board lands none of it, T-778) or `nobody` (the branch
@@ -4305,9 +4292,8 @@ pub struct Pending {
     /// reach a pane. `None` is a person's own ask.
     #[serde(default)]
     pub by: Option<String>,
-    /// The crown's ask goes by the queue like a person's (T-550): the board
-    /// lets the crown send, and the crown started this agent. The row is
-    /// then the queue's own; `by` still names the author.
+    /// The queue may deliver this crown or linked board ask automatically,
+    /// subject to the independent holds below.
     #[serde(default)]
     pub sends: bool,
     /// The ask will accept the agent's plan on the way (T-420) and has not
@@ -4391,9 +4377,8 @@ impl Pending {
     /// not, must answer false here — the crown's ask the board lets it send
     /// (T-550, `sends`) among them.
     ///
-    /// A linked board's words (T-733, `from_board`) the board does not let
-    /// go by themselves (supervised) wait on the person's send too (T-1872),
-    /// the daemon's `held_for_person` read the same way.
+    /// After a crown change, a linked board's queued words (`from_board`)
+    /// also wait for the person, as in the daemon's `held_for_person` (T-1872).
     pub fn is_held(&self) -> bool {
         self.is_queued_ask()
             && !self.in_flight
@@ -5189,10 +5174,9 @@ mod tests {
         assert!(super::Pending { by: Some("T-9".into()), sends: true, ..parked }.is_held());
         assert!(p.asking.is_empty(), "a daemon from before T-565 names no question");
         assert!(!super::Pending { action: Merge, ..crown }.is_held());
-        // T-1872: a linked board's words held for the person's send
-        // (supervised) are held; ones the board lets go by themselves not.
+        // T-1872: changing crown holds a linked board's queued words.
         let board = super::Pending { from_board: Some("simbly".into()), ..p.clone() };
-        assert!(board.is_held(), "supervised: the person sends them");
+        assert!(board.is_held(), "the person sends them after a crown change");
         assert!(!super::Pending { sends: true, ..board.clone() }.is_held());
     }
 

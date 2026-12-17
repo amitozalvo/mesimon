@@ -38,8 +38,6 @@ pub enum Seed {
     PassForgetsItsCrown,
     /// A retry whose hand has ended makes a new hand (v2 read, 2).
     LateRetryResurrects,
-    /// A supervised crown's calls are admitted (A2).
-    SupervisedCrownActs,
     /// A bulk or crown archive goes over unfinished business (v3 read, 2).
     ArchiveIgnoresDebt,
     /// The answer to a crown's line is owed to the crown's conversation
@@ -84,7 +82,7 @@ pub enum Seed {
     SendsUnchecked,
 }
 
-pub const SEEDS: [Seed; 29] = [
+pub const SEEDS: [Seed; 28] = [
     Seed::WordsAsIdentity,
     Seed::ToldByAnyDelivery,
     Seed::TurnEdgeEndsHand,
@@ -98,7 +96,6 @@ pub const SEEDS: [Seed; 29] = [
     Seed::SubmittedTwice,
     Seed::PassForgetsItsCrown,
     Seed::LateRetryResurrects,
-    Seed::SupervisedCrownActs,
     Seed::ArchiveIgnoresDebt,
     Seed::CrownLineOwesAuthor,
     Seed::PickAlwaysFirst,
@@ -375,19 +372,6 @@ impl Machine for Twin {
                     ask: ask.clone(),
                 };
                 by_table(hands, &again, env)
-            }
-            (
-                Seed::SupervisedCrownActs,
-                Event::Pass { .. }
-                | Event::CrownLower { .. }
-                | Event::CrownAnswer { .. }
-                | Event::CrownLine { .. },
-            ) => {
-                let mut env = env.clone();
-                if let Some(c) = env.crown.as_mut() {
-                    c.terms.autonomous = true;
-                }
-                by_table(hands, event, &env)
             }
             (
                 Seed::ArchiveIgnoresDebt,

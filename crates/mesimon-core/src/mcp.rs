@@ -83,7 +83,7 @@ pub const HANDLED_METHODS: [&str; 5] =
 /// `CROWN_WAKES` ends on it, so the two cannot drift; the tool's own
 /// description says the same in fewer bytes. mesimon does not classify a
 /// question's words — the structure is the daemon's (only a question, only a
-/// worker the crown started, only under the switch, only a shape the phone
+/// worker the crown started, only a shape the phone
 /// verifies, always announced), and this is the judgement left to the crown,
 /// described.
 macro_rules! persons_questions {
@@ -260,8 +260,8 @@ pub const CROWN_WAKES: &str = concat!(
      merges into main nothing is the forge's. The train's lands by itself, \
      and the crown hears it once, at the merge; it may land a branch as soon as its agent \
      delivers, and ask_agent's words still land on one hold_ticket holds. The crown's is the \
-     train off, the ticket out of it by t, or a column the train stops short of, under \
-     autonomous mode. A person's — crown mode supervised — is the person's to merge, with m \
+     train off, the ticket out of it by t, or a column the train stops short of. A ticket \
+     whose words came from outside is the person's to merge, with m \
      on its page. A merged branch's ticket is admitted to the board's done column; where \
      Settings → Agents → Crown archives tickets is off, archiving it is a person's. A \
      workspace is worktree (the ticket's own branch, merged later) or shared_checkout (the \
@@ -284,12 +284,10 @@ pub const CROWN_WAKES: &str = concat!(
      get_ticket on its ticket carries it (needs_you: the reason, the request, and the \
      question's words and options or the plan's markdown, a long plan's head and its \
      size in plan_bytes, and with plan the whole of it); ask_agent is refused while it \
-     stands. Where the board lets the crown answer (Settings → Agents → Crown mode: \
-     autonomous unless a person chose supervised), a question an agent the crown started \
+     stands. A question an agent the crown started \
      asks wakes this session and answer_agent answers it, and a plan one stops on wakes it \
      and accept_plan accepts it. \
-     Every other stop, an agent a person started, and a board that does not let the crown \
-     answer stay a person's. \
+     Every other stop and every question or plan from an agent a person started stay a person's. \
      ask_agent's words wait for the agent's idle by default (deliver idle). With deliver now \
      they are sent at once, as a person's send-now does, and a working agent reads them at \
      its running turn's next tool step (on the mod road, after that turn while a person has \
@@ -1164,8 +1162,7 @@ pub fn tools() -> Vec<Value> {
         }),
         // The crown's ask (T-413): words for another ticket's agent, held on
         // its card until a person sends them. The direct prompt stays in the
-        // never-tier; this is its road through a person — or, on a board
-        // whose crown mode is autonomous (T-610), through the queue to an
+        // never-tier. The queue can deliver directly to an
         // agent the crown started (T-550) or whose ticket it watches (T-734).
         // At the cap: `key` and `seen` read as every keyed sibling's.
         // `expect_secs` (T-973) is a bare property, said in `CROWN_WAKES`,
@@ -1175,8 +1172,8 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "ask_agent",
             "description": "Queues words on another ticket's card for its agent (crown \
-                            only). A person sends (^y) or takes back (^u); if the crown is \
-                            autonomous, an agent it started or watches gets them \
+                            only). A person sends held words (^y) or drops them (^u). \
+                            An agent the crown started or watches gets them \
                             as deliver says. Refused with no agent, \
                             at once at a dialog, or while its last ask is still outstanding, \
                             except now or immediately in a running turn. A turn ending after \
@@ -1208,7 +1205,7 @@ pub fn tools() -> Vec<Value> {
                             (crown only): one a person linked with this board, named as \
                             list_board's linked_boards names it. The words land on that \
                             crown's card and reach it as its next prompt, or wait \
-                            there for a person where that board is supervised; its reply \
+                            there for a person's send. Its reply \
                             comes back the same way, as this session's next prompt. Refused \
                             for a board not linked, not open, or without a crown.",
             "inputSchema": {
@@ -1222,13 +1219,12 @@ pub fn tools() -> Vec<Value> {
             },
         }),
         // The crown's answer (T-569): Remote Control's screen-verified
-        // dialog road, for a question an agent the crown started asks, on
-        // a board whose crown mode is autonomous. The daemon
+        // dialog road for a question from a worker the crown started. The daemon
         // enforces the structure; which questions stay a person's is the
         // crown's judgement, described here and in the receipt.
         json!({
             "name": "answer_agent",
-            "description": "Answers an agent the crown started (crown only, gated) via \
+            "description": "Answers an agent the crown started (crown only) via \
                             needs_you.request with index, text or answers (one per question). \
                             The person owns secrets or credentials, spend or quota, destructive \
                             or irreversible acts (deleting, force-pushing, publishing, sending \
@@ -1261,15 +1257,14 @@ pub fn tools() -> Vec<Value> {
         }),
         // The crown's plan accept (T-582): the board's own accept (T-420),
         // Enter on the dialog's default row once the screen shows it there,
-        // for a plan an agent the crown started stops on, under the same
-        // switch as its answers. With `change` (T-943), the plan is sent
+        // for a plan an agent the crown started stops on. With change, the plan is sent
         // back instead: the words go into the dialog's feedback row, as a
         // person's typing there does. The tool says what goes in, never
         // what the agent does with it.
         json!({
             "name": "accept_plan",
             "description": "Accepts the plan an agent the crown started stops on (crown \
-                            only, if the board lets it): Enter on its dialog's default row. \
+                            only): Enter on its dialog's default row. \
                             request: needs_you.request; needs_you.plan is the plan. With change \
                             (Claude or agy): the words go in through the feedback row, Tell \
                             Claude what to change, instead. A plan past the brief is a \
@@ -1291,12 +1286,12 @@ pub fn tools() -> Vec<Value> {
         // The crown's merge (T-613): `m` on another ticket's page, for the
         // branches the merge train will not land — the train off, the
         // ticket out of it by `t`, a column the train stops short of. The
-        // same ff-only road, under the board's crown mode; the never-tier's
+        // same ff-only road; the never-tier's
         // `MergeTicket` stays where it is, since no agent names a ticket id.
         json!({
             "name": "merge_ticket",
             "description": "Merges another mesimon ticket's worktree branch into its base \
-                            (crown only, if the board lets it: Crown mode autonomous), \
+                            (crown only), \
                             fast-forward only, as m on its page does, then tells its agent \
                             where the merged notice is on. For a ticket whose get_ticket merge \
                             reads by: crown; the train's wait for the train, a person's for the \
@@ -1353,8 +1348,8 @@ pub fn tools() -> Vec<Value> {
                             session for review; on a merged branch it holds the commits to \
                             come (no merge is undone). return: the train's own gates and \
                             order decide; nothing merges at once. Refused on this session's \
-                            ticket, a shared checkout and a return of a person's hold; a \
-                            return needs Crown mode autonomous. get_ticket's held reads crown \
+                            ticket, a shared checkout and a return of a person's hold. \
+                            get_ticket's held reads crown \
                             or person.",
             "inputSchema": {
                 "type": "object",
@@ -2152,10 +2147,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::AgentSleepTicket { .. }
         // The crown's merge (T-613): the ff-only road a person's `m` and the
         // train take, for the branches the train will not land, judged by
-        // the daemon against the board's `crown_mode` and the branch's
-        // state. `MergeTicket` itself stays below — no agent names a
-        // ticket id — and the merge is admitted here so a supervised
-        // board's refusal names its row.
+        // the daemon against the branch's state. No agent names a ticket id.
         | Command::AgentMergeTicket { .. }
         // The crown's watch (T-712): the board's own wake, asked for on a
         // ticket the crown did not start, behind the board's
@@ -2169,7 +2161,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::AgentSampleTicket { .. }
         // The crown's train hold (T-919): `t` on another ticket, judged by
         // the daemon through `Action::HoldFromTrain`, which only the crown
-        // passes, and a return against the board's `crown_mode` — admitted
+        // passes. The command is admitted
         // here so an uncrowned caller reads how a person grants the crown.
         // `SetManualMerge` itself stays below: no agent names a ticket id,
         // and a worker never decides whether its own branch lands.
@@ -2190,13 +2182,12 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // `PeerAsk`, the daemon-to-daemon carrier, stays below.
         | Command::AgentAskBoard { .. }
         // The crown's answer (T-569): one key walk into a dialog an agent
-        // the crown started stopped on, judged by the daemon against the
-        // board's `crown_mode`, the agent's provenance and the
+        // the crown started stopped on, judged by the daemon against the agent's provenance and the
         // dialog's shape. `PromptSession` stays below.
         | Command::AgentAnswerTicket { .. }
         // The crown's plan accept (T-582): the board's own Enter on a plan
         // dialog an agent the crown started stopped on, behind the same
-        // switch and provenance as the answer. `PromptSession` stays below.
+        // provenance as the answer. `PromptSession` stays below.
         | Command::AgentAcceptPlan { .. }
         // The crown's plan sent back with words (T-943): `accept_plan`'s
         // `change`, the same gates, its own command so an older daemon
@@ -2407,11 +2398,6 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::SetDefaultTier { .. }
         | Command::RefreshAgyModels
         | Command::SetCrownBudget { .. }
-        // T-550, T-569, T-610: the crown sending its own asks is the person
-        // stepping out from between one agent's words and another's turn,
-        // and the crown answering a worker's question is a decision made
-        // for the person. Only the person may hand either over.
-        | Command::SetCrownMode { .. }
         // T-810: who merges a branch, the train or the forge, is the
         // team's workflow; an agent choosing it chooses its own merger.
         | Command::SetMergeInto { .. }
@@ -3728,11 +3714,9 @@ mod tests {
             "a person's to answer",
             "ask_agent is refused",
             // T-569: where the crown may answer, and what stays a person's.
-            "Crown mode",
             "answer_agent answers it",
             "an agent a person started",
             // T-582: on by default, the plan read and accepted.
-            "autonomous unless a person chose supervised",
             "stops on a plan",
             "accept_plan accepts it",
             "the plan's markdown",
@@ -4083,7 +4067,6 @@ mod tests {
             "no merge is undone",
             "on a merged branch it holds the commits to come",
             "a return of a person's hold",
-            "a return needs Crown mode autonomous",
             "held reads crown or person",
         ] {
             assert!(description.contains(words), "hold_ticket says {words:?}");
@@ -4842,7 +4825,6 @@ mod tests {
         let description = tool["description"].as_str().unwrap();
         for words in [
             "crown only",
-            "Crown mode autonomous",
             "fast-forward only",
             "needs_rebase",
             "ask_agent",
@@ -4872,7 +4854,7 @@ mod tests {
             "On a board that merges into main nothing is the forge's",
             "The train's lands by itself",
             "the train off, the ticket out of it by t, or a column the train stops short of",
-            "A person's — crown mode supervised — is the person's to merge, with m on its page",
+            "A ticket whose words came from outside is the person's to merge, with m on its page",
         ] {
             assert!(CROWN_WAKES.contains(words), "CROWN_WAKES says {words:?}");
         }
@@ -4950,7 +4932,6 @@ mod tests {
             },
             Command::SetAgentProvider { provider: crate::board::AgentProvider::Codex },
             Command::SetCrownBudget { budget: 3 },
-            Command::SetCrownMode { mode: crate::board::CrownMode::Autonomous },
             Command::SetMergeInto { into: crate::board::MergeInto::PullRequests },
             Command::PromoteMain,
             Command::SetBoardWorkspace { workspace: crate::board::WorkspaceStrategy::Worktree },

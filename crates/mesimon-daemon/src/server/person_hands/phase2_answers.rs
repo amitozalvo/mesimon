@@ -173,58 +173,48 @@ fn an_old_local_lower_can_still_lower_ordinary_hands_and_never_acknowledges_type
 
 #[test]
 fn a_claim_routes_only_new_typed_questions_the_existing_person_decision_stays_with_its_asker() {
-    for mode in [CrownMode::Autonomous, CrownMode::Supervised] {
-        for claim in ["watch", "start", "hold", "unclaimed", "own"] {
-            with_hand(|d, t, s| {
-                let before = raise(d, s, "First?")["id"].clone();
-                d.board.crown_mode = mode;
-                let holder = if claim == "own" {
-                    t
-                } else {
-                    let id = ulid::Ulid(2);
-                    let mut ticket = worker_ticket(id, "TODO", "b");
-                    ticket.short_key = "T-2".into();
-                    d.board.tickets.push(ticket);
-                    id
-                };
-                d.board.crown = Some(holder);
-                match claim {
-                    "watch" => {
-                        d.crown_watched.insert(t);
-                    }
-                    "start" => d.board.sessions[0].started_by = Some(holder),
-                    "hold" => {
-                        d.crown_held.insert(t);
-                    }
-                    _ => {}
+    for claim in ["watch", "start", "hold", "unclaimed", "own"] {
+        with_hand(|d, t, s| {
+            let before = raise(d, s, "First?")["id"].clone();
+            let holder = if claim == "own" {
+                t
+            } else {
+                let id = ulid::Ulid(2);
+                let mut ticket = worker_ticket(id, "TODO", "b");
+                ticket.short_key = "T-2".into();
+                d.board.tickets.push(ticket);
+                id
+            };
+            d.board.crown = Some(holder);
+            match claim {
+                "watch" => {
+                    d.crown_watched.insert(t);
                 }
-                let r = raise(d, s, "Second?");
-                let claimed = matches!(claim, "watch" | "start" | "hold");
-                assert_eq!(
-                    r["route"],
-                    if claimed { "crown" } else { "person" },
-                    "{mode:?}/{claim}: {r}"
-                );
-                let view = disk(d, t);
-                assert_eq!(row(&view, &before)["reason"], "First?");
-                assert_eq!(
-                    view["open_hands"].as_array().unwrap().iter().any(|h| h["reason"] == "Second?"),
-                    !claimed
-                );
-                assert_eq!(
-                    d.crown_wakes
-                        .iter()
-                        .any(|w| w.worker == t && w.cause == crownwake::WakeCause::Raised),
-                    claimed
-                );
-                let a = send(t, json!([words(&before, 1, "private")]));
-                assert_eq!(call(d, Principal::Local, a)["status"], "queued");
-                assert_eq!(
-                    row(&disk(d, t), &before)["responses"][0]["recipient"]["session"],
-                    json!(s)
-                );
-            });
-        }
+                "start" => d.board.sessions[0].started_by = Some(holder),
+                "hold" => {
+                    d.crown_held.insert(t);
+                }
+                _ => {}
+            }
+            let r = raise(d, s, "Second?");
+            let claimed = matches!(claim, "watch" | "start" | "hold");
+            assert_eq!(r["route"], if claimed { "crown" } else { "person" }, "{claim}: {r}");
+            let view = disk(d, t);
+            assert_eq!(row(&view, &before)["reason"], "First?");
+            assert_eq!(
+                view["open_hands"].as_array().unwrap().iter().any(|h| h["reason"] == "Second?"),
+                !claimed
+            );
+            assert_eq!(
+                d.crown_wakes
+                    .iter()
+                    .any(|w| w.worker == t && w.cause == crownwake::WakeCause::Raised),
+                claimed
+            );
+            let a = send(t, json!([words(&before, 1, "private")]));
+            assert_eq!(call(d, Principal::Local, a)["status"], "queued");
+            assert_eq!(row(&disk(d, t), &before)["responses"][0]["recipient"]["session"], json!(s));
+        });
     }
 }
 

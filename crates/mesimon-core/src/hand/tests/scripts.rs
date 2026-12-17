@@ -609,18 +609,6 @@ pub fn all() -> Vec<Script> {
             ]),
         ),
         script(
-            "a2_a_supervised_crown_takes_no_hand_and_sends_no_words",
-            join(vec![
-                d(&[W::Raise(A, Plain), W::CrownReads, W::CrownSupervised, W::CrownAnswer]),
-                d(&[W::Pass, W::Lower]),
-                vec![see("every call refused: the hand untouched, nothing owed", |w| {
-                    w.hands.hand_done.is_empty() && w.hand().is_some_and(|h| h.rev == 0)
-                })],
-                d(&[W::Raise(B, Plain)]),
-                vec![see("the new hand is the person's at once", up_with_person)],
-            ]),
-        ),
-        script(
             "a2_a_hold_alone_makes_no_claim",
             join(vec![
                 d(&[W::CrownUnwatches, W::Raise(A, Plain)]),

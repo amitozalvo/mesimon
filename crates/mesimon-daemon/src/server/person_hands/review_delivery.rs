@@ -1563,7 +1563,6 @@ fn merge_during_hand(train: bool) {
         t.short_key = "T-2".into();
         d.board.tickets.push(t);
         d.board.crown = Some(crown);
-        d.board.crown_mode = CrownMode::Autonomous;
         let mut s = d.board.sessions[0].clone();
         s.id = crown_sid;
         s.ticket = crown;
@@ -1627,10 +1626,10 @@ fn held_crown_head_allows_a_hand_until_confirmed_for_idle() {
     let crown = Ulid::new();
     d.park_ask(b.ticket, QueuedSeat::Pane(sid), "/clear".into(), Asker::Agent(crown), false, false)
         .unwrap();
-    assert!(d.ready_for_answer(&b), "a supervised crown ask cannot reserve the composer");
+    assert!(d.ready_for_answer(&b), "a held crown ask cannot reserve the composer");
     d.queued[0].sends = true;
     d.queued[0].held = Some("agent asked");
-    assert!(d.ready_for_answer(&b), "the question holds even an autonomous ask");
+    assert!(d.ready_for_answer(&b), "the question holds even a sendable ask");
     d.hand_workers.insert(sid, HandWorker::Probe(b.operation));
     assert!(matches!(
         d.confirm_queued_ask(b.ticket, "/clear", false, false, Deliver::Idle),

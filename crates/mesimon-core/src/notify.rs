@@ -687,7 +687,7 @@ impl Differ {
             if self.seen.get(&rec.id) == Some(&Mark::NeedsYou) {
                 continue;
             }
-            if crowns(rec.ticket) && next.crown_mode.takes_stop(rec.kind, &rec.state) {
+            if crowns(rec.ticket) && crate::board::crown_takes_stop(rec.kind, &rec.state) {
                 continue;
             }
             // The reason the card prints, so the banner says the same word.
@@ -1672,8 +1672,7 @@ mod tests {
     /// T-678: what wakes the crown on an agent it started is the crown's —
     /// its finished turn, its question or plan where the crown answers, its
     /// hand — and marked, so the row turned on later says none of it. A
-    /// permission is never the crown's, a supervised crown's questions are
-    /// the person's, and a worker of no crown worn now is the person's.
+    /// permission and the stops of workers without a crown stay personal.
     #[test]
     fn what_wakes_the_crown_is_the_crowns_news() {
         let crowned = |state: SessionState| {
@@ -1688,12 +1687,9 @@ mod tests {
         let too = Hush { train: &[], crown_too: true };
         assert_eq!(d.scan(&b, true, too), vec![Event::turn_done(Ulid(1), "T-1")], "the row");
         let question = SessionState::RequiresAction { reason: Reason::Question };
-        let (mut d, b) = crowned(question.clone());
+        let (mut d, b) = crowned(question);
         assert!(d.scan(&b, true, Hush::default()).is_empty(), "the crown answers it");
         assert!(d.scan(&b, true, too).is_empty(), "marked: the row says no backlog");
-        let (mut d, mut b) = crowned(question);
-        b.crown_mode = crate::board::CrownMode::Supervised;
-        assert_eq!(d.scan(&b, true, Hush::default()).len(), 1, "supervised: the person's");
         let (mut d, b) = crowned(blocked());
         assert_eq!(
             d.scan(&b, true, Hush::default()),

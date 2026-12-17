@@ -678,8 +678,11 @@ pub(super) fn draw_advisory(f: &mut Frame, area: Rect, app: &App) {
         super::usage::line(app, width.saturating_sub(used + 3 + 1))
     };
     let Some(g) = app.grace.last() else {
-        if let Some(n) = app.notices.first() {
-            let more = app.notices.len();
+        // The upgrade has its own wrapped lines above this row.
+        let mut notices =
+            app.notices.iter().filter(|n| n.kind != mesimon_core::command::CROWN_UPGRADE);
+        if let Some(n) = notices.next() {
+            let more = 1 + notices.count();
             let tail = if more > 1 { format!(" ∙ +{} more", more - 1) } else { String::new() };
             // One cell in from each edge, the footer's inset, and the tail
             // is counted so a long notice never pushes it off the row.

@@ -188,3 +188,20 @@ fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything(
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn doctor_reports_an_ignored_legacy_setting_without_retiring_it() {
+    let root = scratch("legacy-crown");
+    let home = root.join("home");
+    let repo = root.join("repo");
+    init_repo(&repo, "README.md", "doctor fixture\n");
+    let path = repo.join(".mesimon/board/columns.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let saved =
+        "next_key = 1\ncrown_mode = \"supervised\"\n[[columns]]\nname = \"TODO\"\norder = \"a0\"\n";
+    std::fs::write(&path, saved).unwrap();
+    let (_, out) = run_mesimon(&repo, &home, &[], &["doctor", "agents", "--verbose"]);
+    assert!(out.contains("columns.toml names a crown mode this build ignores"), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    std::fs::remove_dir_all(root).unwrap();
+}

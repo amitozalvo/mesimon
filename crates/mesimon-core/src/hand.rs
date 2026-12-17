@@ -352,8 +352,6 @@ pub struct CrownTerms {
     pub started: bool,
     /// The crown watches this ticket. A hold alone is neither.
     pub watches: bool,
-    /// Crown mode autonomous: its words go without the person's release.
-    pub autonomous: bool,
     /// Its column grants annotate or more.
     pub tools: bool,
     /// Mesimon spawned the session (not adopted to be watched).
@@ -398,7 +396,6 @@ pub fn crown_can_act(crown: &Crown) -> bool {
     let terms = &crown.terms;
     crown.session.is_some()
         && crown_claims(terms)
-        && terms.autonomous
         && terms.tools
         && terms.spawned
         && terms.contract
