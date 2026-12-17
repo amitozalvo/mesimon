@@ -501,6 +501,10 @@ fn cost_releases_a_link_and_respects_fields_and_layout_pause() {
 }
 
 fn reading(zone: crate::cost::Zone, now_hour: u64, data: &[(u64, f64)]) -> App {
+    reading_at(zone, now_hour * 3600, data)
+}
+
+fn reading_at(zone: crate::cost::Zone, now: u64, data: &[(u64, f64)]) -> App {
     let mut app = fixture_for(2, Flavor::Graphite, Profile::TrueColor);
     app.clock = zone;
     let Mode::Cost(d) = &mut app.mode else { panic!() };
@@ -513,13 +517,7 @@ fn reading(zone: crate::cost::Zone, now_hour: u64, data: &[(u64, f64)]) -> App {
     });
     let hours =
         data.iter().map(|&(hour, usd)| CostHour { hour, usd, tokens: 100, unpriced: 0 }).collect();
-    d.receive(
-        Response::CostHistory { ticket, total, hours },
-        None,
-        zone,
-        Weekday::Sunday,
-        now_hour * 3600,
-    );
+    d.receive(Response::CostHistory { ticket, total, hours }, None, zone, Weekday::Sunday, now);
     app
 }
 
@@ -587,6 +585,36 @@ fn cost_clock_dates_and_small_amounts() {
     let lines = render(&app, 80, 24);
     let header = &lines[rect(&app).y as usize + 1];
     assert!(header.contains("unpriced   300k tokens") && !header.contains("estimate"));
+}
+
+#[test]
+fn cost_fractional_offset_opens_on_the_live_bucket_across_midnight() {
+    // At 00:15 on the 18th, the 17th's 23:30 bucket is still running.
+    let mut app = reading_at(|s| Some(utc_of(s + 19_800)), 499_314 * 3600 + 2700, &[(499_314, 1.)]);
+    let window = series(&app);
+    assert_eq!(window.title().1, "Thu 17 Dec ∙ * so far");
+    assert_eq!(window.label(), "17 Dec 23:30 *");
+    assert_eq!(window.picked().value, 1.);
+    assert!(window.picked().current);
+
+    // Open the following day through Day, including its first empty slot.
+    key(&mut app, KeyCode::Tab);
+    press(&mut app, 'l');
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(series(&app).label(), "18 Dec 00:30");
+    assert!(series(&app).picked().future);
+    assert!(render(&app, 80, 24).join("\n").contains("not yet"));
+}
+
+#[test]
+fn cost_fractional_offset_marks_the_running_hour_in_nepal() {
+    // UTC+05:45 at 10:05 local, twenty minutes into the 09:45 bucket.
+    let mut app = reading_at(|s| Some(utc_of(s + 20_700)), 499_300 * 3600 + 1200, &[(499_300, 1.)]);
+    assert_eq!(series(&app).label(), "17 Dec 09:45 *");
+    press(&mut app, 'l');
+    assert_eq!(series(&app).label(), "17 Dec 10:45");
+    assert!(series(&app).picked().future);
+    assert!(render(&app, 80, 24).join("\n").contains("not yet"));
 }
 
 #[test]

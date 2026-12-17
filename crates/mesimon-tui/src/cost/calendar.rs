@@ -159,7 +159,10 @@ impl History {
             .map(|&first| WindowKey { view: WeekDays, first })
             .collect();
         windows.insert(WeekDays, weeks);
-        Some(Self { start, totals, windows, now: Slot::local(zone(now)?) })
+        // Match the UTC hour start used by CostHour. With a fractional
+        // offset, local midnight can fall inside the running bucket.
+        let now = Slot::local(zone(now - now % 3600)?);
+        Some(Self { start, totals, windows, now })
     }
     pub fn adjacent(&self, w: &Window, previous: bool) -> Option<WindowKey> {
         let keys = &self.windows[&w.view];

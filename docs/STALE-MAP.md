@@ -63882,3 +63882,11 @@ the quarter of its configured start even when its days span two calendar years.
 The 30 day1 dialogs replace the Ring interior comparison and its departures.
 Check the frame and key hints too, including at 60×20. Ring ink, the plot-only
 glyph exception, the peak bounds and the mixed-token rule above still apply.
+
+## Running cost hour in fractional-offset zones (T-1843, 2026-12-17)
+
+Project the start of the current UTC ledger hour just as for every recorded
+hour. At 00:15 in UTC+05:30 the running bucket still starts at 23:30 on the
+previous day. Using the wall time directly put the star on the future 00:30
+slot and opened the wrong day. Tests at exact UTC hours missed this. The
+regressions open partway through the hour in UTC+05:30 and UTC+05:45.
