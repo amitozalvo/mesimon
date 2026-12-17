@@ -1062,8 +1062,8 @@ fn the_crown_lets_one_agent_edit_the_others() {
         Response::AgentTicket { ticket } => assert!(ticket.asked.is_none(), "{:?}", ticket.asked),
         other => panic!("the worker's own read: {other:?}"),
     }
-    // The crown's next ask supersedes it; a person's words queued over that
-    // ask drop it again, and say so.
+    // The crown's next ask supersedes it; a person's words queued beside
+    // that ask leave it queued (T-1872 round 2): theirs go first.
     let bv = c.agent_read(sa, &kb).unwrap();
     match ask(&mut c, sa, &kb, "mesimon-probe-63b once more", bv.seen) {
         Response::AgentAsked { held_for_person, .. } => assert!(held_for_person),
@@ -1087,18 +1087,26 @@ fn the_crown_lets_one_agent_edit_the_others() {
         Response::Queued { .. } | Response::Ok => {}
         other => panic!("the person's queued ask: {other:?}"),
     }
-    assert_eq!(dropped(&mut c), Some(("dropped".into(), "person".into(), true)));
+    assert_eq!(dropped(&mut c).map(|d| d.0), Some("queued".into()), "the crown's ask stands");
     if pending_of(&mut c, Some(b)).iter().any(|p| p.by.is_none() && !p.in_flight) {
+        let order: Vec<_> = pending_of(&mut c, Some(b)).iter().map(|p| p.by.is_some()).collect();
+        assert_eq!(order, [false, true], "the person's words first, the crown's after");
         let bv = c.agent_read(sa, &kb).unwrap();
         match ask(&mut c, sa, &kb, "mesimon-probe-65 over it", bv.seen) {
             Response::Err { message } => assert!(
-                message.contains("person's ask") && message.contains("queued: 1, in_flight: 0"),
+                message.contains("person's ask") && message.contains("in_flight: 0"),
                 "{message}"
             ),
             other => panic!("the crown over a person's ask: {other:?}"),
         }
+        // `^u` takes the person's own words, the head the page draws.
         assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), Response::Ok));
+        assert_eq!(dropped(&mut c).map(|d| d.0), Some("queued".into()), "still the crown's");
     }
+    // The crown's held words are the row's now; `^u` on them is the
+    // person's drop, and the crown reads it.
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), Response::Ok));
+    assert_eq!(dropped(&mut c), Some(("dropped".into(), "person".into(), true)));
     wait_until(std::time::Duration::from_secs(5), "B's queue to clear", || {
         pending_of(&mut c, Some(b)).is_empty()
     });
@@ -16907,19 +16915,29 @@ fn a_person_s_esc_re_sends_the_crown_s_held_ask_once() {
             word(&mut c).as_deref() == Some("queued")
         });
         // The seat is running again before its idle: a person typed. The
-        // queue holds the words, and the prompt is a person's ahead of them.
+        // queue holds the words, and the prompt is a person's ahead of them:
+        // it never drops the crown's (T-1872 round 2), which go after.
         hook_send(&hook_sock, &ws.to_string(), "UserPromptSubmit", r#"{"prompt":"theirs"}"#);
         settle();
-        wait_until(std::time::Duration::from_secs(10), "dropped by the person's prompt", || {
+        assert_eq!(word(&mut c).as_deref(), Some("queued"), "the person's prompt left them");
+        assert!(!landed("mesimon-probe-10257 twice"), "the person's turn first");
+        // W's end owes the crown no wake yet: its ask still waits, and the
+        // queue sends it at W's idle.
+        stop(&mut c, ws);
+        wait_until(std::time::Duration::from_secs(15), "the words sent after the person's", || {
+            frames_with("mesimon-probe-10257 twice") == 2
+        });
+        wait_until(std::time::Duration::from_secs(10), "the ask sent again", || {
+            word(&mut c).as_deref() == Some("sent")
+        });
+        // Removed a second time: dropped, by the agent, never sent a third.
+        removed(&frames_of("mesimon-probe-10257 twice")[1]);
+        wait_until(std::time::Duration::from_secs(10), "dropped at the second removal", || {
             word(&mut c).as_deref() == Some("dropped")
         });
         let dropped = asked(&mut c).unwrap();
-        assert_eq!((dropped.ask.as_str(), dropped.by.as_str()), (twice.ask.as_str(), "person"));
-        assert!(!landed("mesimon-probe-10257 twice"), "the person's words took their place");
-        stop(&mut c, ws);
-        // The crown takes W's end, or its owed wake holds the shared
-        // checkout's queue for its window.
-        crown_takes(&mut c);
+        assert_eq!((dropped.ask.as_str(), dropped.by.as_str()), (twice.ask.as_str(), "agent"));
+        assert!(!landed("mesimon-probe-10257 twice"), "twice removed: nobody has them");
         // And a removal of words already sent again: dropped by the agent.
         let again = receipt(ask(&mut c, "mesimon-probe-10258 again", Deliver::Idle));
         wait_until(std::time::Duration::from_secs(10), "the submit queued by the engine", || {

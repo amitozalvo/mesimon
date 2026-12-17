@@ -3010,4 +3010,181 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(b.d.crown_ask_removed(b.seat, "F9"), None, "a newer ask waits");
         assert_eq!(b.d.crown_asks[&b.worker].last().unwrap().id, newer);
     }
+
+    // ---- T-1872: the person's words beside the crown's ------------------
+
+    /// The bed's worker on the mod road, started by a crown that has its own
+    /// session: the crown's `ask_agent` and the person's sends both reach it.
+    fn crowned_worker(b: &mut Bed, mode: CrownMode) -> uuid::Uuid {
+        use mesimon_core::board::StopReason;
+        b.d.board.crown_mode = mode;
+        let mut crown = b.d.board.sessions[0].clone();
+        crown.ticket = b.crown;
+        crown.id = uuid::Uuid::new_v4();
+        // In a checkout of its own: a busy crown in the worker's would hold
+        // the worker's words for the checkout (T-583).
+        crown.cwd = "/elsewhere".into();
+        let sid = crown.id;
+        b.d.board.sessions.push(crown);
+        let rec = &mut b.d.board.sessions[0];
+        rec.started_by = Some(b.crown);
+        rec.road = mesimon_core::road::Road::Mod;
+        b.d.modroad.seat_bridge(b.seat, &["submit"]);
+        b.d.machines.insert(b.seat, mesimon_core::attention::Machine::new(SessionState::Running, 1_000));
+        let _ = StopReason::EndTurn;
+        sid
+    }
+
+    fn crown_asks_worker(b: &mut Bed, crown: uuid::Uuid, text: &str) {
+        let ask = Command::AgentAskTicket {
+            key: "T-2".into(),
+            text: text.into(),
+            seen: Some(b.d.seen_token(b.worker)),
+            plan: false,
+            deliver: Deliver::Idle,
+            expect_secs: None,
+        };
+        let r = b.d.handle_agent(crown, ask);
+        assert!(matches!(r, Response::AgentAsked { .. }), "{r:?}");
+    }
+
+    fn who_waits(b: &Bed) -> Vec<String> {
+        b.d.queued
+            .iter()
+            .filter(|q| q.ticket == b.worker)
+            .map(|q| match q.by {
+                Some(_) => format!("crown:{}", q.text),
+                None => format!("you:{}", q.text),
+            })
+            .collect()
+    }
+
+    fn crown_stage(b: &Bed) -> &'static str {
+        b.d.crown_asks[&b.worker].last().unwrap().stage.word()
+    }
+
+    fn typed(b: &Bed) -> String {
+        b.d.owed.get(&b.seat).and_then(|o| o.sent.as_ref()).map(|p| p.text.clone()).unwrap_or_default()
+    }
+
+    /// The worker acks what it was handed and ends its turn: the queue's
+    /// next words go.
+    fn ack_and_idle(b: &mut Bed, words: Option<&str>) {
+        use mesimon_core::board::StopReason;
+        if let Some(words) = words {
+            let road = b.d.board.sessions[0].road;
+            let _ = b.d.mod_next(b.seat, None, None, vec!["submit".into()]);
+            b.d.on_hook(crate::server::queued_person_push_tests::prompt_frame(b.seat, road, words));
+        }
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.board.sessions[0].state = idle.clone();
+        b.d.machines.insert(b.seat, mesimon_core::attention::Machine::new(idle, 1_000));
+        b.d.drain_queue();
+    }
+
+    fn feed_of(b: &mut Bed) -> String {
+        b.d.feed.flush().unwrap();
+        std::fs::read_to_string(b.d.paths.activity_log()).unwrap_or_default()
+    }
+
+    /// Carbon B1-C (T-1872 round 2): the crown's words reach an idle Codex
+    /// worker that owes a tier switch. The switch stops Codex and its wake
+    /// carries them as the board's relaunch: counted sent once, and a
+    /// later uncrown or unwatch cannot hold them (the seat never strands
+    /// asleep). The ask then reads `sent` and never advances to `handed`,
+    /// as on d696248a: that part is older than this ticket.
+    #[test]
+    fn a_crown_ask_across_a_codex_tier_switch_is_counted_once_and_cannot_strand() {
+        use mesimon_core::board::StopReason;
+        let mut b = bed("t1872-tier");
+        let crown = crowned_worker(&mut b, CrownMode::Autonomous);
+        let rec = &mut b.d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        rec.road = mesimon_core::road::Road::Hooks;
+        rec.tier_owed = true;
+        rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.machines.insert(b.seat, mesimon_core::attention::Machine::new(idle, 1_000));
+        crown_asks_worker(&mut b, crown, "CROWN words");
+        b.d.drain_queue();
+        let wake: Vec<_> = b.d.queued.iter().filter(|q| q.ticket == b.worker).collect();
+        assert_eq!(wake.len(), 1, "the words wait for the wake: {:?}", who_waits(&b));
+        assert!(matches!(wake[0].seat, QueuedSeat::Wake(_)));
+        assert!(wake[0].board_relaunch && !wake[0].persons(), "never the person's");
+        assert!(wake[0].by.is_none(), "counted at the send, not again at the wake");
+        b.d.hold_crown_sends();
+        b.d.hold_unwatched_sends(b.worker);
+        let wake = b.d.queued.iter().find(|q| q.ticket == b.worker).unwrap();
+        assert!(!wake.held_for_person(), "an uncrown cannot strand the seat asleep");
+        assert_eq!(feed_of(&mut b).matches("\"ask_agent_sent\"").count(), 1);
+        assert_eq!(crown_stage(&b), "sent");
+    }
+
+    /// The verifier's walk (T-1872 round 2): the crown's words wait for a
+    /// busy worker; the person sends their own, now or queued. Theirs go
+    /// first, the crown's stay queued (read `queued` by the crown, never
+    /// `dropped by person`), and reach the agent once, after the person's.
+    #[test]
+    fn a_person_s_send_leaves_the_crown_s_queued_words_and_they_go_after() {
+        for queued in [false, true] {
+            let mut b = bed(if queued { "t1872-queued" } else { "t1872-now" });
+            let crown = crowned_worker(&mut b, CrownMode::Autonomous);
+            crown_asks_worker(&mut b, crown, "CROWN words");
+            assert_eq!(who_waits(&b), ["crown:CROWN words"], "queued for the busy worker");
+            assert!(b.d.queued[0].sends);
+            let r = b.d.prompt_session(b.worker, "MINE".into(), queued, false, false, false, None);
+            assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+            if queued {
+                assert_eq!(who_waits(&b), ["you:MINE", "crown:CROWN words"], "theirs first");
+            } else {
+                assert_eq!(typed(&b), "MINE");
+                assert_eq!(who_waits(&b), ["crown:CROWN words"], "the crown's stand");
+            }
+            assert_eq!(crown_stage(&b), "queued", "queued={queued}");
+            let fed = feed_of(&mut b);
+            assert!(!fed.contains("queued_ask_replaced"), "{fed}");
+            assert!(!fed.contains("\"queued_ask_dropped"), "{fed}");
+            // Delivered in order, once each.
+            if queued {
+                // The running turn ends: the queue's head goes.
+                ack_and_idle(&mut b, None);
+                assert_eq!(typed(&b), "MINE", "the person's first");
+                assert_eq!(who_waits(&b), ["crown:CROWN words"]);
+            }
+            ack_and_idle(&mut b, Some("MINE"));
+            assert!(typed(&b).contains("CROWN words"), "then the crown's: {:?}", typed(&b));
+            assert!(who_waits(&b).is_empty());
+            assert_eq!(crown_stage(&b), "sent");
+        }
+    }
+
+    /// Held for the person's send (the crown's words on a seat it may not
+    /// send to): the person's own queued words stand ahead of them, and the
+    /// crown's stay held, `queued` to the crown. Only `^u` on the held entry
+    /// the person can see drops them, and only then is it `by person`.
+    #[test]
+    fn the_person_s_queued_words_stand_ahead_of_the_crown_s_held_ones() {
+        let mut b = bed("t1872-held");
+        let crown = crowned_worker(&mut b, CrownMode::Supervised);
+        crown_asks_worker(&mut b, crown, "HELD words");
+        assert!(b.d.queued[0].held_for_person());
+        let r = b.d.prompt_session(b.worker, "MINE".into(), true, false, false, false, None);
+        assert!(!matches!(r, Response::Err { .. }), "{r:?}");
+        assert_eq!(who_waits(&b), ["you:MINE", "crown:HELD words"]);
+        assert!(b.d.queued[1].held_for_person(), "still the person's to send");
+        assert_eq!(crown_stage(&b), "queued");
+        // The person drops their own; the crown's held words become the
+        // row the person sees, and `^u` there drops them, by the person.
+        let mine = b.d.queued[0].queued_order;
+        assert!(matches!(b.d.drop_queued_ask(b.worker, Some(mine)), Response::Ok));
+        assert_eq!(who_waits(&b), ["crown:HELD words"]);
+        assert_eq!(crown_stage(&b), "queued");
+        let held = b.d.queued[0].queued_order;
+        assert!(matches!(b.d.drop_queued_ask(b.worker, Some(held)), Response::Ok));
+        assert!(who_waits(&b).is_empty());
+        match &b.d.crown_asks[&b.worker].last().unwrap().stage {
+            Stage::Dropped { by, .. } => assert_eq!(*by, "person"),
+            other => panic!("{other:?}"),
+        }
+    }
 }

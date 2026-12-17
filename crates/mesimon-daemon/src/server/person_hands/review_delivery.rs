@@ -1658,7 +1658,7 @@ fn held_crown_head_allows_a_hand_until_confirmed_for_idle() {
 }
 
 #[test]
-fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
+fn held_crown_words_survive_the_hand_answers_prompt_and_a_person_s_own() {
     for road in [
         "entered first",
         "prompt first",
@@ -1719,8 +1719,11 @@ fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
         }
         assert_eq!(member_stamps(&d, b.ticket, b.operation)[0].2, "waiting", "{road}");
         assert_eq!(d.queued.len(), 1, "{road}");
+        // A person's own prompt talks past their own words alone (T-1872):
+        // the crown's held words stand, for the person's `^y` or `^u`.
         submit_prompt(&mut d);
-        assert!(d.queued.is_empty(), "identical personal prompt on {road}");
+        assert_eq!(d.queued.len(), 1, "identical personal prompt on {road}");
+        assert!(d.queued[0].by.is_some(), "{road}");
     }
 }
 

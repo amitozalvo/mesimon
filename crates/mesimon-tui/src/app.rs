@@ -10716,7 +10716,7 @@ impl App {
             // A linked board's words held for the person's send (T-1872)
             // name the board, as the crown's name its ticket.
             let lead = match (p.by.as_deref().or(p.from_board.as_deref()), p.held.as_deref()) {
-                (Some(by), _) => format!("{by} asks"),
+                (Some(by), _) => format!("{} asks", mesimon_core::text::scrub_cells(by, false)),
                 (None, Some(why)) => why.to_string(),
                 (None, None) => "held".into(),
             };
@@ -34698,6 +34698,12 @@ mod tests {
         // naming the board as the crown's name its ticket (T-1872).
         let board_held = Pending { sends: false, ..board.clone() };
         assert_eq!(page(&mut app, vec![board_held]), Some(("relay asks ∙ you send".into(), true)));
+        // A name from an older daemon, unscrubbed, is drawn scrubbed.
+        let spoof = Pending { from_board: Some("re\u{202e}lay\x1b[31m".into()), sends: false, ..board.clone() };
+        let (row, _) = page(&mut app, vec![spoof.clone()]).unwrap();
+        assert_eq!(row, "relay[31m asks ∙ you send", "{row:?}");
+        let corner = crate::strike::page_label(&app, t, 0).unwrap_or_default();
+        assert!(!corner.contains('\u{202e}') && !corner.contains('\x1b'), "{corner:?}");
 
         // A person's own words are theirs: no corner, no `↯`, the row kept
         // with its keys, held at their pane or not.

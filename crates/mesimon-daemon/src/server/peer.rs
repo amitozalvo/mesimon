@@ -470,7 +470,9 @@ impl Daemon {
     ) -> Response {
         let me = self.my_root();
         let my_name = boardlink::board_name(&me);
-        let from_name = boardlink::board_name(&from);
+        // The board's name is a folder's: it reaches the crown's words,
+        // the phone's rows and the TUI's only scrubbed (T-1872, Carbon B2).
+        let from_name = mesimon_core::text::scrub_text(&boardlink::board_name(&from));
         self.links.refresh();
         if !self.links.value.linked(&me, &from) {
             return Response::Err {
@@ -544,8 +546,12 @@ impl Daemon {
                 &[("board", &from_name), ("key", &crown_key), ("title", &title), ("text", &text)],
             )
         };
-        let from_board =
-            FromBoard { name: from_name.clone(), path: from.clone(), words: text.clone(), reply };
+        let from_board = FromBoard {
+            name: from_name.clone(),
+            path: from.clone(),
+            words: text.clone(),
+            reply,
+        };
         if let Err(message) = self.park_peer_ask(crown, seat, words, from_board) {
             return Response::Err { message };
         }
@@ -1431,30 +1437,102 @@ mod tests {
         assert_eq!(words, ["mine at wake"]);
     }
 
-    /// A Codex tier switch carrying a linked board's words keeps them the
-    /// board's across the wake (T-1872): never the person's, so no key and
-    /// no field of theirs reaches them.
+    /// A Codex crown owing a tier switch takes a linked board's words at
+    /// its idle (T-1872, Carbon B1-A): the drain sends them across the
+    /// switch, and the wake re-queues them as the board's relaunch, never
+    /// as the person's own (no box, no field, no Take back). The send is
+    /// counted once. The same through `^y` on held words
+    /// (`dispatch_queued_ask`).
     #[test]
-    fn a_tier_switch_wake_keeps_the_board_s_words_the_board_s() {
-        let (_dir, mut d, crown, sid) = setup_crowned_daemon("t1872-wake");
-        d.board.sessions[0].kind = SessionKind::Codex;
-        d.relaunch_origin = Some((
-            None,
-            Some(FromBoard {
-                name: "simbly".into(),
-                path: "/x/simbly".into(),
-                words: "beta".into(),
-                reply: false,
-            }),
-        ));
-        let words = super::super::Parked { text: "[simbly] beta".into(), brief: false, title: false };
-        let r = d.relaunch_with(crown, sid, Some(words), false, "local", super::super::Ack::PROMPT);
-        assert!(matches!(r, Response::Ok), "{r:?}");
-        let q = d.queued.iter().find(|q| q.ticket == crown).expect("the words wait for the wake");
-        assert_eq!(q.from_board.as_ref().map(|f| f.name.as_str()), Some("simbly"));
-        assert!(!q.persons() && !q.held_for_person());
-        assert!(matches!(d.person_send_queued(crown, None), Response::Err { .. }));
-        assert!(matches!(d.drop_queued_ask(crown, None), Response::Err { .. }));
-        assert!(d.relaunch_origin.is_none());
+    fn a_tier_switch_wake_keeps_a_board_s_words_off_the_person_s_road() {
+        for held in [false, true] {
+            let (dir, mut d, crown, _sid) = setup_crowned_daemon("t1872-wake");
+            let peer = link_with(&mut d, &dir.path().join("simbly"));
+            d.board.sessions[0].kind = SessionKind::Codex;
+            d.board.sessions[0].tier_owed = true;
+            d.board.crown_mode = if held { CrownMode::Supervised } else { CrownMode::Autonomous };
+            let r = d.peer_ask(peer, "T-9".into(), "Ship".into(), "beta".into());
+            assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+            if held {
+                assert!(d.queued[0].held_for_person());
+                let entry = d.queued[0].queued_order;
+                assert!(matches!(d.person_send_queued(crown, Some(entry)), Response::Ok));
+            }
+            let wake = d
+                .queued
+                .iter()
+                .find(|q| q.ticket == crown)
+                .unwrap_or_else(|| panic!("held={held}: the words wait for the wake"));
+            assert!(matches!(wake.seat, QueuedSeat::Wake(_)), "held={held}");
+            assert!(wake.board_relaunch && !wake.persons(), "held={held}: not the person's");
+            // An uncrown during Codex's stop cannot hold the wake's words:
+            // the seat would stay asleep for good (Carbon B1-C).
+            d.hold_crown_sends();
+            let wake = d.queued.iter().find(|q| q.ticket == crown).unwrap();
+            assert!(!wake.held_for_person(), "held={held}: the wake delivers them");
+            let row = d.pending_items().into_iter().find(|p| p.ticket == crown).unwrap();
+            assert!(!row.is_persons() && !row.is_held(), "held={held}: {row:?}");
+            let taken = d.take_queued_ask(crown);
+            assert!(matches!(taken, Response::Err { .. }), "held={held}: {taken:?}");
+            assert!(!d.relaunch_others);
+            d.feed.flush().unwrap();
+            let fed = std::fs::read_to_string(d.paths.activity_log()).unwrap_or_default();
+            assert_eq!(fed.matches("board_ask_sent").count(), 1, "held={held}: counted once");
+        }
+    }
+
+    /// The board's own relaunch entry (a tier switch's wake carrying
+    /// another author's words, T-1872) replaces only an earlier relaunch
+    /// entry: never the person's queued words, never a linked board's,
+    /// and it goes behind them.
+    #[test]
+    fn a_relaunch_entry_replaces_only_a_relaunch_entry() {
+        let (_dir, mut d, crown, sid) = setup_crowned_daemon("t1872-relaunch");
+        d.park_ask(crown, QueuedSeat::Pane(sid), "P".into(), super::super::Asker::Person, false, false)
+            .unwrap();
+        let mut b = d.queued[0].clone();
+        b.text = "[simbly] B".into();
+        b.queued_order += 1000;
+        b.sends = true;
+        b.from_board =
+            Some(FromBoard { name: "simbly".into(), path: "/x/simbly".into(), words: "B".into(), reply: false });
+        d.queued.push(b);
+        let words = |d: &Daemon| -> Vec<String> {
+            d.queued
+                .iter()
+                .filter(|q| q.ticket == crown)
+                .map(|q| match (&q.from_board, q.board_relaunch) {
+                    (Some(_), _) => "B".to_string(),
+                    (None, true) => format!("R:{}", q.text),
+                    (None, false) => q.text.clone(),
+                })
+                .collect()
+        };
+        assert_eq!(words(&d), ["P", "B"]);
+        let relaunch = super::super::Asker::BoardRelaunch;
+        d.park_ask(crown, QueuedSeat::Wake(sid), "R1".into(), relaunch, false, false).unwrap();
+        assert_eq!(words(&d), ["P", "B", "R:R1"]);
+        let relaunch = super::super::Asker::BoardRelaunch;
+        d.park_ask(crown, QueuedSeat::Wake(sid), "R2".into(), relaunch, false, false).unwrap();
+        assert_eq!(words(&d), ["P", "B", "R:R2"]);
+    }
+
+    /// A linked board's name is its folder's, and a folder may be named
+    /// with a bidi override or an ESC (T-1872, Carbon B2): the name leaves
+    /// the daemon scrubbed, on the queue entry and every row made from it.
+    #[test]
+    fn a_linked_board_s_name_leaves_scrubbed() {
+        let (dir, mut d, crown, _sid) = setup_crowned_daemon("t1872-scrub");
+        let peer = link_with(&mut d, &dir.path().join("simbly\u{202e}kcap\x1b[31m"));
+        d.board.crown_mode = CrownMode::Supervised;
+        let r = d.peer_ask(peer, "T-1".into(), "Spoke".into(), "words".into());
+        assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
+        let name = &d.queued[0].from_board.as_ref().unwrap().name;
+        assert_eq!(name, "simblykcap[31m", "{name:?}");
+        let row = d.pending_items().into_iter().find(|p| p.ticket == crown).unwrap();
+        let wire = serde_json::to_string(&row).unwrap();
+        assert!(!wire.contains('\u{202e}') && !wire.contains("\\u001b"), "{wire}");
+        assert!(row.text.as_deref().is_some_and(|t| t.contains("simblykcap[31m")), "{wire}");
+        assert_eq!(row.from_board.as_deref(), Some("simblykcap[31m"));
     }
 }

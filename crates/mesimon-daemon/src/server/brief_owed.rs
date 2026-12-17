@@ -91,22 +91,28 @@ fn an_ask_at_a_start_waits_for_the_brief_and_survives_its_prompt() {
             let fed = feed(d);
             assert!(!fed.contains("queued_ask_dropped_by_hand"), "{road:?}: {fed}");
 
-            // A person's own prompt after it still talks past the ask.
+            // A person's own prompt after it talks past their own words
+            // alone (T-1872): the crown's ask stays queued and goes after.
             d.on_hook(prompt(d, sid, "a person's words"));
-            assert!(d.queued.is_empty(), "{road:?}: a person's prompt drops it");
+            assert_eq!(d.queued.len(), 1, "{road:?}: the crown's ask survives a person's prompt");
+            assert!(d.queued[0].by.is_some(), "{road:?}");
         });
     }
 }
 
-/// A person's words a start carried under the brief (T-294) are theirs:
-/// their ack talks past an ask queued before them, as before (T-894).
+/// A person's words a start carried under the brief (T-294) are theirs,
+/// and their ack talks past their own words alone (T-1872, which ended
+/// T-894's drop of the crown's): the crown's ask queued before them stays
+/// queued and goes after.
 #[test]
-fn a_start_carrying_a_person_s_words_still_talks_past_the_ask() {
+fn a_start_carrying_a_person_s_words_leaves_the_crown_s_ask_queued() {
     at_start(Road::Hooks, |d, _ticket, sid| {
         let owed = d.owed.get_mut(&sid).unwrap();
         owed.parked.as_mut().unwrap().text = "do the tests first".into();
         brief_goes_in(d, sid);
         d.on_hook(prompt(d, sid, "worker\n\ndo the tests first"));
-        assert!(d.queued.is_empty(), "the person's words went in after the ask was queued");
+        assert_eq!(d.queued.len(), 1, "the crown's ask stays behind the person's words");
+        assert!(d.queued[0].by.is_some());
+        assert!(!feed(d).contains("queued_ask_dropped_by_hand"));
     });
 }

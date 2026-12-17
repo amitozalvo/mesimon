@@ -63680,11 +63680,12 @@ board to board communication be on the top right corner until it actually reache
   confirming them) is removed: words typed are the person's. `ConfirmQueuedAsk` stays on the wire.
   Supervised itself is unchanged (T-1875 removes it).
 - Queue by entry, never by ticket (Astra, T-1493 note): `queued_order` is the entry's id.
-  - The person's words go in before the ticket's first board entry and never replace one. T-568 (the
-    crown's words replaced, the crown told) is unchanged.
+  - The person's words go in before the ticket's first entry of another author's and replace only
+    their own (`QueuedAsk::persons`). Round 2 ended T-568's replacement of the crown's words: see
+    below.
   - A refused direct send restores the person's words at their original position.
   - `sweep_queue`, `drop_queued_ask` and both plan-accept retains remove one entry.
-  - `forget_queued_before` spares board entries for a person's send.
+  - `forget_queued_before` takes only the person's own words for a person's send or typed prompt.
   - `control_cancel_kept` and `queued_replaced` skip others' words.
 - Each key and button carries the entry the client drew. `SendQueuedAsk`/`DropQueuedAsk` gained
   `entry`, the phone's `send_now`/`take_back` too, sent only when the host named one (old hosts
@@ -63693,7 +63694,8 @@ board to board communication be on the top right corner until it actually reache
   changed ∙ look again" or "nothing of yours queued on this ticket", and never sends or drops the
   next entry, even one with the same words.
 - Take back never returns another author's words to a composer, on success, error or disconnect.
-- A Codex tier switch keeps the words' author across the wake (`relaunch_origin`).
+- A Codex tier switch re-queues another author's words as the board's relaunch, never the person's
+  (round 2).
 - Phone: `Ticket.queued` is the person's words only. A held head of someone else's has `queue`
   with no words (meta line and buttons on a plain row). Others' words that go by themselves are
   `Ticket.waiting` (`simbly's crown · queued`), drawn as a meta line with no words and no buttons.
@@ -63723,3 +63725,48 @@ alone after the change. Walk: a testboard crown mid-turn, a linked `simbly` boar
 (T-1305) and two asks behind it, at 120×40 and 80×24. The full workspace suite is owed after merge (`command.rs`,
 `server.rs`). CHANGELOG line owed at release: "The ticket page's ask field holds only your words;
 words queued by a linked board or the crown show as the corner's count until they arrive."
+
+**Round 2 (the verifier's walk, Carbon's HOLD).**
+- **The person's words no longer replace the crown's (ends T-568's replacement).** Round 1 took
+  the crown's words out of the person's sight, so a replacement became blind. The walk read it on
+  a busy worker: a send-now logged `queued_ask_dropped`, a queued send `queued_ask_replaced`, the
+  crown read `dropped, by: person`, and queued words replaced a held row the person could see.
+  - Now every person's act takes only `persons()` entries: queueing (`park_ask`), a send-now
+    (`ahead_of_queue`), a typed or acked prompt (`forget_queued_before`, owed ack included) and a
+    phone prompt.
+  - The person's words go first. The crown's, held or self-sending, stay `queued` and go once,
+    after. The crown reads `dropped by person` only after a `^u` on held words the person could
+    see.
+  - A start carrying the person's words no longer talks past the crown's ask (T-894's test, now
+    `a_start_carrying_a_person_s_words_leaves_the_crown_s_ask_queued`).
+  - The crown's own `ask_agent` is still refused while the person's queued words wait. Letting it
+    queue behind them changes what the crown's tool does, which needs a rig case and a live crown
+    run, so it is not this round's.
+- **A linked board's name is scrubbed (Carbon B2).** It is a folder's basename and now leaves
+  the daemon on the phone's `waiting` and `queue.board` and in the TUI's held row. `peer_ask`
+  scrubs it where it is read (`scrub_text`), so the crown's words, the queue and every row carry
+  it scrubbed. The TUI's held row and corner scrub it again for an older daemon (`scrub_cells`).
+- **Codex tier switch (Carbon B1).**
+  - A: the drain never marked the words it delivered across a switch as another author's, so
+    their wake re-queued a board's words as the person's (box, field, phone Take back). Both roads
+    now set `relaunch_others`, and the wake entry is the board's relaunch (`persons()` false).
+  - C: round 1 restored `by`/`from_board`/`sends` on the wake entry, which counted the send
+    twice, and an uncrown or unwatch during the stop held it, so the seat stayed asleep for good.
+    The entry no longer carries the author: counted once, never held.
+  - Older and left for their own ticket:
+    - The crown's ask across a switch reads `sent` and never `handed` (`crown_ask_sent` before
+      the stop, the wake's prompt unbound). The same on d696248a, where the words re-queued as
+      the person's.
+    - B: `relaunch_with` parks with `Park::Automatic`, whose `forget_queued(.., "board")` drops
+      the ticket's other queued entries. Identical on d696248a (`sleep_one`'s forget). There a
+      person's direct send had already dropped them.
+- **Left as found.**
+  - The corner's `↯ simbly asks` then `↯ +3`: the header's few-second light (T-733), then
+    `strike::waiting_label`'s one count of boards and worker news (T-1486), both older.
+  - A stale `^y` with no refusal: the client had caught up, so the key was no longer offered.
+    An offered key's refusal already shows on the page.
+- **Carbon's minors.**
+  - A phone prompt replacing a bare relaunch entry read `you`: moot, since nothing of the
+    person's replaces a relaunch entry now.
+  - The restart test's `askqueue::load_or_recover` already drops others' words before
+    `QueuedAsk::restore`, which keeps `board_relaunch`: left.

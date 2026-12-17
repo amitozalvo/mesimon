@@ -732,7 +732,12 @@ fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
         .chain(news.flat_map(|p| p.news_from.iter().map(String::as_str)))
         .collect();
     let first = from.first()?;
-    let name = if from.iter().all(|b| b == first) { format!(" {first}") } else { String::new() };
+    // A board's name is a folder's: drawn only scrubbed (T-1872).
+    let name = if from.iter().all(|b| b == first) {
+        format!(" {}", mesimon_core::text::scrub_cells(first, false))
+    } else {
+        String::new()
+    };
     Some(format!("{}{name} +{}", crate::glyphs::bolt(tier), from.len()))
 }
 
