@@ -28913,6 +28913,38 @@ mod cost_scan_tests {
     }
 
     #[test]
+    fn cost_dialog_read_is_local_and_distinguishes_empty_from_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = daemon(dir.path());
+        let ticket = d.board.sessions[0].ticket;
+        let session = d.board.sessions[0].id;
+        let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+        let read = |d: &mut Daemon, principal| {
+            d.handle(
+                Envelope { principal, command: Command::TicketCostHistory { ticket } },
+                &stream,
+            )
+        };
+        assert!(matches!(read(&mut d, Principal::Local), Response::Err { .. }));
+        let mut card = worker_ticket(ticket, "TODO", "a");
+        card.archived = Some(serde_json::from_value(serde_json::json!({"at":"@1"})).unwrap());
+        d.board.tickets.push(card);
+        assert!(
+            matches!(read(&mut d, Principal::Local), Response::CostHistory { total: None, hours, .. } if hours.is_empty())
+        );
+        for principal in [
+            Principal::Agent { session },
+            Principal::Paired { device: "phone".into(), grant: "owner".into() },
+        ] {
+            assert!(matches!(read(&mut d, principal), Response::Err { .. }));
+        }
+        d.costs_barred = true;
+        assert!(
+            matches!(read(&mut d, Principal::Local), Response::Err { message } if message == "cost history unavailable")
+        );
+    }
+
+    #[test]
     fn archived_costs_reconcile_late_growth_once_from_either_restart_checkpoint() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, rx) = daemon(dir.path());

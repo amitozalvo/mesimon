@@ -42,6 +42,8 @@ A scenario is one TOML file:
         { user_message = "…" }                   a person’s words in the transcript and pane
         { reply = "…" }                          an assistant reply in the transcript and pane
         mark = "<name>" on any step       recorded for --check's `until`
+      [ticket.cost_hours]                frozen ledger hours, keyed by UTC hour then model
+                                         with token kinds as in costs.json. Pins TZ to UTC.
       [ticket.ask_history]               persisted history on the disposable ticket at startup:
                                          sent, first_send_seconds_ago, model, input_tokens
     [[check]]   one of, in order:
@@ -196,6 +198,16 @@ def validate(sc):
         if t["name"] in names:
             raise ScenarioError(f"two tickets are named {t['name']}")
         names.add(t["name"])
+        if "cost_hours" in t:
+            hours = t["cost_hours"]
+            if ("ask_history" in t or not isinstance(hours, dict) or not hours or
+                    not all(hour.isdecimal() and isinstance(models, dict) and models
+                            and all(model and isinstance(tokens, dict) and tokens
+                                    and all(k in ("in", "out", "rd", "w5m", "w1h")
+                                            and type(v) is int and v >= 0 for k, v in tokens.items())
+                                    for model, tokens in models.items())
+                            for hour, models in hours.items())):
+                raise ScenarioError(f"{t['name']}: expected cost_hours by hour, model and token kind")
         if "ask_history" in t:
             history = t["ask_history"]
             counts = ("sent", "first_send_seconds_ago", "input_tokens")
@@ -490,6 +502,8 @@ class TestBoard:
         os.chmod(claude, 0o755)
         none = os.path.join(self.tmp, "bin", "not-installed")
         self.env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+        if any("cost_hours" in t for t in self.sc.get("ticket", [])):
+            self.env["TZ"] = "UTC"
         if "wake_hold_ms" in self.sc:
             self.env["MESIMON_TEST_WAKE_HOLD_MS"] = str(self.sc["wake_hold_ms"])
         if "pane_quiet_ms" in self.sc:
@@ -558,11 +572,12 @@ class TestBoard:
                 return
             start, first = layout
         histories = [(t["name"], t["ask_history"]) for t in self.sc["ticket"] if "ask_history" in t]
-        if histories:
+        costs = [(t["name"], t["cost_hours"]) for t in self.sc["ticket"] if "cost_hours" in t]
+        if histories or costs:
             # Seed only fresh tickets, with the writer stopped and before any agent starts.
             self._stop_daemon()
             self._reap_daemon()
-            self.seed_ask_histories(histories)
+            self.seed_histories(histories, costs)
             self.start_daemon()
         with self.wire(connect_for=30) as w:
             self.pid = w.hello.get("daemon_pid")
@@ -575,7 +590,7 @@ class TestBoard:
                                          env=self.env, start_new_session=True, cwd=self.repo)
             self.groups.add(self.proc.pid)
 
-    def seed_ask_histories(self, histories):
+    def seed_histories(self, histories, costs):
         now = time.time_ns() // 1_000_000
         path = Path(self.paths.state_dir, "costs.json")
         ledger = json.loads(path.read_text()) if path.exists() else {"schema_version": 1, "tickets": {}}
@@ -589,6 +604,8 @@ class TestBoard:
                 "hours": {hour: {history["model"]: {"in": history["input_tokens"]}}},
                 "conversations": {},
             }
+        for name, hours in costs:
+            ledger["tickets"][self.ids[name]] = {"hours": hours, "conversations": {}}
         path.write_text(json.dumps(ledger))
 
     def git(self, *args):

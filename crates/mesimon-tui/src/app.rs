@@ -3221,6 +3221,7 @@ pub struct App {
     /// how `test_no_drawn_structure` tells a frame's box glyph, which the L1
     /// law admits, from one that leaked in anywhere else, which it bans.
     pub frames: std::cell::RefCell<Vec<ratatui::layout::Rect>>,
+    pub cost_plot: std::cell::RefCell<crate::ui::cost::Marks>,
     /// What the last frame put where, for the mouse (T-716): its cards,
     /// rows, headers and visible key hints, and its dialogs' layers.
     /// Draw-side, like `frames`; `ui::draw` clears it.
@@ -3802,6 +3803,7 @@ impl App {
             reader_unwrapped: false,
             cursor_card: Cell::new(None),
             frames: std::cell::RefCell::new(Vec::new()),
+            cost_plot: Default::default(),
             hits: std::cell::RefCell::new(crate::mouse::Map::default()),
             pointer: Cell::new(None),
             hover: Cell::new(None),

@@ -1,0 +1,112 @@
+title = "Cost on a ticket"
+start_here = [
+  "Search /T-3 then Enter and Space to open Crown. Press $ for the chart.",
+  "Tab cycles Day, Week and Hour. Move with j and k or the arrows. Try k on Hour for the quiet gap.",
+  "Press Esc to close. Open T-4 for unpriced work, T-5 for mixed work and T-6 for an empty ticket.",
+]
+
+[[ticket]]
+name = "single"
+title = "Patch the parser"
+agent = false
+[ticket.cost_hours]
+499089 = { claude-sonnet-4 = { in = 5000, out = 79000 } }
+
+[[ticket]]
+name = "week"
+title = "Test the release"
+agent = false
+[ticket.cost_hours]
+499078 = { claude-sonnet-4 = { in = 500000 } }
+499102 = { claude-sonnet-4 = { in = 1000000 } }
+499150 = { claude-sonnet-4 = { in = 1500000 } }
+499174 = { claude-sonnet-4 = { in = 2000000 } }
+499198 = { claude-sonnet-4 = { in = 500000 } }
+499222 = { claude-sonnet-4 = { in = 500000 } }
+
+[[ticket]]
+name = "crown"
+title = "Crown"
+agent = false
+# Synthetic input and cache counts preserve the frozen profile to cents.
+[ticket.cost_hours]
+499078 = { claude-haiku-4-5 = { in = 9695531, rd = 21661901 } }
+499079 = { claude-haiku-4-5 = { in = 19580465, rd = 43746968 } }
+499080 = { claude-haiku-4-5 = { in = 6078061, rd = 13579696 } }
+499081 = { claude-haiku-4-5 = { in = 5674529, rd = 12678116 } }
+499082 = { claude-haiku-4-5 = { in = 3720806, rd = 8313081 } }
+499083 = { claude-haiku-4-5 = { in = 2266771, rd = 5064453 } }
+499091 = { claude-haiku-4-5 = { in = 6086487, rd = 13598520 } }
+499092 = { claude-haiku-4-5 = { in = 11042423, rd = 24671146 } }
+499093 = { claude-haiku-4-5 = { in = 7086312, rd = 15832344 } }
+499094 = { claude-haiku-4-5 = { in = 9481347, rd = 21183367 } }
+499095 = { claude-haiku-4-5 = { in = 3553480, rd = 7939239 } }
+499096 = { claude-haiku-4-5 = { in = 646551, rd = 1444533 } }
+499101 = { claude-haiku-4-5 = { in = 4770519, rd = 10658365 } }
+499102 = { claude-haiku-4-5 = { in = 5216858, rd = 11655583 } }
+499103 = { claude-haiku-4-5 = { in = 4062866, rd = 9077317 } }
+499104 = { claude-haiku-4-5 = { in = 2266072, rd = 5062893 } }
+499105 = { claude-haiku-4-5 = { in = 2632720, rd = 5882064 } }
+499115 = { claude-haiku-4-5 = { in = 8748373, rd = 19545745 } }
+499116 = { claude-haiku-4-5 = { in = 2545410, rd = 5686992 } }
+499117 = { claude-haiku-4-5 = { in = 2080391, rd = 4648042 } }
+499118 = { claude-haiku-4-5 = { in = 2683813, rd = 5996216 } }
+499119 = { claude-haiku-4-5 = { in = 14725279, rd = 32899438 } }
+499120 = { claude-haiku-4-5 = { in = 5758362, rd = 12865420 } }
+499121 = { claude-haiku-4-5 = { in = 4655720, rd = 10401879 } }
+499122 = { claude-haiku-4-5 = { in = 219518, rd = 490449 } }
+499140 = { claude-haiku-4-5 = { in = 2254957, rd = 5038059 } }
+499141 = { claude-haiku-4-5 = { in = 4652650, rd = 10395022 } }
+499142 = { claude-haiku-4-5 = { in = 3810769, rd = 8514077 } }
+499143 = { claude-haiku-4-5 = { in = 1780157, rd = 3977254 } }
+499168 = { claude-haiku-4-5 = { in = 2357694, rd = 5267595 } }
+499190 = { claude-haiku-4-5 = { in = 4384699, rd = 9796359 } }
+499191 = { claude-haiku-4-5 = { in = 2771043, rd = 6191106 } }
+499192 = { claude-haiku-4-5 = { in = 5902420, rd = 13187274 } }
+499193 = { claude-haiku-4-5 = { in = 3310438, rd = 7396230 } }
+499194 = { claude-haiku-4-5 = { in = 1030793, rd = 2303014 } }
+499195 = { claude-haiku-4-5 = { in = 1221653, rd = 2729434 } }
+499197 = { claude-haiku-4-5 = { in = 1662190, rd = 3713690 } }
+499200 = { claude-haiku-4-5 = { in = 2121803, rd = 4740565 } }
+499201 = { claude-haiku-4-5 = { in = 3850061, rd = 8601866 } }
+499202 = { claude-haiku-4-5 = { in = 3348775, rd = 7481884 } }
+499213 = { claude-haiku-4-5 = { in = 2642000, rd = 5902794 } }
+499217 = { claude-haiku-4-5 = { in = 2640404, rd = 5899231 } }
+499235 = { claude-haiku-4-5 = { in = 7293445, rd = 16295124 } }
+499236 = { claude-haiku-4-5 = { in = 418410, rd = 934819 } }
+499237 = { claude-haiku-4-5 = { in = 2089165, rd = 4667644 } }
+499238 = { claude-haiku-4-5 = { in = 406678, rd = 908604 } }
+499239 = { claude-haiku-4-5 = { in = 2376057, rd = 5308623 } }
+499309 = { claude-haiku-4-5 = { in = 16079695, rd = 35925500 } }
+
+[[ticket]]
+name = "unpriced"
+title = "Check the imports"
+agent = false
+[ticket.cost_hours]
+499257 = { unknown = { in = 60000 } }
+499258 = { unknown = { in = 150000 } }
+499259 = { unknown = { in = 90000 } }
+
+[[ticket]]
+name = "mixed"
+title = "Trace a slow test"
+agent = false
+[ticket.cost_hours]
+499280 = { claude-haiku-4-5 = { in = 5000, out = 20000 } }
+499281 = { claude-haiku-4-5 = { in = 9000, out = 36000 } }
+499282 = { claude-haiku-4-5 = { in = 12000, out = 48000 } }
+499283 = { claude-haiku-4-5 = { in = 20000, out = 80000 } }
+499284 = { claude-haiku-4-5 = { in = 8000, out = 32000 } }
+499285 = { claude-haiku-4-5 = { in = 4000, out = 16000 } }
+499286 = { claude-haiku-4-5 = { in = 6000, out = 24000 } }
+499287 = { claude-haiku-4-5 = { in = 10000, out = 40000 } }
+499288 = { claude-haiku-4-5 = { in = 16000, out = 64000 } }
+499289 = { claude-haiku-4-5 = { in = 10000, out = 40000 } }
+499290 = { unknown = { in = 70000 } }
+499291 = { unknown = { in = 50000 } }
+
+[[ticket]]
+name = "empty"
+title = "Write release notes"
+agent = false

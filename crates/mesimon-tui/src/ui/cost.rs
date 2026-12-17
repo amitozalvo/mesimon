@@ -108,4 +108,19 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
     if mixed && picked.unpriced > 0 && label.width() + amt.width() + 12 < width {
         buf.set_string(x - 11, y, "unpriced", ink.dim2);
     }
+
+    // The board itself has a 60×20 floor. Smaller embedded surfaces retain
+    // the readout and navigation even when there is no room for bars.
+    let plot = Rect::new(
+        area.x + 9,
+        area.y + 4,
+        area.width.saturating_sub(13),
+        area.height.saturating_sub(9),
+    );
+    if plot.width >= 32 && plot.height >= 4 {
+        plot::draw(buf, app, c, plot);
+    }
 }
+
+pub(crate) type Marks = std::collections::HashMap<(u16, u16), char>;
+pub(crate) mod plot;

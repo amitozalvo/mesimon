@@ -763,6 +763,18 @@ fn a_step_reports_with_what_happened_and_a_notice_takes_no_note() {
 }
 
 #[test]
+fn cost_preserves_the_selected_hand_and_a_question_owns_the_dollar() {
+    let mut p = Page::new(snapshot(vec![question()]), (120, 30));
+    p.press(KeyCode::Char('$'));
+    assert!(matches!(p.app.mode, Mode::Cost(_)));
+    p.press(KeyCode::Esc);
+    p.enter();
+    p.typed("Quote $5");
+    assert!(p.text().contains("Quote $5"));
+    p.untouched();
+}
+
+#[test]
 fn a_question_is_written_and_sent_at_once() {
     let mut p = Page::new(snapshot(vec![question()]), (120, 30));
     p.enter();

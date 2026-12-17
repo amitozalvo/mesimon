@@ -31,7 +31,7 @@ mod tour;
 mod transcript;
 /// A message's time as the page spells it, for a closed hand's clause.
 pub(crate) use transcript::when as transcript_when;
-mod cost;
+pub(crate) mod cost;
 pub(crate) mod usage;
 
 pub(crate) use card::{CrownMark, Land};
@@ -155,6 +155,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
     }
     // This frame's dialog frames, recorded as they are drawn (`dialog::frame`).
     app.frames.borrow_mut().clear();
+    app.cost_plot.borrow_mut().clear();
     *app.spots.borrow_mut() = Default::default();
     *app.mascot.borrow_mut() = None;
     *app.qr.borrow_mut() = None;

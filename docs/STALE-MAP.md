@@ -63812,3 +63812,34 @@ board's words start with `sends` set and keep their place beside the person's.
 Changing crown holds them for the person. The FIFO test follows the same
 entry through that change. An unwatched seat the person started still holds
 the crown's words, and take-back never puts another author's words in the field.
+## Dollar on the ticket page (T-1843, 2026-12-17)
+
+**Decision.** The person chose “Build with tag colours”. On a ticket, `$` opens a local,
+read-only cost dialog. The board keeps its card-corner preference. Tab cycles Hour, Day and
+Week, retaining each selection. Dates follow the local clock and Week starts on. Three or more
+quiet periods fold into one stop. The hourly strip keeps elapsed time. A long series windows
+around the selection without changing scale. The three axis intervals use the smallest decimal
+step from 1, 2, 3, 5, 8 that covers the peak.
+
+**Account.** `TicketCostHistory` authorizes a local ticket read. It folds the existing hourly
+ledger once per opening with the same model and rate-epoch prices as the account. Sessions,
+handoffs and clears inherit that ledger’s coverage. Replaying transcripts would put history
+size and retention on the opening path. Nothing new runs on tick or rides every snapshot.
+The API price estimate is separate from a subscription bill. Any missing price makes the
+whole plot count tokens. A token bar gives a cache read and an output token equal weight.
+Drawing only the priced subtotal would make unknown work disappear.
+
+**Drawing laws.** Only recorded plot cells may use the Ring gradient and lower eighths.
+Record the exact glyph per position and clear it every frame. A rectangle would admit stray
+blocks in gaps. Use the theme’s own ring and keep every sample and the cursor wash at least
+25 CIE76 units from attention. Full’s gold tips were too close to needs-you. Raise only feet
+that miss 1.5:1 on paper or 1.45:1 on the wash. Graphite’s approved blue stays #193E5B.
+Indexed terminals use neutral foreground blocks, 8 colours and mono the existing ASCII
+ladder. The cursor mark, bold date and amount survive without a wash.
+
+**Proof.** `ui::tests::cost` compares the 20 Ring interiors to the frozen terminal study,
+including foreground, background and bold. The uniform axis rule moves Hour from 25 to 24
+and mixed tokens from 100k to 150k. The text goldens cover both sizes and both glyph sets.
+`test_no_drawn_structure`, the off-plot injections and the flavour/profile sweep enforce the
+boundary. `ci/demo/testboard ticket-cost` seeds a disposable account with the writer stopped.
+The person’s own-terminal glyph check and the standing Walk remain pre-merge gates.

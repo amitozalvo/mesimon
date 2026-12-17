@@ -22,6 +22,7 @@ mod arrive;
 mod ask_menu;
 #[path = "tests/companion.rs"]
 mod companion;
+mod cost;
 mod phase1_contract;
 #[path = "tests/rail_shin.rs"]
 mod rail_shin;
@@ -10455,10 +10456,11 @@ type DrawnFrame = (
     Vec<ratatui::layout::Rect>,
     Option<crate::creature::Drawn>,
     Option<ratatui::layout::Rect>,
+    super::cost::Marks,
 );
 
 fn structure_allowed(frame: &DrawnFrame, x: u16, y: u16, ch: char) -> bool {
-    let (buf, frames, mascot, qr) = frame;
+    let (buf, frames, mascot, qr, plot) = frame;
     if !(0x2500..=0x259F).contains(&(ch as u32)) {
         return true;
     }
@@ -10483,13 +10485,14 @@ fn structure_allowed(frame: &DrawnFrame, x: u16, y: u16, ch: char) -> bool {
         || ch == '▋'
         || ch == '░'
         || crate::rich::is_block_ref(&buf[(x, y)])
+        || (('▁'..='█').contains(&ch) && plot.get(&(x, y)) == Some(&ch))
         || on_perimeter(frames, x, y)
         || mascot.as_ref().is_some_and(|d| d.glyph(x, y) == Some(ch))
         || qr.is_some_and(|r| ch == '▀' && r.contains(ratatui::layout::Position { x, y }))
 }
 
 /// L1: no drawn structure outside the explicit tag/description, dialog
-/// perimeter and exact mascot-cell exceptions (the accent bar is painted).
+/// perimeter, recorded plot and exact mascot-cell exceptions (the accent bar is painted).
 #[test]
 fn test_no_drawn_structure() {
     // Every screen swept is kept as its cell grid AND the dialog frames its
@@ -10499,11 +10502,13 @@ fn test_no_drawn_structure() {
     let swept: std::cell::RefCell<Vec<DrawnFrame>> = std::cell::RefCell::new(Vec::new());
     let sweep = |app: &App| -> Vec<String> {
         let buf = cells(app, 120, 30);
+        assert_eq!(!app.cost_plot.borrow().is_empty(), matches!(app.mode, Mode::Cost(_)));
         swept.borrow_mut().push((
             buf.clone(),
             app.frames.borrow().clone(),
             app.mascot.borrow().clone(),
             *app.qr.borrow(),
+            app.cost_plot.borrow().clone(),
         ));
         lines_of(&buf)
     };
@@ -10848,6 +10853,16 @@ fn test_no_drawn_structure() {
             lines.into_iter().chain(note).collect()
         },
         {
+            let mut chart = cost::fixture_for(0, Flavor::Graphite, Profile::TrueColor);
+            let lines = sweep(&chart);
+            assert!(lines.iter().any(|l| l.contains("COST ∙ T-3")));
+            assert!(lines.iter().any(|l| l.contains("▄▄")));
+            press(&mut chart, '$');
+            assert_eq!(chart.mode, Mode::Normal);
+            sweep(&chart);
+            lines
+        },
+        {
             // The table (T-1240): a row with two tags and a summary wears the
             // main tag's `▋` and the second's `▎`; its summary's bar is a
             // ground, no glyph.
@@ -10866,10 +10881,10 @@ fn test_no_drawn_structure() {
             lines
         },
     ];
-    // Two entries sweep a screen of their own besides the one they return:
+    // Three entries sweep a screen of their own besides the one they return:
     // the note editor over the board, and the ticket page's second markdown
-    // surface.
-    assert_eq!(swept.borrow().len(), screens.len() + 2, "one grid per swept screen");
+    // surface, and the ticket after closing the cost dialog.
+    assert_eq!(swept.borrow().len(), screens.len() + 3, "one grid per swept screen");
     let mut framed = 0usize;
     for frame in swept.borrow().iter() {
         let (buf, frames, ..) = frame;

@@ -3083,6 +3083,53 @@ mod tests {
     }
 
     /// A `Color::Rgb` back to the hex the laws are stated in.
+    #[test]
+    fn cost_ring_stays_clear_of_attention_and_reads_on_both_surfaces() {
+        use crate::ui::cost::plot::Paint;
+        for f in Flavor::ALL {
+            let t = Theme::new(f, Profile::TrueColor);
+            let p = Paint::new(&t);
+            if f == Flavor::Graphite {
+                assert_eq!(
+                    p.stops.iter().copied().map(rgb).collect::<Vec<_>>(),
+                    [
+                        0x193E5B, 0x27608D, 0x7576C7, 0x8F8FF2, 0xD388DC, 0xEE8EB8, 0xF8AEAE,
+                        0xFCDADA
+                    ]
+                );
+            }
+            let ground = rgb(t.bg.unwrap());
+            let mut prev = lab(ground).0;
+            for &stop in &p.stops {
+                // 1.5:1 on the ground keeps the foot visible. The cursor
+                // wash lifts the paper slightly (Graphite reads 1.498:1),
+                // so its floor is 1.45:1 to keep the approved blue intact.
+                let v = rgb(stop);
+                assert!(
+                    contrast(v, ground) >= 1.5 && contrast(v, rgb(p.wash)) >= 1.45,
+                    "{f:?} {stop:?}"
+                );
+                let l = lab(v).0;
+                assert!(if f.ground() == Ground::Dark { l > prev } else { l < prev }, "{f:?}");
+                prev = l;
+            }
+            let safe = |color| assert!(delta_e(rgb(color), rgb(t.attn)) >= 25., "{f:?} {color:?}");
+            safe(p.wash);
+            // Every attainable half-cell and cap, including one-eighth bars.
+            for height in 4..=19 {
+                for bar in 1..=height * 8 {
+                    for z in 1..=bar {
+                        safe(p.sample(
+                            0.74 * (z as f64 / (height * 8) as f64).powf(0.76)
+                                + 0.26 * z as f64 / bar as f64,
+                        ));
+                    }
+                }
+            }
+            safe(p.sample(1.));
+        }
+    }
+
     fn rgb(c: Color) -> u32 {
         let Color::Rgb(r, g, b) = c else { panic!("{c:?} is not truecolor") };
         ((r as u32) << 16) | ((g as u32) << 8) | b as u32
