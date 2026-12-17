@@ -3084,6 +3084,11 @@ select {
   font-size: 0.8125rem;
   line-height: 1.4;
 }
+/* The live row given to the call's own row (T-1904): its line is kept, so
+   nothing moves as the step starts, changes or ends. */
+.chat-doing-given {
+  visibility: hidden;
+}
 /* A turn before its first step (T-1476): the dot breathes while it thinks. */
 .chat-thinking .dot {
   animation: pulse 1.2s ease-in-out infinite;

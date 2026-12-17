@@ -905,18 +905,29 @@ function SetupLines({ store, ticket, row }) {
       onClick=${() => store.openProposal(ticket, row.id)}>${decidable ? "Review proposal" : can ? "See the changes" : "See it on the board"}</button>`;
 }
 
-// One tool call is one row (T-1904). The live step is the newest call the
-// transcript holds, which Claude writes as the call begins: while the step
-// is drawn, that call's row is the live row, and once the step moves on the
-// same row (its key never changed) is the finished one. Only the newest
-// transcript row is it (a board's hand, a said line or an act placed by its
-// time is not); a call with words after it stays where it stands.
-const FROM_TRANSCRIPT = new Set(["prompt", "reply", "tool", "notice", "hand"]);
-function withoutStep(rows, step) {
-  if (!step || step === "thinking") return rows;
-  let i = rows.length - 1;
-  while (i >= 0 && (rows[i].board || !FROM_TRANSCRIPT.has(rows[i].kind))) i--;
-  return rows[i]?.kind === "tool" && rows[i].text === step ? rows.filter((_, n) => n !== i) : rows;
+// One tool call, one row (T-1904). Claude writes a call to its transcript
+// as the call begins, and the host's live step (`doing`) is read from that
+// same record with the same words, so the call stood twice: its row and the
+// live row. A confirmed pair is drawn as one in the row's place: the row,
+// keeping its key and its place, takes the live row's dot, and the live row
+// keeps its line, empty, so nothing on the page moves when the step starts,
+// changes or ends, and no row leaves the list.
+// The wire names the step by its words alone (no record offset, no call
+// id), so a pair is confirmed only where nothing else can be meant: a Claude
+// agent (Codex's step is read from another file than its rows, and agy's can
+// name a call with no row); the newest row of the newest page held, with no
+// newer page waiting and no words being written after it; the only call of
+// its record (Claude names a record's first call); the same words; and
+// written in this spell of work (`since`), or confirmed so already. When
+// any of it is not so, both are drawn, as before.
+export function liveCall(chat, step, { provider, since, waiting, writing } = {}, confirmed) {
+  if (!chat?.rows?.length || !step || step === "thinking" || provider !== "claude" || waiting || writing) return undefined;
+  const last = chat.rows.at(-1);
+  if (last.kind !== "tool" || last.text !== step) return undefined;
+  if (chat.rows.some((r) => r !== last && r.kind === "tool" && r.at === last.at)) return undefined;
+  const id = `${chat.conversation}|${last.at}|${step}`;
+  if (id === confirmed || (last.ms != null && since != null && last.ms >= since)) return { at: last.at, id };
+  return undefined;
 }
 
 // A step's line; the running one (Doing) has its dot and no `>` (T-1657).
@@ -926,12 +937,15 @@ function Step({ text, mark = true }) {
   return html`${mark && html`<${Icon} name="terminal" size=${12} width=${2.2} />`}${name && html`<span class="step-name">${name}</span>${" "}`}<span class="step-arg" onClick=${tapCopy}>${arg}</span>`;
 }
 
-function Row({ row, rk }) {
+function Row({ row, rk, running }) {
   if (row.kind === "prompt" && row.crown) return html`<${Crowned} row=${row} rk=${rk} />`;
   if (row.kind === "prompt")
     return html`<div class="chat-row chat-prompt" data-row-key=${rk}><p dir="auto"><${Linked} text=${row.answer ? row.answer.text : row.text} /></p></div>`;
   if (row.kind === "reply")
     return html`<div class="chat-row chat-reply" data-row-key=${rk}><${Markdown} text=${row.text} /></div>`;
+  // The running call carries the live row's dot in its own place (T-1904).
+  if (row.kind === "tool" && running)
+    return html`<p class="chat-row chat-tool chat-tool-live" dir="auto" data-row-key=${rk}><span class="dot" aria-hidden="true"></span><${Step} text=${row.text} mark=${false} /></p>`;
   if (row.kind === "tool")
     return html`<p class="chat-row chat-tool" dir="auto" data-row-key=${rk}><${Step} text=${row.text} /></p>`;
   return html`<p class="chat-row chat-notice" dir="auto" data-row-key=${rk}><span>${row.text}</span></p>`;
@@ -1069,10 +1083,13 @@ function Swap({ text, scope, children }) {
 
 // The step the agent is on, or Thinking… while it has none (T-1476), its
 // words crossing over in place as they change.
-function Doing({ doing, scope }) {
+// Given (T-1904), its words and dot are on the call's own row, and it keeps
+// its line, empty, so nothing moves as the step starts, changes or ends.
+function Doing({ doing, scope, given }) {
   const step = doing && doing !== "thinking";
   const label = step ? doing : "Thinking…";
-  return html`<p class=${step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking"} dir="auto" role=${step ? undefined : "status"}>
+  return html`<p class=${(step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking") + (given ? " chat-doing-given" : "")} dir="auto"
+      role=${step ? undefined : "status"} aria-hidden=${given ? "true" : undefined}>
     <span class="dot" aria-hidden="true"></span><${Swap} text=${label} scope=${scope}>${step ? html`<${Step} text=${doing} mark=${false} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
 }
 
@@ -1237,6 +1254,9 @@ export function Chat({ store, entry, agent, tail }) {
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.
   const [open, setOpen] = useState(() => new Set());
+  // The pair last confirmed (T-1904): it stays one through a dialog or the
+  // turn's held end, while it is still the newest row with the same step.
+  const paired = useRef();
   const chat = entry?.chat;
   const ghosts = ghostsOf(entry);
   const key = `${entry?.key}|${chat?.conversation}`;
@@ -1412,8 +1432,16 @@ export function Chat({ store, entry, agent, tail }) {
     return () => clearTimeout(timer);
   }, [holding, kept?.at]);
   const thinking = thought?.text ?? (holding ? kept.text : undefined);
-  // The step the live row names, and that call's row (T-1904): drawn once.
-  const rows = withoutStep(told, !away && (holding && !thought ? kept.doing : doing));
+  const rows = told;
+  // The live step, and the call's own row when they are one (T-1904): drawn
+  // as one where the row is drawn (a folded run's rows are not).
+  const step = !away ? (holding && !thought ? kept.doing : doing) : undefined;
+  const items = groupRows(rows);
+  const call = liveCall(chat, step, { provider, since: agent?.since, waiting: !!entry?.chatPendingTail, writing: !!live }, paired.current);
+  if (call) paired.current = call.id;
+  const drawnAt = (at) => items.some((item) => item.row ? item.row.kind === "tool" && item.row.at === at
+    : item.run?.some((r) => r.at === at) && open.has(rowKey(rows, item.i, chat?.conversation)));
+  const runningAt = call && drawnAt(call.at) ? call.at : undefined;
   const empty = !chat
     ? entry?.chatError || (away ? "Conversation needs your terminal." : "Reading the conversation…")
     : held.length || chat.floor != null || thinking
@@ -1442,7 +1470,7 @@ export function Chat({ store, entry, agent, tail }) {
     ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}
     ${empty && html`<p class="chat-empty">${empty}</p>`}
-    ${groupRows(rows).map((item) => {
+    ${items.map((item) => {
       if (item.row?.kind === "said") {
         const k = `said:${item.row.line.id}`;
         return html`<${Said} key=${k} rk=${k} store=${store} line=${item.row.line} />`;
@@ -1457,7 +1485,7 @@ export function Chat({ store, entry, agent, tail }) {
       }
       const key = rowKey(rows, item.i, chat?.conversation);
       if (item.row?.kind === "hand") return html`<${Hand} key=${key} rk=${key} row=${item.row} provider=${provider} store=${store} ticket=${ticket} target=${entry?.handTarget} />`;
-      if (!item.run) return html`<${Row} key=${key} rk=${key} row=${item.row} />`;
+      if (!item.run) return html`<${Row} key=${key} rk=${key} row=${item.row} running=${item.row.kind === "tool" && item.row.at === runningAt} />`;
       const shown = open.has(key);
       // The fold and its rows are one keyed item: an unkeyed one among
       // keyed siblings was placed above rows it came after (T-1354).
@@ -1465,14 +1493,14 @@ export function Chat({ store, entry, agent, tail }) {
         data-row-key=${`run:${key}`} onClick=${() => toggle(key)}><${Icon} name=${shown ? "chevronDown" : "chevronRight"} size=${12} width=${2.4} /><span>${foldWords(item.run)}</span></button>
         ${shown && item.run.map((row, n) => {
           const k = rowKey(rows, item.i + n, chat?.conversation);
-          return html`<${Row} key=${k} rk=${k} row=${row} />`;
+          return html`<${Row} key=${k} rk=${k} row=${row} running=${row.at === runningAt} />`;
         })}</${Fragment}>`;
     })}
     ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.incarnation}:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.incarnation}:${ghost.id}`} aria-label="Sent, not yet in the conversation">
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} />`}
+    ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} given=${runningAt != null} />`}
     ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} scope=${key} />`}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div></div>`;

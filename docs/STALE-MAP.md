@@ -64391,6 +64391,7 @@ form's scope carries the ticket.
   `changedRequestWalk`'s WebKit permission case once stopped at its own precondition (Deny under
   the point after B came, as Astra also saw) and passed on the rerun.
 ## The phone draws a running tool call once (T-1904, 2026-12-17)
+## The phone draws a running tool call once (T-1904, 2026-12-17/18)
 
 T-1890's live walk (N2) saw "Sleep for 25 seconds" twice while a real Claude worker ran
 `sleep 25`: once as a finished row, once as the live row.
@@ -64400,26 +64401,66 @@ when the call starts. This session's own transcript showed it 8 s into a 20 s `s
 result yet. The daemon builds both things from that one record with the same label
 (`adopt::tool_label` through `step_line`): the transcript row, and `doing`. `doing` is the
 preview's activity, the newest `tool_use` walking back from the tail (`claude/history.rs`). So
-on today's page every long enough call is drawn twice by any real Claude turn. The scripted
-stand-in agent writes no such record mid-call, which is why the sandbox walk never showed it.
+on main, a real Claude turn draws any long enough call twice. The scripted stand-in agent
+writes no record mid-call, which is why the sandbox walk never showed it.
 
-**Change:** `withoutStep` in `transcript.js` leaves out the newest transcript row while the
-live step it would draw has the same text and that row is a tool row. It skips said lines,
-acts and a board's hands, which are placed by time, when it looks for the newest row. While
-the step is drawn, the call is the live row. Once the step moves on, the same row (same key)
-is back as the finished one. It is the step `Doing` actually draws, including the held one
-across a turn's end.
+**Change: one row, drawn in the recorded row's place.** A confirmed pair is one row
+(`liveCall`, `Row running`, `Doing given` in `transcript.js`; `.chat-doing-given` in `style.css`):
+- The recorded row keeps its key, its element and its place, and takes the live row's dot
+  (`chat-tool-live`).
+- The separate live row keeps its line, hidden (`visibility: hidden`, `aria-hidden`).
+- So the page's geometry is main's at every moment: no row leaves the list, nothing moves
+  when the step starts, changes or ends, and no arrival replays.
+- The cost is one empty line under the running call. Leaving that line out would shrink the
+  list by one line on every step change: a reader near the end would be clamped, and a
+  follower's rows would move.
+- A recorded row folded inside a closed run is not drawn, so the live row keeps its words
+  there, as on main.
 
-**Refuted / kept:**
-- Dropping the call's row wherever it stands in the turn is refuted. A call with words after
-  it would then show above them as the live row, which reorders the conversation. Only the
-  newest row is the live one.
-- The daemon's `doing` stays the newest call even after its result, until the next call or the
-  turn's end. That is existing behaviour and not changed here, so the row comes back at the
-  next step or at the turn's end.
+**What counts as confirmed.** The wire names the step by its words alone. It carries no record
+offset and no call id. So a pair is merged only when all of these hold:
+- The agent is Claude. Codex's step is read from a normalized preview, not the rollout its
+  rows come from, and agy's can name a second write that has no row.
+- The row is the newest row of the newest page held: no newer page waiting
+  (`chatPendingTail`), and no live words (`live`) after it.
+- It is the only call in its record. Claude names a record's first call, and the page cannot
+  tell which of a parallel record's rows that is.
+- It has the same words.
+- Its record is dated at or after the agent's `since`, or the same pair was already confirmed
+  on this page. That carries it through a dialog or the turn's held end.
 
-- **Checks:** `arrive` flow, a new case: one call seeded as a tool row and then as the live
-  step reads as the live row alone, then, with the step moved on, the same row key alone. It
-  was red on fe5ccca7 (`['conversation-a|tool:210.0', 'live']`). `arrive`, `chat`, `scroll` and
-  `terminal` are green on phone and desktop in Chromium and WebKit, and the full `node
-  ux.test.js` matrix ran once. No live rig walk: see the ticket's Walk note.
+Otherwise both are drawn, as on main.
+
+**Left open:** two identical calls in a row with no row between. The daemon's `doing` does not
+change between them, so the page cannot see the second start until its row lands. Until then
+the first call carries the dot. To be sure, the daemon would send the step's record offset
+beside `doing` (the `at` its rows carry). The page would then merge only `row.at === doing_at`
+and drop the word, turn and provider guards. That change is not made here.
+
+**Refuted, first approach (330a965d):** leaving the newest row out of the list while the step
+matched it by words. Astra's cold review (HOLD, note on T-1493) found two faults on both
+engines:
+- **The list moved.** Removing a row before grouping also removed an open fold's header. A
+  reader 32 px above the end was moved 25 px and lost Jump to latest, and the return to
+  thinking moved the list 57 px.
+- **A finished call disappeared.** The match was by words alone, with no turn, freshness,
+  newer-page or record check. A newer page waiting with a second `Read live.rs` hid the first,
+  finished one from the page being read.
+
+The row's key also left the rendered list, so the arrival animation replayed on its return.
+
+- **Checks:**
+  - New `one-call` flow, nine cases, each red on 330a965d on both engines, phone and desktop,
+    and green now:
+    - the reviewer's 32 px reader (positions, end distance, Jump, element kept, no arrivals);
+    - the newer page waiting;
+    - the same command again (and its record held back);
+    - parallel calls in one record;
+    - Codex and agy;
+    - the step before its row;
+    - a cold open mid-call;
+    - the connection checked and back.
+  - The `arrive` case asserts the dot on the row.
+  - `arrive`, `scroll`, `hands`, `decision` and the full `node ux.test.js` matrix run once;
+    state and asset tests 331/331.
+  - No live rig walk: see the ticket's Walk note.
