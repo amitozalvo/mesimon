@@ -1,7 +1,8 @@
 title = "Cost on a ticket"
 start_here = [
-  "Search /T-3 then Enter and Space to open Crown. Press $ for the chart.",
-  "Tab cycles Day, Week and Hour. Move with j and k or the arrows. Try k on Hour for the quiet gap.",
+  "Search /T-3 then Enter and Space to open Crown. Press $ for today's hours.",
+  "Use k for the previous active day, j for the next. Move between bars with h and l.",
+  "Tab cycles Hour, Day, Week and Month. Enter opens the selected day, week or month. Esc goes back.",
   "Press Esc to close. Open T-4 for unpriced work, T-5 for mixed work and T-6 for an empty ticket.",
 ]
 

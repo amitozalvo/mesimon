@@ -63859,3 +63859,26 @@ all tokens. Only the header labels the unpriced share (120k of the example’s 6
 The existing `tokens_word` displays exact counts below 1,000, whole thousands rounded
 down below a million and millions to one decimal. The Ring comparison keeps the
 original captures and checks the corrected peak and mixed cells at both widths.
+
+## Calendar windows for ticket cost (T-1843, 2026-12-17)
+
+The person saw six bars labelled 22 on different days and read the intervening
+marks as unknown data. Adding dates left the larger problem in place. They wanted
+Hour to mean one day, starting today, and chose the day1 frames with Month added.
+
+This supersedes the folded gaps, dense scroll, lifetime strip and default period
+above. Keep a slot for every clock hour, day of the month, week starting in a
+quarter or month of the year. Use h/l within a window, k/j between windows with
+usage and Enter to open the selection. A week opens its seven days. Esc restores
+the parent selection. Tab clears that path and cycles around one hour anchor.
+Price scales use the whole ticket's peak for that period after local grouping.
+
+The existing authorized read supplies the ticket's UTC hours. Index them once in
+the TUI and freeze the opening clock. Probe local clock boundaries independently
+of usage. A repeated hour sums both records, a skipped one stays blank, and a
+fractional offset keeps the minute of the UTC bucket start. A week belongs to
+the quarter of its configured start even when its days span two calendar years.
+
+The 30 day1 dialogs replace the Ring interior comparison and its departures.
+Check the frame and key hints too, including at 60×20. Ring ink, the plot-only
+glyph exception, the peak bounds and the mixed-token rule above still apply.

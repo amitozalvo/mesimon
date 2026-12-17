@@ -1026,6 +1026,34 @@ older ticket counts what its current sessions' transcripts hold. On Claude Code 
 a session's turns are counted from Claude Code's own report of each turn, and its transcript is
 read beside it as a check; `mesimon doctor`'s `costs` line says where the two disagree.
 
+### Cost on a ticket
+
+Press `$` on a ticket to see today's hours. The first line gives the whole ticket's
+estimate at API prices. The bottom line gives the selected bar's time and amount.
+If any model lacks a price, the bars count **all tokens**. The header tells you how
+many were unpriced. A cache read and an output token each count as one token.
+
+Use `h` / `l` or Left / Right to select a slot, including an empty one. Use `k` / `j`
+or Up / Down to reach the previous / next window with usage. If today is empty,
+press `k` for the last active day. The largest bar is selected when you open an
+active window. The scale stays the same as you step between windows.
+
+| Tab cycles through | Each window shows | Enter opens |
+|---|---|---|
+| Hour | One local day, 00 to 23 | — |
+| Day | Every day in a month | The selected day's hours |
+| Week | Weeks starting in a quarter | That week's seven days |
+| Month | January to December | The selected month's days |
+
+Weeks follow **Week starts on** in Settings. In a week's days, `k` and `j` step
+between active weeks and Enter opens a day. Esc returns to the selection you
+opened with Enter. Tab cycles around the selected date and clears that return
+path. Otherwise Esc closes the chart. `q` and `$` always close it.
+
+The chart holds one reading, including the clock. `*` marks work so far.
+Close and reopen to refresh. A skipped clock hour stays blank. A repeated hour
+combines both occurrences and the readout says “twice”.
+
 ## Light and dark themes
 
 The board has two theme slots, one for a dark terminal and one for a light one.
