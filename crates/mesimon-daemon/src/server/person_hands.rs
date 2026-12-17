@@ -351,3 +351,4 @@ mod refusal_words {
 
 pub(super) mod answers;
 pub(super) mod delivery;
+pub(super) mod detail;

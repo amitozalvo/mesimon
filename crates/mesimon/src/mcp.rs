@@ -265,7 +265,11 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         }
         ToolCall::TypedHand { id, reason, mut edit } => {
             edit.operation.get_or_insert_with(uuid::Uuid::new_v4);
-            Command::AgentHand { id, reason, edit }
+            if edit.detail.is_some() || edit.command.is_some() {
+                Command::AgentHandDetail { id, reason, edit }
+            } else {
+                Command::AgentHand { id, reason, edit }
+            }
         }
         ToolCall::WithdrawAsk { id, reason, revision, operation } => Command::AgentLowerHand {
             id,
@@ -283,8 +287,18 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
             Command::AgentLowerHand { id, revision: None, reason: None, operation: None }
         }
     };
+    let detailed = matches!(command, Command::AgentHandDetail { .. });
     let env = Envelope { principal: Principal::Agent { session }, command };
     match ask(sock, &env) {
+        // A daemon from before T-1884 has no command for a hand with detail:
+        // its envelope refuses the name, and nothing was raised.
+        Ok(Response::Err { message })
+            if detailed
+                && message.starts_with("bad envelope")
+                && message.contains("agent_hand_detail") =>
+        {
+            tool_error(OLDER_DAEMON_DETAIL)
+        }
         Ok(Response::Note { text: body, meta }) if with_rev => {
             let rev = mesimon_core::board::note_revision(meta.rev, &body);
             text(&json!({ "text": body, "rev": rev }))
@@ -730,6 +744,13 @@ fn text<T: serde::Serialize>(v: &T) -> Value {
     let body = serde_json::to_string(v).unwrap_or_else(|_| "{}".into());
     json!({ "content": [{ "type": "text", "text": body }], "isError": false })
 }
+
+/// `raise_hand` with a detail or a command, refused by a daemon older than
+/// this binary (T-1884).
+const OLDER_DAEMON_DETAIL: &str = "The running Mesimon daemon is older than this session's \
+    Mesimon binary and keeps no hand detail or command; no hand was raised. Pressing U on the \
+    board hands over the daemon to the newer binary. raise_hand without detail and command \
+    remains available.";
 
 fn tool_error(message: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
@@ -1287,5 +1308,83 @@ mod tests {
     fn garbage_on_stdin_does_not_produce_a_reply() {
         assert!(handle_line("not json", &PathBuf::from("/x"), uuid::Uuid::nil(), AgentTools::Full)
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod hand_detail_wire {
+    //! T-1884: `raise_hand` with a detail or a command goes down as its own
+    //! command, and a daemon from before it refuses the name, loudly.
+    use super::*;
+    use serde::Deserialize;
+    use std::io::{BufRead, BufReader, Write};
+
+    /// What a daemon from before T-1884 knows: `Envelope` and `WireRequest`
+    /// as they are, with no `agent_hand_detail` among the commands.
+    #[derive(Deserialize)]
+    #[serde(tag = "cmd", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OlderCommand {
+        AgentHand {},
+    }
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct OlderEnvelope {
+        principal: Value,
+        command: OlderCommand,
+    }
+
+    /// One call through the shim to a daemon that reads it as `older` does.
+    fn through(arguments: Value, older: bool) -> (Value, Value) {
+        let sock =
+            std::path::PathBuf::from(format!("/tmp/hd-{}.sock", uuid::Uuid::new_v4().simple()));
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let daemon = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let answer = if older {
+                let e = serde_json::from_str::<mesimon_core::command::WireRequest<OlderEnvelope>>(
+                    &line,
+                )
+                .err()
+                .expect("an older daemon refuses the call");
+                Response::Err { message: format!("bad envelope: {e}") }
+            } else {
+                Response::Err { message: "stop here".into() }
+            };
+            let mut out = serde_json::to_string(&answer).unwrap();
+            out.push('\n');
+            (&stream).write_all(out.as_bytes()).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        });
+        let params = json!({"name": "raise_hand", "arguments": arguments});
+        let answer = call_tool(json!(1), &params, &sock, uuid::Uuid::nil());
+        std::fs::remove_file(&sock).ok();
+        (daemon.join().unwrap(), answer)
+    }
+
+    #[test]
+    fn a_detailed_raise_is_its_own_command_and_a_plain_one_is_unchanged() {
+        let ask =
+            json!({"kind": "step", "why": "Run it.", "detail": "evidence", "command": "make"});
+        let (sent, _) = through(json!({"reason": "Run?", "ask": ask}), false);
+        assert_eq!(sent["command"]["cmd"], "agent_hand_detail", "{sent}");
+        assert_eq!(sent["command"]["detail"], "evidence");
+        assert_eq!(sent["command"]["command"], "make");
+        assert!(sent["command"]["ask"].get("detail").is_none(), "{sent}");
+        let (sent, _) =
+            through(json!({"reason": "Run?", "ask": {"kind": "step", "why": "w"}}), false);
+        assert_eq!(sent["command"]["cmd"], "agent_hand", "{sent}");
+    }
+
+    #[test]
+    fn an_older_daemon_s_refusal_reads_as_what_happened_and_what_still_works() {
+        let ask = json!({"kind": "decision", "why": "w", "options": ["A", "B"], "detail": "x"});
+        let (_, answer) = through(json!({"reason": "Which?", "ask": ask}), true);
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text, OLDER_DAEMON_DETAIL);
+        mesimon_core::mcp::lint_tool_text(OLDER_DAEMON_DETAIL).unwrap();
     }
 }

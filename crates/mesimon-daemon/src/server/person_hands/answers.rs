@@ -249,7 +249,11 @@ impl Daemon {
             a.forge_target = None;
             a.why = normal_why(&a.why);
         }
-        let request = json!(["ask", recipient, id, reason, edit]).to_string();
+        super::detail::normalize(&mut edit);
+        // The detail and command by digest (T-1884); an edit without them
+        // is the request it always was, so older operations still replay.
+        let request =
+            json!(["ask", recipient, id, reason, super::detail::for_request(&edit)]).to_string();
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
         }
@@ -260,6 +264,14 @@ impl Daemon {
         } else if !valid_words(&reason, 512) {
             return error("withdrawal needs what changed");
         }
+        if let Err(e) = super::detail::validate(&edit, edit.ask.as_ref()) {
+            return error(e);
+        }
+        let words = HandEdit {
+            detail: edit.detail.clone(),
+            command: edit.command.clone(),
+            ..Default::default()
+        };
         let now = now_ms();
         let by_name = by.note_author();
         let (idx, status) = if let Some(id) = id {
@@ -333,6 +345,7 @@ impl Daemon {
                         // A hand saved before T-1780 may keep its target.
                         AskSpec { forge_target: None, ..saved.clone() } == a
                     })
+                    && super::detail::same(h, &words)
                     && h.needs_person()
             }) {
                 (idx, "already_open")
@@ -387,6 +400,9 @@ impl Daemon {
                 (idx, "opened")
             }
         };
+        if matches!(status, "opened" | "updated" | "renewed") {
+            super::detail::lay(&mut hands.open_hands[idx], &words);
+        }
         let hand = &mut hands.open_hands[idx];
         if status == "renewed" {
             hand.details.conversation = recipient.conversation;

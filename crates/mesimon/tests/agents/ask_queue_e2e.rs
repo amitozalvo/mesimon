@@ -635,7 +635,10 @@ fn worktree_follow_up_waits_for_idle_with_send_now_and_take_back() {
     assert!(!text().contains("idle-queue-first"));
     let p = pending_of(&mut c, Some(ticket));
     assert!(p.iter().any(|p| !p.in_flight && p.held.is_none()), "{p:?}");
-    assert!(matches!(c.request(Command::SendQueuedAsk { ticket, entry: None }), Response::Err { .. }));
+    assert!(matches!(
+        c.request(Command::SendQueuedAsk { ticket, entry: None }),
+        Response::Err { .. }
+    ));
     hook_send(&hooks, &sid.to_string(), "PostToolUse", permission);
     c.await_state(sid, "running again", |s| *s == SessionState::Running);
     // A QUESTION holds them for a person (T-420): the answer may change

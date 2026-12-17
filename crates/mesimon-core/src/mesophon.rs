@@ -207,6 +207,15 @@ pub enum Request {
         operation: uuid::Uuid,
         input: crate::person_hand::AnswerInput,
     },
+    /// A hand's why and detail, and a step's command, read-only (T-1884):
+    /// sent only when the person opens Details and the host lists
+    /// `hand_text_v1`. `HandDetail` is left as it was: an older host refuses
+    /// a field it does not know.
+    HandText {
+        ticket: String,
+        hand: String,
+        revision: u64,
+    },
     HandDetail {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hand_answers_v2: bool,
@@ -881,6 +890,10 @@ pub struct HandSummary {
     pub undo_busy: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_dismiss_proposal: bool,
+    /// The host holds a detail or a step's command for this hand (T-1884):
+    /// `HandText` reads it. The body is never in the board answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_detail: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1769,6 +1782,21 @@ pub enum Reply {
     },
     HandState {
         summary: Box<HandSummary>,
+    },
+    /// `HandText`'s answer (T-1884), scrubbed as every word to the phone
+    /// is. `kept` is false where the host no longer holds a detail the hand
+    /// had (`detail_bytes`).
+    HandText {
+        hand: String,
+        revision: u64,
+        why: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        command: String,
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        detail_bytes: u64,
+        kept: bool,
     },
     HandDecision {
         hand: String,

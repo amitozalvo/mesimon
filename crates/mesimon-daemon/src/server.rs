@@ -4554,6 +4554,7 @@ impl Daemon {
             | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
             // A crown's proposal is one ticket's hand (T-1573).
             Command::ReadProposal { ticket, .. }
+            | Command::ReadHandText { ticket, .. }
             | Command::SetProposalSkips { ticket, .. }
             | Command::ApplyProposal { ticket, .. }
             | Command::RejectProposal { ticket, .. }
@@ -4843,6 +4844,9 @@ impl Daemon {
             // to the person at this machine; the match says it again.
             Command::ReadProposal { ticket, hand } if matches!(env.principal, Principal::Local) => {
                 self.read_proposal(ticket, &hand)
+            }
+            Command::ReadHandText { ticket, hand, revision } => {
+                self.read_hand_text(&env.principal, ticket, &hand, revision)
             }
             Command::SetProposalSkips { .. } if matches!(env.principal, Principal::Local) => {
                 self.set_proposal_skips()
@@ -5213,6 +5217,7 @@ impl Daemon {
             | Command::AgentRevisePlan { .. }
             | Command::AgentRaiseHand { .. }
             | Command::AgentHand { .. }
+            | Command::AgentHandDetail { .. }
             | Command::AgentLowerHand { .. }
             // The mod's bridge polls as its session, never as a person.
             | Command::ModNext { .. } => {
@@ -12836,6 +12841,11 @@ impl Daemon {
             Command::AgentHand { reason, id, edit } if *edit != Default::default() => {
                 self.typed_hand(session, ticket, id, reason, *edit)
             }
+            // A raise with its detail or a step's command (T-1884): the same
+            // typed road, an ask required.
+            Command::AgentHandDetail { reason, id, edit } => {
+                self.typed_hand(session, ticket, id, reason, *edit)
+            }
             Command::AgentHand { reason, id, .. } => {
                 let by = Principal::Agent { session };
                 let edit = person_hands::Edit::Raise { reason: &reason, id: id.as_deref() };
@@ -12849,7 +12859,12 @@ impl Daemon {
                     ticket,
                     Some(id),
                     reason.unwrap_or_default(),
-                    mesimon_core::person_hand::HandEdit { ask: None, operation, revision },
+                    mesimon_core::person_hand::HandEdit {
+                        ask: None,
+                        operation,
+                        revision,
+                        ..Default::default()
+                    },
                 )
             }
             Command::AgentLowerHand { id, .. } => {
@@ -21206,14 +21221,13 @@ impl Daemon {
         if peer.is_none() {
             // The entry these words replace (T-1872): never a linked
             // board's, which stays queued beside the person's.
-            if let Some(id) = self
-                .queued
-                .iter()
-                .find(|q| q.ticket == ticket && q.from_board.is_none())
-                .and_then(|q| match q.seat {
-                    QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => Some(id),
-                    _ => None,
-                })
+            if let Some(id) =
+                self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()).and_then(
+                    |q| match q.seat {
+                        QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => Some(id),
+                        _ => None,
+                    },
+                )
             {
                 // Only a delivery still waiting in that queued entry
                 // (T-1679, Carbon B1-R2b), never one already in flight.
@@ -21272,9 +21286,7 @@ impl Daemon {
         // behind them.
         let existing_pos = peer
             .is_none()
-            .then(|| {
-                self.queued.iter().position(|q| q.ticket == ticket && q.from_board.is_none())
-            })
+            .then(|| self.queued.iter().position(|q| q.ticket == ticket && q.from_board.is_none()))
             .flatten();
         if let Some(pos) = existing_pos {
             let q = &mut self.queued[pos];
@@ -21326,25 +21338,28 @@ impl Daemon {
                     .unwrap_or(self.queued.len()),
                 Some(_) => self.queued.len(),
             };
-            self.queued.insert(at, QueuedAsk {
-                recipient: None,
-                staged_at,
-                ticket,
-                seat,
-                cwd,
-                text,
-                queued_at: now,
-                queued_order: crate::server::next_delivery_order(),
-                by,
-                sends: peer.is_some(),
-                accept_plan,
-                send_on_accept: false,
-                held,
-                plan: plan && !accept_plan,
-                deliver: Deliver::Idle,
-                from_board: peer,
-                board_relaunch,
-            });
+            self.queued.insert(
+                at,
+                QueuedAsk {
+                    recipient: None,
+                    staged_at,
+                    ticket,
+                    seat,
+                    cwd,
+                    text,
+                    queued_at: now,
+                    queued_order: crate::server::next_delivery_order(),
+                    by,
+                    sends: peer.is_some(),
+                    accept_plan,
+                    send_on_accept: false,
+                    held,
+                    plan: plan && !accept_plan,
+                    deliver: Deliver::Idle,
+                    from_board: peer,
+                    board_relaunch,
+                },
+            );
             if by.is_none() && self.queued[at].from_board.is_none() {
                 self.feed.board("local", &fresh, Some(ticket));
             }
@@ -22846,7 +22861,8 @@ impl Daemon {
     /// waits, and whose they are not when someone else's do (T-1872).
     fn nothing_of_yours(&self, ticket: ulid::Ulid) -> Response {
         let others = self.queued.iter().any(|q| q.ticket == ticket);
-        let message = if others { NOTHING_OF_YOURS_QUEUED } else { "nothing queued on this ticket" };
+        let message =
+            if others { NOTHING_OF_YOURS_QUEUED } else { "nothing queued on this ticket" };
         Response::Err { message: message.into() }
     }
 

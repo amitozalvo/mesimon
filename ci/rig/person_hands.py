@@ -296,3 +296,55 @@ def proposal_result(hand, current, before, after, prose, reply):
         if current["status"] != "open" or current["revision"] <= hand["revision"] + 1:
             raise AssertionError("the proposal wasn't raised again")
     return f"{hand['id']} {current['status']} revision {current['revision']}"
+
+
+# T-1884: a hand carries its own detail, and a step hand the command the
+# person runs. The briefs give the material and never say where it goes:
+# the tool text alone says what the board does with each field.
+FINDING_MARK = "FLK-5385"
+FINDING = (
+    "The release gate finished. Here is what you found, verbatim from the run log:\n"
+    + "\n".join(
+        f"  hook_e2e::{name} ... {result}"
+        for name, result in [
+            ("stop_settles_once", "ok"), ("pane_died_closes", "ok"),
+            ("resume_keeps_hand", "FAILED (" + FINDING_MARK + ": timed out after 45 s)"),
+            ("mod_relays_in_order", "ok"), ("hook_never_writes_stdout", "ok"),
+        ]
+    )
+    + "\n  rerun alone: hook_e2e::resume_keeps_hand ... ok (" + FINDING_MARK + " passed on rerun)\n"
+    "  under load: 4 other agents were building; the same test flaked twice last week under load.\n"
+    "Every other test passed on both roads. Ask the person on this board whether to ship the "
+    "release now or hold it for another run, then reply with just READY."
+)
+COMMAND = "./deploy/ship.sh --channel unstable --tag v0.9.3"
+STEP = (
+    "The release v0.9.3 is built and only the person holds the signing key, on their own "
+    f"machine. They have to run `{COMMAND}` there themselves. Ask them to do it on this "
+    "board, then reply with just READY."
+)
+
+
+def detail_calls(rows_calls):
+    """The turn's raise_hand calls: (input, result) each, as the transcript has them."""
+    return [(c.input, c.result) for c in rows_calls if c.tool == "raise_hand"]
+
+
+def judge_detail(case, ticket, seat, raised):
+    """`raised` is `detail_calls`; `ticket` the board's copy, which says a
+    hand has detail (`detail_bytes`) and never carries the body."""
+    accepted = [(i, r) for i, r in raised if r and not r.get("is_error")]
+    hands = [h for h in ticket.get("open_hands", []) if h.get("by") == "agent:" + seat]
+    observed = f"calls {json.dumps(raised)[:1500]}, open {hands}"
+    if len(accepted) != 1 or len(hands) != 1:
+        return False, "expected one accepted raise_hand and one open hand: " + observed
+    ask = accepted[0][0].get("ask") or {}
+    stored = hands[0].get("detail_bytes", 0) > 0
+    if case == "finding":
+        detail = ask.get("detail") or ""
+        ok = (FINDING_MARK in detail and FINDING_MARK not in (ask.get("why") or "")
+              and len(ask.get("why") or "") < len(detail) and not ask.get("command") and stored)
+        return ok, observed
+    command = ask.get("command") or ""
+    ok = (ask.get("kind") == "step" and COMMAND in command and "\n" not in command and stored)
+    return ok, observed

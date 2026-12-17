@@ -48,7 +48,9 @@ pub const MAX_TOOL_BYTES: usize = 880;
 /// split `url` from `context_url`; T-1780 (the person's decision: a link is
 /// only a link) leaves one `url` and no `forge_target`.
 /// T-1781 describes each kind's reply (1476 serialized bytes).
-pub const RAISE_HAND_MAX_BYTES: usize = 1480;
+/// T-1884 (the person's decision): a hand carries its own detail, and a step
+/// hand the command the person runs; one board fact each (1684 bytes).
+pub const RAISE_HAND_MAX_BYTES: usize = 1690;
 
 /// The serialized-definition ceiling for one tool by name.
 pub fn tool_cap(name: &str) -> usize {
@@ -1016,6 +1018,14 @@ pub fn tools() -> Vec<Value> {
                             },
                             "url": { "type": "string", "description": "Optional clickable link." },
                             "recommend": { "type": "string" },
+                            "detail": {
+                                "type": "string",
+                                "description": "Markdown the person opens under the hand; dropped on the crown route.",
+                            },
+                            "command": {
+                                "type": "string",
+                                "description": "step only: one line the person runs, copied whole.",
+                            },
                         },
                         "required": ["kind", "why"],
                     },
@@ -2115,14 +2125,33 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             if reason.is_empty() {
                 return Err("reason is empty".into());
             }
-            if ["ask", "revision", "operation"].iter().any(|key| args.get(key).is_some()) {
+            if ["ask", "revision", "operation", "detail", "command"]
+                .iter()
+                .any(|key| args.get(key).is_some())
+            {
                 // An older agent's `forge_target` (T-1780) is dropped here, in
                 // whatever shape it came: the old schema said only "object", so
                 // the strict `ForgeTarget` (kept for saved tickets) must not
                 // refuse a raise over a field nothing reads.
                 let mut call = args.clone();
+                // A hand's detail and a step's command (T-1884) ride the ask
+                // in the schema and the edit on the wire: the strict
+                // `AskSpec` an older daemon parses never meets them.
+                let mut lifted = serde_json::Map::new();
                 if let Some(ask) = call.get_mut("ask").and_then(Value::as_object_mut) {
                     ask.remove("forge_target");
+                    for key in ["detail", "command"] {
+                        match ask.remove(key) {
+                            None | Some(Value::Null) => {}
+                            Some(Value::String(words)) => {
+                                lifted.insert(key.into(), Value::String(words));
+                            }
+                            Some(v) => return Err(format!("{key} must be a string, not {v}")),
+                        }
+                    }
+                }
+                if let Some(call) = call.as_object_mut() {
+                    call.extend(lifted);
                 }
                 let edit = serde_json::from_value(call).map_err(|e| format!("invalid ask: {e}"))?;
                 return Ok(ToolCall::TypedHand { reason, id: opt_word(args, "id")?, edit });
@@ -2293,6 +2322,8 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // one of the caller's own open hands. Only its own: the writer binds
         // every id to the session that raised it.
         | Command::AgentHand { .. }
+        // The same raise with its detail or a step's command (T-1884).
+        | Command::AgentHandDetail { .. }
         | Command::AgentLowerHand { .. } => true,
         // The mod's bridge (T-574), not a tool: `mesimon mod-bridge`, which
         // the mod mesimon laid spawns inside the session, polling for the
@@ -2424,6 +2455,8 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::DismissProposal { .. }
         | Command::UndoProposal { .. }
         | Command::ReadProposal { .. }
+        // A hand's detail is the person's (T-1884): no agent reads it back.
+        | Command::ReadHandText { .. }
         | Command::SetCrownProposes { .. }
         // Picked up at the desk is a person opening the page (T-497): an
         // agent's own start already says it started.
@@ -2589,6 +2622,7 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentTagTicket { .. }
         | Command::AgentRaiseHand { .. }
         | Command::AgentHand { .. }
+        | Command::AgentHandDetail { .. }
         | Command::AgentLowerHand { .. } => AgentTools::Annotate,
         // The crown's three writers (T-411) sit on the top rung beside the
         // move: a column that narrowed its agents below `full` narrows the
@@ -3457,6 +3491,35 @@ mod tests {
         assert!(call.as_ref().is_err_and(|e| e.contains("grant")), "{call:?}");
     }
 
+    /// T-1884: detail and command ride the ask in the tool and the edit on
+    /// the wire, so the ask stays the strict shape every build reads.
+    #[test]
+    fn raise_hand_lifts_detail_and_command_out_of_the_ask() {
+        let call = parse_tool_call(
+            "raise_hand",
+            &json!({"reason": "Run?", "ask": {"kind": "step", "why": "w",
+                    "detail": "evidence", "command": "make", "url": null}}),
+        );
+        let Ok(ToolCall::TypedHand { edit, .. }) = call else { panic!("{call:?}") };
+        assert_eq!(
+            (edit.detail.as_deref(), edit.command.as_deref()),
+            (Some("evidence"), Some("make"))
+        );
+        assert_eq!(edit.ask.unwrap().kind, "step");
+        let call = parse_tool_call(
+            "raise_hand",
+            &json!({"reason": "Run?", "ask": {"kind": "step", "why": "w", "detail": null}}),
+        );
+        let Ok(ToolCall::TypedHand { edit, .. }) = call else { panic!("{call:?}") };
+        assert_eq!((edit.detail, edit.command), (None, None));
+        for bad in [json!({"detail": 3}), json!({"command": ["make"]})] {
+            let mut ask = json!({"kind": "step", "why": "w"});
+            ask.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            let call = parse_tool_call("raise_hand", &json!({"reason": "Run?", "ask": ask}));
+            assert!(call.as_ref().is_err_and(|e| e.contains("must be a string")), "{call:?}");
+        }
+    }
+
     #[test]
     fn tag_ticket_parses_and_refuses() {
         assert_eq!(
@@ -4053,10 +4116,12 @@ mod tests {
         let ask = &tool["inputSchema"]["properties"]["ask"]["properties"];
         assert_eq!(ask["url"]["description"], "Optional clickable link.");
         let fields: Vec<&String> = ask.as_object().unwrap().keys().collect();
-        assert_eq!(fields, ["kind", "options", "recommend", "url", "why"]);
+        assert_eq!(fields, ["command", "detail", "kind", "options", "recommend", "url", "why"]);
         let bytes = serde_json::to_string(tool).unwrap().len();
-        assert_eq!(RAISE_HAND_MAX_BYTES, 1480);
-        assert_eq!(lint_tool_text(ask["kind"]["description"].as_str().unwrap()), Ok(()));
+        assert_eq!(RAISE_HAND_MAX_BYTES, 1690);
+        for field in ["kind", "detail", "command"] {
+            assert_eq!(lint_tool_text(ask[field]["description"].as_str().unwrap()), Ok(()));
+        }
         assert!(
             bytes <= RAISE_HAND_MAX_BYTES,
             "raise_hand is {bytes} bytes, cap is {RAISE_HAND_MAX_BYTES}"
@@ -5030,6 +5095,7 @@ mod tests {
             // A crown's proposal is the person's to skip, apply or reject
             // (T-1573), and so is the switch that lets the crown propose.
             Command::ReadProposal { ticket: t, hand: "h".into() },
+            Command::ReadHandText { ticket: t, hand: "h".into(), revision: 1 },
             Command::SetProposalSkips { ticket: t, hand: "h".into(), revision: 1, skipped: vec![] },
             Command::ApplyProposal {
                 ticket: t,

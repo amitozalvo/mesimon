@@ -468,6 +468,7 @@ fn a_proposal_hand_takes_no_typed_ask_and_change_is_no_ask_kind() {
             }),
             revision: Some(1),
             operation: Some(Uuid::new_v4()),
+            ..Default::default()
         })
     };
     let r = val(b.d.handle_agent(
@@ -727,6 +728,7 @@ fn only_the_crown_receiving_a_proposal_question_can_renew_or_withdraw_it() {
                                 ask: None,
                                 revision: Some(2),
                                 operation: Some(Uuid::new_v4()),
+                                ..Default::default()
                             }),
                         },
                     ));

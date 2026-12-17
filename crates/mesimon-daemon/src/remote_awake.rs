@@ -64,8 +64,10 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
             (Some(prev), Some(next)) => prev != Some(next),
             _ => false,
         },
-        // All mutating and control actions.
-        Request::ProposalDiff { .. }
+        // All mutating and control actions, and a hand's Details, opened
+        // by a tap (T-1884).
+        Request::HandText { .. }
+        | Request::ProposalDiff { .. }
         | Request::ProposalSkips { .. }
         | Request::ApplyProposal { .. }
         | Request::RejectProposal { .. }

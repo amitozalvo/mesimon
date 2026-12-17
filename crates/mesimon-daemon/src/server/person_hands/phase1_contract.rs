@@ -602,3 +602,6 @@ mod phase2_answers;
 
 #[path = "clarify_hands.rs"]
 mod clarify_hands;
+
+#[path = "detail_tests.rs"]
+mod detail_tests;

@@ -3453,6 +3453,48 @@ fn a_hand_answered_on_a_sibling_is_queued_here_for_the_asker() {
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Rejected);
 }
 
+/// T-1884: a hand's detail never goes to the seat, and a sibling's copy,
+/// which came without it, leaves this computer's body in place.
+#[test]
+fn a_hand_s_detail_stays_on_this_computer_through_the_seat() {
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let hand = |status: &str, detail: &str| mesimon_core::person_hand::OpenHand {
+        id: "01J0000000000000000000000A".into(),
+        by: format!("agent:{}", uuid::Uuid::nil()),
+        at_ms: 5,
+        reason: "which provider?".into(),
+        details: mesimon_core::person_hand::AskState {
+            revision: 1,
+            status: status.into(),
+            detail: detail.into(),
+            detail_bytes: 13,
+            ..Default::default()
+        },
+    };
+    b.d.save_ticket_change(t, |t| t.open_hands = vec![hand("open", "EVIDENCE-7f3a")]).unwrap();
+    b.d.team_seat_outgoing();
+    let id = b.d.seat_hands_object(t).unwrap();
+    let Some(RecordBody { object: SharedObject::SeatHands(sent), .. }) = b.outbound(id) else {
+        panic!("the raise goes to the seat")
+    };
+    assert_eq!(sent.hands.open_hands[0].detail, "", "no body leaves");
+    assert_eq!(sent.hands.open_hands[0].detail_bytes, 13, "its size does");
+    let answered = SharedSeatHands {
+        ticket: t,
+        hands: mesimon_core::person_hand::PersonHands {
+            open_hands: vec![hand("queued", "")],
+            closed_hands: vec![],
+        },
+        raised: None,
+    };
+    let r = b.seat_record(&studio, &seat, id, 1, SharedObject::SeatHands(answered));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let kept = &b.d.board.ticket(t).unwrap().open_hands[0];
+    assert_eq!((kept.status.as_str(), kept.detail.as_str()), ("queued", "EVIDENCE-7f3a"));
+}
+
 /// Presence: none while this computer holds nothing; on what it holds
 /// moving; and a heartbeat only while a session runs.
 #[test]

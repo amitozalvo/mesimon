@@ -10765,8 +10765,8 @@ impl App {
             // names the author, not the stop, and `^y` is refused until
             // the answer — so the row says the answer comes first. A
             // person's own held ask already leads with `agent asked`.
-            let asking = (p.by.is_some() || p.from_board.is_some())
-                && p.asking.iter().any(|k| k == own);
+            let asking =
+                (p.by.is_some() || p.from_board.is_some()) && p.asking.iter().any(|k| k == own);
             let tail = if asking { "you answer first" } else { "you send" };
             return Some(format!("{lead} ∙ {tail}"));
         }
@@ -24025,7 +24025,8 @@ pub(crate) mod test_support {
                     self.pending.retain(|p| p.ticket != ticket);
                     Ok(Response::PromptTakenBack { text })
                 }
-                Command::SendQueuedAsk { ticket, entry } | Command::DropQueuedAsk { ticket, entry } => {
+                Command::SendQueuedAsk { ticket, entry }
+                | Command::DropQueuedAsk { ticket, entry } => {
                     self.pending
                         .retain(|p| p.ticket != ticket || entry.is_some_and(|e| p.entry != e));
                     Ok(Response::Ok)
@@ -34476,8 +34477,8 @@ mod tests {
     /// themselves are no key's.
     #[test]
     fn others_queued_words_never_open_in_the_field_and_keys_name_the_entry() {
-        let queued = |by: Option<&str>, board: Option<&str>, sends: bool| {
-            mesimon_core::command::Pending {
+        let queued =
+            |by: Option<&str>, board: Option<&str>, sends: bool| mesimon_core::command::Pending {
                 ticket: ulid::Ulid(1),
                 action: mesimon_core::command::PendingAction::Ask,
                 waits_on: vec!["T-3".into()],
@@ -34495,8 +34496,7 @@ mod tests {
                 news_from: Vec::new(),
                 entry: 7,
                 boards: false,
-            }
-        };
+            };
         for (by, board) in [(Some("T-2"), None), (None, Some("simbly"))] {
             // Held for the person's send: the field opens blank, the same
             // words typed are the person's own, and `^y` names entry 7.
@@ -34782,10 +34782,15 @@ mod tests {
         let board_held = Pending { sends: false, ..board.clone() };
         assert_eq!(page(&mut app, vec![board_held]), Some(("relay asks ∙ you send".into(), true)));
         // A name from an older daemon, unscrubbed, is drawn scrubbed.
-        let spoof = Pending { from_board: Some("re\u{202e}lay\x1b[31m".into()), sends: false, ..board.clone() };
+        let spoof = Pending {
+            from_board: Some("re\u{202e}lay\x1b[31m".into()),
+            sends: false,
+            ..board.clone()
+        };
         let (row, _) = page(&mut app, vec![spoof.clone()]).unwrap();
         assert_eq!(row, "relay[31m asks ∙ you send", "{row:?}");
-        let corner = crate::strike::page_label(&app, t, 0).expect("the corner counts the board's words");
+        let corner =
+            crate::strike::page_label(&app, t, 0).expect("the corner counts the board's words");
         assert!(!corner.contains('\u{202e}') && !corner.contains('\x1b'), "{corner:?}");
 
         // A person's own words are theirs: no corner, no `↯`, the row kept

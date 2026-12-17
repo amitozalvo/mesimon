@@ -159,6 +159,22 @@ pub struct AskState {
     pub operations: Vec<HandOperation>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub withdrawal_reason: String,
+    /// What the person can open under the hand (T-1884): Markdown, its line
+    /// ends and tabs normalized at intake. Beside the strict `AskSpec`, so an
+    /// older daemon reading this ticket ignores it and an older client's
+    /// `AskSpec` never meets it. Kept only on this computer: the snapshot,
+    /// the seat's synced copy, an earlier version and an old closed hand
+    /// carry no body ([`PersonHands::without_detail`], [`PersonHands::close`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// On a step hand alone (T-1884): one line the person runs themselves
+    /// before reporting the step done, shown and copied whole.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// The bytes `detail` and `command` held when raised: what a copy
+    /// without the bodies knows of them, so it can say the hand has detail.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub detail_bytes: u64,
 }
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -427,6 +443,12 @@ pub fn compose_with_proposal(
                 write!(out, "\n> {label}: {}", crate::text::scrub_text(words)).unwrap();
             }
         }
+        // The detail is the person's to read, never quoted to a model
+        // (T-1884): the new conversation learns only that there was one.
+        if h.detail_bytes > 0 {
+            write!(out, "\n> Detail: {} bytes the person could open, not quoted", h.detail_bytes)
+                .unwrap();
+        }
     }
     if let Some(p) = proposal {
         for i in 0..p.changes.len() {
@@ -491,6 +513,34 @@ pub struct HandEdit {
     pub revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<Uuid>,
+    /// `ask.detail` as the agent sent it (T-1884): only on
+    /// `Command::AgentHandDetail`, which an older daemon refuses by name
+    /// rather than ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// `ask.command`, on a step hand alone (T-1884).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// The most bytes a hand's detail and command hold together (T-1884),
+/// after line ends and tabs are normalized.
+pub const DETAIL_MAX_BYTES: usize = 4096;
+
+impl AskState {
+    /// Whether this copy holds a detail or a command to show.
+    pub fn has_detail(&self) -> bool {
+        !self.detail.is_empty() || !self.command.is_empty()
+    }
+
+    /// This copy without the bodies; `detail_bytes` still says they were.
+    pub fn drop_detail(&mut self) {
+        self.detail.clear();
+        self.command.clear();
+        for old in &mut self.history {
+            old.details.drop_detail();
+        }
+    }
 }
 
 pub enum Change<'a> {
@@ -654,6 +704,54 @@ impl PersonHands {
                 self.closed_hands.remove(i);
             }
         }
+        // Detail is kept on the newest closed hands alone (T-1884): an older
+        // one keeps its words, answers and receipts.
+        let keep = self.closed_hands.len().saturating_sub(MAX_CLOSED);
+        for old in &mut self.closed_hands[..keep] {
+            old.hand.details.drop_detail();
+        }
+    }
+
+    /// These hands without any detail or command body (T-1884): what leaves
+    /// this computer, in a snapshot or the seat's synced copy.
+    pub fn without_detail(&self) -> PersonHands {
+        let mut out = self.clone();
+        out.drop_detail();
+        out
+    }
+
+    pub fn drop_detail(&mut self) {
+        for h in self.open_hands.iter_mut().chain(self.closed_hands.iter_mut().map(|c| &mut c.hand))
+        {
+            h.details.drop_detail();
+        }
+    }
+
+    /// A merged copy given back the bodies this computer holds (T-1884): a
+    /// hand of the same id at the same revision, whose copy came without.
+    pub fn restore_detail(&mut self, from: &PersonHands) {
+        let mine: Vec<&OpenHand> = from
+            .open_hands
+            .iter()
+            .chain(from.closed_hands.iter().map(|c| &c.hand))
+            .filter(|h| h.has_detail())
+            .collect();
+        let restore = |h: &mut OpenHand| {
+            if h.has_detail() {
+                return;
+            }
+            if let Some(m) = mine.iter().find(|m| m.id == h.id && m.revision == h.revision) {
+                h.details.detail.clone_from(&m.detail);
+                h.details.command.clone_from(&m.command);
+            }
+        };
+        for h in &mut self.open_hands {
+            restore(h);
+        }
+        let keep = self.closed_hands.len().saturating_sub(MAX_CLOSED);
+        for c in &mut self.closed_hands[keep..] {
+            restore(&mut c.hand);
+        }
     }
 
     /// Closes every ask whose answer its agent has received (T-1661): a
@@ -711,6 +809,8 @@ impl PersonHands {
         old.details.responses.clear();
         old.details.history.clear();
         old.details.operations.clear();
+        // An earlier version keeps its question, why and choices (T-1884).
+        old.details.drop_detail();
         h.details.history.push(old);
         h.at_ms = now_ms.max(h.at_ms.saturating_add(1));
         h.details.occurrence = None;
@@ -1119,5 +1219,122 @@ mod compose_tests {
         h.details.responses = vec![response("clarify", "why?", None, 1, 0)];
         h.details.status = "not_sent".into();
         assert!(!h.dismissible_proposal());
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    //! T-1884: a hand's detail stays on this computer and out of every
+    //! model's words; its size is said where the body is not.
+    use super::*;
+
+    const BODY: &str = "EVIDENCE-7f3a";
+
+    fn detailed(id: &str, revision: u64) -> OpenHand {
+        OpenHand {
+            id: id.into(),
+            reason: "Ship?".into(),
+            details: AskState {
+                revision,
+                ask: Some(AskSpec {
+                    kind: "step".into(),
+                    why: "Run it.".into(),
+                    options: vec![],
+                    url: None,
+                    context_url: None,
+                    recommend: None,
+                    forge_target: None,
+                }),
+                detail: BODY.into(),
+                command: "make".into(),
+                detail_bytes: (BODY.len() + 4) as u64,
+                conversation: "old".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_redirected_answer_says_there_was_detail_and_never_quotes_it() {
+        let h = detailed("h", 1);
+        let mut r = HandResponse {
+            paired: None,
+            kind: "clarify".into(),
+            text: "Which gate?".into(),
+            revision: 1,
+            operation: Uuid::nil(),
+            recipient: None,
+            position: 0,
+            queued_ms: 0,
+            frame: None,
+            pane: None,
+            note: None,
+            wire_key: None,
+            sent_ms: None,
+        };
+        r.recipient = Some(Recipient { session: Uuid::nil(), conversation: "new".into() });
+        let words = compose_answer(&h, &r);
+        assert!(words.starts_with("From a previous conversation"), "{words}");
+        assert!(
+            words.contains("\n> Detail: 17 bytes the person could open, not quoted"),
+            "{words}"
+        );
+        assert!(!words.contains(BODY) && !words.contains("make"), "{words}");
+        // Same conversation: neither the detail nor the line.
+        r.recipient = Some(Recipient { session: Uuid::nil(), conversation: "old".into() });
+        let words = compose_answer(&h, &r);
+        assert!(!words.contains("Detail") && !words.contains(BODY), "{words}");
+    }
+
+    #[test]
+    fn a_copy_without_detail_keeps_the_size_and_gets_its_own_bodies_back_by_revision() {
+        let mut hands = PersonHands {
+            open_hands: vec![detailed("a", 1), detailed("b", 2)],
+            closed_hands: vec![],
+        };
+        hands.open_hands[1].details.history.push(detailed("b", 1));
+        let stripped = hands.without_detail();
+        let json = serde_json::to_string(&stripped).unwrap();
+        assert!(!json.contains(BODY) && !json.contains("\"make\""), "{json}");
+        assert!(stripped.open_hands.iter().all(|h| h.detail_bytes == 17 && !h.has_detail()));
+        // Merged from another computer: b moved on to revision 3 there.
+        let mut merged = stripped;
+        merged.open_hands[1].details.revision = 3;
+        merged.restore_detail(&hands);
+        assert_eq!(merged.open_hands[0].detail, BODY, "same id, same revision");
+        assert!(!merged.open_hands[1].has_detail(), "never another revision's detail");
+    }
+
+    #[test]
+    fn closing_past_sixteen_drops_the_oldest_closed_detail_and_a_renewal_its_history_s() {
+        let mut hands = PersonHands::default();
+        for i in 0..(MAX_CLOSED + 2) {
+            hands.open_hands.push(detailed(&format!("h{i}"), 1));
+            hands.close(0, "person".into(), i as u64);
+        }
+        let had: Vec<bool> = hands.closed_hands.iter().map(|c| c.hand.has_detail()).collect();
+        assert_eq!(had.iter().filter(|k| !**k).count(), 2, "{had:?}");
+        assert!(!had[0] && !had[1] && had[2..].iter().all(|k| *k), "{had:?}");
+        assert!(hands.closed_hands.iter().all(|c| c.hand.detail_bytes == 17));
+    }
+
+    /// An older build reads a hand of this one: its fields are optional and
+    /// none of the hand's types refuses one it does not know.
+    #[test]
+    fn a_hand_with_detail_reads_where_its_fields_are_unknown() {
+        let mut v = serde_json::to_value(detailed("h", 1)).unwrap();
+        v["a_later_field"] = serde_json::json!("x");
+        let back: OpenHand = serde_json::from_value(v).unwrap();
+        assert_eq!(back.detail, BODY);
+        let old: OpenHand = serde_json::from_value(serde_json::json!({
+            "id":"h","by":"agent:x","at_ms":1,"reason":"Ship?","revision":1,
+            "ask":{"kind":"step","why":"Run it."}}))
+        .unwrap();
+        assert!(!old.has_detail() && old.detail_bytes == 0);
+        let none = serde_json::to_value(&old).unwrap();
+        for key in ["detail", "command", "detail_bytes"] {
+            assert!(none.get(key).is_none(), "a hand without detail writes no {key}");
+        }
     }
 }

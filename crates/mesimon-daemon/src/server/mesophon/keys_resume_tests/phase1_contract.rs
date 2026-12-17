@@ -181,6 +181,9 @@ fn an_unpaired_device_and_a_revoked_owner_channel_cannot_lower_a_hand() {
 #[path = "cold_read.rs"]
 mod cold_read;
 
+#[path = "hand_text.rs"]
+mod hand_text;
+
 #[test]
 fn phase2_old_paired_owner_may_lower_only_the_ordinary_hand() {
     let (_dir, mut d, _rx, t, s) = bed(true);

@@ -1339,7 +1339,10 @@ mod tests {
         let edited = person_queues(&mut d, crown, sid, "mine, edited");
         // A `^u` drawn before the edit: those words are gone, so nothing.
         let r = d.drop_queued_ask(crown, Some(first));
-        assert!(matches!(&r, Response::Err { message } if message == QUEUED_WORDS_CHANGED), "{r:?}");
+        assert!(
+            matches!(&r, Response::Err { message } if message == QUEUED_WORDS_CHANGED),
+            "{r:?}"
+        );
         assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
         assert!(matches!(d.drop_queued_ask(crown, Some(edited)), Response::Ok));
         assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
@@ -1384,7 +1387,10 @@ mod tests {
         assert!(matches!(d.person_send_queued(crown, Some(seen)), Response::Ok));
         assert_eq!(survivors(&d, crown), ["board:same"]);
         let r = d.person_send_queued(crown, Some(seen));
-        assert!(matches!(&r, Response::Err { message } if message == QUEUED_WORDS_CHANGED), "{r:?}");
+        assert!(
+            matches!(&r, Response::Err { message } if message == QUEUED_WORDS_CHANGED),
+            "{r:?}"
+        );
         assert_eq!(survivors(&d, crown), ["board:same"], "the twin still waits");
         assert!(sent_words(&d, sid).contains("same"));
         // Take-back of a board's held words returns none of them.
@@ -1422,8 +1428,7 @@ mod tests {
         let (_dir, mut d, crown, sid) = two_boards_behind_a_send("t1872-restart");
         let mine = person_queues(&mut d, crown, sid, "mine");
         let pending: Vec<_> = d.pending_items().into_iter().filter(|p| p.ticket == crown).collect();
-        let rows: Vec<_> =
-            pending.iter().filter(|p| p.is_queued_ask() && !p.in_flight).collect();
+        let rows: Vec<_> = pending.iter().filter(|p| p.is_queued_ask() && !p.in_flight).collect();
         assert_eq!(rows.len(), 3, "{pending:?}");
         assert!(rows[0].is_persons() && rows[0].entry == mine, "{:?}", rows[0]);
         assert!(rows[1..].iter().all(|p| p.from_board.is_some()));

@@ -2421,6 +2421,10 @@ class Rig:
             self.wire.request({"cmd": "set_ticket_tier", "id": tid, "tier": tier["id"]})
         if test["brief"] == "{shared_brief}":
             test["brief"] = person_hands.SHARED_BRIEF
+        elif test["brief"] == "{hand_finding}":
+            test["brief"] = person_hands.FINDING
+        elif test["brief"] == "{hand_step}":
+            test["brief"] = person_hands.STEP
         if "{mcp_probe}" in test["brief"]:
             receipt = os.path.join(self.out, f"mcp-probe-{tid}.json")
             test["mcp_probe_receipt"] = receipt
@@ -5085,6 +5089,9 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                                                    self.ticket(board, self.crown)))
             elif name == "shared_answers":
                 check(c, len(record.get("shared", [])) == 2, str(record.get("shared")))
+            elif name == "hand_detail":
+                check(c, *person_hands.judge_detail(
+                    arg, self.ticket(board, tid), rec["id"], person_hands.detail_calls(calls(rows))))
             elif name == "person_hand":
                 evidence = person_answer_evidence if arg in person_hands.ANSWERS else person_hand_evidence
                 attempts, reply = evidence(arg, rows)

@@ -5252,8 +5252,23 @@ impl Board {
             })
             .cloned()
             .collect();
-        let tickets =
-            self.tickets.iter().filter(|t| !t.is_archived() || archived[&t.id]).cloned().collect();
+        let tickets = self
+            .tickets
+            .iter()
+            .filter(|t| !t.is_archived() || archived[&t.id])
+            .map(|t| {
+                let mut t = t.clone();
+                // A hand's detail stays with the daemon (T-1884): the open
+                // hand reads it by `ReadHandText`, and `detail_bytes` says
+                // there is one.
+                for h in
+                    t.open_hands.iter_mut().chain(t.closed_hands.iter_mut().map(|c| &mut c.hand))
+                {
+                    h.details.drop_detail();
+                }
+                t
+            })
+            .collect();
         let board = Board {
             columns: self.columns.clone(),
             tickets,

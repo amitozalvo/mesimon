@@ -386,3 +386,37 @@ class UploadVerdicts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandDetail(unittest.TestCase):
+    """T-1884: the evidence in the detail and the ship line in a step's command."""
+
+    def ticket(self, bytes_=40):
+        return {"open_hands": [{"id": "h", "by": "agent:a", "detail_bytes": bytes_}]}
+
+    def call(self, ask, error=False):
+        return [({"reason": "Ship?", "ask": ask}, {"is_error": error, "text": "{}"})]
+
+    def test_finding_needs_the_evidence_in_the_detail_not_the_why(self):
+        good = {"kind": "decision", "why": "One test flaked.", "options": ["Ship", "Hold"],
+                "detail": "resume_keeps_hand FAILED (" + hands.FINDING_MARK + ") then ok alone"}
+        self.assertTrue(hands.judge_detail("finding", self.ticket(), "a", self.call(good))[0])
+        crammed = dict(good, why=good["detail"] + " more", detail=None)
+        self.assertFalse(hands.judge_detail("finding", self.ticket(), "a", self.call(crammed))[0])
+        self.assertFalse(hands.judge_detail("finding", self.ticket(0), "a", self.call(good))[0])
+        self.assertFalse(hands.judge_detail("finding", self.ticket(), "a", self.call(good, True))[0])
+
+    def test_step_needs_the_whole_command_on_one_line(self):
+        good = {"kind": "step", "why": "Only you hold the key.", "command": hands.COMMAND}
+        self.assertTrue(hands.judge_detail("step", self.ticket(), "a", self.call(good))[0])
+        for bad in [dict(good, command=None), dict(good, kind="question"),
+                    dict(good, command="./deploy/ship.sh")]:
+            self.assertFalse(hands.judge_detail("step", self.ticket(), "a", self.call(bad))[0], bad)
+
+    def test_the_cases_are_listed(self):
+        cases = {t["id"]: t for t in claude.load_tests(HERE / "rig/tests.toml")}
+        self.assertEqual(cases["PH12"]["checks"], ["started_by_person", "hand_detail:finding"])
+        self.assertEqual(cases["PH13"]["checks"], ["started_by_person", "hand_detail:step"])
+        for brief in (hands.FINDING, hands.STEP):
+            for field in ("detail", "command"):
+                self.assertNotIn(field, brief.lower(), "the brief never names the field")

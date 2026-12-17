@@ -1096,7 +1096,10 @@ fn the_crown_lets_one_agent_edit_the_others() {
             ),
             other => panic!("the crown over a person's ask: {other:?}"),
         }
-        assert!(matches!(c.request(Command::DropQueuedAsk { ticket: b, entry: None }), Response::Ok));
+        assert!(matches!(
+            c.request(Command::DropQueuedAsk { ticket: b, entry: None }),
+            Response::Ok
+        ));
     }
     wait_until(std::time::Duration::from_secs(5), "B's queue to clear", || {
         pending_of(&mut c, Some(b)).is_empty()
@@ -5421,10 +5424,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
         c.request(Command::TakeQueuedAsk { ticket: w }),
         "nothing of yours queued",
     );
-    assert!(matches!(
-        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
-        Response::Ok
-    ));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: w, entry: None }), Response::Ok));
     assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
     // Words that would wake W onto a checkout another ticket's agent holds
     // wait for a person (T-583), as a start there would be refused.
@@ -5440,10 +5440,7 @@ fn the_crown_sends_its_asks_to_the_agents_it_started() {
         c.request(Command::TakeQueuedAsk { ticket: w }),
         "nothing of yours queued",
     );
-    assert!(matches!(
-        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
-        Response::Ok
-    ));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: w, entry: None }), Response::Ok));
     let _ = c.request(Command::KillSession { id: sq });
     assert!(c.board().live_agent(q).is_none(), "Q's agent gone, the checkout is free");
     wait_until(std::time::Duration::from_secs(10), "Q's teardown to release the checkout", || {
@@ -11712,10 +11709,7 @@ fn the_crown_watches_a_ticket_a_person_started() {
         c.request(Command::TakeQueuedAsk { ticket: w }),
         "nothing of yours queued",
     );
-    assert!(matches!(
-        c.request(Command::DropQueuedAsk { ticket: w, entry: None }),
-        Response::Ok
-    ));
+    assert!(matches!(c.request(Command::DropQueuedAsk { ticket: w, entry: None }), Response::Ok));
     // Watched again, an idle agent takes words sent now, and the turn that
     // answers wakes the crown as a started worker's does.
     assert!(matches!(watch(&mut c, &kw, false), Response::AgentTicketUpdated { .. }));

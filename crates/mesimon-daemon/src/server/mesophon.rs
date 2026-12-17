@@ -1949,6 +1949,9 @@ impl Daemon {
                     "hand_answers_v2",
                     "hand_recovery_v1",
                     "lower_hand_by_id",
+                    // A hand's why, detail and command, read when the
+                    // person opens Details (T-1884).
+                    "hand_text_v1",
                     // A crown's setup proposal read and decided on its holder
                     // (T-1573 S4, T-1755).
                     "proposal",
@@ -2153,6 +2156,7 @@ impl Daemon {
             api::Request::BoardSnapshot { .. }
                 | api::Request::TicketDetail { .. }
                 | api::Request::HandDetail { .. }
+                | api::Request::HandText { .. }
                 | api::Request::ReviewHand { .. }
                 | api::Request::Proposal { .. }
                 | api::Request::ProposalDiff { .. }
@@ -2382,6 +2386,9 @@ impl Daemon {
             }
             api::Request::ReviewHand { ticket, hand } => {
                 self.read_hand_detail(&by, &ticket, &hand, true, true, true)
+            }
+            api::Request::HandText { ticket, hand, revision } => {
+                self.read_paired_hand_text(&by, &ticket, &hand, revision)
             }
             api::Request::ReplyHand { ticket, operation, previous, input } => {
                 self.start_hand_reply(&by, &ticket, operation, previous, input)
@@ -6525,13 +6532,15 @@ impl Daemon {
     /// (T-568): the asking crown's key, `held`, or `you`. A linked board's
     /// words are never replaced, and so never named (T-1872).
     fn queued_replaced(&self, ticket: ulid::Ulid) -> Option<api::Replaced> {
-        self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()).map(|q| api::Replaced {
-            by: q
-                .by
-                .and_then(|c| self.board.ticket(c))
-                .map(|c| c.short_key.clone())
-                .or_else(|| q.held.map(|_| "held".into()))
-                .unwrap_or_else(|| "you".into()),
+        self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()).map(|q| {
+            api::Replaced {
+                by: q
+                    .by
+                    .and_then(|c| self.board.ticket(c))
+                    .map(|c| c.short_key.clone())
+                    .or_else(|| q.held.map(|_| "held".into()))
+                    .unwrap_or_else(|| "you".into()),
+            }
         })
     }
 

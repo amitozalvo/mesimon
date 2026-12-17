@@ -342,6 +342,7 @@ impl Daemon {
                 (false, false, false)
             };
         api::HandSummary {
+            has_detail: h.has_detail(),
             review,
             receipt_omitted: false,
             actions: if closed.is_none() && v2 {
@@ -406,6 +407,37 @@ impl Daemon {
         });
         rows
     }
+    /// `hand_text` (T-1884): a hand's words for the paired phone, read-only,
+    /// under the same Ticket Read the hand's summary needs.
+    pub(super) fn read_paired_hand_text(
+        &self,
+        by: &Principal,
+        ticket: &str,
+        hand: &str,
+        revision: u64,
+    ) -> Reply {
+        let Some(id) = self.control_ticket(ticket).filter(|id| self.board.ticket(*id).is_some())
+        else {
+            return refused("Ticket unavailable");
+        };
+        if authorize(by, &Action::Read, &Resource::Ticket { id }).denied() {
+            return Reply::Revoked;
+        }
+        match self.hand_text(by, id, hand, revision) {
+            Ok(t) => Reply::HandText {
+                hand: hand.into(),
+                revision: t.revision,
+                why: mesimon_core::text::scrub_lines(&t.why),
+                detail: mesimon_core::text::scrub_lines(&t.detail),
+                command: scrub_text(&t.command),
+                detail_bytes: t.detail_bytes,
+                kept: t.kept,
+            },
+            Err("hand changed") => refused("Hand changed"),
+            Err(_) => refused("Hand unavailable"),
+        }
+    }
+
     pub(super) fn read_hand_detail(
         &self,
         by: &Principal,

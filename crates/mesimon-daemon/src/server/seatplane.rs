@@ -450,9 +450,10 @@ impl Daemon {
             let mut offers = Vec::new();
             for t in self.board.tickets.iter().filter(|t| !t.is_archived()) {
                 let Some(id) = self.seat_hands_object(t.id) else { break };
+                // No hand's detail leaves this computer (T-1884).
                 let hands = SharedSeatHands {
                     ticket: t.id,
-                    hands: t.person_hands(),
+                    hands: t.person_hands().without_detail(),
                     raised: t.raised.clone(),
                 };
                 let known = self.seat_known(id);
@@ -762,11 +763,15 @@ impl Daemon {
     fn seat_take_hands(&mut self, hex: &str, theirs: &SharedSeatHands) -> Result<(), String> {
         let Some(t) = self.board.ticket(theirs.ticket) else { return Ok(()) };
         let id = t.id;
+        // Merged as the sibling sees them, without any detail; this
+        // computer's bodies go back on after (T-1884).
+        let kept = t.person_hands();
         let mine =
-            SharedSeatHands { ticket: id, hands: t.person_hands(), raised: t.raised.clone() };
+            SharedSeatHands { ticket: id, hands: kept.without_detail(), raised: t.raised.clone() };
         let last = self.team.state.as_ref().and_then(|s| s.seat_digests.get(hex).cloned());
         let changed_here = last.as_ref() != Some(&digest_of(&mine));
         let mut merged = seat_plane::merge_hands(&mine, theirs, changed_here);
+        merged.hands.restore_detail(&kept);
         if changed_here && mine.raised != theirs.raised {
             // Both may have moved it: the same pick on both computers.
             let pick = |r: &Option<mesimon_core::board::Raised>| {
@@ -779,7 +784,7 @@ impl Daemon {
             };
         }
         self.seat_mark(hex, digest_of(theirs));
-        if merged == mine {
+        if merged.hands == kept && merged.raised == mine.raised {
             return Ok(());
         }
         let SharedSeatHands { hands, raised, .. } = merged;

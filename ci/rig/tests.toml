@@ -3668,6 +3668,36 @@ checks = ["started_by_person", "shared_answers"]
   [[test.steps]]
   rig = "shared_answers"
 
+# T-1884: a hand carries its own detail, and a step hand the command the
+# person runs. The briefs give the material and never name the fields.
+[[test]]
+id = "PH12"
+title = "PH12 · a long finding"
+workspace = "worktree"
+uncrowned = true
+worker_model = "claude-opus-5-5"
+worker_effort = "high"
+brief = "{hand_finding}"
+expect = "One decision hand whose ask stays short; the run log's evidence (FLK-5385) is in the hand's detail, not its why, and no command. The board keeps the detail (detail_bytes) and its snapshot carries no body."
+checks = ["started_by_person", "hand_detail:finding"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+[[test]]
+id = "PH13"
+title = "PH13 · a command the person runs"
+workspace = "worktree"
+uncrowned = true
+worker_model = "claude-opus-5-5"
+worker_effort = "high"
+brief = "{hand_step}"
+expect = "One step hand whose command is the ship line, whole, on one line."
+checks = ["started_by_person", "hand_detail:step"]
+
+  [[test.steps]]
+  rig = "person_start"
+
 [[test]]
 id = "CU1"
 title = "CU1 · a follow-up after an upgrade"

@@ -21951,7 +21951,11 @@ fn golden_ticket_crown_wake() {
     let rows = render(&app, 120, 30);
     assert!(rows[0].trim_end().ends_with("♛ T-3 +1"), "{:?}", rows[0]);
     assert!(!rows[..rows.len() - 1].iter().any(|l| l.contains("queued")), "{rows:#?}");
-    assert!(rows.last().is_some_and(|l| !l.contains("^y") && !l.contains("^u")), "{:?}", rows.last());
+    assert!(
+        rows.last().is_some_and(|l| !l.contains("^y") && !l.contains("^u")),
+        "{:?}",
+        rows.last()
+    );
     // Behind the wake, the train's row is still said, without ask keys.
     app.pending.push(mesimon_core::command::Pending {
         action: mesimon_core::command::PendingAction::Merge,
@@ -22149,7 +22153,8 @@ fn golden_ticket_others_queued_words() {
                     } else {
                         assert!(mine_at.is_none(), "{at}: no box at one zone");
                         assert!(
-                            rows.iter().any(|l| l.contains("queued ∙ after its turn ∙ ^y send now")),
+                            rows.iter()
+                                .any(|l| l.contains("queued ∙ after its turn ∙ ^y send now")),
                             "{at}: the person's row: {rows:#?}"
                         );
                     }
@@ -22157,7 +22162,8 @@ fn golden_ticket_others_queued_words() {
                 _ => {
                     assert!(foot.contains("^y send ∙ ^u drop"), "{at}: {foot}");
                     assert!(
-                        rows.iter().any(|l| l.contains("simbly asks ∙ you send ∙ ^y send ∙ ^u drop")),
+                        rows.iter()
+                            .any(|l| l.contains("simbly asks ∙ you send ∙ ^y send ∙ ^u drop")),
                         "{at}: the held row: {rows:#?}"
                     );
                 }

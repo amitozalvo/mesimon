@@ -64530,3 +64530,44 @@ The decision (the crown's, 2026-12-18): stop guessing and have the host name the
   - **No full workspace suite is owed after merge.** The diff touches none of the listed files:
     `server.rs` is unchanged, and the board answer is a wire reply, not a state file.
   - **No live rig walk:** see the ticket's Walk note.
+## A hand carries its own detail: the backend (T-1884, 2026-12-17)
+
+`raise_hand`'s ask takes `detail` (Markdown) and, on a step hand only, `command` (one line the
+person runs). Together they hold at most 4,096 bytes after normalization (CRLF to LF, tab to four
+spaces, a command trimmed). Any other control character is refused, never deleted. A command on
+another kind, a command with a line break, or detail without an ask is refused in words that say
+why. The why stays at 1,024 bytes.
+
+**Wire.** A raise with either field goes down as `Command::AgentHandDetail`, not `AgentHand`
+(`HandEdit` flattened, as before). An older daemon would ignore unknown fields under the
+flatten and drop the detail silently. It refuses the new name instead ("bad envelope: unknown
+variant `agent_hand_detail`"), and the shim turns that into `OLDER_DAEMON_DETAIL`: no hand was
+raised, press U, a raise without detail still works. `MCP_PROTOCOL` stays 6: no response shape
+changed. The tool schema carries the fields on `ask`, the parser lifts them into the edit, and
+`AskSpec` stays `deny_unknown_fields` with the shape every build reads.
+
+**Stored.** `AskState.detail`, `.command` and `.detail_bytes` are all `serde(default)` and
+skipped when empty. `detail_bytes` survives where the body does not: in history, on a closed
+hand past the newest 16, in the board snapshot (`Board::for_snapshot` strips bodies), and in the
+seat's synced copy (`without_detail` on the way out; `restore_detail` puts this computer's
+bodies back by id and revision after a merge). A rewording replaces the whole ask, detail
+included. The same words with different detail are a new hand, not `already_open`. An
+operation's saved request holds `sha256:` digests, so a replay compares bodies without keeping
+them.
+
+**Read.** The person reads one version of a hand through `ReadHandText` (Local) or the phone's
+`hand_text` (Paired, Ticket Read; feature `hand_text_v1`; `HandSummary.has_detail`). An agent
+never reads it, its asker included (`ReadHandText` is in the never tier). Absent from every
+model's words: `get_ticket`, the crown route (dropped), an answer's echo, the question back.
+After `/clear`, T-1867's redirected quote says `> Detail: N bytes the person could open, not
+quoted`.
+
+**Refuted or changed from the proposal.** One `ask.detail` field became two: the person's
+change ("a command only on a step hand the person runs") is enforced, so `command` is its own
+step-only field, sharing the 4,096 bytes. The tool text says it as a board fact. With two
+properties, `RAISE_HAND_MAX_BYTES` is 1,690 (1,684 used), not the proposal's 1,600.
+Nine hands at 4,096 bytes each keep the phone's board answer under 48 KB because the answer
+carries `has_detail`, never a body.
+
+Rig PH12 (a long finding: the evidence goes in the detail, the why stays short) and PH13 (a
+step hand's command) brief the material without naming either field.

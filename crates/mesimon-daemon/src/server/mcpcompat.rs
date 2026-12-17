@@ -20,7 +20,12 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
     }
     // A mismatched reader must still be able to reach the person. Its
     // receipt has used the same shape since raise_hand was introduced.
-    if matches!(command, Command::AgentRaiseHand { .. } | Command::AgentHand { id: None, .. }) {
+    if matches!(
+        command,
+        Command::AgentRaiseHand { .. }
+            | Command::AgentHand { id: None, .. }
+            | Command::AgentHandDetail { id: None, .. }
+    ) {
         return Ok(());
     }
     match protocol {
@@ -201,8 +206,15 @@ mod tests {
                 id: None,
                 reason: "protocol mismatch".into(),
             };
+            // A hand with its detail (T-1884) is raised the same way.
+            let mut detailed = Command::AgentHandDetail {
+                edit: Default::default(),
+                id: None,
+                reason: "protocol mismatch".into(),
+            };
             assert!(prepare(protocol, &mut legacy).is_ok());
             assert!(prepare(protocol, &mut current).is_ok());
+            assert!(prepare(protocol, &mut detailed).is_ok());
         }
     }
 

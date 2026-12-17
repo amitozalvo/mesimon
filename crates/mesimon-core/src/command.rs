@@ -740,6 +740,15 @@ pub enum Command {
         ticket: ulid::Ulid,
         hand: String,
     },
+    /// A hand's words as this computer keeps them (T-1884): its why, its
+    /// detail and a step's command, at `revision` (the current one, or an
+    /// earlier version, which keeps no detail). The board's snapshot carries
+    /// no detail body; the open hand reads it here. Local only.
+    ReadHandText {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+    },
     /// The person's skips on a proposal (T-1573). Refused since T-1836: a
     /// proposal is approved or rejected whole. Kept so an older client's
     /// request is answered in words rather than dropped.
@@ -1817,6 +1826,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
+    /// `AgentHand` with `ask.detail` or `ask.command` (T-1884). A command of
+    /// its own because an older daemon would read `AgentHand` and drop the
+    /// fields it does not know; this one it refuses by name, so the agent
+    /// learns the detail was not kept.
+    AgentHandDetail {
+        #[serde(flatten, default)]
+        edit: Box<crate::person_hand::HandEdit>,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// `lower_hand` (phase 1): withdraw one of this session's open hands.
     AgentLowerHand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2102,7 +2122,7 @@ impl Command {
             | RejectProposal { ticket, .. }
             | DismissProposal { ticket, .. }
             | UndoProposal { ticket, .. } => m(Action::ApplySetup, false, Some(*ticket)),
-            ReadProposal { .. } => m(Read, false, None),
+            ReadProposal { .. } | ReadHandText { .. } => m(Read, false, None),
             LowerHandById { ticket, .. } => m(Action::LowerHand, false, Some(*ticket)),
             // Chrome over the panes, not the board's history: the feed says
             // what the board did, and where the status line sits is neither.
@@ -2219,6 +2239,7 @@ impl Command {
             | AgentRevisePlan { .. }
             | AgentRaiseHand { .. }
             | AgentHand { .. }
+            | AgentHandDetail { .. }
             | AgentLowerHand { .. } => m(Mutate, false, None),
         }
     }
@@ -2894,6 +2915,25 @@ pub enum Response {
     /// ReadProposal's answer (T-1573): the proposal's body as this computer
     /// keeps it, the hand's revision it belongs to, and the changes new in
     /// that revision (0-based), for the screen to mark.
+    /// ReadHandText's answer (T-1884). `kept` is false where the hand had
+    /// detail this computer no longer holds or never held (an earlier
+    /// version, an old closed hand, a hand synced from another computer):
+    /// then `detail` and `command` are empty and `detail_bytes` says how
+    /// much there was.
+    HandText {
+        ticket: ulid::Ulid,
+        hand: String,
+        revision: u64,
+        why: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        command: String,
+        #[serde(default)]
+        detail_bytes: u64,
+        #[serde(default)]
+        kept: bool,
+    },
     Proposal {
         ticket: ulid::Ulid,
         hand: String,
